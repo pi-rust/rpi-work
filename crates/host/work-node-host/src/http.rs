@@ -269,7 +269,7 @@ pub(crate) fn start(
                 info.warning = format!("局域网节点发现不可用：{error}");
             }
             if let Err(error) = &discovery_pref {
-                info.warning = error.clone();
+                info.warning.clone_from(error);
             }
             info.discovery_enabled = Some(discovery_pref.unwrap_or(false));
             web_port.listening = servers
