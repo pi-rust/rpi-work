@@ -83,7 +83,6 @@ function Require-Text($capture, $text) {
     if ($capture.Text -notmatch [Regex]::Escape($text)) { throw "Missing '$text' in '$($capture.Text)'" }
 }
 $distribution = Join-Path $env:RUNNER_TEMP 'distribution'
-Expand-Archive (Join-Path $distribution 'WorkrPi.zip') (Join-Path $distribution 'desktop')
 Expand-Archive (Join-Path $distribution 'rpi-work-cli-windows-x64.zip') (Join-Path $distribution 'cli')
 $cli = (Get-ChildItem (Join-Path $distribution 'cli') -Filter 'rpi-work.exe' -Recurse | Select-Object -First 1).FullName
 $env:RPI_WORK_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'isolated-dashboard-config'
