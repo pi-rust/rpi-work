@@ -67,7 +67,13 @@ fn run_isolated(test: &str, scenario: fn(&Window)) {
         .env("TMP", temp.path())
         .env("RPI_WORK_CONFIG_DIR", temp.path().join("config"))
         .env_remove("WEBVIEW2_USER_DATA_FOLDER")
-        .env_remove("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+        .env(
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            format!(
+                "--enable-logging --log-file=\"{}\"",
+                std::env::temp_dir().join("panel-runtime.log").display()
+            ),
+        )
         .spawn()
         .expect("start the isolated WebView2 test process");
     let deadline = Instant::now() + PROCESS_TIMEOUT;
