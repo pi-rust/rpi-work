@@ -180,12 +180,9 @@ impl View {
         view.message_token = Some(view.panel.configure(&view.webview).map_err(setup_error)?);
         view.panel.start_bootstrap_timer().map_err(setup_error)?;
         // SAFETY: The controller and WebView2 events live on the creating GPUI STA.
-        unsafe {
-            view.panel
-                .page
-                .NavigateToString(&HSTRING::from(OUTER_DOCUMENT))
-        }
-        .map_err(setup_error)?;
+        // NavigateToString raises NavigationStarting for a data: URI. Request the
+        // exact trusted origin before installing the static outer shell instead.
+        unsafe { view.panel.page.Navigate(w!("about:blank")) }.map_err(setup_error)?;
         Ok(view)
     }
 
@@ -582,8 +579,9 @@ impl Panel {
         );
         let mount_argument =
             serde_json::to_string(&guarded_html).expect("serialize inspector bootstrap");
+        let shell = serde_json::to_string(OUTER_DOCUMENT).expect("serialize inspector shell");
         let script = format!(
-            "(() => {{ 'use strict'; {TOP_SHIM}\n{BRIDGE}\n window.workInspectorPanelMount({mount_argument}); return true; }})()"
+            "(() => {{ 'use strict'; if (window !== window.top || location.href !== 'about:blank') return false; document.documentElement.innerHTML = {shell}; {TOP_SHIM}\n{BRIDGE}\n window.workInspectorPanelMount({mount_argument}); return true; }})()"
         );
         self.allow_component_navigation.set(true);
         self.stage.set(Stage::Handshake);
