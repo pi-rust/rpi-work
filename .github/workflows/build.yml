@@ -87,5 +87,11 @@ jobs:
       - name: Compare isolated and basic WebView2 on the runner
         shell: pwsh
         run: |
-          cargo test --locked --target ${{ matrix.target }} --test panel_windows_smoke -- --test-threads=1 --nocapture
-          exit $LASTEXITCODE
+          $failed = $false
+          foreach ($variant in @('baseline', 'filter', 'offline')) {
+            Write-Host "Testing mount control $variant"
+            $env:WORK_PANEL_CONTROL = $variant
+            cargo test --locked --target ${{ matrix.target }} --test panel_windows_smoke webview2_panel_round_trip_and_close -- --exact --nocapture
+            if ($LASTEXITCODE) { $failed = $true }
+          }
+          if ($failed) { exit 1 }

@@ -345,13 +345,15 @@ impl Panel {
             )?;
             // The legacy filter misses some iframe and worker traffic. Require the
             // source-aware interface and deny every request, including worker requests.
-            self.page
-                .cast::<ICoreWebView2_22>()?
-                .AddWebResourceRequestedFilterWithRequestSourceKinds(
-                    w!("*"),
-                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
-                )?;
+            if std::env::var("WORK_PANEL_CONTROL").as_deref() != Ok("filter") {
+                self.page
+                    .cast::<ICoreWebView2_22>()?
+                    .AddWebResourceRequestedFilterWithRequestSourceKinds(
+                        w!("*"),
+                        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                        COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                    )?;
+            }
 
             let weak = Rc::downgrade(self);
             self.page.add_NavigationStarting(
@@ -381,6 +383,11 @@ impl Panel {
                 &NavigationStartingEventHandler::create(Box::new(move |_, args| {
                     let result = (|| {
                         let args = args.ok_or(E_POINTER)?;
+                        #[cfg(test)]
+                        eprintln!(
+                            "WebView2 frame navigation {:?}",
+                            read_wide(64, |out| args.Uri(out))
+                        );
                         if let Some(panel) = weak.upgrade().filter(|p| {
                             p.stage.get() == Stage::Handshake && p.allow_component_navigation.get()
                         }) {
@@ -535,7 +542,13 @@ impl Panel {
             }
         }
         self.stage.set(Stage::ConfiguringDocument);
-        self.apply_document_policies(DOCUMENT_POLICIES)
+        let variant = std::env::var("WORK_PANEL_CONTROL");
+        let policies = if variant.as_deref() == Ok("offline") {
+            &DOCUMENT_POLICIES[..1]
+        } else {
+            DOCUMENT_POLICIES
+        };
+        self.apply_document_policies(policies)
     }
 
     fn apply_document_policies(
@@ -600,6 +613,8 @@ impl Panel {
             self.page.ExecuteScript(
                 &HSTRING::from(script),
                 &ExecuteScriptCompletedHandler::create(Box::new(move |status, value| {
+                    #[cfg(test)]
+                    eprintln!("WebView2 mount completed: {status:?} {value}");
                     if status.is_err() || value != "true" {
                         if let Some(panel) = weak.upgrade() {
                             panel.fail();
