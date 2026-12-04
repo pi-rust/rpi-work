@@ -139,14 +139,9 @@ try {
     Click-Text (Read-Screen '04-catalog') 'Plugins'
     Click-Text (Read-Screen '05-grants') 'Revoke Panel Grants'
     Require-Text (Read-Screen '06-revoked') 'Panel grants revoked'
-    [Windows.Forms.SendKeys]::SendWait('{ESC}')
-    Start-Sleep -Seconds 1
-    $current = Read-Screen '07-return'
-    if ($current.Text -match 'Resource Catalog') {
-        $closeX = $windowBounds.Width - 24
-        Click-Screen $closeX 27
-        $current = Read-Screen '08-returned'
-    }
+    Click-Screen ($windowBounds.Width - 35) 58
+    $current = Read-Screen '08-returned'
+    if ($current.Text -match 'Resource Catalog') { throw 'The Settings overlay stayed open' }
     if ($current.Text -notmatch 'View recorded token usage') {
         Click-Text $current 'Token usage'
         Start-Sleep -Seconds 1
