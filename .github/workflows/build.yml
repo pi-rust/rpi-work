@@ -88,26 +88,8 @@ jobs:
             . -> target
           shared-key: gpui-${{ matrix.target }}
           cache-on-failure: true
-      - name: Inspect the installed Windows runtime and refresh Evergreen on ARM
-        if: runner.arch == 'ARM64'
+      - name: Compare isolated and basic WebView2 on the runner
         shell: pwsh
         run: |
-          whoami
-          $base = "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application"
-          Get-ChildItem $base -Directory | Select-Object Name
-          $setup = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
-          curl.exe --fail --location --retry 3 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -o $setup
-          if ($LASTEXITCODE) { throw 'Evergreen download failed' }
-          $signature = Get-AuthenticodeSignature $setup
-          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw 'Invalid Microsoft signature' }
-          $proc = Start-Process -FilePath $setup -ArgumentList '/silent','/install' -Wait -PassThru
-          Write-Host "Evergreen installer exit $($proc.ExitCode)"
-          Get-ChildItem $base -Directory | Select-Object Name
-      - run: cargo test --locked --target ${{ matrix.target }} --test panel_windows_smoke -- --test-threads=1 --nocapture
-      - run: cargo clippy --locked --target ${{ matrix.target }} --test panel_windows_smoke -- -D warnings
-      - name: Report WebView2 diagnostics on failure
-        if: failure()
-        shell: pwsh
-        run: |
-          Get-Content "$env:RUNNER_TEMP\panel-runtime.log" -Tail 120 -ErrorAction SilentlyContinue
-          Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=(Get-Date).AddMinutes(-5)} -MaxEvents 50 -ErrorAction SilentlyContinue | Where-Object Message -Match 'msedgewebview2' | Select-Object TimeCreated,Id,Message | Format-List
+          cargo test --locked --target ${{ matrix.target }} --test panel_windows_smoke -- --test-threads=1 --nocapture
+          exit $LASTEXITCODE

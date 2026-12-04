@@ -51,6 +51,34 @@ fn webview2_panel_bootstrap_failure_notifies_host() {
     );
 }
 
+#[test]
+fn control_runtime_opens_static_child() {
+    run_isolated("control_runtime_opens_static_child", |window| {
+        use windows::core::HSTRING;
+        use wry::{WebContext, WebViewBuilder, WebViewExtWindows};
+        let temp = tempfile::tempdir().unwrap();
+        let mut context = WebContext::new(Some(temp.path().to_owned()));
+        let (send, recv) = mpsc::channel();
+        let view = WebViewBuilder::new_with_web_context(&mut context)
+            .with_incognito(true)
+            .with_visible(false)
+            .with_ipc_handler(move |request| {
+                let _ = send.send(request.body().clone());
+            })
+            .build_as_child(window)
+            .unwrap();
+        view.set_visible(true).unwrap();
+        // SAFETY: The test owns the browser controller and this STA.
+        unsafe {
+            view.webview().NavigateToString(&HSTRING::from(
+                "<script>window.ipc.postMessage('control-ok')</script>",
+            ))
+        }
+        .unwrap();
+        assert_eq!(next_message(&recv, "bare Wry navigation"), "control-ok");
+    });
+}
+
 fn run_isolated(test: &str, scenario: fn(&Window)) {
     if std::env::var(CHILD_TEST).as_deref() == Ok(test) {
         let _sta = Sta::new();
@@ -69,10 +97,7 @@ fn run_isolated(test: &str, scenario: fn(&Window)) {
         .env_remove("WEBVIEW2_USER_DATA_FOLDER")
         .env(
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-            format!(
-                "--enable-logging --log-file=\"{}\"",
-                std::env::temp_dir().join("panel-runtime.log").display()
-            ),
+            "--enable-logging=stderr --v=1",
         )
         .spawn()
         .expect("start the isolated WebView2 test process");
