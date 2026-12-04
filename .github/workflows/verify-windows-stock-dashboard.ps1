@@ -59,11 +59,12 @@ function Click-Screen([int] $x, [int] $y) {
 function Click-Text($capture, $text) {
     $parts = $text.Split(' ')
     foreach ($line in $capture.Lines) {
-        for ($i = 0; $i + $parts.Count -le $line.Words.Count; $i++) {
+        $words = @($line.Words | ForEach-Object { $_ })
+        for ($i = 0; ($i + $parts.Count) -le $words.Count; $i++) {
             $last = $i + $parts.Count - 1
-            if (($line.Words[$i..$last].Text -join ' ') -ieq $text) {
-                $first = $line.Words[$i].BoundingRect
-                $end = $line.Words[$last].BoundingRect
+            if (($words[$i..$last].Text -join ' ') -ieq $text) {
+                $first = $words[$i].BoundingRect
+                $end = $words[$last].BoundingRect
                 Click-Screen (($first.X + $end.X + $end.Width) / 2) ($first.Y + $first.Height / 2)
                 return
             }
