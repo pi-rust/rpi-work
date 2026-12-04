@@ -89,7 +89,7 @@ $seen = Join-Path $env:RPI_WORK_CONFIG_DIR 'changelog-seen'
 New-Item -ItemType Directory -Path $seen -Force | Out-Null
 New-Item -ItemType File -Path (Join-Path $seen '0.1.38') | Out-Null
 '{"locale":"en-US","color":"light","automaticUpdates":false}' | Set-Content -Path (Join-Path $env:RPI_WORK_CONFIG_DIR 'gpui-settings.json') -Encoding ascii
-$app = Start-Process -FilePath (Join-Path $distribution 'desktop/WorkrPi.exe') -ArgumentList '--sample' -PassThru
+$app = Start-Process -FilePath (Join-Path $distribution 'desktop/WorkrPi.exe') -PassThru
 try {
     for ($attempt = 0; $attempt -lt 30 -and !$app.MainWindowHandle; $attempt++) {
         Start-Sleep -Seconds 1
@@ -107,11 +107,20 @@ try {
     $rect = New-Object 'DesktopInput+Rect'
     [void][DesktopInput]::GetWindowRect($window, [ref]$rect)
     Write-Host "Actual workbench bounds $($rect.Left),$($rect.Top) to $($rect.Right),$($rect.Bottom)"
-    Click-Screen 90 50
-    Click-Text (Read-Screen '01-home') 'Token usage'
+    $home = Read-Screen '01-home'
+    for ($attempt = 0; $attempt -lt 30 -and $home.Text -notmatch 'Token usage|Add your first project'; $attempt++) {
+        Start-Sleep -Seconds 3
+        $home = Read-Screen '01-home'
+    }
+    if ($home.Text -notmatch 'Token usage') {
+        Click-Screen 90 50
+        $home = Read-Screen '01-home'
+    }
+    Click-Text $home 'Token usage'
     Start-Sleep -Seconds 9
     $dashboard = Read-Screen '02-dashboard'
     Require-Text $dashboard 'Query usage'
+    Require-Text $dashboard 'No recorded usage'
     $windowBounds = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     Click-Screen 29 ($windowBounds.Bottom - $screen.Top - 33)
     Click-Text (Read-Screen '03-settings') 'Resource Catalog'
