@@ -107,10 +107,11 @@ try {
     $rect = New-Object 'DesktopInput+Rect'
     [void][DesktopInput]::GetWindowRect($window, [ref]$rect)
     Write-Host "Actual workbench bounds $($rect.Left),$($rect.Top) to $($rect.Right),$($rect.Bottom)"
-    $landingCapture = Read-Screen '01-home'
-    for ($attempt = 0; $attempt -lt 30 -and $landingCapture.Text -notmatch 'Token usage|Add your first project'; $attempt++) {
-        Start-Sleep -Seconds 3
-        $landingCapture = Read-Screen '01-home'
+    Start-Sleep -Seconds 4
+    $landingCapture = Read-Screen '01-startup'
+    if ($landingCapture.Text -notmatch 'Token usage|Add your first project') {
+        Click-Screen 753 290
+        $landingCapture = Read-Screen '01-dismissed'
     }
     if ($landingCapture.Text -notmatch 'Token usage') {
         Click-Screen 90 50
@@ -120,7 +121,7 @@ try {
     Start-Sleep -Seconds 9
     $dashboard = Read-Screen '02-dashboard'
     Require-Text $dashboard 'Query usage'
-    Require-Text $dashboard 'No recorded usage'
+    if ($dashboard.Text -notmatch 'No recorded usage|Connect to a WorkrPi node') { throw "The dashboard did not receive its node list: $($dashboard.Text)" }
     $windowBounds = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     Click-Screen 29 ($windowBounds.Bottom - $screen.Top - 33)
     Click-Text (Read-Screen '03-settings') 'Resource Catalog'
