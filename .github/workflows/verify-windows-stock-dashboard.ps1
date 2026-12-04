@@ -107,12 +107,13 @@ try {
     $rect = New-Object 'DesktopInput+Rect'
     [void][DesktopInput]::GetWindowRect($window, [ref]$rect)
     Write-Host "Actual workbench bounds $($rect.Left),$($rect.Top) to $($rect.Right),$($rect.Bottom)"
+    Click-Screen 90 50
     Click-Text (Read-Screen '01-home') 'Token usage'
     Start-Sleep -Seconds 9
     $dashboard = Read-Screen '02-dashboard'
     Require-Text $dashboard 'Query usage'
     $windowBounds = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-    Click-Screen 23 ($windowBounds.Bottom - $screen.Top - 24)
+    Click-Screen 29 ($windowBounds.Bottom - $screen.Top - 33)
     Click-Text (Read-Screen '03-settings') 'Resource Catalog'
     Click-Text (Read-Screen '04-catalog') 'Plugins'
     Click-Text (Read-Screen '05-grants') 'Revoke Panel Grants'
