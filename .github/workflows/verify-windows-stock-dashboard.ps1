@@ -7,7 +7,9 @@ public static class DesktopInput {
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int command);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
-    [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr window, int x, int y, int w, int h, bool repaint);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
 }
@@ -87,7 +89,7 @@ $seen = Join-Path $env:RPI_WORK_CONFIG_DIR 'changelog-seen'
 New-Item -ItemType Directory -Path $seen -Force | Out-Null
 New-Item -ItemType File -Path (Join-Path $seen '0.1.38') | Out-Null
 '{"locale":"en-US","color":"light","automaticUpdates":false}' | Set-Content -Path (Join-Path $env:RPI_WORK_CONFIG_DIR 'gpui-settings.json') -Encoding ascii
-$app = Start-Process -FilePath (Join-Path $distribution 'desktop/WorkrPi.exe') -PassThru
+$app = Start-Process -FilePath (Join-Path $distribution 'desktop/WorkrPi.exe') -ArgumentList '--sample' -PassThru
 try {
     for ($attempt = 0; $attempt -lt 30 -and !$app.MainWindowHandle; $attempt++) {
         Start-Sleep -Seconds 1
@@ -95,9 +97,16 @@ try {
     }
     if (!$app.MainWindowHandle) { throw 'WorkrPi window never appeared' }
     $windowBounds = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-    [void][DesktopInput]::MoveWindow($app.MainWindowHandle, $windowBounds.Left, $windowBounds.Top, $windowBounds.Width, $windowBounds.Height, $true)
-    [void][DesktopInput]::SetForegroundWindow($app.MainWindowHandle)
     Start-Sleep -Seconds 3
+    $app.Refresh()
+    $window = $app.MainWindowHandle
+    Write-Host "Move WorkrPi window $window with desktop bounds $windowBounds"
+    if (![DesktopInput]::SetWindowPos($window, [IntPtr]::Zero, $windowBounds.Left, $windowBounds.Top, $windowBounds.Width, $windowBounds.Height, 0x0040)) { throw 'Could not resize the workbench window' }
+    [void][DesktopInput]::SetForegroundWindow($window)
+    Start-Sleep -Seconds 2
+    $rect = New-Object 'DesktopInput+Rect'
+    [void][DesktopInput]::GetWindowRect($window, [ref]$rect)
+    Write-Host "Actual workbench bounds $($rect.Left),$($rect.Top) to $($rect.Right),$($rect.Bottom)"
     Click-Text (Read-Screen '01-home') 'Token usage'
     Start-Sleep -Seconds 9
     $dashboard = Read-Screen '02-dashboard'
