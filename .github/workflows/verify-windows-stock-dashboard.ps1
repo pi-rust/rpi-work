@@ -7,6 +7,7 @@ public static class DesktopInput {
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int command);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr window, int x, int y, int w, int h, bool repaint);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
 }
@@ -82,6 +83,10 @@ $cli = (Get-ChildItem (Join-Path $distribution 'cli') -Filter 'rpi-work.exe' -Re
 $env:RPI_WORK_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'isolated-dashboard-config'
 & $cli install (Resolve-Path 'examples/work-plugin-token-usage/token-usage-1.0.1.tar').Path --grant-panel desktop.usageNodes --grant-panel desktop.queryUsage
 if ($LASTEXITCODE) { throw 'Dashboard installation failed' }
+$seen = Join-Path $env:RPI_WORK_CONFIG_DIR 'changelog-seen'
+New-Item -ItemType Directory -Path $seen -Force | Out-Null
+New-Item -ItemType File -Path (Join-Path $seen '0.1.38') | Out-Null
+'{"locale":"en-US","color":"light","automaticUpdates":false}' | Set-Content -Path (Join-Path $env:RPI_WORK_CONFIG_DIR 'gpui-settings.json') -Encoding ascii
 $app = Start-Process -FilePath (Join-Path $distribution 'desktop/WorkrPi.exe') -PassThru
 try {
     for ($attempt = 0; $attempt -lt 30 -and !$app.MainWindowHandle; $attempt++) {
@@ -89,7 +94,8 @@ try {
         $app.Refresh()
     }
     if (!$app.MainWindowHandle) { throw 'WorkrPi window never appeared' }
-    [void][DesktopInput]::ShowWindowAsync($app.MainWindowHandle, 3)
+    $windowBounds = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    [void][DesktopInput]::MoveWindow($app.MainWindowHandle, $windowBounds.Left, $windowBounds.Top, $windowBounds.Width, $windowBounds.Height, $true)
     [void][DesktopInput]::SetForegroundWindow($app.MainWindowHandle)
     Start-Sleep -Seconds 3
     Click-Text (Read-Screen '01-home') 'Token usage'
