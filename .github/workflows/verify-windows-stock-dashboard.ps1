@@ -1,0 +1,122 @@
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms, System.Runtime.WindowsRuntime
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class DesktopInput {
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int command);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+}
+'@
+[void][DesktopInput]::SetProcessDPIAware()
+[void][Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
+[void][Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
+[void][Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
+$ocr = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+if (!$ocr) { throw 'Windows OCR engine is unavailable' }
+$asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
+    $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+} | Select-Object -First 1
+function Wait-WinRt($operation, [Type] $type) {
+    $task = $asTask.MakeGenericMethod($type).Invoke($null, @($operation))
+    $task.GetAwaiter().GetResult()
+}
+$evidence = Join-Path $env:RUNNER_TEMP 'dashboard-evidence'
+New-Item -ItemType Directory -Path $evidence | Out-Null
+$screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+Write-Host "Display $($screen.Width)x$($screen.Height)"
+function Read-Screen($label) {
+    $file = Join-Path $evidence "$label.png"
+    $bitmap = [Drawing.Bitmap]::new($screen.Width, $screen.Height)
+    $graphics = [Drawing.Graphics]::FromImage($bitmap)
+    try {
+        $graphics.CopyFromScreen($screen.Left, $screen.Top, 0, 0, $bitmap.Size)
+        $bitmap.Save($file, [Drawing.Imaging.ImageFormat]::Png)
+    } finally {
+        $graphics.Dispose()
+        $bitmap.Dispose()
+    }
+    $storage = Wait-WinRt ([Windows.Storage.StorageFile]::GetFileFromPathAsync($file)) ([Windows.Storage.StorageFile])
+    $stream = Wait-WinRt ($storage.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+    try {
+        $decoder = Wait-WinRt ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+        $decoded = Wait-WinRt ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+        try { Wait-WinRt ($ocr.RecognizeAsync($decoded)) ([Windows.Media.Ocr.OcrResult]) }
+        finally { $decoded.Dispose() }
+    } finally { $stream.Dispose() }
+}
+function Click-Screen([int] $x, [int] $y) {
+    [void][DesktopInput]::SetCursorPos(($screen.Left + $x), ($screen.Top + $y))
+    Start-Sleep -Milliseconds 200
+    [DesktopInput]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+    [DesktopInput]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 800
+}
+function Click-Text($capture, $text) {
+    $parts = $text.Split(' ')
+    foreach ($line in $capture.Lines) {
+        for ($i = 0; $i + $parts.Count -le $line.Words.Count; $i++) {
+            $last = $i + $parts.Count - 1
+            if (($line.Words[$i..$last].Text -join ' ') -ieq $text) {
+                $first = $line.Words[$i].BoundingRect
+                $end = $line.Words[$last].BoundingRect
+                Click-Screen (($first.X + $end.X + $end.Width) / 2) ($first.Y + $first.Height / 2)
+                return
+            }
+        }
+    }
+    throw "Missing control '$text' in '$($capture.Text)'"
+}
+function Require-Text($capture, $text) {
+    if ($capture.Text -notmatch [Regex]::Escape($text)) { throw "Missing '$text' in '$($capture.Text)'" }
+}
+$distribution = Join-Path $env:RUNNER_TEMP 'distribution'
+Expand-Archive (Join-Path $distribution 'WorkrPi.zip') (Join-Path $distribution 'desktop')
+Expand-Archive (Join-Path $distribution 'rpi-work-cli-windows-x64.zip') (Join-Path $distribution 'cli')
+$cli = (Get-ChildItem (Join-Path $distribution 'cli') -Filter 'rpi-work.exe' -Recurse | Select-Object -First 1).FullName
+$env:RPI_WORK_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'isolated-dashboard-config'
+& $cli install (Resolve-Path 'examples/work-plugin-token-usage/token-usage-1.0.1.tar').Path --grant-panel desktop.usageNodes --grant-panel desktop.queryUsage
+if ($LASTEXITCODE) { throw 'Dashboard installation failed' }
+$app = Start-Process -FilePath (Join-Path $distribution 'desktop/WorkrPi.exe') -PassThru
+try {
+    for ($attempt = 0; $attempt -lt 30 -and !$app.MainWindowHandle; $attempt++) {
+        Start-Sleep -Seconds 1
+        $app.Refresh()
+    }
+    if (!$app.MainWindowHandle) { throw 'WorkrPi window never appeared' }
+    [void][DesktopInput]::ShowWindowAsync($app.MainWindowHandle, 3)
+    [void][DesktopInput]::SetForegroundWindow($app.MainWindowHandle)
+    Start-Sleep -Seconds 3
+    Click-Text (Read-Screen '01-home') 'Token usage'
+    Start-Sleep -Seconds 9
+    $dashboard = Read-Screen '02-dashboard'
+    Require-Text $dashboard 'Query usage'
+    $windowBounds = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    Click-Screen 23 ($windowBounds.Bottom - $screen.Top - 24)
+    Click-Text (Read-Screen '03-settings') 'Resource Catalog'
+    Click-Text (Read-Screen '04-catalog') 'Plugins'
+    Click-Text (Read-Screen '05-grants') 'Revoke Panel Grants'
+    Require-Text (Read-Screen '06-revoked') 'Panel grants revoked'
+    [Windows.Forms.SendKeys]::SendWait('{ESC}')
+    Start-Sleep -Seconds 1
+    $current = Read-Screen '07-return'
+    if ($current.Text -match 'Resource Catalog') {
+        $closeX = $windowBounds.Width - 24
+        Click-Screen $closeX 27
+        $current = Read-Screen '08-returned'
+    }
+    if ($current.Text -notmatch 'View recorded token usage') {
+        Click-Text $current 'Token usage'
+        Start-Sleep -Seconds 1
+    }
+    $fallback = Read-Screen '09-text-fallback'
+    Require-Text $fallback 'View recorded token usage'
+    if ($fallback.Text -match 'Query usage') { throw 'The interactive dashboard is still visible after revocation' }
+    Write-Host 'Stock WorkrPi displayed the interactive dashboard and the revoked text fallback.'
+} finally {
+    Stop-Process -Id $app.Id -ErrorAction SilentlyContinue
+}
