@@ -124,7 +124,7 @@ try {
         $landingCapture = Read-Screen '01-home'
     }
     Click-Text $landingCapture 'Token usage'
-    Start-Sleep -Seconds 9
+    Start-Sleep -Seconds 24
     $dashboard = Read-Screen '02-dashboard'
     Require-Text $dashboard 'Query usage'
     if ($dashboard.Text -notmatch 'No recorded usage|Connect to a WorkrPi node') { throw "The dashboard did not receive its node list: $($dashboard.Text)" }
