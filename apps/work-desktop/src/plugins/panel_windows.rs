@@ -380,9 +380,13 @@ impl Panel {
                         if let Some(panel) =
                             weak.upgrade().filter(|p| p.stage.get() == Stage::Entry)
                         {
-                            if read_wide(panel.entry.len(), |out| args.Uri(out))?.as_deref()
-                                == Some(panel.entry.as_str())
-                            {
+                            let source = read_wide(panel.entry.len(), |out| args.Uri(out))?;
+                            #[cfg(test)]
+                            eprintln!(
+                                "WebView2 initial URI match {}: {source:?}",
+                                source.as_deref() == Some(panel.entry.as_str())
+                            );
+                            if source.as_deref() == Some(panel.entry.as_str()) {
                                 let mut id = 0;
                                 args.NavigationId(&mut id)?;
                                 panel.stage.set(Stage::Loading(id));
@@ -546,10 +550,18 @@ impl Panel {
             }
             let mut success = BOOL::default();
             args.IsSuccess(&mut success)?;
-            if !success.as_bool()
-                || read_wide(self.entry.len(), |out| self.page.Source(out))?.as_deref()
-                    != Some(self.entry.as_str())
+            let source = read_wide(self.entry.len(), |out| self.page.Source(out))?;
+            #[cfg(test)]
             {
+                let mut code = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                let _ = args.WebErrorStatus(&mut code);
+                eprintln!(
+                    "WebView2 document loaded {} error {} source {source:?}",
+                    success.as_bool(),
+                    code.0
+                );
+            }
+            if !success.as_bool() || source.as_deref() != Some(self.entry.as_str()) {
                 self.fail();
                 return Ok(());
             }
@@ -611,6 +623,8 @@ impl Panel {
             self.page.ExecuteScript(
                 &HSTRING::from(script),
                 &ExecuteScriptCompletedHandler::create(Box::new(move |status, value| {
+                    #[cfg(test)]
+                    eprintln!("WebView2 mount returned {status:?} {value}");
                     if status.is_err() || value != "true" {
                         if let Some(panel) = weak.upgrade() {
                             panel.fail();
@@ -717,6 +731,10 @@ unsafe extern "system" fn bootstrap_timeout(_: HWND, _: u32, id: usize, _: u32) 
 }
 
 fn enforce(panel: Option<Rc<Panel>>, result: ComResult<()>) -> ComResult<()> {
+    #[cfg(test)]
+    if let Err(error) = &result {
+        eprintln!("WebView2 callback failed: {error}");
+    }
     if result.is_err() {
         if let Some(panel) = panel {
             panel.fail();
