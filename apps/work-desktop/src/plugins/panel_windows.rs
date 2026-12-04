@@ -345,7 +345,7 @@ impl Panel {
             )?;
             // The legacy filter misses some iframe and worker traffic. Require the
             // source-aware interface and deny every request, including worker requests.
-            if std::env::var("WORK_PANEL_CONTROL").as_deref() != Ok("filter") {
+            if !cfg!(test) || std::env::var("WORK_PANEL_CONTROL").as_deref() != Ok("filter") {
                 self.page
                     .cast::<ICoreWebView2_22>()?
                     .AddWebResourceRequestedFilterWithRequestSourceKinds(
@@ -542,11 +542,15 @@ impl Panel {
             }
         }
         self.stage.set(Stage::ConfiguringDocument);
-        let variant = std::env::var("WORK_PANEL_CONTROL");
-        let policies = if variant.as_deref() == Ok("offline") {
-            &DOCUMENT_POLICIES[..1]
+        let variant = if cfg!(test) {
+            std::env::var("WORK_PANEL_CONTROL").ok()
         } else {
-            DOCUMENT_POLICIES
+            None
+        };
+        let policies = match variant.as_deref() {
+            Some("file-picker") => &DOCUMENT_POLICIES[1..],
+            Some("both-cdp") => &[],
+            _ => DOCUMENT_POLICIES,
         };
         self.apply_document_policies(policies)
     }
@@ -597,6 +601,14 @@ impl Panel {
         let guarded_html = format!(
             "<script>(() => {{ 'use strict'; {FRAME_GUARD}\n document.write({html_literal}); }})();</script>"
         );
+        #[cfg(test)]
+        let guarded_html = if std::env::var("WORK_PANEL_CONTROL").as_deref() == Ok("minimal-frame")
+        {
+            "<script>parent.postMessage({type:'rpi-component-ready', protocol:1}, '*')</script>"
+                .to_owned()
+        } else {
+            guarded_html
+        };
         let mount_argument =
             serde_json::to_string(&guarded_html).expect("serialize inspector bootstrap");
         let shell = serde_json::to_string(OUTER_DOCUMENT).expect("serialize inspector shell");

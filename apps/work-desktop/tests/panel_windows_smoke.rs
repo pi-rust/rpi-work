@@ -154,6 +154,47 @@ fn control_policy(window: &Window, method: windows::core::PCWSTR, args: windows:
     }
 }
 
+#[test]
+fn control_sandboxed_frame() {
+    run_isolated("control_sandboxed_frame", |window| {
+        use webview2_com::ExecuteScriptCompletedHandler;
+        use windows::core::HSTRING;
+        use wry::{WebContext, WebViewBuilder, WebViewExtWindows};
+        let temp = tempfile::tempdir().unwrap();
+        let mut context = WebContext::new(Some(temp.path().to_owned()));
+        let (send, recv) = mpsc::channel();
+        let view = WebViewBuilder::new_with_web_context(&mut context)
+            .with_incognito(true)
+            .with_ipc_handler(move |request| {
+                let _ = send.send(request.body().clone());
+            })
+            .with_url("about:blank")
+            .build_as_child(window)
+            .unwrap();
+        let arg = HSTRING::from(
+            r#"(() => {
+            const frame = document.createElement('iframe');
+            frame.sandbox = 'allow-scripts';
+            window.addEventListener('message', event => window.ipc.postMessage(event.origin + ':' + event.data));
+            frame.srcdoc = '<script>parent.postMessage("iframe-ok", "*")</script>';
+            document.body.append(frame);
+        })()"#,
+        );
+        // SAFETY: The test owns its controller and STA.
+        unsafe {
+            view.webview().ExecuteScript(
+                &arg,
+                &ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(()))),
+            )
+        }
+        .unwrap();
+        assert_eq!(
+            next_message(&recv, "minimal sandboxed iframe"),
+            "null:iframe-ok"
+        );
+    });
+}
+
 fn run_isolated(test: &str, scenario: fn(&Window)) {
     if std::env::var(CHILD_TEST).as_deref() == Ok(test) {
         let _sta = Sta::new();
