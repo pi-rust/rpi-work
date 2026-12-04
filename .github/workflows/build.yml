@@ -54,8 +54,6 @@ jobs:
           name: windows-dashboard-candidate
           path: ${{ runner.temp }}/distribution/desktop/WorkrPi.exe
       - name: Verify visible dashboard and text fallback
-        env:
-          GPUI_DISABLE_DIRECT_COMPOSITION: '1'
         shell: powershell
         run: . .github/workflows/verify-windows-stock-dashboard.ps1
       - uses: actions/upload-artifact@v7

@@ -130,7 +130,12 @@ try {
     if ($dashboard.Text -notmatch 'No recorded usage|Connect to a WorkrPi node') { throw "The dashboard did not receive its node list: $($dashboard.Text)" }
     $windowBounds = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     Click-Screen 29 ($windowBounds.Bottom - $screen.Top - 33)
-    Click-Text (Read-Screen '03-settings') 'Resource Catalog'
+    $settings = Read-Screen '03-settings'
+    if ($settings.Text -notmatch 'Resource Catalog') {
+        Click-Screen 29 ($windowBounds.Bottom - $screen.Top - 33)
+        $settings = Read-Screen '03-settings-open'
+    }
+    Click-Text $settings 'Resource Catalog'
     Click-Text (Read-Screen '04-catalog') 'Plugins'
     Click-Text (Read-Screen '05-grants') 'Revoke Panel Grants'
     Require-Text (Read-Screen '06-revoked') 'Panel grants revoked'
