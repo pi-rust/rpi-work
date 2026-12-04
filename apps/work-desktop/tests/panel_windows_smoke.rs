@@ -67,8 +67,7 @@ fn run_isolated(test: &str, scenario: fn(&Window)) {
         .env("TMP", temp.path())
         .env("RPI_WORK_CONFIG_DIR", temp.path().join("config"))
         .env_remove("WEBVIEW2_USER_DATA_FOLDER")
-        // WebView2 appends this switch to the production browser arguments.
-        .env("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--disable-gpu")
+        .env_remove("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
         .spawn()
         .expect("start the isolated WebView2 test process");
     let deadline = Instant::now() + PROCESS_TIMEOUT;
@@ -230,10 +229,13 @@ fn mount_panel(window: &Window, view: &View) -> HWND {
     view.mount(
         window,
         Bounds {
-            origin: Point { x: 10.0, y: 15.0 },
+            origin: Point {
+                x: Pixels(10.0),
+                y: Pixels(15.0),
+            },
             size: Size {
-                width: 240.0,
-                height: 160.0,
+                width: Pixels(240.0),
+                height: Pixels(160.0),
             },
         },
     );
@@ -369,7 +371,13 @@ impl Drop for Window {
     }
 }
 
-type Pixels = f32;
+struct Pixels(f32);
+
+impl From<Pixels> for f32 {
+    fn from(value: Pixels) -> Self {
+        value.0
+    }
+}
 
 struct Bounds<T> {
     origin: Point<T>,

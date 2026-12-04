@@ -34,7 +34,7 @@ const MAX_OUTBOUND: usize = 64 * 1024 + 512;
 const MAX_PENDING: usize = 8;
 const ENTRY: &str = "about:blank";
 const COMPONENT: &str = "about:srcdoc";
-const OUTER_DOCUMENT: &str = "<!doctype html><meta charset='utf-8'>\
+const OUTER_DOCUMENT: &str = "<meta charset='utf-8'>\
     <meta name='referrer' content='no-referrer'>\
     <meta http-equiv='x-dns-prefetch-control' content='off'>\
     <style>html,body{margin:0;width:100%;height:100%;overflow:hidden}\
@@ -101,7 +101,7 @@ const FRAME_GUARD: &str = r#"
     }
 "#;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Entry,
     Loading(u64),
@@ -180,8 +180,8 @@ impl View {
         view.message_token = Some(view.panel.configure(&view.webview).map_err(setup_error)?);
         view.panel.start_bootstrap_timer().map_err(setup_error)?;
         // SAFETY: The controller and WebView2 events live on the creating GPUI STA.
-        // NavigateToString raises NavigationStarting for a data: URI. Request the
-        // exact trusted origin before installing the static outer shell instead.
+        // NavigateToString reports a data: URI. Navigate explicitly so the
+        // initial navigation and every host message have the verified source.
         unsafe { view.panel.page.Navigate(w!("about:blank")) }.map_err(setup_error)?;
         Ok(view)
     }
@@ -361,13 +361,6 @@ impl Panel {
                         if let Some(panel) =
                             weak.upgrade().filter(|p| p.stage.get() == Stage::Entry)
                         {
-                            #[cfg(test)]
-                            eprintln!(
-                                "entry starts {:?}",
-                                read_wide(2048, |out| args.Uri(out))?
-                                    .as_deref()
-                                    .map(|v| v.split(':').next().unwrap_or(""))
-                            );
                             if read_wide(ENTRY.len(), |out| args.Uri(out))?.as_deref()
                                 == Some(ENTRY)
                             {
@@ -391,12 +384,6 @@ impl Panel {
                         if let Some(panel) = weak.upgrade().filter(|p| {
                             p.stage.get() == Stage::Handshake && p.allow_component_navigation.get()
                         }) {
-                            #[cfg(test)]
-                            eprintln!(
-                                "frame URI matches srcdoc: {}",
-                                read_wide(COMPONENT.len(), |out| args.Uri(out))?.as_deref()
-                                    == Some(COMPONENT)
-                            );
                             if read_wide(COMPONENT.len(), |out| args.Uri(out))?.as_deref()
                                 == Some(COMPONENT)
                             {
@@ -473,7 +460,22 @@ impl Panel {
             )?;
             let weak = Rc::downgrade(self);
             self.page.add_ProcessFailed(
-                &ProcessFailedEventHandler::create(Box::new(move |_, _| {
+                &ProcessFailedEventHandler::create(Box::new(move |_, _args| {
+                    #[cfg(test)]
+                    if let Some(args) = _args {
+                        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                        let _ = args.ProcessFailedKind(&mut kind);
+                        let mut reason = COREWEBVIEW2_PROCESS_FAILED_REASON::default();
+                        let mut code = 0;
+                        if let Ok(details) = args.cast::<ICoreWebView2ProcessFailedEventArgs2>() {
+                            let _ = details.Reason(&mut reason);
+                            let _ = details.ExitCode(&mut code);
+                        }
+                        eprintln!(
+                            "WebView2 process failure kind {}, reason {}, exit {code:#x}",
+                            kind.0, reason.0
+                        );
+                    }
                     if let Some(panel) = weak.upgrade() {
                         panel.fail();
                     }
@@ -532,8 +534,6 @@ impl Panel {
                 return Ok(());
             }
         }
-        #[cfg(test)]
-        eprintln!("main document verified");
         self.stage.set(Stage::ConfiguringDocument);
         self.apply_document_policies(DOCUMENT_POLICIES)
     }
@@ -591,11 +591,6 @@ impl Panel {
             self.page.ExecuteScript(
                 &HSTRING::from(script),
                 &ExecuteScriptCompletedHandler::create(Box::new(move |status, value| {
-                    #[cfg(test)]
-                    eprintln!(
-                        "mount script succeeded: {}",
-                        status.is_ok() && value == "true"
-                    );
                     if status.is_err() || value != "true" {
                         if let Some(panel) = weak.upgrade() {
                             panel.fail();
@@ -631,12 +626,6 @@ impl Panel {
             return;
         };
         if self.stage.get() == Stage::Handshake {
-            #[cfg(test)]
-            eprintln!(
-                "ready {}, frame navigation pending {}",
-                message == "ready",
-                self.allow_component_navigation.get()
-            );
             if message == "ready" && !self.allow_component_navigation.get() {
                 self.stage.set(Stage::Ready);
                 self.stop_bootstrap_timer();
@@ -690,14 +679,7 @@ impl Panel {
         true
     }
 
-    #[track_caller]
     fn fail(&self) {
-        #[cfg(test)]
-        eprintln!(
-            "WebView2 failure {:?} at {}",
-            self.stage.get(),
-            std::panic::Location::caller()
-        );
         if self.revoke() {
             // SAFETY: Close on the owning STA and release the renderer before
             // the host is notified. Wry also closes its controller on drop.
