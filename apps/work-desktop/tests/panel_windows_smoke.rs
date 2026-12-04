@@ -79,6 +79,81 @@ fn control_runtime_opens_static_child() {
     });
 }
 
+#[test]
+fn control_file_picker_policy() {
+    run_isolated("control_file_picker_policy", |window| {
+        control_policy(
+            window,
+            w!("Page.setInterceptFileChooserDialog"),
+            w!(r#"{"enabled":true}"#),
+        );
+    });
+}
+
+#[test]
+fn control_network_policy() {
+    run_isolated("control_network_policy", |window| {
+        control_policy(
+            window,
+            w!("Network.emulateNetworkConditions"),
+            w!(r#"{"offline":true,"latency":0,"downloadThroughput":0,"uploadThroughput":0}"#),
+        );
+    });
+}
+
+fn control_policy(window: &Window, method: windows::core::PCWSTR, args: windows::core::PCWSTR) {
+    use webview2_com::{
+        CallDevToolsProtocolMethodCompletedHandler, ExecuteScriptCompletedHandler,
+        NavigationCompletedEventHandler,
+    };
+    use windows::core::HSTRING;
+    use wry::{WebContext, WebViewBuilder, WebViewExtWindows};
+    let temp = tempfile::tempdir().unwrap();
+    let mut context = WebContext::new(Some(temp.path().to_owned()));
+    let view = WebViewBuilder::new_with_web_context(&mut context)
+        .with_incognito(true)
+        .build_as_child(window)
+        .unwrap();
+    let (send, recv) = mpsc::channel();
+    let page = view.webview();
+    let navigation = send.clone();
+    let mut token = 0;
+    // SAFETY: This test owns the controller and the STA.
+    unsafe {
+        page.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+                let _ = navigation.send("loaded".to_owned());
+                Ok(())
+            })),
+            &mut token,
+        )
+        .unwrap();
+        page.Navigate(w!("about:blank")).unwrap();
+        assert_eq!(next_message(&recv, "blank document"), "loaded");
+        page.remove_NavigationCompleted(token).unwrap();
+        let policy = send.clone();
+        page.CallDevToolsProtocolMethod(
+            method,
+            args,
+            &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |status, _| {
+                let _ = policy.send(format!("{status:?}"));
+                Ok(())
+            })),
+        )
+        .unwrap();
+        assert_eq!(next_message(&recv, "policy result"), "Ok(())");
+        page.ExecuteScript(
+            &HSTRING::from("1 + 1"),
+            &ExecuteScriptCompletedHandler::create(Box::new(move |status, result| {
+                let _ = send.send(format!("{status:?} {result}"));
+                Ok(())
+            })),
+        )
+        .unwrap();
+        assert_eq!(next_message(&recv, "script result"), "Ok(()) 2");
+    }
+}
+
 fn run_isolated(test: &str, scenario: fn(&Window)) {
     if std::env::var(CHILD_TEST).as_deref() == Ok(test) {
         let _sta = Sta::new();

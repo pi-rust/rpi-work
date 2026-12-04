@@ -545,6 +545,11 @@ impl Panel {
         let Some((&(method, parameters), remaining)) = policies.split_first() else {
             return self.load_component();
         };
+        #[cfg(test)]
+        eprintln!(
+            "Applying WebView2 document policy with {} remaining",
+            remaining.len()
+        );
         let weak = Rc::downgrade(self);
         // SAFETY: Only the verified top document exists, and the call and completion
         // run on the owning STA. A failed command leaves the component unloaded.
@@ -557,6 +562,8 @@ impl Panel {
                         .upgrade()
                         .filter(|p| p.stage.get() == Stage::ConfiguringDocument)
                     {
+                        #[cfg(test)]
+                        eprintln!("WebView2 document policy completed: {status:?}");
                         let result = status.and_then(|()| panel.apply_document_policies(remaining));
                         enforce(Some(panel), result)?;
                     }
@@ -583,6 +590,8 @@ impl Panel {
         let script = format!(
             "(() => {{ 'use strict'; if (window !== window.top || location.href !== 'about:blank') return false; document.documentElement.innerHTML = {shell}; {TOP_SHIM}\n{BRIDGE}\n window.workInspectorPanelMount({mount_argument}); return true; }})()"
         );
+        #[cfg(test)]
+        eprintln!("Mounting WebView2 component");
         self.allow_component_navigation.set(true);
         self.stage.set(Stage::Handshake);
         let weak = Rc::downgrade(self);
