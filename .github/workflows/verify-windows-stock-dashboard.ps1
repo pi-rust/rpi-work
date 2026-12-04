@@ -33,6 +33,10 @@ New-Item -ItemType Directory -Path $evidence | Out-Null
 $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
 Write-Host "Display $($screen.Width)x$($screen.Height)"
 function Read-Screen($label) {
+    if ($null -ne $app) {
+        $app.Refresh()
+        if ($app.HasExited) { throw "WorkrPi exited with code $($app.ExitCode) before capture $label" }
+    }
     $file = Join-Path $evidence "$label.png"
     $bitmap = [Drawing.Bitmap]::new($screen.Width, $screen.Height)
     $graphics = [Drawing.Graphics]::FromImage($bitmap)
@@ -89,7 +93,10 @@ $seen = Join-Path $env:RPI_WORK_CONFIG_DIR 'changelog-seen'
 New-Item -ItemType Directory -Path $seen -Force | Out-Null
 New-Item -ItemType File -Path (Join-Path $seen '0.1.38') | Out-Null
 '{"locale":"en-US","color":"light","automaticUpdates":false}' | Set-Content -Path (Join-Path $env:RPI_WORK_CONFIG_DIR 'gpui-settings.json') -Encoding ascii
-$app = Start-Process -FilePath (Join-Path $distribution 'desktop/WorkrPi.exe') -PassThru
+$env:RUST_BACKTRACE = '1'
+$stderr = Join-Path $env:RUNNER_TEMP 'workrpi-stderr.log'
+$stdout = Join-Path $env:RUNNER_TEMP 'workrpi-stdout.log'
+$app = Start-Process -FilePath (Join-Path $distribution 'desktop/WorkrPi.exe') -RedirectStandardError $stderr -RedirectStandardOutput $stdout -PassThru
 try {
     for ($attempt = 0; $attempt -lt 30 -and !$app.MainWindowHandle; $attempt++) {
         Start-Sleep -Seconds 1
@@ -146,4 +153,7 @@ try {
     Write-Host 'Stock WorkrPi displayed the interactive dashboard and the revoked text fallback.'
 } finally {
     Stop-Process -Id $app.Id -ErrorAction SilentlyContinue
+    Get-Content $stderr -Tail 100
+    Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-3); Id=1000,1001} -ErrorAction SilentlyContinue |
+        Where-Object Message -Match 'WorkrPi.exe' | Select-Object Id,Message | Format-List
 }
