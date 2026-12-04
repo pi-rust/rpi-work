@@ -87,12 +87,12 @@ jobs:
       - name: Compare isolated and basic WebView2 on the runner
         shell: pwsh
         run: |
-          cargo test --locked --target ${{ matrix.target }} --test panel_windows_smoke control_sandboxed_frame -- --exact --nocapture
-          $failed = $LASTEXITCODE -ne 0
-          foreach ($variant in @('baseline', 'file-picker', 'both-cdp', 'minimal-frame')) {
-            Write-Host "Testing mount control $variant"
+          $failed = $false
+          foreach ($variant in @('sandboxed', 'plain', 'data-frame', 'data-document', 'jitless')) {
+            Write-Host "Testing minimal frame control $variant"
             $env:WORK_PANEL_CONTROL = $variant
-            cargo test --locked --target ${{ matrix.target }} --test panel_windows_smoke webview2_panel_round_trip_and_close -- --exact --nocapture
+            if ($variant -eq 'jitless') { $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--js-flags=--jitless' }
+            cargo test --locked --target ${{ matrix.target }} --test panel_windows_smoke control_sandboxed_frame -- --exact --nocapture
             if ($LASTEXITCODE) { $failed = $true }
           }
           if ($failed) { exit 1 }

@@ -157,41 +157,86 @@ fn control_policy(window: &Window, method: windows::core::PCWSTR, args: windows:
 #[test]
 fn control_sandboxed_frame() {
     run_isolated("control_sandboxed_frame", |window| {
-        use webview2_com::ExecuteScriptCompletedHandler;
+        use webview2_com::{
+            ExecuteScriptCompletedHandler, NavigationCompletedEventHandler,
+            ProcessFailedEventHandler,
+        };
         use windows::core::HSTRING;
         use wry::{WebContext, WebViewBuilder, WebViewExtWindows};
         let temp = tempfile::tempdir().unwrap();
         let mut context = WebContext::new(Some(temp.path().to_owned()));
         let (send, recv) = mpsc::channel();
+        let ipc = send.clone();
         let view = WebViewBuilder::new_with_web_context(&mut context)
             .with_incognito(true)
             .with_ipc_handler(move |request| {
-                let _ = send.send(request.body().clone());
+                let _ = ipc.send(request.body().clone());
             })
-            .with_url("about:blank")
             .build_as_child(window)
             .unwrap();
-        let arg = HSTRING::from(
-            r#"(() => {
+        let page = view.webview();
+        let mode = std::env::var("WORK_PANEL_CONTROL").unwrap_or_default();
+        let sandbox = if mode == "plain" {
+            ""
+        } else {
+            "frame.sandbox = 'allow-scripts';"
+        };
+        let markup = r#"<script>parent.postMessage("iframe-ok", "*")</script>"#;
+        let src = if mode == "data-frame" {
+            "frame.src = 'data:text/html,%3Cscript%3Eparent.postMessage(%22iframe-ok%22%2C%20%22*%22)%3C%2Fscript%3E';".to_owned()
+        } else {
+            format!("frame.srcdoc = {};", serde_json::to_string(markup).unwrap())
+        };
+        let arg = HSTRING::from(format!(
+            r#"(() => {{
             const frame = document.createElement('iframe');
-            frame.sandbox = 'allow-scripts';
+            {sandbox}
             window.addEventListener('message', event => window.ipc.postMessage(event.origin + ':' + event.data));
-            frame.srcdoc = '<script>parent.postMessage("iframe-ok", "*")</script>';
+            {src}
             document.body.append(frame);
-        })()"#,
-        );
+            return true;
+        }})()"#
+        ));
+        let navigation = send.clone();
+        let failure = send.clone();
+        let mut nav_token = 0;
+        let mut failure_token = 0;
         // SAFETY: The test owns its controller and STA.
         unsafe {
-            view.webview().ExecuteScript(
-                &arg,
-                &ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(()))),
+            page.add_ProcessFailed(
+                &ProcessFailedEventHandler::create(Box::new(move |_, _| {
+                    let _ = failure.send("browser exited".to_owned());
+                    Ok(())
+                })),
+                &mut failure_token,
             )
+            .unwrap();
+            page.add_NavigationCompleted(
+                &NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+                    let _ = navigation.send("loaded".to_owned());
+                    Ok(())
+                })),
+                &mut nav_token,
+            )
+            .unwrap();
+            if mode == "data-document" {
+                page.NavigateToString(&HSTRING::from("<p>Trusted document</p>"))
+                    .unwrap();
+            } else {
+                page.Navigate(w!("about:blank")).unwrap();
+            }
+            assert_eq!(next_message(&recv, "initial document"), "loaded");
+            page.remove_NavigationCompleted(nav_token).unwrap();
+            page.ExecuteScript(
+                &arg,
+                &ExecuteScriptCompletedHandler::create(Box::new(move |status, result| {
+                    eprintln!("control {mode} script returned {status:?} {result}");
+                    Ok(())
+                })),
+            )
+            .unwrap();
         }
-        .unwrap();
-        assert_eq!(
-            next_message(&recv, "minimal sandboxed iframe"),
-            "null:iframe-ok"
-        );
+        assert_eq!(next_message(&recv, "minimal iframe"), "null:iframe-ok");
     });
 }
 
@@ -211,10 +256,6 @@ fn run_isolated(test: &str, scenario: fn(&Window)) {
         .env("TMP", temp.path())
         .env("RPI_WORK_CONFIG_DIR", temp.path().join("config"))
         .env_remove("WEBVIEW2_USER_DATA_FOLDER")
-        .env(
-            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-            "--enable-logging=stderr --v=1",
-        )
         .spawn()
         .expect("start the isolated WebView2 test process");
     let deadline = Instant::now() + PROCESS_TIMEOUT;
