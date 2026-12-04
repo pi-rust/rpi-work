@@ -1,4 +1,4 @@
-name: Stock Windows dashboard acceptance
+name: Packaged Windows dashboard acceptance
 on:
   workflow_dispatch:
     inputs:
@@ -19,40 +19,21 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: WorkrPi-windows-x64
-          run-id: 47320336902
+          run-id: 47339101337
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/distribution
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: apps/work-desktop -> target
-          shared-key: gpui-x86_64-pc-windows-msvc
-          cache-on-failure: true
-      - name: Build the unmodified Windows application at the candidate revision
-        working-directory: apps/work-desktop
+      - name: Verify and extract the main distribution
         shell: pwsh
-        env:
-          CARGO_INCREMENTAL: '0'
-          CARGO_PROFILE_DEV_DEBUG: '0'
-          CARGO_PROFILE_TEST_DEBUG: '0'
-          CARGO_BUILD_JOBS: '2'
         run: |
-          $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin'
-          $fxc = Get-ChildItem -Path "$sdk/10.*/x64/fxc.exe" -File |
-            Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
-          if (!$fxc) { throw 'Windows SDK shader compiler missing' }
-          $env:GPUI_FXC_PATH = $fxc.FullName
-          cargo build --locked --bin work-desktop --target x86_64-pc-windows-msvc
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $destination = Join-Path $env:RUNNER_TEMP 'distribution/desktop'
-          New-Item -ItemType Directory -Path $destination | Out-Null
-          Copy-Item target/x86_64-pc-windows-msvc/debug/work-desktop.exe (Join-Path $destination 'WorkrPi.exe')
-      - uses: actions/upload-artifact@v7
-        with:
-          name: windows-dashboard-candidate
-          path: ${{ runner.temp }}/distribution/desktop/WorkrPi.exe
+          $distribution = Join-Path $env:RUNNER_TEMP 'distribution'
+          foreach ($name in 'WorkrPi.zip', 'rpi-work-cli-windows-x64.zip') {
+            $file = Join-Path $distribution $name
+            $expected = (Get-Content -LiteralPath "$file.sha256" -Raw).Split()[0]
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $expected) {
+              throw "Checksum mismatch for $name"
+            }
+          }
+          Expand-Archive (Join-Path $distribution 'WorkrPi.zip') (Join-Path $distribution 'desktop')
       - name: Verify visible dashboard and text fallback
         shell: powershell
         run: . .github/workflows/verify-windows-stock-dashboard.ps1
