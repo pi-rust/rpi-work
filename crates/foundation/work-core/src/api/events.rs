@@ -110,9 +110,8 @@ pub fn normalize_event(event_type: &str, data: &Value) -> Result<EventKind, Even
             let estimated_progress_percent = result
                 .and_then(|result| result.get("details"))
                 .filter(|details| details["kind"] == "rpi-delegation-progress")
-                .and_then(|details| details["progressPercent"].as_u64())
-                .filter(|percent| *percent < 100)
-                .map(|percent| percent as u8);
+                .and_then(|details| u8::try_from(details["progressPercent"].as_u64()?).ok())
+                .filter(|percent| *percent < 100);
             Ok(EventKind::ToolOutput {
                 tool_id: required_string(object, "toolCallId")?,
                 content: result.map(tool_result_text).unwrap_or_default(),
