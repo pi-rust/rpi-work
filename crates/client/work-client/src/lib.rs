@@ -734,17 +734,61 @@ impl WorkClient {
         project_id: &str,
         request: work_core::api::ProjectFileSave,
     ) -> Result<(), ClientError> {
-        if !self.is_local_control() {
-            return Err(unsupported("save_project_file", "remote node"));
+        let url = self.project_file_write_url(project_id, "file")?;
+        self.send_project_file_write(self.http.post(url).json(&request))
+            .await
+    }
+
+    pub async fn upload_project_file(
+        &self,
+        project_id: &str,
+        request: work_core::api::ProjectFileUpload,
+    ) -> Result<(), ClientError> {
+        if request.bytes.len() > work_core::api::PROJECT_FILE_UPLOAD_MAX_BYTES {
+            return Err(ClientError::Api {
+                status: StatusCode::PAYLOAD_TOO_LARGE,
+                message: "project upload exceeds 4 MiB".into(),
+            });
         }
-        let mut url = self.url("api/v1/local/projects/")?;
+        let mut url = self.project_file_write_url(project_id, "upload")?;
+        url.query_pairs_mut().append_pair("path", &request.path);
+        self.send_project_file_write(
+            self.http
+                .post(url)
+                .header("content-type", "application/octet-stream")
+                .body(request.bytes),
+        )
+        .await
+    }
+
+    fn project_file_write_url(
+        &self,
+        project_id: &str,
+        operation: &str,
+    ) -> Result<Url, ClientError> {
+        if project_id.is_empty() || project_id.contains('/') || matches!(project_id, "." | "..") {
+            return Err(ClientError::Protocol("invalid project ID".into()));
+        }
+        let prefix = if self.is_local_control() {
+            "api/v1/local/projects/"
+        } else {
+            "api/v1/projects/"
+        };
+        let mut url = self.url(prefix)?;
         url.path_segments_mut()
             .map_err(|()| ClientError::ProtocolMismatch("Invalid HTTP API URL".into()))?
             .pop_if_empty()
             .push(project_id)
-            .push("file");
+            .push(operation);
+        Ok(url)
+    }
+
+    async fn send_project_file_write(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<(), ClientError> {
         let response = authenticated(
-            self.http.post(url).header("x-rpi-web", "1").json(&request),
+            request.header("x-rpi-web", "1"),
             self.bearer_token.as_deref(),
         )
         .send()
@@ -754,7 +798,7 @@ impl WorkClient {
         }
         let _: Value = self.decode(response).await?;
         Err(ClientError::Protocol(
-            "invalid project file save response".into(),
+            "invalid project file write response".into(),
         ))
     }
 

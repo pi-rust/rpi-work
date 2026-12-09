@@ -390,6 +390,18 @@ impl WorkspaceClient {
         }
     }
 
+    pub async fn upload_project_file(
+        &self,
+        project_id: &str,
+        request: work_core::api::ProjectFileUpload,
+    ) -> Result<(), ClientError> {
+        match self {
+            Self::Remote(client) => client.upload_project_file(project_id, request).await,
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(client) => client.upload_project_file(project_id, request).await,
+        }
+    }
+
     pub async fn image(
         &self,
         project_id: &str,

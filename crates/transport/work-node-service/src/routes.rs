@@ -1,5 +1,5 @@
 //! Wire adapter only. Every operation targets the supplied workspace instance.
-use crate::{ServerState, security};
+use crate::{ProjectFileAccess, ServerState, security};
 use axum::{
     Json, Router,
     body::Bytes,
@@ -403,6 +403,48 @@ async fn perform(
         };
         return Ok(([(header::CACHE_CONTROL, "no-store")], result).into_response());
     }
+    if let ("POST", [prefix @ .., "projects", id, operation @ ("file" | "upload")]) =
+        (method.as_str(), parts.as_slice())
+    {
+        let enabled = matches!(
+            (prefix, state.project_file_access),
+            (["local"], ProjectFileAccess::Local) | ([], ProjectFileAccess::Collaboration)
+        );
+        if !enabled {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "project file writes are disabled".into(),
+            ));
+        }
+        if *operation == "file" {
+            let request = serde_json::from_slice(&bytes).map_err(|_| {
+                ApiError(StatusCode::BAD_REQUEST, "invalid project file save".into())
+            })?;
+            w.save_project_file(id, request).await?;
+        } else {
+            let path = query
+                .get("path")
+                .filter(|_| query.len() == 1)
+                .ok_or_else(|| {
+                    ApiError(StatusCode::BAD_REQUEST, "expected an upload path".into())
+                })?;
+            if bytes.len() > work_node_api::api::PROJECT_FILE_UPLOAD_MAX_BYTES {
+                return Err(ApiError(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "project upload exceeds 4 MiB".into(),
+                ));
+            }
+            w.upload_project_file(
+                id,
+                work_node_api::api::ProjectFileUpload {
+                    path: path.clone(),
+                    bytes: bytes.to_vec(),
+                },
+            )
+            .await?;
+        }
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
     let body: Value = if bytes.is_empty() {
         Value::Null
     } else {
@@ -431,10 +473,6 @@ async fn perform(
         }
         ("POST", ["local", "project-directory"]) if state.security.is_control() => {
             json!({"project":w.create_project_directory(text(&body,"name")?, std::path::Path::new(text(&body,"path")?), body["initGit"].as_bool().unwrap_or(false)).await?})
-        }
-        ("POST", ["local", "projects", id, "file"]) if state.security.is_control() => {
-            w.save_project_file(id, typed_body(&body)?).await?;
-            return Ok(StatusCode::NO_CONTENT.into_response());
         }
         ("GET", ["local", "projects", id, "git"]) if state.security.is_control() => {
             json!(w.project_git(id).await?)
@@ -501,7 +539,19 @@ async fn perform(
             };
         }
         ("GET", ["capabilities"]) => {
-            serde_json::to_value(w.capabilities().await?).unwrap_or(Value::Null)
+            use work_node_api::api::{PROJECT_FILE_SAVE_ACTION, PROJECT_FILE_UPLOAD_ACTION};
+            let mut capabilities = w.capabilities().await?;
+            let actions = &mut capabilities.supported_actions;
+            actions.retain(|action| {
+                action != PROJECT_FILE_SAVE_ACTION && action != PROJECT_FILE_UPLOAD_ACTION
+            });
+            if !matches!(state.project_file_access, ProjectFileAccess::Disabled) {
+                actions.extend([
+                    PROJECT_FILE_SAVE_ACTION.into(),
+                    PROJECT_FILE_UPLOAD_ACTION.into(),
+                ]);
+            }
+            json!(capabilities)
         }
         ("GET", ["realtime", "operations", epoch, id]) => {
             let lease = auth.as_ref().ok_or_else(|| {

@@ -1,13 +1,15 @@
-//! Save an existing UTF-8 file through the local workspace owner.
+//! Project file mutations through the workspace owner.
 
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
-    path::Path,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
     sync::Mutex,
 };
 
-use work_node_api::api::{PROJECT_TEXT_MAX_BYTES, ProjectFileSave};
+use work_node_api::api::{
+    PROJECT_FILE_UPLOAD_MAX_BYTES, PROJECT_TEXT_MAX_BYTES, ProjectFileSave, ProjectFileUpload,
+};
 
 use super::{
     LocalError, LocalWorkspace, WorkspaceError,
@@ -16,7 +18,7 @@ use super::{
 };
 
 // Compare and publish under one lock for concurrent saves through this owner.
-static SAVES: Mutex<()> = Mutex::new(());
+static FILE_WRITES: Mutex<()> = Mutex::new(());
 
 impl LocalWorkspace {
     pub async fn save_project_file(
@@ -28,6 +30,17 @@ impl LocalWorkspace {
         tokio::task::spawn_blocking(move || save(&root, &request))
             .await
             .map_err(|_| invalid("project file save worker failed"))?
+    }
+
+    pub async fn upload_project_file(
+        &self,
+        project_id: &str,
+        request: ProjectFileUpload,
+    ) -> Result<(), WorkspaceError> {
+        let root = self.project_root(project_id)?;
+        tokio::task::spawn_blocking(move || upload(&root, &request))
+            .await
+            .map_err(|_| invalid("project file upload worker failed"))?
     }
 }
 
@@ -52,7 +65,7 @@ fn open_existing(path: &Path) -> Result<File, WorkspaceError> {
         .parent()
         .ok_or_else(|| invalid("missing project file directory"))?;
     plain_directory(parent, false)?;
-    let metadata = fs::symlink_metadata(path).map_err(LocalError::from)?;
+    let metadata = fs::symlink_metadata(path).map_err(missing_file)?;
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -70,22 +83,44 @@ fn open_existing(path: &Path) -> Result<File, WorkspaceError> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = options.open(path).map_err(LocalError::from)?;
+    let file = options.open(path).map_err(missing_file)?;
     if !file.metadata().map_err(LocalError::from)?.is_file() {
         return Err(invalid("project editing requires an existing regular file"));
     }
     Ok(file)
 }
 
-fn save(root: &Path, request: &ProjectFileSave) -> Result<(), WorkspaceError> {
-    let relative = Path::new(&request.path);
-    if request.path.is_empty()
-        || request.path.contains(['\\', ':'])
-        || request.path.chars().any(char::is_control)
+fn project_path(root: &Path, path: &str) -> Result<PathBuf, WorkspaceError> {
+    let relative = Path::new(path);
+    if path.len() > 4096
+        || path.contains(['\\', ':'])
+        || path.chars().any(char::is_control)
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
         || !browsable(relative)
     {
         return Err(invalid("expected a browsable project-relative path"));
     }
+    #[cfg(windows)]
+    if path.split('/').any(|part| part.ends_with(['.', ' '])) {
+        return Err(invalid(
+            "project path components cannot end with dots or spaces",
+        ));
+    }
+    plain_directory(root, false)?;
+    Ok(root.join(relative))
+}
+
+fn missing_file(error: io::Error) -> LocalError {
+    if error.kind() == io::ErrorKind::NotFound {
+        LocalError::NotFound("project file".into())
+    } else {
+        error.into()
+    }
+}
+
+fn save(root: &Path, request: &ProjectFileSave) -> Result<(), WorkspaceError> {
     let content = request.content.as_bytes();
     if content.len() > PROJECT_TEXT_MAX_BYTES || content.contains(&0) {
         return Err(invalid(
@@ -101,10 +136,8 @@ fn save(root: &Path, request: &ProjectFileSave) -> Result<(), WorkspaceError> {
         return Err(invalid("invalid project file revision"));
     }
 
-    let _save = SAVES.lock().map_err(|_| LocalError::Poisoned)?;
-    let path = fs::canonicalize(root)
-        .map_err(LocalError::from)?
-        .join(relative);
+    let _write = FILE_WRITES.lock().map_err(|_| LocalError::Poisoned)?;
+    let path = project_path(root, &request.path)?;
     let file = open_existing(&path)?;
     let metadata = file.metadata().map_err(LocalError::from)?;
     let before = read(file)?;
@@ -133,6 +166,33 @@ fn save(root: &Path, request: &ProjectFileSave) -> Result<(), WorkspaceError> {
     stage
         .persist(&path)
         .map_err(|error| LocalError::from(error.error))?;
+    Ok(())
+}
+
+fn upload(root: &Path, request: &ProjectFileUpload) -> Result<(), WorkspaceError> {
+    if request.bytes.len() > PROJECT_FILE_UPLOAD_MAX_BYTES {
+        return Err(invalid("project upload exceeds 4 MiB"));
+    }
+    let _write = FILE_WRITES.lock().map_err(|_| LocalError::Poisoned)?;
+    let path = project_path(root, &request.path)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid("missing project file directory"))?;
+    plain_directory(parent, false)?;
+    let mut stage = tempfile::Builder::new()
+        .prefix(".rpi-work-upload-")
+        .tempfile_in(parent)
+        .map_err(LocalError::from)?;
+    stage.write_all(&request.bytes).map_err(LocalError::from)?;
+    stage.as_file().sync_all().map_err(LocalError::from)?;
+    plain_directory(parent, false)?;
+    stage.persist_noclobber(path).map_err(|error| {
+        if error.error.kind() == io::ErrorKind::AlreadyExists {
+            conflict("a project entry already exists at the upload path")
+        } else {
+            LocalError::from(error.error).into()
+        }
+    })?;
     Ok(())
 }
 

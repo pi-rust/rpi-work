@@ -11,7 +11,7 @@ use gpui_component::{
     input::{Input, InputEvent, InputState, Position},
 };
 use sha2::{Digest, Sha256};
-use work_core::api::{PROJECT_TEXT_MAX_BYTES, ProjectFileSave};
+use work_core::api::{PROJECT_FILE_SAVE_ACTION, PROJECT_TEXT_MAX_BYTES, ProjectFileSave};
 
 use super::{Contents, Route, Shell};
 
@@ -230,7 +230,11 @@ impl Shell {
     }
 
     fn save_active_source(&mut self, id: &DocumentId, cx: &mut Context<Self>) {
-        let Some(node) = self.node.as_ref().filter(|node| node.is_local()) else {
+        let Some(node) = self
+            .node
+            .as_ref()
+            .filter(|_| self.can_write_project_file(PROJECT_FILE_SAVE_ACTION))
+        else {
             return;
         };
         let Some(document) = self.files.documents.get_mut(id) else {
@@ -376,7 +380,7 @@ impl Shell {
 
     pub(super) fn source_editor_toolbar(&self, cx: &Context<Self>) -> Option<Div> {
         let (document, id) = self.active_document()?;
-        let local = self.node.as_ref().is_some_and(crate::data::Node::is_local);
+        let writable = self.can_write_project_file(PROJECT_FILE_SAVE_ACTION);
         let keyboard = self.project_keyboard_enabled();
         let palette = self.palette;
         let saving = document.saving.is_some();
@@ -428,7 +432,7 @@ impl Shell {
                         self.tr("重新从磁盘读取", "Reload from Disk"),
                     ),
                 )
-                .when(local, |row| {
+                .when(writable, |row| {
                     let can_save = document.dirty() && !saving;
                     let save = self
                         .navigation_control(
@@ -470,7 +474,7 @@ impl Shell {
                         },
                     ))
                 })
-                .when(!local, |row| {
+                .when(!writable, |row| {
                     row.child(self.text(self.tr("只读", "Read Only"), 11.0, palette.muted))
                 }),
         )
@@ -478,7 +482,7 @@ impl Shell {
 
     pub(super) fn source_editor_body(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let (document, id) = self.active_document()?;
-        let local = self.node.as_ref().is_some_and(crate::data::Node::is_local);
+        let writable = self.can_write_project_file(PROJECT_FILE_SAVE_ACTION);
         let error = document.error.as_deref().map(|error| {
             self.tr(
                 "未保存。修改已保留。",
@@ -493,7 +497,7 @@ impl Shell {
         let input = Input::new(&document.input)
             .h_full()
             .appearance(false)
-            .disabled(!local);
+            .disabled(!writable);
         Some(
             div()
                 .id("sidebar-code-editor")

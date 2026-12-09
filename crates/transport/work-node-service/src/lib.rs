@@ -28,6 +28,13 @@ pub struct ServerConfig {
     /// Host policy supplied by the owner (saved preference or first-run default).
     pub allow_sharing: bool,
 }
+#[derive(Clone, Copy)]
+enum ProjectFileAccess {
+    Disabled,
+    Local,
+    Collaboration,
+}
+
 pub(crate) struct ServerState {
     pub workspace: Arc<LocalWorkspace>,
     pub access: Arc<access::AccessState>,
@@ -37,6 +44,7 @@ pub(crate) struct ServerState {
     pub admission: access::Admission,
     pub realtime: Arc<realtime::RealtimeState>,
     discovery_name: DiscoveryName,
+    project_file_access: ProjectFileAccess,
 }
 impl std::ops::Deref for ServerState {
     type Target = access::AccessState;
@@ -75,12 +83,22 @@ pub struct HttpServer {
     pairing: Arc<access::Pairing>,
     realtime: Arc<realtime::RealtimeState>,
     admission: access::Admission,
+    project_file_access: ProjectFileAccess,
 }
 impl HttpServer {
     /// # Errors
     /// Returns an error for invalid configuration, unavailable assets or bind failure.
     pub fn start(workspace: Arc<LocalWorkspace>, config: ServerConfig) -> Result<Self, String> {
-        Self::start_inner(workspace, config, None, None, false, None, None)
+        Self::start_inner(
+            workspace,
+            config,
+            None,
+            None,
+            false,
+            None,
+            None,
+            ProjectFileAccess::Disabled,
+        )
     }
     /// A separately controlled browser entrance over the same workspace owner.
     /// Disabled Web access also blocks static assets and hosted-entry discovery.
@@ -101,7 +119,16 @@ impl HttpServer {
         {
             return Err("Work Web 资源不完整，缺少 index.html".into());
         }
-        Self::start_inner(workspace, config, None, digest, true, None, None)
+        Self::start_inner(
+            workspace,
+            config,
+            None,
+            digest,
+            true,
+            None,
+            None,
+            ProjectFileAccess::Disabled,
+        )
     }
     /// Start public transport using a saved password verifier.
     ///
@@ -112,7 +139,16 @@ impl HttpServer {
         config: ServerConfig,
         digest: [u8; 32],
     ) -> Result<Self, String> {
-        Self::start_inner(workspace, config, None, Some(digest), false, None, None)
+        Self::start_inner(
+            workspace,
+            config,
+            None,
+            Some(digest),
+            false,
+            None,
+            None,
+            ProjectFileAccess::Disabled,
+        )
     }
     /// Start public collaboration with the owner's policy already installed.
     ///
@@ -123,8 +159,24 @@ impl HttpServer {
         config: ServerConfig,
         digest: Option<[u8; 32]>,
         sharing: SharingControl,
+        allow_project_file_writes: bool,
     ) -> Result<Self, String> {
-        Self::start_inner(workspace, config, None, digest, false, None, Some(sharing))
+        let project_file_access =
+            if allow_project_file_writes && config.assets.is_none() && !config.web_proxy {
+                ProjectFileAccess::Collaboration
+            } else {
+                ProjectFileAccess::Disabled
+            };
+        Self::start_inner(
+            workspace,
+            config,
+            None,
+            digest,
+            false,
+            None,
+            Some(sharing),
+            project_file_access,
+        )
     }
     /// Private parent/client entrance to the SAME owner. Public sharing policy
     /// cannot disable this listener or grant its component privileges.
@@ -137,6 +189,27 @@ impl HttpServer {
         config: ServerConfig,
         capability: String,
     ) -> Result<Self, String> {
+        Self::start_loopback_control(workspace, config, capability, ProjectFileAccess::Local)
+    }
+
+    /// Private upstream for the rpi-web observer. Project file mutations are disabled.
+    ///
+    /// # Errors
+    /// Returns an error for non-loopback bind or listener startup failure.
+    pub fn start_observer_control(
+        workspace: Arc<LocalWorkspace>,
+        config: ServerConfig,
+        capability: String,
+    ) -> Result<Self, String> {
+        Self::start_loopback_control(workspace, config, capability, ProjectFileAccess::Disabled)
+    }
+
+    fn start_loopback_control(
+        workspace: Arc<LocalWorkspace>,
+        config: ServerConfig,
+        capability: String,
+        project_file_access: ProjectFileAccess,
+    ) -> Result<Self, String> {
         if !config.bind.ip().is_loopback() || config.assets.is_some() || config.web_proxy {
             return Err("Local control must bind loopback without Web assets".into());
         }
@@ -148,6 +221,7 @@ impl HttpServer {
             false,
             None,
             None,
+            project_file_access,
         )
     }
     /// Start the desktop's private control listener on a supervisor-owned IPC endpoint.
@@ -171,6 +245,7 @@ impl HttpServer {
             false,
             None,
             None,
+            ProjectFileAccess::Local,
         )
     }
     /// Start the App HTTPS entrance with its own credentials and pairing tickets.
@@ -185,6 +260,51 @@ impl HttpServer {
         sharing: SharingControl,
         identity: MobileTlsIdentity,
     ) -> Result<Self, String> {
+        Self::start_mobile(
+            workspace,
+            config,
+            digest,
+            sharing,
+            identity,
+            ProjectFileAccess::Disabled,
+        )
+    }
+
+    /// Start the node's App HTTPS entrance with the collaboration listener's policy.
+    ///
+    /// # Errors
+    /// Returns an error if the listener cannot bind or initialize.
+    pub fn start_mobile_tls_for_collaboration(
+        workspace: Arc<LocalWorkspace>,
+        config: ServerConfig,
+        digest: Option<[u8; 32]>,
+        collaboration: &Self,
+        identity: MobileTlsIdentity,
+    ) -> Result<Self, String> {
+        let access = match collaboration.project_file_access {
+            ProjectFileAccess::Collaboration if config.assets.is_none() && !config.web_proxy => {
+                ProjectFileAccess::Collaboration
+            }
+            _ => ProjectFileAccess::Disabled,
+        };
+        Self::start_mobile(
+            workspace,
+            config,
+            digest,
+            collaboration.sharing_control(),
+            identity,
+            access,
+        )
+    }
+
+    fn start_mobile(
+        workspace: Arc<LocalWorkspace>,
+        config: ServerConfig,
+        digest: Option<[u8; 32]>,
+        sharing: SharingControl,
+        identity: MobileTlsIdentity,
+        project_file_access: ProjectFileAccess,
+    ) -> Result<Self, String> {
         Self::start_inner(
             workspace,
             config,
@@ -193,9 +313,10 @@ impl HttpServer {
             false,
             Some(identity),
             Some(sharing),
+            project_file_access,
         )
     }
-    #[allow(clippy::too_many_lines)] // Listener setup retains one cleanup owner.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // Listener setup retains one cleanup owner.
     fn start_inner(
         workspace: Arc<LocalWorkspace>,
         mut config: ServerConfig,
@@ -204,6 +325,7 @@ impl HttpServer {
         web_entrance: bool,
         mobile_identity: Option<MobileTlsIdentity>,
         sharing: Option<SharingControl>,
+        project_file_access: ProjectFileAccess,
     ) -> Result<Self, String> {
         if config.password.is_empty() && password_digest.is_none() {
             return Err("HTTP password must not be empty".into());
@@ -257,7 +379,7 @@ impl HttpServer {
                 let security=match security{Ok(s)=>s,Err(e)=>{let _=ready.send(Err(e));return;}};
                 let password_verifier = security.password_verifier();
                 let (requests,mut pending)=mpsc::channel::<executor::ExecutorRequest>(128);
-                let state=Arc::new(ServerState{workspace,access:Arc::new(access::AccessState{security,shutdown:stopped.clone(),node_id:config.node_id,sharing:access,pairing:pairing_state}),assets:config.assets,web_proxy:config.web_proxy,requests,admission:admission_state,realtime:realtime_state,discovery_name:listener_discovery_name});
+                let state=Arc::new(ServerState{workspace,access:Arc::new(access::AccessState{security,shutdown:stopped.clone(),node_id:config.node_id,sharing:access,pairing:pairing_state}),assets:config.assets,web_proxy:config.web_proxy,requests,admission:admission_state,realtime:realtime_state,discovery_name:listener_discovery_name,project_file_access});
                 let worker_state=state.clone();
                 let (listener_done,mut listener_closed)=watch::channel(false);
                 tokio::task::spawn_local(async move {
@@ -329,6 +451,7 @@ impl HttpServer {
                 pairing,
                 realtime,
                 admission,
+                project_file_access,
             }),
             Err(e) => {
                 let _ = thread.join();

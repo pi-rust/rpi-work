@@ -78,6 +78,16 @@ impl LocalWorkspace {
             .await
             .map_err(Into::into)
     }
+    pub async fn upload_project_file(
+        &self,
+        project_id: &str,
+        request: work_core::api::ProjectFileUpload,
+    ) -> Result<(), ClientError> {
+        self.owner
+            .upload_project_file(project_id, request)
+            .await
+            .map_err(Into::into)
+    }
     pub async fn image(
         &self,
         project_id: &str,

@@ -21,6 +21,7 @@
 | `RPI_WORK_HTTP_BIND`、`RPI_WORK_HTTP_PORT` | 远程协作监听地址和端口，初始默认 `0.0.0.0:13031`；可通过协同配置调整 |
 | `RPI_WORK_HTTP_PASSWORD` | 节点登录密码；未设置时兼容 `RPI_HTTP_PASSWORD`，无头启动需要非空显式值 |
 | `RPI_WORK_HTTP_PUBLIC_URL`、`RPI_WORK_HTTP_ALLOWED_HOSTS` | 远程协作的公开 origin 与额外允许的 Host authority |
+| `RPI_WORK_REMOTE_PROJECT_FILE_WRITES=1` | 节点启动时显式允许已认证的远程协作端保存和上传项目文件，默认关闭 |
 | `RPI_WORK_WEB_LISTEN_PORT` | rpi-web 监听端口 |
 | `RPI_WORK_HTTP_ASSETS`、`RPI_WORK_HTTP_WEB_PORT`、`RPI_WORK_WEB_PUBLIC_URL` | 旧 Work 网页或代理部署的兼容配置 |
 | `RPI_WORK_APP_TLS_PORT`、`RPI_WORK_APP_TLS_PUBLIC_URL` | App TLS 监听端口及手机可达的 HTTPS origin |
@@ -29,6 +30,10 @@
 直接运行二进制时通过进程环境提供变量。`task` 还会从本地 `.env.local` 载入环境。已保存的协同配置可覆盖环境提供的远程协作监听默认值。公开地址应与实际访问方式一致；Host、Origin 和密码检查继续有效。
 
 「rpi-web → 高级设置」提供信任域名和登录密码。已有 HTTPS 反向代理时，在信任域名里填写浏览器访问的主机名，可带端口并用逗号分隔。桌面打开网页时使用本机监听地址。配置共享密码后，rpi-web 才能按节点的监听设置开放给其他设备。
+
+### 远程项目文件
+
+在节点进程启动前设置 `RPI_WORK_REMOTE_PROJECT_FILE_WRITES=1`，并启用远程协作。连接后，桌面端可在「文件」面板保存已有 UTF-8 文本（最多 1 MiB），或将一个文件（最多 4 MiB）上传到项目根目录或展开的子目录。保存前会检查原始内容，上传遇到同名条目时会显示冲突。通过协作 HTTP 和扫码授权 HTTPS 连接均可使用。rpi-web 观察入口的项目文件写入权限始终关闭。旧节点继续以只读模式打开远程文件。
 
 ### 登录和授权
 

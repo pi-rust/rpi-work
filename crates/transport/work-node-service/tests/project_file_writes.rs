@@ -1,0 +1,140 @@
+//! Project file mutations are opt-in on collaboration and unavailable to Web observers.
+use reqwest::StatusCode;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{fs, sync::Arc};
+use work_node_runtime::workspace::LocalWorkspace;
+use work_node_service::{HttpServer, ServerConfig, SharingControl};
+
+const FIXTURE_LOGIN: &str = "isolated-file-test";
+
+fn config() -> ServerConfig {
+    ServerConfig {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        password: FIXTURE_LOGIN.into(),
+        allowed_hosts: vec![],
+        node_id: "project-file-test".into(),
+        assets: None,
+        web_proxy: false,
+        allow_sharing: true,
+    }
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .cookie_store(true)
+        .build()
+        .unwrap()
+}
+
+fn origin(server: &HttpServer) -> String {
+    format!("http://{}/api/v1", server.address())
+}
+
+async fn login(browser: &reqwest::Client, base: &str) {
+    browser
+        .post(format!("{base}/auth"))
+        .header("x-rpi-web", "1")
+        .json(&json!({"password": FIXTURE_LOGIN}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn file_write_policy_and_existing_file_revision_are_enforced() {
+    let root = tempfile::tempdir().unwrap();
+    let owner =
+        Arc::new(LocalWorkspace::new("unused-rpi".into(), root.path().join("node")).unwrap());
+    let project = owner.create_project("files", None, false).await.unwrap();
+    let project_dir = std::path::Path::new(&project.path);
+    let saved = project_dir.join("origin.txt");
+    fs::write(&saved, "old").unwrap();
+    let mut public = HttpServer::start_collaboration(
+        owner.clone(),
+        config(),
+        None,
+        SharingControl::new(true),
+        true,
+    )
+    .unwrap();
+    let mut disabled = HttpServer::start_collaboration(
+        owner.clone(),
+        config(),
+        None,
+        SharingControl::new(true),
+        false,
+    )
+    .unwrap();
+    let token = "f".repeat(64);
+    let mut observer =
+        HttpServer::start_observer_control(owner.clone(), config(), token.clone()).unwrap();
+    let browser = client();
+    let base = origin(&public);
+    let path = format!("projects/{}/file", project.id);
+    let digest = format!("{:x}", Sha256::digest(b"old"));
+    let request = json!({"path":"origin.txt","expectedSha256":digest,"content":"new"});
+    let post = |base: &str, path: &str| {
+        browser
+            .post(format!("{base}/{path}"))
+            .header("x-rpi-web", "1")
+            .json(&request)
+    };
+    assert_eq!(
+        post(&base, &path).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    login(&browser, &base).await;
+    let disabled_base = origin(&disabled);
+    login(&browser, &disabled_base).await;
+    assert_eq!(
+        post(&disabled_base, &path).send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post(&origin(&observer), &format!("local/{path}"))
+            .header("x-rpi-node-control", &token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(fs::read_to_string(&saved).unwrap(), "old");
+    assert_eq!(
+        post(&base, &path).send().await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    fs::write(&saved, "external change").unwrap();
+    assert_eq!(
+        post(&base, &path).send().await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(fs::read_to_string(&saved).unwrap(), "external change");
+
+    for (name, expectation) in [
+        ("../outside", StatusCode::BAD_REQUEST),
+        ("new.bin", StatusCode::NO_CONTENT),
+        ("new.bin", StatusCode::CONFLICT),
+    ] {
+        let result = browser
+            .post(format!("{base}/projects/{}/upload", project.id))
+            .query(&[("path", name)])
+            .header("x-rpi-web", "1")
+            .header("content-type", "application/octet-stream")
+            .body(vec![0, 255, 1])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(result.status(), expectation, "{name}");
+    }
+    assert_eq!(fs::read(project_dir.join("new.bin")).unwrap(), [0, 255, 1]);
+    assert!(!project_dir.parent().unwrap().join("outside").exists());
+    public.drain().await.unwrap();
+    disabled.drain().await.unwrap();
+    observer.drain().await.unwrap();
+    owner.shutdown().await;
+}

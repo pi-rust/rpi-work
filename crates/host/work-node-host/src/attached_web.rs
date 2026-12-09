@@ -188,8 +188,8 @@ fn start_control(
         web_proxy: false,
         allow_sharing: false,
     };
-    let server =
-        HttpServer::start_control(workspace.clone(), config, token.clone()).map_err(|_| failure)?;
+    let server = HttpServer::start_observer_control(workspace.clone(), config, token.clone())
+        .map_err(|_| failure)?;
     Ok((server, token))
 }
 

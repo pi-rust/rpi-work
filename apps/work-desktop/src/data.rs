@@ -1420,6 +1420,21 @@ impl Node {
         })
     }
 
+    pub(super) fn upload_project_file(
+        &self,
+        project: String,
+        request: work_core::api::ProjectFileUpload,
+    ) -> JoinHandle<Result<(), ClientError>> {
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            work_viewmodel::config_requests::bounded(
+                "上传项目文件",
+                client.upload_project_file(&project, request),
+            )
+            .await
+        })
+    }
+
     pub(crate) fn project_line_counts(
         &self,
         project: String,
