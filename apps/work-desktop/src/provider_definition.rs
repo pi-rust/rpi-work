@@ -25,6 +25,7 @@ pub(super) enum Editor {
 
 pub(super) struct Draft {
     original: Option<ProviderDefinition>,
+    preset_id: Option<String>,
     value: ProviderDefinition,
     model: Option<usize>,
     connection_expanded: bool,
@@ -130,6 +131,7 @@ impl Draft {
             discovered_page: 0,
             only_selected: false,
             original,
+            preset_id: None,
             value,
             model: None,
             error: None,
@@ -139,6 +141,14 @@ impl Draft {
             probe: None,
             probe_status: None,
         }
+    }
+
+    fn from_preset(id: &str) -> Self {
+        let mut draft = Self::new(None);
+        draft.value.id = id.to_owned();
+        draft.value.name = quick_setup::provider_name(id).to_owned();
+        draft.preset_id = Some(id.to_owned());
+        draft
     }
 
     fn key_to_save(&self) -> Option<&str> {
@@ -151,8 +161,9 @@ impl Draft {
             || match &self.original {
                 Some(original) => original != &self.value,
                 None => {
-                    !self.value.id.is_empty()
-                        || !self.value.name.is_empty()
+                    let id = self.preset_id.as_deref().unwrap_or_default();
+                    self.value.id != id
+                        || self.value.name != quick_setup::provider_name(id)
                         || !self.value.base_url.is_empty()
                         || !self.value.models.is_empty()
                         || self.value.api != ProviderApi::OpenaiCompletions
@@ -160,19 +171,20 @@ impl Draft {
             }
     }
 
-    fn probe_route(&self) -> Result<ProbeRoute, &'static str> {
-        if self.key_to_save().is_some() {
-            return Ok(ProbeRoute::Desktop);
-        }
-        match &self.original {
-            None => Ok(ProbeRoute::Desktop),
-            Some(original)
-                if original.api == self.value.api && original.base_url == self.value.base_url =>
-            {
+    fn probe_route(&self, local_node: bool) -> Result<ProbeRoute, &'static str> {
+        if let Some(original) = &self.original
+            && self.key_to_save().is_none()
+        {
+            return if original.api == self.value.api && original.base_url == self.value.base_url {
                 Ok(ProbeRoute::Node)
-            }
-            Some(_) => Err(APPLY_CONNECTION_FIRST),
+            } else {
+                Err(APPLY_CONNECTION_FIRST)
+            };
         }
+        if !local_node && quick_setup::is_local_service(&self.value.id) {
+            return Err("请先保存本地服务的连接，再从管理中让远程节点访问该地址。");
+        }
+        Ok(ProbeRoute::Desktop)
     }
 
     fn has_model(&self, id: &str) -> bool {
@@ -644,15 +656,25 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn open_custom_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_new_provider(
+        &mut self,
+        preset: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let panel = &mut self.provider_settings;
         if !panel.choosing_provider() || panel.writable_catalog().is_none() {
             return;
         }
         panel.begin_provider_setup();
-        self.open_provider_editor(Editor::Definition(Box::new(Draft::new(None))), window, cx);
+        let draft = preset.map_or_else(|| Draft::new(None), Draft::from_preset);
+        self.open_provider_editor(Editor::Definition(Box::new(draft)), window, cx);
         self.provider_settings
-            .definition_input(Field::Id)
+            .definition_input(if preset.is_some() {
+                Field::Endpoint
+            } else {
+                Field::Id
+            })
             .focus
             .focus(window);
     }
@@ -909,7 +931,7 @@ impl Shell {
         if draft.probe.is_some() {
             return;
         }
-        let route = match draft.probe_route() {
+        let route = match draft.probe_route(node.is_local()) {
             Ok(route) => route,
             Err(error) => {
                 draft.error = Some(error);
@@ -1662,7 +1684,7 @@ impl Shell {
             .child(self.text(
                 self.tr("连接信息", "Connection"), 14.0, palette.text,
             ).font_weight(FontWeight::SEMIBOLD))
-            .child(self.provider_field(draft, Field::Id, draft.original.is_none(), cx))
+            .child(self.provider_field(draft, Field::Id, draft.original.is_none() && draft.preset_id.is_none(), cx))
             .child(self.provider_field(draft, Field::Name, true, cx))
             .child(self.text(self.tr("API 协议", "API Protocol"), 13.0, palette.text))
             .child(
@@ -2058,6 +2080,25 @@ mod tests {
     }
 
     #[test]
+    fn local_preset_only_needs_a_service_url_and_starts_clean() {
+        let mut draft = Draft::from_preset("llama-cpp");
+        assert_eq!(draft.value.id, "llama-cpp");
+        assert_eq!(draft.value.name, "llama.cpp");
+        assert!(!draft.changed());
+        assert!(draft.validate().is_err());
+        draft
+            .set(Field::Endpoint, "http://127.0.0.1:8080/v1".into())
+            .unwrap();
+        assert!(draft.changed());
+        assert!(draft.validate().is_ok());
+        assert!(draft.key_to_save().is_none());
+        assert_eq!(draft.probe_route(true), Ok(ProbeRoute::Desktop));
+        assert!(draft.probe_route(false).is_err());
+        let saved = Draft::new(Some(draft.value));
+        assert_eq!(saved.probe_route(false), Ok(ProbeRoute::Node));
+    }
+
+    #[test]
     fn removing_and_undoing_a_saved_model_restores_order_and_identity() {
         let original = definition_with_models();
         let mut draft = Draft::new(Some(original.clone()));
@@ -2196,20 +2237,20 @@ mod tests {
     fn blank_key_routes_saved_public_and_authorized_connections_through_the_node() {
         let original = definition_with_models();
         let mut draft = Draft::new(Some(original.clone()));
-        assert_eq!(draft.probe_route(), Ok(ProbeRoute::Node));
+        assert_eq!(draft.probe_route(true), Ok(ProbeRoute::Node));
         draft.value.name = "Renamed".into();
-        assert_eq!(draft.probe_route(), Ok(ProbeRoute::Node));
+        assert_eq!(draft.probe_route(true), Ok(ProbeRoute::Node));
         draft.value.api = ProviderApi::AnthropicMessages;
-        assert_eq!(draft.probe_route(), Err(APPLY_CONNECTION_FIRST));
+        assert_eq!(draft.probe_route(true), Err(APPLY_CONNECTION_FIRST));
         draft.value.api = original.api;
         draft.value.base_url = "https://other.invalid/v1".into();
-        assert_eq!(draft.probe_route(), Err(APPLY_CONNECTION_FIRST));
+        assert_eq!(draft.probe_route(true), Err(APPLY_CONNECTION_FIRST));
         draft.set(Field::Key, "replacement-key".into()).unwrap();
-        assert_eq!(draft.probe_route(), Ok(ProbeRoute::Desktop));
+        assert_eq!(draft.probe_route(true), Ok(ProbeRoute::Desktop));
         assert_eq!(draft.key_to_save(), Some("replacement-key"));
         draft.set(Field::Key, String::new()).unwrap();
-        assert_eq!(draft.probe_route(), Err(APPLY_CONNECTION_FIRST));
-        assert_eq!(Draft::new(None).probe_route(), Ok(ProbeRoute::Desktop));
+        assert_eq!(draft.probe_route(true), Err(APPLY_CONNECTION_FIRST));
+        assert_eq!(Draft::new(None).probe_route(true), Ok(ProbeRoute::Desktop));
     }
 
     #[test]

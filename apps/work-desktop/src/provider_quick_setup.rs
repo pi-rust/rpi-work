@@ -33,8 +33,8 @@ impl DirectoryGroup {
         }
         match id {
             "openrouter" | "siliconflow" | "siliconflow-cn" | "vercel" | "aihubmix"
-            | "opencode-go" | "opencode-zen" | "modelscope" => Self::Gateway,
-            "ollama" | "lmstudio" | "lm-studio" => Self::Local,
+            | "opencode-go" | "opencode-zen" | "modelscope" | "proxy" => Self::Gateway,
+            "ollama" | "llama-cpp" | "lmstudio" | "lm-studio" => Self::Local,
             _ => Self::Vendor,
         }
     }
@@ -47,6 +47,10 @@ impl DirectoryGroup {
             Self::Local => shell.tr("本地服务", "Local Services"),
         }
     }
+}
+
+pub(super) fn is_local_service(id: &str) -> bool {
+    DirectoryGroup::for_provider(id) == DirectoryGroup::Local
 }
 
 fn subscription_name(provider: SubscriptionProvider) -> &'static str {
@@ -69,6 +73,8 @@ pub(super) fn provider_name(id: &str) -> &str {
         "deepseek" => "DeepSeek",
         "openrouter" => "OpenRouter",
         "llama-cpp" => "llama.cpp",
+        "ollama" => "Ollama",
+        "lmstudio" | "lm-studio" => "LM Studio",
         "proxy" => "Proxy",
         "moonshot" => "Kimi",
         "siliconflow" => "SiliconFlow",
@@ -351,7 +357,7 @@ impl Shell {
                                 ))
                                 .on_click(cx.listener(
                                     |shell, _, window, cx| {
-                                        shell.open_custom_provider(window, cx);
+                                        shell.open_new_provider(None, window, cx);
                                     },
                                 )),
                                 cx,
@@ -422,9 +428,13 @@ impl Shell {
                     .children(ids.iter().map(|&id| {
                         let entry = catalog.providers.iter().find(|entry| entry.id == id);
                         let name = entry_name(id, entry);
-                        let saved = entry.is_some_and(|entry| match subscription_for(id) {
-                            Some(_) => entry.stored_credential == StoredCredential::OAuth,
-                            None => {
+                        let group = DirectoryGroup::for_provider(id);
+                        let saved = entry.is_some_and(|entry| match group {
+                            DirectoryGroup::Local => entry.configured,
+                            DirectoryGroup::Subscription => {
+                                entry.stored_credential == StoredCredential::OAuth
+                            }
+                            _ => {
                                 entry.configured
                                     || entry.stored_credential != StoredCredential::None
                                     || entry.config_key_present
@@ -433,7 +443,9 @@ impl Shell {
                         let id = id.to_owned();
                         let detail = if saved {
                             self.tr("已配置", "Configured")
-                        } else if subscription_for(&id).is_some() {
+                        } else if group == DirectoryGroup::Local {
+                            self.tr("配置服务地址", "Configure endpoint")
+                        } else if group == DirectoryGroup::Subscription {
                             self.tr("登录订阅", "Sign in")
                         } else {
                             self.tr("使用 API Key", "Use an API key")
@@ -482,6 +494,14 @@ impl Shell {
             && subscription.is_some()
             && matches!(panel.extension_install, ExtensionInstall::Installing { .. })
         {
+            return;
+        }
+        if is_local_service(id)
+            && !panel
+                .provider_entry(id)
+                .is_some_and(|entry| entry.configured)
+        {
+            self.open_new_provider(Some(id), window, cx);
             return;
         }
         panel.begin_provider_setup();

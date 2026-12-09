@@ -700,7 +700,12 @@ impl Shell {
                     ))
                 } else {
                     body.when(
-                        panel.search_input(ProviderSearch::Models).is_some(),
+                        catalog.providers.iter().any(|entry| {
+                            entry
+                                .definition
+                                .as_ref()
+                                .is_some_and(|d| !d.models.is_empty())
+                        }) || !panel.search_query(ProviderSearch::Models).is_empty(),
                         |body| body.child(self.provider_search(ProviderSearch::Models, cx)),
                     )
                     .child(self.provider_cards(&catalog.providers, cx))
@@ -709,7 +714,7 @@ impl Shell {
         };
         body.when(panel.writable_catalog().is_some(), |body| {
             body.child(
-                div().child(
+                div().flex().items_center().child(
                     self.button("add-model-provider", "")
                         .tab_index(0)
                         .gap_2()
@@ -748,7 +753,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Div {
         let palette = self.palette;
+        let entry = self.provider_settings.provider_entry(id);
+        let replacing =
+            entry.is_some_and(|entry| entry.stored_credential != StoredCredential::None);
         let heading = match change {
+            CredentialChange::SetKey if !replacing => {
+                self.tr("添加授权 API Key", "Add Authorization API Key")
+            }
             CredentialChange::SetKey => {
                 self.tr("更换授权 API Key", "Replace Authorization API Key")
             }
@@ -759,17 +770,7 @@ impl Shell {
                 self.tr("删除服务商配置中的凭据", "Delete Configuration Credentials")
             }
         };
-        let entry = self
-            .provider_settings
-            .catalog
-            .as_ref()
-            .and_then(|catalog| catalog.as_ref().ok())
-            .and_then(|catalog| catalog.providers.iter().find(|entry| entry.id == id));
-        let name = entry
-            .and_then(|entry| entry.definition.as_ref())
-            .map(|definition| definition.name.trim())
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| quick_setup::provider_name(id));
+        let name = quick_setup::entry_name(id, entry);
         let current = self.session.is_some()
             && self
                 .composer_config
@@ -786,6 +787,7 @@ impl Shell {
             )
             .child(self.text(format!("{name} · {id}"), 13.0, palette.text))
             .child(self.text(match change {
+                CredentialChange::SetKey if !replacing => self.tr("输入该供应商的 API Key，保存到当前节点。", "Enter the provider’s API key to save it on this node."),
                 CredentialChange::SetKey => self.tr("仅更新此节点授权文件中该服务商的 API Key。输入新 Key 后点击应用；取消不会修改已保存的凭据。", "Update this provider’s API key in the node’s authorization file. Enter a new key and apply; cancelling preserves saved credentials."),
                 CredentialChange::Clear(CredentialLocation::Stored) => self.tr("仅删除此服务商在节点授权文件中保存的凭据。服务商配置内的 Key、环境变量和远端订阅授权会保留；此操作无法撤销。", "Delete only this provider’s saved authorization credentials on the node. Configuration keys, environment variables and remote subscription grants remain. This cannot be undone."),
                 CredentialChange::Clear(CredentialLocation::Config) => self.tr("仅删除此服务商配置中保存的凭据，模型和连接设置会保留。单独的授权凭据及环境变量不受影响；此操作无法撤销。", "Delete only the credentials saved in this provider’s configuration. Models, connection settings, separate authorization credentials and environment variables remain. This cannot be undone."),
@@ -841,7 +843,7 @@ impl Shell {
                     if deleting {
                         self.tr("确认删除凭据", "Delete Credentials")
                     } else {
-                        self.tr("应用新 API Key", "Apply New API Key")
+                        self.tr("保存 API Key", "Save API Key")
                     },
                 )
                 .when(deleting, |button| button.border_color(self.palette.danger))

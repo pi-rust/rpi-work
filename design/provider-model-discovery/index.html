@@ -362,7 +362,10 @@ const presets = [
   { id: 'deepseek', name: 'DeepSeek' },
   { id: 'openai', name: 'OpenAI' },
   { id: 'openrouter', name: 'OpenRouter', gateway: true },
-  { id: 'kimi', name: 'Kimi' },
+  { id: 'moonshot', name: 'Kimi' },
+  { id: 'llama-cpp', name: 'llama.cpp', local: true },
+  { id: 'ollama', name: 'Ollama', local: true },
+  { id: 'lm-studio', name: 'LM Studio', local: true },
   { id: 'siliconflow', name: 'SiliconFlow', gateway: true },
 ];
 const demo = new URLSearchParams(location.search).get('demo') === '1';
@@ -472,8 +475,9 @@ function renderPresets() {
   parent.replaceChildren();
   const groups = [
     ['订阅', preset => preset.oauth],
-    ['模型厂商', preset => !preset.oauth && !preset.gateway],
+    ['模型厂商', preset => !preset.oauth && !preset.gateway && !preset.local],
     ['聚合与中转', preset => preset.gateway],
+    ['本地服务', preset => preset.local],
   ];
   for (const [title, belongs] of groups) {
     const matches = presets.filter(preset => belongs(preset) && `${preset.name} ${preset.id}`.toLowerCase().includes(query));
@@ -487,15 +491,20 @@ function renderPresets() {
       button.dataset.preset = preset.id;
       button.title = preset.name;
       button.setAttribute('aria-haspopup', 'dialog');
-      const saved = authorized.has(preset.id);
+      const definition = providers.find(item => item.id === preset.id);
+      const saved = Boolean(definition) || authorized.has(preset.id);
       const label = el('span', null, 'preset-label');
-      label.append(el('strong', preset.name), el('small', saved ? '已配置' : preset.oauth ? '登录订阅' : '使用 API Key'));
+      label.append(el('strong', preset.name), el('small', saved ? '已配置' : preset.local ? '配置服务地址' : preset.oauth ? '登录订阅' : '使用 API Key'));
       button.append(providerMark(preset), label);
       if (saved) {
         button.append(el('span', '✓', 'preset-check'));
         button.setAttribute('aria-label', `管理 ${preset.name}，已配置`);
       }
-      button.addEventListener('click', () => openQuickAuth(preset, button));
+      button.addEventListener('click', () => {
+        if (definition) openExisting(definition, button);
+        else if (preset.local) openAdd(preset);
+        else openQuickAuth(preset, button);
+      });
       grid.append(button);
     }
     parent.append(section);
@@ -561,8 +570,8 @@ function buildEditor(provider = null) {
 }
 
 function openExisting(provider, button) {
-  fromDirectory = false;
-  opener = button;
+  fromDirectory = dialog.open && dialog.dataset.view === 'directory';
+  opener = fromDirectory ? $('open-directory') : button;
   buildEditor(provider);
   const subtitle = provider.hasKey
     ? '获取模型列表时使用节点已保存的 API Key。'
@@ -570,10 +579,16 @@ function openExisting(provider, button) {
   show('discovery', `管理 ${provider.name}`, subtitle);
 }
 
-function openAdd() {
+function openAdd(preset) {
   fromDirectory = true;
   buildEditor();
-  show('editor', '添加自定义供应商', '填写连接信息，然后获取或手动添加模型。', 'name');
+  if (preset) {
+    state.preset = preset;
+    $('provider-id').value = preset.id;
+    $('provider-id').readOnly = true;
+    $('name').value = preset.name;
+  }
+  show('editor', preset ? `配置 ${preset.name}` : '添加自定义供应商', '填写连接信息，然后获取或手动添加模型。', preset ? 'url' : 'name');
 }
 
 function setStatus(text, kind = '') {
@@ -598,7 +613,8 @@ function endpointChanged() {
 }
 
 function connectionChanged() {
-  return endpointChanged() || Boolean(state.provider && $('name').value.trim() !== state.provider.name);
+  if (!state.provider) return Boolean($('provider-id').value.trim() && $('name').value.trim() && validatedUrl());
+  return endpointChanged() || $('name').value.trim() !== state.provider.name;
 }
 
 function toggleConnection(open) {
@@ -739,7 +755,7 @@ function apply() {
       Object.assign(provider, { name, url, api });
     } else {
       if (!/^[a-zA-Z0-9_.-]+$/.test(id) || id === '.' || id === '..') return showConnectionError('provider-id', 'ID 可使用字母、数字、点、短横线和下划线。');
-      if (providers.some(item => item.id === id) || presets.some(preset => preset.id === id)) return showConnectionError('provider-id', '此供应商 ID 已存在。');
+      if (providers.some(item => item.id === id) || presets.some(preset => preset.id === id && preset !== state.preset)) return showConnectionError('provider-id', '此供应商 ID 已存在。');
       provider = { id, name, url, api, models: [], hasKey: Boolean($('key').value.trim()) };
       providers.push(provider);
     }
@@ -768,7 +784,7 @@ function cancelDialog() {
 }
 
 $('open-directory').addEventListener('click', () => openDirectory(true));
-$('custom').addEventListener('click', openAdd);
+$('custom').addEventListener('click', () => openAdd());
 $('preset-search').addEventListener('input', renderPresets);
 $('auth-key').addEventListener('input', () => { $('apply').disabled = !$('auth-key').value.trim(); });
 $('edit-connection').addEventListener('click', () => {
