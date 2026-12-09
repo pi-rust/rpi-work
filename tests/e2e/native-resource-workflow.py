@@ -246,6 +246,13 @@ try:
     assert 'PROJECT_IMPORT_MODEL_MARKER' in json.dumps(requests[before:])
     assert 'CDE_SKILL_VISIBLE_BEHAVIOR' not in json.dumps(requests[before:])
     passed('applying an imported Skill to an existing conversation replaces its resource selection only and changes model input')
+    before = len(requests)
+    api(f'sessions/{skill_session}/commands', {'type':'prompt','message':'/skill:project-import QA_EXPLICIT_SKILL\nKeep this line.'})
+    wait_idle(skill_session)
+    content = requests[before]['messages'][-1]['content']
+    assert isinstance(content, str) and '<skill name="project-import"' in content, content
+    assert 'See references/check.md.' in content and content.endswith('QA_EXPLICIT_SKILL\nKeep this line.'), content
+    passed('explicit skill invocation expands the loaded body and preserves multiline instructions')
     # Persisted authoring survives a complete owner restart with same ID/history.
     (ROOT/'before-restart.json').write_text(json.dumps({'base':baseid,'developer':devid,'reused':reused,'draft':later},indent=2),encoding='utf8')
     p.stdin.write('stop\n');p.stdin.flush();p.wait(timeout=30)

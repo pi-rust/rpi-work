@@ -718,57 +718,11 @@ impl LocalWorkspace {
             return Ok(Some(PortalInstallReceipt { native, provenance }));
         }
         let kind = request.kind.unwrap_or(NativeKind::Extension);
-        let catalog = match kind {
-            NativeKind::Package => "package",
-            NativeKind::Skill => "skill",
-            NativeKind::Extension => "extension",
-        };
         let network = NetworkSettings::for_node();
-        let prepare = async {
-            let slot = self
-                .inner
-                .portal_downloads
-                .slots
-                .acquire()
-                .await
-                .map_err(|_| LocalError::Shutdown)?;
-            let package: PortalPackage =
-                fetch(client(network.as_ref())?.get(endpoint(catalog, Some(&request.name))?))
-                    .await?;
-            if package.name != request.name
-                || package.version != request.version
-                || package.repository != request.repository
-            {
-                return Err(invalid(
-                    "portal identity/version changed; refresh and explicitly review again",
-                ));
-            }
-            if package.build_mode != "prebuilt" || package.kind != catalog {
-                return Err(invalid(
-                    "portal resource type changed or no prebuilt release is available",
-                ));
-            }
-            if request.update.is_some() {
-                let current = match project {
-                    Some(project) => self.native_catalog(project).await?,
-                    None => self.native_global_catalog().await?,
-                };
-                if !current
-                    .resources
-                    .iter()
-                    .any(|resource| matches_portal_update(&request, resource))
-                {
-                    return Err(conflict(
-                        "installed portal resource changed; refresh and review the update again",
-                    ));
-                }
-            }
-            Ok(slot)
-        };
         let slot = tokio::select! {
             biased;
             () = cancelled(download) => return Ok(None),
-            result = prepare => result?,
+            result = self.prepare_portal_download(project, &request, kind, network.as_ref()) => result?,
         };
         let stage = self
             .acquire_portal_release(&request, network.as_ref(), download)
@@ -825,6 +779,58 @@ impl LocalWorkspace {
         )
         .map_err(LocalError::from)?;
         Ok(Some(receipt))
+    }
+
+    async fn prepare_portal_download(
+        &self,
+        project: Option<&str>,
+        request: &PortalInstall,
+        kind: NativeKind,
+        network: Option<&NetworkSettings>,
+    ) -> Result<tokio::sync::SemaphorePermit<'_>, WorkspaceError> {
+        let catalog = match kind {
+            NativeKind::Package => "package",
+            NativeKind::Skill => "skill",
+            NativeKind::Extension => "extension",
+        };
+        let slot = self
+            .inner
+            .portal_downloads
+            .slots
+            .acquire()
+            .await
+            .map_err(|_| LocalError::Shutdown)?;
+        let package: PortalPackage =
+            fetch(client(network)?.get(endpoint(catalog, Some(&request.name))?)).await?;
+        if package.name != request.name
+            || package.version != request.version
+            || package.repository != request.repository
+        {
+            return Err(invalid(
+                "portal identity/version changed; refresh and explicitly review again",
+            ));
+        }
+        if package.build_mode != "prebuilt" || package.kind != catalog {
+            return Err(invalid(
+                "portal resource type changed or no prebuilt release is available",
+            ));
+        }
+        if request.update.is_some() {
+            let current = match project {
+                Some(project) => self.native_catalog(project).await?,
+                None => self.native_global_catalog().await?,
+            };
+            if !current
+                .resources
+                .iter()
+                .any(|resource| matches_portal_update(request, resource))
+            {
+                return Err(conflict(
+                    "installed portal resource changed; refresh and review the update again",
+                ));
+            }
+        }
+        Ok(slot)
     }
 
     pub async fn provider_extension_installed(&self) -> Result<bool, WorkspaceError> {

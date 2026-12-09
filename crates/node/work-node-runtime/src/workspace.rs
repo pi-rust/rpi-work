@@ -1347,35 +1347,7 @@ impl LocalWorkspace {
         payload: Value,
     ) -> Result<HostResponse<T>, WorkspaceError> {
         if self.contains_agent_session(session_id)? {
-            let ordered = payload.get("contentBlocks").is_some();
-            if payload.get("images").is_some() {
-                return Err(unsupported("images", "acp; use contentBlocks"));
-            }
-            let kind = payload["type"].as_str().unwrap_or_default();
-            if !matches!(kind, "prompt" | "abort" | "cancel") {
-                return Err(unsupported(kind, "acp"));
-            }
-            let client = self
-                .prepare_agent_session(session_id)
-                .await?
-                .ok_or_else(|| unsupported(kind, "acp"))?;
-            if ordered {
-                if !client.supports_prompt_content() {
-                    return Err(unsupported("prompt_content", "acp agent image capability"));
-                }
-                access::validate_prompt_content(&payload, &access::native_prompt_profile())?;
-            }
-            let value = client.request(session_id, kind, payload.clone()).await?;
-            return Ok(HostResponse {
-                response_type: "response".into(),
-                id: None,
-                command: kind.into(),
-                success: true,
-                data: Some(local(
-                    serde_json::from_value(value).map_err(LocalError::from),
-                )?),
-                error: None,
-            });
+            return self.agent_command(session_id, payload).await;
         }
         let ordered = payload.get("contentBlocks").is_some();
         if payload.get("images").is_some() {
@@ -1424,6 +1396,16 @@ impl LocalWorkspace {
                 access::native_prompt_profile()
             };
             access::validate_prompt_content(&payload, &profile)?;
+            let payload = if self
+                .expand_skill_command(&host, &service, &mut command)
+                .await?
+            {
+                let expanded = local(serde_json::to_value(&command).map_err(LocalError::from))?;
+                access::validate_prompt_content(&expanded, &profile)?;
+                expanded
+            } else {
+                payload
+            };
             drop(lease);
             // HostSession::send does not validate prompts and replaces id with
             // a UUID. The validator reserves that exact envelope size above.
@@ -1435,6 +1417,8 @@ impl LocalWorkspace {
             })?;
             return local(serde_json::from_value(response).map_err(LocalError::from));
         }
+        self.expand_skill_command(&host, &service, &mut command)
+            .await?;
         // The host is guaranteed live after open, but waiting for its response
         // must not prevent shutdown from stopping an unresponsive child.
         drop(lease);
@@ -1455,13 +1439,59 @@ impl LocalWorkspace {
         if !remember_thinking {
             return decode(service::command(&service, session_id.into(), command).await);
         }
+        self.command_with_default_thinking(&service, session_id, command)
+            .await
+    }
+
+    async fn agent_command<T: for<'de> Deserialize<'de>>(
+        &self,
+        session_id: &str,
+        payload: Value,
+    ) -> Result<HostResponse<T>, WorkspaceError> {
+        let ordered = payload.get("contentBlocks").is_some();
+        if payload.get("images").is_some() {
+            return Err(unsupported("images", "acp; use contentBlocks"));
+        }
+        let kind = payload["type"].as_str().unwrap_or_default();
+        if !matches!(kind, "prompt" | "abort" | "cancel") {
+            return Err(unsupported(kind, "acp"));
+        }
+        let client = self
+            .prepare_agent_session(session_id)
+            .await?
+            .ok_or_else(|| unsupported(kind, "acp"))?;
+        if ordered {
+            if !client.supports_prompt_content() {
+                return Err(unsupported("prompt_content", "acp agent image capability"));
+            }
+            access::validate_prompt_content(&payload, &access::native_prompt_profile())?;
+        }
+        let value = client.request(session_id, kind, payload.clone()).await?;
+        Ok(HostResponse {
+            response_type: "response".into(),
+            id: None,
+            command: kind.into(),
+            success: true,
+            data: Some(local(
+                serde_json::from_value(value).map_err(LocalError::from),
+            )?),
+            error: None,
+        })
+    }
+
+    async fn command_with_default_thinking<T: for<'de> Deserialize<'de>>(
+        &self,
+        service: &Service,
+        session_id: &str,
+        command: rpi_extcore::protocol::ApiCommand,
+    ) -> Result<HostResponse<T>, WorkspaceError> {
         let _preference = self.inner.thinking_preference.lock().await;
         let level = command
             .payload
             .get("level")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        let (kind, mut response) = service::command(&service, session_id.into(), command).await;
+        let (kind, mut response) = service::command(service, session_id.into(), command).await;
         if kind == ReplyKind::Success && response["success"] == true {
             let confirmed = response["data"]["thinkingLevel"].as_str();
             let error = match confirmed.zip(level.as_deref()) {
@@ -1482,6 +1512,7 @@ impl LocalWorkspace {
         }
         decode((kind, response))
     }
+
     pub async fn command_data<T: for<'de> Deserialize<'de>>(
         &self,
         session_id: &str,
