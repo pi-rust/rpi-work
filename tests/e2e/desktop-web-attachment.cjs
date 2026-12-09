@@ -279,7 +279,7 @@ async function main() {
       await page.locator('form .login-submit').click();
       const composer = page.locator('form.composer-area');
       await composer.locator('textarea').fill(continuedPrompt);
-      await composer.getByRole('button', { name: 'Send', exact: true }).click();
+      await composer.getByRole('button', { name: 'Send message', exact: true }).click();
       await page.getByText(continuedReply, { exact: true }).waitFor();
       const stored = await until('the browser turn to settle in the original desktop session', async () => {
         const result = await snapshot();
