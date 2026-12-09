@@ -867,6 +867,7 @@ impl Shell {
             self.snapshot.projects[project].id.clone(),
             id,
             detached_review,
+            self.preferences.agent_backend.clone(),
         );
         let revision = self.navigation_revision;
         let welcome = self.session.is_none();
@@ -949,7 +950,16 @@ impl Shell {
                                 .set_review_notice(CreationError::HostUnavailable.message());
                         }
                     }
-                    Ok(Creation::WriteFailed(error)) if rejected(&error) => {
+                    Ok(Creation::WriteFailed(error))
+                        if rejected(&error)
+                            || matches!(
+                                error,
+                                ClientError::Acp(_)
+                                    | ClientError::Process(_)
+                                    | ClientError::ChildExited(_)
+                                    | ClientError::ProtocolMismatch(_)
+                            ) =>
+                    {
                         shell.creation_error =
                             Some(CreationError::Failed(format!("新建对话失败：{error}")));
                         if detached_review && shell.navigation_revision == revision {

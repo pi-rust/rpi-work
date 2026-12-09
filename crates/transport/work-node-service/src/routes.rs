@@ -691,7 +691,24 @@ async fn perform(
         ("POST", ["usage", "query"]) => json!(w.usage_query(typed_body(&body)?).await?),
         ("GET", ["sessions"]) => json!({"sessions":w.sessions().await?}),
         ("POST", ["sessions"]) => {
-            json!({"sessionId":w.create_session_with_backend(optional(&body,"projectId"),optional(&body,"backend").unwrap_or("rpi")).await?})
+            let backend = optional(&body, "backend").unwrap_or("rpi");
+            let id = w
+                .create_session_with_backend(optional(&body, "projectId"), backend)
+                .await
+                .map_err(|error| match error {
+                    // The workspace has rolled back the provisional session before returning.
+                    WorkspaceError::Runtime(
+                        RuntimeError::Acp(_)
+                        | RuntimeError::Process(_)
+                        | RuntimeError::ChildExited(_)
+                        | RuntimeError::ProtocolMismatch(_),
+                    ) if backend != "rpi" => ApiError(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "ACP session could not start. Check the agent installation and sign-in on this node.".into(),
+                    ),
+                    error => error.into(),
+                })?;
+            json!({"sessionId":id})
         }
         ("GET", ["sessions", id]) => json!(w.get_session(id).await?),
         ("DELETE", ["sessions", id]) => {

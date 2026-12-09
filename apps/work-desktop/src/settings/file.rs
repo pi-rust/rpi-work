@@ -199,6 +199,11 @@ fn validate(value: &Value) -> io::Result<()> {
     }
     one_of(value, "color", &["system", "light", "dark"])?;
     one_of(value, "locale", &Locale::OPTIONS.map(Locale::id))?;
+    if let Some(backend) = object.get("agentBackend")
+        && !backend.as_str().is_some_and(|id| !id.is_empty() && id == id.trim())
+    {
+        return Err(invalid("agentBackend 必须是非空的后端 ID。"));
+    }
     one_of(
         value,
         "messageWidth",
@@ -491,6 +496,24 @@ mod tests {
         file.save(&mut preferences).unwrap();
         let (_, restored) = SettingsFile::load(Some(path));
         assert_eq!(restored.locale.id(), "zh-CN");
+    }
+
+    #[test]
+    fn default_agent_backend_persists_and_defaults_to_rpi() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        fs::write(&path, br#"{"color":"dark"}"#).unwrap();
+        let (mut file, mut preferences) = SettingsFile::load(Some(path.clone()));
+        assert_eq!(preferences.agent_backend, "rpi");
+
+        preferences.agent_backend = "pi".into();
+        file.save(&mut preferences).unwrap();
+        let (mut file, loaded) = SettingsFile::load(Some(path.clone()));
+        assert_eq!(loaded.agent_backend, "pi");
+        assert_eq!(loaded.value()["color"], "dark");
+
+        let original = fs::read(path).unwrap();
+        assert!(file.save_text(&original, br#"{"agentBackend":" "}"#).is_err());
     }
 
     #[test]

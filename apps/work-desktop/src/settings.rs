@@ -24,7 +24,7 @@ use gpui_component::{
     menu::{DropdownMenu, PopupMenuItem},
 };
 use serde_json::{Value, json};
-use work_core::api::NativeKind;
+use work_core::api::{AgentBackendOption, NativeKind};
 use work_update::native::gpui::NetworkSettings;
 use work_viewmodel::theme::theme_contract::Theme;
 
@@ -166,8 +166,11 @@ impl MessageWidth {
     }
 }
 
+const DEFAULT_AGENT_BACKEND: &str = "rpi";
+
 pub(super) struct Preferences {
     pub(super) locale: Locale,
+    pub(super) agent_backend: String,
     color: ColorMode,
     theme: String,
     custom_themes: CustomThemes,
@@ -192,6 +195,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             locale: Locale::default(),
+            agent_backend: DEFAULT_AGENT_BACKEND.into(),
             color: ColorMode::default(),
             theme: "codex".into(),
             custom_themes: CustomThemes::default(),
@@ -226,6 +230,10 @@ impl Preferences {
                 .into_iter()
                 .find(|locale| value["locale"].as_str() == Some(locale.id()))
                 .unwrap_or_default(),
+            agent_backend: value["agentBackend"]
+                .as_str()
+                .unwrap_or(DEFAULT_AGENT_BACKEND)
+                .into(),
             color: value["color"]
                 .as_str()
                 .map(ColorMode::from_id)
@@ -270,6 +278,7 @@ impl Preferences {
     fn value(&self) -> Value {
         json!({
             "locale": self.locale.id(),
+            "agentBackend": self.agent_backend,
             "color": self.color.id(),
             "theme": self.theme,
             "customThemes": self.custom_themes.value(),
@@ -568,6 +577,16 @@ settings_fields! {
         ),
         terms: "语言 多语言 language locale 简体中文 English zh-CN en-US",
         control: ("settings-locale", 0usize),
+    },
+    AgentBackend {
+        section: General,
+        labels: ("默认执行后端", "Default agent backend"),
+        description: (
+            "为此设备新建的对话选择 Agent。已有对话继续使用各自的后端。",
+            "Choose the agent for new chats created on this device. Existing chats keep their own backend.",
+        ),
+        terms: "agent 后端 执行 ACP RPI Claude Codex OpenCode Pi",
+        control: "settings-agent-backend",
     },
     Context {
         section: General,
@@ -900,6 +919,8 @@ pub(super) struct Panel {
     reveal: bool,
     pub(super) content_scroll: ScrollHandle,
     save_status: SaveStatus,
+    agent_backends: Result<Vec<AgentBackendOption>, String>,
+    agent_backends_request: Option<Task<()>>,
     pub(super) update_network_form: Option<version_controls::NetworkForm>,
     file: SettingsFile,
     _file_watcher: Option<Task<()>>,
@@ -983,6 +1004,8 @@ impl Panel {
             reveal: false,
             content_scroll: ScrollHandle::new(),
             save_status: SaveStatus::Idle,
+            agent_backends: Ok(Vec::new()),
+            agent_backends_request: None,
             update_network_form: None,
             file,
             _file_watcher: watcher,
@@ -1375,6 +1398,7 @@ impl Shell {
             .content_scroll
             .set_offset(point(px(0.0), px(0.0)));
         self.settings.reveal_section();
+        self.read_agent_backends(cx);
         if self.settings.section == Section::Archives {
             self.read_session_management_capabilities(cx);
         }
@@ -1418,6 +1442,7 @@ impl Shell {
         self.chat_integrations = Default::default();
         self.plugin_ui.settings = None;
         self.settings.open = false;
+        self.settings.agent_backends_request = None;
         self.settings.browse = false;
         self.settings.target = None;
         self.settings.reveal = false;
@@ -1461,6 +1486,7 @@ impl Shell {
         panel.reveal_section();
         panel.content_scroll.set_offset(point(px(0.0), px(0.0)));
         self.search.clear();
+        self.read_agent_backends(cx);
         if destination.section == Section::Archives {
             self.read_session_management_capabilities(cx);
         }
@@ -2662,10 +2688,125 @@ impl Shell {
         )
     }
 
+    pub(super) fn read_agent_backends(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.open || self.settings.section != Section::General {
+            return;
+        }
+        self.settings.agent_backends = Ok(Vec::new());
+        self.settings.agent_backends_request = self.node.as_ref().map(|node| {
+            let read = node.read_agent_backends();
+            let abort = crate::data::AbortRead(read.abort_handle());
+            cx.spawn(async move |shell, cx| {
+                let _abort = abort;
+                let result = match read.await {
+                    Ok(result) => result.map_err(|error| error.to_string()),
+                    Err(error) => Err(error.to_string()),
+                };
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.settings.agent_backends = result;
+                    shell.settings.agent_backends_request = None;
+                    cx.notify();
+                });
+            })
+        });
+    }
+
+    fn agent_backend_setting(&self, cx: &Context<Self>) -> SettingsRow {
+        let selected = &self.preferences.agent_backend;
+        let catalog = self.settings.agent_backends.as_deref().unwrap_or_default();
+        let current = catalog.iter().find(|backend| backend.id == *selected);
+        let label = if selected == DEFAULT_AGENT_BACKEND {
+            "RPI"
+        } else {
+            current.map_or(selected.as_str(), |backend| backend.name.as_str())
+        };
+        let status = if self.settings.agent_backends_request.is_some() {
+            Some(self.tr("正在读取节点后端…", "Loading node backends…"))
+        } else if self.settings.agent_backends.is_err() {
+            Some(self.tr("无法读取节点后端", "Could not load node backends"))
+        } else if self.node.is_none() {
+            Some(self.tr(
+                "连接节点后可查看其他后端",
+                "Connect to a node to see other backends",
+            ))
+        } else if selected != DEFAULT_AGENT_BACKEND
+            && !current.is_some_and(|backend| backend.available)
+        {
+            Some(self.tr(
+                "当前节点无法启动所选后端",
+                "The selected backend is unavailable on this node",
+            ))
+        } else {
+            None
+        };
+        let details = self.settings.agent_backends.as_ref().err().or_else(|| {
+            current.and_then(|backend| backend.reason.as_ref())
+        });
+        let shell = cx.weak_entity();
+        let unavailable = self.tr("不可用", "Unavailable");
+        let button = Button::new("settings-agent-backend")
+            .label(label.to_owned())
+            .dropdown_caret(true)
+            .small()
+            .when_some(details, |button, details| button.tooltip(details.clone()))
+            .dropdown_menu_with_anchor(Corner::TopRight, move |menu, _, cx| {
+                let Some(entity) = shell.upgrade() else {
+                    return menu;
+                };
+                let state = entity.read(cx);
+                let backends = state.settings.agent_backends.as_deref().unwrap_or_default();
+                let selected = &state.preferences.agent_backend;
+                let options = std::iter::once((DEFAULT_AGENT_BACKEND, "RPI", true)).chain(
+                    backends
+                        .iter()
+                        .filter(|backend| backend.id != DEFAULT_AGENT_BACKEND)
+                        .map(|backend| {
+                            (backend.id.as_str(), backend.name.as_str(), backend.available)
+                        }),
+                );
+                options.fold(menu, |menu, (id, name, available)| {
+                    let shell = shell.clone();
+                    let checked = selected == id;
+                    let id = id.to_owned();
+                    let label = if available {
+                        name.to_owned()
+                    } else {
+                        format!("{name} ({unavailable})")
+                    };
+                    menu.item(
+                        PopupMenuItem::new(label)
+                            .checked(checked)
+                            .disabled(!available)
+                            .on_click(move |_, _, cx| {
+                                let _ = shell.update(cx, |shell, cx| {
+                                    if shell.preferences.agent_backend != id {
+                                        shell.preferences.agent_backend.clone_from(&id);
+                                        shell.save_device_preferences();
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    )
+                })
+            });
+        self.settings_row(
+            Field::AgentBackend,
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(button)
+                .when_some(status, |control, status| {
+                    control.child(self.text(status, 11.0, self.palette.muted))
+                }),
+        )
+    }
+
     fn general_settings(&self, cx: &mut Context<Self>) -> Vec<SettingsRow> {
         vec![
             self.language_setting(cx),
             self.settings_heading(self.tr("聊天", "Chat"), true),
+            self.agent_backend_setting(cx),
             self.settings_row(
                 Field::Context,
                 self.setting_switch("settings-context", self.preferences.show_context)
