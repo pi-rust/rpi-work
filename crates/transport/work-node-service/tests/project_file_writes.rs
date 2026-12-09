@@ -89,9 +89,17 @@ async fn file_write_policy_and_existing_file_revision_are_enforced() {
     );
     login(&browser, &base).await;
     let disabled_base = origin(&disabled);
-    login(&browser, &disabled_base).await;
+    let disabled_browser = client();
+    login(&disabled_browser, &disabled_base).await;
     assert_eq!(
-        post(&disabled_base, &path).send().await.unwrap().status(),
+        disabled_browser
+            .post(format!("{disabled_base}/{path}"))
+            .header("x-rpi-web", "1")
+            .json(&request)
+            .send()
+            .await
+            .unwrap()
+            .status(),
         StatusCode::FORBIDDEN
     );
     assert_eq!(

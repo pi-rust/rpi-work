@@ -555,7 +555,11 @@ async fn perform(
                     PROJECT_FILE_UPLOAD_ACTION.into(),
                 ]);
             }
-            json!(capabilities)
+            let mut response = json!(capabilities);
+            if state.security.is_control() {
+                response["desktopLivePrompt"] = Value::Bool(true);
+            }
+            response
         }
         ("GET", ["realtime", "operations", epoch, id]) => {
             let lease = auth.as_ref().ok_or_else(|| {
@@ -845,6 +849,15 @@ async fn perform(
         } else {
             w.snapshot(id).await?
         }),
+        ("POST", ["sessions", id, "observer", "prompt"]) if state.security.is_control() => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct DesktopPrompt {
+                message: String,
+            }
+            let request: DesktopPrompt = typed_body(&body)?;
+            json!(w.prompt_live_session(id, &request.message).await?)
+        }
         ("POST", ["sessions", id, "commands"]) => {
             session_operations::perform(
                 w,

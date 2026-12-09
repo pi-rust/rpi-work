@@ -1702,6 +1702,43 @@ impl LocalWorkspace {
         Ok(Self::project_subscription(subscription, None))
     }
 
+    /// Deliver text to the captured host without opening or replacing a session.
+    pub async fn prompt_live_session(
+        &self,
+        session_id: &str,
+        message: &str,
+    ) -> Result<HostResponse<Value>, WorkspaceError> {
+        if message.len() > 16 * 1024 || message.trim().is_empty() || message.contains('\0') {
+            return Err(LocalError::InvalidInput("invalid desktop prompt text".into()).into());
+        }
+        let lease = self.inner.lifecycle.read().await;
+        let (service, host) = self.observer_host(session_id).await?;
+        if !host.supports_command("prompt") {
+            return Err(unsupported("prompt", "native host"));
+        }
+        let root = service.config.project.as_path();
+        *local(self.lock())?
+            .native_commands
+            .entry(root.into())
+            .or_default() += 1;
+        let _command = NativeCommand {
+            state: &self.inner.state,
+            root,
+        };
+        let payload = json!({"type": "prompt", "message": message});
+        let mut command = local(serde_json::from_value(payload).map_err(LocalError::from))?;
+        self.expand_skill_command(&host, &service, &mut command)
+            .await?;
+        service.touch_session(session_id).await;
+        let payload = local(serde_json::to_value(command).map_err(LocalError::from))?;
+        drop(lease);
+        let response = host.send(payload).await.map_err(|_| LocalError::Service {
+            kind: ReplyKind::HostUnavailable,
+            message: "native prompt was not confirmed".into(),
+        })?;
+        local(serde_json::from_value(response).map_err(LocalError::from))
+    }
+
     async fn observer_host(
         &self,
         session_id: &str,
