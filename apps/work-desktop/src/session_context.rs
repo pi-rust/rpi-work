@@ -1,6 +1,6 @@
 //! Read-only facts about the selected session.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use work_core::{ConnectionState, RunPhase};
 
@@ -88,12 +88,6 @@ pub(super) fn format_run_duration(duration: Duration) -> String {
         1..60 => format!("{:.1} s", duration.as_secs_f64()),
         _ => format!("{}:{:02}", seconds / 60, seconds % 60),
     }
-}
-
-fn session_age(created_at: u64, now: u64) -> Option<Duration> {
-    (created_at > 0)
-        .then(|| now.checked_sub(created_at).map(Duration::from_millis))
-        .flatten()
 }
 
 pub(super) struct Panel {
@@ -211,26 +205,6 @@ impl Shell {
                     "Latest turn duration (observed by desktop)",
                 ),
             )
-        })
-    }
-
-    fn session_total_time(&self) -> Option<String> {
-        let created_at = self.snapshot.sessions.get(self.session?)?.created_at;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .ok()?
-            .as_millis();
-        let minutes = session_age(created_at, u64::try_from(now).ok()?)?.as_secs() / 60;
-        let days = minutes / (24 * 60);
-        let hours = minutes / 60 % 24;
-        let minute = minutes % 60;
-        let h = self.tr(" 小时", " h");
-        let m = self.tr(" 分", " min");
-        Some(match (days, hours, minute) {
-            (0, 0, 0) => self.tr("不足 1 分", "<1 min").into(),
-            (0, 0, minute) => format!("{minute}{m}"),
-            (0, hours, minute) => format!("{hours}{h} {minute}{m}"),
-            (days, hours, _) => format!("{days}{} {hours}{h}", self.tr(" 天", " d")),
         })
     }
 
@@ -630,7 +604,6 @@ impl Shell {
         let token_usage =
             counters.iter().any(|(_, value)| value.is_some()) || metrics.cache_percent.is_some();
         let timing = self.turn_duration_metric();
-        let session_total = self.session_total_time();
         let fields = [
             (
                 "项目",
@@ -806,13 +779,6 @@ impl Shell {
                                     },
                                 )
                             })
-                            .child(self.context_fact(
-                                self.tr(
-                                    "会话总时间（创建至今）",
-                                    "Total session time (since creation)",
-                                ),
-                                session_total.unwrap_or_else(|| missing.into()),
-                            ))
                             .when_some(timing, |body, (elapsed, label)| {
                                 body.child(self.context_fact(label, elapsed))
                             })
@@ -937,14 +903,6 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn session_total_time_uses_creation_and_rejects_invalid_timestamps() {
-        assert_eq!(session_age(5_000, 65_000), Some(Duration::from_secs(60)));
-        assert_eq!(session_age(5_000, 5_000), Some(Duration::ZERO));
-        assert_eq!(session_age(0, 65_000), None);
-        assert_eq!(session_age(65_000, 5_000), None);
-    }
 
     #[test]
     fn usage_anchor_stays_on_the_retained_history_when_the_tail_page_advances() {
@@ -1075,5 +1033,33 @@ mod tests {
         closed.projection.connection = ConnectionState::Offline;
         assert!(!timing.observe(&closed));
         assert!(timing.running_duration().is_none());
+    }
+
+    #[test]
+    fn idle_days_between_runs_do_not_count_toward_the_latest_duration() {
+        let start = Instant::now();
+        let mut timing = RunTiming::default();
+        let settled = RunPhase::Settled(work_core::SettlementOutcome::Completed);
+        assert_eq!(timing.elapsed(), None);
+
+        timing.observe(&timing_frame("agent_start", RunPhase::Accepted, start));
+        timing.observe(&timing_frame(
+            "agent_settled",
+            settled.clone(),
+            start + Duration::from_millis(2400),
+        ));
+        let later = start + Duration::from_secs(4 * 24 * 60 * 60);
+        timing.observe(&timing_frame("message_update", RunPhase::Ready, later));
+        assert_eq!(timing.running_duration(), None);
+        assert_eq!(timing.elapsed().as_deref(), Some("2.4 s"));
+
+        timing.observe(&timing_frame("agent_start", RunPhase::Accepted, later));
+        assert_eq!(timing.elapsed(), None);
+        timing.observe(&timing_frame(
+            "agent_settled",
+            settled,
+            later + Duration::from_millis(1500),
+        ));
+        assert_eq!(timing.elapsed().as_deref(), Some("1.5 s"));
     }
 }

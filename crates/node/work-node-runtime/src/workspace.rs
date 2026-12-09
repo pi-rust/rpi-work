@@ -1343,6 +1343,7 @@ impl LocalWorkspace {
             .await,
         )
     }
+
     /// A bounded transcript and the in-flight rows already emitted by the same live host.
     pub async fn observer_snapshot(
         &self,
@@ -1363,24 +1364,36 @@ impl LocalWorkspace {
             .await,
         )?;
         let current = service.live_session(session_id).await;
-        if current.as_ref().is_none_or(|current| !Arc::ptr_eq(&host, current)) {
+        if current
+            .as_ref()
+            .is_none_or(|current| !Arc::ptr_eq(&host, current))
+        {
             return Err(LocalError::Service {
                 kind: ReplyKind::Conflict,
                 message: "Session host changed while reading the transcript".into(),
             }
             .into());
         }
-        if matches!(snapshot.status.as_deref(), Some("running" | "awaiting_input")) {
-            let through = snapshot.events.first().map_or(snapshot.last_seq, |event| {
-                event.seq.saturating_sub(1)
-            });
-            snapshot
+        if matches!(
+            snapshot.status.as_deref(),
+            Some("running" | "awaiting_input")
+        ) {
+            let through = snapshot
                 .events
-                .splice(..0, observer::live_events(host.history(None).await, through));
+                .first()
+                .map_or(snapshot.last_seq, |event| event.seq.saturating_sub(1));
+            snapshot.events.splice(
+                ..0,
+                observer::live_events(host.history(None).await, through),
+            );
         }
         Ok(snapshot)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep command validation, admission and dispatch lease ordering together"
+    )]
     pub async fn command<T: for<'de> Deserialize<'de>>(
         &self,
         session_id: &str,
@@ -1580,7 +1593,9 @@ impl LocalWorkspace {
         let _lease = self.inner.lifecycle.read().await;
         let (_, host) = self.observer_host(session_id).await?;
         if !host.supports_command(command) {
-            return Err(LocalError::Unsupported(format!("host did not advertise {command}")).into());
+            return Err(
+                LocalError::Unsupported(format!("host did not advertise {command}")).into(),
+            );
         }
         let response = host
             .send(payload_with_type(command, payload))

@@ -171,9 +171,18 @@ pub(crate) async fn execute(state: Arc<ServerState>, request: ExecutorRequest) {
 enum Prepared {
     Reply(RealtimeReply),
     Execute(OperationClaim),
-    Query { session_id: String, payload: Value },
-    Subscribe { session_id: String, after: u64 },
-    Observe { session_id: String, after: Option<u64> },
+    Query {
+        session_id: String,
+        payload: Value,
+    },
+    Subscribe {
+        session_id: String,
+        after: u64,
+    },
+    Observe {
+        session_id: String,
+        after: Option<u64>,
+    },
 }
 #[allow(clippy::too_many_lines)] // One admission/settlement lifecycle for each request.
 async fn execute_realtime(state: Arc<ServerState>, request: RealtimeRequest) {
