@@ -1,18 +1,11 @@
 # ACP 执行后端与会话绑定
 
-在 WorkrPi 桌面端点击会话顶部的 Agent 入口，可以查看节点公布的 RPI、Claude、Codex 或 OpenCode 等执行后端，并选择切换。可用后端取决于所连节点公布的目录。
-
-原有「会话配置 → 执行后端」Tab 保留，用于查看当前绑定、选择后端及调整 Agent 实际提供的协商配置。两个入口共用同一份节点后端目录与创建回调。
-
-已有会话切换到其他后端仍需二次确认；取消或 Escape 保留当前会话与草稿。确认后关闭配置窗口，在同一项目另建会话，不原地改绑。新会话打开后，顶部及配置页读取该会话自己的绑定。
-
-桌面本机已接入 RPI、Claude、Codex 与 OpenCode。执行后端与模型是两个维度：模型、推理强度和模式只使用当前 Agent 通过 ACP `configOptions` 实际公布的选项，不生成虚构的模型目录。
+在 WorkrPi 桌面端打开「设置 → 常规 → 默认执行后端」，可以选择所连节点公布的 RPI、Claude、Codex、OpenCode 或 Pi。初始值是 RPI，选择后保存在本机桌面设置中。执行后端决定由哪个 Agent 运行对话。ACP 会话的模型和推理选项来自该 Agent 公布的 `configOptions`。
 
 ## 会话切换规则
 
-- 尚未选中会话时，顶部 Agent 入口仍显示。选择后端只设置后续新会话的创建偏好，**不会立即创建会话**；再点击项目旁的 `+` 使用该后端创建会话。会话资源配置入口仍要求已选中会话。
-- 已有会话选择不同后端，会先确认，再在**同一项目创建独立会话**。不会改绑原会话、迁移上下文、复制权限或停止原任务；原会话和草稿保留。
-- 打开已有会话，以它持久保存的绑定为准，而非全局新会话偏好。绑定尚未确认时不拿偏好冒充当前后端；离线、未知绑定或创建中时禁用切换动作。会话/连接 scope 改变会销毁旧切换窗口和待确认操作。工作台会话 ID 与 Agent 返回的 opaque session ID 分开保存。
+- 保存偏好后，点击项目旁的 `+` 或从项目欢迎页发送首条消息，即可用所选后端新建对话。Agent 在该项目目录启动，项目也可以指向独立的 Git worktree。
+- 既有会话继续使用其持久保存的绑定。工作台会话 ID 与 Agent 返回的会话 ID 分开保存。若切换节点后所选后端不可用，可以回到设置改选 RPI 或当前节点的其他可用后端。
 - ACP 进程由工作空间持有。切走页面不会取消正在执行的提示；停止需要显式操作。删除会话会清理本地绑定及其托管进程，不等同于删除 Agent 自己保存的原生历史。
 - ACP 在**节点宿主**运行，不在 Web 或 Android 客户端设备上启动。桌面本机通过进程内 facade 使用同一 owner；`work-node-service` 已提供后端发现、会话绑定、能力、配置、创建与交互答复入口，远程访问取决于目标节点实际公布的能力，不能把所有 HTTP 节点都视为支持 ACP。缺少接口或能力时明确失败，不退回客户端直启 Agent。
 
@@ -27,14 +20,16 @@
 | Claude | `@agentclientprotocol/claude-agent-acp` | adapter 0.99.1 / Claude Code 2.1.282 |
 | Codex | `@agentclientprotocol/codex-acp` | adapter 2.5.0 / Codex CLI 0.154.0 |
 | OpenCode | 原生 `opencode acp` | OpenCode 1.4.3 |
+| Pi | `pi-acp`，依赖 Pi Coding Agent | adapter 0.0.35 / Pi 1.8.0，已验证握手 |
 
-默认查找 PATH 上的 `claude-agent-acp`、`codex-acp`、`opencode`，OpenCode 默认参数为 `["acp"]`。不会自动安装依赖、运行 `npx` 或拼接 shell 命令。可以在启动桌面应用**之前**配置环境变量：
+节点默认在 PATH 上查找 `claude-agent-acp`、`codex-acp`、`opencode` 和 `pi-acp`。OpenCode 的默认参数为 `["acp"]`。Pi 还需要在节点 PATH 上安装 `pi`，并登录 Pi 的模型供应商。可在启动桌面应用或无头节点前配置以下变量。
 
 | 后端 | 程序变量 | 参数变量（JSON 字符串数组） |
 | --- | --- | --- |
 | Claude | `RPI_WORK_CLAUDE_ACP_BIN` | `RPI_WORK_CLAUDE_ACP_ARGS` |
 | Codex | `RPI_WORK_CODEX_ACP_BIN` | `RPI_WORK_CODEX_ACP_ARGS` |
 | OpenCode | `RPI_WORK_OPENCODE_ACP_BIN` | `RPI_WORK_OPENCODE_ACP_ARGS` |
+| Pi | `RPI_WORK_PI_ACP_BIN` | `RPI_WORK_PI_ACP_ARGS` |
 
 程序须为绝对路径，或可在节点宿主的绝对 PATH 目录中解析的单个名称。Windows 仅直接启动 `.exe`，不把 npm 的 `.cmd`、`.ps1` 或无扩展名 shell wrapper 当成本机可执行文件。Node 分发可明确使用 `node.exe` 加入口文件；例如在仓库根目录的 PowerShell 中：
 
@@ -53,7 +48,7 @@ $env:RPI_WORK_CODEX_ACP_ARGS = ConvertTo-Json -InputObject @("$adapters/codex-ac
 # 然后在同一个环境中启动桌面应用；已有进程不会自动继承这些变量。
 ```
 
-`target/acp-tools` 是可删除的本地测试依赖，不是发布包内置 adapter。正式使用应将程序放在稳定位置并更新路径。参数变量无效、程序缺失或当前节点不能启动 ACP 时，菜单禁用对应选项并显示原因。
+`target/acp-tools` 用于本地测试。正式使用时，将程序安装到稳定位置并更新路径。启动参数无效或程序缺失时，菜单将该后端标为不可用。
 
 ## 持久化、权限与运行状态
 

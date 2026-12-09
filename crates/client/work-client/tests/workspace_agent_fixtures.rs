@@ -19,6 +19,11 @@ fn workspace_manager_scenarios() {
                 env!("CARGO_BIN_EXE_acp-workspace-fixture"),
             )
             .env("RPI_WORK_CODEX_ACP_ARGS", "[]")
+            .env(
+                "RPI_WORK_PI_ACP_BIN",
+                env!("CARGO_BIN_EXE_acp-workspace-fixture"),
+            )
+            .env("RPI_WORK_PI_ACP_ARGS", "[]")
             .status()
             .unwrap();
         assert!(status.success());
@@ -218,15 +223,27 @@ async fn scenarios() {
 
     let project_dir = data.join("existing-project");
     std::fs::create_dir(&project_dir).unwrap();
+    let project_dir = project_dir.canonicalize().unwrap();
     let path = project_dir.to_str().unwrap();
     let project = host
         .create_project("Existing", Some(path), false)
         .await
         .unwrap();
+    assert!(
+        host.agent_backends()
+            .await
+            .unwrap()
+            .iter()
+            .any(|option| option.id == "pi" && option.available)
+    );
     let project_session = host
-        .create_session_with_backend(Some(&project.id), "codex")
+        .create_session_with_backend(Some(&project.id), "pi")
         .await
         .unwrap();
+    let binding = host.session_agent_binding(&project_session).await.unwrap();
+    assert_eq!(binding.backend, "pi");
+    assert!(binding.external_session_id.is_some());
+    assert_eq!(sidecar(&data)["records"][&project_session]["cwd"], path);
     let previous = host
         .prepare_agent_session(&project_session)
         .await

@@ -397,6 +397,7 @@ impl Shell {
                             recovery.state = RecoveryState::Online;
                             shell.node = Some(node);
                             shell.rebind_session(cx);
+                            shell.read_agent_backends(cx);
                             if shell.collaboration_settings_open() {
                                 shell.refresh_local_sharing(None, cx);
                             }

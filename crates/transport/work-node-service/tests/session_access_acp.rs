@@ -36,6 +36,8 @@ fn production_acp_access_dialogs_and_unified_websocket() {
                     "--nocapture"
                 ])
                 .env("WORK_ACCESS_HTTP_WORKER", "1")
+                .env("RPI_WORK_PI_ACP_BIN", fixture.with_file_name("nonexistent-pi-acp-fixture"))
+                .env("RPI_WORK_PI_ACP_ARGS", "[]")
                 .env("RPI_WORK_CODEX_ACP_BIN", fixture)
                 .env(
                     "RPI_WORK_CODEX_ACP_ARGS",
@@ -87,10 +89,6 @@ async fn scenario(stage: &Cell<&'static str>) {
         .create_session_with_backend(None, "codex")
         .await
         .unwrap();
-    let other = local
-        .create_session_with_backend(None, "codex")
-        .await
-        .unwrap();
     stage.set("start server and authenticate clients");
     let mut server = HttpServer::start(
         owner.clone(),
@@ -110,6 +108,17 @@ async fn scenario(stage: &Cell<&'static str>) {
     let remote = WorkspaceClient::Remote(http.clone());
     assert!(remote.session_access(&id).await.is_err());
     http.login("fixture-password").await.unwrap();
+    assert!(matches!(
+        http.create_session_with_backend(None, "pi").await,
+        Err(work_client::ClientError::Api { status, message })
+            if status.as_u16() == 422 && message.contains("ACP session could not start")
+    ));
+    assert_eq!(remote.sessions().await.unwrap().len(), 1);
+    let other = remote
+        .create_session_with_backend(None, "codex")
+        .await
+        .unwrap();
+    assert_eq!(remote.session_agent_binding(&other).await.unwrap().backend, "codex");
     for client in [&native, &remote] {
         assert!(matches!(
             client.run_timings(&id, &["final".into()]).await,

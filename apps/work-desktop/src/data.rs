@@ -1206,11 +1206,22 @@ impl Node {
         (rx, task.abort_handle())
     }
 
+    pub(super) fn read_agent_backends(
+        &self,
+    ) -> JoinHandle<Result<Vec<work_core::api::AgentBackendOption>, ClientError>> {
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            work_viewmodel::config_requests::bounded("读取节点执行后端", client.agent_backends())
+                .await
+        })
+    }
+
     pub fn create_session(
         &self,
         project_id: String,
         known_id: Option<String>,
         verify_listing: bool,
+        backend: String,
     ) -> JoinHandle<Creation> {
         use work_viewmodel::config_requests::bounded;
 
@@ -1218,7 +1229,11 @@ impl Node {
         self.runtime.spawn(async move {
             let id = match known_id {
                 Some(id) => id,
-                None => match bounded("新建对话", client.create_session(Some(&project_id))).await
+                None => match bounded(
+                    "新建对话",
+                    client.create_session_with_backend(Some(&project_id), &backend),
+                )
+                .await
                 {
                     Ok(id) if !id.trim().is_empty() => id,
                     Ok(_) => {

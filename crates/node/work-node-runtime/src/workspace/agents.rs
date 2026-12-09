@@ -55,6 +55,12 @@ const ACP_BACKENDS: &[BackendSpec] = &[
         program: "opencode",
         args: &["acp"],
     },
+    BackendSpec {
+        id: "pi",
+        name: "Pi",
+        program: "pi-acp",
+        args: &[],
+    },
 ];
 
 fn executable(path: &Path) -> bool {
