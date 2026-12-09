@@ -35,6 +35,7 @@ pub(super) struct Panel {
     definition: Option<definition::Editor>,
     subscription: Option<quick_setup::Dialog>,
     quick_setup: Option<quick_setup::QuickSetup>,
+    add_step: Option<ProviderAddStep>,
     extension_install: quick_setup::ExtensionInstall,
     definition_inputs: Option<[super::editor::SearchInput; DefinitionField::COUNT]>,
     searches: [Option<super::editor::SearchInput>; 3],
@@ -51,6 +52,12 @@ pub(super) struct Panel {
     notice: Option<Notice>,
     needs_refresh: bool,
     writing: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProviderAddStep {
+    Choose,
+    Configure,
 }
 
 #[derive(Clone, Copy)]
@@ -92,7 +99,19 @@ enum Notice {
 
 impl Panel {
     pub(super) fn editing(&self) -> bool {
-        self.editor.is_some() || self.definition.is_some() || self.subscription.is_some()
+        self.choosing_provider()
+            || self.editor.is_some()
+            || self.definition.is_some()
+            || self.subscription.is_some()
+    }
+
+    fn choosing_provider(&self) -> bool {
+        self.add_step == Some(ProviderAddStep::Choose)
+    }
+
+    fn begin_provider_setup(&mut self) {
+        self.add_step = Some(ProviderAddStep::Configure);
+        self.modal_scroll = gpui::ScrollHandle::default();
     }
 
     pub(super) fn entering_subscription_callback(&self) -> bool {
@@ -114,6 +133,7 @@ impl Panel {
         self.editor = None;
         self.definition = None;
         self.subscription = None;
+        self.add_step = None;
         self.definition_inputs = None;
         self.modal_focus = None;
         self.modal_scroll = gpui::ScrollHandle::default();
@@ -144,7 +164,9 @@ impl Panel {
         {
             return false;
         }
+        let add_step = self.add_step;
         self.leave();
+        self.add_step = add_step;
         self.return_to_management = Some(id.to_owned());
         true
     }
@@ -246,10 +268,17 @@ impl Shell {
 
     fn discard_provider_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let return_to = self.provider_settings.return_to_management.take();
+        let return_to_directory =
+            self.provider_settings.add_step == Some(ProviderAddStep::Configure);
         self.provider_settings.leave();
         self.search.clear();
         if let Some(id) = return_to {
+            if return_to_directory {
+                self.provider_settings.begin_provider_setup();
+            }
             self.open_provider_management(&id, window, cx);
+        } else if return_to_directory && self.provider_settings.writable_catalog().is_some() {
+            self.show_provider_directory(window, cx);
         } else {
             self.focus_settings_title(window);
         }
@@ -367,15 +396,51 @@ impl Shell {
             .focus(window);
     }
 
-    pub(super) fn provider_modal(&self, height: f32, cx: &mut Context<Self>) -> Option<Div> {
+    fn open_provider_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = &mut self.provider_settings;
+        if panel.editing() || panel.writable_catalog().is_none() {
+            return;
+        }
+        panel.searches[ProviderSearch::Directory as usize] = None;
+        self.show_provider_directory(window, cx);
+    }
+
+    fn show_provider_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.provider_settings.add_step = Some(ProviderAddStep::Choose);
+        self.provider_settings
+            .init_search(ProviderSearch::Directory, cx);
+        self.focus_provider_modal(window, cx);
+        if let Some(input) = self
+            .provider_settings
+            .search_input(ProviderSearch::Directory)
+        {
+            input.focus.focus(window);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn provider_modal(
+        &self,
+        width: f32,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let panel = &self.provider_settings;
         let focus = panel.modal_focus.as_ref()?;
+        let choosing = panel.choosing_provider();
+        let max_width: f32 = if choosing { 920.0 } else { 640.0 };
         let form = if panel.discard_confirmation {
             self.provider_discard_form(cx)
         } else if let Some((id, change)) = &panel.editor {
             self.provider_credential_form(id, *change, cx)
         } else if let Some(dialog) = &panel.subscription {
             self.subscription_form(dialog, cx)
+        } else if choosing {
+            self.provider_directory(
+                panel.catalog.as_ref()?.as_ref().ok()?,
+                width.min(max_width + 32.0) - 72.0,
+                cx,
+            )
         } else {
             self.provider_definition_form(panel.definition.as_ref()?, cx)
         };
@@ -398,7 +463,7 @@ impl Shell {
                         .tab_index(0)
                         .tab_stop(false)
                         .w_full()
-                        .max_w(px(640.0))
+                        .max_w(px(max_width))
                         .max_h(px((height - 32.0).max(0.0)))
                         .flex()
                         .flex_col()
@@ -408,6 +473,65 @@ impl Shell {
                         .border_color(palette.line)
                         .bg(palette.bg)
                         .shadow_lg()
+                        .when_some(
+                            panel.add_step.filter(|_| !panel.discard_confirmation),
+                            |dialog, step| {
+                                let (label, glyph) = match step {
+                                    ProviderAddStep::Choose => (self.tr("关闭", "Close"), "x"),
+                                    ProviderAddStep::Configure => (
+                                        self.tr("返回选择供应商", "Back to Providers"),
+                                        "chevron-left",
+                                    ),
+                                };
+                                dialog.child(
+                                    div()
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .px_5()
+                                        .py_2()
+                                        .border_b_1()
+                                        .border_color(palette.line)
+                                        .child(
+                                            self.text(
+                                                self.tr("添加供应商", "Add Provider"),
+                                                16.0,
+                                                palette.text,
+                                            )
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                        )
+                                        .when(choosing, |header| {
+                                            header.child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .max_w(px(235.0))
+                                                    .ml_auto()
+                                                    .child(self.provider_search(
+                                                        ProviderSearch::Directory,
+                                                        cx,
+                                                    )),
+                                            )
+                                        })
+                                        .child(
+                                            self.navigation_tooltip(
+                                                self.icon_button(
+                                                    "close-or-back-provider-directory",
+                                                    glyph,
+                                                    36.0,
+                                                )
+                                                .tab_index(0)
+                                                .on_click(cx.listener(|shell, _, window, cx| {
+                                                    shell.cancel_provider_edit(window, cx);
+                                                })),
+                                                label,
+                                            ),
+                                        ),
+                                )
+                            },
+                        )
                         .child(
                             div()
                                 .id("provider-modal-form")
@@ -416,6 +540,7 @@ impl Shell {
                                 .overflow_y_scroll()
                                 .track_scroll(&panel.modal_scroll)
                                 .p_5()
+                                .when(choosing, |content| content.bg(palette.subtle))
                                 .child(form),
                         )
                         .when_some(
@@ -459,7 +584,7 @@ impl Shell {
         )
     }
 
-    pub(super) fn provider_settings(&self, width: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn provider_settings(&self, cx: &mut Context<Self>) -> Div {
         let panel = &self.provider_settings;
         let palette = self.palette;
         let pending = panel.pending.is_some();
@@ -482,17 +607,19 @@ impl Shell {
                     )
                     .when(self.node.is_some(), |heading| {
                         heading.child(
-                            self.setting_choice(
-                                "refresh-providers",
-                                self.tr("刷新", "Refresh"),
-                                false,
-                            )
-                            .when(pending, |button| button.opacity(0.6).tab_stop(false))
-                            .when(!pending, |button| {
-                                button.on_click(
-                                    cx.listener(|shell, _, _, cx| shell.read_provider_catalog(cx)),
+                            div().flex().flex_wrap().gap_2().child(
+                                self.setting_choice(
+                                    "refresh-providers",
+                                    self.tr("刷新", "Refresh"),
+                                    false,
                                 )
-                            }),
+                                .when(pending, |button| button.opacity(0.6).tab_stop(false))
+                                .when(!pending, |button| {
+                                    button.on_click(cx.listener(|shell, _, _, cx| {
+                                        shell.read_provider_catalog(cx)
+                                    }))
+                                }),
+                            ),
                         )
                     }),
             );
@@ -534,7 +661,7 @@ impl Shell {
                 palette.muted,
             ))
         });
-        match &panel.catalog {
+        let body = match &panel.catalog {
             None if self.node.is_none() => body.child(self.text(
                 self.tr(
                     "连接节点后可查看供应商。",
@@ -561,24 +688,43 @@ impl Shell {
                 .when_some(detail.as_ref(), |body, detail| {
                     body.child(self.text(detail.clone(), 13.0, palette.danger))
                 }),
-            Some(Ok(catalog)) => if catalog.providers.is_empty() {
-                body.child(self.text(
-                    self.tr(
-                        "节点尚未报告已保存的服务商。",
-                        "The node reported no saved providers yet.",
-                    ),
-                    13.0,
-                    palette.muted,
-                ))
-            } else {
-                body.when(
-                    panel.search_input(ProviderSearch::Models).is_some(),
-                    |body| body.child(self.provider_search(ProviderSearch::Models, cx)),
-                )
-                .child(self.provider_cards(&catalog.providers, cx))
+            Some(Ok(catalog)) => {
+                if catalog.providers.is_empty() {
+                    body.child(self.text(
+                        self.tr(
+                            "节点尚未报告已保存的服务商。",
+                            "The node reported no saved providers yet.",
+                        ),
+                        13.0,
+                        palette.muted,
+                    ))
+                } else {
+                    body.when(
+                        panel.search_input(ProviderSearch::Models).is_some(),
+                        |body| body.child(self.provider_search(ProviderSearch::Models, cx)),
+                    )
+                    .child(self.provider_cards(&catalog.providers, cx))
+                }
             }
-            .child(self.provider_directory(catalog, width, cx)),
-        }
+        };
+        body.when(panel.writable_catalog().is_some(), |body| {
+            body.child(
+                div().child(
+                    self.button("add-model-provider", "")
+                        .tab_index(0)
+                        .gap_2()
+                        .child(crate::icons::icon("plus", 14.0, palette.muted))
+                        .child(self.text(
+                            self.tr("添加供应商", "Add Provider"),
+                            13.0,
+                            palette.muted,
+                        ))
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.open_provider_directory(window, cx);
+                        })),
+                ),
+            )
+        })
     }
 
     fn provider_button(

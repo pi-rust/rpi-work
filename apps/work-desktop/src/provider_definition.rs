@@ -646,9 +646,10 @@ impl Shell {
 
     pub(super) fn open_custom_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panel = &mut self.provider_settings;
-        if panel.editing() || panel.writable_catalog().is_none() {
+        if !panel.choosing_provider() || panel.writable_catalog().is_none() {
             return;
         }
+        panel.begin_provider_setup();
         self.open_provider_editor(Editor::Definition(Box::new(Draft::new(None))), window, cx);
         self.provider_settings
             .definition_input(Field::Id)

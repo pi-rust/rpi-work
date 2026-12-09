@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' file:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>模型 · WorkrPi 原型</title>
 <style>
 :root {
@@ -82,17 +82,21 @@ main { width: min(100%, 1100px); margin-inline: auto; padding: 60px 42px; }
 .provider-group { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .provider-row { width: 100%; padding: 13px 15px; border: 0; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; background: var(--bg); text-align: left; }
 .provider-row:last-child { border-bottom: 0; }
-.provider-row.active { background: var(--side); }
 .provider-row:hover { background: var(--hover); }
 .provider-row:focus-visible { outline-offset: -2px; }
-.provider-row .manage-label { flex: none; color: var(--muted); font-size: 13px; }
-.manage-label::after { content: "›"; margin-left: 7px; }
+.provider-row .chevron { flex: none; color: var(--muted); font-size: 18px; line-height: 1; }
+.provider-status { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.provider-status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--success); }
 .provider-name { flex: 1; min-width: 0; }
 .provider-name strong, .provider-name small { display: block; overflow-wrap: anywhere; }
 .mark { display: grid; place-items: center; border-radius: 7px; width: 34px; height: 34px; flex: none; background: var(--hover); font: 600 13px/1 ui-monospace, monospace; }
-.provider-models { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 12px 15px; border-bottom: 1px solid var(--line); }
-.provider-models small { margin-right: 4px; }
-.tag { padding: 3px 7px; border-radius: 5px; background: var(--subtle); overflow-wrap: anywhere; }
+.mark.brand { background: transparent; }
+.mark.brand img { width: 22px; height: 22px; }
+.mark[data-brand="claude"] img { filter: invert(55%) sepia(51%) saturate(762%) hue-rotate(329deg) brightness(99%); }
+.mark[data-brand="deepseek"] img, .mark[data-brand="gemini"] img { filter: invert(42%) sepia(69%) saturate(2652%) hue-rotate(218deg) brightness(99%); }
+:root[data-theme="dark"] .mark[data-brand="openai"] img, :root[data-theme="dark"] .mark[data-brand="openrouter"] img { filter: invert(1); }
+.provider-empty { padding: 19px 15px; color: var(--muted); }
+.add-provider { margin-top: 7px; padding-left: 3px; color: var(--muted); }
 .page-status { color: var(--success); }
 .page-status:not(:empty) { margin-top: 14px; }
 dialog {
@@ -101,11 +105,26 @@ dialog {
   color: var(--text); background: var(--bg); box-shadow: 0 14px 42px var(--shadow); overflow: hidden;
 }
 dialog[data-view="discovery"], dialog[data-view="auth"] { width: min(640px, calc(100% - 36px)); }
+dialog[data-view="directory"] { width: min(920px, calc(100% - 36px)); }
 dialog::backdrop { background: var(--veil); }
 .modal-layout { display: flex; flex-direction: column; max-height: calc(100dvh - 38px); }
 .modal-head, .modal-foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; }
 .modal-head { border-bottom: 1px solid var(--line); }
+.provider-section-heading, .modal-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.provider-section-heading { margin-bottom: 10px; }
+.provider-section-heading h3 { margin: 0; }
+.directory-panel { padding: 15px 20px 20px; background: var(--side); }
+dialog[data-view="directory"] .modal-head h2 { white-space: nowrap; }
+.modal-head .directory-search { flex: 0 1 235px; margin-left: auto; }
+.directory-panel .presets { grid-template-columns: repeat(auto-fill, minmax(min(184px, 100%), 1fr)); }
+.directory-panel .preset { min-width: 0; }
+.directory-panel .preset .mark { flex: none; }
+.directory-panel .preset.custom-preset { border-style: dashed; }
+.preset-label { flex: 1; min-width: 0; }
+.preset-label strong, .preset-label small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preset-check { color: var(--success); }
 .modal-subtitle { margin-top: 4px; color: var(--muted); font-size: 13px; }
+.modal-subtitle:empty { display: none; }
 .modal-foot { border-top: 1px solid var(--line); background: var(--side); }
 .foot-note { display: grid; gap: 1px; }
 .foot-note span { font-weight: 600; }
@@ -142,7 +161,7 @@ input[readonly] { color: var(--muted); background: var(--subtle); }
 .key-box { margin-top: 15px; }
 .key-box p { font-size: 12px; color: var(--muted); }
 .models { min-width: 0; padding: 19px 20px 18px; }
-.model-head, .toolbar, .picker-tools { display: flex; gap: 9px; justify-content: space-between; align-items: center; }
+.model-head, .toolbar { display: flex; gap: 9px; justify-content: space-between; align-items: center; }
 .model-head { margin-bottom: 10px; }
 .status { min-height: 20px; margin-bottom: 8px; font-size: 12px; color: var(--muted); }
 .status:empty { display: none; }
@@ -169,9 +188,7 @@ input[readonly] { color: var(--muted); background: var(--subtle); }
 .manual .btn.quiet { padding-left: 0; min-height: 32px; }
 .manual-row { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
 .inline-error { min-height: 0; margin-top: 5px; font-size: 12px; }
-.picker-tools { justify-content: flex-start; margin-bottom: 15px; }
-.picker-tools .search-box { max-width: 460px; }
-.picker-section + .picker-section { margin-top: 15px; }
+.picker-section + .picker-section, #preset-list + .picker-section { margin-top: 15px; }
 .picker-section h3 { margin-bottom: 6px; color: var(--muted); font-size: 12px; font-weight: 600; }
 .presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .preset { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 55px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); text-align: left; }
@@ -191,7 +208,10 @@ input[readonly] { color: var(--muted); background: var(--subtle); }
 @media (max-width: 480px) {
   .btn, .icon-btn, input:not([type="checkbox"]), select { min-height: 44px; }
   input:not([type="checkbox"]), select { font-size: 16px; }
-  dialog, dialog[data-view="discovery"], dialog[data-view="auth"] { width: calc(100% - 16px); max-height: calc(100dvh - 16px); }
+  dialog, dialog[data-view="discovery"], dialog[data-view="auth"], dialog[data-view="directory"] { width: calc(100% - 16px); max-height: calc(100dvh - 16px); }
+  .directory-panel { padding-inline: 14px; }
+  .directory-panel .presets { grid-template-columns: repeat(auto-fill, minmax(min(145px, 100%), 1fr)); }
+  .directory-panel .preset-label strong { font-size: 13px; white-space: normal; }
   .modal-layout { max-height: calc(100dvh - 18px); }
   .modal-foot { flex-wrap: wrap; }
   .modal-actions { margin-left: auto; }
@@ -233,19 +253,14 @@ input[readonly] { color: var(--muted); background: var(--subtle); }
         <button type="button" class="btn quiet" id="theme" aria-pressed="false">深色预览</button>
       </div>
     </header>
-    <section class="page-section preview-state"><h3>当前会话模型</h3><p class="muted">Studio Gateway / studio-chat</p></section>
+    <section class="page-section preview-state"><h3>当前会话模型</h3><p class="muted" id="preview-session-model">没有打开的会话</p></section>
     <section class="page-section">
-      <h3>模型服务商</h3>
-      <div class="provider-group" id="providers"></div>
-      <p class="page-status" id="page-status" role="status"></p>
-    </section>
-    <section class="page-section" id="directory" aria-labelledby="directory-title">
-      <h3 id="directory-title">添加供应商</h3>
-      <div class="picker-tools">
-        <div class="search-box"><input id="preset-search" type="search" placeholder="搜索供应商" aria-label="搜索供应商"></div>
-        <button type="button" class="btn" id="custom">＋ 自定义供应商</button>
+      <div class="provider-section-heading">
+        <h3>模型服务商</h3>
       </div>
-      <div id="preset-list"></div>
+      <div class="provider-group" id="providers"></div>
+      <button type="button" class="btn quiet add-provider" id="open-directory" aria-haspopup="dialog">＋ 添加供应商</button>
+      <p class="page-status" id="page-status" role="status"></p>
     </section>
   </main>
 </div>
@@ -253,9 +268,25 @@ input[readonly] { color: var(--muted); background: var(--subtle); }
   <div class="modal-layout">
     <header class="modal-head">
       <div><h2 id="modal-title" tabindex="-1"></h2><p class="modal-subtitle" id="modal-subtitle"></p></div>
-      <button type="button" class="icon-btn" id="close" aria-label="关闭">×</button>
+      <div class="search-box directory-search" id="directory-search" hidden><input id="preset-search" type="search" placeholder="搜索供应商" aria-label="搜索供应商"></div>
+      <div class="modal-controls">
+        <button type="button" class="btn quiet" id="back-to-directory" hidden>‹ 返回选择</button>
+        <button type="button" class="icon-btn" id="close" aria-label="关闭">×</button>
+      </div>
     </header>
     <div class="modal-body" id="modal-body">
+      <section class="directory-panel" id="directory" aria-label="供应商目录" hidden>
+        <div id="preset-list"></div>
+        <section class="picker-section">
+          <h3>自定义连接</h3>
+          <div class="presets">
+            <button type="button" class="preset custom-preset" id="custom">
+              <span class="mark" aria-hidden="true">＋</span>
+              <span class="preset-label"><strong>自定义地址</strong><small>兼容接口 URL</small></span>
+            </button>
+          </div>
+        </section>
+      </section>
       <section class="quick-auth" id="quick-auth" hidden>
         <p class="muted" id="auth-help"></p>
         <label class="field" id="auth-field"><span>授权 API Key</span><input id="auth-key" type="password" placeholder="输入示例 Key" autocomplete="off" spellcheck="false"></label>
@@ -330,19 +361,25 @@ const presets = [
   { id: 'anthropic', name: 'Anthropic' },
   { id: 'deepseek', name: 'DeepSeek' },
   { id: 'openai', name: 'OpenAI' },
-  { id: 'openrouter', name: 'OpenRouter' },
+  { id: 'openrouter', name: 'OpenRouter', gateway: true },
   { id: 'kimi', name: 'Kimi' },
-  { id: 'siliconflow', name: 'SiliconFlow' },
+  { id: 'siliconflow', name: 'SiliconFlow', gateway: true },
 ];
-const authorized = new Set(['openai-codex']);
+const demo = new URLSearchParams(location.search).get('demo') === '1';
+const authorized = new Set(demo ? ['openai-codex'] : []);
 const sampleModels = ['studio-chat', 'studio-chat-mini', 'studio-code', 'studio-code-mini', 'studio-reasoning', 'studio-reasoning-fast'];
-const providers = [
+const providers = demo ? [
   { id: 'studio-gateway', name: 'Studio Gateway', url: 'https://studio.example.com/v1', api: responses, models: ['studio-chat'] },
   { id: 'research-gateway', name: 'Research Gateway', url: 'https://research.example.com/v1', api: completion, models: ['studio-reasoning'], hasKey: true },
-];
+] : [];
+const providerBrands = new Map([
+  ['anthropic', 'claude'], ['openai', 'openai'], ['openai-codex', 'openai'],
+  ['antigravity', 'gemini'], ['deepseek', 'deepseek'], ['openrouter', 'openrouter'],
+]);
 let state;
 let opener;
 let requestTimer;
+let fromDirectory = false;
 
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -351,17 +388,37 @@ function el(tag, text, className) {
   return node;
 }
 
-function providerRow(provider, detail, open) {
+function providerMark(provider) {
+  const mark = el('span', null, 'mark');
+  mark.setAttribute('aria-hidden', 'true');
+  const brand = providerBrands.get(provider.id);
+  if (brand) {
+    const icon = el('img');
+    icon.alt = '';
+    icon.src = `../../assets/icons/providers/${brand}.svg`;
+    mark.dataset.brand = brand;
+    mark.classList.add('brand');
+    mark.append(icon);
+  } else {
+    mark.textContent = provider.name[0].toUpperCase();
+  }
+  return mark;
+}
+
+function providerRow(provider, detail, status, open) {
   const row = el('button', null, 'provider-row');
   row.type = 'button';
   row.dataset.provider = provider.id;
   row.setAttribute('aria-haspopup', 'dialog');
   row.setAttribute('aria-label', `管理 ${provider.name}`);
-  const mark = el('span', provider.name[0].toUpperCase(), 'mark');
-  mark.setAttribute('aria-hidden', 'true');
   const title = el('span', null, 'provider-name');
-  title.append(el('strong', provider.name), el('small', detail));
-  row.append(mark, title, el('span', '管理', 'manage-label'));
+  title.append(el('strong', provider.name));
+  if (detail) title.append(el('small', detail));
+  row.append(providerMark(provider), title);
+  if (status) row.append(el('span', status, 'provider-status'));
+  const chevron = el('span', '›', 'chevron');
+  chevron.setAttribute('aria-hidden', 'true');
+  row.append(chevron);
   row.addEventListener('click', () => open(provider, row));
   return row;
 }
@@ -369,26 +426,27 @@ function providerRow(provider, detail, open) {
 function renderProviders() {
   const container = $('providers');
   container.replaceChildren();
+  if (!providers.length && !authorized.size) {
+    container.append(el('p', '还没有添加供应商', 'provider-empty'));
+  }
   for (const provider of providers) {
-    const keyStatus = provider.hasKey ? ' · 节点已保存 API Key' : '';
-    const row = providerRow(provider, `${new URL(provider.url).host} · ${provider.models.length} 个模型${keyStatus}`, openExisting);
-    row.classList.add('active');
-    const tags = el('div', null, 'provider-models');
-    tags.append(el('small', '模型'));
-    for (const id of provider.models) tags.append(el('code', id, 'tag'));
-    container.append(row, tags);
+    const detail = `${new URL(provider.url).host} · ${provider.models.length} 个模型`;
+    container.append(providerRow(provider, detail, provider.hasKey ? '已保存 API Key' : '', openExisting));
   }
   for (const preset of presets.filter(preset => authorized.has(preset.id))) {
-    const detail = preset.oauth ? '已保存 OAuth 凭据' : '已保存授权 API Key';
-    container.append(providerRow(preset, detail, openQuickAuth));
+    const status = preset.oauth ? '已保存订阅授权' : '已保存 API Key';
+    container.append(providerRow(preset, '', status, openQuickAuth));
   }
 }
 
 function show(view, title, subtitle, focusId = 'modal-title') {
   dialog.dataset.view = view;
+  $('directory').hidden = view !== 'directory';
+  $('directory-search').hidden = view !== 'directory';
   $('quick-auth').hidden = view !== 'auth';
-  $('editor').hidden = view === 'auth';
-  $('editor-foot').hidden = false;
+  $('editor').hidden = view !== 'editor' && view !== 'discovery';
+  $('editor-foot').hidden = view === 'directory';
+  $('back-to-directory').hidden = !fromDirectory || view === 'directory';
   $('modal-title').textContent = title;
   $('modal-subtitle').textContent = subtitle;
   if (!dialog.open) dialog.showModal();
@@ -396,36 +454,53 @@ function show(view, title, subtitle, focusId = 'modal-title') {
   $(focusId).focus({ preventScroll: true });
 }
 
+function openDirectory(reset = false) {
+  clearTimeout(requestTimer);
+  resetKey();
+  $('auth-key').value = '';
+  state = undefined;
+  fromDirectory = false;
+  opener = $('open-directory');
+  if (reset) $('preset-search').value = '';
+  renderPresets();
+  show('directory', '添加供应商', '', 'preset-search');
+}
+
 function renderPresets() {
   const parent = $('preset-list');
   const query = $('preset-search').value.trim().toLowerCase();
   parent.replaceChildren();
-  for (const oauth of [true, false]) {
-    const matches = presets.filter(preset => Boolean(preset.oauth) === oauth && `${preset.name} ${preset.id}`.toLowerCase().includes(query));
+  const groups = [
+    ['订阅', preset => preset.oauth],
+    ['模型厂商', preset => !preset.oauth && !preset.gateway],
+    ['聚合与中转', preset => preset.gateway],
+  ];
+  for (const [title, belongs] of groups) {
+    const matches = presets.filter(preset => belongs(preset) && `${preset.name} ${preset.id}`.toLowerCase().includes(query));
     if (!matches.length) continue;
     const section = el('section', null, 'picker-section');
     const grid = el('div', null, 'presets');
-    section.append(el('h3', oauth ? '订阅 · 登录授权' : '供应商 · 配置 API Key'), grid);
+    section.append(el('h3', title), grid);
     for (const preset of matches) {
       const button = el('button', null, 'preset');
       button.type = 'button';
       button.dataset.preset = preset.id;
+      button.title = preset.name;
       button.setAttribute('aria-haspopup', 'dialog');
-      const mark = el('span', preset.name[0], 'mark');
-      mark.setAttribute('aria-hidden', 'true');
-      const label = el('span');
-      label.append(el('strong', preset.name));
-      if (authorized.has(preset.id)) {
-        label.append(el('small', '已配置 · 管理'));
+      const saved = authorized.has(preset.id);
+      const label = el('span', null, 'preset-label');
+      label.append(el('strong', preset.name), el('small', saved ? '已配置' : preset.oauth ? '登录订阅' : '使用 API Key'));
+      button.append(providerMark(preset), label);
+      if (saved) {
+        button.append(el('span', '✓', 'preset-check'));
         button.setAttribute('aria-label', `管理 ${preset.name}，已配置`);
       }
-      button.append(mark, label);
       button.addEventListener('click', () => openQuickAuth(preset, button));
       grid.append(button);
     }
     parent.append(section);
   }
-  if (!parent.childElementCount) parent.append(el('p', '没有匹配的供应商。可以添加自定义供应商。', 'empty'));
+  if (!parent.childElementCount) parent.append(el('p', '没有匹配的供应商', 'empty'));
 }
 
 function resetKey() {
@@ -436,7 +511,8 @@ function resetKey() {
 }
 
 function openQuickAuth(preset, button) {
-  opener = button;
+  fromDirectory = dialog.open && dialog.dataset.view === 'directory';
+  opener = fromDirectory ? $('open-directory') : button;
   state = { auth: preset };
   const configured = authorized.has(preset.id);
   $('auth-key').value = '';
@@ -485,6 +561,7 @@ function buildEditor(provider = null) {
 }
 
 function openExisting(provider, button) {
+  fromDirectory = false;
   opener = button;
   buildEditor(provider);
   const subtitle = provider.hasKey
@@ -494,7 +571,7 @@ function openExisting(provider, button) {
 }
 
 function openAdd() {
-  opener = $('custom');
+  fromDirectory = true;
   buildEditor();
   show('editor', '添加自定义供应商', '填写连接信息，然后获取或手动添加模型。', 'name');
 }
@@ -638,11 +715,10 @@ function apply() {
   if (state.auth) {
     const { id, name, oauth } = state.auth;
     if (!oauth && !$('auth-key').value.trim()) return;
-    const fromDirectory = Boolean(opener.dataset.preset);
     authorized.add(id);
     renderProviders();
     renderPresets();
-    opener = fromDirectory ? $('preset-list').querySelector(`[data-preset="${id}"]`) : $('providers').querySelector(`[data-provider="${id}"]`);
+    if (!fromDirectory) opener = $('providers').querySelector(`[data-provider="${id}"]`);
     $('page-status').textContent = `已在原型中配置 ${name} 的授权。`;
     closeDialog();
     return;
@@ -681,10 +757,17 @@ function closeDialog() {
   resetKey();
   $('auth-key').value = '';
   state = undefined;
+  fromDirectory = false;
   dialog.close();
   opener?.focus();
 }
 
+function cancelDialog() {
+  if (fromDirectory) openDirectory();
+  else closeDialog();
+}
+
+$('open-directory').addEventListener('click', () => openDirectory(true));
 $('custom').addEventListener('click', openAdd);
 $('preset-search').addEventListener('input', renderPresets);
 $('auth-key').addEventListener('input', () => { $('apply').disabled = !$('auth-key').value.trim(); });
@@ -694,8 +777,9 @@ $('edit-connection').addEventListener('click', () => {
   if (open) $('name').focus();
 });
 $('close').addEventListener('click', closeDialog);
-$('cancel').addEventListener('click', closeDialog);
-dialog.addEventListener('cancel', event => { event.preventDefault(); closeDialog(); });
+$('back-to-directory').addEventListener('click', cancelDialog);
+$('cancel').addEventListener('click', cancelDialog);
+dialog.addEventListener('cancel', event => { event.preventDefault(); cancelDialog(); });
 $('theme').addEventListener('click', () => {
   const dark = document.documentElement.dataset.theme !== 'dark';
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
@@ -766,9 +850,10 @@ $('manual-row').addEventListener('submit', event => {
 });
 $('apply').addEventListener('click', apply);
 
+if (demo) $('preview-session-model').textContent = '示例会话 · studio-chat';
 renderProviders();
 renderPresets();
-if (location.hash === '#add') $('preset-search').focus();
+if (location.hash === '#add') openDirectory(true);
 </script>
 </body>
 </html>

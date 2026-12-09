@@ -55,10 +55,12 @@ impl Panel {
     }
 
     pub(in crate::shell) fn focused_search(&self, window: &Window) -> Option<ProviderSearch> {
-        let fields: &[ProviderSearch] = if self.editing() {
+        let fields: &[ProviderSearch] = if self.choosing_provider() {
+            &[ProviderSearch::Directory]
+        } else if self.editing() {
             &[ProviderSearch::Discovery]
         } else {
-            &[ProviderSearch::Models, ProviderSearch::Directory]
+            &[ProviderSearch::Models]
         };
         fields.iter().copied().find(|field| {
             self.search_input(*field)
@@ -213,37 +215,23 @@ impl Shell {
                     })
             })
             .collect();
-        let model_count = providers
-            .iter()
-            .filter_map(|provider| provider.definition.as_ref())
-            .flat_map(|definition| &definition.models)
-            .filter(|model| matches_model(model, &query))
-            .count();
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(self.text(
-                if query.is_empty() {
-                    format!(
-                        "{} {} · {} {}",
-                        providers.len(),
-                        self.tr("家服务商", "providers"),
-                        model_count,
-                        self.tr("个自定义模型", "custom models")
-                    )
-                } else {
-                    format!(
-                        "{} {} · {} {}",
-                        model_count,
-                        self.tr("个匹配模型", "matching models"),
-                        matching.len(),
-                        self.tr("家服务商", "providers")
-                    )
-                },
-                12.0,
-                self.palette.muted,
-            ))
+            .when(!query.is_empty(), |list| {
+                let count = matching
+                    .iter()
+                    .filter_map(|provider| provider.definition.as_ref())
+                    .flat_map(|definition| &definition.models)
+                    .filter(|model| matches_model(model, &query))
+                    .count();
+                list.child(self.text(
+                    format!("{} {}", count, self.tr("个匹配模型", "matching models")),
+                    12.0,
+                    self.palette.muted,
+                ))
+            })
             .when(matching.is_empty(), |body| {
                 body.child(self.text(
                     self.tr(
@@ -254,11 +242,23 @@ impl Shell {
                     self.palette.muted,
                 ))
             })
-            .children(
-                matching
-                    .into_iter()
-                    .map(|provider| self.provider_card(provider, &query, cx)),
-            )
+            .when(!matching.is_empty(), |body| {
+                body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .rounded(px(10.0))
+                        .border_1()
+                        .border_color(self.palette.line)
+                        .overflow_hidden()
+                        .children(matching.into_iter().enumerate().map(|(index, provider)| {
+                            self.provider_card(provider, &query, cx)
+                                .when(index > 0, |row| {
+                                    row.border_t_1().border_color(self.palette.line)
+                                })
+                        })),
+                )
+            })
     }
 
     fn provider_card(&self, provider: &ProviderEntry, query: &str, cx: &mut Context<Self>) -> Div {
@@ -272,97 +272,99 @@ impl Shell {
                 .is_some_and(|observed| {
                     observed.runtime.provider.as_deref() == Some(provider.id.as_str())
                 });
-        let count = provider
-            .definition
-            .as_ref()
-            .map_or(0, |definition| definition.models.len());
+        let details = provider.definition.as_ref().map(|definition| {
+            let count = definition.models.len();
+            let url = reqwest::Url::parse(&definition.base_url).ok();
+            let count = if count == 1 {
+                self.tr("1 个模型", "1 model").to_owned()
+            } else {
+                format!("{count} {}", self.tr("个模型", "models"))
+            };
+            match url.as_ref().and_then(reqwest::Url::host_str) {
+                Some(host) => format!("{host} · {count}"),
+                None => count,
+            }
+        });
+        let status = match provider.stored_credential {
+            StoredCredential::OAuth => Some(self.tr("已保存订阅授权", "Subscription saved")),
+            StoredCredential::ApiKey => Some(self.tr("已保存 API Key", "API key saved")),
+            StoredCredential::Other => Some(self.tr("已保存凭据", "Credentials saved")),
+            StoredCredential::None if provider.config_key_present => {
+                Some(self.tr("已配置凭据", "Credentials configured"))
+            }
+            StoredCredential::None => None,
+        };
         let id = provider.id.clone();
+        let row = self
+            .setting_choice(
+                SharedString::from(format!("manage-provider-{id}")),
+                "",
+                false,
+            )
+            .min_w_0()
+            .w_full()
+            .h_auto()
+            .min_h(px(50.0))
+            .px_3()
+            .py_2()
+            .gap_3()
+            .rounded_none()
+            .justify_start()
+            .border_color(gpui::transparent_black())
+            .child(self.provider_logo(&provider.id))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        self.text(name.to_owned(), 14.0, palette.text)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate(),
+                    )
+                    .when_some(details, |row, details| {
+                        row.child(self.text(details, 12.0, palette.muted).truncate())
+                    }),
+            )
+            .when(current, |row| {
+                row.child(
+                    self.text(self.tr("本会话使用中", "In Use"), 12.0, palette.muted)
+                        .flex_none(),
+                )
+            })
+            .when_some(status, |row, status| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(div().size(px(6.0)).rounded_full().bg(palette.success))
+                        .child(self.text(status, 12.0, palette.muted)),
+                )
+            })
+            .when(provider.diagnostic.is_some(), |row| {
+                row.child(crate::icons::icon("circle-alert", 14.0, palette.danger).flex_none())
+            })
+            .child(crate::icons::icon("chevron-right", 14.0, palette.muted).flex_none())
+            .on_click(cx.listener(move |shell, _, window, cx| {
+                shell.open_provider_management(&id, window, cx);
+            }));
         div()
             .min_w_0()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(if current {
-                palette.strong_line
-            } else {
-                palette.line
-            })
-            .bg(palette.bg)
-            .p_4()
-            .child(
-                self.provider_focus_region(
-                    SharedString::from(format!("provider-heading-region-{}", provider.id)),
-                    self.setting_choice(
-                        SharedString::from(format!("manage-provider-{id}")),
-                        "",
-                        false,
-                    )
-                    .h_auto()
-                    .min_h(px(38.0))
-                    .w_full()
-                    .flex_wrap()
-                    .justify_between()
-                    .border_color(gpui::transparent_black())
-                    .gap_2()
-                    .py_1()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .min_w_0()
-                            .flex_1()
-                            .child(self.provider_logo(&provider.id))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        self.text(name.to_owned(), 15.0, palette.text)
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .truncate(),
-                                    )
-                                    .child(
-                                        self.text(provider.id.clone(), 12.0, palette.muted)
-                                            .truncate(),
-                                    ),
-                            ),
-                    )
-                    .when(current, |row| {
-                        row.child(self.text(
-                            self.tr("本会话使用中", "Used by This Session"),
-                            12.0,
-                            palette.success,
-                        ))
-                    })
-                    .child(self.text(self.tr("管理 ›", "Manage ›"), 13.0, palette.muted))
-                    .on_click(cx.listener(move |shell, _, window, cx| {
-                        shell.open_provider_management(&id, window, cx);
-                    })),
-                    cx,
-                ),
-            )
-            .child(self.text(
-                format!(
-                    "{} · {count} {}",
-                    if provider.configured {
-                        self.tr("自定义服务商配置", "Custom provider configuration")
-                    } else {
-                        self.tr("已保存授权记录", "Saved authorization record")
-                    },
-                    self.tr("个自定义模型", "custom models")
-                ),
-                12.0,
-                palette.muted,
+            .child(self.provider_focus_region(
+                SharedString::from(format!("provider-heading-region-{}", provider.id)),
+                self.navigation_tooltip(row, self.tr("管理供应商", "Manage Provider")),
+                cx,
             ))
-            .child(self.provider_credential_status(provider))
-            .when_some(provider.diagnostic.as_ref(), |card, diagnostic| {
-                card.child(self.text(diagnostic.clone(), 12.0, palette.danger))
-            })
-            .when(provider.definition.is_some(), |card| {
-                card.child(self.provider_models(provider, query, cx))
+            .when(!query.is_empty(), |row| {
+                row.child(
+                    div()
+                        .px_3()
+                        .pb_2()
+                        .child(self.provider_models(provider, query, cx)),
+                )
             })
     }
 

@@ -2103,7 +2103,7 @@ impl Shell {
                 Section::Shortcuts => self.shortcut_settings(),
                 Section::Configuration => vec![SettingsRow(
                     None,
-                    self.provider_settings(catalog_width, cx).into_any_element(),
+                    self.provider_settings(cx).into_any_element(),
                 )],
                 Section::DownloadNetwork => {
                     self.ensure_download_network_form(cx);
@@ -2493,7 +2493,7 @@ impl Shell {
                 self.node_share.open && !self.node_share.is_background(),
                 |scrim| scrim.child(self.node_share_dialog(width, height, cx)),
             )
-            .children(self.provider_modal(height, cx))
+            .children(self.provider_modal(width, height, cx))
             .children(self.settings_node_connection_modal((width, height), cx))
             .children(self.collaboration_modal((width, height), window, cx))
             .children(self.rpi_host_modal((width, height), cx))

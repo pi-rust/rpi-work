@@ -1,6 +1,6 @@
 # 「设置 → 模型」操作流转图
 
-四张图对应 [模型设置原型](index.html)。图中的保存、回读和授权描述桌面接入时的行为，浏览器原型使用示例数据。
+四张图对应 [模型设置原型](index.html)。默认从空列表开始。打开 [示例预览](index.html?demo=1) 可直接体验已有供应商的操作。保存、回读和授权在浏览器中均为模拟。
 
 ## 1. 为已有服务商添加模型
 
@@ -39,7 +39,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-  A([设置 → 模型 → 添加供应商]) --> B[点击「自定义供应商」]
+  A([设置 → 模型 → 添加供应商]) --> B[在选择器里点击「自定义地址」]
   B --> C[填写名称、ID、API 协议和服务地址<br/>按需填写 API Key]
   C --> D{模型来源}
   D -- 获取列表 --> E[点击「获取模型列表」]
@@ -54,7 +54,7 @@ flowchart TD
   I -- 有效 --> J{回读确认？}
   J -- 已确认 --> K([返回模型页<br/>显示新供应商及模型])
   J -- 待核对 --> L([刷新目录并核对<br/>恢复编辑条件见图 1])
-  C -- 取消 --> M([返回模型页<br/>丢弃未应用草稿])
+  C -- 返回 --> M([回到供应商选择器<br/>保留搜索，丢弃未应用草稿])
   classDef start fill:#eaeaea,stroke:#c3c3c3,color:#202020;
   classDef done fill:#eef6f0,stroke:#aac8b6,color:#244e3b;
   classDef check fill:#f7f7f7,stroke:#aaa,color:#202020;
@@ -97,7 +97,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-  A([设置 → 模型 → 添加供应商]) --> B[搜索并选择内置供应商]
+  A([设置 → 模型 → 添加供应商]) --> B[在独立选择器里搜索或选择分类中的供应商]
   B --> C{供应商类型}
   C -- 订阅 --> D[点击「打开授权页面」<br/>在浏览器完成登录]
   D --> E[回到 WorkrPi<br/>粘贴回调地址或授权码]
@@ -110,7 +110,7 @@ flowchart TD
   I -- 已确认 --> J([返回模型页<br/>显示已配置的授权状态])
   I -- 未确认 --> K[返回模型页并刷新配置<br/>核对凭据后重新授权]
   K -- 再次授权 --> B
-  G -- 取消 --> L([返回模型页])
+  G -- 返回 --> L([回到供应商选择器])
   E -- 取消 --> L
   classDef start fill:#eaeaea,stroke:#c3c3c3,color:#202020;
   classDef done fill:#eef6f0,stroke:#aac8b6,color:#244e3b;

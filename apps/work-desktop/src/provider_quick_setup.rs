@@ -16,6 +16,39 @@ const SUBSCRIPTIONS: [SubscriptionProvider; 2] = [
     SubscriptionProvider::Antigravity,
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DirectoryGroup {
+    Subscription,
+    Vendor,
+    Gateway,
+    Local,
+}
+
+impl DirectoryGroup {
+    const ALL: [Self; 4] = [Self::Subscription, Self::Vendor, Self::Gateway, Self::Local];
+
+    fn for_provider(id: &str) -> Self {
+        if subscription_for(id).is_some() {
+            return Self::Subscription;
+        }
+        match id {
+            "openrouter" | "siliconflow" | "siliconflow-cn" | "vercel" | "aihubmix"
+            | "opencode-go" | "opencode-zen" | "modelscope" => Self::Gateway,
+            "ollama" | "lmstudio" | "lm-studio" => Self::Local,
+            _ => Self::Vendor,
+        }
+    }
+
+    fn title(self, shell: &Shell) -> &'static str {
+        match self {
+            Self::Subscription => shell.tr("订阅", "Subscriptions"),
+            Self::Vendor => shell.tr("模型厂商", "Model Providers"),
+            Self::Gateway => shell.tr("聚合与中转", "Gateways and Relays"),
+            Self::Local => shell.tr("本地服务", "Local Services"),
+        }
+    }
+}
+
 fn subscription_name(provider: SubscriptionProvider) -> &'static str {
     match provider {
         SubscriptionProvider::OpenaiCodex => "ChatGPT / Codex",
@@ -184,62 +217,14 @@ impl Shell {
     ) -> Div {
         let palette = self.palette;
         let writable = self.provider_settings.writable_catalog().is_some();
-        let columns = (width / 210.0).floor().clamp(1.0, 4.0) as u16;
+        let columns = (width / 184.0).floor().clamp(1.0, 4.0) as u16;
         let query = self
             .provider_settings
             .search_query(ProviderSearch::Directory);
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .mt_3()
-            .child(
-                self.text(self.tr("添加供应商", "Add Providers"), 15.0, palette.text)
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .when(
-                        self.provider_settings
-                            .search_input(ProviderSearch::Directory)
-                            .is_some(),
-                        |toolbar| {
-                            toolbar.child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(160.0))
-                                    .child(self.provider_search(ProviderSearch::Directory, cx)),
-                            )
-                        },
-                    )
-                    .when(writable, |toolbar| {
-                        toolbar.child(
-                            self.provider_focus_region(
-                                "custom-provider-region",
-                                self.setting_choice(
-                                    "add-provider-definition",
-                                    self.tr("自定义供应商", "Custom Provider"),
-                                    false,
-                                )
-                                .gap_1()
-                                .child(crate::icons::icon("plus", 14.0, palette.muted))
-                                .on_click(cx.listener(
-                                    |shell, _, window, cx| shell.open_custom_provider(window, cx),
-                                )),
-                                cx,
-                            ),
-                        )
-                    }),
-            );
-        let Some(setup) = &self.provider_settings.quick_setup else {
-            return body;
-        };
-        match setup {
-            QuickSetup::Loading { .. } => body.child(self.text(
+        let panel = div().flex().flex_col().gap_3();
+        let body = match &self.provider_settings.quick_setup {
+            None => panel,
+            Some(QuickSetup::Loading { .. }) => panel.child(self.text(
                 self.tr(
                     "正在读取节点支持的供应商…",
                     "Loading the node’s available providers…",
@@ -247,7 +232,7 @@ impl Shell {
                 13.0,
                 palette.muted,
             )),
-            QuickSetup::Failed(detail) => body
+            Some(QuickSetup::Failed(detail)) => panel
                 .child(self.text(
                     self.tr(
                         "无法读取节点支持的供应商。",
@@ -273,8 +258,8 @@ impl Shell {
                         ),
                     )
                 }),
-            QuickSetup::Ready(ids) => {
-                let (subscriptions, providers): (Vec<_>, Vec<_>) = ids
+            Some(QuickSetup::Ready(ids)) => {
+                let matching: Vec<_> = ids
                     .iter()
                     .map(String::as_str)
                     .filter(|id| {
@@ -283,63 +268,137 @@ impl Shell {
                             || entry_name(id, entry).to_lowercase().contains(&query)
                             || provider_name(id).to_lowercase().contains(&query)
                     })
-                    .partition(|id| subscription_for(id).is_some());
-                body.when(ids.is_empty(), |body| {
-                    body.child(self.text(
-                        self.tr(
-                            "节点未返回可用的供应商。",
-                            "The node returned no available providers.",
-                        ),
-                        13.0,
-                        palette.muted,
-                    ))
-                })
-                .when(
-                    !ids.is_empty() && subscriptions.is_empty() && providers.is_empty(),
-                    |body| {
+                    .collect();
+                panel
+                    .when(ids.is_empty(), |body| {
+                        body.child(self.text(
+                            self.tr(
+                                "节点未返回可用的供应商。",
+                                "The node returned no available providers.",
+                            ),
+                            13.0,
+                            palette.muted,
+                        ))
+                    })
+                    .when(!ids.is_empty() && matching.is_empty(), |body| {
                         body.child(self.text(
                             self.tr("没有匹配的供应商。", "No matching providers."),
                             13.0,
                             palette.muted,
                         ))
-                    },
-                )
-                .when(!subscriptions.is_empty(), |body| {
-                    body.child(self.quick_provider_group(
-                        self.tr("订阅", "Subscriptions"),
-                        self.tr("登录授权", "Sign in"),
-                        &subscriptions,
-                        catalog,
-                        columns,
-                        cx,
-                    ))
-                })
-                .when(!providers.is_empty(), |body| {
-                    body.child(self.quick_provider_group(
-                        self.tr("供应商", "Providers"),
-                        self.tr("配置 API 密钥", "Configure API keys"),
-                        &providers,
-                        catalog,
-                        columns,
-                        cx,
-                    ))
-                })
-                .when(
-                    writable
-                        && query.is_empty()
-                        && SUBSCRIPTIONS
+                    })
+                    .children(DirectoryGroup::ALL.into_iter().filter_map(|group| {
+                        let entries: Vec<_> = matching
                             .iter()
-                            .any(|provider| !ids.iter().any(|id| id == provider.id())),
-                    |body| body.child(self.provider_extension_install_view(None, cx)),
-                )
+                            .copied()
+                            .filter(|id| DirectoryGroup::for_provider(id) == group)
+                            .collect();
+                        if entries.is_empty() {
+                            return None;
+                        }
+                        Some(self.quick_provider_group(
+                            group.title(self),
+                            &entries,
+                            catalog,
+                            columns,
+                            cx,
+                        ))
+                    }))
+                    .when(
+                        writable
+                            && query.is_empty()
+                            && SUBSCRIPTIONS
+                                .iter()
+                                .any(|provider| !ids.iter().any(|id| id == provider.id())),
+                        |body| body.child(self.provider_extension_install_view(None, cx)),
+                    )
             }
-        }
+        };
+        body.when(writable, |body| {
+            body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(self.text(
+                        self.tr("自定义连接", "Custom Connection"),
+                        12.0,
+                        palette.muted,
+                    ))
+                    .child(
+                        div().grid().grid_cols(columns).gap_2().child(
+                            self.provider_focus_region(
+                                "custom-provider-region",
+                                self.provider_directory_tile(gpui::SharedString::from(
+                                    "add-provider-definition",
+                                ))
+                                .tab_index(0)
+                                .cursor_pointer()
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .size(px(22.0))
+                                        .rounded(px(5.0))
+                                        .bg(palette.subtle)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(crate::icons::icon("plus", 14.0, palette.muted)),
+                                )
+                                .child(self.provider_tile_label(
+                                    self.tr("自定义地址", "Custom URL"),
+                                    self.tr("兼容接口 URL", "Compatible API URL"),
+                                ))
+                                .on_click(cx.listener(
+                                    |shell, _, window, cx| {
+                                        shell.open_custom_provider(window, cx);
+                                    },
+                                )),
+                                cx,
+                            ),
+                        ),
+                    ),
+            )
+        })
+    }
+
+    fn provider_directory_tile(&self, id: gpui::SharedString) -> gpui::Stateful<Div> {
+        let palette = self.palette;
+        div()
+            .id(id)
+            .min_w_0()
+            .h(px(50.0))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(palette.line)
+            .bg(palette.bg)
+            .hover(move |tile| tile.bg(palette.hover))
+            .focus(move |tile| tile.border_color(palette.strong_line))
+    }
+
+    fn provider_tile_label(&self, name: &str, detail: &str) -> Div {
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(
+                self.text(name.to_owned(), 13.0, self.palette.text)
+                    .truncate(),
+            )
+            .child(
+                self.text(detail.to_owned(), 11.0, self.palette.muted)
+                    .truncate(),
+            )
     }
 
     fn quick_provider_group(
         &self,
         title: &str,
-        subtitle: &str,
         ids: &[&str],
         catalog: &ProviderCatalog,
         columns: u16,
@@ -352,22 +411,14 @@ impl Shell {
             .flex_col()
             .gap_2()
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_baseline()
-                    .gap_2()
-                    .child(
-                        self.text(title.to_owned(), 14.0, palette.text)
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(self.text(subtitle.to_owned(), 12.0, palette.muted)),
+                self.text(title.to_owned(), 12.0, palette.muted)
+                    .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
                 div()
                     .grid()
                     .grid_cols(columns)
-                    .gap_1()
+                    .gap_2()
                     .children(ids.iter().map(|&id| {
                         let entry = catalog.providers.iter().find(|entry| entry.id == id);
                         let name = entry_name(id, entry);
@@ -380,34 +431,29 @@ impl Shell {
                             }
                         });
                         let id = id.to_owned();
-                        let row = div()
-                            .id(gpui::SharedString::from(format!("quick-provider-{id}")))
-                            .min_w_0()
-                            .h(px(44.0))
-                            .px_2()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .rounded(px(8.0))
-                            .border_1()
-                            .border_color(gpui::transparent_black())
+                        let detail = if saved {
+                            self.tr("已配置", "Configured")
+                        } else if subscription_for(&id).is_some() {
+                            self.tr("登录订阅", "Sign in")
+                        } else {
+                            self.tr("使用 API Key", "Use an API key")
+                        };
+                        let row = self
+                            .provider_directory_tile(gpui::SharedString::from(format!(
+                                "quick-provider-{id}"
+                            )))
                             .child(self.provider_logo(&id))
-                            .child(self.text(name.to_owned(), 14.0, palette.text).truncate())
+                            .child(self.provider_tile_label(name, detail))
                             .when(saved, |button| {
                                 button.child(crate::icons::icon("check", 14.0, palette.success))
                             })
                             .when(writable, |button| {
-                                button
-                                    .tab_index(0)
-                                    .hover(move |button| button.bg(palette.hover))
-                                    .focus(move |button| button.border_color(palette.strong_line))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener({
-                                        let id = id.clone();
-                                        move |shell, _, window, cx| {
-                                            shell.select_quick_provider(&id, window, cx)
-                                        }
-                                    }))
+                                button.tab_index(0).cursor_pointer().on_click(cx.listener({
+                                    let id = id.clone();
+                                    move |shell, _, window, cx| {
+                                        shell.select_quick_provider(&id, window, cx)
+                                    }
+                                }))
                             });
                         self.provider_focus_region(
                             gpui::SharedString::from(format!("directory-provider-region-{id}")),
@@ -420,26 +466,29 @@ impl Shell {
 
     fn select_quick_provider(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let panel = &mut self.provider_settings;
-        if panel.editing()
+        if !panel.choosing_provider()
             || !matches!(&panel.quick_setup, Some(QuickSetup::Ready(ids)) if ids.iter().any(|item| item == id))
             || panel.writable_catalog().is_none()
         {
             return;
         }
         let subscription = subscription_for(id);
-        if subscription.is_some()
+        let configured = panel.provider_entry(id).is_some_and(|entry| {
+            entry.configured
+                || entry.stored_credential != StoredCredential::None
+                || entry.config_key_present
+        });
+        if !configured
+            && subscription.is_some()
             && matches!(panel.extension_install, ExtensionInstall::Installing { .. })
         {
             return;
         }
-        if let Some(provider) = subscription {
-            self.begin_subscription(provider, window, cx);
-        } else if panel.provider_entry(id).is_some_and(|entry| {
-            entry.configured
-                || entry.stored_credential != StoredCredential::None
-                || entry.config_key_present
-        }) {
+        panel.begin_provider_setup();
+        if configured {
             self.open_provider_management(id, window, cx);
+        } else if let Some(provider) = subscription {
+            self.begin_subscription(provider, window, cx);
         } else {
             self.begin_credential_edit(id, CredentialChange::SetKey, window, cx);
         }
