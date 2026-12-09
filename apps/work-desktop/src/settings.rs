@@ -2739,9 +2739,12 @@ impl Shell {
         } else {
             None
         };
-        let details = self.settings.agent_backends.as_ref().err().or_else(|| {
-            current.and_then(|backend| backend.reason.as_ref())
-        });
+        let details = self
+            .settings
+            .agent_backends
+            .as_ref()
+            .err()
+            .or_else(|| current.and_then(|backend| backend.reason.as_ref()));
         let shell = cx.weak_entity();
         let unavailable = self.tr("不可用", "Unavailable");
         let button = Button::new("settings-agent-backend")
@@ -2761,7 +2764,11 @@ impl Shell {
                         .iter()
                         .filter(|backend| backend.id != DEFAULT_AGENT_BACKEND)
                         .map(|backend| {
-                            (backend.id.as_str(), backend.name.as_str(), backend.available)
+                            (
+                                backend.id.as_str(),
+                                backend.name.as_str(),
+                                backend.available,
+                            )
                         }),
                 );
                 options.fold(menu, |menu, (id, name, available)| {

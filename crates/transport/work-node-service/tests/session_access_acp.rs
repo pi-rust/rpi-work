@@ -36,7 +36,10 @@ fn production_acp_access_dialogs_and_unified_websocket() {
                     "--nocapture"
                 ])
                 .env("WORK_ACCESS_HTTP_WORKER", "1")
-                .env("RPI_WORK_PI_ACP_BIN", fixture.with_file_name("nonexistent-pi-acp-fixture"))
+                .env(
+                    "RPI_WORK_PI_ACP_BIN",
+                    fixture.with_file_name("nonexistent-pi-acp-fixture")
+                )
                 .env("RPI_WORK_PI_ACP_ARGS", "[]")
                 .env("RPI_WORK_CODEX_ACP_BIN", fixture)
                 .env(
@@ -118,7 +121,10 @@ async fn scenario(stage: &Cell<&'static str>) {
         .create_session_with_backend(None, "codex")
         .await
         .unwrap();
-    assert_eq!(remote.session_agent_binding(&other).await.unwrap().backend, "codex");
+    assert_eq!(
+        remote.session_agent_binding(&other).await.unwrap().backend,
+        "codex"
+    );
     for client in [&native, &remote] {
         assert!(matches!(
             client.run_timings(&id, &["final".into()]).await,

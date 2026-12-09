@@ -200,7 +200,9 @@ fn validate(value: &Value) -> io::Result<()> {
     one_of(value, "color", &["system", "light", "dark"])?;
     one_of(value, "locale", &Locale::OPTIONS.map(Locale::id))?;
     if let Some(backend) = object.get("agentBackend")
-        && !backend.as_str().is_some_and(|id| !id.is_empty() && id == id.trim())
+        && !backend
+            .as_str()
+            .is_some_and(|id| !id.is_empty() && id == id.trim())
     {
         return Err(invalid("agentBackend 必须是非空的后端 ID。"));
     }
@@ -513,7 +515,10 @@ mod tests {
         assert_eq!(loaded.value()["color"], "dark");
 
         let original = fs::read(path).unwrap();
-        assert!(file.save_text(&original, br#"{"agentBackend":" "}"#).is_err());
+        assert!(
+            file.save_text(&original, br#"{"agentBackend":" "}"#)
+                .is_err()
+        );
     }
 
     #[test]
