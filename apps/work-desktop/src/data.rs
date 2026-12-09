@@ -299,6 +299,11 @@ impl Snapshot {
     }
 }
 
+type PortalResourceWrite = (
+    Result<Option<work_core::api::PortalInstallReceipt>, ClientError>,
+    Option<work_core::api::NativeCatalog>,
+);
+
 pub(super) struct ResourceManagement {
     pub receipt: Result<work_core::api::NativeReceipt, ClientError>,
     pub observed: Option<work_core::api::NativeCatalog>,
@@ -897,10 +902,7 @@ impl Node {
         request: work_core::api::PortalInstall,
         download: String,
         checking: oneshot::Sender<()>,
-    ) -> JoinHandle<(
-        Result<Option<work_core::api::PortalInstallReceipt>, ClientError>,
-        Option<work_core::api::NativeCatalog>,
-    )> {
+    ) -> JoinHandle<PortalResourceWrite> {
         self.runtime.spawn(async move {
             let receipt = client
                 .portal_install_cancellable(project.as_deref(), request, &download)

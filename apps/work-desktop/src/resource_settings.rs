@@ -1429,10 +1429,7 @@ fn installed_catalog_rows(catalog: &NativeCatalog, tab: ResourceTab) -> Vec<&Nat
     rows.sort_by(|a, b| {
         a.name
             .cmp(&b.name)
-            .then_with(|| {
-                (a.scope == work_core::api::NativeScope::Global)
-                    .cmp(&(b.scope == work_core::api::NativeScope::Global))
-            })
+            .then_with(|| (a.scope == NativeScope::Global).cmp(&(b.scope == NativeScope::Global)))
             .then_with(|| a.reference.cmp(&b.reference))
     });
     rows
@@ -1463,8 +1460,8 @@ fn matches_installed_search(
 
 fn installed_scope_caption(resource: &NativeResource) -> String {
     let origin = match resource.scope {
-        work_core::api::NativeScope::Project => "项目安装",
-        work_core::api::NativeScope::Global => "节点全局",
+        NativeScope::Project => "项目安装",
+        NativeScope::Global => "节点全局",
     };
     caption_with_version(resource, origin)
 }
