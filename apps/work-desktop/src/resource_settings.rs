@@ -675,7 +675,8 @@ impl Shell {
         let Some(kind) = tab.kind() else {
             return body.child(self.plugin_page(cx));
         };
-        body.children(self.resource_install_notice(Some(kind)))
+        body.children(self.resource_batch_notice(tab))
+            .children(self.resource_install_notice(Some(kind)))
             .children(self.portal_install_notice(cx))
             .child(if self.portal_open() {
                 self.portal_catalog(width, cx)
@@ -795,7 +796,7 @@ impl Shell {
             }),
         );
         if tab == ResourceTab::Plugins {
-            let stacked = width < 580.0;
+            let stacked = width < 710.0;
             let page = &self.resource_settings.plugins;
             let sources = self.resource_segments(
                 [
@@ -828,10 +829,12 @@ impl Shell {
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap_2()
                         .child(sources)
-                        .child(self.navigation_tooltip(refresh, label)),
+                        .child(self.navigation_tooltip(refresh, label))
+                        .child(self.plugin_update_all_button(cx)),
                 );
         }
         let sources = self.resource_segments(
@@ -874,25 +877,26 @@ impl Shell {
                         shell.search_portal(cx);
                     })),
             );
-        let filters =
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(sources)
-                .when(self.node.is_some(), |row| {
-                    row.child(
-                        self.navigation_tooltip(
-                            self.resource_refresh("", cx)
-                                .size(px(34.0))
-                                .px_0()
-                                .child(icon("refresh-cw", 16.0, palette.muted)),
-                            self.tr("刷新资源目录", "Refresh Resource Catalog"),
-                        ),
-                    )
-                });
-        let stacked = width < 840.0;
-        let narrow = width < 510.0;
+        let stacked = width < 960.0;
+        let narrow = width < 640.0;
+        let filters = div()
+            .flex()
+            .when(narrow, |filters| filters.w_full().flex_wrap())
+            .items_center()
+            .gap_2()
+            .child(sources)
+            .when(self.node.is_some(), |row| {
+                row.child(
+                    self.navigation_tooltip(
+                        self.resource_refresh("", cx)
+                            .size(px(34.0))
+                            .px_0()
+                            .child(icon("refresh-cw", 16.0, palette.muted)),
+                        self.tr("刷新资源目录", "Refresh Resource Catalog"),
+                    ),
+                )
+            })
+            .child(self.resource_update_all_button(tab, cx));
         div()
             .flex()
             .gap_2()
@@ -1213,11 +1217,10 @@ impl Shell {
                 shell.read_resource_catalog(cx);
                 if shell.portal_open() {
                     shell.refresh_portal_catalog(cx);
-                } else {
-                    shell.resource_settings.resource_offers = None;
-                    shell.resource_settings.offer_read = None;
-                    shell.read_resource_offers(cx);
                 }
+                shell.resource_settings.resource_offers = None;
+                shell.resource_settings.offer_read = None;
+                shell.read_resource_offers(cx);
             }))
     }
 

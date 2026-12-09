@@ -1,8 +1,14 @@
-use super::{ProjectTarget, ResourceTab, Shell, install::resource_install_rejected};
+use super::{
+    ManagementTarget, ProjectTarget, ResourceTab, Shell, install::resource_install_rejected,
+    installed_catalog_rows,
+};
 use crate::shell::InstallFeedback;
 use crate::shell::feature_entries::matches_extension_name;
 use gpui::prelude::*;
-use gpui::{Context, Div, FocusHandle, FontWeight, Pixels, Point, Task, Window, div, point, px};
+use gpui::{
+    Context, Div, FocusHandle, FontWeight, Pixels, Point, PromptButton, PromptLevel, Task, Window,
+    div, point, px,
+};
 use work_core::api::{
     NativeCatalog, NativeCopySource, NativeKind, NativeResource, NativeScope, PortalCatalog,
     PortalDownloadCancel, PortalInstall, PortalOrigin, PortalPackage, PortalQuery, PortalUpdate,
@@ -22,6 +28,21 @@ pub(super) struct Panel {
 pub(super) struct Install {
     pending: Vec<Download>,
     results: Vec<(InstallTarget, InstallFeedback, String)>,
+    batches: Vec<BatchUpdate>,
+}
+
+struct BatchUpdate {
+    target: ManagementTarget,
+    tab: ResourceTab,
+    total: usize,
+    finished: usize,
+    failures: Vec<String>,
+}
+
+impl BatchUpdate {
+    fn running(&self) -> bool {
+        self.finished < self.total
+    }
 }
 
 struct Download {
@@ -146,16 +167,12 @@ impl Shell {
         self.resource_search.clear();
         if online {
             self.search_portal(cx);
-        } else {
-            self.read_resource_offers(cx);
         }
+        self.read_resource_offers(cx);
         cx.notify();
     }
 
     pub(super) fn read_resource_offers(&mut self, cx: &mut Context<Self>) {
-        if self.portal_open() {
-            return;
-        }
         let panel = &mut self.resource_settings;
         if panel.resource_offers.is_some() || panel.offer_read.is_some() {
             return;
@@ -353,17 +370,250 @@ impl Shell {
     }
 
     pub(super) fn portal_install_pending_on(&self, node: &str) -> bool {
-        self.resource_settings
-            .portal_install
-            .pending
-            .iter()
-            .any(|job| job.target.node == node)
+        let install = &self.resource_settings.portal_install;
+        install.pending.iter().any(|job| job.target.node == node)
+            || install
+                .batches
+                .iter()
+                .any(|batch| batch.target.node == node && batch.running())
     }
 
     fn portal_install_ready(&self) -> bool {
+        let install = &self.resource_settings.portal_install;
         self.resource_tab.is_some()
             && self.node.is_some()
-            && self.resource_settings.portal_install.pending.len() < 16
+            && install.pending.len() < 16
+            && !install
+                .batches
+                .iter()
+                .any(|batch| batch.running() && batch.target.node == self.navigation_node_key())
+    }
+
+    fn resource_batch(&self, tab: ResourceTab) -> Option<&BatchUpdate> {
+        let target = self.resource_management_target()?;
+        self.resource_settings
+            .portal_install
+            .batches
+            .iter()
+            .find(|batch| batch.tab == tab && batch.target == target)
+    }
+
+    fn resource_batch_updates(
+        &self,
+        tab: ResourceTab,
+        target: &ManagementTarget,
+    ) -> impl Iterator<Item = (&NativeResource, &PortalPackage)> {
+        let catalog = self.resource_settings.catalog.as_ref().and_then(|catalog| {
+            catalog
+                .as_ref()
+                .ok()
+                .filter(|catalog| target.project.is_some() || catalog.manages_global_resources)
+        });
+        let offers = self
+            .resource_settings
+            .resource_offers
+            .as_deref()
+            .unwrap_or_default();
+        catalog
+            .into_iter()
+            .flat_map(move |catalog| available_updates(catalog, tab, offers))
+    }
+
+    pub(super) fn resource_update_all_button(
+        &self,
+        tab: ResourceTab,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let busy = self.resource_batch(tab).is_some_and(BatchUpdate::running);
+        let enabled = self.resource_management_target().is_some_and(|target| {
+            !self.portal_install_pending_on(&target.node)
+                && self.resource_batch_updates(tab, &target).next().is_some()
+        });
+        self.catalog_action_button(
+            "update-all-resources",
+            if busy {
+                self.tr("正在更新…", "Updating…")
+            } else {
+                self.tr("全部更新", "Update All")
+            },
+            "arrow-up",
+            enabled,
+        )
+        .when(enabled, |button| {
+            button.on_click(cx.listener(move |shell, _, window, cx| {
+                shell.confirm_resource_batch(tab, window, cx)
+            }))
+        })
+    }
+
+    fn confirm_resource_batch(
+        &mut self,
+        tab: ResourceTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.resource_management_target() else {
+            return;
+        };
+        if self.portal_install_pending_on(&target.node) {
+            return;
+        }
+        let updates: Vec<_> = self
+            .resource_batch_updates(tab, &target)
+            .filter_map(|(resource, entry)| {
+                Some(InstallTarget {
+                    node: target.node.clone(),
+                    project: target.project.clone(),
+                    scope: resource.scope,
+                    kind: portal_origin(resource)?.kind,
+                    entry: entry.clone(),
+                    destination: self.portal_update_location(resource.scope),
+                    update: Some(PortalUpdate {
+                        reference: resource.reference.clone(),
+                        version: resource.facts["version"].as_str()?.to_owned(),
+                    }),
+                    copying: false,
+                })
+            })
+            .collect();
+        if updates.is_empty() {
+            return;
+        }
+        let detail = if self.tr("zh", "en") == "zh" {
+            format!(
+                "将在 {} 更新 {} 项资源，各资源将保留原安装位置。",
+                self.navigation_node_label(),
+                updates.len()
+            )
+        } else {
+            format!(
+                "Update {} resources on {} in their current installation locations.",
+                updates.len(),
+                self.navigation_node_label()
+            )
+        };
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            self.tr("信任并更新全部？", "Trust and update all?"),
+            Some(&detail),
+            &[
+                PromptButton::ok(self.tr("全部更新", "Update All")),
+                PromptButton::cancel(self.tr("取消", "Cancel")),
+            ],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            let project = &target;
+            let batch_started = this.update(cx, |shell, cx| {
+                if shell.resource_management_target().as_ref() != Some(project)
+                    || shell.portal_install_pending_on(&project.node)
+                {
+                    return false;
+                }
+                let batches = &mut shell.resource_settings.portal_install.batches;
+                batches.retain(|batch| batch.running());
+                batches.push(BatchUpdate {
+                    target: project.clone(),
+                    tab,
+                    total: updates.len(),
+                    finished: 0,
+                    failures: Vec::new(),
+                });
+                cx.notify();
+                true
+            });
+            if !matches!(batch_started, Ok(true)) {
+                return;
+            }
+            for update in updates {
+                let release = update.release();
+                let write = this
+                    .update(cx, |shell, cx| {
+                        if shell.navigation_node_key() != target.node {
+                            return None;
+                        }
+                        let client = shell.node.as_ref()?.resource_client();
+                        shell
+                            .start_portal_install(update, client, None, None, cx)
+                            .ok()
+                    })
+                    .ok()
+                    .flatten();
+                let result = match write {
+                    Some(write) => write.await.ok(),
+                    None => None,
+                };
+                if this
+                    .update(cx, |shell, cx| {
+                        let unavailable = shell.tr(
+                            "节点不可用，更新未确认。",
+                            "Node unavailable. Update unconfirmed.",
+                        );
+                        if let Some(batch) = shell
+                            .resource_settings
+                            .portal_install
+                            .batches
+                            .iter_mut()
+                            .find(|batch| batch.target == target && batch.tab == tab)
+                        {
+                            batch.finished += 1;
+                            match result {
+                                Some((InstallFeedback::Success, _)) => {}
+                                Some((_, message)) => batch.failures.push(message),
+                                None => batch.failures.push(format!("{release} · {unavailable}")),
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn resource_batch_notice(&self, tab: ResourceTab) -> Option<Div> {
+        let batch = self.resource_batch(tab)?;
+        let (message, feedback) = if batch.running() {
+            (
+                format!(
+                    "{} · {}/{}",
+                    self.tr("正在更新", "Updating"),
+                    batch.finished,
+                    batch.total
+                ),
+                InstallFeedback::Working,
+            )
+        } else {
+            (
+                format!(
+                    "{} · {}/{}",
+                    self.tr("更新成功", "Updated"),
+                    batch.total - batch.failures.len(),
+                    batch.total
+                ),
+                if batch.failures.is_empty() {
+                    InstallFeedback::Success
+                } else {
+                    InstallFeedback::Failed
+                },
+            )
+        };
+        Some(
+            self.resource_install_progress("resource-batch-update", message, feedback, false)
+                .mb_3()
+                .children(
+                    batch
+                        .failures
+                        .iter()
+                        .map(|message| self.text(message.clone(), 13.0, self.palette.danger)),
+                ),
+        )
     }
 
     pub(super) fn resource_update_offer(
@@ -843,9 +1093,6 @@ impl Shell {
         {
             return;
         }
-        let Ok(id) = work_host::http::random_secret() else {
-            return;
-        };
         let (project, node_key, client, destination, update, copy) =
             if let Some((target, update)) = &review.update {
                 if self.resource_project_target().as_ref() != Some(target)
@@ -903,40 +1150,55 @@ impl Shell {
             cx.notify();
             return;
         }
-        let kind = review.kind;
-        let scope = review.scope;
-        let copying = copy.is_some();
-        let entry = review.entry.clone();
-        let name = entry.name.clone();
-        let version = entry.version.clone();
-        let repository = entry.repository.clone();
-        let panel = &mut self.resource_settings;
-        let review = panel.portal.form.as_mut().unwrap();
-        review.state = ReviewState::Submitted;
-        let review_focus = review.back.clone();
-        review_focus.focus(window);
         let target = InstallTarget {
             node: node_key,
-            project: project.clone(),
-            scope,
-            kind,
-            entry,
+            project,
+            scope: review.scope,
+            kind: review.kind,
+            entry: review.entry.clone(),
             destination,
-            update: update.clone(),
-            copying,
+            update,
+            copying: copy.is_some(),
         };
+        let review_focus = review.back.clone();
+        if self
+            .start_portal_install(target, client, copy, Some(review_focus.clone()), cx)
+            .is_ok()
+        {
+            if let Some(review) = &mut self.resource_settings.portal.form {
+                review.state = ReviewState::Submitted;
+            }
+            review_focus.focus(window);
+        }
+    }
+
+    fn start_portal_install(
+        &mut self,
+        target: InstallTarget,
+        client: work_client::WorkspaceClient,
+        copy: Option<NativeCopySource>,
+        review_focus: Option<FocusHandle>,
+        cx: &mut Context<Self>,
+    ) -> Result<tokio::sync::oneshot::Receiver<(InstallFeedback, String)>, String> {
+        let node = self.node.as_ref().ok_or("Node unavailable")?;
+        let id = work_host::http::random_secret().map_err(|error| error.to_string())?;
+        let kind = target.kind;
+        let scope = target.scope;
+        let name = target.entry.name.clone();
+        let version = target.entry.version.clone();
         let (checking, phase) = tokio::sync::oneshot::channel();
+        let (complete, result) = tokio::sync::oneshot::channel();
         let write = node.install_portal_resource(
             client.clone(),
-            project,
+            target.project.clone(),
             PortalInstall {
                 name: name.clone(),
                 version: version.clone(),
-                repository,
+                repository: target.entry.repository.clone(),
                 scope,
                 kind: (kind != NativeKind::Extension).then_some(kind),
                 trusted: true,
-                update,
+                update: target.update.clone(),
                 copy,
             },
             id.clone(),
@@ -1054,12 +1316,14 @@ impl Shell {
                 let cancelled = matches!(receipt, Some(Ok(None)));
                 let install = &mut shell.resource_settings.portal_install;
                 install.pending.retain(|job| job.id != finish_id);
-                install.results.push((target, feedback, message));
-                if install.results.len() > 16 {
-                    install.results.remove(0);
+                if review_focus.is_some() {
+                    install.results.push((target, feedback, message.clone()));
+                    if install.results.len() > 16 {
+                        install.results.remove(0);
+                    }
                 }
                 if let Some(review) = shell.resource_settings.portal.form.as_mut()
-                    && review.back == review_focus
+                    && review_focus.as_ref() == Some(&review.back)
                 {
                     if in_use {
                         review.state = ReviewState::Retry;
@@ -1077,21 +1341,23 @@ impl Shell {
                 }
                 cx.notify();
             });
+            let _ = complete.send((feedback, message));
         });
         self.resource_settings
             .portal_install
             .pending
             .push(Download {
                 id,
+                installing: pending_target.copying,
                 target: pending_target,
                 client,
                 checking: false,
-                installing: copying,
                 cancelling: false,
                 cancel_message: None,
                 _task: task,
             });
         cx.notify();
+        Ok(result)
     }
 
     pub(super) fn portal_install_notice(&self, cx: &Context<Self>) -> Option<Div> {
@@ -1265,6 +1531,19 @@ pub(super) fn is_skill_bundle(resource: &NativeResource) -> bool {
         && portal_origin(resource).is_some_and(|origin| origin.kind == NativeKind::Skill)
 }
 
+fn available_updates<'a>(
+    catalog: &'a NativeCatalog,
+    tab: ResourceTab,
+    offers: &'a [PortalPackage],
+) -> impl Iterator<Item = (&'a NativeResource, &'a PortalPackage)> {
+    installed_catalog_rows(catalog, tab)
+        .into_iter()
+        .filter_map(|resource| {
+            let entry = offers.iter().find(|entry| can_update(resource, entry))?;
+            Some((resource, entry))
+        })
+}
+
 fn can_update(resource: &NativeResource, entry: &PortalPackage) -> bool {
     resource.facts["installed"] == true
         && entry.build_mode == "prebuilt"
@@ -1425,6 +1704,44 @@ mod tests {
         entry.version = "1.10.0".into();
         entry.repository = "https://github.com/example/other".into();
         assert!(!can_update(&resource, &entry));
+    }
+
+    #[test]
+    fn batch_updates_each_installed_scope_in_the_selected_tab() {
+        let repository = "https://github.com/example/review-skills";
+        let offer: PortalPackage = serde_json::from_value(json!({
+            "name": "review-skills", "version": "2.0.0", "type": "skill",
+            "repository": repository, "buildMode": "prebuilt"
+        }))
+        .unwrap();
+        let resources = [
+            (NativeScope::Project, "project-bundle", repository),
+            (NativeScope::Global, "global-bundle", repository),
+            (NativeScope::Global, "other-source", "https://github.com/example/other"),
+        ].map(|(scope, reference, repository)| NativeResource {
+            reference: reference.into(),
+            scope,
+            kind: NativeKind::Package,
+            name: offer.name.clone(),
+            facts: json!({"version": "1.0.0", "installed": true, "portal": {"kind": "skill", "repository": repository}}),
+        });
+        let catalog = NativeCatalog {
+            protects_saved_references: true,
+            manages_global_resources: true,
+            profile: json!({}),
+            diagnostics: vec![],
+            resources: resources.to_vec(),
+        };
+        let offers = [offer];
+        let references: Vec<_> = available_updates(&catalog, ResourceTab::Skills, &offers)
+            .map(|(resource, _)| resource.reference.as_str())
+            .collect();
+        assert_eq!(references, ["project-bundle", "global-bundle"]);
+        assert!(
+            available_updates(&catalog, ResourceTab::Extensions, &offers)
+                .next()
+                .is_none()
+        );
     }
 
     #[test]

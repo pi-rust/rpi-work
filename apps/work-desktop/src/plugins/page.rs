@@ -10,6 +10,7 @@ use work_host::plugins::{ExportError, Preferences, Record, catalog};
 use work_plugin_api::{
     Archive, Contribution, Manifest, NativeKind, Source, UiSlot, canonical_plugin_id, kind_name,
 };
+use work_update::native::gpui::NetworkSettings;
 
 use super::Shell;
 use crate::{
@@ -36,6 +37,7 @@ pub(super) struct Page {
     list_offset: Point<Pixels>,
     details_open: bool,
     installations: Vec<Installation>,
+    batch_progress: Option<(usize, usize)>,
     notice: Option<Result<Vec<String>, String>>,
 }
 
@@ -122,6 +124,41 @@ impl OfficialIndex {
             && record.manifest.id == entry.id
             && newer_resource_version(&entry.version, &record.manifest.version)
     }
+
+    fn update_for(&self, record: &Record) -> Option<(usize, &catalog::Entry)> {
+        self.catalog
+            .plugins
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| self.is_update(record, entry))
+    }
+
+    async fn preview(
+        &self,
+        position: usize,
+        network: &NetworkSettings,
+    ) -> Result<Arc<Preview>, String> {
+        let entry = self
+            .catalog
+            .plugins
+            .get(position)
+            .ok_or("Plugin entry is unavailable")?;
+        let (archive, bytes) = self
+            .catalog
+            .desktop_archive(
+                &catalog::http_with_network(network)?,
+                &self.url,
+                entry,
+                HOST_VERSION,
+                network,
+            )
+            .await?;
+        Ok(Arc::new(Preview {
+            archive,
+            bytes,
+            source: Some(self.url.to_string()),
+        }))
+    }
 }
 
 struct Preview {
@@ -130,7 +167,62 @@ struct Preview {
     source: Option<String>,
 }
 
+fn plugin_resource_client(
+    preview: &Preview,
+    unavailable: &str,
+) -> Result<Option<work_client::WorkspaceClient>, String> {
+    if preview.archive.manifest().needs_local_resources() {
+        work_host::client()
+            .map(Some)
+            .ok_or_else(|| unavailable.to_owned())
+    } else {
+        Ok(None)
+    }
+}
+
+fn save_plugin_archive(
+    preview: &Preview,
+    previous: Option<&Record>,
+    client: Option<work_client::WorkspaceClient>,
+    registering: impl FnOnce(),
+) -> Result<(Store, Vec<work_plugin_api::PluginResourceResult>), String> {
+    let grants = preview
+        .archive
+        .inspector_bundle()
+        .into_iter()
+        .flat_map(|bundle| bundle.actions().values())
+        .map(|action| action.capability.clone())
+        .collect();
+    let pending = work_host::plugins::Store::install_with_inspector_grants(
+        &preview.archive,
+        preview.source.clone(),
+        previous,
+        grants,
+    )?;
+    let resources = match client {
+        Some(client) => {
+            Node::install_plugin_resources(client, preview.bytes.clone(), HOST_VERSION)?
+        }
+        None => Vec::new(),
+    };
+    registering();
+    let store = pending.commit_with_archive(&preview.bytes).map_err(|error| {
+        format!("Could not save the workbench registration: {error}. Import the same archive to retry.")
+    })?;
+    Ok((Store(store), resources))
+}
+
 impl Shell {
+    fn publish_plugin_store(&mut self, store: Store, cx: &mut Context<Self>) {
+        if store.revision >= self.desktop_plugins.archives.revision
+            && cx
+                .try_global::<Store>()
+                .is_none_or(|current| current.revision <= store.revision)
+        {
+            self.desktop_plugins.set_archives(store.clone());
+            cx.set_global(store);
+        }
+    }
     pub(crate) fn refresh_plugin_registrations(&mut self, cx: &mut Context<Self>) {
         self.read_plugin_registrations(false, cx);
     }
@@ -308,6 +400,216 @@ impl Shell {
         .detach();
     }
 
+    pub(super) fn plugin_update_all_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let page = &self.resource_settings.plugins;
+        let enabled = page.pending.is_none()
+            && page.index_read.is_none()
+            && !self.plugin_install_pending()
+            && page
+                .index
+                .as_ref()
+                .and_then(|index| index.as_ref().ok())
+                .is_some_and(|index| {
+                    self.desktop_plugins
+                        .archives
+                        .records()
+                        .iter()
+                        .any(|record| index.update_for(record).is_some())
+                });
+        self.catalog_action_button(
+            "update-all-plugins",
+            if page.batch_progress.is_some() {
+                self.tr("正在更新…", "Updating…")
+            } else {
+                self.tr("全部更新", "Update All")
+            },
+            "arrow-up",
+            enabled,
+        )
+        .when(enabled, |button| {
+            button
+                .on_click(cx.listener(|shell, _, window, cx| shell.update_all_plugins(window, cx)))
+        })
+    }
+
+    fn update_all_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = &self.resource_settings.plugins;
+        if page.pending.is_some() || page.index_read.is_some() || self.plugin_install_pending() {
+            return;
+        }
+        let Some(Ok(index)) = page.index.clone() else {
+            return;
+        };
+        let updates: Vec<_> = self
+            .desktop_plugins
+            .archives
+            .records()
+            .iter()
+            .filter_map(|record| {
+                let (position, _) = index.update_for(record)?;
+                Some((record.clone(), position))
+            })
+            .collect();
+        if updates.is_empty() {
+            return;
+        }
+        let detail = updates
+            .iter()
+            .map(|(record, position)| {
+                format!(
+                    "{}  v{} → v{}",
+                    record.manifest.name,
+                    record.manifest.version,
+                    index.catalog.plugins[*position].version
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let warning = self.tr(
+            "以下官方插件可能安装或复用本机全局资源。原生扩展加载后拥有 rpi 进程的权限。",
+            "These official plugins may install or reuse local global resources. Native extensions run with the rpi process’s privileges when loaded.",
+        );
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            self.tr("信任并更新全部插件？", "Trust and update all plugins?"),
+            Some(&format!("{warning}\n\n{detail}")),
+            &[
+                PromptButton::ok(self.tr("全部更新", "Update All")),
+                PromptButton::cancel(self.tr("取消", "Cancel")),
+            ],
+            cx,
+        );
+        let network = self.download_network().clone();
+        let background = cx.background_executor().clone();
+        let skipped = self.tr("已跳过面板授权", "Panel permissions skipped");
+        let no_local_node = self.tr(
+            "请启动本机 rpi 节点以安装或核验全局资源。",
+            "Start the local rpi node to install or verify global resources.",
+        );
+        let page = &mut self.resource_settings.plugins;
+        page.notice = None;
+        page.pending = Some(cx.spawn_in(window, async move |this, cx| {
+            if answer.await != Ok(0) {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.resource_settings.plugins.pending = None;
+                    cx.notify();
+                });
+                return;
+            }
+            let total = updates.len();
+            let _ = this.update(cx, |shell, cx| {
+                shell.resource_settings.plugins.batch_progress = Some((0, total));
+                cx.notify();
+            });
+            let mut failures = Vec::new();
+            for (finished, (previous, position)) in updates.into_iter().enumerate() {
+                let release = format!(
+                    "{} v{}",
+                    previous.manifest.name, index.catalog.plugins[position].version
+                );
+                let download_index = index.clone();
+                let download_network = network.clone();
+                let result = async {
+                    let preview = background
+                        .spawn(async move {
+                            let runtime = tokio::runtime::Builder::new_current_thread()
+                                .enable_all()
+                                .build()
+                                .map_err(|error| error.to_string())?;
+                            runtime.block_on(download_index.preview(position, &download_network))
+                        })
+                        .await?;
+                    if let Some(bundle) = preview
+                        .archive
+                        .inspector_bundle()
+                        .filter(|bundle| !bundle.actions().is_empty())
+                    {
+                        let answer = cx
+                            .update(|window, cx| {
+                                this.update(cx, |shell, cx| {
+                                    let permissions = bundle
+                                        .actions()
+                                        .iter()
+                                        .map(|(action_id, action)| {
+                                            let local = if action.local_only {
+                                                shell.tr("（仅本机节点）", " (local node only)")
+                                            } else {
+                                                ""
+                                            };
+                                            format!("{action_id} → {}{local}", action.capability)
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .join("\n");
+                                    let title = format!(
+                                        "{} · {release}",
+                                        shell.tr("授予面板权限？", "Grant panel permissions?")
+                                    );
+                                    window.prompt(
+                                        PromptLevel::Warning,
+                                        &title,
+                                        Some(&permissions),
+                                        &[
+                                            PromptButton::ok(
+                                                shell.tr("授权并更新", "Grant and Update"),
+                                            ),
+                                            PromptButton::cancel(shell.tr("跳过", "Skip")),
+                                        ],
+                                        cx,
+                                    )
+                                })
+                            })
+                            .map_err(|error| error.to_string())?
+                            .map_err(|error| error.to_string())?;
+                        if answer.await != Ok(0) {
+                            return Err(skipped.to_owned());
+                        }
+                    }
+                    let client = plugin_resource_client(&preview, no_local_node)?;
+                    background
+                        .spawn(async move {
+                            let _registry = PLUGIN_WRITES.lock().await;
+                            save_plugin_archive(&preview, Some(&previous), client, || {})
+                                .map(|(store, _)| store)
+                        })
+                        .await
+                }
+                .await;
+                if this
+                    .update(cx, |shell, cx| {
+                        match result {
+                            Ok(store) => shell.publish_plugin_store(store, cx),
+                            Err(error) => failures.push(format!("{release} · {error}")),
+                        }
+                        shell.resource_settings.plugins.batch_progress =
+                            Some((finished + 1, total));
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |shell, cx| {
+                let label = shell.tr("更新成功", "Updated");
+                let message = format!("{label} · {}/{}", total - failures.len(), total);
+                let page = &mut shell.resource_settings.plugins;
+                page.pending = None;
+                page.batch_progress = None;
+                page.notice = Some(if failures.is_empty() {
+                    Ok(vec![message])
+                } else {
+                    Err(format!("{message}\n{}", failures.join("\n")))
+                });
+                if shell.node.as_ref().is_some_and(Node::is_local) {
+                    shell.resource_settings.pending = None;
+                    shell.read_resource_catalog(cx);
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     pub(super) fn plugin_page(&self, cx: &mut Context<Self>) -> Div {
         let page = &self.resource_settings.plugins;
         let busy = page.pending.is_some();
@@ -330,13 +632,16 @@ impl Shell {
                             )
                             .on_click(cx.listener(|shell, _, _, cx| shell.pick_plugin(cx))),
                         )
-                        .when(busy && page.download.is_none(), |row| {
-                            row.child(self.text(
-                                self.tr("正在处理…", "Working…"),
-                                13.0,
-                                palette.muted,
-                            ))
-                        }),
+                        .when(
+                            busy && page.download.is_none() && page.batch_progress.is_none(),
+                            |row| {
+                                row.child(self.text(
+                                    self.tr("正在处理…", "Working…"),
+                                    13.0,
+                                    palette.muted,
+                                ))
+                            },
+                        ),
                 )
                 .children(
                     page.installations
@@ -369,6 +674,13 @@ impl Shell {
                             )
                         }),
                 )
+            })
+            .when_some(page.batch_progress, |body, (finished, total)| {
+                body.child(self.install_feedback(
+                    "plugin-batch-update",
+                    format!("{} · {finished}/{total}", self.tr("正在更新", "Updating")),
+                    InstallFeedback::Working,
+                ))
             })
             .when_some(page.notice.as_ref(), |body, notice| match notice {
                 Ok(lines) => body.children(
@@ -444,14 +756,7 @@ impl Shell {
                     .index
                     .as_ref()
                     .and_then(|index| index.as_ref().ok())
-                    .and_then(|index| {
-                        index
-                            .catalog
-                            .plugins
-                            .iter()
-                            .enumerate()
-                            .find(|(_, entry)| index.is_update(record, entry))
-                    });
+                    .and_then(|index| index.update_for(record));
                 let uninstall = {
                     let record = record.clone();
                     self.plugin_button(
@@ -840,32 +1145,10 @@ impl Shell {
                         .build()
                         .map_err(|error| error.to_string())?;
                     runtime.block_on(async {
-                        let acquire = async {
-                            let entry = index
-                                .catalog
-                                .plugins
-                                .get(position)
-                                .ok_or("Plugin entry is unavailable")?;
-                            let (archive, bytes) = index
-                                .catalog
-                                .desktop_archive(
-                                    &catalog::http_with_network(&network)?,
-                                    &index.url,
-                                    entry,
-                                    HOST_VERSION,
-                                    &network,
-                                )
-                                .await?;
-                            Ok(Some(Arc::new(Preview {
-                                archive,
-                                bytes,
-                                source: Some(index.url.to_string()),
-                            })))
-                        };
                         tokio::select! {
                             biased;
                             _ = cancelled => Ok(None),
-                            result = acquire => result,
+                            result = index.preview(position, &network) => result.map(Some),
                         }
                     })
                 })
@@ -1043,11 +1326,8 @@ impl Shell {
     }
 
     pub(super) fn plugin_install_pending(&self) -> bool {
-        self.resource_settings
-            .plugins
-            .installations
-            .iter()
-            .any(|job| job.task.is_some())
+        let page = &self.resource_settings.plugins;
+        page.batch_progress.is_some() || page.installations.iter().any(|job| job.task.is_some())
     }
 
     pub(in crate::shell) fn plugin_review_open(&self) -> bool {
@@ -1580,36 +1860,32 @@ impl Shell {
         else {
             return;
         };
-        let client = if preview.archive.manifest().needs_local_resources() {
-            let Some(client) = work_host::client() else {
-                return;
-            };
-            Some(client)
-        } else {
-            None
+        let Ok(client) = plugin_resource_client(&preview, "Local node unavailable") else {
+            return;
         };
         let installed_resource = self.tr("已安装", "Installed");
         let reused_resource = self.tr("已复用", "Reused");
         let (registering, phase) = tokio::sync::oneshot::channel();
         self.run_plugin_write(Some((preview.clone(), phase)), cx, move || {
-            let grants = preview.archive.inspector_bundle().into_iter()
-                .flat_map(|bundle| bundle.actions().values())
-                .map(|action| action.capability.clone())
-                .collect();
-            let pending = work_host::plugins::Store::install_with_inspector_grants(
-                &preview.archive, preview.source.clone(), None, grants,
-            )?;
-            let mut notice = Vec::new();
-            if let Some(client) = client {
-                notice.extend(Node::install_plugin_resources(client, preview.bytes.clone(), HOST_VERSION)?.into_iter().map(|resource| {
+            let (store, resources) = save_plugin_archive(&preview, None, client, || {
+                let _ = registering.send(());
+            })?;
+            let notice = resources
+                .into_iter()
+                .map(|resource| {
                     let kind = kind_name(resource.kind);
-                    let action = if resource.reused { reused_resource } else { installed_resource };
-                    format!("{kind} {} · {action} · SHA-256 {}", resource.name, resource.sha256)
-                }));
-            }
-            let _ = registering.send(());
-            let store = pending.commit_with_archive(&preview.bytes).map_err(|error| format!("Could not save the workbench registration: {error}. Import the same archive to retry."))?;
-            Ok((Store(store), notice))
+                    let action = if resource.reused {
+                        reused_resource
+                    } else {
+                        installed_resource
+                    };
+                    format!(
+                        "{kind} {} · {action} · SHA-256 {}",
+                        resource.name, resource.sha256
+                    )
+                })
+                .collect();
+            Ok((store, notice))
         });
     }
 
@@ -1759,14 +2035,7 @@ impl Shell {
                         if digest.is_none() {
                             page.notice = Some(Ok(notice));
                         }
-                        if store.revision >= shell.desktop_plugins.archives.revision
-                            && cx
-                                .try_global::<Store>()
-                                .is_none_or(|current| current.revision <= store.revision)
-                        {
-                            shell.desktop_plugins.set_archives(store.clone());
-                            cx.set_global(store);
-                        }
+                        shell.publish_plugin_store(store, cx);
                     }
                     Err(error) if digest.is_none() => page.notice = Some(Err(error)),
                     Err(_) => {}
