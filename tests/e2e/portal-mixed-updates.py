@@ -159,7 +159,7 @@ def verify(child, offers, missing_asset):
         elif expected == 409:
             assert 'referenced' in result['error'], result
         else:
-            assert missing_asset.is_set(), result
+            assert missing_asset.is_set() and result['code'] == 'portal_acquisition_failed', result
 
     after = resources()
     assert set(after) == set(NAMES), after

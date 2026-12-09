@@ -185,6 +185,8 @@ pub enum ClientError {
     Http(#[from] reqwest::Error),
     #[error("API returned HTTP {status}: {message}")]
     Api { status: StatusCode, message: String },
+    #[error("{0}")]
+    PortalAcquisitionFailed(String),
     #[error("invalid JSON: {0}")]
     Json(#[from] serde_json::Error),
     #[error("invalid protocol data: {0}")]
@@ -1414,12 +1416,14 @@ impl WorkClient {
     ) -> Result<T, ClientError> {
         let status = response.status();
         if !status.is_success() {
-            let message = response
-                .text()
-                .await
-                .map(|body| api_response_message(&body))
-                .unwrap_or_default();
-            return Err(ClientError::Api { status, message });
+            let error = match response.text().await {
+                Ok(body) => api_response_error(status, &body),
+                Err(_) => ClientError::Api {
+                    status,
+                    message: String::new(),
+                },
+            };
+            return Err(error);
         }
         Ok(response.json().await?)
     }
@@ -1440,6 +1444,18 @@ impl WorkClient {
             .extend(suffix.iter().copied());
         Ok(url)
     }
+}
+
+fn api_response_error(status: StatusCode, body: &str) -> ClientError {
+    let message = api_response_message(body);
+    if status == StatusCode::BAD_GATEWAY
+        && serde_json::from_str::<Value>(body).is_ok_and(|body| {
+            body["code"].as_str() == Some(work_core::api::PORTAL_ACQUISITION_FAILED)
+        })
+    {
+        return ClientError::PortalAcquisitionFailed(message);
+    }
+    ClientError::Api { status, message }
 }
 
 /// Keep HTTP failures actionable without dumping a raw JSON envelope into the
@@ -3032,6 +3048,24 @@ mod tests {
             api_response_message(&"x".repeat(2500)).chars().count(),
             2000
         );
+    }
+
+    #[test]
+    fn only_explicit_portal_rejections_confirm_a_gateway_failure() {
+        assert!(matches!(
+            api_response_error(StatusCode::BAD_GATEWAY,
+                r#"{"code":"portal_acquisition_failed","error":"download failed"}"#),
+            ClientError::PortalAcquisitionFailed(message) if message == "download failed"
+        ));
+        for body in ["Bad Gateway", r#"{"error":"download failed"}"#] {
+            assert!(matches!(
+                api_response_error(StatusCode::BAD_GATEWAY, body),
+                ClientError::Api {
+                    status: StatusCode::BAD_GATEWAY,
+                    ..
+                }
+            ));
+        }
     }
 
     #[test]

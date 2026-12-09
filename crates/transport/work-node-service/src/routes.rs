@@ -455,7 +455,7 @@ async fn perform(
         serde_json::from_slice(&bytes)
             .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid JSON".into()))?
     };
-    if let Some(value) = portal::dispatch(
+    match portal::dispatch(
         w.as_ref(),
         method.as_str(),
         &parts,
@@ -463,9 +463,22 @@ async fn perform(
         &body,
         auth.as_ref().map(security::AuthLease::principal),
     )
-    .await?
+    .await
     {
-        return Ok(Json(value).into_response());
+        Ok(Some(value)) => return Ok(Json(value).into_response()),
+        Ok(None) => {}
+        // Only the Portal owner's pre-install acquisition failures map to 502 here.
+        Err(ApiError(StatusCode::BAD_GATEWAY, message)) => {
+            return Ok((
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "error": message,
+                    "code": work_node_api::api::PORTAL_ACQUISITION_FAILED,
+                })),
+            )
+                .into_response());
+        }
+        Err(error) => return Err(error),
     }
     if let Some(value) = packages::dispatch(w.as_ref(), method.as_str(), &parts, &body).await? {
         return Ok(Json(value).into_response());

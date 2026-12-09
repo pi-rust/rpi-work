@@ -1577,18 +1577,19 @@ pub(super) fn resource_install_rejected(error: &ClientError) -> bool {
     crate::shell::rejected(error)
         || matches!(
             error,
-            ClientError::Local(
-                LocalError::InvalidInput(_)
-                    | LocalError::NotFound(_)
-                    | LocalError::Unsupported(_)
-                    | LocalError::PortalUnavailable(_)
-                    | LocalError::Service {
-                        kind: ReplyKind::InvalidInput
-                            | ReplyKind::AccessDenied
-                            | ReplyKind::Conflict,
-                        ..
-                    }
-            )
+            ClientError::PortalAcquisitionFailed(_)
+                | ClientError::Local(
+                    LocalError::InvalidInput(_)
+                        | LocalError::NotFound(_)
+                        | LocalError::Unsupported(_)
+                        | LocalError::PortalUnavailable(_)
+                        | LocalError::Service {
+                            kind: ReplyKind::InvalidInput
+                                | ReplyKind::AccessDenied
+                                | ReplyKind::Conflict,
+                            ..
+                        }
+                )
         )
 }
 

@@ -1729,7 +1729,7 @@ fn node_error(error: ClientError) -> NodeError {
         ClientError::Http(error) if error.is_timeout() => Kind::Timeout,
         #[cfg(not(target_arch = "wasm32"))]
         ClientError::Http(error) if error.is_connect() => Kind::Unavailable,
-        ClientError::ChildExited(_) => Kind::Unavailable,
+        ClientError::ChildExited(_) | ClientError::PortalAcquisitionFailed(_) => Kind::Unavailable,
         ClientError::InvalidBaseUrl(_) => Kind::InvalidInput,
         ClientError::AuthenticationNotConfirmed | ClientError::QrAuthorizationFailed => {
             Kind::AccessDenied
