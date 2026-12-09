@@ -1,4 +1,4 @@
-//! Device-wide `RpiWork` plugin registrations and legacy manifests.
+//! Device-wide `WorkrPi` plugin registrations and legacy manifests.
 #![allow(clippy::missing_errors_doc)]
 
 use std::{

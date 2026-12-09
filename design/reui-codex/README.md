@@ -1,4 +1,4 @@
-# 已迁移：RPI Work 工作台
+# 已迁移：WorkrPi 工作台
 
 React 工作台源码与构建入口见 [v0.1.27 的 apps/workbench-ui](https://github.com/pi-rust/rpi-work/tree/8c57933a73c5313ddca618ff1a93eec6fc34d695/apps/workbench-ui)。
 

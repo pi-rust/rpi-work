@@ -74,7 +74,7 @@ POST /api/v1/projects/{project}/portal/install
 | `RPI_CDN_BASE_URL` | 交给 `rpi` 的扩展归档 CDN，默认 `https://assets.bigfisharc.cn`，含桌面安装 `rpi-node` |
 | `RPI_WORK_PROVIDER_CDN_URL` | `rpi-provider` 默认归档 CDN，优先使用 `RPI_CDN_BASE_URL` 的设置 |
 | `RPI_WORK_PACKAGE_RELEASES_URL` | Package 发行镜像根地址，默认 `https://github.com` |
-| `RPI_WORK_UPDATE_METADATA_URL` / `RPI_WORK_UPDATE_RELEASES_URL` | RpiWork 正式版本元数据及桌面、Android 下载根地址 |
+| `RPI_WORK_UPDATE_METADATA_URL` / `RPI_WORK_UPDATE_RELEASES_URL` | WorkrPi 正式版本元数据及桌面、Android 下载根地址 |
 | `RPI_WORK_APP_DOWNLOAD_URL` | 桌面「工作协同」的 App 下载二维码和链接，默认使用最新正式 Android ARM64 APK |
 | `RPI_WORK_RUNTIME_METADATA_URL` / `RPI_WORK_RUNTIME_RELEASES_URL` | `rpi` 正式版本元数据及下载根地址 |
 | `RPI_WORK_ANDROID_ASSET_REDIRECT_HOSTS` | Android 构建时配置的下载重定向主机，逗号分隔 |

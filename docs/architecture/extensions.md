@@ -11,7 +11,7 @@
 | Work 惰性设计 | `rpi-work-design-package` 内的 `extension.design.json` | Agent-only / UI-only / combined 的旧声明格式与校验 | 不编译、安装、加载或执行源码 |
 | Work 桌面插件归档 | 根目录含 `plugin.json` 的 TAR，设置 → 集成 → 资源目录 → 插件 | 组合 `promptTemplate`、只读 `settingsPanel`、原生 Package、Skill 和扩展，也可精确复用已有全局资源 | 工作台启停影响设备界面；原生加载由会话配置决定 |
 
-桌面客户端管理归档的注册和 GPUI 界面。模板可用于本机和远程会话。归档声明的原生资源由本机节点通过现有 rpi 全局安装和观测机制管理。旧 `gpui-plugins` JSON 清单继续兼容。规范与示例见 [RpiWork 插件归档规范](../guides/work-plugin-spec.md)。
+桌面客户端管理归档的注册和 GPUI 界面。模板可用于本机和远程会话。归档声明的原生资源由本机节点通过现有 rpi 全局安装和观测机制管理。旧 `gpui-plugins` JSON 清单继续兼容。规范与示例见 [WorkrPi 插件归档规范](../guides/work-plugin-spec.md)。
 
 原生闭环见[资源架构](resources.md)与[使用指南](../guides/native-resource-authoring.md)；自定义 UI 的隔离/动作/授权协议见[组件组合](component-composition.md)。下文的 schema、pins、静态 widget 和旧 applied 类型均专指**惰性设计**，不是整个应用的原生或动态 UI 能力上限。
 
@@ -36,7 +36,7 @@
 
 这部分记录仍由 `work-core::extensions` 校验的格式及其在旧 Dioxus 界面中的使用。旧界面中的设计预览、Footer 挂载及设备偏好以 [历史实现说明](https://github.com/pi-rust/rpi-work/blob/2246984681e9185f04d7ac342f195f4b878b78c2/docs/architecture/extensions.md) 对应的版本为准。现行 GPUI 插件使用 [TAR 归档规范](../guides/work-plugin-spec.md)。
 
-`extension.design.json` 是 **RPI Work 设计格式**，不是上游 rpi 安装清单。它仍封装在 `rpi-work-design-package` 的 `design.sources` 中；外层 ID、版本与内层必须一致，Agent entry 必须在 sources 中存在。
+`extension.design.json` 是 **WorkrPi 设计格式**，不是上游 rpi 安装清单。它仍封装在 `rpi-work-design-package` 的 `design.sources` 中；外层 ID、版本与内层必须一致，Agent entry 必须在 sources 中存在。
 
 ```json
 {

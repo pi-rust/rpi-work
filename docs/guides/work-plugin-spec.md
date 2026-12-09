@@ -1,6 +1,6 @@
-# RpiWork 插件归档规范
+# WorkrPi 插件归档规范
 
-RpiWork 插件是可在桌面安装的 TAR 归档。一份归档可组合工作台界面、原生 Package、独立 Skills 和预构建 rpi 扩展。每项资源可随包携带，也可精确引用本机 rpi 全局目录中已有的版本。只提供界面的归档可以独立安装。
+WorkrPi 插件是可在桌面安装的 TAR 归档。一份归档可组合工作台界面、原生 Package、独立 Skills 和预构建 rpi 扩展。每项资源可随包携带，也可精确引用本机 rpi 全局目录中已有的版本。只提供界面的归档可以独立安装。
 
 ## 快速开始
 
@@ -17,7 +17,7 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench.tar \
 
 ## 命令行安装
 
-从 RpiWork Release 下载对应系统和架构的 `rpi-work-cli-*`，解压后把 `rpi-work`（Windows 为 `rpi-work.exe`）放进 `PATH`。从源码也可以运行 `cargo install --locked --path apps/work-cli --bin rpi-work`。CLI 和桌面使用同一设备注册表。
+从 WorkrPi Release 下载对应系统和架构的 `rpi-work-cli-*`，解压后把 `rpi-work`（Windows 为 `rpi-work.exe`）放进 `PATH`。从源码也可以运行 `cargo install --locked --path apps/work-cli --bin rpi-work`。CLI 和桌面使用同一设备注册表。
 
 ```sh
 rpi-work search review

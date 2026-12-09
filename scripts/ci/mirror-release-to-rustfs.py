@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mirror a published RpiWork release and promote its verified CDN assets."""
+"""Mirror a published WorkrPi release and promote its verified CDN assets."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor

@@ -53,7 +53,7 @@
 | UI 显示偏好 | 以设备、扩展版本、contribution 为边界 | 隐藏 UI = 停用 Agent 或撤销权限 |
 | 工具/权限声明 | 只是请求和设计元数据 | 清单中的工具已注册、请求的权限已获授权 |
 
-当前 `extension.design.json` 是 RPI Work 的**设计格式**，不是 rpi 原生安装清单。不能把设计导入、源码展示、结构校验、测试快照或个人发布包装成实际安装/编译/执行成功。
+当前 `extension.design.json` 是 WorkrPi 的**设计格式**，不是 rpi 原生安装清单。不能把设计导入、源码展示、结构校验、测试快照或个人发布包装成实际安装/编译/执行成功。
 
 ## 3. Desired、observed、applied 与 UI preference 分离
 

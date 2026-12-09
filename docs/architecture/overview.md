@@ -1,4 +1,4 @@
-# RPI Work 架构总览
+# WorkrPi 架构总览
 
 本文说明 GPUI 桌面端、Flutter 移动端和共享 Rust 节点的组成。迁移与历史验收记录见归档。
 

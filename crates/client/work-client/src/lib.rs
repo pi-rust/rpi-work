@@ -1,4 +1,4 @@
-//! Native RPC workspace and HTTP/WebSocket clients for RPI Work.
+//! Native RPC workspace and HTTP/WebSocket clients for WorkrPi.
 #![allow(
     clippy::cast_lossless,
     clippy::ignored_unit_patterns,
@@ -36,7 +36,7 @@ use work_core::{ApplyResult, ConnectionState, Event, EventKind, RunProjection};
 #[cfg(test)]
 use work_core::{OutputMode, SettlementOutcome};
 
-/// Per-user configuration shared by native `RpiWork` clients on this device.
+/// Per-user configuration shared by native `WorkrPi` clients on this device.
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub fn native_config_directory() -> Option<std::path::PathBuf> {
     if let Some(path) = std::env::var_os("RPI_WORK_CONFIG_DIR") {

@@ -1,4 +1,4 @@
-# RPI Work 架构与传输边界
+# WorkrPi 架构与传输边界
 
 本文保留传输、消息和生命周期的详细约束。系统全貌见[架构总览](overview.md)，实际模块见[项目结构](../guides/project-structure.md)，WebSocket 协商与操作回执见[实时通道](realtime.md)，原生资源见[资源服务](resources.md)。
 
