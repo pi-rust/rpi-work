@@ -13,6 +13,7 @@ use work_node_runtime::workspace::LocalWorkspace;
 type NodeConnection = Arc<LocalWorkspace>;
 use work_node_runtime::local::LocalRuntime;
 
+mod attached_web;
 mod components;
 mod easytier;
 mod headless;
@@ -21,6 +22,7 @@ mod ready_output;
 mod service;
 mod shutdown;
 mod startup;
+#[cfg(test)]
 mod web_assets;
 pub use headless::{run_headless, run_headless_with};
 pub use ready_output::report_error;
@@ -97,9 +99,13 @@ pub fn start() -> Option<LocalGuard> {
 }
 
 pub fn start_with(options: LaunchOverrides) -> Option<LocalGuard> {
+    start_in_mode(options, true)
+}
+
+fn start_in_mode(options: LaunchOverrides, desktop: bool) -> Option<LocalGuard> {
     let result = claim_start(&STARTED)
         .map_err(StartupFailure::internal)
-        .and_then(|()| start_claimed(options, None, true));
+        .and_then(|()| start_claimed(options, None, true, desktop));
     match result {
         Ok(guard) => Some(guard),
         Err(error) => {
@@ -123,7 +129,7 @@ pub fn try_start_private(options: LaunchOverrides) -> Result<LocalGuard, Startup
 
 fn try_start(options: LaunchOverrides, collaboration: bool) -> Result<LocalGuard, StartupFailure> {
     claim_start(&STARTED).map_err(StartupFailure::internal)?;
-    let result = start_claimed(options, None, collaboration);
+    let result = start_claimed(options, None, collaboration, true);
     if result.is_err() {
         STARTED.store(false, Ordering::Release);
     }
@@ -134,6 +140,7 @@ fn start_claimed(
     options: LaunchOverrides,
     control: Option<(String, std::path::PathBuf)>,
     collaboration: bool,
+    desktop: bool,
 ) -> Result<LocalGuard, StartupFailure> {
     let runtime = LocalRuntime::prepare_with(options.rpi_bin, options.data)
         .map_err(StartupFailure::from_prepare)?;
@@ -163,7 +170,7 @@ fn start_claimed(
         node_id,
     };
     if collaboration || private.is_some() {
-        guard.http = http::start(&guard.client, &data, &options.http, collaboration);
+        guard.http = http::start(&guard.client, &data, &options.http, collaboration, desktop);
     }
     if let Some(private) = private {
         guard.http.push(private);
@@ -207,6 +214,9 @@ impl LocalGuard {
     /// on executor/drain failure or panic ownership is retained until exit.
     pub fn checked_shutdown(self) -> Result<(), String> {
         shutdown::run_retaining(self, std::time::Duration::from_secs(10), |guard| {
+            if let Some(control) = http::stop_attached_web()? {
+                guard.http.push(control);
+            }
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()

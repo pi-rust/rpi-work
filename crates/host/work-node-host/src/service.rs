@@ -52,7 +52,7 @@ pub async fn run(collaboration: bool, options: LaunchOverrides) -> Result<(), St
         .map(std::path::PathBuf::from)
         .ok_or("Work node IPC endpoint is missing")?;
     crate::claim_start(&crate::STARTED)?;
-    let guard = crate::start_claimed(options, Some((capability, endpoint)), collaboration)
+    let guard = crate::start_claimed(options, Some((capability, endpoint)), collaboration, true)
         .map_err(|error: StartupFailure| error.message)?;
     let identity = NodeIdentity {
         node_id: guard.node_id.clone(),

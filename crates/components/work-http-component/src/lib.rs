@@ -122,6 +122,8 @@ pub struct Snapshot {
     pub web_port: Option<WebPort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_public_url: Option<WebPublicUrl>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_trusted_hosts: Option<Vec<String>>,
 }
 #[derive(Clone, Default, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -143,6 +145,8 @@ pub struct WebPublicUrl {
 pub struct WebAccess {
     pub listening: bool,
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starting: bool,
     pub url: String,
     pub status: String,
 }
@@ -172,6 +176,9 @@ pub struct Configure {
     pub enrollment_code: Option<String>,
     /// Omitted preserves the setting. An empty string clears the saved domain.
     pub web_public_url: Option<String>,
+    /// Omitted preserves the setting. An empty list clears the trusted hosts.
+    #[serde(default)]
+    pub web_trusted_hosts: Option<Vec<String>>,
     /// Omitted preserves the name. An empty string restores the address label.
     pub device_name: Option<String>,
 }

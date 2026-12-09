@@ -43,6 +43,10 @@ pub(crate) enum RealtimeAction {
         session_id: String,
         after: u64,
     },
+    Observe {
+        session_id: String,
+        after: Option<u64>,
+    },
 }
 pub(crate) enum RealtimeReply {
     Reserved(OperationRef),
@@ -169,6 +173,7 @@ enum Prepared {
     Execute(OperationClaim),
     Query { session_id: String, payload: Value },
     Subscribe { session_id: String, after: u64 },
+    Observe { session_id: String, after: Option<u64> },
 }
 #[allow(clippy::too_many_lines)] // One admission/settlement lifecycle for each request.
 async fn execute_realtime(state: Arc<ServerState>, request: RealtimeRequest) {
@@ -218,6 +223,9 @@ async fn execute_realtime(state: Arc<ServerState>, request: RealtimeRequest) {
                 }
                 RealtimeAction::Subscribe { session_id, after } => {
                     Ok(Prepared::Subscribe { session_id, after })
+                }
+                RealtimeAction::Observe { session_id, after } => {
+                    Ok(Prepared::Observe { session_id, after })
                 }
             }
         })
@@ -269,6 +277,12 @@ async fn execute_realtime(state: Arc<ServerState>, request: RealtimeRequest) {
         Ok(Prepared::Subscribe { session_id, after }) => state
             .workspace
             .subscribe(&session_id, after)
+            .await
+            .map(RealtimeReply::Subscribed)
+            .map_err(|err| routes::ApiError::from(err).into_realtime()),
+        Ok(Prepared::Observe { session_id, after }) => state
+            .workspace
+            .observe_events(&session_id, after)
             .await
             .map(RealtimeReply::Subscribed)
             .map_err(|err| routes::ApiError::from(err).into_realtime()),

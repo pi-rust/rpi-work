@@ -15,6 +15,8 @@ use work_node_runtime::{
     workspace::{LocalError, WorkspaceError},
 };
 
+#[path = "desktop_events.rs"]
+mod desktop_events;
 mod packages;
 mod portal;
 pub(crate) mod session_operations;
@@ -32,10 +34,12 @@ pub(crate) fn router(access: Arc<crate::access::AccessState>) -> Router<Arc<Serv
         .fallback(assets)
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024));
     if control {
-        router.route(
-            "/api/v1/local/plugins",
-            post(dispatch_plugin).layer(DefaultBodyLimit::max(work_plugin_api::MAX_ARCHIVE_BYTES)),
-        )
+        router
+            .route("/api/v1/sessions/{id}/events", get(desktop_events::get))
+            .route(
+                "/api/v1/local/plugins",
+                post(dispatch_plugin).layer(DefaultBodyLimit::max(work_plugin_api::MAX_ARCHIVE_BYTES)),
+            )
     } else {
         router
     }
@@ -741,6 +745,13 @@ async fn perform(
         ),
         ("POST", ["sessions", id, "clone"]) => {
             json!(w.clone_session(id, optional(&body, "title")).await?)
+        }
+        ("GET", ["sessions", id, "snapshot"])
+            if state.security.is_control() && query.get("includeLive").is_some_and(|value| value == "true") =>
+        {
+            let limit = query.get("limit").map(|limit| limit.parse::<usize>()).transpose()
+                .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid limit".into()))?;
+            json!(w.observer_snapshot(id, limit).await?)
         }
         ("GET", ["sessions", id, "snapshot"]) => json!(if let Some(limit) = query.get("limit") {
             w.snapshot_with_limit(

@@ -41,7 +41,7 @@ pub(super) struct Panel {
     port_notice: Option<String>,
     sharing_settings_result: Option<Result<&'static str, String>>,
     sharing_settings_notice: Option<&'static str>,
-    web_domain_input: Option<Entity<InputState>>,
+    web_trusted_hosts_input: Option<Entity<InputState>>,
     device_name_input: Option<Entity<InputState>>,
     login_code_required: Option<bool>,
     authenticator_setup: Option<AuthenticatorSetup>,
@@ -127,28 +127,21 @@ fn matches_node(
     }
 }
 
-fn web_domain_origin(value: &str) -> Result<String, String> {
-    let value = value.trim();
-    if value.is_empty() {
-        return Ok(String::new());
-    }
-    let origin = if value.contains("://") {
-        value.to_owned()
-    } else {
-        format!("https://{value}")
+fn web_trusted_hosts(value: &str) -> Vec<String> {
+    value
+        .split([',', '，'])
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn open_web_session(address: &str, session: &str, cx: &mut App) {
+    let Ok(mut url) = reqwest::Url::parse(address) else {
+        return;
     };
-    if origin.len() > 2048
-        || origin
-            .chars()
-            .any(|ch| ch.is_whitespace() || ch.is_control())
-    {
-        return Err("Web 公网地址过长或包含无效字符。".into());
-    }
-    let (url, authority) = work_host::http::public_address(&origin)?;
-    if !url.starts_with("https://") || authority.ends_with(":0") {
-        return Err("Web 公网地址必须使用 HTTPS 和有效端口。".into());
-    }
-    Ok(url)
+    url.query_pairs_mut().append_pair("session", session);
+    cx.open_url(url.as_ref());
 }
 
 fn app_authorization_target(sharing: &work_host::http::Sharing) -> Option<(String, &str)> {
@@ -285,6 +278,15 @@ impl Shell {
         change: Option<(&'static str, bool)>,
         cx: &mut Context<Self>,
     ) {
+        self.update_local_sharing(change, None, cx);
+    }
+
+    fn update_local_sharing(
+        &mut self,
+        change: Option<(&'static str, bool)>,
+        open_web: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(node) = self.node.as_ref().filter(|node| node.is_local()) else {
             return;
         };
@@ -320,6 +322,12 @@ impl Shell {
                         }
                         panel.local = Some(sharing);
                         panel.local_error = error;
+                        if let Some(session) = open_web.as_deref()
+                            && panel.local_error.is_none()
+                            && let Ok(address) = shell.local_web_address()
+                        {
+                            open_web_session(&address, session, cx);
+                        }
                     }
                     Err(error) => panel.local_error = Some(error.to_string()),
                 }
@@ -431,7 +439,7 @@ impl Shell {
 
     fn web_access(&self) -> Result<bool, &str> {
         let sharing = self.local_access()?;
-        if sharing.web.listening {
+        if sharing.web_trusted_hosts.is_some() || sharing.web.listening {
             Ok(sharing.web.enabled)
         } else if !sharing.web.status.is_empty() {
             Err(&sharing.web.status)
@@ -601,7 +609,7 @@ impl Shell {
         };
         let password = self.collaboration_button(
             "set-sharing-password",
-            self.tr("共享密码与域名", "Shared Password and Domain"),
+            self.tr("高级设置", "Advanced Settings"),
         );
         let password = match access {
             Ok(_) if panel.local_pending.is_none() => {
@@ -755,22 +763,40 @@ impl Shell {
 
     fn web_entry(&self, cx: &Context<Self>) -> Div {
         let address = self.local_web_address();
-        let open = self.collaboration_button("open-web", self.tr("打开网页", "Open Web Page"));
-        let (copy, open) = match address.as_deref() {
-            Ok(url) => {
-                let copy = self.copy_web_address(url, cx);
-                let url = url.to_owned();
-                (copy, open.on_click(move |_, _, cx| cx.open_url(&url)))
-            }
-            Err(reason) => (
-                self.unavailable_control(
-                    self.collaboration_button(
-                        "copy-web",
-                        self.tr("复制网页地址", "Copy Web Address"),
-                    ),
-                    reason,
-                ),
-                self.unavailable_control(open, reason),
+        let open = self.collaboration_button(
+            "open-web",
+            self.tr("在 rpi-web 打开当前会话", "Open Current Session in rpi-web"),
+        );
+        let session = self
+            .session
+            .and_then(|index| self.snapshot.sessions.get(index))
+            .filter(|session| !session.deleted && !session.project_removed)
+            .map(|session| session.id.clone());
+        let open = if self.collaboration.local_pending.is_some() {
+            self.unavailable_control(open, self.tr("正在准备 rpi-web…", "Preparing rpi-web…"))
+        } else if let Some(session) = session {
+            open.on_click(cx.listener(move |shell, _, _, cx| {
+                if let Ok(address) = shell.local_web_address() {
+                    open_web_session(&address, &session, cx);
+                } else {
+                    shell.update_local_sharing(
+                        Some(("node.web.write", true)),
+                        Some(session.clone()),
+                        cx,
+                    );
+                }
+            }))
+        } else {
+            self.unavailable_control(
+                open,
+                self.tr("请先选择一个桌面会话。", "Select a desktop session first."),
+            )
+        };
+        let copy = match address.as_deref() {
+            Ok(url) => self.copy_web_address(url, cx),
+            Err(reason) => self.unavailable_control(
+                self.collaboration_button("copy-web", self.tr("复制网页地址", "Copy Web Address")),
+                reason,
             ),
         };
         div()
@@ -860,17 +886,17 @@ impl Shell {
                     .local
                     .as_ref()
                     .and_then(|sharing| sharing.login_code_required);
-                self.collaboration.web_domain_input = self
+                self.collaboration.web_trusted_hosts_input = self
                     .collaboration
                     .local
                     .as_ref()
-                    .and_then(|sharing| sharing.web_public_url.as_ref())
-                    .map(|status| {
-                        let current = status.configured.clone();
+                    .and_then(|sharing| sharing.web_trusted_hosts.as_ref())
+                    .map(|hosts| {
+                        let current = hosts.join(", ");
                         cx.new(|cx| {
                             InputState::new(window, cx)
                                 .default_value(current)
-                                .placeholder("https://work.example.com")
+                                .placeholder("work.example.com, work.example.com:8443")
                         })
                     });
                 self.search.focus.focus(window);
@@ -896,7 +922,7 @@ impl Shell {
             self.search.clear();
         }
         self.collaboration.modal = None;
-        self.collaboration.web_domain_input = None;
+        self.collaboration.web_trusted_hosts_input = None;
         self.collaboration.device_name_input = None;
         self.collaboration.login_code_required = None;
         self.collaboration.authenticator_setup = None;
@@ -1067,23 +1093,12 @@ impl Shell {
     }
 
     pub(super) fn web_settings_control(&self, cx: &Context<Self>) -> Div {
-        let access = self.web_access();
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(self.access_switch("node.web.write", access, cx))
-            .child(
-                self.setting_choice(
-                    "web-access-settings",
-                    self.tr("Web 设置", "Web Settings"),
-                    false,
-                )
+        div().child(
+            self.setting_choice("web-access-settings", "rpi-web", false)
                 .on_click(cx.listener(|shell, _, window, cx| {
                     shell.open_collaboration_modal(Modal::Web, window, cx)
                 })),
-            )
+        )
     }
 
     pub(super) fn save_web_port(&mut self, cx: &mut Context<Self>) {
@@ -1182,27 +1197,22 @@ impl Shell {
             cx.notify();
             return;
         }
-        let domain = self.collaboration.web_domain_input.as_ref().zip(
-            self.collaboration
-                .local
-                .as_ref()
-                .and_then(|sharing| sharing.web_public_url.as_ref())
-                .filter(|status| !status.overridden),
-        );
-        let web_public_url = if let Some((input, status)) = domain {
-            match web_domain_origin(input.read(cx).value().as_ref()) {
-                Ok(origin) => (origin != status.configured).then_some(origin),
-                Err(error) => {
-                    self.collaboration.sharing_settings_result = Some(Err(error));
-                    cx.notify();
-                    return;
-                }
-            }
-        } else {
-            None
-        };
+        let trusted_hosts = self
+            .collaboration
+            .web_trusted_hosts_input
+            .as_ref()
+            .zip(
+                self.collaboration
+                    .local
+                    .as_ref()
+                    .and_then(|sharing| sharing.web_trusted_hosts.as_ref()),
+            )
+            .and_then(|(input, saved)| {
+                let hosts = web_trusted_hosts(input.read(cx).value().as_ref());
+                (&hosts != saved).then_some(hosts)
+            });
         let login_code_required = self.login_code_change();
-        if password.is_empty() && web_public_url.is_none() && login_code_required.is_none() {
+        if password.is_empty() && trusted_hosts.is_none() && login_code_required.is_none() {
             return;
         }
         let enrollment_code = self
@@ -1229,7 +1239,7 @@ impl Shell {
         let password = password_changed.then(|| std::mem::take(&mut self.search.buffer.text));
         let read = node.save_sharing_settings(
             password,
-            web_public_url.clone(),
+            trusted_hosts.clone(),
             login_code_required,
             enrollment_code,
         );
@@ -1243,7 +1253,7 @@ impl Shell {
                     let result = result.and_then(|sharing| {
                         shell.confirm_sharing_settings(
                             sharing,
-                            web_public_url.as_deref(),
+                            trusted_hosts.is_some(),
                             login_code_required,
                             password_changed,
                         )
@@ -1270,21 +1280,10 @@ impl Shell {
     fn confirm_sharing_settings(
         &mut self,
         sharing: work_host::http::Sharing,
-        web_public_url: Option<&str>,
+        trusted_hosts_changed: bool,
         login_code_required: Option<bool>,
         password_changed: bool,
     ) -> Result<&'static str, String> {
-        let status = sharing.web_public_url.as_ref();
-        if let Some(expected) = web_public_url
-            && status.is_none_or(|status| status.configured != expected)
-        {
-            return Err(self
-                .tr(
-                    "节点未能确认公网域名，请刷新后核对。",
-                    "The node could not confirm the public domain. Refresh to check it.",
-                )
-                .into());
-        }
         if login_code_required.is_some() && sharing.login_code_required != login_code_required {
             return Err(self
                 .tr(
@@ -1293,23 +1292,15 @@ impl Shell {
                 )
                 .into());
         }
-        let restart =
-            web_public_url.is_some() && status.is_some_and(|status| status.restart_required);
         self.collaboration.local = Some(sharing);
-        if login_code_required.is_some() && web_public_url.is_none() && !password_changed {
-            return Ok(self.tr("验证码设置已保存。", "Verification setting saved."));
-        }
-        Ok(match (password_changed, restart) {
+        Ok(match (password_changed, trusted_hosts_changed) {
             (true, true) => self.tr(
-                "新密码已生效。域名将在本机节点重启后生效。",
-                "The new password is active. The domain takes effect after the local node restarts.",
+                "密码和信任域名已保存。",
+                "Password and trusted domains saved.",
             ),
             (true, false) => self.tr("新密码已生效。", "The new password is active."),
-            (false, true) => self.tr(
-                "域名已保存，将在本机节点重启后生效。",
-                "The domain was saved and takes effect after the local node restarts.",
-            ),
-            (false, false) => self.tr("域名已保存。", "The domain was saved."),
+            (false, true) => self.tr("信任域名已保存。", "Trusted domains saved."),
+            (false, false) => self.tr("验证码设置已保存。", "Verification setting saved."),
         })
     }
 
@@ -1419,15 +1410,13 @@ impl Shell {
         let status = panel
             .local
             .as_ref()
-            .and_then(|sharing| sharing.web_public_url.as_ref());
+            .and_then(|sharing| sharing.web_trusted_hosts.as_ref());
         let changed = panel
-            .web_domain_input
+            .web_trusted_hosts_input
             .as_ref()
             .zip(status)
-            .is_some_and(|(input, status)| {
-                !status.overridden
-                    && web_domain_origin(input.read(cx).value().as_ref())
-                        .map_or(true, |origin| origin != status.configured)
+            .is_some_and(|(input, saved)| {
+                &web_trusted_hosts(input.read(cx).value().as_ref()) != saved
             });
         let requires_enrollment = self.login_code_change() == Some(true);
         let can_save = !busy
@@ -1488,16 +1477,14 @@ impl Shell {
                                 .when(can_issue, |button| button.on_click(cx.listener(|shell, _, window, cx| shell.begin_two_factor_setup(window, cx)))))))
                 )
             })
-            .when_some(panel.web_domain_input.as_ref().zip(status), |body, (input, status)| {
-                let guidance = if status.overridden {
-                    self.tr("公网地址由环境变量 RPI_WORK_WEB_PUBLIC_URL 指定。", "The public address is set by RPI_WORK_WEB_PUBLIC_URL.")
-                } else {
-                    self.tr("已配置 HTTPS 反向代理时填写域名。留空恢复默认地址，重启本机节点后生效。", "Enter a domain if you already have an HTTPS reverse proxy. Leave it blank to use the default address. Changes take effect after the local node restarts.")
-                };
+            .when_some(panel.web_trusted_hosts_input.as_ref(), |body, input| {
                 body.child(div().flex().flex_col().gap_1().min_w_0()
-                    .child(self.text(self.tr("Web 公网域名（可选）", "Public Web domain (optional)"), 13.0, palette.text))
-                    .child(self.collaboration_input(input, status.overridden || busy, window, cx))
-                    .child(self.text(guidance, 12.0, palette.muted)))
+                    .child(self.text(self.tr("信任域名", "Trusted Domains"), 13.0, palette.text))
+                    .child(self.collaboration_input(input, busy, window, cx))
+                    .child(self.text(self.tr(
+                        "用逗号分隔域名，可带端口。留空使用默认本机地址。",
+                        "Separate hostnames with commas. Ports are optional. Leave blank for the default local addresses.",
+                    ), 12.0, palette.muted)))
             })
             .when_some(panel.sharing_settings_result.as_ref(), |body, result| {
                 let (text, color) = match result {
@@ -1532,12 +1519,12 @@ impl Shell {
             ),
             Modal::SharingPassword => (
                 "collaboration-sharing-password",
-                self.tr("共享密码与域名", "Shared Password and Domain"),
+                self.tr("高级设置", "Advanced Settings"),
                 self.sharing_password_body(window, cx),
             ),
             Modal::Web => (
                 "collaboration-web-access",
-                self.tr("Web 访问", "Web Access"),
+                "rpi-web",
                 self.web_settings_body(cx),
             ),
         };
@@ -1556,40 +1543,63 @@ impl Shell {
         let palette = self.palette;
         let access = self.web_access();
         let sharing = self.local_access().ok();
-        div().flex().flex_col().gap_3()
-            .child(div().flex().items_center().justify_between().gap_2()
-                .child(self.collaboration_heading(self.tr("Work 网页入口", "Work Web Endpoint")))
-                .child(self.access_switch("node.web.write", access, cx)))
-            .child(self.text(match access {
-                Ok(true) => self.tr("本机 Web 访问已开启。", "Local web access is enabled."),
-                Ok(false) => self.tr("本机 Web 入口已就绪，开启后可从浏览器访问。", "The local web endpoint is ready. Turn on access to connect in a browser."),
-                Err(reason) => reason,
-            }.to_owned(), 13.0, palette.muted))
-            .child(self.web_entry(cx))
+        let installed = self.confirmed_extension(WEB_PACKAGE);
+        let ready = installed && access.is_ok();
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(self.collaboration_heading("rpi-web"))
+                    .when(ready, |header| {
+                        header.child(self.access_switch("node.web.write", access, cx))
+                    }),
+            )
+            .when(ready, |body| body.child(self.web_entry(cx)))
+            .when_some(
+                sharing
+                    .filter(|_| installed)
+                    .map(|state| state.web.status.as_str())
+                    .filter(|status| !status.is_empty()),
+                |body, status| body.child(self.text(status.to_owned(), 13.0, palette.muted)),
+            )
             .when(access.is_ok(), |body| {
-                body.child(div().flex().child(
-                    self.collaboration_button("set-web-password", self.tr("共享密码与域名", "Shared Password and Domain"))
+                body.child(
+                    div().flex().child(
+                        self.collaboration_button(
+                            "set-web-password",
+                            self.tr("高级设置", "Advanced Settings"),
+                        )
                         .on_click(cx.listener(|shell, _, window, cx| {
                             shell.open_collaboration_modal(Modal::SharingPassword, window, cx);
                         })),
-                ))
+                    ),
+                )
             })
             .when_some(panel.local_error.as_ref(), |body, error| {
                 body.child(self.text(error.clone(), 12.0, palette.danger))
             })
-            .when(sharing.is_some_and(|state| !state.web_hosted) && access.is_err(), |body| body.child(self.work_web_setup_guide()))
-            .when_some(sharing.and_then(|sharing| sharing.web_port.as_ref()), |body, state| {
-            let editable = !state.overridden;
-            body.child(self.text(self.tr("监听端口", "Listening Port"), 14.0, palette.text))
-                .when_some(state.listening, |body, port| {
-                    body.child(self.text(
-                        format!("{} {port}", self.tr("当前端口", "Current port")),
-                        12.0,
-                        palette.muted,
-                    ))
-                })
-                .when(state.restart_required, |body| {
-                    body.child(self.text(
+            .when_some(
+                sharing
+                    .filter(|_| installed)
+                    .and_then(|sharing| sharing.web_port.as_ref()),
+                |body, state| {
+                    let editable = !state.overridden;
+                    body.child(self.text(self.tr("监听端口", "Listening Port"), 14.0, palette.text))
+                        .when_some(state.listening, |body, port| {
+                            body.child(self.text(
+                                format!("{} {port}", self.tr("当前端口", "Current port")),
+                                12.0,
+                                palette.muted,
+                            ))
+                        })
+                        .when(state.restart_required, |body| {
+                            body.child(self.text(
                         self.tr(
                             "端口将在下次启动本机节点时生效。",
                             "The new port takes effect the next time the local node starts.",
@@ -1597,73 +1607,64 @@ impl Shell {
                         12.0,
                         palette.muted,
                     ))
-                })
-                .when(!editable, |body| {
-                    body.child(self.text(
-                        self.tr(
-                            "端口由环境变量指定。",
-                            "The port is set by an environment variable.",
-                        ),
-                        12.0,
-                        palette.muted,
-                    ))
-                })
-                .when(editable, |body| {
-                    body.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
+                        })
+                        .when(!editable, |body| {
+                            body.child(self.text(
+                                self.tr(
+                                    "端口由环境变量指定。",
+                                    "The port is set by an environment variable.",
+                                ),
+                                12.0,
+                                palette.muted,
+                            ))
+                        })
+                        .when(editable, |body| {
+                            body.child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h(px(34.0))
-                                    .px_2()
-                                    .rounded(px(7.0))
-                                    .border_1()
-                                    .border_color(palette.line)
-                                    .child(self.search_input_element(cx)),
-                            )
-                            .child(
-                                self.dialog_button(
-                                    "save-web-port",
-                                    self.tr("保存端口", "Save Port"),
-                                    panel.local_pending.is_none(),
-                                    true,
-                                )
-                                .tab_index(0)
-                                .when(
-                                    panel.local_pending.is_none(),
-                                    |button| {
-                                        button.on_click(
-                                            cx.listener(|shell, _, _, cx| shell.save_web_port(cx)),
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h(px(34.0))
+                                            .px_2()
+                                            .rounded(px(7.0))
+                                            .border_1()
+                                            .border_color(palette.line)
+                                            .child(self.search_input_element(cx)),
+                                    )
+                                    .child(
+                                        self.dialog_button(
+                                            "save-web-port",
+                                            self.tr("保存端口", "Save Port"),
+                                            panel.local_pending.is_none(),
+                                            true,
                                         )
-                                    },
-                                ),
-                            ),
-                    )
-                })
-        })
-        .when_some(
-            panel.port_notice.as_ref().or(panel.local_error.as_ref()),
-            |body, notice| body.child(self.text(notice.clone(), 12.0, palette.text)),
-        )
-        .child(self.web_extension_settings(cx))
-    }
-
-    fn work_web_setup_guide(&self) -> Div {
-        div().flex().flex_col().gap_2().child(
-            self.collaboration_heading(self.tr("准备 Work 网页入口", "Set Up the Work Web Endpoint")),
-        ).child(self.text(self.tr(
-            "如果缺少 Work 网页资源，将兼容的网页包解压至应用的 web 目录，或通过 RPI_WORK_HTTP_ASSETS 指定解压目录，然后重启 WorkrPi。",
-            "If Work web assets are missing, extract a compatible bundle into the application’s web directory or set RPI_WORK_HTTP_ASSETS to the extracted directory, then restart WorkrPi.",
-        ), 12.0, self.palette.muted)).child(div().flex().child(
-            self.collaboration_button("work-web-guide", self.tr("查看 Work 网页配置", "Work Web Setup Guide"))
-                .on_click(|_, _, cx| cx.open_url("https://github.com/pi-rust/rpi-work/blob/main/docs/guides/desktop-http.md#独立入口和后台运行")),
-        ))
+                                        .tab_index(0)
+                                        .when(
+                                            panel.local_pending.is_none(),
+                                            |button| {
+                                                button.on_click(cx.listener(|shell, _, _, cx| {
+                                                    shell.save_web_port(cx)
+                                                }))
+                                            },
+                                        ),
+                                    ),
+                            )
+                        })
+                },
+            )
+            .when_some(
+                panel.port_notice.as_ref().or(panel.local_error.as_ref()),
+                |body, notice| body.child(self.text(notice.clone(), 12.0, palette.text)),
+            )
+            .when(!installed, |body| {
+                body.child(self.web_extension_settings(cx))
+            })
     }
 
     fn web_extension_settings(&self, cx: &Context<Self>) -> Div {
@@ -1678,25 +1679,12 @@ impl Shell {
         } else {
             self.unavailable_control(refresh, status)
         };
-        let (detail, guide) = if installed {
-            (
-                self.tr(
-                    "首次使用时，在项目目录运行 rpi --webserver=init。之后用 rpi --webserver 启动，打开终端显示的地址。",
-                    "Run rpi --webserver=init once in the project directory. Start with rpi --webserver and open the address printed in the terminal.",
-                ),
-                self.tr("rpi-web 使用说明", "rpi-web Usage Guide"),
-            )
-        } else {
-            (
-                self.tr(
-                    "如需安装，请在当前节点的终端运行安装命令，再点「刷新状态」。",
-                    "To install, run the install command in a terminal on the current node, then click Refresh Status.",
-                ),
-                self.tr("rpi-web 安装说明", "rpi-web Install Guide"),
-            )
-        };
-        let heading = self
-            .collaboration_heading(self.tr("独立 rpi-web 扩展", "Standalone rpi-web Extension"));
+        let detail = self.tr(
+            "在当前节点安装支持桌面连接的 rpi-web 扩展，再刷新状态。",
+            "Install a version of rpi-web that supports desktop attachment on this node, then refresh.",
+        );
+        let guide = self.tr("rpi-web 安装说明", "rpi-web Install Guide");
+        let heading = self.collaboration_heading(self.tr("安装 rpi-web", "Install rpi-web"));
         let actions = div()
             .flex()
             .flex_wrap()
@@ -2604,7 +2592,7 @@ impl Shell {
 mod tests {
     use super::{
         AuthenticatorField, AuthenticatorSetup, app_authorization_target, matches_node,
-        web_domain_origin,
+        web_trusted_hosts,
     };
 
     #[test]
@@ -2622,18 +2610,12 @@ mod tests {
     }
 
     #[test]
-    fn web_domain_field_accepts_a_bare_host_and_a_blank_reset() {
+    fn trusted_domain_field_accepts_multiple_hosts_and_an_empty_list() {
         assert_eq!(
-            web_domain_origin("  work.example.com  ").unwrap(),
-            "https://work.example.com/"
+            web_trusted_hosts(" work.example.com,work.example.com:8443，local.test "),
+            ["work.example.com", "work.example.com:8443", "local.test"]
         );
-        assert_eq!(
-            web_domain_origin("work.example.com:8443").unwrap(),
-            "https://work.example.com:8443/"
-        );
-        assert_eq!(web_domain_origin(" ").unwrap(), "");
-        assert!(web_domain_origin("https://work.example.com/?query=1").is_err());
-        assert!(web_domain_origin("http://work.example.com").is_err());
+        assert!(web_trusted_hosts(" ").is_empty());
     }
 
     #[test]

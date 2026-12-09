@@ -4,6 +4,7 @@ use async_stream::try_stream;
 use futures_util::StreamExt;
 use rpi_extcore::{
     events::{self, StreamItem},
+    host::HostSession,
     registry::Registry,
     reply::{IntoReply, ReplyKind},
     service::{self, BackendConfig, Service},
@@ -36,6 +37,7 @@ mod components;
 mod configuration;
 mod directory;
 mod migration;
+mod observer;
 pub mod operations;
 mod package_cli;
 mod packages;
@@ -1341,6 +1343,44 @@ impl LocalWorkspace {
             .await,
         )
     }
+    /// A bounded transcript and the in-flight rows already emitted by the same live host.
+    pub async fn observer_snapshot(
+        &self,
+        session_id: &str,
+        limit: Option<usize>,
+    ) -> Result<Snapshot, WorkspaceError> {
+        let _lease = self.inner.lifecycle.read().await;
+        let (service, host) = self.observer_host(session_id).await?;
+        let mut snapshot: Snapshot = decode(
+            service::snapshot_with_options(
+                &service,
+                session_id.into(),
+                service::SnapshotOptions {
+                    limit,
+                    include_history: Some(false),
+                },
+            )
+            .await,
+        )?;
+        let current = service.live_session(session_id).await;
+        if current.as_ref().is_none_or(|current| !Arc::ptr_eq(&host, current)) {
+            return Err(LocalError::Service {
+                kind: ReplyKind::Conflict,
+                message: "Session host changed while reading the transcript".into(),
+            }
+            .into());
+        }
+        if matches!(snapshot.status.as_deref(), Some("running" | "awaiting_input")) {
+            let through = snapshot.events.first().map_or(snapshot.last_seq, |event| {
+                event.seq.saturating_sub(1)
+            });
+            snapshot
+                .events
+                .splice(..0, observer::live_events(host.history(None).await, through));
+        }
+        Ok(snapshot)
+    }
+
     pub async fn command<T: for<'de> Deserialize<'de>>(
         &self,
         session_id: &str,
@@ -1589,8 +1629,42 @@ impl LocalWorkspace {
             .ok_or_else(|| {
                 WorkspaceError::Local(LocalError::NotFound(format!("session {session_id}")))
             })?;
+        Ok(Self::project_subscription(subscription, Some(service)))
+    }
+
+    /// Observe an already-live native session without creating a service or opening a host.
+    pub async fn observe_events(
+        &self,
+        session_id: &str,
+        after: Option<u64>,
+    ) -> Result<WorkspaceEventStream, WorkspaceError> {
+        let _lease = self.inner.lifecycle.read().await;
+        let (_, host) = self.observer_host(session_id).await?;
+        let subscription = events::Subscription::new(&host, after).await;
+        Ok(Self::project_subscription(subscription, None))
+    }
+
+    async fn observer_host(
+        &self,
+        session_id: &str,
+    ) -> Result<(Arc<Service>, Arc<HostSession>), WorkspaceError> {
+        let services: Vec<_> = local(self.lock())?.services.values().cloned().collect();
+        for service in services {
+            if let Some(host) = service.live_session(session_id).await
+                && host.snapshot().await.status != "closed"
+            {
+                return Ok((service, host));
+            }
+        }
+        Err(LocalError::NotFound(format!("live session {session_id}")).into())
+    }
+
+    fn project_subscription(
+        subscription: events::Subscription,
+        retained_service: Option<Arc<Service>>,
+    ) -> WorkspaceEventStream {
         let stream = try_stream! {
-            let _service = service;
+            let _service = retained_service;
             yield WireEvent { id: None, seq: None, event_type: "ready".into(), data: subscription.ready };
             if subscription.gap {
                 yield WireEvent { id: None, seq: None, event_type: "resync_required".into(), data: json!({"type":"resync_required"}) };
@@ -1609,7 +1683,7 @@ impl LocalWorkspace {
                 }
             }
         };
-        Ok(Box::pin(stream))
+        Box::pin(stream)
     }
     /// Stop all children without closing the project catalog. The same facade
     /// can reopen persisted sessions after cleanup releases its lifecycle lease.

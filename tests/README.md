@@ -24,6 +24,14 @@ Flutter 测试在 `apps/work-mobile` 下运行 `flutter analyze` 和 `flutter te
 
 运行指定用例时给测试二进制传 `--ignored --exact`。部分 rpi 版本在初始化 RPC 时需要可解析的 provider 配置，即使测试没有发送模型提示。
 
+macOS 的 rpi-web 桌面联调使用真实桌面节点、rpi 扩展和 Chromium，模型输出由本机测试服务控制。先构建桌面和包含前端资源的兼容扩展，再运行以下命令。测试在临时目录安装扩展，验证安装门槛、密码、信任域名、进行中回复的刷新恢复，以及关闭 Web 后同一原生会话继续运行。
+
+```sh
+node tests/e2e/desktop-web-attachment.cjs \
+  /path/to/work-desktop /path/to/rpi /path/to/librpi_web_extension.dylib \
+  /path/to/rpi-extension/packages/rpi-web/frontend
+```
+
 EasyTier 用户态中继可用真实 WorkrPi 节点 fixture 验证。先准备 EasyTier 2.6.4 的 `easytier-core`，再运行以下命令。测试使用本机回环上的三个独立 EasyTier 实例，验证从直连切换至中继、再切回直连时可沿用同一份授权和证书指纹，也会验证节点的其他回环端口没有通过中继开放。
 
 ```sh

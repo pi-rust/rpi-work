@@ -27,6 +27,7 @@ impl work_http_component::RemoteAccessOwner for RemoteAccess {
             relay_available: s.relay_available,
             web_port: s.web_port,
             web_public_url: s.web_public_url,
+            web_trusted_hosts: s.web_trusted_hosts,
         }
     }
     fn set_enabled(&self, enabled: bool) -> Result<(), String> {

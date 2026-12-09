@@ -28,6 +28,105 @@ fn owner(root: &tempfile::TempDir) -> Arc<LocalWorkspace> {
     )
 }
 #[tokio::test]
+async fn desktop_sse_observes_the_existing_host_and_never_opens_a_saved_session() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let root = tempfile::tempdir().unwrap();
+            let local = owner(&root);
+            let project = local
+                .create_project("desktop observer", None, false)
+                .await
+                .unwrap();
+            let session = legacy_fixture::seed_legacy(
+                &root.path().join("data"),
+                &project.id,
+                "desktop-observer-fixture",
+            );
+            let token = "a".repeat(64);
+            let mut server =
+                HttpServer::start_control(local.node_owner(), config(), token.clone()).unwrap();
+            let endpoint = format!("http://{}/api/v1/sessions/{session}", server.address());
+            let browser = reqwest::Client::new();
+            let request = |path: &str| {
+                browser
+                    .get(format!("{endpoint}/{path}"))
+                    .header("x-rpi-node-control", token.as_str())
+            };
+            assert_eq!(
+                browser
+                    .get(format!("{endpoint}/events"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                401
+            );
+            assert_eq!(request("events").send().await.unwrap().status(), 404);
+            assert_eq!(request("snapshot").send().await.unwrap().status(), 404);
+            local.open_session(&session).await.unwrap();
+            let native: Value = local
+                .command_data(&session, "get_state", Value::Null)
+                .await
+                .unwrap();
+            assert!(native["fixturePid"].is_u64());
+            let snapshot = request("snapshot?limit=40")
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            let after = snapshot["lastSeq"].as_u64().unwrap();
+            assert_eq!(snapshot["sessionId"], session);
+            let mut events = request("events?after=0")
+                .header("Last-Event-ID", after.to_string())
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            local
+                .command::<Value>(
+                    &session,
+                    json!({"type":"prompt","message":"isolated fixture only"}),
+                )
+                .await
+                .unwrap();
+            let received = tokio::time::timeout(Duration::from_secs(5), async {
+                let mut data = String::new();
+                while let Some(chunk) = events.chunk().await.unwrap() {
+                    data.push_str(&String::from_utf8_lossy(&chunk));
+                    if data.contains("event: agent_settled") {
+                        return data;
+                    }
+                }
+                panic!("desktop event stream closed before the fixture settled");
+            })
+            .await
+            .unwrap();
+            assert!(received.contains("event: ready"));
+            assert!(
+                received
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("id: "))
+                    .map(|id| id.parse::<u64>().unwrap())
+                    .all(|id| id > after)
+            );
+            drop(events);
+            server.drain().await.unwrap();
+            let still_running: Value = local
+                .command_data(&session, "get_state", Value::Null)
+                .await
+                .unwrap();
+            assert_eq!(still_running["fixturePid"], native["fixturePid"]);
+            local.shutdown().await;
+        })
+        .await;
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)] // Keep the shared owner/PID and drain proof together.
 async fn rpc_and_http_share_owner_and_event_replay() {
     // LocalSet is intentional: native AgentTransport futures are !Send.

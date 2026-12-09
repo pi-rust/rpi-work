@@ -1,4 +1,5 @@
 //! Configuration for the HTTP entrance to the existing desktop owner.
+use crate::attached_web;
 use std::{
     io::Write,
     net::{IpAddr, SocketAddr},
@@ -47,7 +48,7 @@ pub struct Sharing {
     pub address: String,
     /// Persistent identity from the owner's data directory.
     pub node_id: String,
-    /// Static assets or an explicitly configured same-origin Web proxy.
+    /// This node supports launching Web or has an explicitly configured legacy entrance.
     pub web_hosted: bool,
     pub web: WebAccess,
     pub discovery_enabled: Option<bool>,
@@ -57,6 +58,7 @@ pub struct Sharing {
     pub relay_available: bool,
     pub web_port: Option<WebPort>,
     pub web_public_url: Option<WebPublicUrl>,
+    pub web_trusted_hosts: Option<Vec<String>>,
 }
 type QrIssuer = Arc<dyn Fn() -> Result<work_node_service::QrAuthorization, String> + Send + Sync>;
 pub use work_http_component::MobileAuthorization;
@@ -74,6 +76,7 @@ struct PreparedSharing {
     mobile_issuer: Result<MobileIssuer, String>,
     preference: PathBuf,
     configuration: Configuration,
+    attached_settings: Option<attached_web::Settings>,
 }
 
 struct OwnedSharing {
@@ -82,12 +85,15 @@ struct OwnedSharing {
     mobile_issuer: Result<MobileIssuer, String>,
     control: Option<SharingControl>,
     web_control: Option<SharingControl>,
+    attached_web: Option<attached_web::Supervisor>,
+    attached_settings: Option<attached_web::Settings>,
     password_verifiers: Vec<PasswordVerifier>,
     discovery: Option<MdnsState>,
     web_preference: PathBuf,
     web_port_file: PathBuf,
     discovery_preference: PathBuf,
     startup_web_port: Result<Option<u16>, String>,
+    startup_http_port: u16,
     startup_web_public_url: String,
     preference: Option<PathBuf>,
     configuration_file: PathBuf,
@@ -148,12 +154,34 @@ impl MdnsState {
     }
 }
 
+impl OwnedSharing {
+    fn snapshot(&self) -> Sharing {
+        let mut info = self.info.clone();
+        if let Some(supervisor) = &self.attached_web {
+            let (access, port) = supervisor.snapshot();
+            info.web = access;
+            if let Some(status) = &mut info.web_port {
+                status.listening = port;
+            }
+        }
+        info
+    }
+
+    fn reconcile_web(&mut self, enabled: bool) {
+        if let (Some(supervisor), Some(settings)) =
+            (&mut self.attached_web, &self.attached_settings)
+        {
+            supervisor.set(enabled, Ok(settings.clone()));
+        }
+    }
+}
+
 static SHARING: OnceLock<Mutex<OwnedSharing>> = OnceLock::new();
 pub fn sharing() -> Sharing {
     SHARING
         .get()
         .and_then(|s| s.lock().ok())
-        .map(|s| s.info.clone())
+        .map(|s| s.snapshot())
         .unwrap_or_default()
 }
 pub fn configuration() -> (Option<Configuration>, bool) {
@@ -173,6 +201,7 @@ pub fn configure(request: Configure) -> Result<(), String> {
     let password_changed = request.new_password.is_some();
     let configuration_changed = request.configuration.is_some();
     let web_public_url_changed = request.web_public_url.is_some();
+    let web_trusted_hosts_changed = request.web_trusted_hosts.is_some();
     let login_code_changed = request.login_code_required.is_some();
     let device_name_changed = request.device_name.is_some();
     if device_name_changed && state.info.device_name.is_none() {
@@ -219,13 +248,23 @@ pub fn configure(request: Configure) -> Result<(), String> {
     }
     if web_public_url_changed {
         let configured = saved.web_public_url.unwrap_or_default();
-        let restart_required = configured != state.startup_web_public_url;
+        let restart_required =
+            state.web_control.is_some() && configured != state.startup_web_public_url;
         if let Some(status) = state.info.web_public_url.as_mut() {
             status.configured = configured;
             status.restart_required = restart_required;
         }
     }
+    if web_trusted_hosts_changed {
+        state.info.web_trusted_hosts = saved.web_trusted_hosts.clone();
+        if let Some(settings) = &mut state.attached_settings {
+            settings.trusted_hosts = saved.web_trusted_hosts.unwrap_or_default();
+        }
+    }
     if let Some(digest) = saved.password_digest.filter(|_| password_changed) {
+        if let Some(settings) = &mut state.attached_settings {
+            settings.password_digest = Some(digest);
+        }
         for verifier in &state.password_verifiers {
             verifier.replace(digest);
         }
@@ -235,6 +274,10 @@ pub fn configure(request: Configure) -> Result<(), String> {
             control.revoke_access();
         }
         state.info.password.clear();
+    }
+    if password_changed || web_trusted_hosts_changed {
+        let enabled = state.snapshot().web.enabled;
+        state.reconcile_web(enabled);
     }
     if login_code_changed && let Some(control) = &state.control {
         let totp = enrollment.map(|(secret, step)| {
@@ -322,7 +365,14 @@ pub fn set_web_port(port: Option<u16>) -> Result<(), String> {
         return Err("请输入 1 到 65535 之间的端口。".into());
     }
     save_web_port(&state.web_port_file, port)?;
-    let restart_required = state.startup_web_port.as_ref() != Ok(&port);
+    let restart_required =
+        state.attached_settings.is_none() && state.startup_web_port.as_ref() != Ok(&port);
+    let main_port = state.startup_http_port;
+    if let Some(settings) = &mut state.attached_settings {
+        settings.port = web_listen_port(main_port, Ok(port));
+        let enabled = state.snapshot().web.enabled;
+        state.reconcile_web(enabled);
+    }
     if let Some(status) = state.info.web_port.as_mut() {
         status.configured = port;
         status.restart_required = restart_required;
@@ -336,6 +386,11 @@ pub fn set_web_enabled(enabled: bool) -> Result<Sharing, String> {
         .ok_or("节点尚未准备好")?
         .lock()
         .map_err(|_| "Web 状态不可用")?;
+    if state.attached_web.is_some() {
+        preference::save(&state.web_preference, enabled)?;
+        state.reconcile_web(enabled);
+        return Ok(state.snapshot());
+    }
     let control = state
         .web_control
         .clone()
@@ -459,6 +514,7 @@ pub(crate) fn start(
     data: &Path,
     options: &LaunchOverrides,
     collaboration: bool,
+    desktop: bool,
 ) -> Vec<HttpServer> {
     let web_port_file = data.join("web-port.json");
     let discovery_preference = data.join("discovery-sharing.json");
@@ -474,6 +530,7 @@ pub(crate) fn start(
         options,
         startup_web_port.clone(),
         collaboration,
+        desktop,
     );
     match result {
         Ok(PreparedSharing {
@@ -482,6 +539,7 @@ pub(crate) fn start(
             mut mobile_issuer,
             preference,
             configuration,
+            attached_settings,
         }) => {
             update_mobile_tunnel(&mut mobile_issuer, info.enabled);
             info.relay_available = mobile_issuer
@@ -499,7 +557,28 @@ pub(crate) fn start(
                 .filter(|_| info.web.listening)
                 .map(|server| server.address().port());
             info.web_port = Some(web_port);
-            let _ = SHARING.set(Mutex::new(OwnedSharing {
+            let web_preference = data.join("web-sharing.json");
+            let (attached_web, web_enabled) = if attached_settings.is_some() {
+                match attached_web::Supervisor::new(client.clone(), info.node_id.clone()) {
+                    Ok(supervisor) => {
+                        let enabled = match preference::load(&web_preference) {
+                            Ok(enabled) => enabled,
+                            Err(error) => {
+                                info.web.status = error;
+                                false
+                            }
+                        };
+                        (Some(supervisor), enabled)
+                    }
+                    Err(error) => {
+                        info.web.status = error;
+                        (None, false)
+                    }
+                }
+            } else {
+                (None, false)
+            };
+            let state = OwnedSharing {
                 issuer: servers
                     .first()
                     .filter(|_| info.listening)
@@ -513,21 +592,31 @@ pub(crate) fn start(
                 info,
                 control,
                 web_control,
+                attached_web,
+                attached_settings,
                 password_verifiers: servers
                     .iter()
                     .filter_map(HttpServer::password_verifier)
                     .collect(),
                 discovery,
-                web_preference: data.join("web-sharing.json"),
+                web_preference,
                 web_port_file,
                 discovery_preference,
                 startup_web_port,
                 preference: Some(preference),
                 configuration_file: data.join("http-component.json"),
+                startup_http_port: configuration.port,
                 configuration,
                 restart_required: false,
                 pending_totp: None,
-            }));
+            };
+            let _ = SHARING.set(Mutex::new(state));
+            if web_enabled
+                && let Some(state) = SHARING.get()
+                && let Ok(mut state) = state.lock()
+            {
+                state.reconcile_web(true);
+            }
             servers
         }
         Err(error) => {
@@ -544,6 +633,9 @@ pub(crate) fn start(
                 },
                 control: None,
                 web_control: None,
+                attached_web: None,
+                attached_settings: None,
+                startup_http_port: 0,
                 password_verifiers: Vec::new(),
                 discovery: None,
                 web_preference: data.join("web-sharing.json"),
@@ -617,6 +709,7 @@ fn prepare(
     options: &LaunchOverrides,
     saved_web_port: Result<Option<u16>, String>,
     collaboration: bool,
+    desktop: bool,
 ) -> Result<PreparedSharing, String> {
     let workspace = client;
     let saved = configuration::load(&data.join("http-component.json"))?;
@@ -694,14 +787,7 @@ fn prepare(
         .assets
         .clone()
         .or_else(|| std::env::var_os("RPI_WORK_HTTP_ASSETS").map(PathBuf::from));
-    let (assets, asset_error) = if selected_assets.is_some() {
-        (selected_assets, None)
-    } else {
-        match crate::web_assets::prepare(data) {
-            Ok(assets) => (assets.or_else(bundled_web_assets), None),
-            Err(error) => (None, Some(error)),
-        }
-    };
+    let assets = selected_assets;
     let web_port = match std::env::var("RPI_WORK_HTTP_WEB_PORT") {
         Ok(value) if !value.trim().is_empty() => Some(
             value
@@ -728,7 +814,7 @@ fn prepare(
         allowed_hosts.push(format!("127.0.0.1:{port}"));
         allowed_hosts.push(format!("localhost:{port}"));
     }
-    let web_hosted = assets.is_some() || web_port.is_some();
+    let legacy_web = assets.is_some() || web_port.is_some();
     let web_config = ServerConfig {
         bind: SocketAddr::new(bind, port),
         password: password.clone(),
@@ -782,10 +868,18 @@ fn prepare(
             .as_ref()
             .and_then(|saved| saved.web_public_url.as_deref())
     });
-    // Bind Web first so the new default App port cannot displace an existing Web entrance.
-    let web_result = match asset_error {
-        Some(error) => Err(error),
-        None => prepare_web(
+    let attached_settings = (desktop && !legacy_web).then(|| attached_web::Settings {
+        bind,
+        port: web_listen_port(port, saved_web_port.clone()),
+        password_digest,
+        trusted_hosts: saved
+            .as_ref()
+            .and_then(|saved| saved.web_trusted_hosts.clone())
+            .unwrap_or_default(),
+    });
+    // Bind explicit legacy Web first so the default App port cannot displace it.
+    let web_result = legacy_web.then(|| {
+        prepare_web(
             client,
             data,
             web_config,
@@ -793,8 +887,8 @@ fn prepare(
             web_port,
             saved_web_port,
             configured_web_url,
-        ),
-    };
+        )
+    });
     let mobile_result = remote.as_ref().map(|remote| {
         remote
             .as_ref()
@@ -819,14 +913,15 @@ fn prepare(
         None => (String::new(), String::new(), Err("请先启用本机协同".into())),
     };
     let web = match web_result {
-        Ok((server, web)) => {
+        Some(Ok((server, web))) => {
             servers.push(server);
             web
         }
-        Err(status) => WebAccess {
+        Some(Err(status)) => WebAccess {
             status,
             ..WebAccess::default()
         },
+        None => WebAccess::default(),
     };
     Ok(PreparedSharing {
         servers,
@@ -852,8 +947,14 @@ fn prepare(
             password,
             address: bound_address,
             node_id,
-            web_hosted,
+            web_hosted: legacy_web || attached_settings.is_some(),
             web,
+            web_trusted_hosts: desktop.then(|| {
+                saved
+                    .as_ref()
+                    .and_then(|saved| saved.web_trusted_hosts.clone())
+                    .unwrap_or_default()
+            }),
             web_public_url: Some(WebPublicUrl {
                 configured: configured_web_url.unwrap_or_default().to_owned(),
                 overridden: web_override.is_some(),
@@ -862,6 +963,7 @@ fn prepare(
             ..Sharing::default()
         },
         mobile_issuer,
+        attached_settings,
         preference: preference_file,
         configuration: Configuration {
             bind: bind.to_string(),
@@ -939,17 +1041,6 @@ fn prepare_mobile(
     Ok((server, url, issuer))
 }
 
-fn bundled_web_assets() -> Option<PathBuf> {
-    let exe = std::env::var_os("RPI_WORK_DESKTOP_EXECUTABLE")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| std::env::current_exe().ok())?;
-    let parent = exe.parent()?;
-    [parent.join("web"), parent.join("../Resources/web")]
-        .into_iter()
-        .find(|path| path.join("index.html").is_file())
-}
-
 fn read_web_port(path: &Path) -> Result<Option<u16>, String> {
     match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -977,6 +1068,22 @@ fn save_web_port(path: &Path, port: Option<u16>) -> Result<(), String> {
     Ok(())
 }
 
+fn web_listen_port(main_port: u16, saved_port: Result<Option<u16>, String>) -> Result<u16, String> {
+    match std::env::var("RPI_WORK_WEB_LISTEN_PORT") {
+        Ok(port) => port
+            .parse::<u16>()
+            .map_err(|_| "RPI_WORK_WEB_LISTEN_PORT 无效".into()),
+        Err(std::env::VarError::NotUnicode(_)) => Err("RPI_WORK_WEB_LISTEN_PORT 无效".into()),
+        Err(std::env::VarError::NotPresent) => match saved_port? {
+            Some(port) => Ok(port),
+            None if main_port == 0 => Ok(0),
+            None => main_port
+                .checked_add(1)
+                .ok_or_else(|| "Web 端口超出范围，请配置 RPI_WORK_WEB_LISTEN_PORT".into()),
+        },
+    }
+}
+
 fn prepare_web(
     client: &NodeConnection,
     data: &Path,
@@ -986,23 +1093,7 @@ fn prepare_web(
     saved_port: Result<Option<u16>, String>,
     public_url: Option<&str>,
 ) -> Result<(HttpServer, work_http_component::WebAccess), String> {
-    let port = match std::env::var("RPI_WORK_WEB_LISTEN_PORT") {
-        Ok(port) => port
-            .parse::<u16>()
-            .map_err(|_| "RPI_WORK_WEB_LISTEN_PORT 无效")?,
-        Err(std::env::VarError::NotUnicode(_)) => {
-            return Err("RPI_WORK_WEB_LISTEN_PORT 无效".into());
-        }
-        Err(std::env::VarError::NotPresent) => match saved_port? {
-            Some(port) => port,
-            None if config.bind.port() == 0 => 0,
-            None => config
-                .bind
-                .port()
-                .checked_add(1)
-                .ok_or("Web 端口超出范围，请配置 RPI_WORK_WEB_LISTEN_PORT")?,
-        },
-    };
+    let port = web_listen_port(config.bind.port(), saved_port)?;
     config.bind.set_port(port);
     // Each entrance has its own origin allowlist and authentication epoch.
     config.allowed_hosts = vec![format!("localhost:{port}"), format!("127.0.0.1:{port}")];
@@ -1049,10 +1140,24 @@ fn prepare_web(
         work_http_component::WebAccess {
             listening: true,
             enabled,
+            starting: false,
             url,
             status: warning,
         },
     ))
+}
+
+/// Stop the child first and hand its control executor back to LocalGuard to drain.
+pub(crate) fn stop_attached_web() -> Result<Option<HttpServer>, String> {
+    let Some(state) = SHARING.get() else {
+        return Ok(None);
+    };
+    let supervisor = {
+        let mut state = state.lock().map_err(|_| "Web 状态不可用")?;
+        state.attached_settings = None;
+        state.attached_web.take()
+    };
+    supervisor.map_or(Ok(None), attached_web::Supervisor::shutdown)
 }
 
 /// Clear published liveness only after the executor and workspace stopped.

@@ -12,6 +12,8 @@ pub(super) struct Saved {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_public_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_trusted_hosts: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub totp_secret: Option<[u8; 20]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
@@ -51,6 +53,47 @@ fn normalize_web_public_url(value: &str) -> Result<String, String> {
     }
     Ok(url)
 }
+/// Accept exact DNS names with an optional port, never URLs or wildcards.
+fn normalize_web_trusted_hosts(hosts: Vec<String>) -> Result<Vec<String>, String> {
+    const INVALID: &str = "Web 受信任域名须为有效域名，可带非零端口。";
+    if hosts.len() > 24 {
+        return Err("最多可保存 24 个 Web 受信任域名。".into());
+    }
+    let mut normalized = Vec::new();
+    for host in hosts {
+        let host = host.trim();
+        let (name, port) = match host.split_once(':') {
+            Some((name, port)) => (
+                name,
+                Some(port.parse::<u16>().ok().filter(|p| *p > 0).ok_or(INVALID)?),
+            ),
+            None => (host, None),
+        };
+        let name = name.strip_suffix('.').unwrap_or(name);
+        if name.len() > 253
+            || !name.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        {
+            return Err(INVALID.into());
+        }
+        let name = name.to_ascii_lowercase();
+        let host = match port {
+            Some(port) => format!("{name}:{port}"),
+            None => name,
+        };
+        if !normalized.contains(&host) {
+            normalized.push(host);
+        }
+    }
+    Ok(normalized)
+}
 fn read(path: &Path) -> Result<Option<Saved>, String> {
     match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -72,6 +115,10 @@ pub(super) fn load(path: &Path) -> Result<Option<Saved>, String> {
         .as_deref()
         .map(normalize_web_public_url)
         .transpose()?;
+    saved.web_trusted_hosts = saved
+        .web_trusted_hosts
+        .map(normalize_web_trusted_hosts)
+        .transpose()?;
     saved.device_name = saved
         .device_name
         .as_deref()
@@ -91,6 +138,7 @@ pub(super) fn save_with_totp(
     if request.configuration.is_none()
         && request.new_password.is_none()
         && request.web_public_url.is_none()
+        && request.web_trusted_hosts.is_none()
         && request.login_code_required.is_none()
         && request.device_name.is_none()
     {
@@ -112,6 +160,12 @@ pub(super) fn save_with_totp(
         None => previous
             .as_ref()
             .and_then(|saved| saved.web_public_url.clone()),
+    };
+    let web_trusted_hosts = match request.web_trusted_hosts {
+        Some(hosts) => Some(normalize_web_trusted_hosts(hosts)?),
+        None => previous
+            .as_ref()
+            .and_then(|saved| saved.web_trusted_hosts.clone()),
     };
     let device_name = match request.device_name {
         Some(name) => normalize_device_name(&name)?,
@@ -136,6 +190,7 @@ pub(super) fn save_with_totp(
         configuration,
         password_digest,
         web_public_url,
+        web_trusted_hosts,
         totp_secret,
         device_name,
     };
@@ -197,6 +252,7 @@ mod tests {
                 configuration: Some(config.clone()),
                 new_password: Some("fixture-private-only".into()),
                 web_public_url: None,
+                web_trusted_hosts: None,
                 login_code_required: None,
                 enrollment_code: None,
                 device_name: None,
@@ -215,6 +271,7 @@ mod tests {
                     configuration: Some(invalid),
                     new_password: None,
                     web_public_url: None,
+                    web_trusted_hosts: None,
                     login_code_required: None,
                     enrollment_code: None,
                     device_name: None,
@@ -229,6 +286,7 @@ mod tests {
                 configuration: Some(config),
                 new_password: None,
                 web_public_url: None,
+                web_trusted_hosts: None,
                 login_code_required: None,
                 enrollment_code: None,
                 device_name: None,
@@ -322,6 +380,7 @@ mod tests {
                         configuration: Some(config.clone()),
                         new_password: None,
                         web_public_url: None,
+                        web_trusted_hosts: None,
                         login_code_required: None,
                         enrollment_code: None,
                         device_name: None,

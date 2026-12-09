@@ -64,6 +64,17 @@ impl From<Project> for ProjectItem {
     }
 }
 
+async fn read_sharing_after_web_start() -> work_host::http::Sharing {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(12);
+    loop {
+        let sharing = work_host::http::sharing().await;
+        if !sharing.web.starting || tokio::time::Instant::now() >= deadline {
+            return sharing;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
+}
+
 pub struct SessionItem {
     pub id: String,
     pub project_id: String,
@@ -614,14 +625,15 @@ impl Node {
             } else {
                 None
             };
-            (work_host::http::sharing().await, error)
+            let sharing = read_sharing_after_web_start().await;
+            (sharing, error)
         })
     }
 
     pub(super) fn save_sharing_settings(
         &self,
         password: Option<String>,
-        web_public_url: Option<String>,
+        web_trusted_hosts: Option<Vec<String>>,
         login_code_required: Option<bool>,
         enrollment_code: Option<String>,
     ) -> JoinHandle<Result<work_host::http::Sharing, String>> {
@@ -629,8 +641,8 @@ impl Node {
         if let Some(password) = password {
             args["newPassword"] = password.into();
         }
-        if let Some(url) = web_public_url {
-            args["webPublicUrl"] = url.into();
+        if let Some(hosts) = web_trusted_hosts {
+            args["webTrustedHosts"] = hosts.into();
         }
         if let Some(required) = login_code_required {
             args["loginCodeRequired"] = required.into();
@@ -660,7 +672,7 @@ impl Node {
             )
             .await
             .map_err(|error| error.to_string())?;
-            Ok(work_host::http::sharing().await)
+            Ok(read_sharing_after_web_start().await)
         })
     }
 
@@ -694,7 +706,7 @@ impl Node {
             .await
             .err()
             .map(|error| error.to_string());
-            (work_host::http::sharing().await, error)
+            (read_sharing_after_web_start().await, error)
         })
     }
 

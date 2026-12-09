@@ -94,7 +94,7 @@ pub async fn run_headless_with(
     let terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|_| "Unable to listen for SIGTERM")?;
 
-    let guard = crate::start_with(options).ok_or_else(|| {
+    let guard = crate::start_in_mode(options, false).ok_or_else(|| {
         crate::startup_error()
             .unwrap_or("Local host startup failed")
             .to_owned()
