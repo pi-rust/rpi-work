@@ -28,7 +28,7 @@ fn owner(root: &tempfile::TempDir) -> Arc<LocalWorkspace> {
     )
 }
 #[tokio::test]
-async fn desktop_sse_observes_the_existing_host_and_never_opens_a_saved_session() {
+async fn desktop_reads_observe_the_existing_host_and_never_open_a_saved_session() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let root = tempfile::tempdir().unwrap();
@@ -40,7 +40,7 @@ async fn desktop_sse_observes_the_existing_host_and_never_opens_a_saved_session(
             let session = legacy_fixture::seed_legacy(
                 &root.path().join("data"),
                 &project.id,
-                "desktop-observer-fixture",
+                "desktop-observer-native-queries-fixture",
             );
             let token = "a".repeat(64);
             let mut server =
@@ -62,14 +62,34 @@ async fn desktop_sse_observes_the_existing_host_and_never_opens_a_saved_session(
                 401
             );
             assert_eq!(request("events").send().await.unwrap().status(), 404);
-            assert_eq!(request("snapshot").send().await.unwrap().status(), 404);
+            let read_paths = [
+                "events",
+                "observer/snapshot?limit=40",
+                "observer/message-summaries?role=user",
+                "observer/message-window?anchorId=fixture-user",
+            ];
+            for path in read_paths {
+                assert_eq!(request(path).send().await.unwrap().status(), 404, "{path}");
+            }
             local.open_session(&session).await.unwrap();
             let native: Value = local
                 .command_data(&session, "get_state", Value::Null)
                 .await
                 .unwrap();
             assert!(native["fixturePid"].is_u64());
-            let snapshot = request("snapshot?limit=40")
+            for path in &read_paths[2..] {
+                let history = request(path)
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap()
+                    .json::<Value>()
+                    .await
+                    .unwrap();
+                assert_eq!(history["fixturePid"], native["fixturePid"]);
+            }
+            let snapshot = request("observer/snapshot?limit=40")
                 .send()
                 .await
                 .unwrap()
@@ -115,12 +135,16 @@ async fn desktop_sse_observes_the_existing_host_and_never_opens_a_saved_session(
                     .all(|id| id > after)
             );
             drop(events);
-            server.drain().await.unwrap();
             let still_running: Value = local
                 .command_data(&session, "get_state", Value::Null)
                 .await
                 .unwrap();
             assert_eq!(still_running["fixturePid"], native["fixturePid"]);
+            local.node_owner().suspend().await;
+            for path in read_paths {
+                assert_eq!(request(path).send().await.unwrap().status(), 404, "{path}");
+            }
+            server.drain().await.unwrap();
             local.shutdown().await;
         })
         .await;

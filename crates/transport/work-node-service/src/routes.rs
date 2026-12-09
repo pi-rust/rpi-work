@@ -220,6 +220,7 @@ async fn dispatch(
         && matches!(
             path.split('/').collect::<Vec<_>>().as_slice(),
             ["sessions", _, "message-summaries" | "message-window"]
+                | ["sessions", _, "observer", "message-summaries" | "message-window"]
         )
     {
         if let Err(error) = timeline::reject_duplicates(&uri) {
@@ -657,6 +658,13 @@ async fn perform(
         ("GET", ["sessions", id, "agent-binding"]) => json!(w.session_agent_binding(id).await?),
         ("GET", ["sessions", id, "access"]) => json!(w.session_access(id).await?),
         ("GET", ["sessions", id, "slash-commands"]) => json!(w.session_slash_commands(id).await?),
+        ("GET", ["sessions", id, "observer", resource @ ("message-summaries" | "message-window")])
+            if state.security.is_control() =>
+        {
+            let window = *resource == "message-window";
+            w.observer_message_query(id, window, timeline::parameters(&query, window)?)
+                .await?
+        }
         ("GET", ["sessions", id, "message-summaries"]) => {
             w.command_data::<Value>(
                 id,
@@ -746,8 +754,9 @@ async fn perform(
         ("POST", ["sessions", id, "clone"]) => {
             json!(w.clone_session(id, optional(&body, "title")).await?)
         }
-        ("GET", ["sessions", id, "snapshot"])
-            if state.security.is_control() && query.get("includeLive").is_some_and(|value| value == "true") =>
+        ("GET", ["sessions", id, "observer", "snapshot"] | ["sessions", id, "snapshot"])
+            if state.security.is_control()
+                && (parts.len() == 4 || query.get("includeLive").is_some_and(|value| value == "true")) =>
         {
             let limit = query.get("limit").map(|limit| limit.parse::<usize>()).transpose()
                 .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid limit".into()))?;

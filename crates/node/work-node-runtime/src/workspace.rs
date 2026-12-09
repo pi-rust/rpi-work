@@ -1559,9 +1559,41 @@ impl LocalWorkspace {
         command: &str,
         payload: Value,
     ) -> Result<T, WorkspaceError> {
-        let response: HostResponse<T> = self
+        let response = self
             .command(session_id, payload_with_type(command, payload))
             .await?;
+        Self::command_result(command, response)
+    }
+
+    /// Read transcript history from an existing native host without opening a session.
+    pub async fn observer_message_query(
+        &self,
+        session_id: &str,
+        window: bool,
+        payload: Value,
+    ) -> Result<Value, WorkspaceError> {
+        let command = if window {
+            "get_message_window"
+        } else {
+            "get_message_summaries"
+        };
+        let _lease = self.inner.lifecycle.read().await;
+        let (_, host) = self.observer_host(session_id).await?;
+        if !host.supports_command(command) {
+            return Err(LocalError::Unsupported(format!("host did not advertise {command}")).into());
+        }
+        let response = host
+            .send(payload_with_type(command, payload))
+            .await
+            .map_err(|_| LocalError::Service {
+                kind: ReplyKind::HostUnavailable,
+                message: "native transcript read unavailable".into(),
+            })?;
+        let response = local(serde_json::from_value(response).map_err(LocalError::from))?;
+        Self::command_result(command, response)
+    }
+
+    fn command_result<T>(command: &str, response: HostResponse<T>) -> Result<T, WorkspaceError> {
         if !response.success {
             let message = response
                 .error
