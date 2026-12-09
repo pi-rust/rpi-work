@@ -249,6 +249,43 @@ async fn a_versioned_update_keeps_the_current_executable_and_selects_under_lock(
 }
 
 #[tokio::test]
+async fn release_checksum_uses_only_responses_matching_the_publisher_digest() {
+    let digest = "a".repeat(64);
+    let matching = Server::new(
+        Vec::new(),
+        format!("{}  rpi-fixture.zip", digest.to_uppercase()),
+        false,
+    );
+    let wrong = Server::new(Vec::new(), "b".repeat(64), false);
+    let url = |server: &Server| Url::parse(&format!("{}/checksum", server.address)).unwrap();
+    let client = fixture_client();
+
+    // A working mirror permits installation even when the origin cannot provide
+    // the expected checksum. An invalid mirror falls through to the origin.
+    verify_release_checksum(
+        &client,
+        std::iter::once(url(&matching)),
+        &url(&wrong),
+        &digest,
+    )
+    .await
+    .unwrap();
+    verify_release_checksum(
+        &client,
+        std::iter::once(url(&wrong)),
+        &url(&matching),
+        &digest,
+    )
+    .await
+    .unwrap();
+    let error =
+        verify_release_checksum(&client, std::iter::once(url(&wrong)), &url(&wrong), &digest)
+            .await
+            .unwrap_err();
+    assert!(error.message.contains("与发布摘要不一致"));
+}
+
+#[tokio::test]
 async fn invalid_digest_and_checksum_leave_existing_runtime_and_release_lock() {
     let root = tempfile::tempdir().unwrap();
     let final_binary = root.path().join(runtime_filename());

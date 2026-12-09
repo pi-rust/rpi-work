@@ -345,22 +345,14 @@ async fn prepare_archive(
         download_archive(client.get(url), &release, &archive, &mut progress).await?;
         archive
     };
-    let checksum = client
-        .get(&release.checksum_url)
-        .send()
-        .await
-        .map_err(|error| RuntimeInstallError::http("rpi 校验文件下载失败", error))?
-        .error_for_status()
-        .map_err(|error| RuntimeInstallError::http("rpi 校验文件下载失败", error))?;
-    let checksum = read_bounded(checksum, MAX_CHECKSUM).await?;
-    let checksum = std::str::from_utf8(&checksum)
-        .map_err(|_| "rpi 校验文件编码无效")?
-        .split_whitespace()
-        .next()
-        .ok_or("rpi 校验文件为空")?;
-    if checksum.to_ascii_lowercase() != release.archive_sha256 {
-        return Err("GitHub rpi 校验文件与发布摘要不一致".into());
-    }
+    let checksum_url = Url::parse(&release.checksum_url).map_err(|error| error.to_string())?;
+    verify_release_checksum(
+        &client,
+        network.release_mirrors(&checksum_url),
+        &checksum_url,
+        &release.archive_sha256,
+    )
+    .await?;
     progress(RuntimeInstallProgress::Extracting);
     let mut binary = tempfile::Builder::new()
         .prefix("rpi-")
@@ -376,6 +368,47 @@ async fn prepare_archive(
         _staging: staging,
         _lock: lock,
     })
+}
+
+async fn verify_release_checksum(
+    client: &reqwest::Client,
+    mirrors: impl Iterator<Item = Url>,
+    publisher: &Url,
+    release_digest: &str,
+) -> Result<(), RuntimeInstallError> {
+    // Mirror responses must match the digest from the publisher's release metadata.
+    // If all mirrors fail, preserve the publisher's error and retry category.
+    for mirror in mirrors {
+        if verify_checksum(client.get(mirror), release_digest)
+            .await
+            .is_ok()
+        {
+            return Ok(());
+        }
+    }
+    verify_checksum(client.get(publisher.clone()), release_digest).await
+}
+
+async fn verify_checksum(
+    request: reqwest::RequestBuilder,
+    release_digest: &str,
+) -> Result<(), RuntimeInstallError> {
+    let checksum = request
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|error| RuntimeInstallError::http("rpi 校验文件下载失败", error))?;
+    let checksum = read_bounded(checksum, MAX_CHECKSUM).await?;
+    let checksum = std::str::from_utf8(&checksum)
+        .map_err(|_| "rpi 校验文件编码无效")?
+        .split_whitespace()
+        .next()
+        .ok_or("rpi 校验文件为空")?;
+    if !checksum.eq_ignore_ascii_case(release_digest) {
+        return Err("rpi 校验文件与发布摘要不一致".into());
+    }
+    Ok(())
 }
 
 async fn download_archive(
