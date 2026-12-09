@@ -6,7 +6,7 @@ use gpui::{
     Animation, AnimationExt, AnyElement, Context, Div, FontWeight, PathBuilder, ScrollHandle, Task,
     Window, div, point, prelude::*, px,
 };
-use work_core::api::{NativeCatalog, NativeKind, NativeResource, PortalPackage};
+use work_core::api::{NativeCatalog, NativeKind, NativeResource, NativeScope, PortalPackage};
 use work_viewmodel::resources::catalog::{display_name, installation_origin, installed_resources};
 
 use super::{
