@@ -63,6 +63,17 @@ pub trait NodeApi {
             ))
         })
     }
+    fn provider_probe(
+        &self,
+        _request: super::ProviderProbeRequest,
+    ) -> NodeFuture<'_, super::ProviderProbeOutput> {
+        Box::pin(async {
+            Err(NodeError::new(
+                NodeErrorKind::Unsupported,
+                "provider probing unavailable",
+            ))
+        })
+    }
     fn provider_release_hosts(&self) -> NodeFuture<'_, super::NativeReleaseReport> {
         Box::pin(async {
             Err(NodeError::new(

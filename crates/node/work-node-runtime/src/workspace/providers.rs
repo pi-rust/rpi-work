@@ -18,6 +18,7 @@ use work_node_api::api::{
     ProviderDefinition, ProviderEntry, ProviderMutation, ProviderReceipt, StoredCredential,
 };
 
+mod probe;
 mod subscriptions;
 
 const LIMIT: u64 = 2 * 1024 * 1024;

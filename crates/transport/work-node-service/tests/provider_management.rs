@@ -206,6 +206,170 @@ async fn isolated_provider_worker() {
             subscription_flow(&root).await;
         })
         .await;
+    tokio::task::LocalSet::new()
+        .run_until(saved_provider_probe(&root))
+        .await;
+}
+
+async fn saved_provider_probe(root: &std::path::Path) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use work_core::api::{ProviderProbeAction, ProviderProbeOutput, ProviderProbeRequest};
+
+    let workspace = Arc::new(
+        LocalWorkspace::with_session_dir(
+            root.join("unused-probe-runtime"),
+            root.join("probe-data"),
+            Some(root.join("probe-transcripts")),
+        )
+        .unwrap(),
+    );
+    let mut server = HttpServer::start(workspace.node_owner().clone(), config()).unwrap();
+    let endpoint = format!("http://{}/api/v1/providers/probe", server.address());
+    let http = WorkClient::new(&format!("http://{}/", server.address())).unwrap();
+    let remote = WorkspaceClient::Remote(http.clone());
+    let local = WorkspaceClient::Local(workspace.clone());
+    let raw = reqwest::Client::builder()
+        .cookie_store(true)
+        .build()
+        .unwrap();
+    let request = |revision: &str| ProviderProbeRequest {
+        id: "probe-target".into(),
+        expected_revision: revision.into(),
+        action: ProviderProbeAction::Models,
+    };
+    assert_eq!(
+        raw.post(&endpoint)
+            .header("x-rpi-web", "1")
+            .json(&request("stale"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    http.login("isolated-provider-test").await.unwrap();
+    assert_eq!(
+        raw.post(format!("http://{}/api/v1/auth", server.address()))
+            .header("x-rpi-web", "1")
+            .json(&json!({"password":"isolated-provider-test"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}/gateway/v1", listener.local_addr().unwrap());
+    let model_api = tokio::spawn(async move {
+        for key in ["saved-config-token", KEY, KEY] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buffer = Vec::new();
+            while !buffer.ends_with(b"\r\n\r\n") {
+                let mut bytes = [0; 1024];
+                let count = stream.read(&mut bytes).await.unwrap();
+                assert!(count > 0 && buffer.len() + count < 8192);
+                buffer.extend_from_slice(&bytes[..count]);
+            }
+            let headers = String::from_utf8_lossy(&buffer);
+            assert!(headers.starts_with("GET /gateway/v1/models HTTP/1.1\r\n"));
+            assert!(
+                headers
+                    .lines()
+                    .any(|line| line == format!("authorization: Bearer {key}"))
+            );
+            let body =
+                json!({"data":[{"id":key},{"id":"vendor/chat-one"},{"id":"vendor/chat-one"}]})
+                    .to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let initial = local.provider_catalog().await.unwrap();
+    let saved = local
+        .provider_mutate(mutation(
+            &initial.revision,
+            json!({
+                "type":"upsertWithKey", "key":"saved-config-token", "definition": {
+                    "id":"probe-target", "api":"openai-completions", "baseUrl":base_url, "models":[]
+                }
+            }),
+        ))
+        .await
+        .unwrap();
+    let expected = ProviderProbeOutput::Models(vec!["vendor/chat-one".into()]);
+    assert_eq!(
+        NodeApi::provider_probe(&local, request(&saved.catalog.revision))
+            .await
+            .unwrap(),
+        expected
+    );
+    let changed = remote
+        .provider_mutate(mutation(
+            &saved.catalog.revision,
+            json!({
+                "type":"setKey","id":"probe-target","key":KEY
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        NodeApi::provider_probe(&remote, request(&saved.catalog.revision))
+            .await
+            .unwrap_err()
+            .kind,
+        NodeErrorKind::Conflict
+    );
+    let body = data(request(&changed.catalog.revision));
+    let mut invalid = body.clone();
+    invalid["baseUrl"] = json!("http://127.0.0.1:1");
+    assert_eq!(
+        raw.post(&endpoint)
+            .header("x-rpi-web", "1")
+            .json(&invalid)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(
+        raw.post(&endpoint)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    assert_eq!(
+        remote
+            .provider_probe(request(&changed.catalog.revision))
+            .await
+            .unwrap(),
+        expected
+    );
+    let response = raw
+        .post(&endpoint)
+        .header("x-rpi-web", "1")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        response.headers()[reqwest::header::CACHE_CONTROL],
+        "no-store"
+    );
+    assert_eq!(
+        response.json::<ProviderProbeOutput>().await.unwrap(),
+        expected
+    );
+    model_api.await.unwrap();
+    server.drain().await.unwrap();
+    workspace.shutdown().await;
 }
 
 #[cfg(unix)]

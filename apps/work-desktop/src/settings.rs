@@ -1899,11 +1899,7 @@ impl Shell {
                     || self.search.focus.is_focused(window)
                     || self.resource_search.focus.is_focused(window)
                     || self.focused_update_network_field(window).is_some()
-                    || self
-                        .provider_settings
-                        .model_search
-                        .as_ref()
-                        .is_some_and(|input| input.focus.is_focused(window))
+                    || self.provider_settings.focused_search(window).is_some()
                     || self
                         .provider_settings
                         .focused_definition_field(window)
@@ -1916,10 +1912,10 @@ impl Shell {
                 }
                 if self.node_share.open {
                     self.close_node_share(window, cx);
+                } else if self.clear_provider_search(window, cx) {
+                    // Keep provider search independent of the settings navigation search.
                 } else if self.provider_settings.editing() {
                     self.cancel_provider_edit(window, cx);
-                } else if self.clear_provider_model_search(window, cx) {
-                    // Keep model search independent of the settings navigation search.
                 } else if self.close_settings_node_connection(window, cx)
                     || self.close_collaboration_modal(window, cx)
                     || self.close_rpi_host_modal(window, cx)

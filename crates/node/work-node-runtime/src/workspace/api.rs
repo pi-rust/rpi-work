@@ -51,6 +51,16 @@ impl NodeApi for LocalWorkspace {
                 .map_err(node_error)
         })
     }
+    fn provider_probe(
+        &self,
+        request: work_node_api::api::ProviderProbeRequest,
+    ) -> work_node_api::api::NodeFuture<'_, work_node_api::api::ProviderProbeOutput> {
+        Box::pin(async move {
+            LocalWorkspace::provider_probe(self, request)
+                .await
+                .map_err(node_error)
+        })
+    }
     fn provider_release_hosts(
         &self,
     ) -> work_node_api::api::NodeFuture<'_, work_node_api::api::NativeReleaseReport> {

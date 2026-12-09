@@ -1,14 +1,15 @@
-//! Desktop HTTP checks for an explicitly supplied provider endpoint and key.
+//! Bounded HTTP checks for provider model discovery and generation.
 
 use std::{collections::HashSet, time::Duration};
 
 use reqwest::{
     Client, Response, StatusCode, Url,
-    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderName, HeaderValue},
+    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue},
     redirect, retry,
 };
 use serde_json::{Value, json};
-use work_core::api::ProviderApi;
+use work_node_api::api::ProviderApi;
+pub use work_node_api::api::{ProviderProbeAction as Request, ProviderProbeOutput as Output};
 
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const INVALID_ENDPOINT: &str = "请输入不含凭据、查询或片段的 HTTP(S) 服务地址。";
@@ -18,36 +19,66 @@ const INVALID_RESPONSE: &str = "供应商返回了无效的协议响应。";
 const LARGE_RESPONSE: &str = "供应商响应超出大小限制。";
 const API_ROOT_HINT: &str = "请填写供应商的 API 根地址（例如以 /v1 结尾），并核对所选 API 协议。";
 
-pub(super) enum Request {
-    Models,
-    Test(String),
-}
-
-pub(super) enum Output {
-    Models(Vec<String>),
-    Tested,
-}
-
-pub(super) async fn run(
+pub async fn run(
     api: ProviderApi,
     base_url: String,
     key: String,
     request: Request,
 ) -> Result<Output, String> {
-    let credential = (!key.is_empty())
-        .then(|| credential_header(api, &key))
-        .transpose()?;
+    run_with_headers(api, &base_url, &key, false, HeaderMap::new(), request).await
+}
+
+pub(crate) async fn run_with_headers(
+    api: ProviderApi,
+    base_url: &str,
+    key: &str,
+    bearer: bool,
+    mut headers: HeaderMap,
+    request: Request,
+) -> Result<Output, String> {
+    let mut secrets = Vec::new();
+    if !key.is_empty() {
+        secrets.push(key);
+    }
+    if api == ProviderApi::AnthropicMessages {
+        headers
+            .entry(HeaderName::from_static("anthropic-version"))
+            .or_insert(HeaderValue::from_static("2023-06-01"));
+    }
+    if !key.is_empty() {
+        let (header, credential) = credential_header(api, key, bearer)?;
+        headers.insert(header, credential);
+    }
+    headers
+        .entry(ACCEPT)
+        .or_insert(HeaderValue::from_static("application/json"));
+    for (name, value) in &headers {
+        if ["auth", "key", "token", "secret", "cookie"]
+            .iter()
+            .any(|part| name.as_str().contains(part))
+            && let Ok(value) = value.to_str()
+            && !value.is_empty()
+        {
+            secrets.push(value);
+            if let Some((scheme, token)) = value.split_once(' ')
+                && (scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("basic"))
+                && !token.is_empty()
+            {
+                secrets.push(token);
+            }
+        }
+    }
     let (suffix, body) = match &request {
         Request::Models => ("models", None),
         Request::Test(model) => {
-            if !valid_model_id(model, &key) {
+            if !valid_model_id(model, &secrets) {
                 return Err(INVALID_MODEL.into());
             }
             let (suffix, body) = generation_request(api, model);
             (suffix, Some(body))
         }
     };
-    let url = endpoint(api, &base_url, suffix)?;
+    let url = endpoint(api, base_url, suffix)?;
     let client = Client::builder()
         .redirect(redirect::Policy::none())
         .referer(false)
@@ -62,17 +93,11 @@ pub(super) async fn run(
         .build()
         .map_err(transport_error)?;
     let build = |body: Option<&Value>| {
-        let mut builder = match body {
+        let builder = match body {
             Some(body) => client.post(url.clone()).json(body),
             None => client.get(url.clone()),
         };
-        if api == ProviderApi::AnthropicMessages {
-            builder = builder.header("anthropic-version", "2023-06-01");
-        }
-        if let Some((header, credential)) = &credential {
-            builder = builder.header(header.clone(), credential.clone());
-        }
-        builder.header(ACCEPT, "application/json")
+        builder.headers(headers.clone())
     };
     let mut response = build(body.as_ref()).send().await.map_err(transport_error)?;
     if api == ProviderApi::OpenaiCompletions
@@ -89,7 +114,7 @@ pub(super) async fn run(
     }
     let status = response.status();
     if !status.is_success() {
-        return Err(status_error(status, &request, credential.is_some()));
+        return Err(status_error(status, &request, !secrets.is_empty()));
     }
     if response
         .headers()
@@ -112,7 +137,7 @@ pub(super) async fn run(
         return Err(INVALID_RESPONSE.into());
     }
     match request {
-        Request::Models => Ok(Output::Models(model_ids(&value, &key)?)),
+        Request::Models => Ok(Output::Models(model_ids(&value, &secrets)?)),
         Request::Test(_) if valid_generation(api, &value) => Ok(Output::Tested),
         Request::Test(_) => Err(INVALID_RESPONSE.into()),
     }
@@ -146,12 +171,13 @@ fn endpoint(api: ProviderApi, base_url: &str, suffix: &str) -> Result<Url, &'sta
 fn credential_header(
     api: ProviderApi,
     key: &str,
+    bearer: bool,
 ) -> Result<(HeaderName, HeaderValue), &'static str> {
     if key.is_empty() || key.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
         return Err(INVALID_KEY);
     }
     let (name, value) = match api {
-        ProviderApi::AnthropicMessages => (
+        ProviderApi::AnthropicMessages if !bearer => (
             HeaderName::from_static("x-api-key"),
             HeaderValue::from_str(key),
         ),
@@ -173,7 +199,7 @@ fn status_error(status: StatusCode, request: &Request, sent_key: bool) -> String
                 status.as_u16()
             );
         }
-        StatusCode::UNAUTHORIZED if !sent_key => "请在当前表单中填写用于本次测试的 API 密钥。",
+        StatusCode::UNAUTHORIZED if !sent_key => "请检查服务商的授权配置。",
         StatusCode::UNAUTHORIZED => "请核对 API 密钥和所选 API 协议。",
         StatusCode::FORBIDDEN => "请核对密钥的接口和模型访问权限。",
         StatusCode::NOT_FOUND if matches!(request, Request::Test(_)) => {
@@ -211,7 +237,7 @@ async fn read_response(mut response: Response) -> Result<Value, String> {
     serde_json::from_slice(&bytes).map_err(|_| INVALID_RESPONSE.into())
 }
 
-fn valid_model_id(id: &str, key: &str) -> bool {
+fn valid_model_id(id: &str, secrets: &[&str]) -> bool {
     !id.is_empty()
         && id.len() <= 200
         && id.trim() == id
@@ -219,16 +245,16 @@ fn valid_model_id(id: &str, key: &str) -> bool {
             ch.is_control()
                 || matches!(ch, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         })
-        && (key.is_empty() || !id.contains(key))
+        && !secrets.iter().any(|secret| id.contains(secret))
 }
 
-fn model_ids(value: &Value, key: &str) -> Result<Vec<String>, &'static str> {
+fn model_ids(value: &Value, secrets: &[&str]) -> Result<Vec<String>, &'static str> {
     let data = value["data"].as_array().ok_or(INVALID_RESPONSE)?;
     let mut seen = HashSet::new();
     Ok(data
         .iter()
         .filter_map(|entry| entry["id"].as_str())
-        .filter(|id| valid_model_id(id, key) && seen.insert(*id))
+        .filter(|id| valid_model_id(id, secrets) && seen.insert(*id))
         .map(str::to_owned)
         .collect())
 }

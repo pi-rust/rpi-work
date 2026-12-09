@@ -70,6 +70,8 @@ mod pinned_tls;
 mod project_git;
 mod prompt_content;
 mod providers;
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+pub use providers::provider_probe;
 #[cfg(not(target_arch = "wasm32"))]
 mod realtime_client;
 mod resources;

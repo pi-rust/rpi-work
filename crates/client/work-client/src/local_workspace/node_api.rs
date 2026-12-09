@@ -24,6 +24,12 @@ impl work_core::api::NodeApi for LocalWorkspace {
     ) -> work_core::api::NodeFuture<'_, work_core::api::ProviderReceipt> {
         work_core::api::NodeApi::provider_mutate(self.owner.as_ref(), request)
     }
+    fn provider_probe(
+        &self,
+        request: work_core::api::ProviderProbeRequest,
+    ) -> work_core::api::NodeFuture<'_, work_core::api::ProviderProbeOutput> {
+        work_core::api::NodeApi::provider_probe(self.owner.as_ref(), request)
+    }
     fn provider_release_hosts(
         &self,
     ) -> work_core::api::NodeFuture<'_, work_core::api::NativeReleaseReport> {

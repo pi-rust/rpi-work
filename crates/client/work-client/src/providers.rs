@@ -3,9 +3,13 @@ use crate::{ClientError, WorkClient, WorkspaceClient};
 use serde_json::json;
 use work_core::api::{
     NativeKind, NativeReleaseReport, NativeScope, ProviderCatalog, ProviderExtensionInstall,
-    ProviderExtensionStatus, ProviderMutation, ProviderReceipt, SubscriptionCancel,
-    SubscriptionChallenge, SubscriptionExchange, SubscriptionStart,
+    ProviderExtensionStatus, ProviderMutation, ProviderProbeOutput, ProviderProbeRequest,
+    ProviderReceipt, SubscriptionCancel, SubscriptionChallenge, SubscriptionExchange,
+    SubscriptionStart,
 };
+
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+pub use work_node_runtime::provider_probe;
 
 // A peer may echo a write-only key in its error body; never expose that body.
 fn provider_error(error: ClientError) -> ClientError {
@@ -32,6 +36,15 @@ impl WorkClient {
         request: ProviderMutation,
     ) -> Result<ProviderReceipt, ClientError> {
         self.post("api/v1/providers", json!(request))
+            .await
+            .map_err(provider_error)
+    }
+
+    pub async fn provider_probe(
+        &self,
+        request: ProviderProbeRequest,
+    ) -> Result<ProviderProbeOutput, ClientError> {
+        self.post("api/v1/providers/probe", json!(request))
             .await
             .map_err(provider_error)
     }
@@ -157,6 +170,21 @@ impl WorkspaceClient {
             Self::Local(client) => client
                 .node_owner()
                 .provider_mutate(request)
+                .await
+                .map_err(Into::into),
+        }
+    }
+
+    pub async fn provider_probe(
+        &self,
+        request: ProviderProbeRequest,
+    ) -> Result<ProviderProbeOutput, ClientError> {
+        match self {
+            Self::Remote(client) => client.provider_probe(request).await,
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(client) => client
+                .node_owner()
+                .provider_probe(request)
                 .await
                 .map_err(Into::into),
         }

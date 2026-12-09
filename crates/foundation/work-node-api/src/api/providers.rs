@@ -1,5 +1,5 @@
-//! Node-owned native provider configuration. Secrets are write-only; observations
-//! describe saved files, never remote authentication or a live runtime reload.
+//! Node-owned native provider configuration and probing. Secrets are write-only;
+//! the catalog describes saved files, never remote authentication or a live runtime reload.
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +106,36 @@ pub enum ProviderAction {
         id: String,
         location: CredentialLocation,
     },
+}
+
+/// Probes the provider configuration saved at the specified catalog revision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderProbeRequest {
+    pub id: String,
+    pub expected_revision: String,
+    pub action: ProviderProbeAction,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    content = "value",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ProviderProbeAction {
+    Models,
+    Test(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "camelCase")]
+pub enum ProviderProbeOutput {
+    Models(Vec<String>),
+    Tested,
+    /// Safe diagnostic produced by the node.
+    Failed(String),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

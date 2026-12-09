@@ -9,7 +9,7 @@ use work_core::api::{
     SubscriptionProvider, SubscriptionStart,
 };
 
-use super::{CredentialChange, Notice, Shell};
+use super::{CredentialChange, Notice, ProviderSearch, Shell};
 
 const SUBSCRIPTIONS: [SubscriptionProvider; 2] = [
     SubscriptionProvider::OpenaiCodex,
@@ -185,32 +185,56 @@ impl Shell {
         let palette = self.palette;
         let writable = self.provider_settings.writable_catalog().is_some();
         let columns = (width / 210.0).floor().clamp(1.0, 4.0) as u16;
-        let body = div().flex().flex_col().gap_3().mt_3().child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    self.text(self.tr("添加供应商", "Add Providers"), 15.0, palette.text)
-                        .font_weight(FontWeight::SEMIBOLD),
-                )
-                .when(writable, |heading| {
-                    heading.child(
-                        self.setting_choice(
-                            "add-provider-definition",
-                            self.tr("自定义供应商", "Custom Provider"),
-                            false,
-                        )
-                        .gap_1()
-                        .child(crate::icons::icon("plus", 14.0, palette.muted))
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.open_provider_definition(None, false, window, cx);
-                        })),
+        let query = self
+            .provider_settings
+            .search_query(ProviderSearch::Directory);
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .mt_3()
+            .child(
+                self.text(self.tr("添加供应商", "Add Providers"), 15.0, palette.text)
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .when(
+                        self.provider_settings
+                            .search_input(ProviderSearch::Directory)
+                            .is_some(),
+                        |toolbar| {
+                            toolbar.child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(160.0))
+                                    .child(self.provider_search(ProviderSearch::Directory, cx)),
+                            )
+                        },
                     )
-                }),
-        );
+                    .when(writable, |toolbar| {
+                        toolbar.child(
+                            self.provider_focus_region(
+                                "custom-provider-region",
+                                self.setting_choice(
+                                    "add-provider-definition",
+                                    self.tr("自定义供应商", "Custom Provider"),
+                                    false,
+                                )
+                                .gap_1()
+                                .child(crate::icons::icon("plus", 14.0, palette.muted))
+                                .on_click(cx.listener(
+                                    |shell, _, window, cx| shell.open_custom_provider(window, cx),
+                                )),
+                                cx,
+                            ),
+                        )
+                    }),
+            );
         let Some(setup) = &self.provider_settings.quick_setup else {
             return body;
         };
@@ -253,6 +277,12 @@ impl Shell {
                 let (subscriptions, providers): (Vec<_>, Vec<_>) = ids
                     .iter()
                     .map(String::as_str)
+                    .filter(|id| {
+                        let entry = catalog.providers.iter().find(|entry| entry.id == *id);
+                        id.to_lowercase().contains(&query)
+                            || entry_name(id, entry).to_lowercase().contains(&query)
+                            || provider_name(id).to_lowercase().contains(&query)
+                    })
                     .partition(|id| subscription_for(id).is_some());
                 body.when(ids.is_empty(), |body| {
                     body.child(self.text(
@@ -264,6 +294,16 @@ impl Shell {
                         palette.muted,
                     ))
                 })
+                .when(
+                    !ids.is_empty() && subscriptions.is_empty() && providers.is_empty(),
+                    |body| {
+                        body.child(self.text(
+                            self.tr("没有匹配的供应商。", "No matching providers."),
+                            13.0,
+                            palette.muted,
+                        ))
+                    },
+                )
                 .when(!subscriptions.is_empty(), |body| {
                     body.child(self.quick_provider_group(
                         self.tr("订阅", "Subscriptions"),
@@ -285,7 +325,11 @@ impl Shell {
                     ))
                 })
                 .when(
-                    writable && subscriptions.len() < SUBSCRIPTIONS.len(),
+                    writable
+                        && query.is_empty()
+                        && SUBSCRIPTIONS
+                            .iter()
+                            .any(|provider| !ids.iter().any(|id| id == provider.id())),
                     |body| body.child(self.provider_extension_install_view(None, cx)),
                 )
             }
@@ -330,12 +374,13 @@ impl Shell {
                         let saved = entry.is_some_and(|entry| match subscription_for(id) {
                             Some(_) => entry.stored_credential == StoredCredential::OAuth,
                             None => {
-                                entry.stored_credential != StoredCredential::None
+                                entry.configured
+                                    || entry.stored_credential != StoredCredential::None
                                     || entry.config_key_present
                             }
                         });
                         let id = id.to_owned();
-                        div()
+                        let row = div()
                             .id(gpui::SharedString::from(format!("quick-provider-{id}")))
                             .min_w_0()
                             .h(px(44.0))
@@ -357,10 +402,18 @@ impl Shell {
                                     .hover(move |button| button.bg(palette.hover))
                                     .focus(move |button| button.border_color(palette.strong_line))
                                     .cursor_pointer()
-                                    .on_click(cx.listener(move |shell, _, window, cx| {
-                                        shell.select_quick_provider(&id, window, cx);
+                                    .on_click(cx.listener({
+                                        let id = id.clone();
+                                        move |shell, _, window, cx| {
+                                            shell.select_quick_provider(&id, window, cx)
+                                        }
                                     }))
-                            })
+                            });
+                        self.provider_focus_region(
+                            gpui::SharedString::from(format!("directory-provider-region-{id}")),
+                            row,
+                            cx,
+                        )
                     })),
             )
     }
@@ -381,9 +434,50 @@ impl Shell {
         }
         if let Some(provider) = subscription {
             self.begin_subscription(provider, window, cx);
+        } else if panel.provider_entry(id).is_some_and(|entry| {
+            entry.configured
+                || entry.stored_credential != StoredCredential::None
+                || entry.config_key_present
+        }) {
+            self.open_provider_management(id, window, cx);
         } else {
             self.begin_credential_edit(id, CredentialChange::SetKey, window, cx);
         }
+    }
+
+    pub(super) fn provider_subscription_action(
+        &self,
+        entry: &ProviderEntry,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<Div>> {
+        let provider = subscription_for(&entry.id)?;
+        let enabled = enabled
+            && !matches!(
+                self.provider_settings.extension_install,
+                ExtensionInstall::Installing { .. }
+            );
+        Some(
+            self.provider_button(
+                "manage-provider-subscription",
+                if entry.stored_credential == StoredCredential::OAuth {
+                    self.tr("重新登录订阅", "Sign In Again")
+                } else {
+                    self.tr("登录订阅", "Sign In to Subscription")
+                },
+            )
+            .when(!enabled, |button| button.opacity(0.55).tab_stop(false))
+            .when(enabled, |button| {
+                button.on_click(cx.listener(move |shell, _, window, cx| {
+                    if shell
+                        .provider_settings
+                        .begin_management_action(provider.id())
+                    {
+                        shell.begin_subscription(provider, window, cx);
+                    }
+                }))
+            }),
+        )
     }
 
     fn provider_extension_install_view(

@@ -18,13 +18,13 @@ use super::Shell;
 mod cards;
 #[path = "provider_definition.rs"]
 mod definition;
-#[path = "provider_probe.rs"]
-mod probe;
+
 #[path = "provider_quick_setup.rs"]
 mod quick_setup;
 #[path = "provider_switch.rs"]
 mod switching;
 
+pub(super) use cards::ProviderSearch;
 pub(super) use definition::Field as DefinitionField;
 
 #[derive(Default)]
@@ -37,9 +37,9 @@ pub(super) struct Panel {
     quick_setup: Option<quick_setup::QuickSetup>,
     extension_install: quick_setup::ExtensionInstall,
     definition_inputs: Option<[super::editor::SearchInput; DefinitionField::COUNT]>,
-    pub(super) model_search: Option<super::editor::SearchInput>,
+    searches: [Option<super::editor::SearchInput>; 3],
     visible_models: BTreeMap<String, usize>,
-    managing: Option<String>,
+    return_to_management: Option<String>,
     discard_confirmation: bool,
     focus_regions: RefCell<HashMap<gpui::ElementId, FocusHandle>>,
     pub(super) reveal_focus: Rc<Cell<bool>>,
@@ -116,11 +116,37 @@ impl Panel {
         self.subscription = None;
         self.definition_inputs = None;
         self.modal_focus = None;
+        self.modal_scroll = gpui::ScrollHandle::default();
+        self.searches[ProviderSearch::Discovery as usize] = None;
+        self.return_to_management = None;
         self.discard_confirmation = false;
         self.switching = switching::Switch::default();
         if matches!(self.notice, Some(Notice::InvalidKey)) {
             self.notice = None;
         }
+    }
+
+    fn provider_entry(&self, id: &str) -> Option<&ProviderEntry> {
+        self.catalog
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .providers
+            .iter()
+            .find(|entry| entry.id == id)
+    }
+
+    fn begin_management_action(&mut self, id: &str) -> bool {
+        if self.definition.is_none()
+            || self.writable_catalog().is_none()
+            || self.definition_dirty()
+            || self.discard_confirmation
+        {
+            return false;
+        }
+        self.leave();
+        self.return_to_management = Some(id.to_owned());
+        true
     }
 
     fn writable_catalog(&self) -> Option<&ProviderCatalog> {
@@ -143,9 +169,9 @@ impl Shell {
         let Some(node) = &self.node else {
             return;
         };
-        self.provider_settings
-            .model_search
-            .get_or_insert_with(|| super::editor::SearchInput::new(cx));
+        for search in [ProviderSearch::Models, ProviderSearch::Directory] {
+            self.provider_settings.init_search(search, cx);
+        }
         let read = node.read_provider_catalog();
         self.provider_settings.catalog = None;
         self.provider_settings.pending = Some(cx.spawn(async move |this, cx| {
@@ -175,13 +201,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let panel = &mut self.provider_settings;
-        if panel.editing()
-            || !panel.writable_catalog().is_some_and(|catalog| {
-                catalog
-                    .providers
-                    .iter()
-                    .any(|entry| entry.id == id && change.available(entry))
-            })
+        if !panel
+            .provider_entry(id)
+            .is_some_and(|entry| change.available(entry))
+            || !panel.begin_management_action(id)
         {
             return;
         }
@@ -222,9 +245,14 @@ impl Shell {
     }
 
     fn discard_provider_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let return_to = self.provider_settings.return_to_management.take();
         self.provider_settings.leave();
         self.search.clear();
-        self.focus_settings_title(window);
+        if let Some(id) = return_to {
+            self.open_provider_management(&id, window, cx);
+        } else {
+            self.focus_settings_title(window);
+        }
         cx.notify();
     }
 
@@ -543,9 +571,10 @@ impl Shell {
                     palette.muted,
                 ))
             } else {
-                body.when(panel.model_search.is_some(), |body| {
-                    body.child(self.provider_model_search(cx))
-                })
+                body.when(
+                    panel.search_input(ProviderSearch::Models).is_some(),
+                    |body| body.child(self.provider_search(ProviderSearch::Models, cx)),
+                )
                 .child(self.provider_cards(&catalog.providers, cx))
             }
             .child(self.provider_directory(catalog, width, cx)),

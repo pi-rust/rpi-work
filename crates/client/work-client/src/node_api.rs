@@ -50,6 +50,16 @@ impl NodeApi for WorkspaceClient {
             Self::Local(client) => NodeApi::provider_mutate(client.as_ref(), request),
         }
     }
+    fn provider_probe(
+        &self,
+        request: work_core::api::ProviderProbeRequest,
+    ) -> work_core::api::NodeFuture<'_, work_core::api::ProviderProbeOutput> {
+        match self {
+            Self::Remote(client) => NodeApi::provider_probe(client, request),
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(client) => NodeApi::provider_probe(client.as_ref(), request),
+        }
+    }
     fn provider_release_hosts(
         &self,
     ) -> work_core::api::NodeFuture<'_, work_core::api::NativeReleaseReport> {
@@ -1001,6 +1011,16 @@ impl NodeApi for WorkClient {
     ) -> work_core::api::NodeFuture<'_, work_core::api::ProviderReceipt> {
         Box::pin(async move {
             WorkClient::provider_mutate(self, request)
+                .await
+                .map_err(node_error)
+        })
+    }
+    fn provider_probe(
+        &self,
+        request: work_core::api::ProviderProbeRequest,
+    ) -> work_core::api::NodeFuture<'_, work_core::api::ProviderProbeOutput> {
+        Box::pin(async move {
+            WorkClient::provider_probe(self, request)
                 .await
                 .map_err(node_error)
         })

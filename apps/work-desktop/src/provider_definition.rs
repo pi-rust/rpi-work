@@ -1,17 +1,25 @@
 //! Edit the node's projected provider definitions using the workbench text input.
 
+use std::collections::BTreeSet;
+
 use gpui::{ClipboardItem, Context, Div, FontWeight, Task, Window, div, prelude::*, px};
 use work_core::api::{
     ProviderAction, ProviderApi, ProviderDefinition, ProviderEntry, ProviderModel,
+    ProviderProbeAction, ProviderProbeOutput, ProviderProbeRequest,
 };
 
-use super::{Panel, Shell, probe};
+use super::{Panel, ProviderSearch, Shell, quick_setup};
 use crate::shell::{editor::SearchInput, settings::Locale};
+use work_client::provider_probe;
 
 const MAX_MODELS: usize = 128;
+const DISCOVERY_PAGE: usize = 12;
+const APPLY_CONNECTION_FIRST: &str =
+    "请先应用服务地址或 API 协议的更改，再打开管理使用节点保存的授权。";
 
 pub(super) enum Editor {
     Definition(Box<Draft>),
+    Manage(String),
     Remove(String),
 }
 
@@ -19,14 +27,17 @@ pub(super) struct Draft {
     original: Option<ProviderDefinition>,
     value: ProviderDefinition,
     model: Option<usize>,
+    connection_expanded: bool,
     saved_models: usize,
     confirm_model_removal: bool,
     removed_model: Option<(usize, ProviderModel, bool)>,
     show_all_models: bool,
     discovered_page: usize,
+    only_selected: bool,
     error: Option<&'static str>,
     key: String,
     discovered: Vec<String>,
+    selected: BTreeSet<String>,
     probe: Option<ProbeJob>,
     probe_status: Option<Result<ProbeStatus, String>>,
 }
@@ -49,10 +60,15 @@ impl Drop for ProbeJob {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ProbeRoute {
+    Node,
+    Desktop,
+}
+
 enum ModelSelection {
     Existing(usize),
     Manual,
-    Discovered(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -106,24 +122,32 @@ impl Draft {
             models: Vec::new(),
         });
         Self {
+            connection_expanded: original.is_none(),
             saved_models: value.models.len(),
             confirm_model_removal: false,
             removed_model: None,
             show_all_models: false,
             discovered_page: 0,
+            only_selected: false,
             original,
             value,
             model: None,
             error: None,
             key: String::new(),
             discovered: Vec::new(),
+            selected: BTreeSet::new(),
             probe: None,
             probe_status: None,
         }
     }
 
+    fn key_to_save(&self) -> Option<&str> {
+        (!self.key.is_empty()).then_some(self.key.as_str())
+    }
+
     fn changed(&self) -> bool {
-        !self.key.is_empty()
+        self.key_to_save().is_some()
+            || !self.selected.is_empty()
             || match &self.original {
                 Some(original) => original != &self.value,
                 None => {
@@ -134,6 +158,83 @@ impl Draft {
                         || self.value.api != ProviderApi::OpenaiCompletions
                 }
             }
+    }
+
+    fn probe_route(&self) -> Result<ProbeRoute, &'static str> {
+        if self.key_to_save().is_some() {
+            return Ok(ProbeRoute::Desktop);
+        }
+        match &self.original {
+            None => Ok(ProbeRoute::Desktop),
+            Some(original)
+                if original.api == self.value.api && original.base_url == self.value.base_url =>
+            {
+                Ok(ProbeRoute::Node)
+            }
+            Some(_) => Err(APPLY_CONNECTION_FIRST),
+        }
+    }
+
+    fn has_model(&self, id: &str) -> bool {
+        self.value.models.iter().any(|model| model.id == id)
+    }
+
+    fn model_count(&self) -> usize {
+        self.value.models.len() + self.selected.len()
+    }
+
+    fn discovery_matches(&self, query: &str) -> Vec<&String> {
+        self.discovered
+            .iter()
+            .filter(|id| !self.only_selected || self.selected.contains(id.as_str()))
+            .filter(|id| id.to_lowercase().contains(query))
+            .collect()
+    }
+
+    fn replace_discovered(&mut self, mut models: Vec<String>) -> bool {
+        models.retain(|id| !id.is_empty() && id.trim() == id && valid_text(id, 200));
+        let found = !models.is_empty();
+        models.extend(self.selected.iter().cloned());
+        models.sort_unstable();
+        models.dedup();
+        self.discovered = models;
+        self.discovered_page = 0;
+        found
+    }
+
+    fn toggle_discovered(&mut self, id: &str) {
+        if !self.selected.remove(id) && self.model_count() < MAX_MODELS && !self.has_model(id) {
+            self.selected.insert(id.to_owned());
+        }
+    }
+
+    fn toggle_matching_models(&mut self, query: &str) {
+        let ids: Vec<_> = self
+            .discovery_matches(query)
+            .into_iter()
+            .filter(|id| !self.has_model(id))
+            .cloned()
+            .collect();
+        if self.model_count() >= MAX_MODELS || ids.iter().all(|id| self.selected.contains(id)) {
+            for id in ids {
+                self.selected.remove(&id);
+            }
+        } else {
+            for id in ids {
+                if self.model_count() == MAX_MODELS {
+                    break;
+                }
+                self.selected.insert(id);
+            }
+        }
+    }
+
+    fn stage_selected_models(&mut self) {
+        self.value.models.extend(
+            std::mem::take(&mut self.selected)
+                .into_iter()
+                .map(new_model),
+        );
     }
 
     fn stage_model_inputs(&mut self, values: [String; 4]) {
@@ -156,11 +257,21 @@ impl Draft {
     }
 
     fn undo_model_removal(&mut self) {
-        if self.removed_model.is_some() && self.value.models.len() >= MAX_MODELS {
+        let adds_model = self
+            .removed_model
+            .as_ref()
+            .is_some_and(|(_, model, _)| !self.selected.contains(&model.id));
+        if adds_model && self.model_count() >= MAX_MODELS {
             self.error = Some("每个服务商最多可配置 128 个模型，无法撤销本次移除。");
             return;
         }
         if let Some((index, model, saved)) = self.removed_model.take() {
+            if self.has_model(&model.id) {
+                self.error = Some("模型 ID 须唯一且无首尾空白，ID 和名称最多 200 字节。");
+                self.removed_model = Some((index, model, saved));
+                return;
+            }
+            self.selected.remove(&model.id);
             self.value.models.insert(index, model);
             if saved {
                 self.saved_models += 1;
@@ -204,7 +315,7 @@ impl Draft {
             Field::Name => self.value.name = value,
             Field::Endpoint => {
                 if self.value.base_url != value {
-                    self.reset_probe();
+                    self.reset_connection_probe();
                 }
                 self.value.base_url = value;
             }
@@ -237,8 +348,13 @@ impl Draft {
 
     fn reset_probe(&mut self) {
         self.clear_probe_feedback();
-        self.discovered.clear();
-        self.discovered_page = 0;
+        self.replace_discovered(Vec::new());
+    }
+
+    fn reset_connection_probe(&mut self) {
+        self.selected.clear();
+        self.only_selected = false;
+        self.reset_probe();
     }
 
     pub(super) fn clear_submission(&mut self) {
@@ -261,7 +377,7 @@ impl Draft {
         if !valid_text(&definition.name, 160) {
             return Err("服务商名称最多 160 字节，且不能包含控制字符。");
         }
-        if definition.models.len() > MAX_MODELS {
+        if self.model_count() > MAX_MODELS {
             return Err("每个服务商最多可配置 128 个模型。");
         }
         let url = &definition.base_url;
@@ -300,6 +416,16 @@ impl Draft {
     }
 }
 
+fn new_model(id: String) -> ProviderModel {
+    ProviderModel {
+        id,
+        name: String::new(),
+        reasoning: false,
+        context_window: None,
+        max_tokens: None,
+    }
+}
+
 fn valid_text(value: &str, max: usize) -> bool {
     value.len() <= max && !value.chars().any(char::is_control)
 }
@@ -315,8 +441,30 @@ fn token_count(value: &str) -> Result<Option<u64>, &'static str> {
     }
 }
 
+fn provider_probe_error(error: work_client::ClientError, locale: Locale) -> String {
+    let hint = match &error {
+        work_client::ClientError::Unsupported { .. } => locale.text(
+            "此节点版本不支持已保存供应商的模型请求，请升级节点。",
+            "This node does not support requests for saved providers. Update the node.",
+        ),
+        work_client::ClientError::Api { status, .. } if matches!(status.as_u16(), 404 | 405 | 501) => locale.text(
+            "节点没有提供此供应商请求。请核对供应商配置和节点版本。",
+            "The node did not provide this provider request. Check the saved provider and node version.",
+        ),
+        work_client::ClientError::Api { status, .. } if matches!(status.as_u16(), 409 | 412) => locale.text(
+            "节点配置已变化。请关闭管理窗口并刷新供应商目录。",
+            "The node configuration changed. Close Manage and refresh the provider catalog.",
+        ),
+        _ => locale.text("节点无法完成供应商请求。", "The node could not complete the provider request."),
+    };
+    format!("{hint} {error}")
+}
+
 fn provider_form_error(error: &'static str, locale: Locale) -> &'static str {
     let english = match error {
+        APPLY_CONNECTION_FIRST => {
+            "Apply the URL or API protocol changes, then reopen Manage to use the node’s saved authorization."
+        }
         "API 密钥最多 8192 字节，且不能包含空白或控制字符。" => {
             "API keys must be at most 8192 bytes and contain no whitespace or control characters."
         }
@@ -391,6 +539,7 @@ impl Panel {
     }
 
     fn load_definition_inputs(&mut self, cx: &Context<Shell>) {
+        self.init_search(ProviderSearch::Discovery, cx);
         let Some(Editor::Definition(draft)) = &self.definition else {
             return;
         };
@@ -446,10 +595,33 @@ impl Panel {
         }
     }
 
+    pub(in crate::shell) fn invalidate_provider_probe(&mut self, field: Field) {
+        let (Some(Editor::Definition(draft)), Some(inputs)) =
+            (&mut self.definition, &self.definition_inputs)
+        else {
+            return;
+        };
+        let text = &inputs[field as usize].buffer.text;
+        match field {
+            Field::Endpoint if *text != draft.value.base_url => draft.reset_probe(),
+            Field::Key if *text != draft.key => draft.reset_probe(),
+            Field::ModelId if draft.model.is_some() && *text != draft.model().id => {
+                draft.clear_probe_feedback()
+            }
+            _ => {}
+        }
+    }
+
+    pub(in crate::shell) fn reset_discovery_page(&mut self) {
+        if let Some(draft) = self.definition_draft() {
+            draft.discovered_page = 0;
+        }
+    }
+
     fn definition_draft(&mut self) -> Option<&mut Draft> {
         match self.definition.as_mut()? {
             Editor::Definition(draft) => Some(draft.as_mut()),
-            Editor::Remove(_) => None,
+            Editor::Manage(_) | Editor::Remove(_) => None,
         }
     }
 }
@@ -472,60 +644,55 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn open_provider_definition(
+    pub(super) fn open_custom_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = &mut self.provider_settings;
+        if panel.editing() || panel.writable_catalog().is_none() {
+            return;
+        }
+        self.open_provider_editor(Editor::Definition(Box::new(Draft::new(None))), window, cx);
+        self.provider_settings
+            .definition_input(Field::Id)
+            .focus
+            .focus(window);
+    }
+
+    pub(super) fn open_provider_management(
         &mut self,
-        id: Option<&str>,
-        remove: bool,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = &self.provider_settings;
+        if panel.editing() {
+            return;
+        }
+        let Some(entry) = panel.provider_entry(id) else {
+            return;
+        };
+        let editor = match &entry.definition {
+            Some(definition) if panel.writable_catalog().is_some() => {
+                Editor::Definition(Box::new(Draft::new(Some(definition.clone()))))
+            }
+            _ => Editor::Manage(id.to_owned()),
+        };
+        self.open_provider_editor(editor, window, cx);
+    }
+
+    fn open_provider_editor(
+        &mut self,
+        editor: Editor,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let panel = &mut self.provider_settings;
-        let Some(catalog) = panel.writable_catalog() else {
-            return;
-        };
-        if panel.editing() {
-            return;
-        }
-        panel.definition = Some(match id {
-            None => Editor::Definition(Box::new(Draft::new(None))),
-            Some(id) => {
-                let Some(entry) = catalog.providers.iter().find(|entry| entry.id == id) else {
-                    return;
-                };
-                if remove && entry.configured {
-                    Editor::Remove(id.to_owned())
-                } else if let Some(definition) = &entry.definition {
-                    Editor::Definition(Box::new(Draft::new(Some(definition.clone()))))
-                } else {
-                    return;
-                }
-            }
-        });
+        panel.definition = Some(editor);
         panel.notice = None;
-        panel.load_definition_inputs(cx);
+        if matches!(panel.definition, Some(Editor::Definition(_))) {
+            panel.load_definition_inputs(cx);
+        }
         self.search.clear();
         self.focus_provider_modal(window, cx);
         cx.notify();
-    }
-
-    pub(super) fn open_provider_model_editor(
-        &mut self,
-        id: &str,
-        model: Option<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.provider_settings.editing() {
-            return;
-        }
-        self.open_provider_definition(Some(id), false, window, cx);
-        if self.provider_settings.definition_draft().is_some() {
-            self.show_provider_model(
-                model.map_or(ModelSelection::Manual, ModelSelection::Existing),
-                window,
-                cx,
-            );
-        }
     }
 
     fn commit_provider_fields(&mut self) -> bool {
@@ -570,41 +737,30 @@ impl Shell {
         else {
             return;
         };
-        let models = &mut draft.value.models;
-        let (existing, id) = match selection {
-            ModelSelection::Existing(index) if index < models.len() => (Some(index), String::new()),
-            ModelSelection::Existing(_) => return,
-            ModelSelection::Manual => (None, String::new()),
-            ModelSelection::Discovered(index) => {
-                let Some(id) = draft.discovered.get(index) else {
-                    return;
-                };
-                (models.iter().position(|model| model.id == *id), id.clone())
+        let index = match selection {
+            ModelSelection::Existing(index) if index < draft.value.models.len() => index,
+            ModelSelection::Manual if draft.model_count() < MAX_MODELS => {
+                draft.value.models.push(new_model(String::new()));
+                draft.value.models.len() - 1
             }
-        };
-        let index = if let Some(index) = existing {
-            index
-        } else if models.len() < MAX_MODELS {
-            models.push(ProviderModel {
-                id,
-                name: String::new(),
-                reasoning: false,
-                context_window: None,
-                max_tokens: None,
-            });
-            models.len() - 1
-        } else {
-            return;
+            _ => return,
         };
         draft.clear_probe_feedback();
         draft.confirm_model_removal = false;
         draft.show_all_models |= index >= 8;
         draft.model = Some(index);
+        panel.modal_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
         for field in Field::MODEL {
             let input = &mut inputs[field as usize];
             input.set_value(&draft.value(field));
         }
         self.focus_provider_modal(window, cx);
+        if matches!(selection, ModelSelection::Manual) {
+            self.provider_settings
+                .definition_input(Field::ModelId)
+                .focus
+                .focus(window);
+        }
         cx.notify();
     }
 
@@ -641,6 +797,8 @@ impl Shell {
         {
             if remove {
                 draft.remove_model(index);
+            } else {
+                draft.selected.remove(&draft.value.models[index].id);
             }
             draft.confirm_model_removal = false;
             draft.error = None;
@@ -695,12 +853,20 @@ impl Shell {
             cx.notify();
             return;
         }
+        let Some(draft) = panel.definition_draft() else {
+            return;
+        };
+        if draft.original.is_some() && !draft.changed() {
+            return;
+        }
+        draft.stage_selected_models();
         let definition = draft.value.clone();
-        let with_key = !draft.key.is_empty();
-        let action = if with_key {
+        let key = draft.key_to_save();
+        let with_key = key.is_some();
+        let action = if let Some(key) = key {
             ProviderAction::UpsertWithKey {
                 definition: definition.clone(),
-                key: draft.key.clone(),
+                key: key.to_owned(),
             }
         } else {
             ProviderAction::Upsert {
@@ -726,15 +892,32 @@ impl Shell {
             cx.notify();
             return;
         }
-        let (Some(node), Some(draft)) = (&self.node, self.provider_settings.definition_draft())
-        else {
+        let panel = &mut self.provider_settings;
+        let (Some(node), Some(catalog)) = (&self.node, panel.writable_catalog()) else {
+            return;
+        };
+        let revision = catalog.revision.clone();
+        let locale = self.preferences.locale;
+        let interrupted = self.preferences.locale.text(
+            "服务商请求未完成。",
+            "The provider request did not complete.",
+        );
+        let Some(draft) = panel.definition_draft() else {
             return;
         };
         if draft.probe.is_some() {
             return;
         }
-        let request = if list {
-            probe::Request::Models
+        let route = match draft.probe_route() {
+            Ok(route) => route,
+            Err(error) => {
+                draft.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let action = if list {
+            ProviderProbeAction::Models
         } else {
             let Some(index) = draft.model else { return };
             let model = draft.value.models[index].id.clone();
@@ -743,38 +926,54 @@ impl Shell {
                 cx.notify();
                 return;
             }
-            probe::Request::Test(model)
+            ProviderProbeAction::Test(model)
         };
-        let task = node.provider_request_runtime().spawn(probe::run(
-            draft.value.api,
-            draft.value.base_url.clone(),
-            draft.key.clone(),
-            request,
-        ));
+        draft.clear_probe_feedback();
+        let runtime = node.provider_request_runtime();
+        let task = match route {
+            ProbeRoute::Node => {
+                let request = ProviderProbeRequest {
+                    id: draft.value.id.clone(),
+                    expected_revision: revision,
+                    action,
+                };
+                let client = node.resource_client();
+                runtime.spawn(async move {
+                    work_viewmodel::config_requests::bounded(
+                        "请求节点访问模型供应商",
+                        client.provider_probe(request),
+                    )
+                    .await
+                    .map_err(|error| provider_probe_error(error, locale))
+                })
+            }
+            ProbeRoute::Desktop => {
+                let api = draft.value.api;
+                let base_url = draft.value.base_url.clone();
+                let key = draft.key.clone();
+                runtime.spawn(provider_probe::run(api, base_url, key, action))
+            }
+        };
         let abort = task.abort_handle();
         draft.error = None;
         draft.probe_status = None;
         let task = cx.spawn(async move |this, cx| {
-            let result = task
-                .await
-                .unwrap_or_else(|_| Err("服务商请求未完成。".into()));
+            let result = task.await.unwrap_or_else(|_| Err(interrupted.into()));
             let _ = this.update(cx, |shell, cx| {
                 let Some(draft) = shell.provider_settings.definition_draft() else {
                     return;
                 };
                 draft.probe = None;
                 draft.probe_status = Some(match result {
-                    Ok(probe::Output::Models(models)) => {
-                        draft.discovered = models;
-                        draft.discovered_page = 0;
-                        Ok(if draft.discovered.is_empty() {
-                            ProbeStatus::NoModels
-                        } else {
+                    Ok(ProviderProbeOutput::Models(models)) => {
+                        Ok(if draft.replace_discovered(models) {
                             ProbeStatus::ModelsFetched
+                        } else {
+                            ProbeStatus::NoModels
                         })
                     }
-                    Ok(probe::Output::Tested) => Ok(ProbeStatus::ModelPassed),
-                    Err(error) => Err(error),
+                    Ok(ProviderProbeOutput::Tested) => Ok(ProbeStatus::ModelPassed),
+                    Ok(ProviderProbeOutput::Failed(error)) | Err(error) => Err(error),
                 });
                 cx.notify();
             });
@@ -789,7 +988,7 @@ impl Shell {
     }
 
     fn provider_model_actions(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
-        let index = draft.value.models.len();
+        let index = draft.model_count();
         div()
             .flex()
             .flex_wrap()
@@ -814,16 +1013,20 @@ impl Shell {
                             "fetch-provider-models",
                             self.tr("获取模型列表", "Fetch Models"),
                         )
-                        .when(draft.probe.is_some(), |button| button.opacity(0.55))
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.run_provider_probe(true, window, cx)
-                        })),
+                        .when(draft.probe.is_some(), |button| {
+                            button.opacity(0.55).tab_stop(false)
+                        })
+                        .when(draft.probe.is_none(), |button| {
+                            button.on_click(cx.listener(|shell, _, window, cx| {
+                                shell.run_provider_probe(true, window, cx)
+                            }))
+                        }),
                     )
                     .when(index < MAX_MODELS, |row| {
                         row.child(
                             self.provider_button(
                                 "provider-add-model",
-                                self.tr("添加模型", "Add Model"),
+                                self.tr("手动添加模型", "Add Model Manually"),
                             )
                             .on_click(cx.listener(
                                 move |shell, _, window, cx| {
@@ -835,24 +1038,53 @@ impl Shell {
             )
     }
 
-    fn provider_probe_status(&self, draft: &Draft) -> Div {
+    fn provider_probe_status(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         div()
             .when_some(draft.probe.as_ref(), |row, job| {
-                row.child(self.text(
-                    if job.loading_models {
-                        self.tr("正在获取模型列表…", "Fetching model list…")
-                    } else {
-                        self.tr("正在测试模型…", "Testing model…")
-                    },
-                    13.0,
-                    palette.muted,
-                ))
+                row.child(
+                    self.provider_focus_region(
+                        "provider-probe-region",
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(self.text(
+                                if job.loading_models {
+                                    self.tr("正在获取模型列表…", "Fetching model list…")
+                                } else {
+                                    self.tr("正在测试模型…", "Testing model…")
+                                },
+                                13.0,
+                                palette.muted,
+                            ))
+                            .child(
+                                self.provider_button(
+                                    "cancel-provider-probe",
+                                    self.tr("取消请求", "Cancel Request"),
+                                )
+                                .on_click(cx.listener(
+                                    |shell, _, window, cx| {
+                                        if let Some(draft) =
+                                            shell.provider_settings.definition_draft()
+                                        {
+                                            draft.clear_probe_feedback();
+                                        }
+                                        shell.focus_provider_modal(window, cx);
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                        cx,
+                    ),
+                )
             })
             .when_some(draft.probe_status.as_ref(), |row, status| {
                 let (text, color) = match status {
                     Ok(ProbeStatus::ModelPassed) => (
-                        self.tr("本次表单的模型调用测试成功，尚未保存配置。", "Model call passed with this form’s values. Configuration is not saved yet.").to_owned(),
+                        self.tr("模型调用测试成功。", "The model call passed.")
+                            .to_owned(),
                         palette.success,
                     ),
                     Ok(ProbeStatus::NoModels) => (
@@ -864,11 +1096,8 @@ impl Shell {
                         palette.muted,
                     ),
                     Ok(ProbeStatus::ModelsFetched) => (
-                        self.tr(
-                            "已获取模型列表；这不代表模型调用测试通过。选择模型后可单独测试。",
-                            "Models fetched. Select a model and test it to verify model calls.",
-                        )
-                        .to_owned(),
+                        self.tr("已获取模型列表。", "Model list fetched.")
+                            .to_owned(),
                         palette.success,
                     ),
                     Err(error) => (error.clone(), palette.danger),
@@ -879,6 +1108,20 @@ impl Shell {
 
     fn discovered_models(&self, draft: &Draft, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
+        let query = self
+            .provider_settings
+            .search_query(ProviderSearch::Discovery);
+        let results = draft.discovery_matches(&query);
+        let can_add = draft.model_count() < MAX_MODELS;
+        let eligible = results.iter().filter(|id| !draft.has_model(id)).count();
+        let selected_here = results
+            .iter()
+            .filter(|id| draft.selected.contains(id.as_str()))
+            .count();
+        let clear_matching = selected_here > 0 && (selected_here == eligible || !can_add);
+        let can_toggle = clear_matching || can_add && eligible > 0;
+        let pages = results.len().div_ceil(DISCOVERY_PAGE);
+        let page = draft.discovered_page.min(pages.saturating_sub(1));
         div()
             .id("discovered-provider-models")
             .flex()
@@ -887,91 +1130,117 @@ impl Shell {
             .border_1()
             .border_color(palette.line)
             .rounded(px(8.0))
-            .p_1()
+            .p_2()
+            .child(self.provider_search(ProviderSearch::Discovery, cx))
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .p_1()
-                    .child(self.text(
-                        format!(
-                            "{} · {} / {}",
-                            self.tr("服务返回的模型", "Discovered models"),
-                            draft.discovered_page + 1,
-                            draft.discovered.len().div_ceil(12)
-                        ),
-                        12.0,
-                        palette.muted,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .when(draft.discovered_page > 0, |actions| {
-                                actions.child(
-                                    self.provider_button(
-                                        "previous-discovered-provider-models",
-                                        self.tr("上一页", "Previous"),
-                                    )
-                                    .on_click(cx.listener(
-                                        |shell, _, _, cx| {
-                                            if let Some(draft) =
-                                                shell.provider_settings.definition_draft()
-                                            {
-                                                draft.discovered_page =
-                                                    draft.discovered_page.saturating_sub(1);
-                                                cx.notify();
-                                            }
-                                        },
-                                    )),
-                                )
-                            })
-                            .when(
-                                (draft.discovered_page + 1) * 12 < draft.discovered.len(),
-                                |actions| {
-                                    actions.child(
-                                        self.provider_button(
-                                            "next-discovered-provider-models",
-                                            self.tr("下一页", "Next"),
-                                        )
-                                        .on_click(
-                                            cx.listener(|shell, _, _, cx| {
-                                                if let Some(draft) =
-                                                    shell.provider_settings.definition_draft()
-                                                {
-                                                    if (draft.discovered_page + 1) * 12
-                                                        < draft.discovered.len()
-                                                    {
-                                                        draft.discovered_page += 1;
-                                                    }
-                                                    cx.notify();
-                                                }
-                                            }),
-                                        ),
-                                    )
-                                },
+                self.provider_focus_region(
+                    "discovered-model-batch-region",
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(self.text(
+                            format!(
+                                "{} {} · {} {}",
+                                results.len(),
+                                self.tr("个结果", "results"),
+                                draft.selected.len(),
+                                self.tr("个已选", "selected")
                             ),
-                    ),
+                            12.0,
+                            palette.muted,
+                        ))
+                        .child(
+                            self.provider_button(
+                                "show-selected-provider-models",
+                                if draft.only_selected {
+                                    self.tr("查看全部", "Show All")
+                                } else {
+                                    self.tr("仅看已选", "Show Selected")
+                                },
+                            )
+                            .on_click(cx.listener(
+                                |shell, _, _, cx| {
+                                    if let Some(draft) = shell.provider_settings.definition_draft()
+                                    {
+                                        draft.only_selected = !draft.only_selected;
+                                        draft.discovered_page = 0;
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                        )
+                        .child(
+                            self.provider_button(
+                                "toggle-matching-provider-models",
+                                if clear_matching {
+                                    self.tr("取消选择当前结果", "Deselect Matching Models")
+                                } else {
+                                    self.tr("全选当前结果", "Select All Results")
+                                },
+                            )
+                            .when(!can_toggle, |button| button.opacity(0.55).tab_stop(false))
+                            .when(can_toggle, |button| {
+                                button.on_click(cx.listener(|shell, _, _, cx| {
+                                    let query = shell
+                                        .provider_settings
+                                        .search_query(ProviderSearch::Discovery);
+                                    if let Some(draft) = shell.provider_settings.definition_draft()
+                                    {
+                                        draft.toggle_matching_models(&query);
+                                        cx.notify();
+                                    }
+                                }))
+                            }),
+                        ),
+                    cx,
+                ),
             )
+            .when(!can_add, |list| {
+                list.child(self.text(
+                    self.tr(
+                        "每个服务商最多可配置 128 个模型。",
+                        "Each provider can have at most 128 models.",
+                    ),
+                    12.0,
+                    palette.muted,
+                ))
+            })
+            .when(results.is_empty(), |list| {
+                list.child(self.text(
+                    self.tr("没有匹配的模型。", "No matching models."),
+                    13.0,
+                    palette.muted,
+                ))
+            })
             .children(
-                draft
-                    .discovered
+                results
                     .iter()
-                    .enumerate()
-                    .skip(draft.discovered_page * 12)
-                    .take(12)
-                    .map(|(index, id)| {
-                        let selected = draft.value.models.iter().any(|model| model.id == *id);
-                        self.button(("discovered-provider-model", index), "")
+                    .skip(page * DISCOVERY_PAGE)
+                    .take(DISCOVERY_PAGE)
+                    .map(|id| {
+                        let added = draft.has_model(id);
+                        let selected = draft.selected.contains(id.as_str());
+                        let enabled = !added && (selected || can_add);
+                        let id = (*id).clone();
+                        let row_id =
+                            gpui::SharedString::from(format!("discovered-provider-model-{id}"));
+                        let row = self
+                            .button(row_id.clone(), "")
                             .flex_none()
-                            .h(px(36.0))
+                            .h(px(40.0))
                             .justify_between()
                             .gap_2()
-                            .tab_index(0)
-                            .focus(|button| button.bg(palette.hover))
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .when(enabled, |button| {
+                                button
+                                    .tab_index(0)
+                                    .focus(|button| button.border_color(palette.strong_line))
+                            })
+                            .when(!enabled, |button| button.opacity(0.65))
                             .child(
                                 self.text(id.clone(), 13.0, palette.text)
                                     .min_w_0()
@@ -979,34 +1248,86 @@ impl Shell {
                             )
                             .child(
                                 self.text(
-                                    if selected {
+                                    if added {
                                         self.tr("已添加", "Added")
+                                    } else if selected {
+                                        self.tr("☑ 已选", "☑ Selected")
                                     } else {
-                                        self.tr("添加", "Add")
+                                        self.tr("☐ 选择", "☐ Select")
                                     },
                                     12.0,
                                     palette.muted,
                                 )
                                 .flex_none(),
-                            )
-                            .when(
-                                selected || draft.value.models.len() < MAX_MODELS,
-                                |button| {
-                                    button.on_click(cx.listener(move |shell, _, window, cx| {
-                                        shell.show_provider_model(
-                                            ModelSelection::Discovered(index),
-                                            window,
-                                            cx,
-                                        )
-                                    }))
-                                },
-                            )
+                            );
+                        let row = self.navigation_tooltip(
+                            row.when(enabled, |row| {
+                                row.on_click(cx.listener({
+                                    let id = id.clone();
+                                    move |shell, _, _, cx| {
+                                        if let Some(draft) =
+                                            shell.provider_settings.definition_draft()
+                                        {
+                                            draft.toggle_discovered(&id);
+                                            cx.notify();
+                                        }
+                                    }
+                                }))
+                            }),
+                            id,
+                        );
+                        self.provider_focus_region(
+                            gpui::SharedString::from(format!("discovery-region-{row_id}")),
+                            row,
+                            cx,
+                        )
                     }),
             )
+            .when(pages > 1, |list| {
+                let buttons = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(self.text(format!("{} / {pages}", page + 1), 12.0, palette.muted))
+                    .children(
+                        [
+                            (
+                                "previous-discovered-models",
+                                self.tr("上一页", "Previous"),
+                                page.saturating_sub(1),
+                                page > 0,
+                            ),
+                            (
+                                "next-discovered-models",
+                                self.tr("下一页", "Next"),
+                                page + 1,
+                                page + 1 < pages,
+                            ),
+                        ]
+                        .into_iter()
+                        .map(|(id, label, next_page, enabled)| {
+                            self.provider_button(id, label)
+                                .when(!enabled, |button| button.opacity(0.55).tab_stop(false))
+                                .when(enabled, |button| {
+                                    button.on_click(cx.listener(move |shell, _, _, cx| {
+                                        if let Some(draft) =
+                                            shell.provider_settings.definition_draft()
+                                        {
+                                            draft.discovered_page = next_page;
+                                            cx.notify();
+                                        }
+                                    }))
+                                })
+                        }),
+                    );
+                list.child(self.provider_focus_region("discovered-model-pages-region", buttons, cx))
+            })
     }
 
     pub(super) fn provider_definition_submit_label(&self, editor: &Editor) -> Option<&'static str> {
         match editor {
+            Editor::Manage(_) => None,
             Editor::Remove(_) => Some(self.tr("确认移除服务商", "Remove Provider")),
             Editor::Definition(draft) if draft.model.is_none() => {
                 Some(self.tr("应用更改", "Apply Changes"))
@@ -1018,40 +1339,30 @@ impl Shell {
     pub(super) fn provider_definition_actions(
         &self,
         entry: &ProviderEntry,
+        enabled: bool,
         cx: &mut Context<Self>,
-    ) -> Vec<gpui::Stateful<Div>> {
-        [
-            (
-                false,
-                self.tr("编辑服务商", "Edit Provider"),
-                entry.definition.is_some(),
-            ),
-            (
-                true,
-                self.tr("移除服务商", "Remove Provider"),
-                entry.configured,
-            ),
-        ]
-        .into_iter()
-        .filter(|(_, _, visible)| *visible)
-        .map(|(remove, label, _)| {
-            let id = entry.id.clone();
-            self.provider_button(
-                gpui::SharedString::from(format!("provider-definition-{remove}-{id}")),
-                if remove { "" } else { label },
-            )
-            .when(remove, |button| {
-                button.border_color(self.palette.danger).child(self.text(
-                    label,
+    ) -> Option<gpui::Stateful<Div>> {
+        if !entry.configured {
+            return None;
+        }
+        let id = entry.id.clone();
+        Some(
+            self.provider_button("remove-provider-definition", "")
+                .border_color(self.palette.danger)
+                .child(self.text(
+                    self.tr("移除服务商", "Remove Provider"),
                     12.0,
                     self.palette.danger,
                 ))
-            })
-            .on_click(cx.listener(move |shell, _, window, cx| {
-                shell.open_provider_definition(Some(&id), remove, window, cx)
-            }))
-        })
-        .collect()
+                .when(!enabled, |button| button.opacity(0.55).tab_stop(false))
+                .when(enabled, |button| {
+                    button.on_click(cx.listener(move |shell, _, window, cx| {
+                        if shell.provider_settings.begin_management_action(&id) {
+                            shell.open_provider_editor(Editor::Remove(id.clone()), window, cx);
+                        }
+                    }))
+                }),
+        )
     }
 
     pub(super) fn provider_definition_form(&self, editor: &Editor, cx: &mut Context<Self>) -> Div {
@@ -1059,6 +1370,37 @@ impl Shell {
         let body = div().flex().flex_col().gap_3();
         let draft = match editor {
             Editor::Definition(draft) => draft,
+            Editor::Manage(id) => {
+                let Some(entry) = self.provider_settings.provider_entry(id) else {
+                    return body;
+                };
+                return body
+                    .child(
+                        self.provider_management_heading(
+                            id,
+                            quick_setup::entry_name(id, Some(entry)),
+                        ),
+                    )
+                    .when_some(entry.definition.as_ref(), |body, definition| {
+                        body.child(self.provider_connection_summary(definition))
+                            .child(self.provider_models(entry, "", cx))
+                    })
+                    .when_some(entry.diagnostic.as_ref(), |body, diagnostic| {
+                        body.child(self.text(diagnostic.clone(), 13.0, palette.danger))
+                    })
+                    .child(self.provider_management_actions(entry, cx))
+                    .child(
+                        div().flex().justify_end().child(
+                            self.provider_button(
+                                "close-provider-management",
+                                self.tr("关闭", "Close"),
+                            )
+                            .on_click(cx.listener(
+                                |shell, _, window, cx| shell.cancel_provider_edit(window, cx),
+                            )),
+                        ),
+                    );
+            }
             Editor::Remove(id) => {
                 let entry = self
                     .provider_settings
@@ -1112,29 +1454,210 @@ impl Shell {
         };
         let body = body
             .when_some(draft.error, |form, error| {
-                form.child(self.text(provider_form_error(error, self.preferences.locale), 13.0, palette.danger))
+                form.child(self.text(
+                    provider_form_error(error, self.preferences.locale),
+                    13.0,
+                    palette.danger,
+                ))
             })
-            .child(self.text(
-                if self.provider_settings.definition_dirty() {
-                    self.tr("有未应用的更改 · 取消将丢弃本次编辑", "Unapplied changes · Cancel discards this edit")
-                } else {
-                    self.tr("在此编辑连接与模型，点击“应用更改”后保存到节点。", "Edit the connection and models here, then apply changes to save them to the node.")
-                },
-                12.0,
-                palette.muted,
-            ));
+            .when(self.provider_settings.definition_dirty(), |form| {
+                form.child(self.text(
+                    self.tr("有未应用的更改", "Unapplied changes"),
+                    12.0,
+                    palette.muted,
+                ))
+            });
         if draft.model.is_some() {
             self.provider_model_form(body, draft, cx)
         } else {
-            let label = if draft.original.is_some() {
-                self.tr("编辑服务商", "Edit Provider")
-            } else {
-                self.tr("添加服务商", "Add Provider")
-            };
-            body.child(
-                self.text(label, 16.0, palette.text)
+            let entry = draft
+                .original
+                .as_ref()
+                .and_then(|original| self.provider_settings.provider_entry(&original.id));
+            body.when_some(entry, |body, entry| {
+                let summary = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(145.0))
+                            .child(self.provider_connection_summary(&draft.value)),
+                    )
+                    .child(
+                        self.provider_button(
+                            "edit-provider-connection",
+                            if draft.connection_expanded {
+                                self.tr("收起连接表单", "Collapse Connection")
+                            } else {
+                                self.tr("编辑连接", "Edit Connection")
+                            },
+                        )
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            let Some(draft) = shell.provider_settings.definition_draft() else {
+                                return;
+                            };
+                            if draft.connection_expanded {
+                                if !shell.commit_provider_fields() {
+                                    cx.notify();
+                                    return;
+                                }
+                                if let Some(draft) = shell.provider_settings.definition_draft() {
+                                    draft.connection_expanded = false;
+                                }
+                            } else {
+                                draft.connection_expanded = true;
+                                shell
+                                    .provider_settings
+                                    .definition_input(Field::Name)
+                                    .focus
+                                    .focus(window);
+                            }
+                            cx.notify();
+                        })),
+                    );
+                body.child(self.provider_management_heading(
+                    &entry.id,
+                    quick_setup::entry_name(&entry.id, Some(entry)),
+                ))
+                .child(self.provider_focus_region(
+                    "provider-connection-summary-region",
+                    summary,
+                    cx,
+                ))
+            })
+            .when(entry.is_none(), |body| {
+                body.child(
+                    self.text(
+                        self.tr("添加自定义供应商", "Add Custom Provider"),
+                        16.0,
+                        palette.text,
+                    )
                     .font_weight(FontWeight::SEMIBOLD),
+                )
+            })
+            .when(draft.connection_expanded, |body| {
+                body.child(self.provider_connection_fields(draft, cx))
+            })
+            .child(
+                self.provider_focus_region(
+                    "provider-model-actions-region",
+                    self.provider_model_actions(draft, cx)
+                        .border_t_1()
+                        .border_color(palette.line)
+                        .pt_3(),
+                    cx,
+                ),
             )
+            .child(self.provider_probe_status(draft, cx))
+            .when(!draft.discovered.is_empty(), |form| {
+                form.child(self.discovered_models(draft, cx))
+            })
+            .when(draft.value.models.is_empty(), |form| {
+                form.child(self.text(
+                    self.tr(
+                        "尚未添加自定义模型。请添加模型 ID，或先获取模型列表。",
+                        "No custom models yet. Add a model ID or fetch the model list.",
+                    ),
+                    13.0,
+                    palette.muted,
+                ))
+            })
+            .when_some(draft.removed_model.as_ref(), |form, (_, model, _)| {
+                form.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            self.text(
+                                format!("{} {}", self.tr("待移除：", "Removal pending:"), model.id),
+                                12.0,
+                                palette.muted,
+                            )
+                            .min_w_0(),
+                        )
+                        .child(
+                            self.provider_button(
+                                "undo-provider-model-removal",
+                                self.tr("撤销移除", "Undo Removal"),
+                            )
+                            .on_click(cx.listener(
+                                |shell, _, _, cx| {
+                                    if let Some(draft) = shell.provider_settings.definition_draft()
+                                    {
+                                        draft.undo_model_removal();
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                        ),
+                )
+            })
+            .children(
+                draft
+                    .value
+                    .models
+                    .iter()
+                    .enumerate()
+                    .take(if draft.show_all_models { usize::MAX } else { 8 })
+                    .map(|(index, model)| self.provider_edit_model_row(index, model, cx)),
+            )
+            .when(draft.value.models.len() > 8, |form| {
+                form.child(
+                    self.provider_button(
+                        "expand-provider-editor-models",
+                        if draft.show_all_models {
+                            self.tr("收起模型列表", "Show Fewer Models")
+                        } else {
+                            self.tr("显示全部模型", "Show All Models")
+                        },
+                    )
+                    .on_click(cx.listener(|shell, _, _, cx| {
+                        if let Some(draft) = shell.provider_settings.definition_draft() {
+                            draft.show_all_models = !draft.show_all_models;
+                            cx.notify();
+                        }
+                    })),
+                )
+            })
+            .when_some(entry, |body, entry| {
+                body.child(self.provider_management_actions(entry, cx))
+            })
+        }
+    }
+
+    fn provider_management_heading(&self, id: &str, name: &str) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(self.provider_logo(id))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        self.text(
+                            format!("{} · {name}", self.tr("管理", "Manage")),
+                            16.0,
+                            self.palette.text,
+                        )
+                        .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(self.text(id.to_owned(), 12.0, self.palette.muted)),
+            )
+    }
+
+    fn provider_connection_fields(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
+        div().flex().flex_col().gap_3()
             .child(self.text(
                 self.tr("连接信息", "Connection"), 14.0, palette.text,
             ).font_weight(FontWeight::SEMIBOLD))
@@ -1170,7 +1693,7 @@ impl Shell {
                                     && draft.value.api != api
                                 {
                                     draft.value.api = api;
-                                    draft.reset_probe();
+                                    draft.reset_connection_probe();
                                     cx.notify();
                                 }
                             }))
@@ -1180,73 +1703,20 @@ impl Shell {
             .child(self.provider_field(draft, Field::Endpoint, true, cx))
             .child(self.provider_field(draft, Field::Key, true, cx))
             .child(self.text(
-                self.tr(
-                    "输入新 API Key 才会替换此服务商配置中的密钥；留空保持不变。已保存的密钥不会回显。单独保存的授权凭据不受此字段影响。",
-                    "Enter a new API key to replace the key in this provider’s configuration; leave it blank to keep it. Saved keys are never shown. Separately saved authorization is unaffected.",
-                ),
+                if draft.original.is_some() {
+                    self.tr(
+                        "留空会沿用节点保存的授权。输入新 Key 会替换服务商定义中的 Key。修改地址或协议后，请先应用更改再使用节点授权。",
+                        "Leave the key blank to use the node’s saved authorization. Enter a new key to replace the key in the provider definition. Apply URL or protocol changes before using saved authorization.",
+                    )
+                } else {
+                    self.tr(
+                        "应用更改时将 API Key 保存到节点。公开接口可留空。",
+                        "Apply changes to save the API key to the node. A public endpoint can use a blank key.",
+                    )
+                },
                 12.0,
                 palette.muted,
             ))
-            .child(self.text(
-                self.tr(
-                    "获取模型和测试仅使用本表单的地址、协议与新 API Key，不读取节点已保存的密钥或环境变量；留空时不发送密钥。测试会发起一次实际模型请求，可能产生费用。",
-                    "Fetch and test use only this form’s URL, protocol and new API key. Saved node keys and environment variables are not read; a blank key sends no key. Testing makes a real model request and may incur a charge.",
-                ),
-                12.0,
-                palette.muted,
-            ))
-            .child(self.provider_model_actions(draft, cx))
-            .child(self.provider_probe_status(draft))
-            .when(!draft.discovered.is_empty(), |form| {
-                form.child(self.discovered_models(draft, cx))
-            })
-            .when(draft.value.models.is_empty(), |form| {
-                form.child(self.text(
-                    self.tr("尚未添加自定义模型。请添加模型 ID，或先获取模型列表。", "No custom models yet. Add a model ID or fetch the model list."),
-                    13.0,
-                    palette.muted,
-                ))
-            })
-            .when_some(draft.removed_model.as_ref(), |form, (_, model, _)| {
-                form.child(
-                    div().flex().flex_wrap().items_center().gap_2()
-                        .child(self.text(
-                            format!("{} {}", self.tr("待移除：", "Removal pending:"), model.id),
-                            12.0, palette.muted,
-                        ).min_w_0())
-                        .child(self.provider_button("undo-provider-model-removal", self.tr("撤销移除", "Undo Removal"))
-                            .on_click(cx.listener(|shell, _, _, cx| {
-                                if let Some(draft) = shell.provider_settings.definition_draft() {
-                                    draft.undo_model_removal();
-                                    cx.notify();
-                                }
-                            }))),
-                )
-            })
-            .children(draft.value.models.iter().enumerate()
-                .take(if draft.show_all_models { usize::MAX } else { 8 })
-                .map(|(index, model)| {
-                    self.provider_edit_model_row(index, model, cx)
-                }))
-            .when(draft.value.models.len() > 8, |form| {
-                form.child(
-                    self.provider_button(
-                        "expand-provider-editor-models",
-                        if draft.show_all_models { self.tr("收起模型列表", "Show Fewer Models") } else { self.tr("显示全部模型", "Show All Models") },
-                    ).on_click(cx.listener(|shell, _, _, cx| {
-                        if let Some(draft) = shell.provider_settings.definition_draft() {
-                            draft.show_all_models = !draft.show_all_models;
-                            cx.notify();
-                        }
-                    })),
-                )
-            })
-            .child(self.text(
-                self.tr("应用只保存此服务商配置，不会切换当前会话模型。保存后需重载节点空闲会话宿主才能更新运行中的配置。", "Apply saves only this provider’s configuration and does not switch the current session model. Reload idle node session hosts after saving to update runtime configuration."),
-                12.0,
-                palette.muted,
-            ))
-        }
     }
 
     fn provider_edit_model_row(
@@ -1339,11 +1809,11 @@ impl Shell {
             palette.muted,
         ))
         .child(self.text(
-            self.tr("测试只使用本表单的连接信息与本次输入的新 API Key，不读取节点已保存的密钥；测试会发起实际请求，可能产生费用。", "Testing uses only this form’s connection and the new API key entered for this edit. Saved node keys are not read. It makes a real request and may incur a charge."),
+            self.tr("测试会发起一次实际模型请求，可能产生费用。", "Testing makes a real model request and may incur a charge."),
             12.0,
             palette.muted,
         ))
-        .child(self.provider_probe_status(draft))
+        .child(self.provider_probe_status(draft, cx))
         .child(
             div()
                 .flex()
@@ -1368,10 +1838,10 @@ impl Shell {
                 )
                 .child(
                     self.provider_button("test-provider-model", self.tr("测试模型", "Test Model"))
-                        .when(draft.probe.is_some(), |button| button.opacity(0.55))
-                        .on_click(cx.listener(|shell, _, window, cx| {
+                        .when(draft.probe.is_some(), |button| button.opacity(0.55).tab_stop(false))
+                        .when(draft.probe.is_none(), |button| button.on_click(cx.listener(|shell, _, window, cx| {
                             shell.run_provider_probe(false, window, cx)
-                        })),
+                        }))),
                 )
                 .when(!draft.confirm_model_removal, |actions| {
                     actions.child(
@@ -1438,18 +1908,29 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Div {
         let palette = self.palette;
-        let row = div().min_w_0().flex().flex_col().gap_1().child(self.text(
-            field.label(self.preferences.locale),
-            13.0,
-            palette.text,
-        ));
+        let label = if field == Field::Key && draft.original.is_none() {
+            "API Key"
+        } else {
+            field.label(self.preferences.locale)
+        };
+        let row =
+            div()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(self.text(label, 13.0, palette.text));
         if editable {
-            row.child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .child(self.provider_definition_input(field, cx)),
+            self.provider_focus_region(
+                ("provider-definition-field-region", field as usize),
+                row.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .child(self.provider_definition_input(field, cx)),
+                ),
+                cx,
             )
         } else {
             let value = draft.value(field);
@@ -1492,38 +1973,63 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Div {
         let removing = matches!(self.provider_settings.definition, Some(Editor::Remove(_)));
+        let selected = match &self.provider_settings.definition {
+            Some(Editor::Definition(draft)) if draft.model.is_none() => draft.selected.len(),
+            _ => 0,
+        };
+        let show_apply = !matches!(&self.provider_settings.definition,
+            Some(Editor::Definition(draft)) if draft.original.is_some() && draft.model.is_none() && !self.provider_settings.definition_dirty());
         div()
             .flex()
             .flex_wrap()
             .justify_end()
             .gap_2()
-            .child(
-                self.provider_button("cancel-provider-definition", self.tr("取消", "Cancel"))
-                    .on_click(
-                        cx.listener(|shell, _, window, cx| shell.cancel_provider_edit(window, cx)),
-                    ),
-            )
-            .child(
-                self.provider_button("save-provider-definition", "")
-                    .when(removing, |button| button.border_color(self.palette.danger))
-                    .when(!removing, |button| {
-                        button
-                            .bg(self.palette.subtle)
-                            .border_color(self.palette.strong_line)
-                    })
-                    .child(self.text(
-                        label,
+            .when(selected > 0, |footer| {
+                footer.child(
+                    self.text(
+                        format!("{selected} {}", self.tr("个模型已选", "models selected")),
                         12.0,
-                        if removing {
-                            self.palette.danger
-                        } else {
-                            self.palette.text
-                        },
-                    ))
-                    .on_click(cx.listener(|shell, _, window, cx| {
-                        shell.save_provider_definition(window, cx)
-                    })),
+                        self.palette.muted,
+                    )
+                    .mr_auto(),
+                )
+            })
+            .child(
+                self.provider_button(
+                    "cancel-provider-definition",
+                    if show_apply {
+                        self.tr("取消", "Cancel")
+                    } else {
+                        self.tr("关闭", "Close")
+                    },
+                )
+                .on_click(
+                    cx.listener(|shell, _, window, cx| shell.cancel_provider_edit(window, cx)),
+                ),
             )
+            .when(show_apply, |footer| {
+                footer.child(
+                    self.provider_button("save-provider-definition", "")
+                        .when(removing, |button| button.border_color(self.palette.danger))
+                        .when(!removing, |button| {
+                            button
+                                .bg(self.palette.subtle)
+                                .border_color(self.palette.strong_line)
+                        })
+                        .child(self.text(
+                            label,
+                            12.0,
+                            if removing {
+                                self.palette.danger
+                            } else {
+                                self.palette.text
+                            },
+                        ))
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.save_provider_definition(window, cx)
+                        })),
+                )
+            })
     }
 }
 
@@ -1682,6 +2188,93 @@ mod tests {
         assert!(draft.changed());
         draft.clear_submission();
         assert!(draft.key.is_empty());
+        assert!(!draft.changed());
+    }
+
+    #[test]
+    fn blank_key_routes_saved_public_and_authorized_connections_through_the_node() {
+        let original = definition_with_models();
+        let mut draft = Draft::new(Some(original.clone()));
+        assert_eq!(draft.probe_route(), Ok(ProbeRoute::Node));
+        draft.value.name = "Renamed".into();
+        assert_eq!(draft.probe_route(), Ok(ProbeRoute::Node));
+        draft.value.api = ProviderApi::AnthropicMessages;
+        assert_eq!(draft.probe_route(), Err(APPLY_CONNECTION_FIRST));
+        draft.value.api = original.api;
+        draft.value.base_url = "https://other.invalid/v1".into();
+        assert_eq!(draft.probe_route(), Err(APPLY_CONNECTION_FIRST));
+        draft.set(Field::Key, "replacement-key".into()).unwrap();
+        assert_eq!(draft.probe_route(), Ok(ProbeRoute::Desktop));
+        assert_eq!(draft.key_to_save(), Some("replacement-key"));
+        draft.set(Field::Key, String::new()).unwrap();
+        assert_eq!(draft.probe_route(), Err(APPLY_CONNECTION_FIRST));
+        assert_eq!(Draft::new(None).probe_route(), Ok(ProbeRoute::Desktop));
+    }
+
+    #[test]
+    fn batch_selection_uses_all_filtered_results_and_keeps_other_selections() {
+        let mut draft = Draft::new(Some(definition_with_models()));
+        let mut discovered: Vec<_> = (0..25).map(|index| format!("match-{index:02}")).collect();
+        discovered.extend(["first", "match-00", "other"].map(String::from));
+        draft.replace_discovered(discovered);
+        draft.toggle_discovered("other");
+        draft.toggle_matching_models("match");
+        assert_eq!(draft.selected.len(), 26);
+        draft.toggle_matching_models("match");
+        assert_eq!(draft.selected, BTreeSet::from(["other".to_owned()]));
+        draft.toggle_discovered("first");
+        draft.replace_discovered(vec!["fresh".into()]);
+        assert!(draft.discovered.iter().any(|id| id == "other"));
+        assert!(draft.changed());
+        draft.stage_selected_models();
+        assert_eq!(draft.value.models.last().unwrap().id, "other");
+        assert_eq!(draft.value.models.len(), 3);
+        assert!(draft.validate().is_ok());
+    }
+
+    #[test]
+    fn changing_the_connection_clears_fetched_picks_and_keeps_manual_models() {
+        let mut draft = Draft::new(Some(definition_with_models()));
+        draft
+            .value
+            .models
+            .push(new_model("manually-entered".into()));
+        draft.replace_discovered(vec!["selected".into(), "unselected".into()]);
+        draft.toggle_discovered("selected");
+        draft.only_selected = true;
+        assert_eq!(draft.discovery_matches(""), vec!["selected"]);
+
+        draft
+            .set(Field::Endpoint, "https://new.example.invalid/v1".into())
+            .unwrap();
+        assert!(draft.selected.is_empty());
+        assert!(draft.discovered.is_empty());
+        assert!(!draft.only_selected);
+        assert!(draft.has_model("manually-entered"));
+    }
+
+    #[test]
+    fn batch_selection_obeys_the_model_limit_and_can_be_cleared_at_capacity() {
+        let mut original = definition_with_models();
+        original.models = (0..MAX_MODELS - 2)
+            .map(|index| new_model(format!("saved-{index}")))
+            .collect();
+        let mut draft = Draft::new(Some(original));
+        draft.replace_discovered(
+            ["first", "second", "third", "saved-0"]
+                .map(String::from)
+                .to_vec(),
+        );
+        draft.toggle_matching_models("");
+        assert_eq!(
+            draft.selected,
+            BTreeSet::from(["first".to_owned(), "second".to_owned()])
+        );
+        assert_eq!(draft.model_count(), MAX_MODELS);
+        draft.toggle_discovered("third");
+        assert!(!draft.selected.contains("third"));
+        draft.toggle_matching_models("");
+        assert!(draft.selected.is_empty());
         assert!(!draft.changed());
     }
 

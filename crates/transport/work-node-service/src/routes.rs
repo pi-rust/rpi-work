@@ -380,6 +380,18 @@ async fn perform(
         let page = w.run_timings_page(id, request).await?;
         return Ok(([(header::CACHE_CONTROL, "no-store")], Json(page)).into_response());
     }
+    if let ("POST", ["providers", "probe"]) = (method.as_str(), parts.as_slice()) {
+        let result = match serde_json::from_slice(&bytes) {
+            Ok(request) => w.provider_probe(request).await.map(Json).map_err(|error| {
+                ApiError(ApiError::from(error).0, "provider operation failed".into())
+            }),
+            Err(_) => Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "invalid typed resource request".into(),
+            )),
+        };
+        return Ok(([(header::CACHE_CONTROL, "no-store")], result).into_response());
+    }
     let body: Value = if bytes.is_empty() {
         Value::Null
     } else {
