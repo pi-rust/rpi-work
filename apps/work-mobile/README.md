@@ -31,6 +31,31 @@ flutter run -d DEVICE_ID
 
 Android 调试 APK 可用 `flutter build apk --debug` 构建。用于分发的 Android 和 iOS 构建需要单独配置发布签名。
 
+## iOS 签名安装包
+
+GitHub Actions 的 **WorkrPi iOS signed IPA** 由操作者手动触发。GitHub 托管的 macOS runner 使用完整 Xcode（16 或更新版本）构建 Release 归档，为 Bundle ID `com.pirust.rpiwork.mobile` 导出 Ad Hoc 安装包。版本和构建号取自 `pubspec.yaml`。工作流校验归档和 IPA 中的签名、应用标识、签名权限及内嵌描述文件，只上传 `WorkrPi.ipa` 到本次运行的 Actions 制品，保留 14 天。
+
+### 配置签名并运行
+
+1. 在 Apple Developer 账户中使用显式 App ID `com.pirust.rpiwork.mobile`，注册验收设备的 UDID，并创建 iOS Ad Hoc 描述文件。选择有效的 **Apple Distribution** 证书及验收设备。将该证书连同私钥导出为带口令的 `.p12`，并下载对应的 `.mobileprovision` 文件。
+2. 在 GitHub 仓库的 **Settings → Environments** 创建 `ios-signing`，将其部署分支或标签限制为可信构建来源。配置下表中的环境变量和机密。用 `base64 -i <文件路径> | tr -d '\r\n'` 对两个二进制文件分别编码。将结果直接存入对应的机密，避免写入仓库或构建日志。
+3. 在 **Actions → WorkrPi iOS signed IPA → Run workflow** 选择受信任的 ref 并运行。成功后从本次运行的 **Artifacts → workrpi-ios-ipa** 下载并解压，取得 `WorkrPi.ipa`。
+
+| GitHub 环境配置 | 类型 | 值 |
+| --- | --- | --- |
+| `IOS_TEAM_ID` | Variable | Apple Developer Team ID，10 位字符 |
+| `IOS_CERTIFICATE_P12_BASE64` | Secret | Apple Distribution 证书及私钥的 `.p12` 文件，单行 Base64 |
+| `IOS_CERTIFICATE_PASSWORD` | Secret | 导出 `.p12` 时设置的口令 |
+| `IOS_PROVISIONING_PROFILE_BASE64` | Secret | 同一团队、App ID 和证书对应的 Ad Hoc `.mobileprovision` 文件，单行 Base64 |
+
+签名材料仅在临时 runner 的签名步骤中使用。证书导入临时钥匙串，结束时清理钥匙串和描述文件。描述文件或证书更新后，须同步更新对应的 GitHub 环境机密。
+
+### 真机验收
+
+1. 将描述文件中已登记的 iPhone 或 iPad（iOS/iPadOS 15.0 或更新版本）连接到装有完整 Xcode 的 Mac，按设备提示信任电脑。在 Xcode 的 **Window → Devices and Simulators** 选择该设备，在 **Installed Apps** 下点击 `+` 并选择 `WorkrPi.ipa`。
+2. 在设备上打开 WorkrPi，确认成功安装且能进入工作区。在与桌面节点同一局域网的设备上允许本地网络访问，检查附近节点发现，随后允许相机访问并扫描桌面签发的一次性二维码完成授权。
+3. 打开已授权节点的项目与会话，发送一条消息并收到流式回复。将 App 切到后台再回到前台，确认可继续读取会话并收取回复。在该次运行对应的验收记录中写明 Actions 运行链接、设备型号、系统版本和结果。
+
 ## 真实节点协议验证
 
 从仓库根目录编译独立 fixture，再运行移动端测试。测试在临时目录启动 Rust 节点和协议 Agent，验证二维码授权、项目和会话读取、发送提示、实时回复、结算和断线后的事件补发。

@@ -7,7 +7,7 @@
 pub mod api;
 pub mod extensions;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// The lifecycle of one agent run.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -149,6 +149,7 @@ pub enum EventKind {
         tool_id: String,
         content: String,
         mode: OutputMode,
+        estimated_progress_percent: Option<u8>,
     },
     ToolFinished {
         tool_id: String,
@@ -199,6 +200,7 @@ pub struct RunProjection {
     pub blocks: Vec<MessageBlock>,
     pub usage: Option<Usage>,
     pub settlement_error: Option<String>,
+    tool_progress: HashMap<String, u8>,
     seen_event_ids: HashSet<String>,
 }
 
@@ -213,6 +215,7 @@ impl RunProjection {
             blocks: Vec::new(),
             usage: None,
             settlement_error: None,
+            tool_progress: HashMap::new(),
             seen_event_ids: HashSet::new(),
         }
     }
@@ -230,8 +233,15 @@ impl RunProjection {
             blocks: self.blocks.clone(),
             usage: self.usage.clone(),
             settlement_error: self.settlement_error.clone(),
+            tool_progress: self.tool_progress.clone(),
             seen_event_ids: HashSet::new(),
         }
+    }
+
+    /// Latest estimate reported for an active call in this run.
+    #[must_use]
+    pub fn estimated_tool_progress_percent(&self, tool_id: &str) -> Option<u8> {
+        self.tool_progress.get(tool_id).copied()
     }
 
     /// Apply one normalized event.
@@ -247,6 +257,7 @@ impl RunProjection {
             self.connection = ConnectionState::Resyncing;
             self.cursor = None;
             self.blocks.clear();
+            self.tool_progress.clear();
             self.usage = None;
             self.settlement_error = None;
             self.seen_event_ids.clear();
@@ -373,6 +384,7 @@ impl RunProjection {
                 arguments,
             } => {
                 self.phase = RunPhase::Tool;
+                self.tool_progress.remove(&tool_id);
                 if let Some(MessageBlock::ToolCall {
                     name: old_name,
                     arguments: old_arguments,
@@ -399,12 +411,26 @@ impl RunProjection {
                 tool_id,
                 content,
                 mode,
+                estimated_progress_percent,
             } => {
                 self.phase = RunPhase::Tool;
-                if let Some(MessageBlock::ToolCall { output, .. }) = self.find_block_mut(&tool_id) {
+                if let Some(MessageBlock::ToolCall {
+                    output,
+                    name,
+                    status,
+                    ..
+                }) = self.find_block_mut(&tool_id)
+                {
+                    let running_delegate = *status == ToolStatus::Running
+                        && name.strip_prefix("functions.").unwrap_or(name) == "delegate_task";
                     match mode {
                         OutputMode::Snapshot => *output = content,
                         OutputMode::Append => output.push_str(&content),
+                    }
+                    if let Some(percent) = estimated_progress_percent
+                        .filter(|percent| running_delegate && *percent < 100)
+                    {
+                        self.tool_progress.insert(tool_id, percent);
                     }
                 }
             }
@@ -414,6 +440,7 @@ impl RunProjection {
                 error,
             } => {
                 self.phase = RunPhase::Tool;
+                self.tool_progress.remove(&tool_id);
                 if let Some(MessageBlock::ToolCall { output, status, .. }) =
                     self.find_block_mut(&tool_id)
                 {
@@ -433,6 +460,7 @@ impl RunProjection {
                 error,
             } => {
                 self.settlement_error = error;
+                self.tool_progress.clear();
                 self.phase = RunPhase::Settled(outcome);
                 self.usage = usage;
             }

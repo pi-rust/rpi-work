@@ -4,6 +4,12 @@ use std::collections::HashMap;
 use rpi_extcore::host::BufferedEvent;
 use work_node_api::api::SnapshotEvent;
 
+#[derive(Default)]
+struct ActiveTool {
+    start: Option<BufferedEvent>,
+    update: Option<BufferedEvent>,
+}
+
 pub(super) fn live_events(history: Vec<BufferedEvent>, through: u64) -> Vec<SnapshotEvent> {
     let mut assistant = None;
     let mut assistant_finished = false;
@@ -28,18 +34,33 @@ pub(super) fn live_events(history: Vec<BufferedEvent>, through: u64) -> Vec<Snap
             }
             Some("tool_execution_start" | "tool_execution_update" | "tool_execution_end") => {
                 if let Some(id) = event.value["toolCallId"].as_str() {
-                    let unfinished = kind != Some("tool_execution_end");
-                    tools
-                        .entry(id.to_owned())
-                        .or_insert_with(|| unfinished.then_some(event));
+                    let active = tools.entry(id.to_owned()).or_insert_with(|| {
+                        (kind != Some("tool_execution_end")).then(ActiveTool::default)
+                    });
+                    if let Some(active) = active.as_mut().filter(|tool| tool.start.is_none()) {
+                        match kind {
+                            Some("tool_execution_start") => active.start = Some(event),
+                            Some("tool_execution_update") if active.update.is_none() => {
+                                active.update = Some(event);
+                            }
+                            _ => {}
+                        }
+                    }
                 }
             }
             _ => {}
         }
     }
+    // Clients need the declaration before replaying a partial result. The
+    // latest update alone has no arguments and cannot create a tool row.
     let mut live: Vec<_> = assistant
         .into_iter()
-        .chain(tools.into_values().flatten())
+        .chain(
+            tools
+                .into_values()
+                .flatten()
+                .flat_map(|tool| tool.start.into_iter().chain(tool.update)),
+        )
         .collect();
     live.sort_unstable_by_key(|event| event.seq);
     live.into_iter()
@@ -91,7 +112,7 @@ mod tests {
         let live = live_events(history.clone(), 9);
         assert_eq!(
             live.iter().map(|event| event.seq).collect::<Vec<_>>(),
-            [8, 9]
+            [6, 8, 9]
         );
         assert!(live_events(history, 11).is_empty());
     }

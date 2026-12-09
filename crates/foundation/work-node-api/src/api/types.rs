@@ -118,6 +118,17 @@ pub struct ProjectFileSave {
     pub content: String,
 }
 
+pub const PROJECT_FILE_UPLOAD_MAX_BYTES: usize = 4 * 1024 * 1024;
+pub const PROJECT_FILE_SAVE_ACTION: &str = "project.file.save";
+pub const PROJECT_FILE_UPLOAD_ACTION: &str = "project.file.upload";
+
+/// Create one file at a project-relative path. Existing entries are conflicts.
+#[derive(Debug)]
+pub struct ProjectFileUpload {
+    pub path: String,
+    pub bytes: Vec<u8>,
+}
+
 /// Maximum encoded project raster size; decoding/rendering is the caller's concern.
 pub const PROJECT_IMAGE_MAX_BYTES: usize = 20 * 1024 * 1024;
 

@@ -491,3 +491,64 @@ fn enforces_depth_and_route_mount_limits() {
             .is_ok()
     );
 }
+
+#[test]
+fn tool_progress_plugin_replaces_both_exact_keyed_slots_and_falls_back() {
+    use work_plugin_api::{
+        Manifest,
+        slots::{HOST_SLOT_OWNER, TOOL_MESSAGE_SLOTS},
+    };
+
+    let manifest: Manifest = serde_json::from_str(include_str!(
+        "../../../../examples/work-plugin-tool-progress/plugin.json"
+    ))
+    .unwrap();
+    manifest.validate("0.1.50").unwrap();
+    let mut invalid = manifest.clone();
+    invalid.slots.contributions[0].key = None;
+    assert!(invalid.validate("0.1.50").is_err());
+    invalid.slots.contributions[0].key = Some("delegate_task".into());
+    invalid.slots.contributions[0].target.slot = "home-cards".into();
+    assert!(invalid.validate("0.1.50").is_err());
+
+    let mut resolver = SlotResolver::default();
+    resolver
+        .set_plugin(
+            HOST_SLOT_OWNER,
+            SlotManifest {
+                declarations: TOOL_MESSAGE_SLOTS
+                    .map(|slot| declaration(slot, slot, SlotMode::List))
+                    .into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    resolver.set_plugin(&manifest.id, manifest.slots).unwrap();
+    let mounts = TOOL_MESSAGE_SLOTS.map(|slot| root(&mut resolver, HOST_SLOT_OWNER, slot));
+    for (slot, mount) in TOOL_MESSAGE_SLOTS.into_iter().zip(mounts) {
+        let selected = resolver
+            .resolve(mount, slot, Some("delegate_task"))
+            .unwrap();
+        assert!(
+            matches!(selected.content, SlotContent::Replace(item) if item.component.component == "delegate-bar")
+        );
+        assert_eq!(
+            resolver.resolve(mount, slot, Some("read")).unwrap().content,
+            SlotContent::Add(vec![])
+        );
+        let unavailable = resolver
+            .resolve_filtered(mount, slot, Some("delegate_task"), |_, _| false)
+            .unwrap();
+        assert_eq!(unavailable.content, SlotContent::Add(vec![]));
+    }
+    resolver.remove_plugin(&manifest.id);
+    for (slot, mount) in TOOL_MESSAGE_SLOTS.into_iter().zip(mounts) {
+        assert_eq!(
+            resolver
+                .resolve(mount, slot, Some("delegate_task"))
+                .unwrap()
+                .content,
+            SlotContent::Add(vec![])
+        );
+    }
+}

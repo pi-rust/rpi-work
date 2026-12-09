@@ -71,6 +71,15 @@ async fn desktop_reads_observe_the_existing_host_and_never_open_a_saved_session(
             for path in read_paths {
                 assert_eq!(request(path).send().await.unwrap().status(), 404, "{path}");
             }
+            let prompt = || {
+                browser
+                    .post(format!("{endpoint}/observer/prompt"))
+                    .header("x-rpi-web", "1")
+                    .header("x-rpi-node-control", token.as_str())
+                    .json(&json!({"message":"isolated fixture only"}))
+            };
+            assert_eq!(prompt().send().await.unwrap().status(), 404);
+            assert_eq!(request("events").send().await.unwrap().status(), 404);
             local.open_session(&session).await.unwrap();
             let native: Value = local
                 .command_data(&session, "get_state", Value::Null)
@@ -107,13 +116,16 @@ async fn desktop_reads_observe_the_existing_host_and_never_open_a_saved_session(
                 .unwrap()
                 .error_for_status()
                 .unwrap();
-            local
-                .command::<Value>(
-                    &session,
-                    json!({"type":"prompt","message":"isolated fixture only"}),
-                )
+            let submitted = prompt()
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<Value>()
                 .await
                 .unwrap();
+            assert_eq!(submitted["success"], true);
             let received = tokio::time::timeout(Duration::from_secs(5), async {
                 let mut data = String::new();
                 while let Some(chunk) = events.chunk().await.unwrap() {

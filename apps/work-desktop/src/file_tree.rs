@@ -1,7 +1,10 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, fs::OpenOptions, io::Read, path::Path};
 
-use gpui::{Context, Div, Hsla, SharedString, div, prelude::*, px};
+use gpui::{Context, Div, Hsla, PathPromptOptions, SharedString, div, prelude::*, px};
 use work_client::FileListing;
+use work_core::api::{
+    PROJECT_FILE_UPLOAD_ACTION, PROJECT_FILE_UPLOAD_MAX_BYTES, ProjectFileUpload,
+};
 
 use super::{Contents, Pending, Route, Shell};
 use crate::{icons::icon, shell::file_format::FileFormat, theme::Palette};
@@ -79,6 +82,56 @@ fn entry_icon(name: &str, folder: bool, open: bool, palette: Palette) -> (&'stat
             ),
         },
     }
+}
+
+fn read_upload(directory: &str, path: &Path) -> Result<ProjectFileUpload, String> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Expected a UTF-8 filename.")?;
+    if !std::fs::symlink_metadata(path)
+        .map_err(|error| error.to_string())?
+        .is_file()
+    {
+        return Err("Choose a regular file to upload.".into());
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let file = options.open(path).map_err(|error| error.to_string())?;
+    let metadata = file.metadata().map_err(|error| error.to_string())?;
+    if !metadata.is_file() {
+        return Err("Choose a regular file to upload.".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err("Choose a regular file to upload.".into());
+        }
+    }
+    let mut bytes = Vec::new();
+    file.take(PROJECT_FILE_UPLOAD_MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > PROJECT_FILE_UPLOAD_MAX_BYTES {
+        return Err("Files up to 4 MiB can be uploaded.".into());
+    }
+    let path = if directory.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{directory}/{name}")
+    };
+    Ok(ProjectFileUpload { path, bytes })
 }
 
 impl Shell {
@@ -180,6 +233,107 @@ impl Shell {
         cx.notify();
     }
 
+    fn pick_project_upload(&mut self, directory: String, cx: &mut Context<Self>) {
+        if !self.can_write_project_file(PROJECT_FILE_UPLOAD_ACTION) || self.files.upload.is_some() {
+            return;
+        }
+        let Some(project) = self.files.tree.project.clone() else {
+            return;
+        };
+        let selection = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(if directory.is_empty() {
+                self.tr("上传到项目根目录", "Upload to Project Root").into()
+            } else {
+                format!("{} {directory}", self.tr("上传到", "Upload to")).into()
+            }),
+        });
+        let executor = cx.background_executor().clone();
+        self.files.upload_status = None;
+        self.files.upload = Some(cx.spawn(async move |this, cx| {
+            let outcome = async {
+                let selection = selection
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .map_err(|error| error.to_string())?;
+                let Some(local_path) = selection.and_then(|paths| paths.into_iter().next()) else {
+                    return Ok(None);
+                };
+                let target_dir = directory.clone();
+                let request = executor
+                    .spawn(async move { read_upload(&target_dir, &local_path) })
+                    .await?;
+                let target_path = request.path.clone();
+                let work = this
+                    .update(cx, |shell, _| {
+                        if shell.files.tree.project.as_ref() != Some(&project)
+                            || !shell.can_write_project_file(PROJECT_FILE_UPLOAD_ACTION)
+                        {
+                            return None;
+                        }
+                        shell
+                            .node
+                            .as_ref()
+                            .map(|node| node.upload_project_file(project.clone(), request))
+                    })
+                    .map_err(|error| error.to_string())?;
+                let Some(work) = work else { return Ok(None) };
+                work.await
+                    .map_err(|error| error.to_string())?
+                    .map_err(|error| error.to_string())?;
+                Ok::<_, String>(Some(target_path))
+            }
+            .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.files.upload = None;
+                match outcome {
+                    Ok(Some(path)) => {
+                        if shell.files.tree.project.as_ref() == Some(&project)
+                            && let Some(entry) = shell.files.tree.directories.get_mut(&directory)
+                        {
+                            entry.listing = None;
+                            entry.pending = None;
+                            entry.error = None;
+                            if entry.expanded {
+                                shell.load_tree_directory(&directory, None, cx);
+                            }
+                        }
+                        shell.files.upload_status = Some((project, Ok(path)));
+                    }
+                    Ok(None) => {}
+                    Err(error) => shell.files.upload_status = Some((project, Err(error))),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn upload_file_button(&self, directory: &str, cx: &Context<Self>) -> impl IntoElement {
+        let directory = directory.to_owned();
+        let root = directory.is_empty();
+        let busy = self.files.upload.is_some();
+        let label = self.tr("上传文件", "Upload File");
+        let id = SharedString::from(format!("upload-file:{directory}"));
+        self.navigation_tooltip(
+            self.button(id, if root { label } else { "" })
+                .tab_index(0)
+                .tab_stop(self.project_keyboard_enabled() && !busy)
+                .when(!root, |button| {
+                    button.child(icon("arrow-up", 13.0, self.palette.muted))
+                })
+                .when(busy, |button| button.opacity(0.5).cursor_default())
+                .when(!busy, |button| {
+                    button.on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.pick_project_upload(directory.clone(), cx);
+                    }))
+                }),
+            label,
+        )
+    }
+
     pub(super) fn file_tree(
         &self,
         width: Option<f32>,
@@ -228,6 +382,10 @@ impl Shell {
                         .min_w_0()
                         .truncate(),
                     )
+                    .when(
+                        self.can_write_project_file(PROJECT_FILE_UPLOAD_ACTION),
+                        |header| header.child(self.upload_file_button("", cx)),
+                    )
                     .when(self.files.tree.project.is_some(), |header| {
                         header.child(
                             self.button("refresh-file-tree", "刷新")
@@ -235,6 +393,8 @@ impl Shell {
                                 .tab_stop(keyboard)
                                 .focus(|button| button.bg(palette.hover))
                                 .on_click(cx.listener(|shell, _, _, cx| {
+                                    shell.files.file_write_capabilities = None;
+                                    shell.read_file_write_capabilities(cx);
                                     shell.reload_file_tree(cx);
                                     if let Some(route @ Route::Source(_)) =
                                         shell.files.route.clone()
@@ -253,6 +413,27 @@ impl Shell {
                     .overflow_y_scroll()
                     .px_2()
                     .pb_2()
+                    .when(self.files.upload.is_some(), |panel| {
+                        panel.child(self.project_note(
+                            self.tr("正在准备或上传文件…", "Preparing or uploading file…"),
+                            false,
+                        ))
+                    })
+                    .when_some(
+                        self.files.upload_status.as_ref().filter(|(target, _)| {
+                            project.is_some_and(|active| &active.id == target)
+                        }),
+                        |panel, (_, status)| match status {
+                            Ok(path) => panel.child(self.project_note(
+                                &format!("{} {path}", self.tr("已上传", "Uploaded")),
+                                false,
+                            )),
+                            Err(error) => panel.child(self.project_note(
+                                &format!("{} {error}", self.tr("上传失败。", "Upload failed.")),
+                                true,
+                            )),
+                        },
+                    )
                     .child(if project.is_none() {
                         self.project_note("请先选择项目。", false)
                     } else if self.node.is_none() {
@@ -306,10 +487,10 @@ impl Shell {
                         let (shape, color) = entry_icon(&entry.name, folder, open, palette);
                         let id = SharedString::from(format!("tree-entry:{entry_path}"));
                         div()
-                            .child(
+                            .child(div().flex().items_center().child(
                                 self.navigation_tooltip(
                                     self.button(id, "")
-                                        .w_full()
+                                        .flex_1()
                                         .min_w_0()
                                         .pl(px(6.0 + depth.min(6) as f32 * 12.0))
                                         .gap_1()
@@ -365,7 +546,9 @@ impl Shell {
                                         })),
                                     entry.path.clone(),
                                 ),
-                            )
+                            ).when(open && self.can_write_project_file(PROJECT_FILE_UPLOAD_ACTION), |row| {
+                                row.child(self.upload_file_button(&entry.path, cx))
+                            }))
                             .when(open, |branch| {
                                 branch.child(self.tree_directory(
                                     &entry.path,

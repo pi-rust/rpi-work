@@ -257,6 +257,10 @@ pub(super) struct Panel {
     pub(super) tab: Tab,
     route: Option<Route>,
     tree: file_tree::Tree,
+    file_write_capabilities: Option<work_core::api::Capabilities>,
+    file_write_capabilities_read: Option<Task<()>>,
+    upload: Option<Task<()>>,
+    upload_status: Option<(String, Result<String, String>)>,
     source_tabs: HashMap<String, SourceTabs>,
     documents: source_editor::Documents,
     show_source: HashSet<DocumentId>,
@@ -315,6 +319,48 @@ impl Shell {
         self.navigation_keyboard_enabled() && self.overlay != Some(Overlay::Navigation)
     }
 
+    fn can_write_project_file(&self, action: &str) -> bool {
+        self.node
+            .as_ref()
+            .is_some_and(|node| node.is_local() || self.file_write_capability(action))
+            && self
+                .project
+                .and_then(|index| self.snapshot.projects.get(index))
+                .is_some_and(|project| !project.removed)
+    }
+
+    fn file_write_capability(&self, action: &str) -> bool {
+        self.files
+            .file_write_capabilities
+            .as_ref()
+            .is_some_and(|capabilities| {
+                capabilities
+                    .supported_actions
+                    .iter()
+                    .any(|available| available == action)
+            })
+    }
+
+    fn read_file_write_capabilities(&mut self, cx: &mut Context<Self>) {
+        let Some(node) = self.node.as_ref().filter(|node| !node.is_local()) else {
+            return;
+        };
+        if self.files.file_write_capabilities.is_some()
+            || self.files.file_write_capabilities_read.is_some()
+        {
+            return;
+        }
+        let request = node.read_capabilities();
+        self.files.file_write_capabilities_read = Some(cx.spawn(async move |this, cx| {
+            let result = request.await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.files.file_write_capabilities_read = None;
+                shell.files.file_write_capabilities = result.ok().and_then(Result::ok);
+                cx.notify();
+            });
+        }));
+    }
+
     pub(super) fn reset_project_files(&mut self, cx: &mut Context<Self>) {
         self.update_git_plugin(cx);
         self.files.cancel_review_check();
@@ -322,6 +368,7 @@ impl Shell {
         self.files.line_counts.clear();
         self.files.counts_pending = None;
         let route = if self.files.tab == Tab::Files {
+            self.read_file_write_capabilities(cx);
             self.prepare_file_tree(cx);
             self.project
                 .and_then(|index| self.snapshot.projects.get(index))

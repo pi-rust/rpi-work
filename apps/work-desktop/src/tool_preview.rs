@@ -36,6 +36,10 @@ pub(super) struct ToolDiff {
 }
 
 impl ToolDiff {
+    pub(super) fn observed_source(&self) -> Option<&str> {
+        self.applied.then_some(self.source.as_str())
+    }
+
     pub(super) fn observed(patch: &str) -> Option<Self> {
         if patch.len() > MAX_PATCH_BYTES
             || patch.lines().take(MAX_PATCH_ROWS + 1).count() > MAX_PATCH_ROWS
@@ -257,6 +261,7 @@ impl Shell {
                     .child(CopyCode {
                         code: diff.source.clone().into(),
                         label: self.tr("复制差异", "Copy Diff"),
+                        icon_only: true,
                         keyboard,
                         palette,
                     }),

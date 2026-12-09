@@ -15,6 +15,9 @@ const { urlToHttpOptions } = require('node:url');
 
 const [desktop, rpi, extension, playwrightRoot] = process.argv.slice(2).map((value) => fs.realpathSync(value));
 assert(playwrightRoot, 'usage: node tests/e2e/desktop-web-attachment.cjs DESKTOP RPI EXTENSION WEB_FRONTEND_DIR');
+const writable = process.env.WORK_DESKTOP_WEB_TEST_PROMPTS === '1';
+const continuedPrompt = 'browser continuation through the original desktop host';
+const continuedReply = 'Browser continuation reply from the original desktop host';
 const { chromium } = createRequire(path.join(playwrightRoot, 'package.json'))('playwright');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rpi-attach-e2e.'));
 const agent = path.join(root, 'agent');
@@ -85,6 +88,7 @@ function nodePids(ownerPid, session) {
 }
 
 let stream;
+let modelRequests = 0;
 function chunk(content, finish = null) {
   stream.write(`data: ${JSON.stringify({ id: 'desktop-attachment-fixture', object: 'chat.completion.chunk',
     choices: [{ index: 0, delta: content ? { content } : {}, finish_reason: finish }] })}\n\n`);
@@ -95,8 +99,19 @@ const provider = http.createServer(async (request, response) => {
     assert.equal(request.url, '/v1/chat/completions');
     const buffers = [];
     for await (const part of request) buffers.push(part);
-    assert.match(Buffer.concat(buffers).toString(), /desktop attachment streaming proof/);
-    assert.equal(stream, undefined, 'browser unexpectedly started another model request');
+    const body = JSON.parse(Buffer.concat(buffers).toString());
+    modelRequests++;
+    if (modelRequests === 2 && writable) {
+      assert(JSON.stringify(body.messages.at(-1)).includes(continuedPrompt));
+      stream = response;
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      chunk(continuedReply);
+      chunk('', 'stop');
+      response.end('data: [DONE]\n\n');
+      return;
+    }
+    assert.match(JSON.stringify(body), /desktop attachment streaming proof/);
+    assert.equal(modelRequests, 1, 'browser unexpectedly started another model request');
     stream = response;
     response.writeHead(200, { 'Content-Type': 'text/event-stream' });
     chunk(first);
@@ -127,6 +142,7 @@ async function main() {
     RPI_WORK_LOCAL_CONTROL_ENDPOINT: socket, RPI_WORK_WEB_LISTEN_PORT: '0', RPI_WORK_HTTP_BIND: '127.0.0.1',
     RPI_WORK_HTTP_PORT: '0', RPI_OFFLINE: '1', NO_PROXY: '127.0.0.1,localhost',
   });
+  if (writable) env.RPI_WORK_WEB_ALLOW_PROMPTS = '1';
   const log = fs.openSync(path.join(root, 'node.log'), 'w');
   const node = spawn(desktop, ['--rpi-work-local-service'], { cwd: project, env, stdio: ['pipe', 'pipe', log] });
   fs.closeSync(log);
@@ -205,7 +221,8 @@ async function main() {
     await page.locator('#login-error').waitFor({ timeout: 7000 });
     await input.fill(password);
     await page.locator('form .login-submit').click();
-    await page.getByText('Desktop · Read-only', { exact: true }).waitFor();
+    const attachment = page.locator('.desktop-read-only').filter({ hasText: writable ? /^Desktop$/ : /^Desktop · Read-only$/ });
+    await attachment.waitFor();
     await page.locator('.message.user .message-body').getByText('desktop attachment streaming proof', { exact: true }).waitFor();
     await page.getByText(first, { exact: false }).waitFor({ timeout: 8000 });
     assert.equal(await page.locator('.composer-area').count(), 0);
@@ -253,6 +270,28 @@ async function main() {
     }
     assert.deepEqual(nodePids(node.pid, session), [pidBefore]);
     passed('updating the password and trusted domains replaces only the Web listener');
+
+    if (writable) {
+      const resumed = new URL(changedWeb);
+      resumed.searchParams.set('session', session);
+      await page.goto(resumed.toString());
+      await input.fill(replacement);
+      await page.locator('form .login-submit').click();
+      const composer = page.locator('form.composer-area');
+      await composer.locator('textarea').fill(continuedPrompt);
+      await composer.getByRole('button', { name: 'Send message', exact: true }).click();
+      await page.getByText(continuedReply, { exact: true }).waitFor();
+      const stored = await until('the browser turn to settle in the original desktop session', async () => {
+        const result = await snapshot();
+        return result.status === 'ready' && JSON.stringify(result.messages).includes(continuedReply) && result;
+      });
+      assert(JSON.stringify(stored.messages).includes(continuedPrompt));
+      assert.deepEqual(writes, [`/api/v1/sessions/${session}/prompt`]);
+      assert.equal(modelRequests, 2);
+      assert.deepEqual(nodePids(node.pid, session), [pidBefore]);
+      assert.equal((await api('sessions')).sessions.length, 1);
+      passed('authenticated browser sends exactly once and sees the continuation in the original desktop host');
+    }
   } catch (error) {
     console.error(`Evidence: ${root}`);
     if (browser) {

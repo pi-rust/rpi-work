@@ -60,6 +60,7 @@ pub fn native_config_directory() -> Option<std::path::PathBuf> {
 mod components;
 mod desktop_workspace;
 mod extensions;
+mod langfuse;
 pub use components::download_component;
 mod message_page;
 mod message_queries;
@@ -89,8 +90,8 @@ pub use message_queries::{
 };
 pub use node_probe::NodeProbe;
 pub use work_core::api::{
-    GitCommit, GitCommitDraft, ProjectGit, ProjectGitAction, RunTiming, SessionAccess,
-    SessionConfiguration,
+    GitCommit, GitCommitDraft, LangfuseCursor, LangfusePage, LangfusePreview, LangfuseQuery,
+    LangfuseRow, ProjectGit, ProjectGitAction, RunTiming, SessionAccess, SessionConfiguration,
 };
 #[cfg(not(target_arch = "wasm32"))]
 mod native_runtime;
@@ -185,6 +186,8 @@ pub enum ClientError {
     Http(#[from] reqwest::Error),
     #[error("API returned HTTP {status}: {message}")]
     Api { status: StatusCode, message: String },
+    #[error("{0}")]
+    PortalAcquisitionFailed(String),
     #[error("invalid JSON: {0}")]
     Json(#[from] serde_json::Error),
     #[error("invalid protocol data: {0}")]
@@ -217,6 +220,21 @@ pub enum ClientError {
     Process(String),
     #[error("agent process exited: {0}")]
     ChildExited(String),
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+impl ClientError {
+    /// A confirmed failure before the native session became ready.
+    pub fn is_host_startup_timeout(&self) -> bool {
+        match self {
+            Self::Local(error) => error.is_host_startup_timeout(),
+            Self::Api { status, message } => {
+                *status == StatusCode::GATEWAY_TIMEOUT
+                    && message == work_node_runtime::workspace::HOST_STARTUP_TIMEOUT
+            }
+            _ => false,
+        }
+    }
 }
 
 impl From<work_core::api::AcpPermissionError> for ClientError {
@@ -734,17 +752,61 @@ impl WorkClient {
         project_id: &str,
         request: work_core::api::ProjectFileSave,
     ) -> Result<(), ClientError> {
-        if !self.is_local_control() {
-            return Err(unsupported("save_project_file", "remote node"));
+        let url = self.project_file_write_url(project_id, "file")?;
+        self.send_project_file_write(self.http.post(url).json(&request))
+            .await
+    }
+
+    pub async fn upload_project_file(
+        &self,
+        project_id: &str,
+        request: work_core::api::ProjectFileUpload,
+    ) -> Result<(), ClientError> {
+        if request.bytes.len() > work_core::api::PROJECT_FILE_UPLOAD_MAX_BYTES {
+            return Err(ClientError::Api {
+                status: StatusCode::PAYLOAD_TOO_LARGE,
+                message: "project upload exceeds 4 MiB".into(),
+            });
         }
-        let mut url = self.url("api/v1/local/projects/")?;
+        let mut url = self.project_file_write_url(project_id, "upload")?;
+        url.query_pairs_mut().append_pair("path", &request.path);
+        self.send_project_file_write(
+            self.http
+                .post(url)
+                .header("content-type", "application/octet-stream")
+                .body(request.bytes),
+        )
+        .await
+    }
+
+    fn project_file_write_url(
+        &self,
+        project_id: &str,
+        operation: &str,
+    ) -> Result<Url, ClientError> {
+        if project_id.is_empty() || project_id.contains('/') || matches!(project_id, "." | "..") {
+            return Err(ClientError::Protocol("invalid project ID".into()));
+        }
+        let prefix = if self.is_local_control() {
+            "api/v1/local/projects/"
+        } else {
+            "api/v1/projects/"
+        };
+        let mut url = self.url(prefix)?;
         url.path_segments_mut()
             .map_err(|()| ClientError::ProtocolMismatch("Invalid HTTP API URL".into()))?
             .pop_if_empty()
             .push(project_id)
-            .push("file");
+            .push(operation);
+        Ok(url)
+    }
+
+    async fn send_project_file_write(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<(), ClientError> {
         let response = authenticated(
-            self.http.post(url).header("x-rpi-web", "1").json(&request),
+            request.header("x-rpi-web", "1"),
             self.bearer_token.as_deref(),
         )
         .send()
@@ -754,7 +816,7 @@ impl WorkClient {
         }
         let _: Value = self.decode(response).await?;
         Err(ClientError::Protocol(
-            "invalid project file save response".into(),
+            "invalid project file write response".into(),
         ))
     }
 
@@ -1355,12 +1417,14 @@ impl WorkClient {
     ) -> Result<T, ClientError> {
         let status = response.status();
         if !status.is_success() {
-            let message = response
-                .text()
-                .await
-                .map(|body| api_response_message(&body))
-                .unwrap_or_default();
-            return Err(ClientError::Api { status, message });
+            let error = match response.text().await {
+                Ok(body) => api_response_error(status, &body),
+                Err(_) => ClientError::Api {
+                    status,
+                    message: String::new(),
+                },
+            };
+            return Err(error);
         }
         Ok(response.json().await?)
     }
@@ -1381,6 +1445,18 @@ impl WorkClient {
             .extend(suffix.iter().copied());
         Ok(url)
     }
+}
+
+fn api_response_error(status: StatusCode, body: &str) -> ClientError {
+    let message = api_response_message(body);
+    if status == StatusCode::BAD_GATEWAY
+        && serde_json::from_str::<Value>(body).is_ok_and(|body| {
+            body["code"].as_str() == Some(work_core::api::PORTAL_ACQUISITION_FAILED)
+        })
+    {
+        return ClientError::PortalAcquisitionFailed(message);
+    }
+    ClientError::Api { status, message }
 }
 
 /// Keep HTTP failures actionable without dumping a raw JSON envelope into the
@@ -2976,6 +3052,24 @@ mod tests {
     }
 
     #[test]
+    fn only_explicit_portal_rejections_confirm_a_gateway_failure() {
+        assert!(matches!(
+            api_response_error(StatusCode::BAD_GATEWAY,
+                r#"{"code":"portal_acquisition_failed","error":"download failed"}"#),
+            ClientError::PortalAcquisitionFailed(message) if message == "download failed"
+        ));
+        for body in ["Bad Gateway", r#"{"error":"download failed"}"#] {
+            assert!(matches!(
+                api_response_error(StatusCode::BAD_GATEWAY, body),
+                ClientError::Api {
+                    status: StatusCode::BAD_GATEWAY,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
     fn qr_errors_do_not_expose_server_echoes_or_decode_sources() {
         let secret = "test-only-credential";
         let api = qr_error(ClientError::Api {
@@ -4088,6 +4182,41 @@ mod tests {
                 assert_eq!(projection.cursor, Some(12));
             }
         }
+    }
+
+    #[test]
+    fn snapshot_replays_active_delegation_estimate_and_discards_it_at_settlement() {
+        let mut snapshot: Snapshot = serde_json::from_value(json!({
+            "sessionId":"session-1", "status":"running", "lastSeq":7,
+            "events":[
+                {"seq":4,"event":{"type":"tool_execution_start","toolCallId":"child","toolName":"delegate_task","args":{"task":"Inspect the draft"}}},
+                {"seq":7,"event":{"type":"tool_execution_update","toolCallId":"child","partialResult":{
+                    "content":[{"type":"text","text":"Reading draft"}],
+                    "details":{"kind":"rpi-delegation-progress","progressPercent":25}
+                }}}
+            ]
+        })).unwrap();
+        let projection = projection_from_snapshot(&snapshot).unwrap();
+        assert_eq!(
+            projection.estimated_tool_progress_percent("child"),
+            Some(25)
+        );
+        assert!(matches!(
+            &projection.blocks[..],
+            [work_core::MessageBlock::ToolCall { output, status: work_core::ToolStatus::Running, .. }]
+                if output == "Reading draft"
+        ));
+        snapshot.last_seq = 8;
+        snapshot.events.push(work_core::api::SnapshotEvent {
+            seq: 8,
+            event: json!({"type":"agent_settled","outcome":"aborted"}),
+        });
+        let projection = projection_from_snapshot(&snapshot).unwrap();
+        assert_eq!(projection.estimated_tool_progress_percent("child"), None);
+        assert_eq!(
+            projection.phase,
+            work_core::RunPhase::Settled(SettlementOutcome::Interrupted)
+        );
     }
 
     #[test]

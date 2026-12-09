@@ -60,6 +60,14 @@ pub enum UiIcon {
     Clock,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ToolProgressStyle {
+    #[default]
+    Ring,
+    Bar,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum UiMetric {
@@ -183,6 +191,7 @@ pub(super) fn valid_contribution(contribution: &Contribution) -> bool {
         icon,
         action,
         fields,
+        tool_progress_style,
         ..
     } = contribution
     else {
@@ -194,6 +203,12 @@ pub(super) fn valid_contribution(contribution: &Contribution) -> bool {
         || ((slot.requires_session() || metric.is_some()) && *scope != UiScope::Session)
         || (icon.is_some() != (*slot == UiSlot::SidebarRailActions))
         || (*slot == UiSlot::SidebarRailActions && (body.is_some() || metric.is_some()))
+        || (tool_progress_style.is_some()
+            && (*slot != UiSlot::NestedComponents
+                || *scope != UiScope::Session
+                || body.is_some()
+                || metric.is_some()
+                || action.is_some()))
         || match tool {
             Some(tool) => {
                 !matches!(
@@ -216,7 +231,7 @@ pub(super) fn valid_contribution(contribution: &Contribution) -> bool {
     fields.is_empty() || (*slot == UiSlot::SettingsSections && valid_fields(fields))
 }
 
-fn valid_tool_name(tool: &str) -> bool {
+pub(super) fn valid_tool_name(tool: &str) -> bool {
     (1..=64).contains(&tool.len())
         && tool
             .bytes()

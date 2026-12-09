@@ -6,6 +6,9 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const HOST_SLOT_OWNER: &str = "workrpi.host";
+pub const TOOL_MESSAGE_STATUS: &str = "tool-message-status";
+pub const TOOL_MESSAGE_PROGRESS: &str = "tool-message-progress";
+pub const TOOL_MESSAGE_SLOTS: [&str; 2] = [TOOL_MESSAGE_STATUS, TOOL_MESSAGE_PROGRESS];
 
 pub const MAX_SLOT_DECLARATIONS: usize = 32;
 pub const MAX_SLOT_CONTRIBUTIONS: usize = 32;

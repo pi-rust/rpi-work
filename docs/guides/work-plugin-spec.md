@@ -184,6 +184,14 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 
 宿主预留 `workrpi.host` 命名空间。预设列表槽位有 `home-cards`、`sidebar-footer`、`composer-controls`、`session-row-menu`、`session-view`、`inspector-menu`、`markdown-code-block` 和 `markdown-code-after`。会话行键为会话 ID，代码块键为围栏语言。其他预设槽位无键。示例中的 `review-notes` 同时用于评审面板和 Rust 代码块。[评审工作台示例](../../examples/work-plugin-ui/plugin.json) · [跨插件添加、替换和包裹示例](../../examples/work-plugin-slot-companion/README.md) · [DSH 的槽位声明与生命周期](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/docs/subsystems/slots.zh.md#声明与生命周期)
 
+### 工具消息进度样式
+
+在 `workrpi.host` 中，`tool-message-status` 对应工具行右侧的状态位，`tool-message-progress` 对应展开结果内的进度区。两个槽位的 `key` 都使用精确工具名，例如 `delegate_task`。宿主会移除工具名的 `functions.` 前缀。
+
+用 `scope: "session"` 的 `nested.components` 声明 `toolProgressStyle: "bar"` 或 `"ring"`，再用 `operation: "replace"` 覆盖一个或两个位置。组件读取宿主已验证的百分比。普通声明式组件可用 `wrap` 在原样式外加入内容。多个替换沿用槽位的优先级规则，停用贡献会回到下一个可用替换或宿主样式。
+
+`delegate_task` 的百分比来自工具输出 JSON 中的 `progressPercent`，最终结果也可通过 `details.progressPercent` 提供。宿主接受 0 到 100 的整数。缺少百分比时保留运行图标，进度样式组件等待后续数据。完成时状态位显示对勾，展开区可以显示最终结果上报的百分比。调用参数和输出仍由宿主提供。[条形进度插件示例](../../examples/work-plugin-tool-progress/plugin.json)
+
 ### 插件配置和启用引导
 
 `settings.sections` 声明的字段保存在设备上，以插件、设置区和字段 ID 区分。插件可以使用清单的 `onboarding` 字段。`text` 提供引导说明，`settings` 指向该插件的设备级设置区。启用的插件在管理页显示引导及配置入口。关闭引导后会记住选择。
@@ -213,6 +221,8 @@ rpi-work install ./review-workbench-panel.tar
 | `desktop.insertDraft` | `{ "text": "…" }`，向当前编辑中的草稿追加最多 4096 字节的文本，返回 `{ "inserted": true }`。用户可编辑草稿并自行发送。 |
 | `desktop.usageNodes` | `{}`，返回本机和当前已连接远程节点中可查询的 `{ id, name }` 列表。 |
 | `desktop.queryUsage` | `{ "nodeId": "…", "startMs": 0, "endMs": 1 }`。时间为 Unix 毫秒，包含起点，排除终点。返回按会话、供应商和模型汇总的 `sessions`，以及 `incompleteSessions`、`skippedRecords`、`truncated`。会话行使用 `sessionId`、`projectId` 和 `requests`，以及有记录的 `provider`、`model`、`input`、`output`、`cacheRead`、`cacheWrite`、`totalTokens`、`cost`。 |
+| `desktop.readSessionTrace` | `session` 作用域专用。传 `{}` 读取绑定会话的最新一页，传 `{ "cursor": nextCursor }` 从同一面板返回的游标向前读取。响应含按原生顺序排列的 `messages`、`nextCursor`（无更多页时为 `null`）及 `olderUnavailable`（节点缺少所需分页元数据时为 `true`）。消息包含用户输入、模型请求、工具调用与结果或上下文摘要。文本预览使用 `{ text, truncated }`。 |
+| `desktop.readLangfuseTrace` | `session` 作用域专用。`{ "type": "traces", "cursor"? }` 分页读取绑定会话的逻辑根。`{ "type": "observations", "traceId": "…", "cursor"? }` 分页读取同一 Trace 下的节点。`{ "type": "detail", "traceId": "…", "observationId": "…" }` 读取单节点详情。返回 `{ rows, nextCursor }`，游标用于继续相同查询。节点读取数据目录中的 `langfuse-read.json`，验证 Trace 归属后向 Langfuse v2 发出只读请求。 |
 | 节点能力，例如 `node.sharing.read` | 使用能力定义的 JSON 参数。宿主通过当前节点已有的组件目录选择启用且获准提供该能力的组件，沿用节点认证与本机限制，并核对调用时的组件摘要。节点须支持带摘要的组件调用。 |
 
 #### 实时宿主投影

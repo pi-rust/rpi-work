@@ -47,6 +47,8 @@ RPI 会话资源已通过 typed 原生服务实现主 Package、独立 Skills/�
 
 ## 不能据此推定的能力
 
-逐设备/项目 ACL、稳定 node ID 的客户端多入口归一、同页面多节点同时在线、通用 Agent live contribution、任意源码扩展自动构建和附件上传仍需各自实现与验收。原生资源管理及动态组件 Bundle 已有独立实现，不应按旧设计接口的 Unsupported 推定整体缺失。iOS 暂无安装包；Android 编译检查不能证明 APK 安装升级或真机行为通过。
+逐设备、项目及会话 ACL，同页面多节点同时在线，完整的稳定 node ID 多入口归一，通用 Agent live contribution 和源码扩展自动构建仍待实现。桌面协作端可按节点授权保存已有文本文件和上传项目文件。[桌面协作与附着 Web](../guides/desktop-http.md)
+
+iOS 提供手动签名打包流程，签名制品和真机安装仍待验收。Android 仍需完成正式 APK 的安装升级和真机流程验收。[移动端构建与验收](../../apps/work-mobile/README.md)
 
 原型中的设备配对、模拟资源安装和示例工具状态不是上述能力的实现。旧方案、分批迁移、视觉审阅和当时测试结果统一从[归档索引](../archive/README.md)查询，不作为当前待办或发布状态。

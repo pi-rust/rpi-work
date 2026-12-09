@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{NativeCopySource, NativeKind, NativeReceipt, NativeScope};
 
+/// The node rejected Portal acquisition before committing a resource write.
+pub const PORTAL_ACQUISITION_FAILED: &str = "portal_acquisition_failed";
+
 /// Portal operations on the existing node owner. The caller supplies an
 /// authenticated principal for download operations. The owner scopes each
 /// download to that principal and validates installation targets.

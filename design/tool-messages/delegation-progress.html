@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'">
+  <title>WorkrPi · 委托进度对比</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="examples.js" defer></script>
+  <script src="prototype.js" defer></script>
+</head>
+<body data-entry="compare">
+  <header class="titlebar">
+    <a href="index.html" class="brand" aria-label="WorkrPi 会话预览"><img src="../../assets/branding/rpi-256.png" alt="" width="23" height="23"><span>WorkrPi</span></a>
+    <nav class="mode" aria-label="原型视图">
+      <a id="thread-link" href="index.html#thread">会话预览</a>
+      <a id="catalog-link" href="index.html#collaboration">工具一览</a>
+    </nav>
+    <button type="button" class="icon-button" id="theme" aria-label="切换深色" title="切换深色"></button>
+  </header>
+  <div class="workspace">
+    <aside class="sidebar" id="sidebar" aria-label="当前视图导航"></aside>
+    <main id="view" tabindex="-1"></main>
+  </div>
+  <div id="feedback" role="status" class="toast" hidden></div>
+</body>
+</html>

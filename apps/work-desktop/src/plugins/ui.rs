@@ -21,7 +21,7 @@ use work_viewmodel::{
     observability::metrics::{Context as Usage, Metrics},
 };
 
-use super::super::{Overlay, Shell, static_html};
+use super::super::{Overlay, Shell, static_html, tool_progress::Progress};
 
 pub(super) const HOST_OUTLETS: &[(UiSlot, &str)] = &[
     (UiSlot::HomeCards, "home-cards"),
@@ -254,6 +254,7 @@ pub(in crate::shell) struct Input<'a> {
 struct NestedInput<'a> {
     key: Option<&'a str>,
     session_row: Option<&'a str>,
+    tool_progress: Option<Progress>,
 }
 
 struct MessageInput {
@@ -478,6 +479,7 @@ impl Shell {
                         session_row: (slot == UiSlot::SessionRowMenu)
                             .then_some(input.instance)
                             .flatten(),
+                        tool_progress: None,
                     },
                     cx,
                 )
@@ -560,13 +562,12 @@ impl Shell {
         elements: Vec<AnyElement>,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
+        if !self.desktop_plugins.has_host_slots {
+            return elements;
+        }
         let Some((_, slot)) = HOST_OUTLETS.iter().find(|(slot, _)| *slot == outlet) else {
             return elements;
         };
-        let catalog = &self.desktop_plugins;
-        if !catalog.has_host_slots {
-            return elements;
-        }
         let binding = if outlet == UiSlot::SessionRowMenu {
             input
                 .instance
@@ -578,25 +579,60 @@ impl Shell {
         let Some(binding) = binding else {
             return elements;
         };
-        let root = Root {
-            component: Key {
-                plugin: HOST_SLOT_OWNER.into(),
-                contribution: (*slot).into(),
-            },
-            binding,
-            key: input.instance.map(str::to_owned),
-        };
-        let mut frame = catalog.nested.0.borrow_mut();
-        let Some(mount) = NestedState::root(&mut frame, root) else {
-            return elements;
-        };
         let context = NestedInput {
             key: input.tool.or(input.instance),
             session_row: (outlet == UiSlot::SessionRowMenu)
                 .then_some(input.instance)
                 .flatten(),
+            tool_progress: None,
         };
-        self.render_nested_slot(mount, slot, context, &mut frame, elements, cx)
+        self.render_named_host_slot(slot, binding, input.instance, context, elements, cx)
+    }
+
+    pub(in crate::shell) fn plugin_tool_message_slot(
+        &self,
+        slot: &str,
+        input: Input<'_>,
+        progress: Option<Progress>,
+        elements: Vec<AnyElement>,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        if !self.desktop_plugins.has_host_slots {
+            return elements;
+        }
+        let Some(binding) = self.plugin_binding(UiScope::Session) else {
+            return elements;
+        };
+        let context = NestedInput {
+            key: input.tool,
+            tool_progress: progress,
+            ..Default::default()
+        };
+        self.render_named_host_slot(slot, binding, input.instance, context, elements, cx)
+    }
+
+    fn render_named_host_slot(
+        &self,
+        slot: &str,
+        binding: Binding,
+        instance: Option<&str>,
+        input: NestedInput<'_>,
+        elements: Vec<AnyElement>,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let root = Root {
+            component: Key {
+                plugin: HOST_SLOT_OWNER.into(),
+                contribution: slot.into(),
+            },
+            binding,
+            key: instance.map(str::to_owned),
+        };
+        let mut frame = self.desktop_plugins.nested.0.borrow_mut();
+        let Some(mount) = NestedState::root(&mut frame, root) else {
+            return elements;
+        };
+        self.render_nested_slot(mount, slot, input, &mut frame, elements, cx)
     }
 
     fn plugin_nested(
@@ -660,9 +696,13 @@ impl Shell {
                 plugin: plugin.to_owned(),
                 contribution: component.to_owned(),
             };
-            self.desktop_plugins.entry(&key, UiSlot::NestedComponents).is_some_and(|entry| {
-                matches!(entry.view, Contribution::Ui { scope, .. } if bind(*scope).is_some())
-            })
+            self.desktop_plugins
+                .entry(&key, UiSlot::NestedComponents)
+                .is_some_and(|entry| {
+                    matches!(entry.view, Contribution::Ui { scope, tool_progress_style, .. }
+                        if bind(*scope).is_some()
+                            && (tool_progress_style.is_none() || input.tool_progress.is_some()))
+                })
         };
         let Ok(resolved) = frame
             .resolver
@@ -685,6 +725,7 @@ impl Shell {
                 scope,
                 metric,
                 action,
+                tool_progress_style,
                 ..
             } = entry.view
             else {
@@ -706,6 +747,11 @@ impl Shell {
             }
             frame.children.insert(child, binding.clone());
             frame.visible_children.insert(child);
+            if let Some(style) = tool_progress_style {
+                return input
+                    .tool_progress
+                    .map(|progress| progress.render(self, *style));
+            }
             let title = metric
                 .and_then(|metric| self.plugin_metric(metric))
                 .map_or_else(|| title.clone(), |value| format!("{title} · {value}"));

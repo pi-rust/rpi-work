@@ -21,6 +21,7 @@ use work_viewmodel::observability::metrics::{Context, MessageUsage, Metrics};
 
 #[path = "resource_skill_files.rs"]
 mod resource_skill_files;
+mod session_trace;
 use resource_skill_files::read_skill_import;
 
 // Dropping a Tokio JoinHandle alone detaches the read.
@@ -1243,11 +1244,14 @@ impl Node {
         self.runtime.spawn(async move {
             let id = match known_id {
                 Some(id) => id,
-                None => match bounded(
-                    "新建对话",
+                // Native startup has its own ready deadline and child cleanup.
+                // Give the node time to return the confirmed creation outcome.
+                None => match tokio::time::timeout(
+                    Duration::from_secs(45),
                     client.create_session_with_backend(Some(&project_id), &backend),
                 )
                 .await
+                .unwrap_or_else(|_| Err(ClientError::RequestTimeout("新建对话".into())))
                 {
                     Ok(id) if !id.trim().is_empty() => id,
                     Ok(_) => {
@@ -1415,6 +1419,21 @@ impl Node {
             work_viewmodel::config_requests::bounded(
                 "保存项目文件",
                 client.save_project_file(&project, request),
+            )
+            .await
+        })
+    }
+
+    pub(super) fn upload_project_file(
+        &self,
+        project: String,
+        request: work_core::api::ProjectFileUpload,
+    ) -> JoinHandle<Result<(), ClientError>> {
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            work_viewmodel::config_requests::bounded(
+                "上传项目文件",
+                client.upload_project_file(&project, request),
             )
             .await
         })

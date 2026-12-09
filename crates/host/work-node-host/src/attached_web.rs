@@ -188,8 +188,8 @@ fn start_control(
         web_proxy: false,
         allow_sharing: false,
     };
-    let server =
-        HttpServer::start_control(workspace.clone(), config, token.clone()).map_err(|_| failure)?;
+    let server = HttpServer::start_observer_control(workspace.clone(), config, token.clone())
+        .map_err(|_| failure)?;
     Ok((server, token))
 }
 
@@ -260,6 +260,7 @@ impl Process {
             )
             .env("RPI_WEB_DESKTOP_TOKEN", token)
             .env_remove("RPI_WEB_DESKTOP_PASSWORD_DIGEST")
+            .env_remove("RPI_WEB_DESKTOP_ALLOW_PROMPTS")
             .env("RPI_WEB_ALLOWED_HOSTS", settings.trusted_hosts.join(","))
             .env("RPI_DISABLE_UPDATE_CHECK", "1")
             .stdin(Stdio::piped())
@@ -267,6 +268,9 @@ impl Process {
             .stderr(Stdio::null());
         if let Some(digest) = &settings.password_digest {
             command.env("RPI_WEB_DESKTOP_PASSWORD_DIGEST", hex_digest(digest));
+            if std::env::var("RPI_WORK_WEB_ALLOW_PROMPTS").as_deref() == Ok("1") {
+                command.env("RPI_WEB_DESKTOP_ALLOW_PROMPTS", "1");
+            }
         }
         #[cfg(windows)]
         {

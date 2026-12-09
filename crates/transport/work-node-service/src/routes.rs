@@ -1,5 +1,5 @@
 //! Wire adapter only. Every operation targets the supplied workspace instance.
-use crate::{ServerState, security};
+use crate::{ProjectFileAccess, ServerState, security};
 use axum::{
     Json, Router,
     body::Bytes,
@@ -38,7 +38,8 @@ pub(crate) fn router(access: Arc<crate::access::AccessState>) -> Router<Arc<Serv
             .route("/api/v1/sessions/{id}/events", get(desktop_events::get))
             .route(
                 "/api/v1/local/plugins",
-                post(dispatch_plugin).layer(DefaultBodyLimit::max(work_plugin_api::MAX_ARCHIVE_BYTES)),
+                post(dispatch_plugin)
+                    .layer(DefaultBodyLimit::max(work_plugin_api::MAX_ARCHIVE_BYTES)),
             )
     } else {
         router
@@ -73,6 +74,23 @@ async fn node_discovery(State(state): State<Arc<ServerState>>, headers: HeaderMa
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
+fn langfuse_error(error: work_node_api::api::NodeError) -> ApiError {
+    use work_node_api::api::NodeErrorKind as Kind;
+    let status = match error.kind {
+        Kind::InvalidInput => StatusCode::BAD_REQUEST,
+        Kind::NotFound => StatusCode::NOT_FOUND,
+        Kind::Unsupported => StatusCode::NOT_IMPLEMENTED,
+        Kind::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        Kind::Timeout => StatusCode::GATEWAY_TIMEOUT,
+        Kind::LimitExceeded => StatusCode::TOO_MANY_REQUESTS,
+        Kind::AccessDenied => StatusCode::FORBIDDEN,
+        Kind::Conflict => StatusCode::CONFLICT,
+        Kind::UnsupportedContent => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        Kind::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    ApiError(status, error.message)
+}
+
 pub(crate) struct ApiError(StatusCode, String);
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -120,6 +138,10 @@ impl From<WorkspaceError> for ApiError {
             WorkspaceError::Local(LocalError::Shutdown) => Self(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "workspace is shutting down".into(),
+            ),
+            WorkspaceError::Local(error) if error.is_host_startup_timeout() => Self(
+                StatusCode::GATEWAY_TIMEOUT,
+                work_node_runtime::workspace::HOST_STARTUP_TIMEOUT.into(),
             ),
             WorkspaceError::Local(LocalError::Service { kind, message }) => {
                 let status = match format!("{kind:?}").as_str() {
@@ -220,7 +242,12 @@ async fn dispatch(
         && matches!(
             path.split('/').collect::<Vec<_>>().as_slice(),
             ["sessions", _, "message-summaries" | "message-window"]
-                | ["sessions", _, "observer", "message-summaries" | "message-window"]
+                | [
+                    "sessions",
+                    _,
+                    "observer",
+                    "message-summaries" | "message-window"
+                ]
         )
     {
         if let Err(error) = timeline::reject_duplicates(&uri) {
@@ -385,6 +412,13 @@ async fn perform(
         let page = w.run_timings_page(id, request).await?;
         return Ok(([(header::CACHE_CONTROL, "no-store")], Json(page)).into_response());
     }
+    if let ("POST", ["sessions", id, "langfuse", "query"]) = (method.as_str(), parts.as_slice()) {
+        let result = match serde_json::from_slice(&bytes) {
+            Ok(query) => w.langfuse_trace(id, query).await.map(Json).map_err(langfuse_error),
+            Err(_) => Err(ApiError(StatusCode::BAD_REQUEST, "invalid Langfuse query".into())),
+        };
+        return Ok(([(header::CACHE_CONTROL, "no-store")], result).into_response());
+    }
     if let ("POST", ["providers", "probe"]) = (method.as_str(), parts.as_slice()) {
         let result = match serde_json::from_slice(&bytes) {
             Ok(request) => w.provider_probe(request).await.map(Json).map_err(|error| {
@@ -397,13 +431,55 @@ async fn perform(
         };
         return Ok(([(header::CACHE_CONTROL, "no-store")], result).into_response());
     }
+    if let ("POST", [prefix @ .., "projects", id, operation @ ("file" | "upload")]) =
+        (method.as_str(), parts.as_slice())
+    {
+        let enabled = matches!(
+            (prefix, state.project_file_access),
+            (["local"], ProjectFileAccess::Local) | ([], ProjectFileAccess::Collaboration)
+        );
+        if !enabled {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "project file writes are disabled".into(),
+            ));
+        }
+        if *operation == "file" {
+            let request = serde_json::from_slice(&bytes).map_err(|_| {
+                ApiError(StatusCode::BAD_REQUEST, "invalid project file save".into())
+            })?;
+            w.save_project_file(id, request).await?;
+        } else {
+            let path = query
+                .get("path")
+                .filter(|_| query.len() == 1)
+                .ok_or_else(|| {
+                    ApiError(StatusCode::BAD_REQUEST, "expected an upload path".into())
+                })?;
+            if bytes.len() > work_node_api::api::PROJECT_FILE_UPLOAD_MAX_BYTES {
+                return Err(ApiError(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "project upload exceeds 4 MiB".into(),
+                ));
+            }
+            w.upload_project_file(
+                id,
+                work_node_api::api::ProjectFileUpload {
+                    path: path.clone(),
+                    bytes: bytes.to_vec(),
+                },
+            )
+            .await?;
+        }
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
     let body: Value = if bytes.is_empty() {
         Value::Null
     } else {
         serde_json::from_slice(&bytes)
             .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid JSON".into()))?
     };
-    if let Some(value) = portal::dispatch(
+    match portal::dispatch(
         w.as_ref(),
         method.as_str(),
         &parts,
@@ -411,9 +487,22 @@ async fn perform(
         &body,
         auth.as_ref().map(security::AuthLease::principal),
     )
-    .await?
+    .await
     {
-        return Ok(Json(value).into_response());
+        Ok(Some(value)) => return Ok(Json(value).into_response()),
+        Ok(None) => {}
+        // Only the Portal owner's pre-install acquisition failures map to 502 here.
+        Err(ApiError(StatusCode::BAD_GATEWAY, message)) => {
+            return Ok((
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "error": message,
+                    "code": work_node_api::api::PORTAL_ACQUISITION_FAILED,
+                })),
+            )
+                .into_response());
+        }
+        Err(error) => return Err(error),
     }
     if let Some(value) = packages::dispatch(w.as_ref(), method.as_str(), &parts, &body).await? {
         return Ok(Json(value).into_response());
@@ -425,10 +514,6 @@ async fn perform(
         }
         ("POST", ["local", "project-directory"]) if state.security.is_control() => {
             json!({"project":w.create_project_directory(text(&body,"name")?, std::path::Path::new(text(&body,"path")?), body["initGit"].as_bool().unwrap_or(false)).await?})
-        }
-        ("POST", ["local", "projects", id, "file"]) if state.security.is_control() => {
-            w.save_project_file(id, typed_body(&body)?).await?;
-            return Ok(StatusCode::NO_CONTENT.into_response());
         }
         ("GET", ["local", "projects", id, "git"]) if state.security.is_control() => {
             json!(w.project_git(id).await?)
@@ -495,7 +580,23 @@ async fn perform(
             };
         }
         ("GET", ["capabilities"]) => {
-            serde_json::to_value(w.capabilities().await?).unwrap_or(Value::Null)
+            use work_node_api::api::{PROJECT_FILE_SAVE_ACTION, PROJECT_FILE_UPLOAD_ACTION};
+            let mut capabilities = w.capabilities().await?;
+            let actions = &mut capabilities.supported_actions;
+            actions.retain(|action| {
+                action != PROJECT_FILE_SAVE_ACTION && action != PROJECT_FILE_UPLOAD_ACTION
+            });
+            if !matches!(state.project_file_access, ProjectFileAccess::Disabled) {
+                actions.extend([
+                    PROJECT_FILE_SAVE_ACTION.into(),
+                    PROJECT_FILE_UPLOAD_ACTION.into(),
+                ]);
+            }
+            let mut response = json!(capabilities);
+            if state.security.is_control() {
+                response["desktopLivePrompt"] = Value::Bool(true);
+            }
+            response
         }
         ("GET", ["realtime", "operations", epoch, id]) => {
             let lease = auth.as_ref().ok_or_else(|| {
@@ -658,9 +759,15 @@ async fn perform(
         ("GET", ["sessions", id, "agent-binding"]) => json!(w.session_agent_binding(id).await?),
         ("GET", ["sessions", id, "access"]) => json!(w.session_access(id).await?),
         ("GET", ["sessions", id, "slash-commands"]) => json!(w.session_slash_commands(id).await?),
-        ("GET", ["sessions", id, "observer", resource @ ("message-summaries" | "message-window")])
-            if state.security.is_control() =>
-        {
+        (
+            "GET",
+            [
+                "sessions",
+                id,
+                "observer",
+                resource @ ("message-summaries" | "message-window"),
+            ],
+        ) if state.security.is_control() => {
             let window = *resource == "message-window";
             w.observer_message_query(id, window, timeline::parameters(&query, window)?)
                 .await?
@@ -756,9 +863,15 @@ async fn perform(
         }
         ("GET", ["sessions", id, "observer", "snapshot"] | ["sessions", id, "snapshot"])
             if state.security.is_control()
-                && (parts.len() == 4 || query.get("includeLive").is_some_and(|value| value == "true")) =>
+                && (parts.len() == 4
+                    || query
+                        .get("includeLive")
+                        .is_some_and(|value| value == "true")) =>
         {
-            let limit = query.get("limit").map(|limit| limit.parse::<usize>()).transpose()
+            let limit = query
+                .get("limit")
+                .map(|limit| limit.parse::<usize>())
+                .transpose()
                 .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid limit".into()))?;
             json!(w.observer_snapshot(id, limit).await?)
         }
@@ -773,6 +886,15 @@ async fn perform(
         } else {
             w.snapshot(id).await?
         }),
+        ("POST", ["sessions", id, "observer", "prompt"]) if state.security.is_control() => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct DesktopPrompt {
+                message: String,
+            }
+            let request: DesktopPrompt = typed_body(&body)?;
+            json!(w.prompt_live_session(id, &request.message).await?)
+        }
         ("POST", ["sessions", id, "commands"]) => {
             session_operations::perform(
                 w,

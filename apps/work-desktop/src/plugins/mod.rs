@@ -184,7 +184,9 @@ impl Catalog {
                 )
             });
         }
-        use work_plugin_api::slots::{HOST_SLOT_OWNER, SlotDeclaration, SlotManifest, SlotMode};
+        use work_plugin_api::slots::{
+            HOST_SLOT_OWNER, SlotDeclaration, SlotManifest, SlotMode, TOOL_MESSAGE_SLOTS,
+        };
         let mut registrations = HashMap::new();
         self.has_host_slots = records.iter().any(|record| {
             record.enabled
@@ -195,7 +197,9 @@ impl Catalog {
         if self.has_host_slots {
             let slots = ui::HOST_OUTLETS
                 .iter()
-                .map(|&(_, name)| SlotDeclaration {
+                .map(|&(_, name)| name)
+                .chain(TOOL_MESSAGE_SLOTS)
+                .map(|name| SlotDeclaration {
                     id: name.into(),
                     component: name.into(),
                     mode: SlotMode::List,

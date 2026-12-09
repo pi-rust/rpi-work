@@ -105,14 +105,21 @@ pub fn normalize_event(event_type: &str, data: &Value) -> Result<EventKind, Even
                 object.and_then(|map| map.get("args").or_else(|| map.get("arguments"))),
             )?,
         }),
-        "tool_execution_update" => Ok(EventKind::ToolOutput {
-            tool_id: required_string(object, "toolCallId")?,
-            content: object
-                .and_then(|map| map.get("partialResult"))
-                .map(tool_result_text)
-                .unwrap_or_default(),
-            mode: OutputMode::Snapshot,
-        }),
+        "tool_execution_update" => {
+            let result = data.get("partialResult");
+            let estimated_progress_percent = result
+                .and_then(|result| result.get("details"))
+                .filter(|details| details["kind"] == "rpi-delegation-progress")
+                .and_then(|details| details["progressPercent"].as_u64())
+                .filter(|percent| *percent < 100)
+                .map(|percent| percent as u8);
+            Ok(EventKind::ToolOutput {
+                tool_id: required_string(object, "toolCallId")?,
+                content: result.map(tool_result_text).unwrap_or_default(),
+                mode: OutputMode::Snapshot,
+                estimated_progress_percent,
+            })
+        }
         "tool_execution_end" => {
             let error = string("error").map(str::to_owned).or_else(|| {
                 object.and_then(|map| map.get("isError")).and_then(|value| {

@@ -8,7 +8,9 @@ pub use archive::{Archive, MAX_ARCHIVE_BYTES};
 pub use panels::{InspectorAction, InspectorBundle};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-pub use ui::{UiAction, UiCondition, UiField, UiIcon, UiMetric, UiScope, UiSlot};
+pub use ui::{
+    ToolProgressStyle, UiAction, UiCondition, UiField, UiIcon, UiMetric, UiScope, UiSlot,
+};
 pub use work_node_api::api::NativeKind;
 
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
@@ -120,6 +122,8 @@ pub enum Contribution {
         when: Option<UiCondition>,
         #[serde(default)]
         fields: Vec<UiField>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_progress_style: Option<ToolProgressStyle>,
     },
 }
 
@@ -278,11 +282,30 @@ impl Manifest {
             }
         }
         for item in &self.slots.contributions {
-            if !self.contributions.iter().any(|view| {
+            let Some(Contribution::Ui {
+                tool_progress_style,
+                ..
+            }) = self.contributions.iter().find(|view| {
                 matches!(view, Contribution::Ui { id, slot: UiSlot::NestedComponents, .. }
-                    if *id == item.component)
-            }) {
+                        if *id == item.component)
+            })
+            else {
                 return Err(format!("Unknown nested component {}", item.component));
+            };
+            if canonical_plugin_id(&item.target.owner) == slots::HOST_SLOT_OWNER
+                && slots::TOOL_MESSAGE_SLOTS.contains(&item.target.slot.as_str())
+            {
+                if !item.key.as_deref().is_some_and(ui::valid_tool_name) {
+                    return Err(format!(
+                        "Tool message slot {} requires a tool name as its key",
+                        item.target.slot
+                    ));
+                }
+            } else if tool_progress_style.is_some() {
+                return Err(format!(
+                    "Tool progress component {} requires a tool message slot",
+                    item.component
+                ));
             }
         }
         if self.onboarding.as_ref().is_some_and(|onboarding|

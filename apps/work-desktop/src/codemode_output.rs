@@ -1,12 +1,12 @@
 //! Readable presentation of the Codemode execution summary.
 
-use gpui::{Div, SharedString, div, prelude::*, px};
+use gpui::{Div, div, prelude::*, px};
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    Shell,
-    rich_text::{CODE_FONT, CopyCode, ReadingScroll, ToolSyntax},
+    Shell, icon,
+    rich_text::{CODE_FONT, ReadingScroll, ToolSyntax},
     session_context::format_run_duration,
 };
 
@@ -53,11 +53,11 @@ impl Summary {
 
 pub(super) fn render(shell: &Shell, raw: &str) -> Option<Div> {
     let summary = Summary::parse(raw)?;
-    Some(shell.codemode_output(&summary, raw))
+    Some(shell.codemode_output(&summary))
 }
 
 impl Shell {
-    fn codemode_output(&self, summary: &Summary, raw: &str) -> Div {
+    fn codemode_output(&self, summary: &Summary) -> Div {
         let palette = self.palette;
         let keyboard = self.navigation_keyboard_enabled() && self.overlay.is_none();
         let elapsed = |millis| format_run_duration(std::time::Duration::from_millis(millis));
@@ -117,12 +117,12 @@ impl Shell {
                 summary
                     .calls
                     .iter()
-                    .map(|call| {
-                        let (state, color) = match call.status.as_str() {
-                            "done" => (self.tr("成功", "Succeeded"), palette.success),
-                            "error" => (self.tr("失败", "Failed"), palette.danger),
-                            "cancelled" => (self.tr("已取消", "Cancelled"), palette.muted),
-                            other => (other, palette.muted),
+                    .enumerate()
+                    .map(|(index, call)| {
+                        let status = match call.status.as_str() {
+                            "done" => "completed",
+                            "error" => "failed",
+                            other => other,
                         };
                         div()
                             .flex()
@@ -130,6 +130,7 @@ impl Shell {
                             .gap_2()
                             .px_2()
                             .py_1()
+                            .child(icon(super::tool_glyph(&call.name), 13.0, palette.muted))
                             .child(
                                 self.text(call.name.clone(), 12.0, palette.text)
                                     .min_w_0()
@@ -137,7 +138,11 @@ impl Shell {
                                     .font_family(CODE_FONT)
                                     .truncate(),
                             )
-                            .child(self.text(state.to_owned(), 11.0, color).flex_none())
+                            .child(
+                                div()
+                                    .id(("codemode-call", index))
+                                    .child(self.tool_state_icon(status, false)),
+                            )
                             .child(
                                 self.text(elapsed(call.duration_ms), 11.0, palette.muted)
                                     .w(px(52.0))
@@ -158,22 +163,14 @@ impl Shell {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .child(
-                        self.text(self.tr("执行结果", "Execution result"), 12.0, palette.text)
-                            .flex_1()
-                            .min_w_0(),
-                    )
+                    .justify_end()
+                    .gap_1()
+                    .child(icon("clock", 13.0, palette.muted))
                     .child(
                         self.text(elapsed(summary.duration_ms), 11.0, palette.muted)
+                            .font_family(CODE_FONT)
                             .flex_none(),
-                    )
-                    .child(CopyCode {
-                        code: SharedString::from(raw.to_owned()),
-                        label: self.tr("复制原始输出", "Copy raw output"),
-                        keyboard,
-                        palette,
-                    }),
+                    ),
             )
             .when_some(
                 summary.error.as_deref().filter(|error| !error.is_empty()),

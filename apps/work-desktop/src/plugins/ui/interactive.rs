@@ -15,6 +15,9 @@ use work_viewmodel::conversation::markdown::MarkdownView;
 use super::{Document, InspectorDocument, Overlay, Shell, Surface, UiSlot};
 use crate::shell::desktop_plugins::{Store, panel_native::View};
 
+const READ_SESSION_TRACE: &str = "desktop.readSessionTrace";
+const READ_LANGFUSE_TRACE: &str = "desktop.readLangfuseTrace";
+
 pub(super) enum Loaded {
     Static(MarkdownView),
     Interactive {
@@ -346,6 +349,7 @@ impl Shell {
             sha256.clone(),
         );
         let requests = cx.spawn_in(window, async move |this, cx| {
+            let mut trace_cursor = None;
             while let Some(message) = incoming.recv().await {
                 if message.is_empty() {
                     let _ = this.update(cx, |shell, cx| {
@@ -367,6 +371,7 @@ impl Shell {
                     .flatten();
                 let navigation = admitted_action.as_ref().and_then(|(_, navigation)| *navigation);
                 let action = admitted_action.map(|(action, _)| action);
+                let trace_read = action.as_ref().is_some_and(|action| action.capability == READ_SESSION_TRACE);
                 let result = if let Some(action) = action.as_ref() {
                     let id = surface.key.plugin.clone();
                     let digest = sha256.clone();
@@ -382,6 +387,9 @@ impl Shell {
                         })
                         .await;
                     match authorized {
+                        Ok(_) if trace_read && !valid_trace_cursor(&request.arguments, trace_cursor.as_ref()) => {
+                            Err("The session trace cursor expired. Refresh the trace.".into())
+                        }
                         Ok(admission) => {
                             invoke(
                                 &this,
@@ -438,6 +446,10 @@ impl Shell {
                             if navigation.is_some_and(|revision| revision != shell.navigation_revision) {
                                 mount.view.reply(&json!({"id": request.id, "error": "The current workspace context changed"}));
                             } else {
+                                if trace_read && response["value"].is_object() {
+                                    trace_cursor = response["value"]["nextCursor"]
+                                        .as_object().map(|cursor| Value::Object(cursor.clone()));
+                                }
                                 mount.view.reply(&response);
                             }
                         }
@@ -643,6 +655,21 @@ async fn invoke(
                             },
                         )))
                     }
+                    READ_SESSION_TRACE | READ_LANGFUSE_TRACE => {
+                        let session = surface
+                            .binding
+                            .session
+                            .clone()
+                            .filter(|_| surface.binding.scope == work_plugin_api::UiScope::Session)
+                            .ok_or("Session traces require a session-scoped panel")?;
+                        let node = shell.node.as_ref().ok_or("No node is connected")?;
+                        let read = if action.capability == READ_SESSION_TRACE {
+                            node.read_session_trace(session, arguments)?
+                        } else {
+                            node.read_langfuse_trace(session, arguments)?
+                        };
+                        Ok(Dispatch::Query(read))
+                    }
                     _ => {
                         if surface.binding.project.is_none() {
                             return Err(
@@ -677,6 +704,13 @@ async fn invoke(
     }
 }
 
+fn valid_trace_cursor(arguments: &Value, expected: Option<&Value>) -> bool {
+    match arguments.get("cursor") {
+        None | Some(Value::Null) => true,
+        cursor => cursor == expected,
+    }
+}
+
 fn parse_draft(arguments: Value) -> Result<Draft, String> {
     let draft: Draft = serde_json::from_value(arguments).map_err(|error| error.to_string())?;
     if draft.text.trim().is_empty()
@@ -694,6 +728,19 @@ fn parse_draft(arguments: Value) -> Result<Draft, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_trace_cursor_must_match_the_last_issued_cursor() {
+        let cursor = json!({"beforeId": "e1", "leafId": "leaf"});
+        let request = json!({"cursor": cursor});
+        assert!(valid_trace_cursor(&json!({}), None));
+        assert!(!valid_trace_cursor(&request, None));
+        assert!(valid_trace_cursor(&request, Some(&cursor)));
+        assert!(!valid_trace_cursor(
+            &json!({"cursor":{"beforeId":"e1","leafId":"other"}}),
+            Some(&cursor),
+        ));
+    }
 
     #[test]
     fn draft_arguments_accept_text_only_with_composer_limits() {

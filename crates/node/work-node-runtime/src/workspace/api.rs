@@ -450,6 +450,14 @@ impl NodeApi for LocalWorkspace {
         })
     }
 
+    fn langfuse_trace<'a>(
+        &'a self,
+        session: &'a str,
+        query: work_node_api::api::LangfuseQuery,
+    ) -> NodeFuture<'a, work_node_api::api::LangfusePage> {
+        Box::pin(LocalWorkspace::langfuse_trace(self, session, query))
+    }
+
     fn run_timings_page<'a>(
         &'a self,
         session: &'a str,
@@ -752,7 +760,7 @@ impl NodeApi for LocalWorkspace {
     }
 }
 
-fn node_error(error: WorkspaceError) -> NodeError {
+pub(super) fn node_error(error: WorkspaceError) -> NodeError {
     use NodeErrorKind as Kind;
     let (kind, message) = match error {
         WorkspaceError::Local(LocalError::AuthoringIo(error)) => (

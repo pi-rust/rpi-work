@@ -89,6 +89,8 @@ mod text_selection;
 mod tool_files;
 #[path = "tool_preview.rs"]
 mod tool_preview;
+#[path = "tool_progress.rs"]
+mod tool_progress;
 #[path = "tool_result.rs"]
 mod tool_result;
 #[path = "tool_timing.rs"]
@@ -266,6 +268,7 @@ enum SessionCreation {
 }
 
 enum CreationError {
+    HostStartupTimeout,
     HostUnavailable,
     Failed(String),
     Unknown,
@@ -274,6 +277,7 @@ enum CreationError {
 impl CreationError {
     fn message(&self) -> &str {
         match self {
+            Self::HostStartupTimeout => "rpi 宿主启动超时，节点未创建会话。草稿已保留，可以重试。",
             Self::HostUnavailable => "rpi 未能启动新会话。请检查默认模型及供应商凭据，然后重试。",
             Self::Failed(message) => message,
             Self::Unknown => "新建结果未知。重新连接后可查看节点会话列表。",
@@ -938,6 +942,13 @@ impl Shell {
                                 .files
                                 .set_review_notice("独立审阅未提交。可从左栏核对已创建的会话。");
                         }
+                    }
+                    Ok(Creation::WriteFailed(error)) if error.is_host_startup_timeout() => {
+                        let failure = CreationError::HostStartupTimeout;
+                        if detached_review && shell.navigation_revision == revision {
+                            shell.files.set_review_notice(failure.message());
+                        }
+                        shell.creation_error = Some(failure);
                     }
                     Ok(Creation::WriteFailed(ClientError::Local(LocalError::Service {
                         kind: ReplyKind::HostUnavailable,
@@ -3683,12 +3694,7 @@ impl Shell {
                                             self.preferences.activity_size(),
                                             palette.muted,
                                         ))
-                                    })
-                                    .children(self.run_timing.running_duration().map(|elapsed| {
-                                        self.live_activity_detail(
-                                            session_context::format_run_duration(elapsed),
-                                        )
-                                    })),
+                                    }),
                             )
                         })
                         .when(
@@ -4368,21 +4374,12 @@ impl Shell {
         } = block;
         let shell_tool = tool_display::is_shell(name);
         let read_tool = tool_display::is_read(name);
-        let action = match tool_display::icon(name) {
-            "terminal" => self.tr("运行", "Run"),
-            "file" => self.tr("读取", "Read"),
-            "edit" => self.tr("修改", "Change"),
-            "search" if tool_display::is_list(name) => self.tr("列出", "List"),
-            "search" => self.tr("搜索", "Search"),
-            "globe" => self.tr("查看网页", "Fetch"),
-            _ => name.as_str(),
-        };
         let context = self.user_history.context.as_deref();
         let history = context.map_or(&self.transcript_history, |page| &page.messages);
         let arguments = block.display_arguments(history);
         let arguments = arguments.as_ref();
         let target = tool_display::target(name, arguments);
-        let result = tool_result::ToolResult::present(block, history, arguments);
+        let mut result = tool_result::ToolResult::present(block, history, arguments);
         let file = tool_files::FileLocation::from_call(name, arguments);
         let file_button = file.as_ref().and_then(|file| {
             self.tool_file_button(
@@ -4413,235 +4410,250 @@ impl Shell {
             .map(session_context::format_run_duration);
         let empty_result = !running && matches!(*status, "completed" | "failed") && !has_output;
         let has_raw_arguments = !matches!(arguments.trim(), "" | "{}");
-        let expandable = has_output || empty_result || result.diff.is_some() || has_raw_arguments;
-        let structured = (open && expandable)
-            .then(|| result.render_structured(self))
+        let tool_key = name.strip_prefix("functions.").unwrap_or(name);
+        let estimate = (running && context.is_none() && tool_key == "delegate_task")
+            .then(|| {
+                self.frame
+                    .as_ref()?
+                    .projection
+                    .estimated_tool_progress_percent(&block.id)
+            })
             .flatten();
-        let has_structured = structured.is_some();
-        let tool_result::ToolResult {
-            text,
-            live_images,
-            image_result,
-            diff,
-            ..
-        } = result;
-        let result_text = text.as_ref();
+        let progress = estimate
+            .or_else(|| {
+                tool_progress::reported_percent(
+                    tool_key,
+                    &result.text,
+                    block
+                        .result_message
+                        .and_then(|index| history.get(index))
+                        .and_then(|value| value.get("details")),
+                )
+            })
+            .map(|percent| tool_progress::Progress {
+                percent,
+                completed: *status == "completed",
+                estimated: estimate.is_some(),
+                compact: false,
+            });
+        let progress_input = PluginInput {
+            instance: Some(key),
+            tool: Some(tool_key),
+            message: None,
+        };
+        let status_progress =
+            progress
+                .filter(|_| running)
+                .map(|progress| tool_progress::Progress {
+                    compact: true,
+                    ..progress
+                });
+        let status_items = self.plugin_tool_message_slot(
+            work_plugin_api::slots::TOOL_MESSAGE_STATUS,
+            progress_input,
+            status_progress,
+            vec![status_progress.map_or_else(
+                || self.tool_state_icon(status, animate).into_any_element(),
+                |progress| progress.render(self, Default::default()).into_any_element(),
+            )],
+            cx,
+        );
+        let expandable = has_output
+            || empty_result
+            || result.diff.is_some()
+            || has_raw_arguments
+            || progress.is_some();
+        let live_images = std::mem::take(&mut result.live_images);
         let label = self.navigation_tooltip(
-            self.text(action.to_owned(), size, palette.text)
-                .id("tool-action")
+            self.text(tool_key.to_owned(), size, palette.text)
+                .id("tool-name")
+                .font_family(rich_text::CODE_FONT)
                 .line_clamp(1)
                 .truncate(),
             name.clone(),
         );
         let detail = (open && expandable).then(|| {
-            let arguments_key = format!("{key}/arguments");
-            let fold_arguments = diff.is_some() || has_structured || has_file_button;
-            let show_arguments =
-                !fold_arguments || self.reading.is_open(self.session, &arguments_key, false);
-            let (primary, other) = if show_arguments {
-                tool_detail_arguments(arguments, shell_tool, read_tool)
-            } else {
-                (None, None)
+            use tool_result::Tab;
+
+            let raw = result.raw_text(block);
+            let has_raw_output = !raw.trim().is_empty();
+            let available = Tab::ALL.into_iter().filter(|tab| match tab {
+                Tab::Result => true,
+                Tab::Arguments => has_raw_arguments,
+                Tab::Raw => has_raw_output,
+            });
+            let active = available
+                .clone()
+                .rev()
+                .find(|tab| self.reading.is_open(self.session, &tab.key(key), false))
+                .unwrap_or(Tab::Result);
+            let (copy, copy_label) = match active {
+                Tab::Arguments => (arguments, self.tr("复制参数", "Copy arguments")),
+                _ => (raw, self.tr("复制输出", "Copy output")),
             };
-            let has_arguments = (primary.is_some() && !image_result) || other.is_some();
-            let primary_syntax = if shell_tool {
-                rich_text::ToolSyntax::Shell
-            } else {
-                rich_text::ToolSyntax::Output
-            };
-            let output_syntax = if read_tool {
-                rich_text::ToolSyntax::File(
-                    file.as_ref().map_or(target.as_str(), |file| &file.path),
+            let toolbar = (has_raw_arguments || has_raw_output).then(|| {
+                self.tool_detail_tabs(
+                    key,
+                    active,
+                    available,
+                    (!copy.trim().is_empty()).then_some((copy, copy_label)),
+                    cx,
                 )
-            } else {
-                rich_text::ToolSyntax::Output
+            });
+            let code_panel = || {
+                div()
+                    .min_w_0()
+                    .rounded(px(5.0))
+                    .border_1()
+                    .border_color(palette.line)
+                    .bg(palette.subtle)
+                    .px_2()
+                    .py_1()
+            };
+            let content = match active {
+                Tab::Raw => code_panel().child(self.tool_output(
+                    "tool-raw-result",
+                    raw,
+                    rich_text::ToolSyntax::Output,
+                    true,
+                )),
+                Tab::Arguments => {
+                    let (primary, other) = tool_detail_arguments(arguments, shell_tool, read_tool);
+                    let syntax = if shell_tool {
+                        rich_text::ToolSyntax::Shell
+                    } else {
+                        rich_text::ToolSyntax::Output
+                    };
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .children(primary.as_deref().map(|value| {
+                            code_panel().child(self.tool_output(
+                                "tool-primary",
+                                value,
+                                syntax,
+                                true,
+                            ))
+                        }))
+                        .children(other.as_deref().map(|value| {
+                            code_panel().child(self.tool_output(
+                                "tool-arguments",
+                                value,
+                                rich_text::ToolSyntax::Output,
+                                true,
+                            ))
+                        }))
+                }
+                Tab::Result => {
+                    let structured = result.render_structured(self, block, history, arguments, cx);
+                    let progress_items = self.plugin_tool_message_slot(
+                        work_plugin_api::slots::TOOL_MESSAGE_PROGRESS,
+                        progress_input,
+                        progress,
+                        progress
+                            .into_iter()
+                            .map(|progress| {
+                                progress.render(self, Default::default()).into_any_element()
+                            })
+                            .collect(),
+                        cx,
+                    );
+                    let show_empty = !has_output
+                        && result.diff.is_none()
+                        && progress_items.is_empty()
+                        && structured.is_none();
+                    let command = shell_tool
+                        .then(|| tool_detail_arguments(arguments, true, false).0)
+                        .flatten();
+                    let output_syntax = if read_tool {
+                        rich_text::ToolSyntax::File(
+                            file.as_ref().map_or(target.as_str(), |file| &file.path),
+                        )
+                    } else {
+                        rich_text::ToolSyntax::Output
+                    };
+                    let text = result.text.as_ref();
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .children(progress_items)
+                        .children(command.as_deref().map(|value| {
+                            code_panel()
+                                .id("tool-command-panel")
+                                .flex()
+                                .items_start()
+                                .gap_1()
+                                .child(div().flex_1().min_w_0().child(self.tool_output(
+                                    "tool-command",
+                                    value,
+                                    rich_text::ToolSyntax::Shell,
+                                    true,
+                                )))
+                                .child(rich_text::CopyCode {
+                                    code: SharedString::from(value.to_owned()),
+                                    label: self.tr("复制命令", "Copy command"),
+                                    icon_only: true,
+                                    keyboard: self.navigation_keyboard_enabled()
+                                        && self.overlay.is_none(),
+                                    palette: *palette,
+                                })
+                        }))
+                        .children(
+                            result
+                                .diff
+                                .as_ref()
+                                .map(|diff| self.tool_diff_preview(diff)),
+                        )
+                        .when(*status == "completed" && structured.is_none(), |panel| {
+                            panel.children(self.grep_file_links(name, arguments, text, cx))
+                        })
+                        .when(has_attachments, |panel| {
+                            panel.child(self.tool_attachment_cards(
+                                history,
+                                attachments,
+                                live_images,
+                                read_tool.then(|| {
+                                    file.as_ref().map_or(target.as_str(), |file| &file.path)
+                                }),
+                                READING_WIDTH,
+                            ))
+                        })
+                        .when(structured.is_none() && !text.trim().is_empty(), |panel| {
+                            panel.child(code_panel().child(self.tool_output(
+                                "tool-result",
+                                text,
+                                output_syntax,
+                                result.image_result || !read_tool && !shell_tool,
+                            )))
+                        })
+                        .children(structured)
+                        .when(show_empty, |panel| {
+                            panel.child(self.text(
+                                if running {
+                                    self.tr("等待输出", "Waiting for output")
+                                } else {
+                                    self.tr("无输出", "No output")
+                                },
+                                size - 2.0,
+                                palette.muted,
+                            ))
+                        })
+                }
             };
             div()
                 .flex()
                 .min_w_0()
                 .flex_col()
                 .gap_2()
-                .m_2()
-                .mt_0()
-                .p_2()
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(palette.line)
-                .bg(palette.bg)
-                .when_some(diff.as_ref(), |detail, diff| {
-                    detail.child(self.tool_diff_preview(diff))
-                })
-                .when_some(
-                    primary.as_deref().filter(|_| !image_result),
-                    |detail, value| {
-                        detail.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .child(self.text(
-                                            if shell_tool {
-                                                self.tr("命令", "Command")
-                                            } else {
-                                                self.tr("路径", "Path")
-                                            },
-                                            size - 2.0,
-                                            palette.muted,
-                                        ))
-                                        .when(shell_tool, |heading| {
-                                            heading.child(rich_text::CopyCode {
-                                                code: SharedString::from(value.to_owned()),
-                                                label: self.tr("复制命令", "Copy Command"),
-                                                keyboard: self.navigation_keyboard_enabled()
-                                                    && self.overlay.is_none(),
-                                                palette: *palette,
-                                            })
-                                        }),
-                                )
-                                .child(self.tool_output(
-                                    "tool-primary",
-                                    value,
-                                    primary_syntax,
-                                    true,
-                                )),
-                        )
-                    },
-                )
-                .when(fold_arguments && has_raw_arguments, |detail| {
-                    detail.child(
-                        self.activity_disclosure(
-                            "tool-arguments-toggle",
-                            &arguments_key,
-                            show_arguments,
-                            cx,
-                        )
-                        .h(px(24.0))
-                        .child(self.text(
-                            self.tr("调用参数", "Arguments"),
-                            size - 2.0,
-                            palette.muted,
-                        ))
-                        .child(icon(
-                            if show_arguments {
-                                "chevron-down"
-                            } else {
-                                "chevron-right"
-                            },
-                            11.0,
-                            palette.muted,
-                        )),
-                    )
-                })
-                .when_some(
-                    other.as_deref().filter(|_| show_arguments),
-                    |detail, value| {
-                        detail.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .when(!fold_arguments, |section| {
-                                    section.child(self.text(
-                                        if primary.is_some() && !image_result {
-                                            self.tr("其他参数", "Other Arguments")
-                                        } else {
-                                            self.tr("调用参数", "Arguments")
-                                        },
-                                        size - 2.0,
-                                        palette.muted,
-                                    ))
-                                })
-                                .child(self.tool_output(
-                                    "tool-arguments",
-                                    value,
-                                    rich_text::ToolSyntax::Output,
-                                    true,
-                                )),
-                        )
-                    },
-                )
-                .when(has_output || (empty_result && diff.is_none()), |detail| {
-                    detail.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.0))
-                            .when(has_arguments, |result| {
-                                result.pt(px(6.0)).border_t_1().border_color(palette.line)
-                            })
-                            .when(!image_result && !has_structured, |result| {
-                                result.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_2()
-                                        .child(self.text(
-                                            if !has_output {
-                                                self.tr("无输出", "No output")
-                                            } else if read_tool && *status == "completed" {
-                                                self.tr("读取结果", "Captured File Content")
-                                            } else if tool_display::is_search(name) {
-                                                self.tr("搜索结果", "Search Results")
-                                            } else {
-                                                self.tr("输出", "Output")
-                                            },
-                                            size - 2.0,
-                                            palette.muted,
-                                        ))
-                                        .when(!result_text.trim().is_empty(), |heading| {
-                                            heading.child(div().id("tool-output-copy").child(
-                                                rich_text::CopyCode {
-                                                    code: SharedString::from(
-                                                        result_text.to_owned(),
-                                                    ),
-                                                    label: self.tr("复制输出", "Copy Output"),
-                                                    keyboard: self.navigation_keyboard_enabled()
-                                                        && self.overlay.is_none(),
-                                                    palette: *palette,
-                                                },
-                                            ))
-                                        }),
-                                )
-                            })
-                            .when(*status == "completed", |result| {
-                                result.children(self.grep_file_links(
-                                    name,
-                                    arguments,
-                                    result_text,
-                                    cx,
-                                ))
-                            })
-                            .when(has_attachments, |result| {
-                                result.child(self.tool_attachment_cards(
-                                    history,
-                                    attachments,
-                                    live_images,
-                                    read_tool.then(|| {
-                                        file.as_ref().map_or(target.as_str(), |file| &file.path)
-                                    }),
-                                    READING_WIDTH,
-                                ))
-                            })
-                            .children(structured)
-                            .when(
-                                !has_structured && !result_text.trim().is_empty(),
-                                |result| {
-                                    result.child(self.tool_output(
-                                        "tool-result",
-                                        result_text,
-                                        output_syntax,
-                                        image_result,
-                                    ))
-                                },
-                            ),
-                    )
-                })
+                .px_2()
+                .pb_2()
+                .when(toolbar.is_none(), |body| body.pt_2())
+                .children(toolbar.map(|toolbar| div().id("tool-detail-toolbar").child(toolbar)))
+                .child(content)
         });
         div()
             .id(SharedString::from(key.to_owned()))
@@ -4649,11 +4661,11 @@ impl Shell {
             .flex()
             .flex_col()
             .min_w_0()
-            .when(group.is_none(), |card| {
+            .when(group.is_none() || open && expandable, |card| {
                 card.rounded(px(8.0))
                     .border_1()
                     .border_color(palette.line)
-                    .bg(palette.subtle)
+                    .bg(palette.bg)
             })
             .child(
                 self.button("tool-summary", "")
@@ -4668,6 +4680,13 @@ impl Shell {
                         expandable && self.navigation_keyboard_enabled() && self.overlay.is_none(),
                     )
                     .when(!expandable, |button| button.cursor_default())
+                    .when(open && expandable, |button| {
+                        button
+                            .rounded_b(px(0.0))
+                            .bg(palette.subtle)
+                            .border_b_1()
+                            .border_color(palette.line)
+                    })
                     .focus({
                         let hover = palette.hover;
                         move |button| button.bg(hover)
@@ -4703,12 +4722,23 @@ impl Shell {
                             }),
                     )
                     .when_some(
-                        diff.as_ref().filter(|diff| diff.is_observed()),
+                        result.diff.as_ref().filter(|diff| diff.is_observed()),
                         |row, diff| row.child(self.tool_diff_counts(diff)),
                     )
-                    .child(self.tool_state_icon(status, animate))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap_1()
+                            .children(status_items),
+                    )
                     .when_some(elapsed, |row, elapsed| {
-                        row.child(self.text(elapsed, size - 2.0, palette.muted).flex_none())
+                        row.child(
+                            self.text(elapsed, size - 2.0, palette.muted)
+                                .font_family(rich_text::CODE_FONT)
+                                .flex_none(),
+                        )
                     })
                     .when(expandable, |row| {
                         row.child(
@@ -4755,6 +4785,83 @@ impl Shell {
                 },
             )
             .into_any_element()
+    }
+
+    fn tool_detail_tabs(
+        &self,
+        key: &str,
+        active: tool_result::Tab,
+        tabs: impl IntoIterator<Item = tool_result::Tab>,
+        copy: Option<(&str, &'static str)>,
+        cx: &Context<Self>,
+    ) -> Div {
+        use tool_result::Tab;
+
+        let palette = self.palette;
+        let keyboard = self.navigation_keyboard_enabled() && self.overlay.is_none();
+        div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .gap_1()
+            .border_b_1()
+            .border_color(palette.line)
+            .children(tabs.into_iter().map(|tab| {
+                let (shape, label) = match tab {
+                    Tab::Result => ("list", self.tr("结果", "Result")),
+                    Tab::Arguments => ("settings", self.tr("调用参数", "Arguments")),
+                    Tab::Raw => ("code-xml", self.tr("原始输出", "Raw output")),
+                };
+                let selected = tab == active;
+                let button = self
+                    .navigation_control(
+                        self.button_frame(SharedString::from(tab.key("tab"))),
+                        keyboard,
+                    )
+                    .w(px(28.0))
+                    .px_0()
+                    .rounded_b(px(0.0))
+                    .border_0()
+                    .border_b_2()
+                    .when(selected, |button| button.border_color(palette.text))
+                    .hover(move |button| button.bg(palette.hover))
+                    .child(icon(
+                        shape,
+                        15.0,
+                        if selected {
+                            palette.text
+                        } else {
+                            palette.muted
+                        },
+                    ));
+                self.navigation_tooltip(button, label)
+                    .on_click(cx.listener({
+                        let arguments = Tab::Arguments.key(key);
+                        let raw = Tab::Raw.key(key);
+                        move |shell, _, _, cx| {
+                            if !selected {
+                                shell.reading.set_open(
+                                    shell.session,
+                                    arguments.clone(),
+                                    tab == Tab::Arguments,
+                                );
+                                shell
+                                    .reading
+                                    .set_open(shell.session, raw.clone(), tab == Tab::Raw);
+                                shell.schedule_reading_save(cx);
+                                cx.notify();
+                            }
+                        }
+                    }))
+            }))
+            .child(div().flex_1())
+            .children(copy.map(|(text, label)| rich_text::CopyCode {
+                code: SharedString::from(text.to_owned()),
+                label,
+                icon_only: true,
+                keyboard,
+                palette,
+            }))
     }
 
     fn composer_footer(

@@ -836,7 +836,13 @@ fn prepare(
     let remote = collaboration.then(|| {
         let sharing = SharingControl::new(enabled);
         sharing.set_totp(totp_secret.map(Totp::new));
-        HttpServer::start_collaboration(workspace.clone(), config.clone(), password_digest, sharing)
+        HttpServer::start_collaboration(
+            workspace.clone(),
+            config.clone(),
+            password_digest,
+            sharing,
+            std::env::var("RPI_WORK_REMOTE_PROJECT_FILE_WRITES").as_deref() == Ok("1"),
+        )
     });
     let legacy_address = if let Some(Ok(server)) = &remote
         && port == 0
@@ -1016,11 +1022,11 @@ fn prepare_mobile(
     config.allowed_hosts = allowed_hosts;
     let identity = MobileTlsIdentity::load_or_create(data)?;
     let cert_sha256 = identity.certificate_sha256().to_owned();
-    let server = HttpServer::start_mobile_tls(
+    let server = HttpServer::start_mobile_tls_for_collaboration(
         client.clone(),
         config,
         digest,
-        main.sharing_control(),
+        main,
         identity,
     )?;
     let tunnel = tunnel.map(Arc::new);
