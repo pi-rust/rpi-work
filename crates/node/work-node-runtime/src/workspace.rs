@@ -82,6 +82,17 @@ pub enum LocalError {
     Poisoned,
 }
 
+/// Recognize the pinned native host's bounded ready handshake failure.
+/// Keep this text stable across the local facade and the HTTP adapter.
+pub const HOST_STARTUP_TIMEOUT: &str = "native rpi host startup timed out";
+
+impl LocalError {
+    pub fn is_host_startup_timeout(&self) -> bool {
+        matches!(self, Self::Service { kind: ReplyKind::HostUnavailable, message }
+            if message == HOST_STARTUP_TIMEOUT)
+    }
+}
+
 /// Workspace/application errors, distinct from transport and HTTP access errors.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkspaceError {

@@ -122,6 +122,10 @@ impl From<WorkspaceError> for ApiError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "workspace is shutting down".into(),
             ),
+            WorkspaceError::Local(error) if error.is_host_startup_timeout() => Self(
+                StatusCode::GATEWAY_TIMEOUT,
+                work_node_runtime::workspace::HOST_STARTUP_TIMEOUT.into(),
+            ),
             WorkspaceError::Local(LocalError::Service { kind, message }) => {
                 let status = match format!("{kind:?}").as_str() {
                     "InvalidInput" => StatusCode::BAD_REQUEST,

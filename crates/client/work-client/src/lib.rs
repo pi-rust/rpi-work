@@ -219,6 +219,21 @@ pub enum ClientError {
     ChildExited(String),
 }
 
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+impl ClientError {
+    /// A confirmed failure before the native session became ready.
+    pub fn is_host_startup_timeout(&self) -> bool {
+        match self {
+            Self::Local(error) => error.is_host_startup_timeout(),
+            Self::Api { status, message } => {
+                *status == StatusCode::GATEWAY_TIMEOUT
+                    && message == work_node_runtime::workspace::HOST_STARTUP_TIMEOUT
+            }
+            _ => false,
+        }
+    }
+}
+
 impl From<work_core::api::AcpPermissionError> for ClientError {
     fn from(error: work_core::api::AcpPermissionError) -> Self {
         Self::Acp(error.to_string())

@@ -266,6 +266,7 @@ enum SessionCreation {
 }
 
 enum CreationError {
+    HostStartupTimeout,
     HostUnavailable,
     Failed(String),
     Unknown,
@@ -274,6 +275,7 @@ enum CreationError {
 impl CreationError {
     fn message(&self) -> &str {
         match self {
+            Self::HostStartupTimeout => "rpi 宿主启动超时，节点未创建会话。草稿已保留，可以重试。",
             Self::HostUnavailable => "rpi 未能启动新会话。请检查默认模型及供应商凭据，然后重试。",
             Self::Failed(message) => message,
             Self::Unknown => "新建结果未知。重新连接后可查看节点会话列表。",
@@ -938,6 +940,13 @@ impl Shell {
                                 .files
                                 .set_review_notice("独立审阅未提交。可从左栏核对已创建的会话。");
                         }
+                    }
+                    Ok(Creation::WriteFailed(error)) if error.is_host_startup_timeout() => {
+                        let failure = CreationError::HostStartupTimeout;
+                        if detached_review && shell.navigation_revision == revision {
+                            shell.files.set_review_notice(failure.message());
+                        }
+                        shell.creation_error = Some(failure);
                     }
                     Ok(Creation::WriteFailed(ClientError::Local(LocalError::Service {
                         kind: ReplyKind::HostUnavailable,

@@ -1243,11 +1243,14 @@ impl Node {
         self.runtime.spawn(async move {
             let id = match known_id {
                 Some(id) => id,
-                None => match bounded(
-                    "新建对话",
+                // Native startup has its own ready deadline and child cleanup.
+                // Give the node time to return the confirmed creation outcome.
+                None => match tokio::time::timeout(
+                    Duration::from_secs(45),
                     client.create_session_with_backend(Some(&project_id), &backend),
                 )
                 .await
+                .unwrap_or_else(|_| Err(ClientError::RequestTimeout("新建对话".into())))
                 {
                     Ok(id) if !id.trim().is_empty() => id,
                     Ok(_) => {
