@@ -3,6 +3,8 @@ use reqwest::StatusCode;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{fs, sync::Arc};
+use work_client::{WorkClient, WorkspaceClient};
+use work_node_api::api::{PROJECT_FILE_SAVE_ACTION, PROJECT_FILE_UPLOAD_ACTION};
 use work_node_runtime::workspace::LocalWorkspace;
 use work_node_service::{HttpServer, ServerConfig, SharingControl};
 
@@ -112,10 +114,27 @@ async fn file_write_policy_and_existing_file_revision_are_enforced() {
         StatusCode::FORBIDDEN
     );
     assert_eq!(fs::read_to_string(&saved).unwrap(), "old");
-    assert_eq!(
-        post(&base, &path).send().await.unwrap().status(),
-        StatusCode::NO_CONTENT
+    let remote = WorkClient::new(&format!("http://{}/", public.address())).unwrap();
+    assert!(remote.login(FIXTURE_LOGIN).await.unwrap().authenticated);
+    let actions = remote.capabilities().await.unwrap().supported_actions;
+    assert!(
+        actions
+            .iter()
+            .any(|action| action == PROJECT_FILE_SAVE_ACTION)
     );
+    assert!(
+        actions
+            .iter()
+            .any(|action| action == PROJECT_FILE_UPLOAD_ACTION)
+    );
+    WorkspaceClient::Remote(remote)
+        .save_project_file(
+            &project.id,
+            serde_json::from_value(request.clone()).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(&saved).unwrap(), "new");
     fs::write(&saved, "external change").unwrap();
     assert_eq!(
         post(&base, &path).send().await.unwrap().status(),
