@@ -322,26 +322,34 @@ impl Shell {
 
     pub(super) fn discard_source_edits(
         &mut self,
-        id: &DocumentId,
+        documents: Vec<DocumentId>,
         window: &mut Window,
         cx: &mut Context<Self>,
-        discard: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        discard: impl FnOnce(&mut Self, Vec<DocumentId>, &mut Context<Self>) + 'static,
     ) {
-        let Some(document) = self.files.documents.get(id) else {
-            discard(self, cx);
-            return;
-        };
-        if document.saving.is_some() {
+        let mut dirty = Vec::new();
+        for id in &documents {
+            if let Some(document) = self.files.documents.get(id) {
+                if document.saving.is_some() {
+                    return;
+                }
+                if document.dirty() {
+                    dirty.push(id.path.as_str());
+                }
+            }
+        }
+        if dirty.is_empty() {
+            discard(self, documents, cx);
             return;
         }
-        if !document.dirty() {
-            discard(self, cx);
-            return;
+        let mut details = dirty.iter().take(5).copied().collect::<Vec<_>>().join("\n");
+        if dirty.len() > 5 {
+            details.push_str("\n…");
         }
         let answer = window.prompt(
             PromptLevel::Warning,
             self.tr("放弃未保存的修改？", "Discard unsaved changes?"),
-            Some(&id.path),
+            Some(&details),
             &[
                 PromptButton::ok(self.tr("放弃修改", "Discard Changes")),
                 PromptButton::cancel(self.tr("取消", "Cancel")),
@@ -350,7 +358,17 @@ impl Shell {
         );
         cx.spawn(async move |this, cx| {
             if answer.await == Ok(0) {
-                let _ = this.update(cx, discard);
+                let _ = this.update(cx, |shell, cx| {
+                    if !documents.iter().any(|id| {
+                        shell
+                            .files
+                            .documents
+                            .get(id)
+                            .is_some_and(|doc| doc.saving.is_some())
+                    }) {
+                        discard(shell, documents, cx);
+                    }
+                });
             }
         })
         .detach();
@@ -393,37 +411,64 @@ impl Shell {
                             .tab_stop(keyboard && !saving)
                             .when(saving, |button| button.opacity(0.5))
                             .on_click(cx.listener(move |shell, _, window, cx| {
-                                let target = id.clone();
-                                shell.discard_source_edits(&id, window, cx, move |shell, cx| {
-                                    if shell.active_document_id() == Some(target.clone()) {
-                                        shell.files.documents.remove(&target);
-                                        shell.read_project(Some(Route::Source(target.path)), cx);
-                                    }
-                                });
+                                shell.discard_source_edits(
+                                    vec![id.clone()],
+                                    window,
+                                    cx,
+                                    |shell, mut documents, cx| {
+                                        let target = documents.remove(0);
+                                        if shell.active_document_id().as_ref() == Some(&target) {
+                                            shell.files.documents.remove(&target);
+                                            shell
+                                                .read_project(Some(Route::Source(target.path)), cx);
+                                        }
+                                    },
+                                );
                             })),
                         self.tr("重新从磁盘读取", "Reload from Disk"),
                     ),
                 )
                 .when(local, |row| {
                     let can_save = document.dirty() && !saving;
-                    row.child(
-                        self.button(
-                            "save-source",
-                            if saving {
-                                self.tr("保存中…", "Saving…")
-                            } else {
-                                self.tr("保存", "Save")
-                            },
+                    let save = self
+                        .navigation_control(
+                            self.button_frame("save-source").w(px(24.0)).px_0(),
+                            keyboard && can_save,
                         )
-                        .h(px(24.0))
-                        .px(px(5.0))
-                        .tab_index(0)
-                        .tab_stop(keyboard && can_save)
-                        .when(!can_save, |button| button.opacity(0.5))
-                        .on_click(cx.listener(move |shell, _, _, cx| {
-                            shell.save_active_source(&save_id, cx)
-                        })),
-                    )
+                        .when(saving, |button| {
+                            button
+                                .cursor_default()
+                                .child(self.file_loading_icon("save-source-spinner", 16.0))
+                        })
+                        .when(!saving, |button| {
+                            button.child(crate::icons::icon(
+                                "save",
+                                16.0,
+                                if can_save {
+                                    palette.text
+                                } else {
+                                    palette.muted
+                                },
+                            ))
+                        })
+                        .when(!can_save && !saving, |button| {
+                            button.cursor_default().opacity(0.5)
+                        })
+                        .when(can_save, |button| {
+                            button
+                                .hover(|style| style.bg(palette.hover))
+                                .on_click(cx.listener(move |shell, _, _, cx| {
+                                    shell.save_active_source(&save_id, cx);
+                                }))
+                        });
+                    row.child(self.navigation_tooltip(
+                        save,
+                        if saving {
+                            self.tr("保存中…", "Saving…")
+                        } else {
+                            self.tr("保存文件", "Save File")
+                        },
+                    ))
                 })
                 .when(!local, |row| {
                     row.child(self.text(self.tr("只读", "Read Only"), 11.0, palette.muted))

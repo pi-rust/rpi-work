@@ -10,6 +10,7 @@ use gpui::{
     HighlightStyle, IntoElement, Pixels, ScrollHandle, SharedString, StyledText, Task, Window, div,
     prelude::*, px, relative,
 };
+use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use work_client::{ClientError, Diff, FileContent, FileListing, GitStatus, WorkspaceClient};
 use work_core::api::ChangedFile;
 use work_viewmodel::diff_view::LineCounts;
@@ -187,7 +188,53 @@ struct SourceTabs {
     revealed: Rc<Cell<Option<(usize, Pixels)>>>,
 }
 
+#[derive(Clone, Copy)]
+enum CloseSourceTabs {
+    Current,
+    Others,
+    Right,
+}
+
 impl SourceTabs {
+    fn close_targets(
+        &self,
+        path: &str,
+        action: CloseSourceTabs,
+    ) -> Option<impl Iterator<Item = &String>> {
+        let anchor = self.paths.iter().position(|tab| tab == path)?;
+        Some(
+            self.paths
+                .iter()
+                .enumerate()
+                .filter_map(move |(index, path)| {
+                    let close = match action {
+                        CloseSourceTabs::Current => index == anchor,
+                        CloseSourceTabs::Others => index != anchor,
+                        CloseSourceTabs::Right => index > anchor,
+                    };
+                    close.then_some(path)
+                }),
+        )
+    }
+
+    fn remove(&mut self, paths: &HashSet<&str>) -> bool {
+        let active_index = self.active.as_ref().and_then(|active| {
+            paths.contains(active.as_str()).then(|| {
+                self.paths
+                    .iter()
+                    .take_while(|path| *path != active)
+                    .filter(|path| !paths.contains(path.as_str()))
+                    .count()
+            })
+        });
+        self.paths.retain(|path| !paths.contains(path.as_str()));
+        self.revealed.set(None);
+        if let Some(index) = active_index {
+            self.active = self.paths.get(index).or_else(|| self.paths.last()).cloned();
+        }
+        active_index.is_some()
+    }
+
     fn labels(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
         let mut counts = HashMap::new();
         for path in &self.paths {
@@ -386,32 +433,63 @@ impl Shell {
         self.read_project(Some(Route::Source(path.to_owned())), cx);
     }
 
-    fn close_source_tab(&mut self, path: &str, cx: &mut Context<Self>) {
-        let Some(project) = self
+    fn close_source_tabs(
+        &mut self,
+        target: &DocumentId,
+        action: CloseSourceTabs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
             .project
             .and_then(|index| self.snapshot.projects.get(index))
+            .map(|project| &project.id)
+            != Some(&target.project)
+        {
+            return;
+        }
+        let Some(paths) = self
+            .files
+            .source_tabs
+            .get(&target.project)
+            .and_then(|tabs| tabs.close_targets(&target.path, action))
         else {
             return;
         };
-        let Some(tabs) = self.files.source_tabs.get_mut(&project.id) else {
+        let documents: Vec<_> = paths
+            .map(|path| DocumentId {
+                project: target.project.clone(),
+                path: path.clone(),
+            })
+            .collect();
+        if documents.is_empty() {
             return;
-        };
-        let Some(index) = tabs.paths.iter().position(|tab| tab == path) else {
-            return;
-        };
-        tabs.paths.remove(index);
-        self.files.show_source.remove(&DocumentId {
-            project: project.id.clone(),
-            path: path.to_owned(),
-        });
-        tabs.revealed.set(None);
-        if tabs.active.as_deref() == Some(path) {
-            tabs.active = tabs.paths.get(index).or_else(|| tabs.paths.last()).cloned();
-            let next = tabs.active.clone().map(Route::Source);
-            self.read_project(next, cx);
-        } else {
-            cx.notify();
         }
+        self.inspector_focus.focus(window);
+        let project = target.project.clone();
+        self.discard_source_edits(documents, window, cx, move |shell, documents, cx| {
+            let Some(tabs) = shell.files.source_tabs.get_mut(&project) else {
+                return;
+            };
+            let paths = documents.iter().map(|id| id.path.as_str()).collect();
+            let active_closed = tabs.remove(&paths);
+            for id in &documents {
+                shell.files.documents.remove(id);
+                shell.files.show_source.remove(id);
+            }
+            if active_closed
+                && shell.files.tab == Tab::Files
+                && shell
+                    .project
+                    .and_then(|index| shell.snapshot.projects.get(index))
+                    .is_some_and(|selected| selected.id == project)
+            {
+                let next = tabs.active.clone().map(Route::Source);
+                shell.read_project(next, cx);
+            } else {
+                cx.notify();
+            }
+        });
     }
 
     fn read_project(&mut self, route: Option<Route>, cx: &mut Context<Self>) {
@@ -646,7 +724,27 @@ impl Shell {
                             path: path.clone(),
                         };
                         let dirty = self.source_tab_dirty(&close);
-                        div()
+                        let menu_target = close.clone();
+                        let shell = cx.entity().downgrade();
+                        let viewport = tabs.scroll.clone();
+                        let actions = [
+                            (
+                                CloseSourceTabs::Current,
+                                self.tr("关闭当前", "Close Tab"),
+                                true,
+                            ),
+                            (
+                                CloseSourceTabs::Others,
+                                self.tr("关闭其他", "Close Other Tabs"),
+                                tabs.paths.len() > 1,
+                            ),
+                            (
+                                CloseSourceTabs::Right,
+                                self.tr("关闭右侧", "Close Tabs to the Right"),
+                                index + 1 < tabs.paths.len(),
+                            ),
+                        ];
+                        let row = div()
                             .flex()
                             .flex_none()
                             .items_center()
@@ -660,11 +758,7 @@ impl Shell {
                             })
                             .when(selected, |tab| tab.bg(palette.subtle))
                             .child(
-                                self.navigation_tooltip(
-                                    self.button(
-                                        SharedString::from(format!("open-source:{path}")),
-                                        "",
-                                    )
+                                self.button(SharedString::from(format!("open-source:{path}")), "")
                                     .h(px(28.0))
                                     .px_2()
                                     .gap(px(5.0))
@@ -698,20 +792,12 @@ impl Shell {
                                     .tab_index(0)
                                     .tab_stop(keyboard)
                                     .focus(|button| button.bg(palette.hover))
-                                    .on_click(cx.listener(
-                                        move |shell, _, _, cx| {
-                                            shell.open_source(&open, cx);
-                                        },
-                                    )),
-                                    path.clone(),
-                                ),
+                                    .on_click(cx.listener(move |shell, _, _, cx| {
+                                        shell.open_source(&open, cx);
+                                    })),
                             )
                             .child(
-                                self.navigation_tooltip(
-                                    self.button(
-                                        SharedString::from(format!("close-source:{path}")),
-                                        "",
-                                    )
+                                self.button(SharedString::from(format!("close-source:{path}")), "")
                                     .w(px(24.0))
                                     .h(px(24.0))
                                     .px_0()
@@ -719,33 +805,47 @@ impl Shell {
                                     .tab_index(0)
                                     .tab_stop(keyboard)
                                     .focus(|button| button.bg(palette.hover))
-                                    .on_click(cx.listener(
-                                        move |shell, _, window, cx| {
-                                            shell.inspector_focus.focus(window);
-                                            let target = close.clone();
-                                            shell.discard_source_edits(
-                                                &close,
-                                                window,
-                                                cx,
-                                                move |shell, cx| {
-                                                    if shell
-                                                        .snapshot
-                                                        .projects
-                                                        .get(shell.project.unwrap_or(usize::MAX))
-                                                        .is_some_and(|project| {
-                                                            project.id == target.project
-                                                        })
-                                                    {
-                                                        shell.files.documents.remove(&target);
-                                                        shell.close_source_tab(&target.path, cx);
+                                    .on_click(cx.listener(move |shell, _, window, cx| {
+                                        shell.close_source_tabs(
+                                            &close,
+                                            CloseSourceTabs::Current,
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            );
+                        let row = row.context_menu(move |menu, window, _| {
+                            if !keyboard || !viewport.bounds().contains(&window.mouse_position()) {
+                                return menu;
+                            }
+                            actions
+                                .into_iter()
+                                .fold(menu, |menu, (action, label, enabled)| {
+                                    let shell = shell.clone();
+                                    let target = menu_target.clone();
+                                    menu.item(
+                                        PopupMenuItem::new(label).disabled(!enabled).on_click(
+                                            move |_, window, cx| {
+                                                window.defer(cx, {
+                                                    let shell = shell.clone();
+                                                    let target = target.clone();
+                                                    move |window, cx| {
+                                                        let _ = shell.update(cx, |shell, cx| {
+                                                            shell.close_source_tabs(
+                                                                &target, action, window, cx,
+                                                            );
+                                                        });
                                                     }
-                                                },
-                                            );
-                                        },
-                                    )),
-                                    format!("关闭 {path}"),
-                                ),
-                            )
+                                                });
+                                            },
+                                        ),
+                                    )
+                                })
+                        });
+                        div()
+                            .id(SharedString::from(format!("source-menu:{path}")))
+                            .flex_none()
+                            .child(row)
                     },
                 ))
                 .into_any_element(),
@@ -1463,6 +1563,51 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_file_tabs_uses_the_clicked_tab_and_preserves_the_active_neighbor() {
+        for (action, expected_paths, expected_active) in [
+            (CloseSourceTabs::Current, &["a", "c", "d"][..], "c"),
+            (CloseSourceTabs::Others, &["b"][..], "b"),
+            (CloseSourceTabs::Right, &["a", "b"][..], "b"),
+        ] {
+            let mut tabs = SourceTabs {
+                paths: ["a", "b", "c", "d"].map(str::to_owned).to_vec(),
+                active: Some(
+                    if matches!(action, CloseSourceTabs::Current) {
+                        "b"
+                    } else {
+                        "c"
+                    }
+                    .into(),
+                ),
+                ..Default::default()
+            };
+            let targets: Vec<_> = tabs.close_targets("b", action).unwrap().cloned().collect();
+            assert!(tabs.remove(&targets.iter().map(String::as_str).collect()));
+            assert_eq!(tabs.paths, expected_paths);
+            assert_eq!(tabs.active.as_deref(), Some(expected_active));
+        }
+        let mut tabs = SourceTabs {
+            paths: vec!["a".into(), "b".into()],
+            active: Some("a".into()),
+            ..Default::default()
+        };
+        assert!(
+            tabs.close_targets("missing", CloseSourceTabs::Current)
+                .is_none()
+        );
+        assert_eq!(
+            tabs.close_targets("b", CloseSourceTabs::Right)
+                .unwrap()
+                .count(),
+            0
+        );
+        assert!(!tabs.remove(&HashSet::from(["b"])));
+        assert_eq!(tabs.active.as_deref(), Some("a"));
+        assert!(tabs.remove(&HashSet::from(["a"])));
+        assert!(tabs.active.is_none());
+    }
 
     #[test]
     fn source_tabs_show_parent_only_for_shared_file_names() {
