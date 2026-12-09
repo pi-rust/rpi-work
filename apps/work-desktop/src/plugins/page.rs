@@ -25,6 +25,14 @@ use crate::{
 const MAX_PLUGIN_INSTALLATIONS: usize = 4;
 static PLUGIN_WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+fn matches_plugin_query(query: &str, fields: &[&str]) -> bool {
+    query.split_whitespace().all(|word| {
+        fields
+            .iter()
+            .any(|field| field.to_lowercase().contains(word))
+    })
+}
+
 #[derive(Default)]
 pub(super) struct Page {
     pub(super) official: bool,
@@ -239,6 +247,19 @@ impl Shell {
         }
     }
 
+    pub(super) fn plugin_refresh_button(
+        &self,
+        label: &str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let page = &self.resource_settings.plugins;
+        let enabled = page.pending.is_none() && page.index_read.is_none();
+        self.catalog_action_button("refresh-plugins", label, "refresh-cw", enabled)
+            .when(enabled, |button| {
+                button.on_click(cx.listener(|shell, _, _, cx| shell.refresh_plugin_page(cx)))
+            })
+    }
+
     pub(super) fn read_plugin_updates(&mut self, cx: &mut Context<Self>) {
         if self.resource_settings.plugins.index.is_none()
             && !self.desktop_plugins.archives.records().is_empty()
@@ -313,6 +334,9 @@ impl Shell {
         if official && page.index.is_none() {
             self.read_official_plugins(cx);
         }
+        self.resource_settings
+            .scroll
+            .set_offset(point(px(0.0), px(0.0)));
         cx.notify();
     }
 
@@ -402,27 +426,25 @@ impl Shell {
 
     pub(super) fn plugin_update_all_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let page = &self.resource_settings.plugins;
-        let enabled = page.pending.is_none()
+        let count = page
+            .index
+            .as_ref()
+            .and_then(|index| index.as_ref().ok())
+            .map_or(0, |index| {
+                self.desktop_plugins
+                    .archives
+                    .records()
+                    .iter()
+                    .filter(|record| index.update_for(record).is_some())
+                    .count()
+            });
+        let enabled = count > 0
+            && page.pending.is_none()
             && page.index_read.is_none()
-            && !self.plugin_install_pending()
-            && page
-                .index
-                .as_ref()
-                .and_then(|index| index.as_ref().ok())
-                .is_some_and(|index| {
-                    self.desktop_plugins
-                        .archives
-                        .records()
-                        .iter()
-                        .any(|record| index.update_for(record).is_some())
-                });
+            && !self.plugin_install_pending();
         self.catalog_action_button(
             "update-all-plugins",
-            if page.batch_progress.is_some() {
-                self.tr("正在更新…", "Updating…")
-            } else {
-                self.tr("全部更新", "Update All")
-            },
+            &self.resource_update_label(page.batch_progress.is_some(), count),
             "arrow-up",
             enabled,
         )
@@ -703,6 +725,22 @@ impl Shell {
         let catalog = &self.desktop_plugins;
         let busy = page.pending.is_some();
         let palette = self.palette;
+        let query = self.resource_search.buffer.text.trim().to_lowercase();
+        let mut records = catalog
+            .archives
+            .records()
+            .iter()
+            .filter(|record| {
+                let manifest = &record.manifest;
+                matches_plugin_query(&query, &[&manifest.name, &manifest.id, &manifest.version])
+            })
+            .peekable();
+        let mut legacy = catalog
+            .legacy()
+            .iter()
+            .filter(|plugin| matches_plugin_query(&query, &[&plugin.name, &plugin.id]))
+            .peekable();
+        let empty = records.peek().is_none() && legacy.peek().is_none();
         div()
             .flex()
             .flex_col()
@@ -727,17 +765,15 @@ impl Shell {
                 self.plugin_preference_error()
                     .map(|error| self.text(error.to_owned(), 13.0, palette.danger)),
             )
-            .when(
-                catalog.archives.records().is_empty() && catalog.legacy().is_empty(),
-                |body| {
-                    body.child(self.text(
-                        self.tr("尚未安装插件。", "No plugins installed."),
-                        13.0,
-                        palette.muted,
-                    ))
-                },
-            )
-            .children(catalog.archives.records().iter().map(|record| {
+            .when(empty, |body| {
+                let message = if query.is_empty() {
+                    self.tr("尚未安装插件。", "No plugins installed.")
+                } else {
+                    self.tr("没有匹配的已安装插件。", "No installed plugins match.")
+                };
+                body.child(self.text(message, 13.0, palette.muted))
+            })
+            .children(records.map(|record| {
                 let manifest = &record.manifest;
                 let compatible = manifest.validate(HOST_VERSION).is_ok();
                 let id = manifest.id.clone();
@@ -1007,7 +1043,7 @@ impl Shell {
                             ),
                     )
             }))
-            .children(catalog.legacy().iter().map(|plugin| {
+            .children(legacy.map(|plugin| {
                 div()
                     .p_3()
                     .rounded(px(8.0))
@@ -1043,73 +1079,74 @@ impl Shell {
             Ok(index) => index,
             Err(error) => return body.child(self.text(error.clone(), 13.0, palette.danger)),
         };
-        body.when(index.catalog.plugins.is_empty(), |body| {
-            body.child(self.text(
-                self.tr("暂无官方插件。", "No official plugins available."),
-                13.0,
-                palette.muted,
-            ))
+        let query = self.resource_search.buffer.text.trim().to_lowercase();
+        let mut entries = index
+            .catalog
+            .plugins
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| matches_plugin_query(&query, &[&entry.id, &entry.version]))
+            .peekable();
+        body.when(entries.peek().is_none(), |body| {
+            let message = if query.is_empty() {
+                self.tr("暂无官方插件。", "No official plugins available.")
+            } else {
+                self.tr("没有匹配的官方插件。", "No official plugins match.")
+            };
+            body.child(self.text(message, 13.0, palette.muted))
         })
-        .children(
-            index
-                .catalog
-                .plugins
+        .children(entries.map(|(position, entry)| {
+            let installed = self
+                .desktop_plugins
+                .archives
+                .records()
                 .iter()
-                .enumerate()
-                .map(|(position, entry)| {
-                    let installed = self
-                        .desktop_plugins
-                        .archives
-                        .records()
-                        .iter()
-                        .find(|record| record.manifest.id == entry.id);
-                    let exact = installed.is_some_and(|record| record.sha256 == entry.sha256);
-                    let update = installed.is_some_and(|record| index.is_update(record, entry));
-                    let operation = page.installation(&entry.sha256);
-                    let progress =
-                        operation
-                            .filter(|job| !exact || job.task.is_some())
-                            .map(|job| {
-                                self.plugin_stage_button(
-                                    job,
-                                    cx.listener(move |shell, _, _, cx| {
-                                        shell.preview_official_plugin(position, cx);
-                                    }),
-                                )
-                            });
-                    let download = page
-                        .download
-                        .as_ref()
-                        .filter(|job| job.sha256 == entry.sha256);
-                    let action = (!exact && operation.is_none() && download.is_none()).then(|| {
-                        let can_open = page.pending.is_none();
-                        self.catalog_action_button(
-                            ("preview-official-plugin", position),
-                            if update {
-                                self.tr("更新", "Update")
-                            } else {
-                                self.tr("安装", "Install")
-                            },
-                            if update { "arrow-up" } else { "plus" },
-                            can_open,
-                        )
-                        .when(can_open, |button| {
-                            button.on_click(cx.listener(move |shell, _, _, cx| {
-                                shell.preview_official_plugin(position, cx);
-                            }))
-                        })
-                    });
-                    self.catalog_card(
-                        &entry.id,
-                        &entry.version,
-                        installed.map(|record| record.manifest.version.as_str()),
-                        progress.or(action).map(IntoElement::into_any_element),
+                .find(|record| record.manifest.id == entry.id);
+            let exact = installed.is_some_and(|record| record.sha256 == entry.sha256);
+            let update = installed.is_some_and(|record| index.is_update(record, entry));
+            let operation = page.installation(&entry.sha256);
+            let progress = operation
+                .filter(|job| !exact || job.task.is_some())
+                .map(|job| {
+                    self.plugin_stage_button(
+                        job,
+                        cx.listener(move |shell, _, _, cx| {
+                            shell.preview_official_plugin(position, cx);
+                        }),
                     )
-                    .when_some(download, |card, job| {
-                        card.child(self.plugin_download_controls(job, cx))
-                    })
-                }),
-        )
+                });
+            let download = page
+                .download
+                .as_ref()
+                .filter(|job| job.sha256 == entry.sha256);
+            let action = (!exact && operation.is_none() && download.is_none()).then(|| {
+                let can_open = page.pending.is_none();
+                self.catalog_action_button(
+                    ("preview-official-plugin", position),
+                    if update {
+                        self.tr("更新", "Update")
+                    } else {
+                        self.tr("安装", "Install")
+                    },
+                    if update { "arrow-up" } else { "plus" },
+                    can_open,
+                )
+                .when(can_open, |button| {
+                    button.on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.preview_official_plugin(position, cx);
+                    }))
+                })
+            });
+            self.catalog_card(
+                &entry.id,
+                &entry.version,
+                installed.map(|record| record.manifest.version.as_str()),
+                progress.or(action).map(IntoElement::into_any_element),
+            )
+            .when_some(download, |card, job| {
+                card.child(self.plugin_download_controls(job, cx))
+            })
+        }))
     }
 
     fn preview_official_plugin(&mut self, position: usize, cx: &mut Context<Self>) {

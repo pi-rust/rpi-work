@@ -147,9 +147,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.set_portal_mode(online, cx);
-        if self.resource_tab != Some(ResourceTab::Plugins) {
-            self.resource_search.focus.focus(window);
-        }
+        self.resource_search.focus.focus(window);
     }
 
     pub(super) fn set_portal_mode(&mut self, online: bool, cx: &mut Context<Self>) {
@@ -230,7 +228,8 @@ impl Shell {
     }
 
     pub(crate) fn search_portal(&mut self, cx: &mut Context<Self>) {
-        if !self.portal_open()
+        if self.resource_tab == Some(ResourceTab::Plugins)
+            || !self.portal_open()
             || self.resource_settings.portal.form.is_some()
             || !self.resource_search.buffer.is_committed()
         {
@@ -425,17 +424,15 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let busy = self.resource_batch(tab).is_some_and(BatchUpdate::running);
-        let enabled = self.resource_management_target().is_some_and(|target| {
-            !self.portal_install_pending_on(&target.node)
-                && self.resource_batch_updates(tab, &target).next().is_some()
-        });
+        let target = self.resource_management_target();
+        let count = target
+            .as_ref()
+            .map_or(0, |target| self.resource_batch_updates(tab, target).count());
+        let enabled =
+            count > 0 && target.is_some_and(|target| !self.portal_install_pending_on(&target.node));
         self.catalog_action_button(
             "update-all-resources",
-            if busy {
-                self.tr("正在更新…", "Updating…")
-            } else {
-                self.tr("全部更新", "Update All")
-            },
+            &self.resource_update_label(busy, count),
             "arrow-up",
             enabled,
         )

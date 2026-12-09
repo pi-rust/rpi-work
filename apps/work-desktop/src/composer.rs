@@ -19,6 +19,7 @@ const COMPOSER_CONTEXT: &str = "WorkbenchComposer";
 use super::{
     Shell,
     provider_settings::{DefinitionField, ProviderSearch},
+    resource_settings::ResourceTab,
 };
 
 gpui::actions!(workbench, [CompleteComposer]);
@@ -1345,7 +1346,9 @@ impl Element for InputElement {
                 shell
                     .resource_install_field_label()
                     .unwrap_or_else(|| {
-                        if shell.portal_open() {
+                        if shell.resource_tab == Some(ResourceTab::Plugins) {
+                            shell.tr("搜索插件", "Search plugins")
+                        } else if shell.portal_open() {
                             shell.tr("搜索官网目录", "Search the portal catalog")
                         } else {
                             shell.tr("搜索资源", "Search resources")

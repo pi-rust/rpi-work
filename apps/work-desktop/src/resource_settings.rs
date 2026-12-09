@@ -629,6 +629,18 @@ impl Shell {
             )
     }
 
+    fn resource_update_label(&self, updating: bool, count: usize) -> String {
+        if updating {
+            return self.tr("正在更新…", "Updating…").into();
+        }
+        let label = self.tr("更新已安装", "Update Installed");
+        if count == 0 {
+            label.into()
+        } else {
+            format!("{label} ({count})")
+        }
+    }
+
     fn resource_confirm_button(
         &self,
         id: impl Into<gpui::ElementId>,
@@ -774,7 +786,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Div {
         let palette = self.palette;
-        let online = self.portal_open();
+        let plugins = tab == ResourceTab::Plugins;
+        let online = if plugins {
+            self.resource_settings.plugins.official
+        } else {
+            self.portal_open()
+        };
         let kinds = self.resource_segments(
             [
                 (ResourceTab::Packages, "Packages"),
@@ -795,48 +812,6 @@ impl Shell {
                     }))
             }),
         );
-        if tab == ResourceTab::Plugins {
-            let stacked = width < 710.0;
-            let page = &self.resource_settings.plugins;
-            let sources = self.resource_segments(
-                [
-                    ("plugin-installed", self.tr("已安装", "Installed"), false),
-                    ("plugin-official", self.tr("官方", "Official"), true),
-                ]
-                .map(|(id, label, official)| {
-                    self.resource_segment(id, label, page.official == official)
-                        .on_click(cx.listener(move |shell, _, _, cx| {
-                            shell.select_plugin_source(official, cx);
-                        }))
-                }),
-            );
-            let label = self.tr("刷新", "Refresh");
-            let refresh = self
-                .button_frame("refresh-plugins")
-                .size(px(34.0))
-                .justify_center()
-                .tab_index(0)
-                .child(icon("refresh-cw", 16.0, palette.muted))
-                .on_click(cx.listener(|shell, _, _, cx| shell.refresh_plugin_page(cx)));
-            return div()
-                .flex()
-                .items_start()
-                .gap_2()
-                .mb_2()
-                .when(stacked, |toolbar| toolbar.flex_col())
-                .when(!stacked, |toolbar| toolbar.justify_between())
-                .child(kinds)
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(sources)
-                        .child(self.navigation_tooltip(refresh, label))
-                        .child(self.plugin_update_all_button(cx)),
-                );
-        }
         let sources = self.resource_segments(
             [
                 ("online", self.tr("官网目录", "Online Catalog"), true),
@@ -845,12 +820,31 @@ impl Shell {
             .map(|(id, label, show_online)| {
                 self.resource_segment(id, label, online == show_online)
                     .on_click(cx.listener(move |shell, _, window, cx| {
-                        if shell.portal_open() != show_online {
+                        if plugins {
+                            shell.select_plugin_source(show_online, cx);
+                        } else if shell.portal_open() != show_online {
                             shell.switch_portal_tab(show_online, window, cx);
                         }
                     }))
             }),
         );
+        let refresh_label = if online {
+            self.tr("刷新目录", "Refresh Catalog")
+        } else {
+            self.tr("刷新已安装", "Refresh Installed")
+        };
+        let refresh = if plugins {
+            Some(self.plugin_refresh_button(refresh_label, cx))
+        } else {
+            self.node
+                .as_ref()
+                .map(|_| self.resource_refresh(refresh_label, cx))
+        };
+        let update = if plugins {
+            self.plugin_update_all_button(cx)
+        } else {
+            self.resource_update_all_button(tab, cx)
+        };
         let search = div()
             .flex()
             .items_center()
@@ -867,36 +861,27 @@ impl Shell {
             .rounded(px(7.0))
             .child(icon("search", 14.0, palette.muted))
             .child(self.resource_search_input(cx))
-            .child(
-                self.button("search-resources", self.tr("搜索", "Search"))
-                    .h(px(26.0))
-                    .tab_index(0)
-                    .focus(|button| button.bg(palette.hover))
-                    .on_click(cx.listener(|shell, _, window, cx| {
-                        shell.resource_search.focus.focus(window);
-                        shell.search_portal(cx);
-                    })),
-            );
+            .when(!plugins && online, |search| {
+                search.child(
+                    self.button("search-resources", self.tr("搜索", "Search"))
+                        .h(px(26.0))
+                        .tab_index(0)
+                        .focus(|button| button.bg(palette.hover))
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.resource_search.focus.focus(window);
+                            shell.search_portal(cx);
+                        })),
+                )
+            });
         let stacked = width < 960.0;
         let narrow = width < 640.0;
-        let filters = div()
+        let actions = div()
             .flex()
-            .when(narrow, |filters| filters.w_full().flex_wrap())
+            .flex_none()
             .items_center()
             .gap_2()
-            .child(sources)
-            .when(self.node.is_some(), |row| {
-                row.child(
-                    self.navigation_tooltip(
-                        self.resource_refresh("", cx)
-                            .size(px(34.0))
-                            .px_0()
-                            .child(icon("refresh-cw", 16.0, palette.muted)),
-                        self.tr("刷新资源目录", "Refresh Resource Catalog"),
-                    ),
-                )
-            })
-            .child(self.resource_update_all_button(tab, cx));
+            .children(refresh)
+            .child(update);
         div()
             .flex()
             .gap_2()
@@ -911,8 +896,9 @@ impl Shell {
                     .when(stacked, |controls| controls.w_full())
                     .when(narrow, |controls| controls.flex_col().items_start())
                     .when(!narrow, |controls| controls.items_center())
-                    .child(filters.flex_none())
-                    .child(search.when(!narrow, |search| search.w(px(216.0)).flex_none())),
+                    .child(sources)
+                    .child(search.when(!narrow, |search| search.w(px(216.0)).flex_none()))
+                    .child(actions),
             )
     }
 
@@ -1203,12 +1189,7 @@ impl Shell {
     }
 
     fn resource_refresh(&self, label: &str, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let palette = self.palette;
-        self.button("refresh-native-catalog", label)
-            .border_1()
-            .border_color(palette.line)
-            .tab_index(0)
-            .focus(|button| button.bg(palette.hover))
+        self.catalog_action_button("refresh-native-catalog", label, "refresh-cw", true)
             .when(
                 self.resource_settings.pending.is_some() || self.portal_read_pending(),
                 |button| button.opacity(0.6),
