@@ -286,6 +286,7 @@ fn public_text_allowlist_and_image_tool_results_are_unchanged() {
         tool_id,
         content,
         mode,
+        ..
     } = event
     else {
         panic!("expected tool output")
@@ -293,6 +294,67 @@ fn public_text_allowlist_and_image_tool_results_are_unchanged() {
     assert_eq!(tool_id, "t");
     assert_eq!(mode, OutputMode::Snapshot);
     assert_eq!(serde_json::from_str::<Value>(&content).unwrap(), result);
+}
+
+#[test]
+fn delegation_estimate_survives_replay_without_becoming_tool_text() {
+    use work_core::{Event, MessageBlock, RunProjection};
+
+    let mut run = RunProjection::new("session");
+    let apply = |run: &mut RunProjection, kind: &str, data: Value, seq: u64| {
+        run.apply(Event {
+            id: seq.to_string(),
+            seq: Some(seq),
+            kind: normalize_event(kind, &data).unwrap(),
+        });
+    };
+    for (seq, id, name) in [
+        (1, "delegate", "functions.delegate_task"),
+        (2, "other", "read"),
+    ] {
+        apply(
+            &mut run,
+            "tool_execution_start",
+            json!({"toolCallId":id,"toolName":name}),
+            seq,
+        );
+    }
+    for (seq, id, progress) in [
+        (3, "delegate", 65),
+        (4, "other", 20),
+        (5, "delegate", 100),
+        (2, "delegate", 4),
+    ] {
+        apply(
+            &mut run,
+            "tool_execution_update",
+            json!({"toolCallId":id,"partialResult":{
+                "content":[{"type":"text","text":"Observed text"}],
+                "details":{"kind":"rpi-delegation-progress","progressPercent":progress}
+            }}),
+            seq,
+        );
+    }
+    assert_eq!(run.estimated_tool_progress_percent("delegate"), Some(65));
+    assert_eq!(
+        run.display_snapshot()
+            .estimated_tool_progress_percent("delegate"),
+        Some(65)
+    );
+    assert_eq!(run.estimated_tool_progress_percent("other"), None);
+    assert!(
+        matches!(&run.blocks[0], MessageBlock::ToolCall { output, .. } if output == "Observed text")
+    );
+    apply(
+        &mut run,
+        "tool_execution_end",
+        json!({"toolCallId":"delegate","result":"complete"}),
+        6,
+    );
+    assert_eq!(run.estimated_tool_progress_percent("delegate"), None);
+    assert!(
+        matches!(&run.blocks[0], MessageBlock::ToolCall { output, .. } if output == "complete")
+    );
 }
 
 #[test]

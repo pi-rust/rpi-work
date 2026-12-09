@@ -1,0 +1,939 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WorkrPi · 工作台原型</title>
+<style>
+:root {
+  color-scheme: light;
+  --canvas: #ffffff; --paper: #ffffff; --side: #fafafa; --soft: #f2f2f2; --chrome: #f0f0f0;
+  --ink: #202020; --body: #2b2b2b; --muted: #626262; --line: #e3e3e3;
+  --accent: #262626; --accent-hover: #414141; --accent-on: #ffffff;
+  --tint: #eaeaea; --tint-line: #d8d8d8;
+  --added: #2d694d; --added-bg: #edf8ef; --removed: #a03c35; --removed-bg: #fff0f0;
+  --focus: #6b6b6b; --shadow: 0 3px 6px #0000000a, 0 14px 30px #0000000b;
+  --font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #202020; --paper: #242424; --side: #1b1b1b; --soft: #2c2c2c; --chrome: #191919;
+  --ink: #f1f1f1; --body: #e1e1e1; --muted: #b5b5b5; --line: #373737;
+  --accent: #efefef; --accent-hover: #ffffff; --accent-on: #202020;
+  --tint: #353535; --tint-line: #505050;
+  --added: #adcfb7; --added-bg: #263c2d; --removed: #f1b5ae; --removed-bg: #412c2c;
+  --focus: #a5a5a5; --shadow: 0 4px 12px #00000030, 0 14px 32px #00000020;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--canvas); color: var(--ink); font: 14px/1.5 var(--font); }
+button, textarea, input, select { font: inherit; color: inherit; }
+button { border: 0; background: transparent; cursor: pointer; }
+button, select { transition: background-color 160ms, color 160ms, border-color 160ms; }
+button:disabled { cursor: default; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+button:focus:not(:focus-visible) { outline: none; }
+h1, h2, h3, p, pre { margin: 0; }
+code, kbd, .mono { font-family: var(--mono); }
+.icon { display: inline-flex; width: 16px; height: 16px; flex: none; vertical-align: -3px; }
+.icon svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+.icon.small { width: 13px; height: 13px; }
+.muted { color: var(--muted); }
+.ellipsis { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row { display: flex; align-items: center; gap: 8px; }
+.icon-button { display: inline-grid; width: 34px; height: 34px; flex: none; place-items: center; border-radius: 7px; color: var(--muted); }
+.icon-button:hover, .quiet:hover { background: var(--soft); color: var(--ink); }
+.icon-button[aria-pressed="true"] { color: var(--accent); background: var(--tint); }
+.quiet { display: inline-flex; gap: 7px; align-items: center; justify-content: center; min-height: 34px; padding: 0 10px; border-radius: 7px; color: var(--muted); }
+.outline { border: 1px solid var(--line); background: var(--paper); }
+.primary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 36px; padding: 0 13px; border-radius: 8px; background: var(--accent); color: var(--accent-on); font-weight: 650; }
+.primary:hover { background: var(--accent-hover); }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--added); flex: none; }
+#app { --top-height: 46px; --sidebar-width: 275px; display: grid; grid-template: 'header header header' var(--top-height) 'rail sidebar workspace' minmax(0, 1fr) / 42px var(--sidebar-width) minmax(0, 1fr); height: 100vh; height: 100dvh; overflow: hidden; }
+.rail { grid-area: rail; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 9px 3px; background: var(--chrome); border-right: 1px solid var(--line); }
+.rail .icon-button { width: 32px; height: 32px; }
+.rail .rail-settings { margin-top: auto; }
+.sidebar { grid-area: sidebar; position: relative; z-index: 5; display: flex; flex-direction: column; min-height: 0; color: var(--ink); background: var(--side); border-right: 1px solid var(--line); }
+.brand { display: flex; height: 48px; flex: none; align-items: center; justify-content: space-between; padding: 0 11px 0 15px; }
+.brand-name { font-size: 16px; letter-spacing: -.3px; font-weight: 650; }
+.mark { width: 25px; height: 25px; border-radius: 6px; display: inline-grid; place-items: center; flex: none; background: #fff; }
+.mark img { width: 21px; height: 21px; object-fit: contain; }
+.sidebar .nav-row:hover, .sidebar .node-btn:hover { color: var(--ink); background: var(--soft); }
+.new { margin: 2px 13px 0; min-height: 37px; padding: 0 9px; border-radius: 7px; display: flex; align-items: center; gap: 8px; color: var(--ink); font-weight: 600; text-align: left; background: var(--paper); border: 1px solid var(--line); }
+.new:hover { background: var(--soft); border-color: var(--tint-line); }
+.new kbd { color: var(--muted); margin-left: auto; padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px; font-size: 11px; white-space: nowrap; }
+.nav-body { flex: 1; min-height: 0; overflow: auto; padding: 11px 11px; }
+.nav-section { margin: 6px 0 13px; }
+.nav-section + .nav-section { border-top: 1px solid var(--line); padding-top: 10px; }
+.nav-heading { display: flex; justify-content: space-between; align-items: center; padding: 0 4px; color: var(--muted); }
+.nav-heading button:first-child { display: flex; align-items: center; gap: 5px; border-radius: 5px; min-height: 29px; font-size: 12px; font-weight: 620; }
+.nav-heading .icon-button { width: 28px; height: 28px; }
+.nav-row { position: relative; width: 100%; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 32px; text-align: left; border-radius: 6px; padding: 0 8px; font-size: 13px; color: var(--ink); }
+.nav-row .icon { color: var(--muted); }
+.node-row { color: var(--muted); min-height: 31px; padding-left: 13px; }
+.project-row { padding-left: 25px; font-weight: 600; }
+.session-list { position: relative; padding-left: 34px; }
+.session-list::before { content: ""; position: absolute; left: 29px; top: 4px; bottom: 6px; width: 1px; background: var(--line); }
+.session-list .nav-row { color: var(--muted); }
+.session-list .nav-row[aria-current="page"], .recent-list .nav-row[aria-current="page"] { color: var(--ink); background: var(--tint); font-weight: 600; }
+.nav-row[aria-current="page"]::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 2px; border-radius: 8px; background: var(--ink); }
+.recent-list .nav-row { color: var(--muted); padding-left: 10px; }
+.sidebar-foot { border-top: 1px solid var(--line); margin: 0 13px; padding: 8px 0; }
+.sidebar-foot .nav-row.is-selected { background: var(--tint); }
+.sidebar-foot .nav-row { display: none; }
+.node-btn { display: flex; align-items: center; gap: 9px; padding: 7px 8px; width: 100%; border-radius: 7px; color: var(--muted); text-align: left; }
+.node-btn .icon { margin-left: auto; }
+.workspace { grid-area: workspace; display: grid; grid-template-rows: minmax(0, 1fr) 29px; min-width: 0; min-height: 0; }
+.topbar { grid-area: header; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr); align-items: center; gap: 8px; min-width: 0; padding: 0 9px; border-bottom: 1px solid var(--line); background: var(--chrome); }
+.crumbs { min-width: 0; }
+.crumbs .label { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.topbar h1 { font-size: 14px; font-weight: 630; text-align: center; }
+.top-actions { justify-self: end; gap: 3px; }
+.top-actions .separator { width: 1px; height: 18px; background: var(--line); margin: 0 4px; }
+#app.nav-closed { --sidebar-width: 0px; }
+#app.nav-closed .sidebar { visibility: hidden; }
+.main { display: grid; grid-template-columns: minmax(0, 1fr) 416px; min-height: 0; position: relative; }
+.main.inspector-closed { grid-template-columns: minmax(0, 1fr); }
+.conversation { min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+.transcript { min-height: 0; overflow: auto; scrollbar-width: thin; }
+.reading { max-width: var(--reading-width, 718px); margin-inline: auto; width: calc(100% - 64px); }
+.messages { padding: 35px 0 24px; }
+.user-message { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; margin: 0 0 28px; }
+.user-message + .user-message { margin-top: 22px; }
+.user-message p { max-width: min(85%, 475px); padding: 12px 15px; border-radius: 16px; background: var(--soft); color: var(--ink); font-size: var(--message-size, 15px); line-height: 1.65; overflow-wrap: anywhere; white-space: pre-wrap; }
+.timestamp { color: var(--muted); font: 11px var(--mono); }
+.activity { border: 1px solid var(--line); background: var(--side); border-radius: 8px; margin-bottom: 22px; }
+.activity summary { display: flex; align-items: center; padding: 0 11px; gap: 8px; min-height: 39px; cursor: pointer; list-style: none; border-radius: 8px; }
+.activity summary::-webkit-details-marker { display: none; }
+.activity summary:hover { background: var(--soft); }
+.activity summary .passed { margin-left: auto; }
+.activity[open] summary .fold { transform: rotate(90deg); }
+.activity strong { font-size: 12px; font-weight: 650; }
+.activity ul { margin: 0; border-top: 1px solid var(--line); padding: 8px 14px 10px 32px; color: var(--muted); font-size: 12px; }
+.activity li + li { margin-top: 4px; }
+.activity code { overflow-wrap: anywhere; }
+.passed { color: var(--added); }
+.answer h2 { font-size: clamp(21px, 1.9vw, 26px); font-weight: 700; line-height: 1.3; letter-spacing: -.035em; margin-bottom: 10px; }
+.answer > p { color: var(--body); font-size: var(--message-size, 15px); line-height: 1.75; }
+.answer-points { list-style: none; padding: 0; margin: 12px 0 0; }
+.answer-points li { display: grid; grid-template-columns: 17px minmax(0, 1fr); gap: 8px; padding: 5px 0; line-height: 1.65; color: var(--body); }
+.answer-points .icon { color: var(--muted); margin-top: 3px; }
+.answer-points strong { font-weight: 680; margin-right: 8px; color: var(--ink); }
+.message-tools { margin-top: 8px; display: flex; gap: 1px; }
+.message-tools .icon-button { width: 32px; height: 30px; }
+.composer-area { min-width: 0; padding: 9px 0 13px; background: var(--canvas); }
+.composer { border: 1px solid var(--tint-line); border-radius: 20px; background: var(--paper); padding: 8px 9px; box-shadow: 0 2px 6px #00000009; }
+.composer:focus-within { border-color: var(--focus); }
+.composer textarea { display: block; width: 100%; min-height: 48px; height: 48px; resize: vertical; max-height: 160px; padding: 7px 8px 4px; border: 0; background: transparent; outline: 0; }
+.composer textarea::placeholder { color: var(--muted); }
+.composer .send { width: 34px; min-height: 34px; padding: 0; margin-left: auto; border-radius: 50%; }
+.send:disabled { color: var(--muted); background: var(--soft); }
+.composer-tools { gap: 4px; }
+.composer-tools .quiet { min-width: 0; }
+.composer-footer { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; color: var(--muted); font-size: 11px; padding: 0 2px; gap: 8px; }
+.composer-footer .quiet { font-size: inherit; min-height: 24px; padding: 0 5px; }
+.composer-ref { min-height: 0; display: flex; flex-wrap: wrap; gap: 5px; padding-inline: 5px; }
+.composer-ref button { font: 11px var(--mono); background: var(--tint); color: var(--accent); border-radius: 5px; padding: 5px 7px; }
+.empty-chat { padding: 85px 0 28px; display: grid; justify-items: center; text-align: center; gap: 12px; }
+.empty-chat .mark { width: 48px; height: 48px; border-radius: 14px; box-shadow: var(--shadow); }
+.empty-chat .mark img { width: 32px; height: 32px; }
+.empty-chat h2 { font-size: 28px; line-height: 1.3; }
+.inspector { z-index: 2; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); color: var(--ink); background: var(--canvas); border-left: 1px solid var(--line); }
+.inspector-top { display: flex; align-items: center; justify-content: space-between; padding: 0 11px 0 14px; min-height: 44px; border-bottom: 1px solid var(--line); }
+.tabbar { display: flex; align-items: center; gap: 5px; }
+.tab { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 8px; border-radius: 6px; color: var(--muted); font-size: 13px; }
+.tab:hover { color: var(--ink); background: var(--soft); }
+.tab[aria-selected="true"] { color: var(--ink); background: var(--tint); font-weight: 630; }
+.inspector-scroll { min-height: 0; overflow: auto; scrollbar-width: thin; padding: 19px 16px 20px; }
+.inspect-summary { display: flex; justify-content: space-between; align-items: baseline; gap: 5px; margin-bottom: 9px; }
+.inspect-summary h2 { font-size: 18px; letter-spacing: -.025em; font-weight: 700; }
+.stat { font: 11px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.minus { color: var(--removed); }
+.stats { display: inline-flex; gap: 7px; }
+.file-list { display: grid; gap: 3px; margin: 8px -3px 15px; }
+.file-btn { display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 8px; text-align: left; border: 1px solid transparent; padding: 7px 8px; border-radius: 8px; min-height: 39px; }
+.file-btn .row { min-width: 0; }
+.file-btn .icon { color: var(--muted); }
+.file-btn .file-name { font-family: var(--mono); font-size: 12px; }
+.file-btn:hover { background: var(--soft); }
+.file-btn[aria-pressed="true"] { border-color: var(--tint-line); background: var(--tint); }
+.file-btn[aria-pressed="true"] .icon { color: var(--accent); }
+.patch { display: grid; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); min-width: 0; }
+.patch-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 5px 5px 5px 9px; border-bottom: 1px solid var(--line); border-radius: 8px 8px 0 0; background: var(--side); }
+.patch-path { font: 11px var(--mono); color: var(--muted); }
+.patch-head .icon-button { width: 29px; height: 29px; }
+.patch-scroll { overflow: auto; scrollbar-width: thin; padding-bottom: 6px; }
+.patch-lines { min-width: max-content; padding-top: 3px; font: 12px/1.9 var(--mono); }
+.patch-line { display: grid; grid-template-columns: 24px 25px 13px 1fr 25px; padding-right: 4px; align-items: center; min-height: 23px; }
+.patch-line span:first-child, .patch-line span:nth-child(2) { color: var(--muted); text-align: right; font-size: 10px; padding-right: 5px; user-select: none; }
+.patch-line code { white-space: pre; }
+.patch-line.added { background: var(--added-bg); color: var(--added); }
+.patch-line.removed { background: var(--removed-bg); color: var(--removed); }
+.patch-line .line-add { opacity: 0; width: 23px; color: var(--accent); }
+.patch-line:hover .line-add, .line-add:focus-visible { opacity: 1; }
+@media (hover: none) { .patch-line .line-add { opacity: 1; } }
+.hunk { padding: 3px 8px; margin-bottom: 5px; color: var(--muted); background: var(--soft); font-size: 10px; }
+.inspect-actions { display: flex; align-items: center; justify-content: space-between; gap: 5px; flex-wrap: wrap; padding-top: 14px; }
+.inspect-actions .quiet, .inspect-actions .primary { font-size: 12px; }
+.inspect-actions .primary { min-height: 34px; }
+.file-tree { display: grid; gap: 4px; margin: 10px 0 14px; }
+.tree-child { padding-left: 22px; }
+.statusbar { display: flex; align-items: center; justify-content: space-between; gap: 9px; min-width: 0; padding: 0 18px; color: var(--muted); background: var(--side); font-size: 11px; border-top: 1px solid var(--line); }
+.statusbar .row { min-width: 0; }
+.statusbar .row:last-child { flex: none; }
+.statusbar .dot { background: var(--muted); width: 5px; height: 5px; }
+.statusbar .mark-status { padding-left: 10px; border-left: 1px solid var(--line); }
+.settings { min-height: 0; overflow: auto; }
+.settings-inner { max-width: 1020px; margin: 0 auto; padding: 47px 43px; display: grid; grid-template-columns: 152px minmax(0, 1fr); gap: 37px; }
+.settings-nav { display: grid; align-content: start; gap: 4px; }
+.settings-nav h2 { margin: 0 0 11px 10px; font-size: 12px; color: var(--muted); }
+.settings-nav button { justify-content: flex-start; color: var(--ink); }
+.settings-nav button[aria-pressed="true"] { background: var(--tint); color: var(--accent); font-weight: 650; }
+.setting-content { min-width: 0; }
+.setting-content h2 { font-size: 32px; font-weight: 720; line-height: 1.15; letter-spacing: -.035em; margin-bottom: 8px; }
+.setting-content > p { color: var(--muted); }
+.setting-content h3 { margin: 29px 0 10px; font-size: 14px; }
+.theme-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.theme-tile { min-width: 0; background: var(--paper); text-align: left; padding: 8px; border: 1px solid var(--line); border-radius: 10px; }
+.theme-tile:hover { background: var(--soft); }
+.theme-tile[aria-pressed="true"] { border-color: var(--focus); box-shadow: inset 0 0 0 1px var(--focus); }
+.theme-tile .row { margin: 7px 1px 1px; font-size: 13px; font-weight: 650; }
+.mini { --mini-lines: #c1c1c1; display: block; position: relative; background: #ffffff; height: clamp(42px, 7vw, 87px); border: 1px solid #d4d4d4; border-radius: 5px; overflow: hidden; }
+.mini::before { content: ""; width: 26%; background: #eeeeee; border-right: 1px solid #d4d4d4; position: absolute; inset: 0 auto 0 0; }
+.mini::after { content: ""; position: absolute; inset: 21% 11% auto 36%; height: 53%; background: linear-gradient(#8d8d8d 0 0) 0 0/55% 3px, linear-gradient(var(--mini-lines) 0 0) 0 38%/97% 2px, linear-gradient(var(--mini-lines) 0 0) 0 65%/75% 2px, linear-gradient(var(--mini-lines) 0 0) 0 92%/82% 2px; background-repeat: no-repeat; }
+.mini.dark { --mini-lines: #6e6e6e; border-color: #535353; background: #282828; }
+.mini.dark::before { background: #191919; border-color: #535353; }
+.mini.system { background: linear-gradient(118deg, #fff 57%, #282828 57%); }
+.setting-rows { border-block: 1px solid var(--line); }
+.setting-row { min-height: 67px; display: flex; justify-content: space-between; align-items: center; gap: 11px; padding: 8px 1px; }
+.setting-row + .setting-row { border-top: 1px solid var(--line); }
+.setting-row strong { display: block; font-size: 13px; }
+.setting-row small { color: var(--muted); }
+select, .field { border: 1px solid var(--line); border-radius: 7px; background: var(--paper); padding: 6px 8px; font-size: 13px; }
+select { cursor: pointer; }
+.overlay-scrim { position: absolute; inset: 0; z-index: 3; background: #00000045; opacity: 0; pointer-events: none; }
+dialog { border: 1px solid var(--line); border-radius: 13px; box-shadow: var(--shadow); background: var(--paper); color: var(--ink); width: min(100% - 30px, 470px); padding: 15px; }
+dialog::backdrop { background: #00000065; }
+.dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.dialog-head h2 { font-size: 17px; }
+.dialog-body { display: grid; gap: 6px; }
+.dialog-body .quiet { width: 100%; justify-content: flex-start; color: var(--ink); }
+.dialog-body .field { width: 100%; margin-bottom: 6px; }
+.dialog-body .dialog-note { font-size: 12px; color: var(--muted); padding: 5px; }
+.toast { position: fixed; z-index: 9; right: 20px; bottom: 47px; background: var(--ink); color: var(--canvas); padding: 9px 13px; border-radius: 8px; box-shadow: var(--shadow); }
+@media (max-height: 820px) {
+  .messages { padding-top: 18px; }
+  .user-message { margin-bottom: 20px; }
+  .activity { margin-bottom: 15px; }
+  .answer-points { margin-top: 12px; }
+  .answer-points li { padding: 8px 0; }
+}
+@media (max-width: 1180px) {
+  #app { --sidebar-width: 218px; }
+  .main { grid-template-columns: minmax(0, 1fr) 327px; }
+  .reading { width: calc(100% - 50px); }
+}
+@media (max-width: 1000px) {
+  .main:not(.inspector-closed) { grid-template-columns: minmax(0, 1fr); }
+  .inspector { position: absolute; right: 0; top: 0; bottom: 0; width: min(375px, calc(100% - 20px)); box-shadow: var(--shadow); z-index: 4; }
+  .main:not(.inspector-closed) .overlay-scrim { opacity: 1; pointer-events: auto; }
+}
+@media (max-width: 760px) {
+  #app { --top-height: 49px; grid-template: 'header' var(--top-height) 'workspace' minmax(0, 1fr) / minmax(0, 1fr); }
+  .rail { display: none; }
+  .sidebar { position: fixed; inset: var(--top-height) auto 0 0; width: min(268px, calc(100% - 35px)); box-shadow: var(--shadow); }
+  .nav-scrim { position: fixed; inset: var(--top-height) 0 0; z-index: 4; background: #00000055; }
+  .sidebar-foot .nav-row { display: flex; }
+  .topbar { grid-template-columns: auto minmax(0, 1fr) auto; padding: 0 7px; gap: 4px; }
+  .top-actions { gap: 1px; }
+  .top-actions .separator, .crumbs .project-crumb { display: none; }
+  .crumbs { gap: 4px; }
+  .reading { width: calc(100% - 32px); }
+  .messages { padding-top: 16px; }
+  .settings-inner { padding: 24px 16px; grid-template-columns: minmax(0, 1fr); gap: 19px; }
+  .settings-nav { display: flex; flex-wrap: wrap; }
+  .settings-nav h2 { display: none; }
+  .topbar .icon-button { width: 38px; height: 40px; }
+  .composer-tools .quiet { min-height: 40px; padding: 0 5px; }
+  .composer .send { min-height: 40px; width: 40px; }
+  .sidebar .nav-row { min-height: 42px; }
+}
+@media (max-width: 390px) {
+  .composer-tools .effort-icon, .statusbar .mark-status { display: none; }
+  .answer-points li { font-size: 13px; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
+</style>
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <div class="row crumbs">
+      <button class="icon-button" id="nav-toggle" data-action="nav" aria-controls="navigation" aria-expanded="true" aria-label="收起导航" title="收起导航"><i data-icon="panel-left"></i></button>
+      <button class="icon-button" data-action="search" aria-label="搜索会话" title="搜索会话 · ⌘ K"><i data-icon="search"></i></button>
+      <i class="project-crumb muted" data-icon="folder"></i><span class="label project-crumb mono ellipsis" id="current-project">rpi-work</span>
+    </div>
+    <h1 class="ellipsis" id="current-title">打磨工作台界面</h1>
+    <div class="row top-actions">
+      <button class="icon-button" id="theme-toggle" data-action="theme" aria-label="切换深色" title="切换深色"><i data-icon="moon"></i></button>
+      <span class="separator"></span>
+      <button class="icon-button" id="inspector-toggle" data-action="inspector" aria-label="切换审阅面板" title="切换审阅面板" aria-pressed="true"><i data-icon="panel-right"></i></button>
+      <button class="quiet outline" id="back-to-chat" data-action="chat" hidden><i data-icon="left"></i>返回对话</button>
+    </div>
+  </header>
+  <nav class="rail" aria-label="功能入口">
+    <button class="icon-button" data-action="focus-chat" aria-label="对话" title="对话"><i data-icon="terminal"></i></button>
+    <button class="icon-button rail-settings" id="rail-settings" data-action="settings" aria-label="打开设置" aria-pressed="false" title="设置 · ⌘ ,"><i data-icon="settings"></i></button>
+  </nav>
+  <button class="nav-scrim" id="nav-scrim" data-action="nav" aria-label="关闭导航抽屉" tabindex="-1" hidden></button>
+  <aside class="sidebar" id="navigation" aria-label="工作区导航">
+    <div class="brand">
+      <div class="row"><span class="mark"><img src="../../assets/branding/rpi-256.png" alt=""></span><span class="brand-name">rpi</span></div>
+      <button class="icon-button" data-action="search" aria-label="搜索会话" title="搜索会话 · ⌘ K"><i data-icon="search"></i></button>
+    </div>
+    <button class="new" data-action="new"><i data-icon="compose"></i>新建对话<kbd>⌘ N</kbd></button>
+    <div class="nav-body">
+      <section class="nav-section" aria-label="项目">
+        <div class="nav-heading"><button class="quiet" data-fold="projects" aria-expanded="true"><i data-icon="down" class="small"></i>项目</button></div>
+        <div id="projects">
+          <button class="nav-row node-row" data-fold="local-projects" aria-expanded="true"><i data-icon="down" class="small"></i><i data-icon="monitor"></i><span>本机节点</span><span class="dot"></span></button>
+          <div id="local-projects">
+            <button class="nav-row project-row" data-fold="project-work" aria-expanded="true"><i data-icon="down" class="small"></i><i data-icon="folder-open"></i><span class="mono">rpi-work</span></button>
+            <div class="session-list" id="project-work">
+              <button class="nav-row" data-session="main" aria-current="page"><i data-icon="message" class="small"></i><span class="ellipsis">打磨工作台界面</span></button>
+              <button class="nav-row" data-session="architecture"><i data-icon="message" class="small"></i><span class="ellipsis">梳理 Agent 架构</span></button>
+              <button class="nav-row" data-session="mobile"><i data-icon="message" class="small"></i><span class="ellipsis">检查手机端布局</span></button>
+            </div>
+            <button class="nav-row project-row" data-fold="project-rust" aria-expanded="false"><i data-icon="right" class="small"></i><i data-icon="folder"></i><span class="mono">pi-rust</span></button>
+            <div class="session-list" id="project-rust" hidden>
+              <button class="nav-row" data-session="rpc"><i data-icon="message" class="small"></i><span class="ellipsis">验证 RPC 事件协议</span></button>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="nav-section" aria-label="最近">
+        <div class="nav-heading"><button class="quiet" data-fold="recent" aria-expanded="true"><i data-icon="down" class="small"></i>最近</button></div>
+        <div class="recent-list" id="recent">
+          <button class="nav-row" data-session="mobile"><i data-icon="clock" class="small"></i><span class="ellipsis">检查手机端布局</span></button>
+          <button class="nav-row" data-session="rpc"><i data-icon="clock" class="small"></i><span class="ellipsis">验证 RPC 事件协议</span></button>
+        </div>
+      </section>
+    </div>
+    <div class="sidebar-foot">
+      <button class="nav-row" id="settings-link" data-action="settings"><i data-icon="settings"></i>设置</button>
+      <button class="node-btn" data-action="node"><span class="dot"></span>本机节点<i data-icon="right" class="small"></i></button>
+    </div>
+  </aside>
+  <div class="workspace">
+    <main class="main" id="workbench">
+      <section class="conversation" aria-label="会话">
+        <div class="transcript" id="transcript">
+          <div class="reading messages" id="messages">
+            <article class="user-message"><p>沿用现在的黑白灰风格，梳理一下工作台的排版和细节。</p></article>
+            <article class="answer" aria-label="RPI 回复">
+              <details class="activity"><summary><i data-icon="right" class="small fold"></i><i data-icon="terminal"></i><strong>读取 3 个文件</strong><span class="muted">·</span><strong>运行 1 条命令</strong><span class="passed row"><i data-icon="check" class="small"></i><span class="timestamp">18s</span></span></summary><ul><li><code>shell.rs</code> · 工作台布局</li><li><code>theme.rs</code> · 浅色与深色配色</li><li><code>composer.rs</code> · 输入栏交互</li><li><code>git diff --stat</code> · 读取工作树变更</li></ul></details>
+              <h2>统一工作台的视觉层级</h2>
+              <p>沿用现有的 Codex 黑白灰主题。收紧导航和控件的间距，把阅读空间留给回复与代码。</p>
+              <ul class="answer-points">
+                <li><i data-icon="panel-left"></i><span><strong>导航</strong>用浅灰底和细线标出当前会话。</span></li>
+                <li><i data-icon="message"></i><span><strong>对话</strong>正文留出阅读宽度，工具活动按组收起。</span></li>
+                <li><i data-icon="diff"></i><span><strong>审阅</strong>文件、增删统计和代码差异按顺序呈现。</span></li>
+              </ul>
+              <div class="message-tools"><button class="icon-button" data-action="copy-answer" aria-label="复制回复" title="复制回复"><i data-icon="copy"></i></button><button class="icon-button" data-action="fork" aria-label="从此处开始新对话" title="从此处开始新对话"><i data-icon="branch"></i></button></div>
+            </article>
+          </div>
+        </div>
+        <div class="composer-area reading">
+          <form id="compose-form" class="composer" aria-label="输入栏">
+            <div class="composer-ref" id="draft-refs"></div>
+            <textarea id="draft" aria-label="消息草稿" placeholder="发送消息，或输入 / 查看命令"></textarea>
+            <div class="row composer-tools">
+              <button class="icon-button" type="button" data-action="reference" aria-label="引用文件" title="引用文件"><i data-icon="plus"></i></button>
+              <button class="quiet ellipsis" id="model-button" type="button" data-action="model"><i data-icon="layers"></i><span id="model-value" class="ellipsis">GPT-5.4</span><i data-icon="down" class="small"></i></button>
+              <button class="quiet" type="button" data-action="effort"><i data-icon="sparkles" class="effort-icon"></i><span id="effort-value">高</span><i data-icon="down" class="small"></i></button>
+              <button type="submit" class="primary send" id="send" aria-label="发送消息" title="发送消息" disabled><i data-icon="up"></i></button>
+            </div>
+          </form>
+          <div class="composer-footer"><span>Enter 发送 · Shift + Enter 换行</span><button class="quiet" data-action="context"><i data-icon="gauge" class="small"></i>上下文 38%</button></div>
+        </div>
+      </section>
+      <button class="overlay-scrim" data-action="inspector" aria-label="关闭审阅抽屉" tabindex="-1"></button>
+      <aside class="inspector" id="inspector" aria-label="项目审阅">
+        <header class="inspector-top">
+          <div class="tabbar" role="tablist" aria-label="审阅面板">
+            <button class="tab" type="button" id="changes-tab" role="tab" aria-controls="changes" aria-selected="true" data-tab="changes"><i data-icon="diff"></i>变更</button>
+            <button class="tab" type="button" id="files-tab" role="tab" aria-controls="files" aria-selected="false" tabindex="-1" data-tab="files"><i data-icon="folder"></i>文件</button>
+          </div>
+          <div class="row"><button class="icon-button" data-action="scope" aria-label="项目范围" title="项目范围"><i data-icon="info"></i></button><button class="icon-button" data-action="inspector" aria-label="关闭审阅面板" title="关闭审阅面板"><i data-icon="close"></i></button></div>
+        </header>
+        <div class="inspector-scroll">
+          <div id="changes" role="tabpanel" aria-labelledby="changes-tab">
+            <p class="muted" id="changes-empty" hidden>此项目暂无示例变更。</p>
+            <div id="changes-example">
+            <div class="inspect-summary"><h2>工作树变更</h2><span class="stats stat"><span class="passed">+84</span><span class="minus">−29</span></span></div>
+            <div class="muted" style="font-size: 12px">3 个文件 · 未暂存</div>
+            <div class="file-list" id="file-list"></div>
+            <div class="patch"><div class="patch-head"><span class="patch-path ellipsis" id="patch-path"></span><button class="icon-button" data-action="copy-patch" aria-label="复制差异" title="复制差异"><i data-icon="copy"></i></button></div><div class="patch-scroll" tabindex="0" aria-label="代码差异"><div class="patch-lines" id="patch-lines"></div></div></div>
+            <div class="inspect-actions"><button class="quiet outline" data-action="review-target"><span id="review-target">当前会话</span><i data-icon="down" class="small"></i></button><button class="primary" data-action="review"><i data-icon="play" class="small"></i>运行审阅</button></div>
+            </div>
+          </div>
+          <div id="files" role="tabpanel" aria-labelledby="files-tab" hidden>
+            <p class="muted" id="files-empty" hidden>此项目暂无示例文件。</p>
+            <div id="files-example">
+            <div class="inspect-summary"><h2>项目文件</h2><span class="mono muted" style="font-size:11px">rpi-work</span></div>
+            <div class="file-tree" id="file-tree"></div>
+            <div class="patch"><div class="patch-head"><span class="patch-path ellipsis" id="source-path"></span><button class="icon-button" data-action="copy-source" aria-label="复制源码" title="复制源码"><i data-icon="copy"></i></button></div><div class="patch-scroll" tabindex="0" aria-label="文件内容"><div class="patch-lines" id="source-lines"></div></div></div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </main>
+    <main class="settings" id="settings" hidden>
+      <div class="settings-inner">
+        <nav class="settings-nav" aria-label="设置分类">
+          <h2>应用</h2>
+          <button class="quiet" data-setting="general" aria-pressed="false"><i data-icon="settings"></i>常规</button>
+          <button class="quiet" data-setting="appearance" aria-pressed="true"><i data-icon="sun"></i>外观</button>
+          <button class="quiet" data-setting="models" aria-pressed="false"><i data-icon="layers"></i>模型</button>
+        </nav>
+        <section class="setting-content" id="appearance-settings">
+          <h2>外观</h2><p>调整本机工作台的颜色、阅读宽度和信息密度。</p>
+          <h3>明暗模式</h3>
+          <div class="theme-grid" aria-label="明暗模式">
+            <button class="theme-tile" data-theme-choice="light" aria-pressed="true"><span class="mini"></span><span class="row"><i data-icon="sun"></i>浅色</span></button>
+            <button class="theme-tile" data-theme-choice="dark" aria-pressed="false"><span class="mini dark"></span><span class="row"><i data-icon="moon"></i>深色</span></button>
+            <button class="theme-tile" data-theme-choice="system" aria-pressed="false"><span class="mini system"></span><span class="row"><i data-icon="monitor"></i>跟随系统</span></button>
+          </div>
+          <h3>对话阅读</h3>
+          <div class="setting-rows">
+            <label class="setting-row"><span><strong>消息区域宽度</strong><small>控制对话与输入栏的最大阅读宽度。</small></span><select id="reading-width"><option value="560px">窄</option><option value="718px" selected>标准</option><option value="960px">宽</option><option value="100%">铺满</option></select></label>
+            <label class="setting-row"><span><strong>消息字号</strong></span><select id="message-size"><option value="14px">小</option><option value="15px" selected>标准</option><option value="17px">大</option></select></label>
+            <label class="setting-row"><span><strong>工具活动展示</strong></span><select id="activity-display"><option value="summary">分组摘要</option><option value="open">全部展开</option></select></label>
+          </div>
+        </section>
+        <section class="setting-content" id="general-settings" hidden>
+          <h2>常规</h2><p>控制工作区和输入栏的展示。</p><h3>工作区</h3>
+          <div class="setting-rows">
+            <label class="setting-row"><span><strong>项目列表显示</strong></span><select id="project-layout"><option value="grouped">按节点分组</option><option value="flat">平铺</option></select></label>
+            <label class="setting-row"><span><strong>显示上下文入口</strong><small>在输入栏下方显示当前会话的上下文用量。</small></span><input id="context-visible" type="checkbox" checked></label>
+          </div>
+        </section>
+        <section class="setting-content" id="models-settings" hidden>
+          <h2>模型</h2><p>查看当前会话使用的模型和思考等级。</p><h3>当前会话</h3>
+          <div class="setting-rows">
+            <div class="setting-row"><span><strong id="model-setting-value">GPT-5.4</strong><small>会话模型</small></span><button class="quiet outline" data-action="model">切换模型</button></div>
+            <div class="setting-row"><span><strong id="effort-setting-value">高</strong><small>思考等级</small></span><button class="quiet outline" data-action="effort">调整思考等级</button></div>
+          </div>
+        </section>
+      </div>
+    </main>
+    <footer class="statusbar"><div class="row"><i data-icon="branch" class="small"></i><span class="mono">main</span><span class="mark-status ellipsis" id="status-project">rpi-work</span></div><div class="row"><span class="dot"></span>交互原型 · 示例数据</div></footer>
+  </div>
+</div>
+<dialog id="dialog" aria-labelledby="dialog-title">
+  <div class="dialog-head"><h2 id="dialog-title"></h2><form method="dialog"><button class="icon-button" aria-label="关闭"><i data-icon="close"></i></button></form></div>
+  <div class="dialog-body" id="dialog-body"></div>
+</dialog>
+<div class="toast" id="toast" role="status" hidden></div>
+<script>
+const icons = {
+  'panel-left': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+  'panel-right': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
+  compose: '<path d="M12 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7M8 16l.5-4.5L18 2l4 4-9.5 9.5L8 16Z"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/>',
+  down: '<path d="m6 9 6 6 6-6"/>', right: '<path d="m9 6 6 6-6 6"/>', left: '<path d="M19 12H5m7-7-7 7 7 7"/>',
+  folder: '<path d="M20 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4l2 2h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2Z"/>',
+  'folder-open': '<path d="M3 18V7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1M3 18a1 1 0 0 0 1 1h15l3-8H6l-3 7Z"/>',
+  message: '<path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8v.5Z"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  monitor: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/>',
+  settings: '<path d="M4 7h7m4 0h5M4 17h3m4 0h9"/><circle cx="13" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/>',
+  moon: '<path d="M20.9 13.3A9 9 0 0 1 10.7 3.1a9 9 0 1 0 10.2 10.2Z"/>',
+  terminal: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
+  diff: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M9 12h6m-3-3v6m-3 3h6"/>',
+  file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8m-8 4h6"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+  branch: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10m12-9c0 5-4 5-8 5H6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  layers: '<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/>',
+  sparkles: '<path d="M9 4 7 9l-5 2 5 2 2 5 2-5 5-2-5-2-2-5Zm9 9v6m-3-3h6m-3-13v6m-3-3h6"/>',
+  up: '<path d="M12 19V5m-6 6 6-6 6 6"/>',
+  gauge: '<path d="M5 19a9 9 0 1 1 14 0H5Zm7-5 4-4"/><circle cx="12" cy="14" r="1"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
+  play: '<path d="m8 5 12 7-12 7Z"/>'
+};
+function drawIcon(element, name) {
+  element.classList.add('icon');
+  element.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${icons[name]}</svg>`;
+}
+function drawIcons(root = document) {
+  root.querySelectorAll('[data-icon]').forEach(element => drawIcon(element, element.dataset.icon));
+}
+const byId = id => document.getElementById(id);
+const app = byId('app');
+const workbench = byId('workbench');
+const messages = byId('messages');
+const demoMessage = messages.innerHTML;
+const draft = byId('draft');
+const dialog = byId('dialog');
+const dialogBody = byId('dialog-body');
+const narrow = matchMedia('(max-width: 760px)');
+const drawer = matchMedia('(max-width: 1000px)');
+const systemTheme = matchMedia('(prefers-color-scheme: dark)');
+const sessions = {
+  main: { title: '打磨工作台界面', project: 'rpi-work' },
+  architecture: { title: '梳理 Agent 架构', project: 'rpi-work', prompt: '整理工作台和执行节点之间的职责边界。', answer: '桌面端负责项目与会话浏览、草稿输入和审阅。节点管理会话生命周期与执行状态，桌面通过快照和事件订阅同步。' },
+  mobile: { title: '检查手机端布局', project: 'rpi-work', prompt: '检查窄窗口的对话、导航和差异面板。', answer: '窄窗口用抽屉呈现项目导航与审阅面板。正文和输入栏共享阅读宽度，代码区域在自己的容器里横向滚动。' },
+  rpc: { title: '验证 RPC 事件协议', project: 'pi-rust', prompt: '查看 RPC 流事件的边界。', answer: '先读取会话快照，再订阅增量事件。界面在接收断线恢复结果后更新状态。' },
+  new: { title: '新建对话', project: 'rpi-work' }
+};
+const patches = [
+  { name: 'theme.rs', adds: 36, removes: 12, start: 84, lines: [
+    [' ', '    let mut palette = default();'], [' ', ''],
+    [' ', '    palette.bg = rgb(0xffffff);'],
+    ['-', '    palette.side = rgb(0xf7f7f7);'], ['-', '    palette.line = rgb(0xe8e8e8);'],
+    ['+', '    palette.side = rgb(0xfafafa);'], ['+', '    palette.line = rgb(0xe3e3e3);'],
+    ['+', '    palette.hover = rgb(0xeaeaea);'], [' ', '    palette'], [' ', '}']
+  ] },
+  { name: 'shell.rs', adds: 28, removes: 10, start: 5352, lines: [
+    [' ', '    let width = window.viewport_size().width;'], ['-', '    let inset = px(20.0);'],
+    ['+', '    let inset = px(32.0);'], ['+', '    let navigation = layout_for(width);'],
+    [' ', '    self.render_workspace(inset, cx)']
+  ] },
+  { name: 'composer.rs', adds: 20, removes: 7, start: 126, lines: [
+    [' ', '    div()'], ['-', '        .rounded(px(22.0))'], ['+', '        .rounded(px(20.0))'],
+    ['+', '        .border_color(palette.strong_line)'], [' ', '        .child(input)']
+  ] }
+];
+const drafts = new Map();
+const extraMessages = new Map();
+const references = new Map();
+let activeSession = 'main';
+let navOpen = !narrow.matches;
+let inspectorOpen = !drawer.matches;
+let themeChoice = 'light';
+let setting = 'appearance';
+let activePatch = 0;
+let activeSource = 0;
+let treeOpen = true;
+let reviewTarget = '当前会话';
+let toastTimer;
+function textElement(tag, text, className) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  element.textContent = text;
+  return element;
+}
+function updateLayout() {
+  const settingsOpen = !byId('settings').hidden;
+  app.classList.toggle('nav-closed', !navOpen);
+  const navigationButton = byId('nav-toggle');
+  const navigationLabel = navOpen ? '收起导航' : '打开导航';
+  navigationButton.setAttribute('aria-label', navigationLabel);
+  navigationButton.setAttribute('aria-expanded', String(navOpen));
+  navigationButton.title = navigationLabel;
+  byId('nav-scrim').hidden = !navOpen || !narrow.matches;
+  byId('rail-settings').setAttribute('aria-pressed', String(settingsOpen));
+  workbench.classList.toggle('inspector-closed', !inspectorOpen);
+  workbench.querySelector('.overlay-scrim').hidden = !inspectorOpen || !drawer.matches;
+  byId('inspector').hidden = !inspectorOpen;
+  byId('inspector-toggle').setAttribute('aria-pressed', String(inspectorOpen));
+  byId('inspector-toggle').hidden = settingsOpen;
+  byId('back-to-chat').hidden = !settingsOpen;
+}
+function updateTheme() {
+  const dark = themeChoice === 'dark' || (themeChoice === 'system' && systemTheme.matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  const toggle = byId('theme-toggle');
+  const label = dark ? '切换浅色' : '切换深色';
+  toggle.setAttribute('aria-label', label);
+  toggle.title = label;
+  drawIcon(toggle.firstElementChild, dark ? 'sun' : 'moon');
+  document.querySelectorAll('[data-theme-choice]').forEach(button => button.setAttribute('aria-pressed', String(themeChoice === button.dataset.themeChoice)));
+}
+function toggleSettings(show) {
+  workbench.hidden = show;
+  byId('settings').hidden = !show;
+  byId('settings-link').classList.toggle('is-selected', show);
+  byId('current-title').textContent = show ? '设置' : sessions[activeSession].title;
+  if (narrow.matches) navOpen = false;
+  updateLayout();
+}
+function renderSetting() {
+  document.querySelectorAll('[data-setting]').forEach(button => {
+    const selected = button.dataset.setting === setting;
+    button.setAttribute('aria-pressed', String(selected));
+    byId(`${button.dataset.setting}-settings`).hidden = !selected;
+  });
+}
+function renderMessages() {
+  const session = sessions[activeSession];
+  if (activeSession === 'main' || activeSession === 'fork') {
+    messages.innerHTML = demoMessage;
+  } else if (session.prompt) {
+    const prompt = textElement('article', '', 'user-message');
+    prompt.append(textElement('p', session.prompt));
+    const answer = textElement('article', '', 'answer');
+    answer.append(textElement('h2', session.title), textElement('p', session.answer));
+    messages.replaceChildren(prompt, answer);
+  } else {
+    messages.innerHTML = '<div class="empty-chat"><span class="mark"><img src="../../assets/branding/rpi-256.png" alt=""></span><h2>开始新对话</h2><span class="mono muted" id="new-project"></span></div>';
+    byId('new-project').textContent = session.project;
+  }
+  const sent = extraMessages.get(activeSession) || [];
+  if (sent.length) messages.querySelector('.empty-chat')?.remove();
+  sent.forEach(item => {
+    const article = textElement('article', '', 'user-message');
+    article.append(textElement('span', '你 · 原型预览', 'timestamp'), textElement('p', item));
+    messages.append(article);
+  });
+  const activity = messages.querySelector('.activity');
+  if (activity) activity.open = byId('activity-display').value === 'open';
+  drawIcons(messages);
+}
+function renderRefs() {
+  const target = byId('draft-refs');
+  target.replaceChildren();
+  for (const ref of references.get(activeSession) || []) {
+    const button = textElement('button', `${ref}  ×`);
+    button.type = 'button';
+    button.setAttribute('aria-label', `移除引用 ${ref}`);
+    button.addEventListener('click', () => {
+      references.set(activeSession, references.get(activeSession).filter(item => item !== ref));
+      renderRefs();
+      draft.focus();
+    });
+    target.append(button);
+  }
+}
+function addRef(ref) {
+  const list = references.get(activeSession) || [];
+  if (!list.includes(ref)) references.set(activeSession, [...list, ref]);
+  renderRefs();
+  if (drawer.matches && inspectorOpen) {
+    inspectorOpen = false;
+    updateLayout();
+  }
+  draft.focus();
+}
+function updateSend() {
+  byId('send').disabled = !draft.value.trim();
+  draft.style.resize = 'none';
+  draft.style.height = '48px';
+  draft.style.height = `${Math.min(Math.max(draft.scrollHeight, 48), 160)}px`;
+}
+function openSession(id) {
+  drafts.set(activeSession, draft.value);
+  activeSession = id;
+  const project = sessions[id].project;
+  byId('current-project').textContent = project;
+  byId('status-project').textContent = project;
+  for (const panel of ['changes', 'files']) {
+    byId(`${panel}-example`).hidden = project !== 'rpi-work';
+    byId(`${panel}-empty`).hidden = project === 'rpi-work';
+  }
+  setModel(sessions[id].model || 'GPT-5.4');
+  setEffort(sessions[id].effort || '高');
+  const projectFold = document.querySelector(`[data-fold="project-${project === 'pi-rust' ? 'rust' : 'work'}"]`);
+  if (projectFold.getAttribute('aria-expanded') === 'false') fold(projectFold);
+  document.querySelectorAll('[data-session]').forEach(button => {
+    if (button.dataset.session === id) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  });
+  toggleSettings(false);
+  renderMessages();
+  byId('transcript').scrollTop = 0;
+  draft.value = drafts.get(id) || '';
+  updateSend();
+  renderRefs();
+}
+function addSession(prefix, title) {
+  const id = prefix === 'fork' ? 'fork' : `draft-${Date.now()}`;
+  sessions[id] = { title, project: sessions[activeSession].project };
+  if (!document.querySelector(`[data-session="${id}"]`)) {
+    const button = document.createElement('button');
+    button.className = 'nav-row';
+    button.dataset.session = id;
+    button.innerHTML = '<i data-icon="message" class="small"></i>';
+    button.append(textElement('span', title, 'ellipsis'));
+    byId(sessions[id].project === 'pi-rust' ? 'project-rust' : 'project-work').append(button);
+    drawIcons(button);
+  }
+  openSession(id);
+  draft.focus();
+}
+function fold(button) {
+  const target = byId(button.dataset.fold);
+  target.hidden = !target.hidden;
+  button.setAttribute('aria-expanded', String(!target.hidden));
+  drawIcon(button.firstElementChild, target.hidden ? 'right' : 'down');
+}
+function patchPath(file) { return `apps/work-desktop/src/${file.name}`; }
+function renderFiles() {
+  const list = byId('file-list');
+  const tree = byId('file-tree');
+  list.replaceChildren();
+  tree.innerHTML = `<button class="file-btn" data-action="file-tree" aria-expanded="${treeOpen}"><span class="row"><i data-icon="${treeOpen ? 'down' : 'right'}" class="small"></i><i data-icon="folder"></i><span class="file-name">apps/work-desktop/src</span></span></button>`;
+  patches.forEach((file, index) => {
+    const change = document.createElement('button');
+    change.className = 'file-btn';
+    change.dataset.patch = index;
+    change.setAttribute('aria-pressed', String(index === activePatch));
+    change.innerHTML = `<span class="row"><i data-icon="file"></i><span class="file-name ellipsis">${file.name}</span></span><span class="stats stat"><span class="passed">+${file.adds}</span><span class="minus">−${file.removes}</span></span>`;
+    list.append(change);
+    const source = document.createElement('button');
+    source.className = 'file-btn tree-child';
+    source.dataset.source = index;
+    source.hidden = !treeOpen;
+    source.setAttribute('aria-pressed', String(index === activeSource));
+    source.innerHTML = `<span class="row"><i data-icon="file"></i><span class="file-name">${file.name}</span></span>`;
+    tree.append(source);
+  });
+  drawIcons(list);
+  drawIcons(tree);
+}
+function renderCode(file, target, diff) {
+  let before = file.start;
+  let after = file.start;
+  target.replaceChildren();
+  if (diff) target.append(textElement('div', `@@ −${file.start},${file.lines.filter(([sign]) => sign !== '+').length} +${file.start},${file.lines.filter(([sign]) => sign !== '-').length} @@`, 'hunk'));
+  for (const [sign, content] of file.lines) {
+    if (!diff && sign === '-') continue;
+    const row = textElement('div', '', diff && sign === '+' ? 'patch-line added' : diff && sign === '-' ? 'patch-line removed' : 'patch-line');
+    const previous = diff && sign !== '+' ? String(before++) : '';
+    const current = sign !== '-' ? String(after++) : '';
+    row.append(textElement('span', previous), textElement('span', current), textElement('span', diff ? sign : ''), textElement('code', content));
+    if (diff && current) {
+      const add = textElement('button', '+', 'line-add');
+      const ref = `${file.name}:${current}`;
+      add.setAttribute('aria-label', `引用 ${ref}`);
+      add.title = `引用 ${ref}`;
+      add.addEventListener('click', () => addRef(ref));
+      row.append(add);
+    }
+    target.append(row);
+  }
+}
+function renderInspector() {
+  renderFiles();
+  const patch = patches[activePatch];
+  const source = patches[activeSource];
+  byId('patch-path').textContent = patchPath(patch);
+  byId('source-path').textContent = patchPath(source);
+  renderCode(patch, byId('patch-lines'), true);
+  renderCode(source, byId('source-lines'), false);
+}
+function openTab(name) {
+  document.querySelectorAll('[data-tab]').forEach(button => {
+    const current = button.dataset.tab === name;
+    button.setAttribute('aria-selected', String(current));
+    button.tabIndex = current ? 0 : -1;
+    byId(button.dataset.tab).hidden = !current;
+  });
+}
+function say(text) {
+  clearTimeout(toastTimer);
+  byId('toast').textContent = text;
+  byId('toast').hidden = false;
+  toastTimer = setTimeout(() => { byId('toast').hidden = true; }, 2600);
+}
+async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    say('已复制');
+  } catch {
+    showDialog('复制内容');
+    const copyField = textElement('textarea', '', 'field');
+    copyField.value = text;
+    copyField.rows = 7;
+    copyField.readOnly = true;
+    copyField.setAttribute('aria-label', '待复制内容');
+    dialogBody.append(copyField);
+    copyField.select();
+  }
+}
+function showDialog(title) {
+  byId('dialog-title').textContent = title;
+  dialogBody.replaceChildren();
+  if (!dialog.open) dialog.showModal();
+}
+function options(title, choices, callback) {
+  showDialog(title);
+  for (const choice of choices) {
+    const button = textElement('button', choice, 'quiet');
+    button.addEventListener('click', () => {
+      dialog.close();
+      callback(choice);
+    });
+    dialogBody.append(button);
+  }
+  dialogBody.querySelector('button')?.focus();
+}
+function note(title, text) {
+  showDialog(title);
+  dialogBody.append(textElement('p', text, 'dialog-note'));
+}
+function search() {
+  showDialog('搜索会话');
+  const input = document.createElement('input');
+  input.type = 'search';
+  input.placeholder = '输入会话名称或项目名…';
+  input.className = 'field';
+  input.setAttribute('aria-label', '会话名称或项目名');
+  const results = textElement('div', '', 'dialog-body');
+  dialogBody.append(input, results);
+  function updateResults() {
+    const query = input.value.toLowerCase().trim();
+    results.replaceChildren();
+    for (const [id, session] of Object.entries(sessions)) {
+      if (id === 'new' || !`${session.title} ${session.project}`.toLowerCase().includes(query)) continue;
+      const button = textElement('button', `${session.title} · ${session.project}`, 'quiet');
+      button.addEventListener('click', () => { dialog.close(); openSession(id); });
+      results.append(button);
+    }
+    if (!results.childElementCount) results.append(textElement('p', '没有匹配的会话', 'dialog-note'));
+  }
+  input.addEventListener('input', updateResults);
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      results.querySelector('button')?.click();
+    }
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      results.querySelector('button')?.focus();
+    }
+  });
+  updateResults();
+  input.focus();
+}
+function setModel(value) {
+  sessions[activeSession].model = value;
+  byId('model-value').textContent = value;
+  byId('model-setting-value').textContent = value;
+}
+function setEffort(value) {
+  sessions[activeSession].effort = value;
+  byId('effort-value').textContent = value;
+  byId('effort-setting-value').textContent = value;
+}
+const actions = {
+  nav: () => { navOpen = !navOpen; updateLayout(); },
+  new: () => addSession('draft', '新建对话'),
+  search,
+  settings: () => toggleSettings(byId('settings').hidden),
+  chat: () => toggleSettings(false),
+  'focus-chat': () => { toggleSettings(false); draft.focus(); },
+  node: () => note('本机节点', '原型使用示例项目和会话。'),
+  theme: () => { themeChoice = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; updateTheme(); },
+  inspector: () => { inspectorOpen = !inspectorOpen; updateLayout(); if (!inspectorOpen) byId('inspector-toggle').focus(); },
+  scope: () => note('项目范围', '变更面板展示当前项目工作树。这里使用示例差异。'),
+  'copy-answer': () => {
+    const answer = messages.querySelector('.answer');
+    copy([...answer.querySelectorAll('h2, p, .answer-points li')].map(element => element.textContent.trim()).join('\n'));
+  },
+  fork: () => addSession('fork', '工作台界面 · 分叉'),
+  reference: () => {
+    if (sessions[activeSession].project === 'rpi-work') options('引用项目文件', patches.map(file => file.name), addRef);
+    else note('引用项目文件', '此项目暂无示例文件。');
+  },
+  model: () => options('会话模型', ['GPT-5.4', 'Claude Sonnet 4.6', 'DeepSeek V4 Pro'], setModel),
+  effort: () => options('思考等级', ['低', '中', '高'], setEffort),
+  context: () => note('会话上下文', '已使用 38k / 100k tokens（38%）。'),
+  'file-tree': () => { treeOpen = !treeOpen; renderFiles(); treeFocus(); },
+  'copy-patch': () => copy(patches[activePatch].lines.map(line => line.join('')).join('\n')),
+  'copy-source': () => copy(patches[activeSource].lines.filter(([sign]) => sign !== '-').map(([, content]) => content).join('\n')),
+  'review-target': () => options('审阅结果位置', ['当前会话', '独立会话'], value => { reviewTarget = value; byId('review-target').textContent = value; }),
+  review: () => {
+    if (reviewTarget === '独立会话') addSession('review', '审阅工作树变更');
+    const request = '请审阅当前工作树的变更。';
+    if (!draft.value.includes(request)) draft.value = [draft.value, request].filter(Boolean).join('\n\n');
+    updateSend();
+    if (drawer.matches && inspectorOpen) { inspectorOpen = false; updateLayout(); }
+    draft.focus();
+    say('示例审阅请求已填入草稿');
+  }
+};
+function treeFocus() { byId('file-tree').querySelector('[data-action="file-tree"]').focus(); }
+document.addEventListener('click', event => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  const { action, session, patch, source, tab, themeChoice: choice, setting: section } = button.dataset;
+  if (action) actions[action]?.();
+  if (session) openSession(session);
+  if (button.dataset.fold) fold(button);
+  if (patch !== undefined) { activePatch = Number(patch); renderInspector(); byId('file-list').querySelector(`[data-patch="${patch}"]`).focus(); }
+  if (source !== undefined) { activeSource = Number(source); renderInspector(); byId('file-tree').querySelector(`[data-source="${source}"]`).focus(); }
+  if (tab) openTab(tab);
+  if (choice) { themeChoice = choice; updateTheme(); }
+  if (section) { setting = section; renderSetting(); }
+});
+document.addEventListener('keydown', event => {
+  if (event.target.matches('[data-tab]') && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+    event.preventDefault();
+    const next = event.key === 'Home' ? 'changes' : event.key === 'End' ? 'files' : event.target.dataset.tab === 'changes' ? 'files' : 'changes';
+    openTab(next);
+    byId(`${next}-tab`).focus();
+  }
+  if (dialog.open) return;
+  if (event.key === 'Escape' && inspectorOpen && drawer.matches) actions.inspector();
+  else if (event.key === 'Escape' && navOpen && narrow.matches) actions.nav();
+  if (event.metaKey || event.ctrlKey) {
+    const action = { k: 'search', n: 'new', ',': 'settings' }[event.key.toLowerCase()];
+    if (action) { event.preventDefault(); actions[action](); }
+  }
+});
+draft.addEventListener('input', updateSend);
+draft.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    if (draft.value.trim()) byId('compose-form').requestSubmit();
+  }
+  if (event.key === '/' && !draft.value && !event.isComposing) {
+    event.preventDefault();
+    options('工作台命令', ['/new', '/status', '/review'], value => {
+      ({ '/new': actions.new, '/status': actions.context, '/review': actions.review })[value]();
+    });
+  }
+});
+byId('compose-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (!draft.value.trim()) return;
+  const refs = references.get(activeSession) || [];
+  const entry = [draft.value.trim(), ...refs.map(ref => `@${ref}`)].join('\n');
+  extraMessages.set(activeSession, [...(extraMessages.get(activeSession) || []), entry]);
+  references.delete(activeSession);
+  draft.value = '';
+  updateSend();
+  renderRefs();
+  renderMessages();
+  byId('transcript').scrollTop = byId('transcript').scrollHeight;
+  say('消息已加入原型会话');
+});
+byId('reading-width').addEventListener('change', event => app.style.setProperty('--reading-width', event.target.value));
+byId('message-size').addEventListener('change', event => app.style.setProperty('--message-size', event.target.value));
+byId('activity-display').addEventListener('change', event => {
+  const activity = messages.querySelector('.activity');
+  if (activity) activity.open = event.target.value === 'open';
+});
+byId('project-layout').addEventListener('change', event => {
+  const node = document.querySelector('.node-row');
+  node.hidden = event.target.value === 'flat';
+  if (node.hidden && byId('local-projects').hidden) fold(node);
+});
+byId('context-visible').addEventListener('change', event => { document.querySelector('[data-action="context"]').hidden = !event.target.checked; });
+narrow.addEventListener('change', event => { navOpen = !event.matches; updateLayout(); });
+drawer.addEventListener('change', event => { inspectorOpen = !event.matches; updateLayout(); });
+systemTheme.addEventListener('change', updateTheme);
+drawIcons();
+updateTheme();
+renderInspector();
+updateLayout();
+updateSend();
+</script>
+</body>
+</html>

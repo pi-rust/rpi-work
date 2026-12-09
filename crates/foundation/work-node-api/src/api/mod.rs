@@ -8,6 +8,8 @@ mod access;
 mod configuration;
 mod error;
 pub mod events;
+mod langfuse;
+pub use langfuse::{LangfuseCursor, LangfusePage, LangfusePreview, LangfuseQuery, LangfuseRow};
 mod node;
 mod packages;
 mod portal;

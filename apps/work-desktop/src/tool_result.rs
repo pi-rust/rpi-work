@@ -2,18 +2,123 @@
 
 use std::borrow::Cow;
 
-use gpui::Div;
+use gpui::{Context, Div, div, prelude::*, px};
+use serde::Deserialize;
 use serde_json::Value;
-use work_viewmodel::conversation::{tool_display, transcript_view::ToolView};
+use work_viewmodel::conversation::{markdown, tool_display, transcript_view::ToolView};
 
 use super::{
     Shell, codemode_output, message_attachments, tool_files::CapturedFile, tool_preview::ToolDiff,
 };
 
-type Renderer = fn(&Shell, &str) -> Option<Div>;
+#[path = "tool_search_result.rs"]
+mod search;
+#[path = "tool_workflow.rs"]
+mod workflow;
+
+type Renderer = for<'a> fn(&Shell, ToolOutput<'a>, &Context<Shell>) -> Option<Div>;
+
+#[derive(Clone, Copy)]
+struct ToolOutput<'a> {
+    text: &'a str,
+    details: Option<&'a Value>,
+    arguments: &'a str,
+    name: &'a str,
+}
 
 // A renderer may decline an output. The card then displays the original text.
-const RENDERERS: &[(&str, Renderer)] = &[("codemode", codemode_output::render)];
+const RENDERERS: &[(&str, Renderer)] = &[
+    ("codemode", |shell, output, _| {
+        codemode_output::render(shell, output.text)
+    }),
+    ("delegate_task", |shell, output, _| {
+        render_delegation(shell, output.text)
+    }),
+    ("plan", workflow::render),
+    ("todo", workflow::render),
+    ("durable", workflow::render),
+    ("grep", search::render),
+    ("rg", search::render),
+    ("find", search::render),
+    ("glob", search::render),
+    ("codegraph_search", search::render),
+    ("search", search::render),
+    ("websearch", search::render),
+    ("web_search", search::render),
+];
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DelegationReport {
+    kind: String,
+    report: String,
+    turn_limited: Option<bool>,
+}
+
+impl DelegationReport {
+    fn parse(raw: &str) -> Option<Self> {
+        if raw.len() > 1024 * 1024 || !raw.trim_start().starts_with('{') {
+            return None;
+        }
+        let value: Self = serde_json::from_str(raw).ok()?;
+        (value.kind == "rpi-delegation").then_some(value)
+    }
+}
+
+fn render_delegation(shell: &Shell, raw: &str) -> Option<Div> {
+    let report = DelegationReport::parse(raw)?;
+    let keyboard = shell.navigation_keyboard_enabled() && shell.overlay.is_none();
+    let palette = shell.palette;
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap_1()
+            .rounded(px(5.0))
+            .border_1()
+            .border_color(palette.line)
+            .bg(palette.subtle)
+            .p_2()
+            .when(report.turn_limited == Some(true), |panel| {
+                panel.child(shell.text(
+                    shell.tr("已达到委托轮次上限", "Delegation reached its turn limit"),
+                    12.0,
+                    palette.warning,
+                ))
+            })
+            .when(report.report.trim().is_empty(), |panel| {
+                panel.child(shell.text(shell.tr("无报告", "No report"), 12.0, palette.muted))
+            })
+            .when(!report.report.trim().is_empty(), |panel| {
+                panel.child(shell.user_message_text(
+                    "delegation-report",
+                    &markdown::present(&report.report),
+                    keyboard,
+                ))
+            }),
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tab {
+    Result,
+    Arguments,
+    Raw,
+}
+
+impl Tab {
+    pub(super) const ALL: [Self; 3] = [Self::Result, Self::Arguments, Self::Raw];
+
+    pub(super) fn key(self, tool: &str) -> String {
+        let suffix = match self {
+            Self::Result => "result",
+            Self::Arguments => "arguments",
+            Self::Raw => "raw",
+        };
+        format!("{tool}/{suffix}")
+    }
+}
 
 pub(super) struct ToolResult<'a> {
     pub(super) text: Cow<'a, str>,
@@ -72,6 +177,22 @@ impl<'a> ToolResult<'a> {
         }
     }
 
+    pub(super) fn raw_text<'b>(&'b self, block: &'b ToolView) -> &'b str {
+        let text = if self.image_result {
+            self.text.as_ref()
+        } else {
+            &block.output
+        };
+        if text.trim().is_empty() {
+            self.diff
+                .as_ref()
+                .and_then(ToolDiff::observed_source)
+                .unwrap_or(text)
+        } else {
+            text
+        }
+    }
+
     pub(super) fn captured_file(
         &self,
         block: &ToolView,
@@ -107,8 +228,32 @@ impl<'a> ToolResult<'a> {
         self.image_result || self.diff.is_some() || self.renderer.is_some()
     }
 
-    pub(super) fn render_structured(&self, shell: &Shell) -> Option<Div> {
-        (self.renderer?)(shell, &self.text)
+    pub(super) fn render_structured(
+        &self,
+        shell: &Shell,
+        block: &ToolView,
+        history: &[Value],
+        arguments: &str,
+        cx: &Context<Shell>,
+    ) -> Option<Div> {
+        let name = block.name.strip_prefix("functions.").unwrap_or(&block.name);
+        if block.status != "completed" && !matches!(name, "codemode" | "delegate_task") {
+            return None;
+        }
+        let details = block
+            .result_message
+            .and_then(|index| history.get(index))
+            .and_then(|message| message.get("details"));
+        (self.renderer?)(
+            shell,
+            ToolOutput {
+                text: &self.text,
+                details,
+                arguments,
+                name,
+            },
+            cx,
+        )
     }
 }
 
@@ -158,6 +303,20 @@ mod tests {
     }
 
     #[test]
+    fn delegation_report_uses_native_fields_and_preserves_raw_output() {
+        let raw = r#"{"kind":"rpi-delegation","report":"Reviewed the layout.\n\n- Sidebar","turnLimited":true}"#;
+        let report = DelegationReport::parse(raw).unwrap();
+        assert_eq!(report.report, "Reviewed the layout.\n\n- Sidebar");
+        assert_eq!(report.turn_limited, Some(true));
+        assert!(DelegationReport::parse(r#"{"kind":"other","report":"ok"}"#).is_none());
+        assert!(DelegationReport::parse("Streaming a report").is_none());
+        let block = tool("functions.delegate_task", raw);
+        let result = ToolResult::present(&block, &[], &block.arguments);
+        assert!(result.renderer.is_some());
+        assert_eq!(result.raw_text(&block), raw);
+    }
+
+    #[test]
     fn observed_diff_consumes_only_an_output_that_it_can_display() {
         let patch = "--- a/test.rs\n+++ b/test.rs\n@@ -1 +1 @@\n-old\n+new\n";
         let block = tool("edit", patch);
@@ -165,6 +324,7 @@ mod tests {
         assert!(result.prefers_open());
         assert!(result.diff.as_ref().is_some_and(ToolDiff::is_observed));
         assert!(result.text.is_empty());
+        assert_eq!(result.raw_text(&block), patch);
 
         let bad_patch = "--- a/test.rs\n+++ b/test.rs\n@@ -1 +1 @@\n-old\n";
         let block = tool("edit", bad_patch);
@@ -183,5 +343,6 @@ mod tests {
         assert!(result.image_result);
         assert_eq!(result.live_images, [image]);
         assert_eq!(result.text, "Caption");
+        assert_eq!(result.raw_text(&block), "Caption");
     }
 }

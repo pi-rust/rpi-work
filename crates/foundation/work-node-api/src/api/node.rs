@@ -508,6 +508,19 @@ pub trait NodeApi {
 
     fn snapshot<'a>(&'a self, session_id: &'a str) -> NodeFuture<'a, Snapshot>;
 
+    fn langfuse_trace<'a>(
+        &'a self,
+        _session: &'a str,
+        _query: super::LangfuseQuery,
+    ) -> NodeFuture<'a, super::LangfusePage> {
+        Box::pin(async {
+            Err(NodeError::new(
+                NodeErrorKind::Unsupported,
+                "Langfuse is not configured on this node",
+            ))
+        })
+    }
+
     fn run_timings_page<'a>(
         &'a self,
         _session: &'a str,

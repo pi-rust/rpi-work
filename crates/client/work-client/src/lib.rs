@@ -60,6 +60,7 @@ pub fn native_config_directory() -> Option<std::path::PathBuf> {
 mod components;
 mod desktop_workspace;
 mod extensions;
+mod langfuse;
 pub use components::download_component;
 mod message_page;
 mod message_queries;
@@ -89,8 +90,8 @@ pub use message_queries::{
 };
 pub use node_probe::NodeProbe;
 pub use work_core::api::{
-    GitCommit, GitCommitDraft, ProjectGit, ProjectGitAction, RunTiming, SessionAccess,
-    SessionConfiguration,
+    GitCommit, GitCommitDraft, LangfuseCursor, LangfusePage, LangfusePreview, LangfuseQuery,
+    LangfuseRow, ProjectGit, ProjectGitAction, RunTiming, SessionAccess, SessionConfiguration,
 };
 #[cfg(not(target_arch = "wasm32"))]
 mod native_runtime;
@@ -4181,6 +4182,41 @@ mod tests {
                 assert_eq!(projection.cursor, Some(12));
             }
         }
+    }
+
+    #[test]
+    fn snapshot_replays_active_delegation_estimate_and_discards_it_at_settlement() {
+        let mut snapshot: Snapshot = serde_json::from_value(json!({
+            "sessionId":"session-1", "status":"running", "lastSeq":7,
+            "events":[
+                {"seq":4,"event":{"type":"tool_execution_start","toolCallId":"child","toolName":"delegate_task","args":{"task":"Inspect the draft"}}},
+                {"seq":7,"event":{"type":"tool_execution_update","toolCallId":"child","partialResult":{
+                    "content":[{"type":"text","text":"Reading draft"}],
+                    "details":{"kind":"rpi-delegation-progress","progressPercent":25}
+                }}}
+            ]
+        })).unwrap();
+        let projection = projection_from_snapshot(&snapshot).unwrap();
+        assert_eq!(
+            projection.estimated_tool_progress_percent("child"),
+            Some(25)
+        );
+        assert!(matches!(
+            &projection.blocks[..],
+            [work_core::MessageBlock::ToolCall { output, status: work_core::ToolStatus::Running, .. }]
+                if output == "Reading draft"
+        ));
+        snapshot.last_seq = 8;
+        snapshot.events.push(work_core::api::SnapshotEvent {
+            seq: 8,
+            event: json!({"type":"agent_settled","outcome":"aborted"}),
+        });
+        let projection = projection_from_snapshot(&snapshot).unwrap();
+        assert_eq!(projection.estimated_tool_progress_percent("child"), None);
+        assert_eq!(
+            projection.phase,
+            work_core::RunPhase::Settled(SettlementOutcome::Interrupted)
+        );
     }
 
     #[test]

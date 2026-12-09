@@ -143,6 +143,8 @@ impl Bundle {
                     "desktop.insertDraft"
                         | "desktop.usageNodes"
                         | "desktop.queryUsage"
+                        | "desktop.readSessionTrace"
+                        | "desktop.readLangfuseTrace"
                         | "desktop.observeSession"
                         | "desktop.observeWorkspace"
                         | "desktop.observeChat"

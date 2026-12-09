@@ -74,6 +74,23 @@ async fn node_discovery(State(state): State<Arc<ServerState>>, headers: HeaderMa
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
+fn langfuse_error(error: work_node_api::api::NodeError) -> ApiError {
+    use work_node_api::api::NodeErrorKind as Kind;
+    let status = match error.kind {
+        Kind::InvalidInput => StatusCode::BAD_REQUEST,
+        Kind::NotFound => StatusCode::NOT_FOUND,
+        Kind::Unsupported => StatusCode::NOT_IMPLEMENTED,
+        Kind::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        Kind::Timeout => StatusCode::GATEWAY_TIMEOUT,
+        Kind::LimitExceeded => StatusCode::TOO_MANY_REQUESTS,
+        Kind::AccessDenied => StatusCode::FORBIDDEN,
+        Kind::Conflict => StatusCode::CONFLICT,
+        Kind::UnsupportedContent => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        Kind::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    ApiError(status, error.message)
+}
+
 pub(crate) struct ApiError(StatusCode, String);
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -394,6 +411,20 @@ async fn perform(
             .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid run timings query".into()))?;
         let page = w.run_timings_page(id, request).await?;
         return Ok(([(header::CACHE_CONTROL, "no-store")], Json(page)).into_response());
+    }
+    if let ("POST", ["sessions", id, "langfuse", "query"]) = (method.as_str(), parts.as_slice()) {
+        let result = match serde_json::from_slice(&bytes) {
+            Ok(query) => w
+                .langfuse_trace(id, query)
+                .await
+                .map(Json)
+                .map_err(langfuse_error),
+            Err(_) => Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "invalid Langfuse query".into(),
+            )),
+        };
+        return Ok(([(header::CACHE_CONTROL, "no-store")], result).into_response());
     }
     if let ("POST", ["providers", "probe"]) = (method.as_str(), parts.as_slice()) {
         let result = match serde_json::from_slice(&bytes) {

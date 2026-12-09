@@ -4,7 +4,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{fs, sync::Arc};
 use work_client::{WorkClient, WorkspaceClient};
-use work_node_api::api::{PROJECT_FILE_SAVE_ACTION, PROJECT_FILE_UPLOAD_ACTION};
+use work_node_api::api::{PROJECT_FILE_SAVE_ACTION, PROJECT_FILE_UPLOAD_ACTION, ProjectFileUpload};
 use work_node_runtime::workspace::LocalWorkspace;
 use work_node_service::{HttpServer, ServerConfig, SharingControl};
 
@@ -127,7 +127,8 @@ async fn file_write_policy_and_existing_file_revision_are_enforced() {
             .iter()
             .any(|action| action == PROJECT_FILE_UPLOAD_ACTION)
     );
-    WorkspaceClient::Remote(remote)
+    let remote = WorkspaceClient::Remote(remote);
+    remote
         .save_project_file(
             &project.id,
             serde_json::from_value(request.clone()).unwrap(),
@@ -142,9 +143,19 @@ async fn file_write_policy_and_existing_file_revision_are_enforced() {
     );
     assert_eq!(fs::read_to_string(&saved).unwrap(), "external change");
 
+    remote
+        .upload_project_file(
+            &project.id,
+            ProjectFileUpload {
+                path: "new.bin".into(),
+                bytes: vec![0, 255, 1],
+            },
+        )
+        .await
+        .unwrap();
     for (name, expectation) in [
         ("../outside", StatusCode::BAD_REQUEST),
-        ("new.bin", StatusCode::NO_CONTENT),
+        ("browser.bin", StatusCode::NO_CONTENT),
         ("new.bin", StatusCode::CONFLICT),
     ] {
         let result = browser
@@ -159,6 +170,10 @@ async fn file_write_policy_and_existing_file_revision_are_enforced() {
         assert_eq!(result.status(), expectation, "{name}");
     }
     assert_eq!(fs::read(project_dir.join("new.bin")).unwrap(), [0, 255, 1]);
+    assert_eq!(
+        fs::read(project_dir.join("browser.bin")).unwrap(),
+        [0, 255, 1]
+    );
     assert!(!project_dir.parent().unwrap().join("outside").exists());
     public.drain().await.unwrap();
     disabled.drain().await.unwrap();

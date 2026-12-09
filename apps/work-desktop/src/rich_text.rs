@@ -650,6 +650,7 @@ impl Markdown<'_> {
                     .child(CopyCode {
                         code: copy,
                         label: "复制代码",
+                        icon_only: false,
                         keyboard: self.keyboard,
                         palette: self.palette,
                     }),
@@ -871,6 +872,7 @@ impl RenderOnce for ReadingScroll {
 pub(super) struct CopyCode {
     pub(super) code: SharedString,
     pub(super) label: &'static str,
+    pub(super) icon_only: bool,
     pub(super) keyboard: bool,
     pub(super) palette: Palette,
 }
@@ -885,13 +887,13 @@ impl RenderOnce for CopyCode {
         } else {
             palette.muted
         };
-        div()
+        let button = div()
             .id("copy-code")
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
-            .w(px(84.0))
+            .w(px(if self.icon_only { 28.0 } else { 84.0 }))
             .h(px(26.0))
             .gap(px(5.0))
             .tab_index(0)
@@ -916,8 +918,11 @@ impl RenderOnce for CopyCode {
             })
             .text_size(px(11.0))
             .text_color(color)
-            .child(icon(if copied { "check" } else { "copy" }, 12.0, color))
-            .child(if copied { "已复制" } else { self.label })
+            .child(icon(if copied { "check" } else { "copy" }, 13.0, color))
+            .when(!self.icon_only, |button| {
+                button.child(if copied { "已复制" } else { self.label })
+            });
+        super::navigation::tooltip(button, self.label, palette)
     }
 }
 

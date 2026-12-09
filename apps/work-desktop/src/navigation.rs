@@ -277,6 +277,21 @@ struct Tooltip {
     palette: Palette,
 }
 
+pub(super) fn tooltip(
+    element: Stateful<Div>,
+    label: impl Into<SharedString>,
+    palette: Palette,
+) -> Stateful<Div> {
+    let label = label.into();
+    element.tooltip(move |_, cx: &mut App| {
+        cx.new(|_| Tooltip {
+            label: label.clone(),
+            palette,
+        })
+        .into()
+    })
+}
+
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -349,15 +364,7 @@ impl Shell {
         element: Stateful<Div>,
         label: impl Into<SharedString>,
     ) -> Stateful<Div> {
-        let label = label.into();
-        let palette = self.palette;
-        element.tooltip(move |_, cx: &mut App| {
-            cx.new(|_| Tooltip {
-                label: label.clone(),
-                palette,
-            })
-            .into()
-        })
+        tooltip(element, label, self.palette)
     }
 
     pub(super) fn navigation_keyboard_enabled(&self) -> bool {

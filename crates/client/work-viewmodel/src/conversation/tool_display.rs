@@ -45,7 +45,15 @@ fn list_name(name: &str) -> bool {
 fn search_name(name: &str) -> bool {
     matches!(
         name,
-        "search" | "grep" | "glob" | "find" | "rg" | "search_files" | "websearch" | "web_search"
+        "search"
+            | "grep"
+            | "glob"
+            | "find"
+            | "rg"
+            | "search_files"
+            | "websearch"
+            | "web_search"
+            | "codegraph_search"
     )
 }
 
@@ -128,7 +136,7 @@ pub fn icon(name: &str) -> &'static str {
         "branch"
     } else if matches!(
         name.as_str(),
-        "todo" | "plan" | "update_plan" | "todowrite" | "todo_write"
+        "todo" | "plan" | "durable" | "update_plan" | "todowrite" | "todo_write"
     ) {
         "plan"
     } else {
@@ -178,7 +186,12 @@ pub fn target(name: &str, args: &str) -> String {
         return field(&value, &["command", "cmd", "script"]).unwrap_or_default();
     }
     if search_name(&name) {
-        let query = field(&value, &["query", "pattern", "glob", "search"]);
+        let fields: &[&str] = if name == "search" {
+            &["query", "pattern", "glob", "search", "text"]
+        } else {
+            &["query", "pattern", "glob", "search"]
+        };
+        let query = field(&value, fields);
         let path = field(&value, PATH_KEYS);
         return [query, path]
             .into_iter()
@@ -195,6 +208,16 @@ pub fn target(name: &str, args: &str) -> String {
     }
     if fetch_name(&name) {
         return field(&value, &["url"]).unwrap_or_default();
+    }
+    if matches!(name.as_str(), "delegate_task" | "subagent")
+        && let Some(task) = field(&value, &["task", "prompt"])
+    {
+        return task;
+    }
+    if name == "durable" {
+        let action = field(&value, &["action"]).unwrap_or_else(|| "status".to_owned());
+        return field(&value, &["name", "step", "item", "runId"])
+            .map_or_else(|| action.clone(), |target| format!("{action} · {target}"));
     }
     field(
         &value,
@@ -488,6 +511,18 @@ mod tests {
             );
         }
         assert_eq!(target("grep", r#"{"path":"src"}"#), "src");
+        assert_eq!(target("search", r#"{"text":"tool layout"}"#), "tool layout");
+        assert_eq!(
+            target("durable", r#"{"action":"status","runId":"run-5"}"#),
+            "status · run-5"
+        );
+        assert_eq!(
+            target(
+                "functions.delegate_task",
+                r#"{"role":"review","task":"Check the layout"}"#
+            ),
+            "Check the layout"
+        );
         assert_eq!(
             target("fetch", r#"{"url":"https://example.test/a"}"#),
             "https://example.test/a"

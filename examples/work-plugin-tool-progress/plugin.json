@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 2,
+  "id": "example.delegate-progress",
+  "version": "1.0.0",
+  "name": "Delegate Progress Bar",
+  "engines": { "work": ">=0.1.50, <0.2.0" },
+  "contributions": [
+    {
+      "type": "ui",
+      "id": "delegate-bar",
+      "slot": "nested.components",
+      "title": "Delegate Progress Bar",
+      "scope": "session",
+      "toolProgressStyle": "bar"
+    }
+  ],
+  "slots": {
+    "contributions": [
+      {
+        "id": "delegate-status",
+        "target": { "owner": "workrpi.host", "slot": "tool-message-status" },
+        "key": "delegate_task",
+        "component": "delegate-bar",
+        "operation": "replace",
+        "priority": 10
+      },
+      {
+        "id": "delegate-detail",
+        "target": { "owner": "workrpi.host", "slot": "tool-message-progress" },
+        "key": "delegate_task",
+        "component": "delegate-bar",
+        "operation": "replace",
+        "priority": 10
+      }
+    ]
+  }
+}

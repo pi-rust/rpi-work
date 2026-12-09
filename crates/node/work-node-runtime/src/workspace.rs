@@ -36,6 +36,7 @@ mod command_allowlist;
 mod components;
 mod configuration;
 mod directory;
+mod langfuse;
 mod migration;
 mod observer;
 pub mod operations;
