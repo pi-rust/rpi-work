@@ -1,4 +1,4 @@
-//! Bundled WorkrPi workbench operations and offline help.
+//! Bundled `WorkrPi` workbench operations and offline help.
 mod tools;
 
 use rpi_plugin_sdk::{

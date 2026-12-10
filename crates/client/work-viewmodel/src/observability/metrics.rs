@@ -156,9 +156,11 @@ impl Metrics {
 
     /// Use message counters to fill gaps only when both sources account for the same total.
     pub fn fill_matching_message_totals(&mut self, messages: &Self) {
-        if !self.total.zip(messages.total).is_some_and(|(native, sum)| {
-            native > 0.0 && (native - sum).abs() < 0.5
-        }) {
+        if !self
+            .total
+            .zip(messages.total)
+            .is_some_and(|(native, sum)| native > 0.0 && (native - sum).abs() < 0.5)
+        {
             return;
         }
         self.input = self.input.or(messages.input);
@@ -467,7 +469,10 @@ mod tests {
         assert_eq!(fallback.tokens, Some(9000.0));
         assert_eq!(fallback.percent, Some(90.0));
         assert!(fallback.estimated);
-        assert_eq!(window_only.clone().with_measured_fallback(None), window_only);
+        assert_eq!(
+            window_only.clone().with_measured_fallback(None),
+            window_only
+        );
     }
 
     #[test]

@@ -38,12 +38,14 @@ impl Request {
 pub type Reply = Result<Value, String>;
 
 pub fn prepare(root: &Path) -> io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
+    let builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut builder = builder;
         builder.mode(0o700);
-    }
+        builder
+    };
     for dir in [root.to_owned(), root.join("inbox")] {
         match builder.create(dir) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
