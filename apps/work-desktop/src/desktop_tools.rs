@@ -1,87 +1,107 @@
 //! Dispatch the embedded extension through the owning workbench and its normal UI actions.
 use super::{Shell, mcp_config, project_files::Tab, tool_files, workbench_search as search};
 use desktop_tools_protocol::{DIRECTORY, Reply, Request};
-use gpui::{Context, Div, Window, div, prelude::*};
+use gpui::{Context, Window, prelude::*};
 use notify::{EventKind, RecursiveMode, Watcher as _};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 use work_host::setup::DesktopSetup;
 
 macro_rules! actions {
-    ($( $(#[$attr:meta])* $case:ident => ($name:literal, $args:literal, $help:literal) ),+ $(,)?) => {
+    ($( $(#[$attr:meta])* $case:ident => ($name:literal, $args:literal, $help:literal, $english:literal) ),+ $(,)?) => {
         #[derive(Clone, Copy, PartialEq)]
-        enum Action { $($(#[$attr])* $case),+ }
+        pub(super) enum Action { $($(#[$attr])* $case),+ }
         impl Action {
+            pub(super) const ALL: &'static [Self] = &[$($(#[$attr])* Self::$case),+];
+            pub(super) fn id(self) -> &'static str {
+                match self { $( $(#[$attr])* Self::$case => $name, )+ }
+            }
+            pub(super) fn description(self) -> (&'static str, &'static str) {
+                match self { $( $(#[$attr])* Self::$case => ($help, $english), )+ }
+            }
             fn parse(id: &str) -> Option<Self> {
                 match id { $( $(#[$attr])* $name => Some(Self::$case), )+ _ => None }
             }
             fn parameters(self) -> &'static str {
                 match self { $( $(#[$attr])* Self::$case => $args, )+ }
             }
-            fn catalog() -> Vec<Value> {
-                vec![$($(#[$attr])* json!({"action": $name, "arguments": $args, "description": $help})),+]
-            }
         }
     }
 }
 actions! {
-    Capabilities => ("capabilities", "", "列出动作、设置分类和当前可用的工作台命令"),
-    ReadPrefs => ("preferences.get", "", "读取可修改的桌面偏好"),
-    WritePrefs => ("preferences.update", "changes", "批量保存外观、工具活动、通知、审阅及更新偏好，字段见 preferences.get"),
-    State => ("workspace.state", "", "获取当前项目、会话和右栏标签"),
-    Commands => ("commands.run", "id", "执行 capabilities 返回的工作台命令"),
-    Settings => ("settings.open", "section", "打开指定设置分类"),
-    CloseSettings => ("settings.close", "", "关闭设置"),
-    Projects => ("projects.list", "", "列出本节点的项目"),
-    AddProject => ("projects.add", "", "打开添加项目表单"),
-    ProjectRename => ("projects.rename", "", "打开当前项目的重命名表单"),
-    SessionPin => ("sessions.pin", "pinned", "固定或取消固定当前会话"),
-    Sessions => ("sessions.list", "", "列出当前项目的会话"),
-    SessionOpen => ("sessions.open", "id", "切换到同项目的指定会话"),
-    SessionStatus => ("sessions.status", "", "打开当前会话状态"),
-    SessionRename => ("sessions.rename", "", "打开当前会话重命名表单"),
-    Fork => ("sessions.fork", "", "从当前会话创建分支会话"),
-    Usage => ("sessions.usage", "", "刷新并打开会话用量与上下文"),
-    FileTabs => ("files.tabs", "", "列出当前项目已打开的源码标签"),
-    FileSave => ("files.save", "", "保存活动源码标签的修改"),
-    FileClose => ("files.close", "", "关闭活动源码标签，沿用未保存修改确认"),
-    File => ("files.open", "path, line?", "在右栏打开项目文件，可定位行号"),
-    Changes => ("changes.open", "", "在右栏查看工作树变更"),
-    Git => ("git.open", "", "打开 Git 面板"),
-    Review => ("review.run", "", "按桌面当前审阅设置发起工作树审阅"),
-    Browser => ("browser.open", "url?", "在右栏新建网页标签"),
-    Tabs => ("browser.list", "", "列出网页标签及当前标签"),
-    Navigate => ("browser.navigate", "url, id?", "在现有标签里导航到 HTTP(S) 地址"),
-    Back => ("browser.back", "id?", "返回上一页"),
-    Forward => ("browser.forward", "id?", "前进到下一页"),
-    Show => ("browser.select", "id", "显示指定网页标签"),
-    Reload => ("browser.reload", "id?", "刷新指定或当前嵌入的网页"),
+    Capabilities => ("capabilities", "", "列出动作、设置分类和当前可用的工作台命令", "List available actions, commands and settings sections"),
+    ReadPrefs => ("preferences.get", "", "读取可修改的桌面偏好", "Read editable desktop preferences"),
+    WritePrefs => ("preferences.update", "changes", "批量保存外观、工具活动、通知、审阅及更新偏好，字段见 preferences.get", "Save appearance, tool activity, notification, review and update preferences"),
+    State => ("workspace.state", "", "获取当前项目、会话和右栏标签", "Show the active project, conversation and inspector tab"),
+    Commands => ("commands.run", "id", "执行 capabilities 返回的工作台命令", "Run an available workbench command"),
+    Settings => ("settings.open", "section", "打开指定设置分类", "Open a settings section"),
+    CloseSettings => ("settings.close", "", "关闭设置", "Close settings"),
+    Projects => ("projects.list", "", "列出本节点的项目", "List projects on this node"),
+    AddProject => ("projects.add", "", "打开添加项目表单", "Open the Add Project form"),
+    ProjectRename => ("projects.rename", "", "打开当前项目的重命名表单", "Open the current project's rename form"),
+    SessionPin => ("sessions.pin", "pinned", "固定或取消固定当前会话", "Pin or unpin the current conversation"),
+    Sessions => ("sessions.list", "", "列出当前项目的会话", "List conversations in this project"),
+    SessionOpen => ("sessions.open", "id", "切换到同项目的指定会话", "Switch to another conversation in this project"),
+    SessionStatus => ("sessions.status", "", "打开当前会话状态", "Show the current conversation's status"),
+    SessionRename => ("sessions.rename", "", "打开当前会话重命名表单", "Open the current conversation's rename form"),
+    Fork => ("sessions.fork", "", "从当前会话创建分支会话", "Fork the current conversation"),
+    Usage => ("sessions.usage", "", "刷新并打开会话用量与上下文", "Refresh and open conversation usage and context"),
+    FileTabs => ("files.tabs", "", "列出当前项目已打开的源码标签", "List open source file tabs for this project"),
+    FileSave => ("files.save", "", "保存活动源码标签的修改", "Save changes to the active source file"),
+    FileClose => ("files.close", "", "关闭活动源码标签，沿用未保存修改确认", "Close the active file, prompting for unsaved changes"),
+    File => ("files.open", "path, line?", "在右栏打开项目文件，可定位行号", "Open a project file at an optional line number"),
+    Changes => ("changes.open", "", "在右栏查看工作树变更", "Show working tree changes in the inspector"),
+    Git => ("git.open", "", "打开 Git 面板", "Open the Git panel"),
+    Review => ("review.run", "", "按桌面当前审阅设置发起工作树审阅", "Start a working tree review using desktop review settings"),
+    Browser => ("browser.open", "url?", "在右栏新建网页标签", "Open a new browser tab in the inspector"),
+    Tabs => ("browser.list", "", "列出网页标签及当前标签", "List browser tabs and the selected tab"),
+    Navigate => ("browser.navigate", "url, id?", "在现有标签里导航到 HTTP(S) 地址", "Navigate a tab to an HTTP or HTTPS address"),
+    Back => ("browser.back", "id?", "返回上一页", "Go back one page"),
+    Forward => ("browser.forward", "id?", "前进到下一页", "Go forward one page"),
+    Show => ("browser.select", "id", "显示指定网页标签", "Select a browser tab"),
+    Reload => ("browser.reload", "id?", "刷新指定或当前嵌入的网页", "Reload a browser tab"),
     #[cfg(target_os="macos")]
-    Annotate => ("browser.annotate", "enabled, id?", "开启或取消当前网页的元素批注，开启后等待用户点选"),
-    Viewport => ("browser.viewport", "mode, id?", "调整网页视口：fit 自适应，mobile 最大 390 像素"),
-    External => ("browser.open_external", "id?", "在系统默认浏览器打开标签当前的 HTTP(S) 地址"),
-    Screenshot => ("browser.screenshot", "id?", "截取当前可见网页，返回图片和像素宽高"),
-    Click => ("browser.click", "x, y, id?", "点击当前可见网页，坐标以网页截图左上角为原点"),
-    Scroll => ("browser.scroll", "dy, dx?, id?", "按像素滚动当前网页，正数向下或向右"),
-    Close => ("browser.close", "id?", "关闭指定或当前网页"),
-    Resources => ("resources.list", "kind?", "列出已安装的 extension、package、skill 或 plugin"),
-    Search => ("resources.search", "kind?, name?", "查询官方目录中的资源"),
-    Refresh => ("resources.refresh", "kind?", "刷新资源目录"),
-    Install => ("resources.install", "name, kind?, source?, version?", "打开官方资源安装预览，或按本机路径预填安装表单"),
-    ResourceChange => ("resources.change", "operation, reference, kind?", "为已安装资源打开 update、reinstall、copy 或 remove 确认页；reference 来自 resources.list"),
-    PluginEnabled => ("plugins.set_enabled", "id, enabled", "启用或停用已安装桌面插件"),
-    InstallState => ("resources.status", "", "查看安装操作是否仍在执行、等待确认或已结束"),
-    Providers => ("providers.list", "", "列出服务商及模型 ID"),
-    ProviderAdd => ("providers.add", "definition?", "打开供应商添加向导，可预填 {id,name,api,baseUrl,models}，凭据在桌面输入"),
-    ProviderEdit => ("providers.edit", "id", "打开指定模型供应商的管理表单"),
-    NodeConnect => ("nodes.connect", "", "打开连接节点表单"),
-    NodeRefresh => ("nodes.refresh", "", "刷新本机协同状态"),
-    Updates => ("updates.check", "", "检查桌面应用更新"),
-    McpList => ("mcp.list", "", "列出本机 MCP 服务器名称及传输类型"),
-    McpAdd => ("mcp.add", "name, url", "新增本机 HTTP MCP 服务器配置"),
-    McpUpdate => ("mcp.update", "name, url", "更新已有 HTTP MCP 服务器并保留其他配置"),
+    Annotate => ("browser.annotate", "enabled, id?", "开启或取消当前网页的元素批注，开启后等待用户点选", "Start or cancel element annotation in the current page"),
+    Viewport => ("browser.viewport", "mode, id?", "调整网页视口：fit 自适应，mobile 最大 390 像素", "Switch between fit-to-window and mobile viewport widths"),
+    External => ("browser.open_external", "id?", "在系统默认浏览器打开标签当前的 HTTP(S) 地址", "Open the tab's HTTP or HTTPS address in the system browser"),
+    Screenshot => ("browser.screenshot", "id?", "截取当前可见网页，返回图片和像素宽高", "Capture the visible page and return its image and dimensions"),
+    Click => ("browser.click", "x, y, id?", "点击当前可见网页，坐标以网页截图左上角为原点", "Click the visible page at screenshot coordinates"),
+    Scroll => ("browser.scroll", "dy, dx?, id?", "按像素滚动当前网页，正数向下或向右", "Scroll the visible page by a pixel offset"),
+    Close => ("browser.close", "id?", "关闭指定或当前网页", "Close a browser tab"),
+    Resources => ("resources.list", "kind?", "列出已安装的 extension、package、skill 或 plugin", "List installed extensions, packages, skills or plugins"),
+    Search => ("resources.search", "kind?, name?", "查询官方目录中的资源", "Search the official resource catalog"),
+    Refresh => ("resources.refresh", "kind?", "刷新资源目录", "Refresh the resource catalog"),
+    Install => ("resources.install", "name, kind?, source?, version?", "打开官方资源安装预览，或按本机路径预填安装表单", "Open an installation preview or prefill a local install form"),
+    ResourceChange => ("resources.change", "operation, reference, kind?", "为已安装资源打开 update、reinstall、copy 或 remove 确认页；reference 来自 resources.list", "Open confirmation for updating, reinstalling, copying or removing a resource"),
+    PluginEnabled => ("plugins.set_enabled", "id, enabled", "启用或停用已安装桌面插件", "Enable or disable an installed desktop plugin"),
+    InstallState => ("resources.status", "", "查看安装操作是否仍在执行、等待确认或已结束", "Show installation progress or pending confirmation"),
+    Providers => ("providers.list", "", "列出服务商及模型 ID", "List providers and model IDs"),
+    ProviderAdd => ("providers.add", "definition?", "打开供应商添加向导，可预填 {id,name,api,baseUrl,models}，凭据在桌面输入", "Open the provider setup wizard"),
+    ProviderEdit => ("providers.edit", "id", "打开指定模型供应商的管理表单", "Open settings for a model provider"),
+    NodeConnect => ("nodes.connect", "", "打开连接节点表单", "Open the node connection form"),
+    NodeRefresh => ("nodes.refresh", "", "刷新本机协同状态", "Refresh local collaboration status"),
+    Updates => ("updates.check", "", "检查桌面应用更新", "Check for desktop application updates"),
+    McpList => ("mcp.list", "", "列出本机 MCP 服务器名称及传输类型", "List local MCP servers and their transports"),
+    McpAdd => ("mcp.add", "name, url", "新增本机 HTTP MCP 服务器配置", "Add a local HTTP MCP server"),
+    McpUpdate => ("mcp.update", "name, url", "更新已有 HTTP MCP 服务器并保留其他配置", "Update an HTTP MCP server's address"),
 }
 impl Action {
+    fn catalog(disabled: &BTreeSet<String>) -> Vec<Value> {
+        Self::ALL.iter().filter(|action| !disabled.contains(action.id())).map(|action| {
+            json!({"action": action.id(), "arguments": action.parameters(), "description": action.description().0})
+        }).collect()
+    }
+
+    fn resolve(id: &str, disabled: &BTreeSet<String>) -> Result<Self, String> {
+        let action = Self::parse(id).ok_or("Unknown desktop action")?;
+        if disabled.contains(id) {
+            return Err(format!(
+                "Desktop action {id} is disabled in Desktop Tools settings"
+            ));
+        }
+        Ok(action)
+    }
+
     fn validate(self, arguments: &Value) -> Result<(), String> {
         let values = arguments.as_object().ok_or("arguments must be an object")?;
         let parameters = self
@@ -165,35 +185,6 @@ pub(super) fn project_file(root: &str, path: &str) -> Result<String, String> {
 }
 
 impl Shell {
-    pub(super) fn desktop_tools_directory(&self) -> Div {
-        let palette = self.palette;
-        let mut list = div().flex().flex_col().gap_1().pl_2();
-        for action in Action::catalog() {
-            list = list.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(self.text(
-                        action["action"].as_str().unwrap_or_default().to_owned(),
-                        12.0,
-                        palette.text,
-                    ))
-                    .child(
-                        self.text(
-                            action["description"]
-                                .as_str()
-                                .unwrap_or_default()
-                                .to_owned(),
-                            12.0,
-                            palette.muted,
-                        ),
-                    ),
-            );
-        }
-        list
-    }
-
     pub(super) fn listen_desktop_tools(
         &mut self,
         owner: &DesktopSetup,
@@ -344,8 +335,7 @@ impl Shell {
                     .is_some_and(|s| s.id == request.session && !s.deleted)
             })
             .ok_or("Open the calling session in the local workbench first")?;
-        let action = Action::parse(&request.action)
-            .ok_or("Unknown action. Call capabilities for the available actions.")?;
+        let action = Action::resolve(&request.action, &self.preferences.disabled_desktop_actions)?;
         action.validate(&request.arguments)?;
         Ok((session, action))
     }
@@ -365,7 +355,7 @@ impl Shell {
             .filter(|p| !p.removed);
         let result = match action {
             Capabilities => {
-                json!({"actions":Action::catalog(),"commands":search::COMMANDS.iter().map(|c|json!({"id":c.id,"name":c.label.0,"available":c.available(self,window)})).collect::<Vec<_>>(),"settings":Self::desktop_settings_sections()})
+                json!({"actions":Action::catalog(&self.preferences.disabled_desktop_actions),"commands":search::COMMANDS.iter().map(|c|json!({"id":c.id,"name":c.label.0,"available":c.available(self,window)})).collect::<Vec<_>>(),"settings":Self::desktop_settings_sections()})
             }
             State => {
                 let tab = match self.files.tab {
@@ -668,9 +658,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn disabled_actions_are_absent_from_discovery_and_rejected_before_dispatch() {
+        let mut disabled = BTreeSet::from(["browser.click".to_owned()]);
+        assert!(Action::resolve("browser.click", &disabled).is_err());
+        assert!(
+            Action::catalog(&disabled)
+                .iter()
+                .all(|entry| entry["action"] != "browser.click")
+        );
+        assert!(Action::resolve("browser.scroll", &disabled).is_ok());
+        disabled.extend(Action::ALL.iter().map(|action| action.id().to_owned()));
+        assert!(Action::catalog(&disabled).is_empty());
+        assert!(
+            Action::ALL
+                .iter()
+                .all(|action| Action::resolve(action.id(), &disabled).is_err())
+        );
+        disabled.clear();
+        assert_eq!(Action::catalog(&disabled).len(), Action::ALL.len());
+    }
+
+    #[test]
     fn catalog_is_unique_and_matches_executable_argument_contracts() {
         let mut ids = std::collections::HashSet::new();
-        for entry in Action::catalog() {
+        for entry in Action::catalog(&BTreeSet::new()) {
             let id = entry["action"].as_str().unwrap();
             assert!(ids.insert(id.to_owned()));
             assert_eq!(

@@ -10,6 +10,8 @@ mod file;
 mod host_path;
 #[path = "settings/theme_files.rs"]
 mod theme_files;
+#[path = "settings/desktop_tools.rs"]
+mod tool_controls;
 #[path = "settings/version_controls.rs"]
 mod version_controls;
 
@@ -175,6 +177,7 @@ pub(super) struct Preferences {
     pub(super) locale: Locale,
     pub(super) agent_backend: String,
     agent_cli_paths: std::collections::BTreeMap<String, String>,
+    pub(super) disabled_desktop_actions: std::collections::BTreeSet<String>,
     color: ColorMode,
     theme: String,
     custom_themes: CustomThemes,
@@ -201,6 +204,7 @@ impl Default for Preferences {
             locale: Locale::default(),
             agent_backend: DEFAULT_AGENT_BACKEND.into(),
             agent_cli_paths: Default::default(),
+            disabled_desktop_actions: Default::default(),
             color: ColorMode::default(),
             theme: "codex".into(),
             custom_themes: CustomThemes::default(),
@@ -239,6 +243,10 @@ impl Preferences {
                 .as_str()
                 .unwrap_or(DEFAULT_AGENT_BACKEND)
                 .into(),
+            disabled_desktop_actions: serde_json::from_value(
+                value["disabledDesktopActions"].clone(),
+            )
+            .unwrap_or_default(),
             agent_cli_paths: serde_json::from_value(value["agentCliPaths"].clone())
                 .unwrap_or_default(),
             color: value["color"]
@@ -287,6 +295,7 @@ impl Preferences {
             "locale": self.locale.id(),
             "agentBackend": self.agent_backend,
             "agentCliPaths": self.agent_cli_paths,
+            "disabledDesktopActions": self.disabled_desktop_actions,
             "color": self.color.id(),
             "theme": self.theme,
             "customThemes": self.custom_themes.value(),
@@ -369,6 +378,7 @@ enum Section {
     ResourceCatalog,
     ResourceConfiguration,
     FeatureEntries,
+    DesktopTools,
     ChatIntegrations,
     Collaboration,
     DownloadNetwork,
@@ -473,6 +483,13 @@ impl Section {
                     glyph: "folder",
                     labels: ("资源配置", "Resource Configuration"),
                     terms: "项目资源配置 会话资源配置 扩展 导入技能 主包 project resource configuration conversation resources package packages extension import skill",
+                },
+                SectionLink {
+                    section: Self::DesktopTools,
+                    id: "settings-desktop-tools",
+                    glyph: "terminal-square",
+                    labels: ("桌面工具", "Desktop Tools"),
+                    terms: "desktop-tools 桌面内置 工具启用 停用 内置动作 workbench actions",
                 },
                 SectionLink {
                     section: Self::FeatureEntries,
@@ -926,6 +943,7 @@ pub(super) struct Panel {
     target_focus: FocusHandle,
     reveal: bool,
     pub(super) content_scroll: ScrollHandle,
+    selected_desktop_actions: std::collections::BTreeSet<&'static str>,
     save_status: SaveStatus,
     agent_backends: Result<Vec<AgentBackendOption>, String>,
     agent_backends_request: Option<Task<()>>,
@@ -1013,6 +1031,7 @@ impl Panel {
             target_focus: cx.focus_handle().tab_stop(true),
             reveal: false,
             content_scroll: ScrollHandle::new(),
+            selected_desktop_actions: Default::default(),
             save_status: SaveStatus::Idle,
             agent_backends: Ok(Vec::new()),
             agent_backends_request: None,
@@ -1492,6 +1511,7 @@ impl Shell {
         self.mcp_settings.leave(cx);
         self.plugin_ui.settings = None;
         self.settings.open = false;
+        self.settings.selected_desktop_actions.clear();
         self.settings.agent_backends_request = None;
         self.settings.browse = false;
         self.settings.target = None;
@@ -1635,6 +1655,9 @@ impl Shell {
         let panel = &mut self.settings;
         if destination.section != Section::DownloadNetwork {
             panel.update_network_form = None;
+        }
+        if destination.section != Section::DesktopTools {
+            panel.selected_desktop_actions.clear();
         }
         panel.section = destination.section;
         panel.target = destination.field;
@@ -2274,6 +2297,7 @@ impl Shell {
                     self.project_resources_settings(catalog_width, window, cx)
                         .into_any_element(),
                 )],
+                Section::DesktopTools => self.desktop_tool_rows(catalog_width, cx),
                 Section::FeatureEntries => vec![
                     self.agent_backend_setting(catalog_width, cx),
                     SettingsRow(None, self.feature_entry_settings(cx).into_any_element()),
@@ -2574,6 +2598,28 @@ impl Shell {
                                         }))
                                         .child(content_title)
                                         .children(rows),
+                                )
+                                .when(
+                                    section == Section::DesktopTools
+                                        && !form_open
+                                        && self.plugin_ui.settings.is_none(),
+                                    |body| {
+                                        body.child(
+                                            div()
+                                                .flex()
+                                                .justify_center()
+                                                .border_t_1()
+                                                .border_color(palette.line)
+                                                .flex_none()
+                                                .px(px(content_inset))
+                                                .py_2()
+                                                .child(
+                                                    self.desktop_tool_bulk_controls(cx)
+                                                        .w_full()
+                                                        .max_w(px(catalog_width)),
+                                                ),
+                                        )
+                                    },
                                 )
                                 .when_some(plugin_actions, |body, actions| {
                                     body.child(

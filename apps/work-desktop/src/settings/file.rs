@@ -201,6 +201,14 @@ pub(super) fn validate(value: &Value) -> io::Result<()> {
             return Err(invalid(format!("{key} 必须是 true 或 false。")));
         }
     }
+    if object
+        .get("disabledDesktopActions")
+        .is_some_and(|items| !string_list(items))
+    {
+        return Err(invalid(
+            "disabledDesktopActions 必须是动作 ID 的字符串数组。",
+        ));
+    }
     one_of(value, "color", &["system", "light", "dark"])?;
     one_of(value, "locale", &Locale::OPTIONS.map(Locale::id))?;
     if let Some(backend) = object.get("agentBackend")
@@ -367,6 +375,30 @@ fn merge_changes(document: &mut Value, baseline: &Value, edited: &Value) {
 mod tests {
     use super::*;
     use work_viewmodel::theme::theme_contract;
+
+    #[test]
+    fn desktop_actions_default_to_enabled_and_merge_per_action() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        fs::write(&path, br#"{"otherSetting":42}"#).unwrap();
+        let (mut first, mut a) = SettingsFile::load(Some(path.clone()));
+        let (mut second, mut b) = SettingsFile::load(Some(path.clone()));
+        assert!(a.disabled_desktop_actions.is_empty());
+        a.disabled_desktop_actions.insert("browser.click".into());
+        first.save(&mut a).unwrap();
+        b.disabled_desktop_actions.insert("files.save".into());
+        second.save(&mut b).unwrap();
+        let (_, restored) = SettingsFile::load(Some(path.clone()));
+        assert_eq!(
+            restored.disabled_desktop_actions,
+            ["browser.click".to_owned(), "files.save".to_owned()].into()
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap()["otherSetting"],
+            42
+        );
+        assert!(validate(&json!({"disabledDesktopActions":[7]})).is_err());
+    }
 
     #[test]
     fn message_width_persists_and_fits_the_available_space() {
