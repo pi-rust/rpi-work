@@ -82,4 +82,62 @@ void main() {
       }, _LiveHttp());
     },
   );
+
+  test(
+    'retries a stalled relay handshake without restarting the tunnel',
+    () async {
+      final context = SecurityContext()
+        ..useCertificateChain('test/support/node_test_cert.pem')
+        ..usePrivateKey('test/support/node_test_key.pem');
+      final pem = File('test/support/node_test_cert.pem').readAsLinesSync();
+      final pin = sha256
+          .convert(
+            base64Decode(pem.where((line) => !line.startsWith('-----')).join()),
+          )
+          .toString();
+      final forward = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final port = forward.port;
+      addTearDown(forward.close);
+      final waiting = forward.first.then((stalled) async {
+        addTearDown(stalled.destroy);
+        await forward.close();
+        final ready = await HttpServer.bindSecure(
+          InternetAddress.loopbackIPv4,
+          port,
+          context,
+        );
+        addTearDown(() => ready.close(force: true));
+        ready.listen((request) {
+          request.response.write('connected');
+          request.response.close();
+        });
+      });
+      final reservation = await ServerSocket.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      final origin = Uri.parse('https://127.0.0.1:${reservation.port}');
+      await reservation.close();
+      var starts = 0;
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final client = pinnedNodeClient(
+          origin,
+          pin,
+          relayPort: () async {
+            starts++;
+            return port;
+          },
+        );
+        try {
+          final request = await client.getUrl(origin);
+          final response = await request.close();
+          expect(await utf8.decoder.bind(response).join(), 'connected');
+          expect(starts, 1);
+        } finally {
+          client.close(force: true);
+        }
+      }, _LiveHttp());
+      await waiting;
+    },
+  );
 }

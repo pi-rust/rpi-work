@@ -182,9 +182,22 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('请输入共享密码。'), findsOneWidget);
       expect(logins, 0);
+      void autofill(Finder field, String hint, String value) {
+        final group = AutofillGroup.of(tester.element(field));
+        final client = group.autofillClients.singleWhere(
+          (client) => client
+              .textInputConfiguration
+              .autofillConfiguration
+              .autofillHints
+              .contains(hint),
+        );
+        client.autofill(TextEditingValue(text: value));
+      }
+
       await tester.enterText(address, _origin);
-      await tester.enterText(username, 'work');
-      await tester.enterText(secret, ' example ');
+      await tester.showKeyboard(secret);
+      autofill(username, AutofillHints.username, 'work');
+      autofill(secret, AutofillHints.password, ' example ');
       expect(
         tester
             .widget<EditableText>(
@@ -206,8 +219,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(logins, 2);
       final code = find.widgetWithText(TextFormField, '动态验证码');
+      expect(
+        tester
+            .widget<EditableText>(
+              find.descendant(of: code, matching: find.byType(EditableText)),
+            )
+            .focusNode
+            .hasFocus,
+        isTrue,
+      );
       await tester.ensureVisible(code);
-      await tester.enterText(code, '043218');
+      autofill(code, AutofillHints.oneTimeCode, '043218');
       await tester.ensureVisible(submit);
       await tester.tap(submit);
       await tester.pumpAndSettle();
@@ -346,7 +368,7 @@ void main() {
     },
     '015 a malformed authorization gives localized feedback': (flow) async {
       await flow.select(['a generic QR value']);
-      expect(find.text('请使用电脑生成的有效 RPI Work 授权二维码。'), findsOneWidget);
+      expect(find.text('请使用电脑生成的有效 WorkrPi 授权二维码。'), findsOneWidget);
       expect(find.text('授权并打开'), findsNothing);
     },
     '016 multiple codes require an unambiguous retry': (flow) async {

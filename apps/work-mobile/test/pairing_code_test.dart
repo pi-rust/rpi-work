@@ -99,7 +99,7 @@ void main() {
           isA<FormatException>().having(
             (error) => error.toString(),
             'redacted error',
-            'FormatException: Invalid RPI Work authorization code.',
+            'FormatException: Invalid WorkrPi authorization code.',
           ),
         ),
       );

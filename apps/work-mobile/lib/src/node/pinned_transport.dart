@@ -3,14 +3,21 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 
+const _directConnectTimeout = Duration(seconds: 2);
+const _relayConnectTimeout = Duration(seconds: 30);
+const _relayAttemptTimeout = Duration(seconds: 5);
+// Leave time for the transport to return its own timeout and close the socket.
+final pairedConnectionTimeout =
+    _directConnectTimeout + _relayConnectTimeout + const Duration(seconds: 1);
+
 /// Dials a paired node over LAN or an optional local TCP forward. The HTTP
 /// authority, TLS identity and cookie origin are the same on either route.
 HttpClient pinnedNodeClient(
   Uri origin,
   String pin, {
   Future<int?> Function()? relayPort,
-  Duration directTimeout = const Duration(seconds: 2),
-  Duration relayTimeout = const Duration(seconds: 12),
+  Duration directTimeout = _directConnectTimeout,
+  Duration relayTimeout = _relayConnectTimeout,
 }) {
   final context = SecurityContext(withTrustedRoots: false);
   bool matchesPin(X509Certificate certificate) =>
@@ -116,7 +123,13 @@ HttpClient pinnedNodeClient(
             throw TimeoutException('Node relay timed out.', relayTimeout);
           }
           try {
-            return await dial(InternetAddress.loopbackIPv4, port, remaining);
+            final attempt = remaining < _relayAttemptTimeout
+                ? remaining
+                : _relayAttemptTimeout;
+            return await dial(InternetAddress.loopbackIPv4, port, attempt);
+          } on TimeoutException {
+            // The local forward can accept TCP before it can carry TLS.
+            checkCancelled();
           } on SocketException {
             checkCancelled();
             await Future<void>.delayed(const Duration(milliseconds: 200));

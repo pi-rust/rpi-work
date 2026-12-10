@@ -2,10 +2,12 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Task};
+use serde_json::Value;
 use work_core::{ConnectionState, MessageBlock, RunPhase, ToolStatus};
+use work_viewmodel::conversation::transcript_view::{ActivityItem, ToolView};
 
 use super::Shell;
-use crate::data::SessionFrame;
+use crate::data::{SessionFrame, ThinkingBoundary};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ToolTiming {
@@ -23,9 +25,39 @@ impl ToolTiming {
 }
 
 #[derive(Default)]
-pub(super) struct ToolTimings {
+struct Timeline {
     running: HashMap<String, Option<Instant>>,
-    finished: HashMap<String, Duration>,
+    finished: HashMap<String, (Instant, Instant)>,
+}
+
+impl Timeline {
+    fn start(&mut self, id: &str, now: Instant) {
+        if !self.finished.contains_key(id) {
+            self.running
+                .entry(id.to_owned())
+                .or_default()
+                .get_or_insert(now);
+        }
+    }
+
+    fn finish(&mut self, id: &str, end: Instant) {
+        if let Some(start) = self.running.remove(id).flatten() {
+            self.finished.insert(id.to_owned(), (start, end));
+        }
+    }
+
+    fn interval(&self, id: &str, running_until: Option<Instant>) -> Option<(Instant, Instant)> {
+        match self.running.get(id) {
+            Some(start) => Some(((*start)?, running_until?)),
+            None => self.finished.get(id).copied(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ToolTimings {
+    tools: Timeline,
+    thinking: Timeline,
     clock: Option<Task<()>>,
 }
 
@@ -35,8 +67,14 @@ impl ToolTimings {
         if run.connection != ConnectionState::Online
             || matches!(run.phase, RunPhase::Ready | RunPhase::Settled(_))
         {
-            self.running.clear();
+            self.tools.running.clear();
+            self.thinking.running.clear();
             return;
+        }
+        match &frame.thinking_boundary {
+            Some(ThinkingBoundary::Started(key)) => self.thinking.start(key, frame.observed_at),
+            Some(ThinkingBoundary::Finished(key)) => self.thinking.finish(key, frame.observed_at),
+            None => (),
         }
         match (frame.event.as_str(), &frame.tool_call_id) {
             ("" | "connection_online", _) => {
@@ -46,42 +84,69 @@ impl ToolTimings {
                         status: ToolStatus::Running,
                         ..
                     } = block
-                        && !self.finished.contains_key(id)
+                        && !self.tools.finished.contains_key(id)
                     {
-                        self.running.entry(id.clone()).or_insert(None);
+                        self.tools.running.entry(id.clone()).or_insert(None);
                     }
                 }
             }
-            ("tool_execution_start", Some(id)) if !self.finished.contains_key(id) => {
-                self.running
-                    .entry(id.clone())
-                    .or_default()
-                    .get_or_insert(frame.observed_at);
-            }
-            ("tool_execution_end", Some(id)) => {
-                if let Some(start) = self.running.remove(id).flatten() {
-                    let elapsed = frame.observed_at.saturating_duration_since(start);
-                    self.finished.insert(id.clone(), elapsed);
-                }
-            }
+            ("tool_execution_start", Some(id)) => self.tools.start(id, frame.observed_at),
+            ("tool_execution_end", Some(id)) => self.tools.finish(id, frame.observed_at),
             _ => {}
         }
     }
 
     pub(super) fn get(&self, id: &str) -> Option<ToolTiming> {
-        self.running
+        self.tools
+            .running
             .get(id)
             .copied()
             .map(ToolTiming::Running)
-            .or_else(|| self.finished.get(id).copied().map(ToolTiming::Finished))
+            .or_else(|| {
+                let (start, end) = self.tools.finished.get(id)?;
+                Some(ToolTiming::Finished(end.saturating_duration_since(*start)))
+            })
+    }
+
+    pub(super) fn group_duration(
+        &self,
+        items: &[ActivityItem],
+        history: &[Value],
+        live: bool,
+        now: Instant,
+    ) -> Option<Duration> {
+        let running_until = live.then_some(now);
+        if let Some((start, end)) = group_span(items.iter().map(|item| match item {
+            ActivityItem::Tool { block, .. } => self.tools.interval(&block.id, running_until),
+            ActivityItem::Note { key, .. } => self.thinking.interval(key, running_until),
+        })) {
+            return end.checked_duration_since(start);
+        }
+        if let [ActivityItem::Tool { block, .. }] = items {
+            return recorded_tool_duration(block, history).map(|(_, duration)| duration);
+        }
+        let (start, end) = group_span(items.iter().map(|item| {
+            let ActivityItem::Tool { block, .. } = item else {
+                return None;
+            };
+            let (result, duration) = recorded_tool_duration(block, history)?;
+            let end = Duration::from_millis(result["timestamp"].as_u64()?);
+            Some((end.checked_sub(duration)?, end))
+        }))?;
+        end.checked_sub(start)
     }
 
     pub(super) fn any_running(&self) -> bool {
-        !self.running.is_empty()
+        !self.tools.running.is_empty()
     }
 
     pub(super) fn refresh_elapsed(&mut self, run_is_timed: bool, cx: &Context<Shell>) {
-        if !run_is_timed && !self.running.values().any(Option::is_some) {
+        let mut active = self
+            .tools
+            .running
+            .values()
+            .chain(self.thinking.running.values());
+        if !run_is_timed && !active.any(Option::is_some) {
             self.clock = None;
         } else if self.clock.is_none() {
             let executor = cx.background_executor().clone();
@@ -95,6 +160,26 @@ impl ToolTimings {
             }));
         }
     }
+}
+
+fn recorded_tool_duration<'a>(
+    tool: &ToolView,
+    history: &'a [Value],
+) -> Option<(&'a Value, Duration)> {
+    let result = history.get(tool.result_message?)?;
+    let timing = &result["webTiming"];
+    (timing["running"].as_bool() == Some(false)).then_some(())?;
+    Some((result, Duration::from_millis(timing["elapsedMs"].as_u64()?)))
+}
+
+fn group_span<T: Ord>(mut intervals: impl Iterator<Item = Option<(T, T)>>) -> Option<(T, T)> {
+    let (mut first, mut last) = intervals.next()??;
+    for interval in intervals {
+        let (start, end) = interval?;
+        first = first.min(start);
+        last = last.max(end);
+    }
+    Some((first, last))
 }
 
 #[cfg(test)]
@@ -116,6 +201,7 @@ mod tests {
             pending_resume: false,
             event: String::new(),
             tool_call_id: None,
+            thinking_boundary: None,
             compaction_active: None,
             observed_at: now,
         }
@@ -132,6 +218,156 @@ mod tests {
         frame.tool_call_id = Some(id.into());
         frame.observed_at = at;
         timing.observe(frame);
+    }
+
+    fn activity_groups(history: &[Value], blocks: &[MessageBlock]) -> Vec<Vec<ActivityItem>> {
+        use work_viewmodel::{
+            conversation::transcript_view::{self, Part},
+            transcript::TranscriptOrder,
+        };
+
+        let rows = TranscriptOrder::default().update("fixture", history, blocks);
+        let view = transcript_view::present(&rows, history, blocks, None, None, Default::default());
+        view.parts
+            .into_iter()
+            .filter_map(|part| match part {
+                Part::Activity { items, .. } => Some(items),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn collapsed_tool_groups_measure_their_own_span_and_freeze_on_finish() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut timings = ToolTimings::default();
+        let mut frame = frame(start);
+        let tool = |id: &str| MessageBlock::ToolCall {
+            id: id.into(),
+            name: "read".into(),
+            arguments: "{}".into(),
+            output: String::new(),
+            status: ToolStatus::Running,
+        };
+        let blocks = [
+            tool("a"),
+            tool("b"),
+            MessageBlock::Text {
+                id: "reply-text-0".into(),
+                text: "First tools finished.".into(),
+            },
+            tool("c"),
+        ];
+        let Ok([first, second]) = <[Vec<ActivityItem>; 2]>::try_from(activity_groups(&[], &blocks))
+        else {
+            panic!("expected two activity groups");
+        };
+        observe(&mut timings, &mut frame, "tool_execution_start", "a", at(2));
+        observe(&mut timings, &mut frame, "tool_execution_start", "b", at(3));
+        observe(&mut timings, &mut frame, "tool_execution_end", "a", at(5));
+        assert_eq!(
+            timings.group_duration(&first, &[], true, at(6)),
+            Some(Duration::from_secs(4))
+        );
+        observe(&mut timings, &mut frame, "tool_execution_end", "b", at(7));
+        observe(
+            &mut timings,
+            &mut frame,
+            "tool_execution_start",
+            "c",
+            at(10),
+        );
+        assert_eq!(
+            timings.group_duration(&first, &[], true, at(12)),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(
+            timings.group_duration(&second, &[], true, at(12)),
+            Some(Duration::from_secs(2))
+        );
+        observe(&mut timings, &mut frame, "tool_execution_end", "c", at(13));
+        frame.event = "agent_settled".into();
+        frame.projection.phase = RunPhase::Settled(SettlementOutcome::Completed);
+        timings.observe(&frame);
+        assert_eq!(
+            timings.group_duration(&first, &[], true, at(20)),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(
+            timings.group_duration(&second, &[], true, at(20)),
+            Some(Duration::from_secs(3))
+        );
+    }
+
+    #[test]
+    fn recorded_tool_groups_require_timing_for_every_tool() {
+        use serde_json::json;
+
+        let mut history = [
+            json!({"role":"assistant","entryId":"reply","content":[
+                {"type":"toolCall","id":"a","name":"read","arguments":{}},
+                {"type":"toolCall","id":"b","name":"read","arguments":{}}
+            ]}),
+            json!({"role":"toolResult","toolCallId":"a","timestamp":5000,"content":[],"isError":false,"webTiming":{"running":false,"elapsedMs":3000}}),
+            json!({"role":"toolResult","toolCallId":"b","timestamp":7000,"content":[],"isError":false,"webTiming":{"running":false,"elapsedMs":4000}}),
+        ];
+        let timings = ToolTimings::default();
+        let Ok([items]) = <[Vec<ActivityItem>; 1]>::try_from(activity_groups(&history, &[])) else {
+            panic!("expected one activity group");
+        };
+        assert_eq!(
+            timings.group_duration(&items, &history, false, Instant::now()),
+            Some(Duration::from_secs(5))
+        );
+        history[2]["webTiming"] = Value::Null;
+        assert_eq!(
+            timings.group_duration(&items, &history, false, Instant::now()),
+            None
+        );
+    }
+
+    #[test]
+    fn reasoning_uses_its_own_stream_boundaries() {
+        let start = Instant::now();
+        let mut frame = frame(start);
+        frame.projection.phase = RunPhase::Text;
+        let mut timings = ToolTimings::default();
+        let entry = "reply";
+        let blocks = [MessageBlock::Thinking {
+            id: format!("{entry}-thinking-0"),
+            text: "fixture".into(),
+        }];
+        let Ok([items]) = <[Vec<ActivityItem>; 1]>::try_from(activity_groups(&[], &blocks)) else {
+            panic!("expected one reasoning group");
+        };
+        let boundary = |event| {
+            ThinkingBoundary::from_update(&serde_json::json!({
+                "messageId": entry, "assistantMessageEvent": { "type": event, "contentIndex": 0 }
+            }))
+        };
+        frame.thinking_boundary = boundary("thinking_start");
+        timings.observe(&frame);
+        assert_eq!(
+            timings.group_duration(&items, &[], true, start + Duration::from_secs(1)),
+            Some(Duration::from_secs(1))
+        );
+        frame.observed_at += Duration::from_secs(2);
+        frame.thinking_boundary = boundary("thinking_end");
+        timings.observe(&frame);
+        let now = start + Duration::from_secs(12);
+        assert_eq!(
+            timings.group_duration(&items, &[], true, now),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(
+            timings.group_duration(&items, &[], false, now),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(
+            ToolTimings::default().group_duration(&items, &[], false, now),
+            None
+        );
     }
 
     #[test]

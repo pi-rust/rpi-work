@@ -10,6 +10,7 @@ class WorkspaceWelcome extends StatelessWidget {
     super.key,
     required this.draft,
     required this.focus,
+    required this.keyboardOpen,
     required this.online,
     required this.busy,
     required this.onInput,
@@ -18,6 +19,7 @@ class WorkspaceWelcome extends StatelessWidget {
 
   final TextEditingController draft;
   final FocusNode focus;
+  final bool keyboardOpen;
   final bool online;
   final bool busy;
   final VoidCallback onInput;
@@ -37,6 +39,7 @@ class WorkspaceWelcome extends StatelessWidget {
     final theme = Theme.of(context);
     final suggestions = [
       (
+        LucideIcons300.folder,
         context.tr('了解项目', 'Explore project'),
         context.tr(
           '梳理项目结构，列出主要入口和模块边界。',
@@ -44,6 +47,7 @@ class WorkspaceWelcome extends StatelessWidget {
         ),
       ),
       (
+        LucideIcons300.gitPullRequest,
         context.tr('审阅变更', 'Review changes'),
         context.tr(
           '审阅当前工作区变更，指出可能的回归。',
@@ -51,6 +55,7 @@ class WorkspaceWelcome extends StatelessWidget {
         ),
       ),
       (
+        LucideIcons300.listChecks,
         context.tr('检查测试', 'Check tests'),
         context.tr(
           '找出当前功能缺少的测试覆盖。',
@@ -58,23 +63,25 @@ class WorkspaceWelcome extends StatelessWidget {
         ),
       ),
     ];
-    return Center(
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final (label, prompt) in suggestions)
-              TextButton(
-                style: TextButton.styleFrom(
-                  foregroundColor: theme.colorScheme.onSurfaceVariant,
-                ),
-                onPressed: busy ? null : () => _addSuggestion(prompt),
-                child: Text(label),
-              ),
-          ],
-        ),
-      ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final (icon, label, prompt) in suggestions)
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              foregroundColor: theme.colorScheme.onSurface,
+              backgroundColor: theme.colorScheme.surface,
+              side: BorderSide(color: theme.colorScheme.outlineVariant),
+              shape: const StadiumBorder(),
+              minimumSize: const Size(44, 36),
+              tapTargetSize: MaterialTapTargetSize.padded,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+            ),
+            onPressed: busy ? null : () => _addSuggestion(prompt),
+            icon: Icon(icon, size: 17),
+            label: Text(label),
+          ),
+      ],
     );
   }
 
@@ -82,48 +89,51 @@ class WorkspaceWelcome extends StatelessWidget {
     final theme = Theme.of(context);
     return ListenableBuilder(
       listenable: Listenable.merge([draft, focus]),
-      builder: (context, _) => WorkComposerFrame(
-        focused: focus.hasFocus,
+      builder: (context, _) => Material(
+        color: theme.colorScheme.surface,
+        elevation: 2,
+        shadowColor: Colors.black26,
+        shape: StadiumBorder(
+          side: BorderSide(
+            color: focus.hasFocus
+                ? theme.colorScheme.onSurfaceVariant
+                : theme.colorScheme.outlineVariant,
+          ),
+        ),
         child: Padding(
-          padding: EdgeInsets.fromLTRB(12, compact ? 3 : 6, 6, 3),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          padding: const EdgeInsetsDirectional.fromSTEB(20, 3, 6, 3),
+          child: Row(
             children: [
-              TextField(
-                key: const ValueKey('welcome-composer'),
-                controller: draft,
-                focusNode: focus,
-                canRequestFocus: online,
-                readOnly: !online,
-                minLines: 1,
-                maxLines: compact ? 2 : 4,
-                textInputAction: TextInputAction.newline,
-                keyboardType: TextInputType.multiline,
-                style: theme.textTheme.bodyLarge,
-                contextMenuBuilder: workEditableMenu,
-                onTap: online || busy ? null : onInput,
-                decoration: InputDecoration(
-                  isCollapsed: true,
-                  constraints: const BoxConstraints(minHeight: 48),
-                  contentPadding: const EdgeInsetsDirectional.only(end: 6),
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                  hintText: context.tr('输入消息', 'Enter a message'),
-                  hintStyle: theme.textTheme.bodyLarge?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+              Expanded(
+                child: TextField(
+                  key: const ValueKey('welcome-composer'),
+                  controller: draft,
+                  focusNode: focus,
+                  canRequestFocus: online,
+                  readOnly: !online,
+                  minLines: 1,
+                  maxLines: compact ? 2 : 4,
+                  textInputAction: TextInputAction.newline,
+                  keyboardType: TextInputType.multiline,
+                  style: theme.textTheme.bodyLarge,
+                  contextMenuBuilder: workEditableMenu,
+                  onTap: online || busy ? null : onInput,
+                  decoration: InputDecoration(
+                    isCollapsed: true,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 8),
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    hintText: context.tr('输入消息', 'Enter a message'),
+                    filled: false,
                   ),
-                  filled: false,
                 ),
               ),
-              Align(
-                alignment: AlignmentDirectional.centerEnd,
-                child: WorkComposerAction(
-                  tooltip: context.tr('发送消息', 'Send message'),
-                  onPressed: busy ? null : onSend,
-                  primary: online && !busy && draft.text.trim().isNotEmpty,
-                  icon: LucideIcons300.arrowUp,
-                ),
+              WorkComposerAction(
+                tooltip: context.tr('发送消息', 'Send message'),
+                onPressed: busy ? null : onSend,
+                primary: online && !busy && draft.text.trim().isNotEmpty,
+                icon: LucideIcons300.arrowUp,
               ),
             ],
           ),
@@ -137,55 +147,56 @@ class WorkspaceWelcome extends StatelessWidget {
     final theme = Theme.of(context);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final compact =
-            MediaQuery.viewInsetsOf(context).bottom > 0 ||
-            constraints.maxHeight < 300;
-        final padding = EdgeInsets.symmetric(
-          horizontal: 20,
-          vertical: compact ? 8 : 16,
-        );
-        return SingleChildScrollView(
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          padding: padding,
-          child: Center(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: 500,
-                minHeight: compact
-                    ? 0
-                    : (constraints.maxHeight - padding.vertical).clamp(
+        final compact = keyboardOpen || constraints.maxHeight < 300;
+        final bottom = compact ? 6.0 : 14.0;
+        return Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 560),
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(16, 0, 16, bottom),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (!compact)
+                    Expanded(
+                      child: Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 12,
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                context.tr(
+                                  '今天想做点什么？',
+                                  'What would you like to do today?',
+                                ),
+                                style: theme.textTheme.headlineSmall?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                              _shortcuts(context),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (compact) const Spacer(),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: (constraints.maxHeight - bottom).clamp(
                         0.0,
                         double.infinity,
                       ),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (!compact) ...[
-                    Image.asset(
-                      'assets/rpi-gear.png',
-                      height: 48,
-                      color: theme.brightness == Brightness.dark
-                          ? Colors.white
-                          : theme.colorScheme.onSurface,
-                      excludeFromSemantics: true,
                     ),
-                    const SizedBox(height: 10),
-                    Text(
-                      context.tr(
-                        '今天想做点什么？',
-                        'What would you like to do today?',
-                      ),
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.headlineSmall,
+                    child: SingleChildScrollView(
+                      child: _composer(context, compact: compact),
                     ),
-                    const SizedBox(height: 6),
-                    _shortcuts(context),
-                    const SizedBox(height: 8),
-                  ],
-                  _composer(context, compact: compact),
+                  ),
                 ],
               ),
             ),

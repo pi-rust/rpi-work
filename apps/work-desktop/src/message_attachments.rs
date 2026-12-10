@@ -628,7 +628,9 @@ impl RenderOnce for BlockCard {
                 .project_card(kind, label, relative_path)
                 .into_any_element();
         }
-        if let Some(encoded) = self.source.encoded().filter(|_| kind == Kind::Image)
+        if !self.tool_result
+            && kind == Kind::Image
+            && let Some(encoded) = self.source.encoded()
             && let Some(format) = image_format(mime)
             && encoded.len() <= MAX_IMAGE_BYTES.div_ceil(3) * 4
         {
@@ -648,13 +650,9 @@ impl RenderOnce for BlockCard {
                     .into_any_element(),
                 Some(Some(image)) => {
                     let dimensions = image.size(0);
-                    let height = if self.tool_result { 240.0 } else { 180.0 };
+                    let height: f32 = 180.0;
                     let aspect = dimensions.width.0 as f32 / dimensions.height.0 as f32;
-                    let width = if self.tool_result {
-                        (height * aspect).clamp(100.0, 440.0)
-                    } else {
-                        (height * aspect).min(self.max_width.min(360.0))
-                    };
+                    let width = (height * aspect).min(self.max_width.min(360.0));
                     let picture = img(image.clone())
                         .w_full()
                         .h(px(height.min(width / aspect)))
@@ -677,40 +675,18 @@ impl RenderOnce for BlockCard {
                             }
                         }
                     };
-                    if !self.tool_result {
-                        return div()
-                            .id("attachment-image")
-                            .w(px(width))
-                            .max_w_full()
-                            .rounded(px(8.0))
-                            .overflow_hidden()
-                            .cursor_pointer()
-                            .tab_index(0)
-                            .tab_stop(self.keyboard)
-                            .focus(|image| image.shadow_md())
-                            .on_click(open)
-                            .child(picture)
-                            .into_any_element();
-                    }
-                    card_frame(palette, true)
-                        .w(px(width.max(220.0)))
-                        .child(
-                            card_title(kind, label, None, palette).child(
-                                action("image-preview", "预览", palette, self.keyboard)
-                                    .on_click(open.clone()),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .id("attachment-image")
-                                .cursor_pointer()
-                                .border_t_1()
-                                .border_color(palette.line)
-                                .bg(palette.bg)
-                                .p_2()
-                                .on_click(open)
-                                .child(picture),
-                        )
+                    div()
+                        .id("attachment-image")
+                        .w(px(width))
+                        .max_w_full()
+                        .rounded(px(8.0))
+                        .overflow_hidden()
+                        .cursor_pointer()
+                        .tab_index(0)
+                        .tab_stop(self.keyboard)
+                        .focus(|image| image.shadow_md())
+                        .on_click(open)
+                        .child(picture)
                         .into_any_element()
                 }
             };
@@ -723,8 +699,7 @@ impl RenderOnce for BlockCard {
                 .into_any_element();
         }
         if let Some(url) = url {
-            return link_card(kind, label, url, palette, self.keyboard, self.tool_result)
-                .into_any_element();
+            return link_card(kind, label, url, palette, self.keyboard, false).into_any_element();
         }
         self.card(kind, label, "没有可用的附件内容")
             .into_any_element()
@@ -733,7 +708,7 @@ impl RenderOnce for BlockCard {
 
 impl BlockCard {
     fn card(&self, kind: Kind, label: &str, status: &str) -> Div {
-        card_frame(self.palette, self.tool_result)
+        card_frame(self.palette, false)
             .w(px(360.0))
             .child(card_title(kind, label, Some(status), self.palette))
     }
@@ -746,22 +721,19 @@ impl BlockCard {
         let relative_path = relative_path.to_owned();
         let system = system_preview_extension(label, "", kind).is_some();
         let title = label.to_owned();
-        card_frame(palette, self.tool_result).w(px(400.0)).child(
-            card_title(kind, label, Some(kind.label(label)), palette).child(
-                action("project-attachment", "预览", palette, self.keyboard).on_click(
-                    move |_, window, cx| {
-                        let root = root.clone();
-                        let relative_path = relative_path.clone();
-                        if let Some(shell) = owner(window, cx) {
-                            shell.update(cx, |shell, cx| {
-                                shell.load_attachment(title.clone(), window, cx, move || {
-                                    staged_preview(&root, &relative_path, system)
-                                })
-                            });
-                        }
-                    },
-                ),
-            ),
+        div().min_w_0().child(
+            file_open_button("project-attachment", kind, label, palette, self.keyboard)
+                .on_click(move |_, window, cx| {
+                    let root = root.clone();
+                    let relative_path = relative_path.clone();
+                    if let Some(shell) = owner(window, cx) {
+                        shell.update(cx, |shell, cx| {
+                            shell.load_attachment(title.clone(), window, cx, move || {
+                                staged_preview(&root, &relative_path, system)
+                            })
+                        });
+                    }
+                }),
         )
     }
 
@@ -780,27 +752,28 @@ impl BlockCard {
         let extension = playback_extension(kind, mime);
         let state = window.use_state(cx, |_, _| FileState::default());
         let current = state.read(cx);
-        let mut title = card_title(kind, label, Some(kind.label(label)), palette).child({
+        let preview = {
             let source = self.source.clone();
             let filename = label.to_owned();
             let system = system_preview_extension(label, mime, kind);
             let is_text = text.is_some();
-            action("file-preview", "预览", palette, self.keyboard).on_click(move |_, window, cx| {
-                let Some(shell) = owner(window, cx) else {
-                    return;
-                };
-                shell.update(cx, |shell, cx| {
-                    if let Some(text) = is_text.then(|| source.text()).flatten() {
-                        shell.preview_tool_text(&filename, text, window, cx);
-                    } else {
-                        let (source, system) = (source.clone(), system.clone());
-                        shell.load_attachment(filename.clone(), window, cx, move || {
-                            encoded_preview(&source, system.as_deref())
-                        });
-                    }
-                });
-            })
-        });
+            file_open_button("file-preview", kind, label, palette, self.keyboard)
+                .on_click(move |_, window, cx| {
+                    let Some(shell) = owner(window, cx) else {
+                        return;
+                    };
+                    shell.update(cx, |shell, cx| {
+                        if let Some(text) = is_text.then(|| source.text()).flatten() {
+                            shell.preview_tool_text(&filename, text, window, cx);
+                        } else {
+                            let (source, system) = (source.clone(), system.clone());
+                            shell.load_attachment(filename.clone(), window, cx, move || {
+                                encoded_preview(&source, system.as_deref())
+                            });
+                        }
+                    });
+                })
+        };
         let mut suggested = if label == kind.label(label) {
             "attachment".to_owned()
         } else {
@@ -822,7 +795,7 @@ impl BlockCard {
         let source = self.source.clone();
         let is_text = text.is_some();
         let file_status = current.status;
-        title = title.child(if current.saving {
+        let save = if current.saving {
             div()
                 .flex_none()
                 .text_size(px(12.0))
@@ -877,10 +850,12 @@ impl BlockCard {
                     .detach();
                 })
                 .into_any_element()
-        });
-        card_frame(palette, self.tool_result)
-            .w(px(400.0))
-            .child(title)
+        };
+        div()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(div().flex().items_center().min_w_0().gap_2().child(preview).child(save))
             .when_some(file_status, |card, status| {
                 card.child(
                     div()
@@ -989,6 +964,39 @@ fn action(
         .child(label)
 }
 
+fn file_open_button(
+    id: &'static str,
+    kind: Kind,
+    label: &str,
+    palette: Palette,
+    keyboard: bool,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .min_w_0()
+        .items_center()
+        .gap_1()
+        .rounded(px(5.0))
+        .px(px(6.0))
+        .h(px(29.0))
+        .cursor_pointer()
+        .tab_index(0)
+        .tab_stop(keyboard)
+        .focus(move |file| file.bg(palette.hover))
+        .hover(move |file| file.bg(palette.hover))
+        .child(icon(kind.icon(), 14.0, palette.muted).flex_none())
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.0))
+                .text_color(palette.info)
+                .child(label.to_owned()),
+        )
+        .child(icon("arrow-up-right", 11.0, palette.info).flex_none())
+}
+
 fn link_card(
     kind: Kind,
     label: &str,
@@ -997,7 +1005,13 @@ fn link_card(
     keyboard: bool,
     framed: bool,
 ) -> Div {
-    card_frame(palette, framed).w(px(360.0)).child(
+    if !framed {
+        return div().min_w_0().child(
+            file_open_button("attachment-open", kind, label, palette, keyboard)
+                .on_click(move |_, window, cx| Shell::open_message_link(&url, window, cx)),
+        );
+    }
+    card_frame(palette, true).w(px(360.0)).child(
         card_title(kind, label, Some(kind.label(label)), palette).child(
             action("attachment-open", kind.open_label(), palette, keyboard)
                 .on_click(move |_, window, cx| Shell::open_message_link(&url, window, cx)),

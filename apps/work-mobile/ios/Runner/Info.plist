@@ -25,11 +25,11 @@
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>NSCameraUsageDescription</key>
-	<string>扫描电脑生成的 RPI Work 授权二维码。</string>
+	<string>扫描电脑生成的 WorkrPi 授权二维码。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>从相册读取 RPI Work 授权二维码。</string>
+	<string>从相册读取 WorkrPi 授权二维码。</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>自动发现并连接附近的 RPI Work 节点。</string>
+	<string>自动发现并连接附近的 WorkrPi 节点。</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_rpi-node._tcp</string>

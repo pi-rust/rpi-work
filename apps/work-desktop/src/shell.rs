@@ -499,6 +499,7 @@ pub struct Shell {
     immersive_overlay: Option<Overlay>,
     immersive_toggle: FocusHandle,
     inspector_focus: FocusHandle,
+    inspector_fullscreen: bool,
     inspector_width: Option<f32>,
     file_tree_width: Option<f32>,
     sidebar_resize: Option<SidebarResize>,
@@ -670,6 +671,7 @@ impl Shell {
             immersive_overlay: None,
             immersive_toggle: cx.focus_handle().tab_stop(true),
             inspector_focus: cx.focus_handle(),
+            inspector_fullscreen: false,
             inspector_width: None,
             file_tree_width: None,
             sidebar_resize: None,
@@ -1050,6 +1052,7 @@ impl Shell {
             self.user_history.reset();
             self.immersive = false;
             self.immersive_overlay = None;
+            self.inspector_fullscreen = false;
             self.session_context.reset();
             self.session_fork.invalidate_follow();
             self.suspend_question();
@@ -1133,7 +1136,10 @@ impl Shell {
                         },
                     };
                     let (result, stream_interval) = match result {
-                        Ok(frame) if frame.event == "message_update" => {
+                        Ok(frame)
+                            if frame.event == "message_update"
+                                && frame.thinking_boundary.is_none() =>
+                        {
                             let wait = next_stream_frame.saturating_duration_since(Instant::now());
                             let frame = if wait.is_zero() {
                                 frame
@@ -1248,9 +1254,7 @@ impl Shell {
         if frame.event == "agent_start" {
             self.dismissed_conversation_error = None;
         }
-        if self.run_timing.observe(&frame) {
-            self.turn_timings.start(&self.rows);
-        }
+        self.run_timing.observe(&frame);
         self.tool_timings.observe(&frame);
         self.tool_timings
             .refresh_elapsed(self.run_timing.running_duration().is_some(), cx);
@@ -1311,9 +1315,6 @@ impl Shell {
             pending,
             &self.rows,
         );
-        if frame.event == "agent_settled" {
-            self.turn_timings.settled(&rows, self.run_timing.duration());
-        }
         self.rows = rows;
         self.transcript_session = Some(index);
         self.refresh_transcript_search(true);
@@ -2394,6 +2395,7 @@ impl Shell {
     }
 
     fn toggle_navigation(&mut self, narrow: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.exit_inspector_fullscreen(window);
         if narrow && self.overlay == Some(Overlay::Navigation)
             || !narrow && self.desktop_navigation_open()
         {
@@ -2448,6 +2450,7 @@ impl Shell {
     }
 
     fn open_new_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.exit_inspector_fullscreen(window);
         self.dismiss_drawer(window);
         if let Some(project) = self.project {
             self.open_project_welcome(project, window, cx);
@@ -2475,6 +2478,7 @@ impl Shell {
                 self.navigation.toggle.focus(window);
                 return true;
             }
+            self.inspector_fullscreen = false;
             self.overview_open = false;
             self.plugin_ui.inspector_menu = false;
             self.plugin_ui.suspend_inspector();
@@ -2484,6 +2488,7 @@ impl Shell {
     }
 
     fn toggle_immersive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.inspector_fullscreen = false;
         if !self.exit_immersive(window) {
             self.immersive_overlay = self.overlay;
             self.dismiss_drawer(window);
@@ -2540,7 +2545,27 @@ impl Shell {
         self.inspector_focus.focus(window);
     }
 
+    fn toggle_inspector_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.exit_inspector_fullscreen(window) {
+            self.close_transcript_search(window, cx);
+            self.auto_hide_empty_changes = false;
+            self.sidebar_resize = None;
+            self.inspector_fullscreen = true;
+            self.inspector_focus.focus(window);
+        }
+        cx.notify();
+    }
+
+    fn exit_inspector_fullscreen(&mut self, window: &mut Window) -> bool {
+        let was_fullscreen = std::mem::take(&mut self.inspector_fullscreen);
+        if was_fullscreen {
+            self.inspector_focus.focus(window);
+        }
+        was_fullscreen
+    }
+
     fn close_inspector_panel(&mut self, window: &mut Window) {
+        self.inspector_fullscreen = false;
         self.plugin_ui.inspector_menu = false;
         if self.overlay == Some(Overlay::Inspector) {
             self.dismiss_drawer(window);
@@ -2643,7 +2668,8 @@ impl Shell {
         } else {
             12.0
         };
-        let title_left = if self.immersive {
+        let focused = self.immersive || self.inspector_fullscreen;
+        let title_left = if focused {
             112.0
         } else {
             left_inset + if compact { 44.0 } else { 94.0 }
@@ -2698,7 +2724,7 @@ impl Shell {
                             ),
                         ]
                         .into_iter()
-                        .filter(|_| !compact && !self.immersive)
+                        .filter(|_| !compact && !focused)
                         .map(|(forward, id, shape, enabled)| {
                             self.navigation_tooltip(
                                 self.navigation_control(self.icon_button(id, shape, 26.0), enabled)
@@ -2717,7 +2743,7 @@ impl Shell {
                             )
                         }),
                     )
-                    .when(!self.immersive, |left| {
+                    .when(!focused, |left| {
                         left.child(
                             self.navigation_tooltip(
                                 self.navigation_control(
@@ -2784,42 +2810,45 @@ impl Shell {
                             ),
                         )
                     })
-                    .when(self.session.is_some(), |actions| {
-                        actions.child(
-                            self.navigation_tooltip(
-                                self.navigation_control(
-                                    self.icon_button(
-                                        "header-immersive",
-                                        if immersive { "minimize" } else { "maximize" },
-                                        28.0,
-                                    ),
-                                    true,
-                                )
-                                .track_focus(
-                                    &self
-                                        .immersive_toggle
-                                        .clone()
-                                        .tab_stop(self.navigation_keyboard_enabled()),
-                                )
-                                .when(immersive, |button| button.bg(palette.subtle))
-                                .on_click(cx.listener(
-                                    |shell, _, window, cx| shell.toggle_immersive(window, cx),
-                                )),
-                                if immersive {
-                                    self.tr("退出全屏查看", "Exit Full Screen")
-                                } else {
-                                    self.tr("全屏查看", "Full Screen")
-                                },
-                            ),
-                        )
-                    })
-                    .when(self.session.is_some() && !immersive, |actions| {
+                    .when(
+                        self.session.is_some() && !self.inspector_fullscreen,
+                        |actions| {
+                            actions.child(
+                                self.navigation_tooltip(
+                                    self.navigation_control(
+                                        self.icon_button(
+                                            "header-immersive",
+                                            if immersive { "minimize" } else { "maximize" },
+                                            28.0,
+                                        ),
+                                        true,
+                                    )
+                                    .track_focus(
+                                        &self
+                                            .immersive_toggle
+                                            .clone()
+                                            .tab_stop(self.navigation_keyboard_enabled()),
+                                    )
+                                    .when(immersive, |button| button.bg(palette.subtle))
+                                    .on_click(cx.listener(
+                                        |shell, _, window, cx| shell.toggle_immersive(window, cx),
+                                    )),
+                                    if immersive {
+                                        self.tr("退出全屏查看", "Exit Full Screen")
+                                    } else {
+                                        self.tr("全屏查看", "Full Screen")
+                                    },
+                                ),
+                            )
+                        },
+                    )
+                    .when(self.session.is_some() && !focused, |actions| {
                         actions.child(self.message_width_menu(cx))
                     })
                     .when(show_history, |actions| {
                         actions.child(self.user_history_button(cx))
                     })
-                    .when(!immersive, |actions| {
+                    .when(!focused, |actions| {
                         actions.child(
                             self.navigation_tooltip(
                                 self.navigation_control(
@@ -2978,8 +3007,9 @@ impl Shell {
             .w(px(width))
             .h_full()
             .bg(palette.bg)
-            .border_l_1()
-            .border_color(palette.line)
+            .when(!self.inspector_fullscreen, |panel| {
+                panel.border_l_1().border_color(palette.line)
+            })
             .child(
                 div()
                     .flex()
@@ -3012,6 +3042,32 @@ impl Shell {
                             .items_center()
                             .gap(px(2.0))
                             .children(self.plugin_inspector_menu(cx))
+                            .child(
+                                self.navigation_tooltip(
+                                    self.icon_button(
+                                        "inspector-fullscreen",
+                                        if self.inspector_fullscreen {
+                                            "minimize"
+                                        } else {
+                                            "maximize"
+                                        },
+                                        26.0,
+                                    ),
+                                    if self.inspector_fullscreen {
+                                        self.tr("退出右侧栏全屏查看", "Exit Full Screen Sidebar")
+                                    } else {
+                                        self.tr("全屏查看右侧栏", "View Sidebar Full Screen")
+                                    },
+                                )
+                                .tab_index(0)
+                                .tab_stop(self.project_keyboard_enabled())
+                                .focus(|button| button.bg(palette.hover))
+                                .on_click(cx.listener(
+                                    |shell, _, window, cx| {
+                                        shell.toggle_inspector_fullscreen(window, cx);
+                                    },
+                                )),
+                            )
                             .child(
                                 self.navigation_tooltip(
                                     self.icon_button("close-inspector", "x", 26.0),
@@ -3395,7 +3451,6 @@ impl Shell {
             frame.projection.phase == RunPhase::Text
                 && matches!(rows.last(), Some(Row::Assistant { source, .. }) if !source.trim().is_empty())
         });
-        let turn_durations = self.turn_timings.for_rows(rows);
         let rendered_rows = rows.iter().enumerate().map(|(index, row)| {
             let previous = index.checked_sub(1).and_then(|index| rows.get(index));
             let outer = div()
@@ -3544,7 +3599,7 @@ impl Shell {
                     items,
                     inline_progress,
                     index + 1 == rows.len(),
-                    turn_durations.get(key.as_str()).copied(),
+                    history,
                     cx,
                 ),
             };
@@ -3970,12 +4025,6 @@ impl Shell {
         )
     }
 
-    fn run_progress_text(&self) -> String {
-        self.run_timing
-            .running_duration()
-            .map_or_else(|| "—".into(), session_context::format_run_duration)
-    }
-
     fn live_activity_detail(&self, detail: String) -> Div {
         self.text(
             detail,
@@ -4144,7 +4193,7 @@ impl Shell {
         items: &[ActivityItem],
         progress: Option<&'static str>,
         tail: bool,
-        duration: Option<Duration>,
+        history: &[serde_json::Value],
         cx: &Context<Self>,
     ) -> AnyElement {
         let expanded = self.preferences.expand_tool_activity;
@@ -4154,6 +4203,8 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_2();
+        let now = Instant::now();
+        let live = self.user_history.context.is_none();
         let mut sections = activity_sections(items).peekable();
         while let Some(section) = sections.next() {
             let last = sections.peek().is_none() && !expanded;
@@ -4161,7 +4212,12 @@ impl Shell {
                 matches!(item, ActivityItem::Tool { block, .. } if block.status == "running")
             });
             let progress = progress.filter(|_| running || (tail && last));
-            let elapsed = duration.filter(|_| last && progress.is_none());
+            let elapsed = (!expanded)
+                .then(|| {
+                    self.tool_timings
+                        .group_duration(section, history, live, now)
+                })
+                .flatten();
             group = match &section[0] {
                 ActivityItem::Note { key, .. } => {
                     let key = if expanded {
@@ -4231,9 +4287,7 @@ impl Shell {
                         .flex_none(),
                     )
                     .when_some(progress, |button, label| {
-                        button
-                            .child(self.activity_progress_dot(label))
-                            .child(self.live_activity_detail(self.run_progress_text()))
+                        button.child(self.activity_progress_dot(label))
                     })
                     .children(self.activity_duration(duration.filter(|_| !open))),
             )
@@ -4258,19 +4312,23 @@ impl Shell {
             })
     }
 
-    fn activity_duration(&self, duration: Option<Duration>) -> Option<Div> {
-        duration.map(|duration| {
-            self.text(
-                format!(
-                    "{} {}",
-                    self.tr("整轮", "Turn"),
-                    session_context::format_run_duration(duration)
-                ),
-                self.preferences.activity_size() - 2.0,
-                self.palette.muted,
-            )
-            .flex_none()
-        })
+    fn activity_duration(&self, duration: Option<Duration>) -> Option<gpui::Stateful<Div>> {
+        let duration = duration?;
+        Some(
+            self.navigation_tooltip(
+                div()
+                    .id("activity-elapsed")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .child(icon("clock", 13.0, self.palette.muted))
+                    .child(
+                        self.live_activity_detail(session_context::format_run_duration(duration)),
+                    ),
+                self.tr("本组耗时", "Group elapsed time"),
+            ),
+        )
     }
 
     fn tool_activity_group(
@@ -4361,8 +4419,6 @@ impl Shell {
             }
             summary
         };
-        let running = progress.and(self.run_timing.running_duration());
-        let elapsed = running.or(duration);
         div()
             .id(SharedString::from(key.to_owned()))
             .w_full()
@@ -4419,29 +4475,7 @@ impl Shell {
                             button.child(self.activity_progress_dot(label))
                         },
                     )
-                    .when_some(elapsed, |button, elapsed| {
-                        let label = if running.is_some() {
-                            self.tr("本轮实时耗时", "Current turn elapsed time")
-                        } else {
-                            self.tr("整轮耗时", "Total turn duration")
-                        };
-                        let time = div()
-                            .id("activity-elapsed")
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap_1()
-                            .when(running.is_none(), |row| {
-                                row.child(icon("clock", 13.0, palette.muted))
-                            })
-                            .child(
-                                self.live_activity_detail(session_context::format_run_duration(
-                                    elapsed,
-                                ))
-                                .flex_none(),
-                            );
-                        button.child(self.navigation_tooltip(time, label))
-                    })
+                    .children(self.activity_duration(duration))
                     .child(
                         icon(
                             if open {
@@ -4511,16 +4545,23 @@ impl Shell {
             )
         });
         let has_file_button = file_button.is_some();
-        let open =
-            self.reading
-                .is_open(self.session, key, group.is_none() || result.prefers_open());
+        let has_attachments = result.image_result || !attachments.is_empty();
+        let read_text_preview = read_tool
+            && *status == "completed"
+            && has_file_button
+            && !has_attachments
+            && !result.text.trim().is_empty();
+        let open = self.reading.is_open(
+            self.session,
+            key,
+            !read_text_preview && (group.is_none() || result.prefers_open()),
+        );
         let timing = context
             .is_none()
             .then(|| self.tool_timings.get(&block.id))
             .flatten();
         let running = *status == "running";
         let animate = matches!(timing, Some(tool_timing::ToolTiming::Running(_)));
-        let has_attachments = result.image_result || !attachments.is_empty();
         let has_output = !result.text.trim().is_empty() || has_attachments;
         let elapsed = timing
             .and_then(|timing| timing.duration(Instant::now()))
@@ -4571,7 +4612,7 @@ impl Shell {
             let raw = result.raw_text(block);
             let has_raw_output = !raw.trim().is_empty();
             let available = Tab::ALL.into_iter().filter(|tab| match tab {
-                Tab::Result => true,
+                Tab::Result => !read_text_preview,
                 Tab::Arguments => has_raw_arguments,
                 Tab::Raw => has_raw_output,
             });
@@ -4579,7 +4620,11 @@ impl Shell {
                 .clone()
                 .rev()
                 .find(|tab| self.reading.is_open(self.session, &tab.key(key), false))
-                .unwrap_or(Tab::Result);
+                .unwrap_or(if read_text_preview {
+                    Tab::Raw
+                } else {
+                    Tab::Result
+                });
             let (copy, copy_label) = match active {
                 Tab::Arguments => (arguments, self.tr("复制参数", "Copy arguments")),
                 _ => (raw, self.tr("复制输出", "Copy output")),
@@ -5589,16 +5634,19 @@ impl Render for Shell {
             }
         }
         let compact = navigation_layout == NavigationLayout::Drawer;
-        let rail = if compact || self.immersive {
+        let drawer = self.inspector_uses_drawer(width);
+        self.sync_inspector_layout(drawer);
+        let inspector_open = self.desktop_inspector_open();
+        self.inspector_fullscreen &= inspector_open || self.overlay == Some(Overlay::Inspector);
+        let inspector_fullscreen = self.inspector_fullscreen;
+        let rail = if compact || self.immersive || inspector_fullscreen {
             0.0
         } else {
             WORKBENCH_RAIL_WIDTH
         };
-        let drawer = self.inspector_uses_drawer(width);
-        self.sync_inspector_layout(drawer);
-        let docked = self.desktop_inspector_open() && !drawer && !self.immersive;
+        let docked = inspector_open && !drawer && !self.immersive && !inspector_fullscreen;
         let navigation_limit = navigation_width_limit(width, docked);
-        let navigation = if self.docked_navigation_visible(width) {
+        let navigation = if !inspector_fullscreen && self.docked_navigation_visible(width) {
             self.navigation_width
                 .unwrap_or(NAVIGATION_WIDTH)
                 .clamp(MIN_NAVIGATION_WIDTH, navigation_limit)
@@ -5633,13 +5681,21 @@ impl Render for Shell {
             || self.question.is_some()
             || self.session_management.open()
             || self.overlay.is_some()
+            || inspector_fullscreen
         {
             self.composer_config.close_menu();
         }
-        let inspector_drawer = drawer && self.overlay == Some(Overlay::Inspector);
-        let inspector_visible = docked || inspector_drawer;
+        let inspector_drawer =
+            drawer && self.overlay == Some(Overlay::Inspector) && !inspector_fullscreen;
+        let inspector_visible = docked || inspector_drawer || inspector_fullscreen;
         let drawer_width = (width - 20.0).min(default_inspector_width);
-        let inspector_width = if docked { dock_width } else { drawer_width };
+        let inspector_width = if inspector_fullscreen {
+            width
+        } else if docked {
+            dock_width
+        } else {
+            drawer_width
+        };
         self.sync_plugin_inspector(inspector_visible, self.plugin_panel_visible(window), cx);
         if self.sidebar_resize.is_some_and(|drag| match drag.side {
             Sidebar::Navigation => navigation == 0.0,
@@ -5752,6 +5808,7 @@ impl Render for Shell {
                             || shell.dismiss_focused_history(window, cx)
                             || shell.navigation.clear_project_preview()
                             || std::mem::take(&mut shell.welcome_project_picker)
+                            || shell.exit_inspector_fullscreen(window)
                             || shell.dismiss_drawer(window)
                             || shell.exit_immersive(window)
                             || (!event.is_held && shell.stop_from_escape(cx)))
@@ -5777,7 +5834,7 @@ impl Render for Shell {
                     .when(navigation > 0.0, |body| {
                         body.child(self.sidebar(navigation, window, cx))
                     })
-                    .child(
+                    .children((!inspector_fullscreen).then(|| {
                         div()
                             .id("conversation-body")
                             .flex()
@@ -5834,15 +5891,15 @@ impl Render for Shell {
                             .when(!self.empty_workbench(), |area| {
                                 area.child(self.composer(inset, composer_width, cx))
                             })
-                            .when(welcome, |area| area.child(div().flex_1().min_h_0())),
-                    )
-                    .when(docked, |body| {
+                            .when(welcome, |area| area.child(div().flex_1().min_h_0()))
+                    }))
+                    .when(docked || inspector_fullscreen, |body| {
                         body.child(
                             div()
                                 .relative()
                                 .flex_none()
                                 .h_full()
-                                .child(self.inspector_panel(dock_width, height, window, cx)),
+                                .child(self.inspector_panel(inspector_width, height, window, cx)),
                         )
                     })
                     .when(navigation > 0.0, |body| {

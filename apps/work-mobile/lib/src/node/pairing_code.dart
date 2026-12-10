@@ -64,7 +64,7 @@ final class PairingCode {
       rethrow;
     } on FormatException {
       // JSON and URI exceptions can include the original credential-bearing text.
-      throw const FormatException('Invalid RPI Work authorization code.');
+      throw const FormatException('Invalid WorkrPi authorization code.');
     }
   }
 }

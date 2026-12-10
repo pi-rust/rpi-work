@@ -196,8 +196,8 @@ class _ConnectScreenState extends State<ConnectScreen>
     } on FormatException {
       setState(
         () => _error = const _ConnectError(
-          '请使用电脑生成的有效 RPI Work 授权二维码。',
-          'Use a valid RPI Work authorization QR code generated on your computer.',
+          '请使用电脑生成的有效 WorkrPi 授权二维码。',
+          'Use a valid WorkrPi authorization QR code generated on your computer.',
         ),
       );
     }
@@ -508,8 +508,8 @@ class _ConnectScreenState extends State<ConnectScreen>
                       'On the computer you want to connect to, open Work Collaboration → QR Authorization and scan the generated code.',
                     )
                   : context.tr(
-                      '在电脑的 RPI Work 中打开「工作协同」，查看连接地址、授权二维码或共享密码。',
-                      'Open Work Collaboration in RPI Work on your computer to find the connection address, authorization QR code, or shared password.',
+                      '在电脑的 WorkrPi 中打开「工作协同」，查看连接地址、授权二维码或共享密码。',
+                      'Open Work Collaboration in WorkrPi on your computer to find the connection address, authorization QR code, or shared password.',
                     ),
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: colors.onSurfaceVariant,

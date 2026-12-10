@@ -96,7 +96,10 @@ impl Find {
 
 impl Shell {
     pub(super) fn transcript_search_visible(&self) -> bool {
-        self.session.is_some() && self.overlay.is_none() && self.navigation_keyboard_enabled()
+        self.session.is_some()
+            && self.overlay.is_none()
+            && !self.inspector_fullscreen
+            && self.navigation_keyboard_enabled()
     }
 
     pub(super) fn open_transcript_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {

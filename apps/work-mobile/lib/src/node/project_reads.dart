@@ -246,7 +246,7 @@ extension ProjectReads on WorkNode {
     );
     HttpClientRequest? pending;
     try {
-      final request = await _http.getUrl(url).timeout(_timeout);
+      final request = await _openRequest('GET', url);
       pending = request;
       request
         ..followRedirects = false

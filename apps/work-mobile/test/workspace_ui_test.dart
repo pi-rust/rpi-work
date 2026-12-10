@@ -41,20 +41,21 @@ void main() {
     expect(scans, 1);
     expect(find.text('今天想做点什么？'), findsOneWidget);
     expect(find.text('了解项目'), findsOneWidget);
-    final frame = find.byType(WorkComposerFrame);
-    final viewport = find.ancestor(
-      of: frame,
-      matching: find.byType(SingleChildScrollView),
+    final heading = tester.getRect(find.text('今天想做点什么？'));
+    final shortcuts = ['了解项目', '审阅变更', '检查测试']
+        .map(
+          (label) => tester.getRect(find.widgetWithText(OutlinedButton, label)),
+        )
+        .toList();
+    expect(shortcuts.first.left, closeTo(heading.left, 1));
+    expect(shortcuts.first.top, greaterThan(heading.bottom));
+    expect(shortcuts[1].top, greaterThanOrEqualTo(shortcuts[0].bottom));
+    expect(shortcuts[2].top, greaterThanOrEqualTo(shortcuts[1].bottom));
+    final input = tester.getRect(
+      find.byKey(const ValueKey('welcome-composer')),
     );
-    final mark = find.byWidgetPredicate(
-      (widget) =>
-          widget is Image &&
-          widget.image == const AssetImage('assets/rpi-gear.png'),
-    );
-    final contentMiddle =
-        (tester.getTopLeft(mark).dy + tester.getBottomRight(frame).dy) / 2;
-    expect(contentMiddle, closeTo(tester.getCenter(viewport).dy, 1));
-    expect(tester.getCenter(frame).dx, tester.getCenter(viewport).dx);
+    expect(input.top, greaterThan(shortcuts.last.bottom));
+    expect(input.bottom, greaterThan(820 - 48));
     expect(find.text('最近会话'), findsNothing);
     await _openDrawer(tester);
     expect(_drawerText('最近会话'), findsOneWidget);
@@ -79,6 +80,37 @@ void main() {
       tester.widget<TextField>(composer).controller!.text,
       '梳理项目结构，列出主要入口和模块边界。',
     );
+  });
+
+  testWidgets('welcome input stays above the keyboard with a multiline draft', (
+    tester,
+  ) async {
+    _setViewport(tester, const Size(390, 820));
+    final draft = TextEditingController(text: '第一行\n第二行');
+    addTearDown(draft.dispose);
+    await tester.pumpWidget(
+      WorkMobileApp(
+        home: WorkspaceScreen(
+          node: _Node(_catalog()),
+          welcomeDraft: draft,
+          disconnect: (_) => fail('Unexpected disconnect'),
+          authorizationLost: () => fail('Unexpected authorization loss'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final input = find.byKey(const ValueKey('welcome-composer'));
+    await tester.tap(input);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    expect(find.text('了解项目'), findsNothing);
+    expect(input.hitTestable(), findsOneWidget);
+    expect(find.byTooltip('发送消息').hitTestable(), findsOneWidget);
+    expect(tester.getBottomRight(input).dy, lessThanOrEqualTo(520));
+    expect(tester.widget<TextField>(input).focusNode!.hasFocus, isTrue);
+    expect(draft.text, '第一行\n第二行');
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('recent connections wait for verification before switching', (

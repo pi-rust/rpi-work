@@ -210,9 +210,7 @@ Future<WebSocket> _upgradeRealtime(WorkNode node) async {
   HttpClientRequest? pending;
   Socket? detached;
   try {
-    final request = await node._http
-        .getUrl(node._url(['realtime']))
-        .timeout(_timeout);
+    final request = await node._openRequest('GET', node._url(['realtime']));
     pending = request;
     final random = Random.secure();
     final key = base64Encode(List.generate(16, (_) => random.nextInt(256)));

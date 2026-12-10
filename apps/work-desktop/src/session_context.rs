@@ -77,7 +77,7 @@ impl RunTiming {
     }
 
     pub(super) fn elapsed(&self) -> Option<String> {
-        self.elapsed.map(format_run_duration)
+        self.duration().map(format_run_duration)
     }
 }
 
@@ -927,6 +927,7 @@ mod tests {
             pending_resume: false,
             event: "agent_settled".into(),
             tool_call_id: None,
+            thinking_boundary: None,
             compaction_active: None,
             observed_at: Instant::now(),
         };
@@ -981,6 +982,7 @@ mod tests {
             pending_resume: false,
             event: event.into(),
             tool_call_id: None,
+            thinking_boundary: None,
             compaction_active: None,
             observed_at,
         }

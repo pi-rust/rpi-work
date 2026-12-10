@@ -1901,6 +1901,32 @@ impl CompactionDetails {
     }
 }
 
+pub(super) enum ThinkingBoundary {
+    Started(String),
+    Finished(String),
+}
+
+impl ThinkingBoundary {
+    pub(super) fn from_update(data: &Value) -> Option<Self> {
+        let kind = work_core::api::events::message_update_kind(data)?;
+        if !matches!(kind, "thinking_start" | "thinking_end") {
+            return None;
+        }
+        let id = canonical_entry_id(&data["message"])
+            .or_else(|| data["messageId"].as_str())
+            .or_else(|| data["entryId"].as_str())?;
+        let index = data["contentIndex"]
+            .as_u64()
+            .or_else(|| data["assistantMessageEvent"]["contentIndex"].as_u64())?;
+        let key = format!("{id}-thinking-{index}");
+        Some(if kind == "thinking_start" {
+            Self::Started(key)
+        } else {
+            Self::Finished(key)
+        })
+    }
+}
+
 pub struct SessionFrame {
     pub session_id: String,
     pub history: Arc<Vec<Value>>,
@@ -1912,6 +1938,7 @@ pub struct SessionFrame {
     pub pending_resume: bool,
     pub event: String,
     pub tool_call_id: Option<String>,
+    pub(super) thinking_boundary: Option<ThinkingBoundary>,
     pub compaction_active: Option<bool>,
     pub observed_at: Instant,
 }
@@ -1944,6 +1971,7 @@ impl SessionFrame {
                 _ = &mut deadline => return (self, None),
                 next = updates.recv() => match next {
                     Some(Ok(frame)) if frame.event == "message_update"
+                        && frame.thinking_boundary.is_none()
                         && frame.projection.connection == self.projection.connection
                         && frame.projection.phase == self.projection.phase
                         && frame.pending_resume == self.pending_resume => self = frame,
@@ -1961,6 +1989,7 @@ impl SessionFrame {
         Self {
             observed_at: Instant::now(),
             tool_call_id: None,
+            thinking_boundary: None,
             compaction_active: None,
             session_id: connection.session_id().into(),
             history: connection.shared_messages(),
@@ -2034,6 +2063,9 @@ async fn watch_session(
             refresh_session_access(|| bounded("读取会话能力", client.session_access(id)))
         });
         let mut frame = SessionFrame::capture(&connection, access.current.as_ref(), kind);
+        if frame.event == "message_update" {
+            frame.thinking_boundary = ThinkingBoundary::from_update(&event.wire.data);
+        }
         if frame.event == "compaction_progress" {
             frame.compaction_active =
                 work_core::api::events::main_compaction_progress(&event.wire.data);
@@ -2277,6 +2309,7 @@ mod tests {
             pending_resume: false,
             event: event.into(),
             tool_call_id: None,
+            thinking_boundary: None,
             compaction_active: None,
             observed_at: Instant::now(),
         }

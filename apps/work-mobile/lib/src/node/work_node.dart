@@ -159,7 +159,7 @@ class WorkNode {
     if (health['sharingEnabled'] != true ||
         id is! String ||
         !_validRealtimeId(id)) {
-      throw const NodeException('请使用已开启「工作协同」的 RPI Work 节点地址。');
+      throw const NodeException('请使用已开启「工作协同」的 WorkrPi 节点地址。');
     }
     final label = health['deviceName'];
     String? deviceName;
@@ -677,9 +677,7 @@ class WorkNode {
     final cookie = _sessionCookie();
     HttpClientRequest? pending;
     try {
-      final request = await _http
-          .openUrl('POST', _url(['tts'], null))
-          .timeout(_timeout);
+      final request = await _openRequest('POST', _url(['tts'], null));
       pending = request;
       request
         ..followRedirects = false
@@ -716,6 +714,12 @@ class WorkNode {
     }
   }
 
+  Future<HttpClientRequest> _openRequest(
+    String method,
+    Uri url, {
+    Duration timeout = _timeout,
+  }) => _http.openUrl(method, url).timeout(_nodeOpenTimeout(_relay, timeout));
+
   Future<T> _request<T>(
     String method,
     List<String> path, {
@@ -741,9 +745,11 @@ class WorkNode {
     var sent = false;
     HttpClientRequest? pending;
     try {
-      final request = await _http
-          .openUrl(method, _url(path, query))
-          .timeout(timeout);
+      final request = await _openRequest(
+        method,
+        _url(path, query),
+        timeout: timeout,
+      );
       pending = request;
       request
         ..followRedirects = false
@@ -832,6 +838,11 @@ bool _sameRelay(EasyTierProfile? left, EasyTierProfile? right) =>
     left?.credential == right?.credential &&
     left?.port == right?.port;
 
+// Discovery probes stay short. A saved Android relay needs the full dial budget,
+// even when the first request on the recovered connection is a health check.
+Duration _nodeOpenTimeout(EasyTierLink? relay, Duration direct) =>
+    Platform.isAndroid && relay != null ? pairedConnectionTimeout : direct;
+
 HttpClient _nodeHttpClient(Uri origin, String? pin, EasyTierLink? relay) =>
     (pin == null
           ? HttpClient()
@@ -840,7 +851,7 @@ HttpClient _nodeHttpClient(Uri origin, String? pin, EasyTierLink? relay) =>
               pin,
               relayPort: Platform.isAndroid ? relay?.localPort : null,
             ))
-      ..connectionTimeout = _timeout
+      ..connectionTimeout = _nodeOpenTimeout(relay, _timeout)
       ..findProxy = ((_) => 'DIRECT');
 
 List<String> _session(String id, [String? action]) {

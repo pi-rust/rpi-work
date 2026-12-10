@@ -15,7 +15,7 @@ use gpui_component::{
 use rpi_extcore::prompt::PromptBlock;
 use serde_json::{Value, json};
 use tokio::task::AbortHandle;
-use work_client::{ClientError, QueueSnapshot};
+use work_client::{ClientError, QueueSnapshot, canonical_entry_id};
 use work_core::api::{
     HostResponse, QueueItem,
     realtime::{OperationOutcome, OperationRef, OperationStatus},
@@ -318,6 +318,22 @@ fn queued_images(content: &Value) -> impl Iterator<Item = (&str, &str)> {
 
 const MAX_DEFERRED_PROMPTS: usize = 8;
 
+fn remove_delivered(snapshot: &mut QueueSnapshot, history: &[Value]) {
+    if snapshot.items.is_empty() {
+        return;
+    }
+    // Native queue deliveries reuse the durable transcript entry ID reserved
+    // when they were enqueued. Identical message bodies can remain queued.
+    let delivered: HashSet<_> = history.iter().filter_map(canonical_entry_id).collect();
+    let before = snapshot.items.len();
+    snapshot
+        .items
+        .retain(|item| !delivered.contains(item.entry_id.as_str()));
+    snapshot.count = snapshot
+        .count
+        .saturating_sub((before - snapshot.items.len()) as u64);
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     deferred: HashMap<usize, VecDeque<DeferredPrompt>>,
@@ -483,6 +499,12 @@ impl Panel {
         })
     }
 
+    fn replace_snapshot(&mut self, mut snapshot: QueueSnapshot, history: &[Value]) {
+        // A read started before delivery can return after the live transcript.
+        remove_delivered(&mut snapshot, history);
+        self.snapshot = Some(snapshot);
+    }
+
     pub(super) fn pending_count(&self) -> Option<u64> {
         (!self.read_failed).then_some(self.snapshot.as_ref()?.count)
     }
@@ -525,6 +547,13 @@ impl Panel {
         if frame.projection.connection != ConnectionState::Online {
             self.cancel_read();
             return;
+        }
+        if matches!(
+            frame.event.as_str(),
+            "message_start" | "message_end" | "" | "connection_online"
+        ) && let Some(snapshot) = &mut self.snapshot
+        {
+            remove_delivered(snapshot, &frame.history);
         }
         if frame.event == "agent_settled"
             && matches!(
@@ -612,7 +641,11 @@ impl Shell {
                 shell.queue.read = None;
                 shell.queue.read_failed = match result {
                     Ok(Ok(snapshot)) => {
-                        shell.queue.snapshot = Some(snapshot);
+                        let history = shell
+                            .frame
+                            .as_ref()
+                            .map_or(&[][..], |frame| frame.history.as_slice());
+                        shell.queue.replace_snapshot(snapshot, history);
                         false
                     }
                     _ => true,
@@ -1637,6 +1670,50 @@ mod tests {
     }
 
     #[test]
+    fn live_delivery_removes_only_its_queue_entry_and_survives_a_stale_read() {
+        let stale: QueueSnapshot = serde_json::from_value(json!({
+            "count": 2,
+            "items": [
+                {"entryId":"sent", "queue":"followUp", "text":"Same text", "status":"queued"},
+                {"entryId":"next", "queue":"followUp", "text":"Same text", "status":"queued"}
+            ]
+        }))
+        .unwrap();
+        let mut panel = Panel::default();
+        panel.replace_snapshot(stale.clone(), &[]);
+        let mut frame = SessionFrame {
+            session_id: "session".into(),
+            history: vec![json!({"entryId":"sent", "role":"user", "content":"Same text"})].into(),
+            message_page: Default::default(),
+            settlement: None,
+            projection: RunProjection::new("session"),
+            access: None,
+            dialogs: Vec::new(),
+            pending_resume: false,
+            event: "message_start".into(),
+            tool_call_id: None,
+            thinking_boundary: None,
+            compaction_active: None,
+            observed_at: std::time::Instant::now(),
+        };
+        panel.observe(0, &frame);
+        assert_eq!(panel.pending_count(), Some(1));
+        assert!(panel.node_item("sent").is_none());
+        assert!(panel.node_item("next").is_some());
+
+        panel.replace_snapshot(stale, &frame.history);
+        assert_eq!(panel.pending_count(), Some(1));
+        assert!(panel.node_item("sent").is_none());
+        assert!(panel.node_item("next").is_some());
+
+        std::sync::Arc::make_mut(&mut frame.history)
+            .push(json!({"entryId":"next", "role":"user", "content":"Same text"}));
+        panel.observe(0, &frame);
+        assert_eq!(panel.pending_count(), Some(0));
+        assert!(!panel.shows_panel(0));
+    }
+
+    #[test]
     fn a_late_queue_acknowledgement_after_navigation_only_consumes_the_original_entry() {
         let mut panel = Panel::default();
         for (session, label) in [(0, "Original"), (1, "Other conversation")] {
@@ -1929,6 +2006,7 @@ mod tests {
             pending_resume: true,
             event: "connection_online".into(),
             tool_call_id: None,
+            thinking_boundary: None,
             compaction_active: None,
             observed_at: std::time::Instant::now(),
         };
@@ -1969,6 +2047,7 @@ mod tests {
             pending_resume: true,
             event: "connection_online".into(),
             tool_call_id: None,
+            thinking_boundary: None,
             compaction_active: None,
             observed_at: std::time::Instant::now(),
         };

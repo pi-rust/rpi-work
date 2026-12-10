@@ -1013,21 +1013,22 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final project = _welcomeProject;
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
     final busy = _busy || _checkingInput;
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: theme.appBarTheme.systemOverlayStyle!,
       child: Scaffold(
-        backgroundColor: colors.surface,
+        backgroundColor: colors.surfaceContainerLow,
         drawer: _sessionDrawer(),
         body: SafeArea(
           child: Column(
             children: [
               Material(
-                color: theme.appBarTheme.backgroundColor,
+                color: colors.surfaceContainerLow,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
+                    horizontal: 16,
+                    vertical: 6,
                   ),
                   child: Row(
                     children: [
@@ -1035,6 +1036,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                         builder: (context) => IconButton(
                           tooltip: context.tr('打开会话侧栏', 'Open session sidebar'),
                           onPressed: Scaffold.of(context).openDrawer,
+                          style: IconButton.styleFrom(
+                            backgroundColor: colors.surface,
+                            shape: const CircleBorder(),
+                            minimumSize: const Size.square(48),
+                          ),
                           icon: const Icon(LucideIcons300.panelLeft, size: 21),
                         ),
                       ),
@@ -1048,15 +1054,20 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                 horizontal: 8,
                                 vertical: 5,
                               ),
-                              child: Row(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          project?.name ?? 'WorkrPi',
+                                  Text(
+                                    'WorkrPi',
+                                    style: theme.textTheme.titleMedium
+                                        ?.copyWith(fontWeight: FontWeight.w600),
+                                  ),
+                                  Row(
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          project?.name ??
+                                              context.tr('新建会话', 'New session'),
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: theme.textTheme.labelMedium
@@ -1064,19 +1075,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                                 color: colors.onSurfaceVariant,
                                               ),
                                         ),
-                                        Text(
-                                          context.tr('新建会话', 'New session'),
-                                          style: theme.textTheme.titleMedium
-                                              ?.copyWith(
-                                                fontWeight: FontWeight.w700,
-                                              ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  const Icon(
-                                    LucideIcons300.chevronDown,
-                                    size: 18,
+                                      ),
+                                      Icon(
+                                        LucideIcons300.chevronRight,
+                                        size: 15,
+                                        color: colors.onSurfaceVariant,
+                                      ),
+                                    ],
                                   ),
                                 ],
                               ),
@@ -1097,13 +1102,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   ),
                 ),
               ),
-              const Divider(),
               Expanded(
                 child: LayoutBuilder(
                   builder: (context, constraints) {
                     final welcome = WorkspaceWelcome(
                       draft: draft,
                       focus: _welcomeFocus,
+                      keyboardOpen: keyboardOpen,
                       online: _online,
                       busy: busy,
                       onInput: _focusWelcome,

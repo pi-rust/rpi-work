@@ -9,16 +9,16 @@ use std::{
 };
 use work_node_runtime::workspace::LocalWorkspace;
 type NodeConnection = Arc<LocalWorkspace>;
-use rpi_node::{MdnsAdvertisement, MdnsDiscoveryProvider};
-use rpi_node_core::NodeIdentity;
 use work_node_service::{
-    DiscoveryName, HttpServer, MobileTlsIdentity, PasswordVerifier, ServerConfig, SharingControl,
-    Totp,
+    HttpServer, MobileTlsIdentity, PasswordVerifier, ServerConfig, SharingControl, Totp,
 };
 #[path = "local_http_address.rs"]
 mod address;
 #[path = "http_configuration.rs"]
 mod configuration;
+#[path = "mdns.rs"]
+mod mdns;
+use mdns::MdnsState;
 #[path = "sharing_preference.rs"]
 mod preference;
 use work_http_component::{Configuration, Configure};
@@ -75,6 +75,7 @@ struct MobileIssuer {
 }
 
 struct PreparedSharing {
+    discovery: Option<MdnsState>,
     servers: Vec<HttpServer>,
     info: Sharing,
     mobile_issuer: Result<MobileIssuer, String>,
@@ -105,59 +106,6 @@ struct OwnedSharing {
     restart_required: bool,
     pending_totp: Option<(Totp, Instant)>,
 }
-struct MdnsState {
-    provider: Option<MdnsDiscoveryProvider>,
-    advertisement: Option<MdnsAdvertisement>,
-    identity: NodeIdentity,
-    port: u16,
-    name: DiscoveryName,
-}
-
-impl MdnsState {
-    fn new(node_id: String, owner_epoch: String, server: &HttpServer) -> Self {
-        Self {
-            provider: None,
-            advertisement: None,
-            identity: NodeIdentity {
-                node_id,
-                owner_epoch,
-            },
-            port: server.address().port(),
-            name: server.discovery_name(),
-        }
-    }
-
-    fn publish_name(&self, info: &Sharing) {
-        self.name.set(info.device_name.as_deref().filter(|name| {
-            info.enabled && info.discovery_enabled == Some(true) && !name.is_empty()
-        }));
-    }
-
-    fn set_enabled(&mut self, enabled: bool) -> Result<(), String> {
-        if enabled {
-            if self.provider.is_none() {
-                self.provider = Some(
-                    MdnsDiscoveryProvider::new()
-                        .map_err(|error| format!("无法启动节点发现：{error}"))?,
-                );
-            }
-            if self.advertisement.is_none() {
-                let provider = self.provider.as_ref().expect("provider initialized");
-                self.advertisement = Some(
-                    provider
-                        .publish_http(&self.identity, self.port)
-                        .map_err(|error| format!("无法发布节点发现：{error}"))?,
-                );
-            }
-        } else if let Some(advertisement) = self.advertisement.take() {
-            advertisement
-                .stop()
-                .map_err(|error| format!("无法停止节点发现：{error}"))?;
-        }
-        Ok(())
-    }
-}
-
 impl OwnedSharing {
     fn snapshot(&self) -> Sharing {
         let mut info = self.info.clone();
@@ -488,32 +436,6 @@ fn update_mobile_tunnel(issuer: &mut Result<MobileIssuer, String>, enabled: bool
     }
 }
 
-fn start_discovery(
-    client: &NodeConnection,
-    servers: &[HttpServer],
-    info: &mut Sharing,
-    preference: Result<bool, String>,
-) -> Option<MdnsState> {
-    let enabled = preference == Ok(true);
-    info.discovery_enabled = Some(enabled);
-    let discovery = servers.first().filter(|_| info.listening).map(|server| {
-        let mut discovery = MdnsState::new(
-            info.node_id.clone(),
-            client.remote_operations().owner_epoch().to_owned(),
-            server,
-        );
-        discovery.publish_name(info);
-        if let Err(error) = discovery.set_enabled(info.enabled && enabled) {
-            info.warning = format!("局域网节点发现不可用：{error}");
-        }
-        discovery
-    });
-    if let Err(error) = preference {
-        info.warning = error;
-    }
-    discovery
-}
-
 #[expect(
     clippy::too_many_lines,
     reason = "Keep startup state and its failure fallback initialized together"
@@ -543,6 +465,7 @@ pub(crate) fn start(
     );
     match result {
         Ok(PreparedSharing {
+            mut discovery,
             servers,
             mut info,
             mut mobile_issuer,
@@ -556,11 +479,9 @@ pub(crate) fn start(
                 .is_ok_and(|issuer| issuer.tunnel.is_some());
             let control = sharing_control(servers.first(), info.listening);
             let web_control = sharing_control(servers.last(), info.web.listening);
-            let discovery = if collaboration {
-                start_saved_discovery(client, &servers, &mut info, &discovery_preference)
-            } else {
-                None
-            };
+            if collaboration {
+                start_saved_discovery(discovery.as_mut(), &mut info, &discovery_preference);
+            }
             web_port.listening = servers
                 .last()
                 .filter(|_| info.web.listening)
@@ -671,17 +592,22 @@ fn sharing_control(server: Option<&HttpServer>, listening: bool) -> Option<Shari
         .map(HttpServer::sharing_control)
 }
 
-fn start_saved_discovery(
-    client: &NodeConnection,
-    servers: &[HttpServer],
-    info: &mut Sharing,
-    path: &Path,
-) -> Option<MdnsState> {
+fn start_saved_discovery(discovery: Option<&mut MdnsState>, info: &mut Sharing, path: &Path) {
     let preference = match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
         _ => preference::load(path),
     };
-    start_discovery(client, servers, info, preference)
+    let enabled = preference == Ok(true);
+    info.discovery_enabled = Some(enabled);
+    if let Some(discovery) = discovery {
+        discovery.publish_name(info);
+        if let Err(error) = discovery.set_enabled(info.enabled && enabled) {
+            info.warning = format!("局域网节点发现不可用：{error}");
+        }
+    }
+    if let Err(error) = preference {
+        info.warning = error;
+    }
 }
 
 fn load_sharing_configuration(data: &Path) -> Configuration {
@@ -904,6 +830,17 @@ fn prepare(
             configured_web_url,
         )
     });
+    let discovery = remote
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .map(|server| {
+            MdnsState::new(
+                client.remote_operations().owner_epoch().to_owned(),
+                server,
+                &config,
+                routed_ip,
+            )
+        });
     let mobile_result = remote.as_ref().map(|remote| {
         remote
             .as_ref()
@@ -939,6 +876,7 @@ fn prepare(
         None => WebAccess::default(),
     };
     Ok(PreparedSharing {
+        discovery,
         servers,
         info: Sharing {
             listening,
@@ -1179,6 +1117,7 @@ pub(crate) fn stop_attached_web() -> Result<Option<HttpServer>, String> {
 pub(crate) fn mark_stopped() {
     if let Some(state) = SHARING.get() {
         if let Ok(mut state) = state.lock() {
+            state.discovery = None;
             state.info.listening = false;
             state.info.enabled = false;
             state.info.web.enabled = false;

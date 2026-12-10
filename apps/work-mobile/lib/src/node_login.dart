@@ -32,6 +32,7 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
   final _username = TextEditingController(text: WorkNode.sharedUsername);
   final _secret = TextEditingController();
   final _verificationCode = TextEditingController();
+  final _codeFocus = FocusNode();
   bool _codeRequired = false;
   bool _busy = false;
   bool _visible = false;
@@ -43,6 +44,7 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
     _username.dispose();
     _secret.dispose();
     _verificationCode.dispose();
+    _codeFocus.dispose();
     super.dispose();
   }
 
@@ -65,7 +67,10 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
         _codeRequired ? _verificationCode.text : null,
         isCurrent,
       );
-      if (isCurrent()) navigator.pop();
+      if (isCurrent()) {
+        TextInput.finishAutofillContext();
+        navigator.pop();
+      }
     } on NodeException catch (error) {
       if (isCurrent()) {
         setState(() {
@@ -75,6 +80,13 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
             _verificationCode.clear();
           }
         });
+        if (error.status == 428) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (isCurrent() && _codeRequired && !_busy) {
+              _codeFocus.requestFocus();
+            }
+          });
+        }
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -82,123 +94,139 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
   }
 
   @override
-  Widget build(BuildContext context) => Form(
-    key: _form,
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (_busy) ...[
-          LinearProgressIndicator(
-            semanticsLabel: context.tr('正在登录…', 'Signing in…'),
-          ),
-          const SizedBox(height: 12),
-        ],
-        TextFormField(
-          controller: _address,
-          readOnly: widget.address != null,
-          onChanged: (_) {
-            if (_codeRequired) {
-              setState(() {
-                _codeRequired = false;
-                _verificationCode.clear();
-                _error = null;
-              });
-            }
-          },
-          enabled: !_busy,
-          keyboardType: TextInputType.url,
-          textInputAction: TextInputAction.next,
-          autocorrect: false,
-          contextMenuBuilder: workEditableMenu,
-          decoration: InputDecoration(
-            labelText: context.tr('节点地址', 'Node address'),
-            hintText: 'https://work.example.org',
-          ),
-          validator: (value) =>
-              value?.trim().isNotEmpty == true ? null : '请输入节点地址。',
-          errorBuilder: (context, error) =>
-              Text(context.tr(error, 'Enter the node address.')),
-        ),
-        const SizedBox(height: 12),
-        TextFormField(
-          controller: _username,
-          enabled: !_busy,
-          textInputAction: TextInputAction.next,
-          autocorrect: false,
-          enableSuggestions: false,
-          contextMenuBuilder: workEditableMenu,
-          decoration: InputDecoration(labelText: context.tr('用户名', 'Username')),
-          validator: (value) => value?.trim() == WorkNode.sharedUsername
-              ? null
-              : '共享登录的用户名为 work。',
-          errorBuilder: (context, error) =>
-              Text(context.tr(error, 'The shared username is work.')),
-        ),
-        const SizedBox(height: 12),
-        TextFormField(
-          controller: _secret,
-          enabled: !_busy,
-          obscureText: !_visible,
-          enableSuggestions: false,
-          autocorrect: false,
-          textInputAction: TextInputAction.done,
-          onFieldSubmitted: (_) => _submit(),
-          decoration: InputDecoration(
-            labelText: context.tr('共享密码', 'Shared password'),
-            suffixIcon: IconButton(
-              tooltip: _visible
-                  ? context.tr('隐藏密码', 'Hide password')
-                  : context.tr('显示密码', 'Show password'),
-              onPressed: _busy
-                  ? null
-                  : () => setState(() => _visible = !_visible),
-              icon: Icon(_visible ? LucideIcons300.eyeOff : LucideIcons300.eye),
+  Widget build(BuildContext context) => AutofillGroup(
+    onDisposeAction: AutofillContextAction.cancel,
+    child: Form(
+      key: _form,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (_busy) ...[
+            LinearProgressIndicator(
+              semanticsLabel: context.tr('正在登录…', 'Signing in…'),
             ),
+            const SizedBox(height: 12),
+          ],
+          TextFormField(
+            controller: _address,
+            autofillHints: null,
+            readOnly: widget.address != null,
+            onChanged: (_) {
+              if (_codeRequired) {
+                setState(() {
+                  _codeRequired = false;
+                  _verificationCode.clear();
+                  _error = null;
+                });
+              }
+            },
+            enabled: !_busy,
+            keyboardType: TextInputType.url,
+            textInputAction: TextInputAction.next,
+            autocorrect: false,
+            contextMenuBuilder: workEditableMenu,
+            decoration: InputDecoration(
+              labelText: context.tr('节点地址', 'Node address'),
+              hintText: 'https://work.example.org',
+            ),
+            validator: (value) =>
+                value?.trim().isNotEmpty == true ? null : '请输入节点地址。',
+            errorBuilder: (context, error) =>
+                Text(context.tr(error, 'Enter the node address.')),
           ),
-          validator: (value) => value?.isNotEmpty == true
-              ? null
-              : context.tr('请输入共享密码。', 'Enter the shared password.'),
-        ),
-        if (_codeRequired) ...[
           const SizedBox(height: 12),
           TextFormField(
-            controller: _verificationCode,
+            controller: _username,
+            autofillHints: const [AutofillHints.username],
             enabled: !_busy,
-            keyboardType: TextInputType.number,
-            textInputAction: TextInputAction.done,
-            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-            maxLength: 6,
+            textInputAction: TextInputAction.next,
+            autocorrect: false,
+            enableSuggestions: false,
+            contextMenuBuilder: workEditableMenu,
             decoration: InputDecoration(
-              labelText: context.tr('动态验证码', 'Verification code'),
-              counterText: '',
+              labelText: context.tr('用户名', 'Username'),
             ),
-            onFieldSubmitted: (_) => _submit(),
-            validator: (value) => value?.length == 6
+            validator: (value) => value?.trim() == WorkNode.sharedUsername
                 ? null
-                : context.tr('请输入 6 位验证码。', 'Enter the six-digit code.'),
+                : '共享登录的用户名为 work。',
+            errorBuilder: (context, error) =>
+                Text(context.tr(error, 'The shared username is work.')),
           ),
-        ],
-        if (_error case final error?) ...[
-          const SizedBox(height: 10),
-          Semantics(
-            liveRegion: true,
-            child: Text(
-              error.outcomeUnknown
-                  ? context.tr(
-                      '连接结果待确认，请检查节点连接后重试。',
-                      'The connection could not be confirmed. Check the node connection and try again.',
-                    )
-                  : workNodeErrorLabel(context, error),
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
+          const SizedBox(height: 12),
+          TextFormField(
+            controller: _secret,
+            autofillHints: const [AutofillHints.password],
+            enabled: !_busy,
+            obscureText: !_visible,
+            enableSuggestions: false,
+            autocorrect: false,
+            textInputAction: _codeRequired
+                ? TextInputAction.next
+                : TextInputAction.done,
+            onFieldSubmitted: _codeRequired ? null : (_) => _submit(),
+            decoration: InputDecoration(
+              labelText: context.tr('共享密码', 'Shared password'),
+              suffixIcon: IconButton(
+                tooltip: _visible
+                    ? context.tr('隐藏密码', 'Hide password')
+                    : context.tr('显示密码', 'Show password'),
+                onPressed: _busy
+                    ? null
+                    : () => setState(() => _visible = !_visible),
+                icon: Icon(
+                  _visible ? LucideIcons300.eyeOff : LucideIcons300.eye,
+                ),
+              ),
             ),
+            validator: (value) => value?.isNotEmpty == true
+                ? null
+                : context.tr('请输入共享密码。', 'Enter the shared password.'),
+          ),
+          if (_codeRequired) ...[
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _verificationCode,
+              focusNode: _codeFocus,
+              autofillHints: const [AutofillHints.oneTimeCode],
+              enableSuggestions: false,
+              autocorrect: false,
+              enabled: !_busy,
+              keyboardType: TextInputType.number,
+              textInputAction: TextInputAction.done,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              maxLength: 6,
+              decoration: InputDecoration(
+                labelText: context.tr('动态验证码', 'Verification code'),
+                counterText: '',
+              ),
+              onFieldSubmitted: (_) => _submit(),
+              validator: (value) => value?.length == 6
+                  ? null
+                  : context.tr('请输入 6 位验证码。', 'Enter the six-digit code.'),
+            ),
+          ],
+          if (_error case final error?) ...[
+            const SizedBox(height: 10),
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                error.outcomeUnknown
+                    ? context.tr(
+                        '连接结果待确认，请检查节点连接后重试。',
+                        'The connection could not be confirmed. Check the node connection and try again.',
+                      )
+                    : workNodeErrorLabel(context, error),
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+          ],
+          const SizedBox(height: 16),
+          FilledButton(
+            onPressed: _busy ? null : _submit,
+            child: Text(context.tr('登录并打开', 'Sign in and open')),
           ),
         ],
-        const SizedBox(height: 16),
-        FilledButton(
-          onPressed: _busy ? null : _submit,
-          child: Text(context.tr('登录并打开', 'Sign in and open')),
-        ),
-      ],
+      ),
     ),
   );
 }

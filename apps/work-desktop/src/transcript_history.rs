@@ -319,6 +319,7 @@ mod tests {
             pending_resume: false,
             event: String::new(),
             tool_call_id: None,
+            thinking_boundary: None,
             compaction_active: None,
             observed_at: std::time::Instant::now(),
         }
