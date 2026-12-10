@@ -131,7 +131,8 @@ impl OfficialIndex {
             && record.source.as_deref().is_some_and(|source| {
                 source == self.url.as_str() || catalog::is_official_source(source)
             })
-            && record.manifest.id == entry.id
+            && (record.manifest.id == entry.id
+                || canonical_plugin_id(&record.manifest.id) == entry.id)
             && newer_resource_version(&entry.version, &record.manifest.version)
     }
 
@@ -1127,7 +1128,9 @@ impl Shell {
                 .archives
                 .records()
                 .iter()
-                .find(|record| record.manifest.id == entry.id);
+                .find(|record| {
+                    canonical_plugin_id(&record.manifest.id) == canonical_plugin_id(&entry.id)
+                });
             let exact = installed.is_some_and(|record| record.sha256 == entry.sha256);
             let update = installed.is_some_and(|record| index.is_update(record, entry));
             let operation = page.installation(&entry.sha256);
@@ -1535,7 +1538,8 @@ impl Shell {
             .records()
             .iter()
             .find(|record| {
-                record.manifest.id == manifest.id
+                (record.manifest.id == manifest.id
+                    || canonical_plugin_id(&record.manifest.id) == manifest.id)
                     && newer_resource_version(&manifest.version, &record.manifest.version)
             });
         let version = prior.filter(|_| !installed).map_or_else(
@@ -2257,5 +2261,24 @@ impl Shell {
             page.pending = Some(task);
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn official_update_recognizes_installed_legacy_id() {
+        let url = reqwest::Url::parse("https://example.test/plugin-index.json").unwrap();
+        let record: Record = serde_json::from_value(json!({
+            "manifest":{"schemaVersion":1,"id":"pi-rust.review-workbench","version":"1.0.0","name":"Review","engines":{"work":"*"}},
+            "source":url.as_str(),"sha256":"a".repeat(64),"enabled":true
+        })).unwrap();
+        let index = OfficialIndex { url, catalog: serde_json::from_value(json!({
+            "schemaVersion":1,"plugins":[{"id":"review-workbench","version":"1.1.0","sha256":"b".repeat(64),"size":512}]
+        })).unwrap() };
+        assert!(index.update_for(&record).is_some());
     }
 }

@@ -43,7 +43,7 @@ rpi-work search --source https://mirror.example/plugins/plugin-index.json
 
 默认目录为 `https://github.com/pi-rust/rpi-plugins/releases/latest/download/plugin-index.json`。`RPI_WORK_PLUGIN_INDEX_URL` 可设置安装和搜索所用的默认目录。`--source cdn` 默认选择 `https://assets.bigfisharc.cn/rpi-plugins/releases/latest/download/plugin-index.json`，可通过 `RPI_WORK_PLUGIN_CDN_INDEX_URL` 覆盖。`--source github` 始终选用官方 GitHub 目录。显式切换源并校验通过后，后续更新使用新源。
 
-桌面「插件 → 官网目录」读取官网 `/api/packages?type=plugin`，并汇总官方插件仓库的稳定独立 Release 与旧版总索引。旧版总索引优先读取 CDN，失败后回退到 GitHub。只有通过发行索引验证的插件提供桌面安装，其他官网条目可打开详情页查看安装说明。下载 TAR 时按插件各自的 Release 锁定版本，验证归档大小、摘要和清单，CDN 归档失败时回到同一版本的 GitHub Release。
+桌面「插件 → 官网目录」读取官网 `/api/packages?type=plugin`，并汇总官方插件仓库的稳定独立 Release 与旧版总索引。独立 Release 按页读取，同一插件优先核对最新稳定版本。部分发行索引读取失败时，已验证的插件仍可用，页面会提示目录不完整。旧版总索引优先读取 CDN，失败后回退到 GitHub。只有通过发行索引验证的插件提供桌面安装，其他官网条目可打开详情页查看安装说明。下载 TAR 时按插件各自的 Release 锁定版本，验证归档大小、摘要和清单，CDN 归档失败时回到同一版本的 GitHub Release。
 
 第三方 HTTPS 源提供 JSON 索引。索引含 `schemaVersion: 1` 和 `plugins` 数组，每项提供 `id`、`version`、TAR 字节数 `size` 和小写十六进制 `sha256`。自定义索引可省略 `releaseTag`，TAR 放在索引同一路径，文件名为 `<id>-<version>.tar`。官方源附带 `releaseTag`，CLI 根据该 tag 下载对应的不可变版本路径。下载后核对大小、SHA-256、归档身份、版本和 Work 兼容范围，再安装。
 

@@ -1,13 +1,19 @@
 //! Desktop discovery combines the public portal with verified release indexes.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use futures_util::{StreamExt, stream};
-use work_plugin_api::canonical_plugin_id;
+use reqwest::Client;
+use semver::Version;
+use serde::Deserialize;
+use work_downloads::{Url, append_path, required_url};
+use work_plugin_api::{canonical_plugin_id, is_plugin_id};
 
-use super::*;
+use super::{
+    Catalog, Entry, MAX_INDEX_BYTES, archive_url, download, fetch_preferred_index, source,
+};
 
-const RELEASES: &str = "https://api.github.com/repos/pi-rust/rpi-plugins/releases?per_page=100";
+const RELEASES: &str = "https://api.github.com/repos/pi-rust/rpi-plugins/releases";
 const OFFICIAL_REPOSITORY: &str = "https://github.com/pi-rust/rpi-plugins";
 const PAGE_SIZE: usize = 48;
 
@@ -25,17 +31,19 @@ struct Asset {
 }
 
 impl Release {
-    fn plugin_tag(&self) -> Option<&str> {
+    fn plugin_version(&self) -> Option<(&str, Version)> {
         let (id, version) = self.tag_name.rsplit_once("-v")?;
+        let version = Version::parse(version).ok()?;
         (!self.draft
             && !self.prerelease
             && is_plugin_id(id)
-            && stable_version(version)
+            && version.pre.is_empty()
+            && version.build.is_empty()
             && self
                 .assets
                 .iter()
                 .any(|asset| asset.name == "plugin-index.json"))
-        .then_some(self.tag_name.as_str())
+        .then_some((canonical_plugin_id(id), version))
     }
 }
 
@@ -51,6 +59,7 @@ pub struct PortalPlugin {
     #[serde(rename = "type")]
     kind: String,
     repository: String,
+    #[serde(default)]
     official: bool,
     #[serde(skip)]
     pub page: Option<Url>,
@@ -80,19 +89,15 @@ pub fn is_official_source(value: &str) -> bool {
 pub async fn desktop_index(client: &Client) -> Result<(Url, Catalog), String> {
     let cdn = source(Some("cdn"), None).ok();
     let github = source(Some("github"), None)?;
-    let release_api = Url::parse(RELEASES).expect("official GitHub API URL");
+    let release_api = Url::parse(RELEASES).map_err(|error| error.to_string())?;
     let (legacy, releases, portal) = tokio::join!(
         fetch_preferred_index(client, cdn, github.clone()),
-        tokio::time::timeout(
-            Duration::from_secs(12),
-            release_indexes(client, &github, release_api)
-        ),
+        release_indexes(client, &github, &release_api),
         tokio::time::timeout(Duration::from_secs(12), portal_plugins(client)),
     );
-    let releases = releases.ok().and_then(Result::ok);
+    let (releases, complete) = releases;
     let portal = portal.ok().and_then(Result::ok);
-    let partial = legacy.is_err() || releases.is_none() || portal.is_none();
-    let releases = releases.unwrap_or_default();
+    let partial = legacy.is_err() || !complete || portal.is_none();
     let (url, mut catalog) = match legacy {
         Ok(value) => value,
         Err(error) if releases.is_empty() && portal.is_none() => return Err(error),
@@ -112,33 +117,79 @@ pub async fn desktop_index(client: &Client) -> Result<(Url, Catalog), String> {
     Ok((url, catalog))
 }
 
-async fn release_indexes(client: &Client, github: &Url, api: Url) -> Result<Vec<Entry>, String> {
-    let bytes = download(client, api, 4 * 1024 * 1024, "plugin releases").await?;
-    let releases: Vec<Release> =
-        serde_json::from_slice(&bytes).map_err(|_| "Invalid plugin release list")?;
-    // Releases are newest first. A successfully validated index is still pinned to
-    // its own tag rather than the legacy `latest` alias shared by other entries.
-    let indexes = stream::iter(releases.iter().filter_map(Release::plugin_tag))
-        .map(|tag| async move {
-            let index = archive_url(github, Some(tag), "plugin-index.json").ok()?;
-            let mut catalog = Catalog::fetch(client, &index).await.ok()?;
-            if catalog.release_tag.as_deref() != Some(tag) {
-                return None;
+async fn release_indexes(client: &Client, github: &Url, api: &Url) -> (Vec<Entry>, bool) {
+    let mut found = BTreeMap::new();
+    let collect = async {
+        let mut complete = true;
+        for number in 1_usize.. {
+            let mut url = api.clone();
+            url.query_pairs_mut()
+                .append_pair("per_page", "100")
+                .append_pair("page", &number.to_string());
+            let bytes = download(client, url, 4 * 1024 * 1024, "plugin releases").await?;
+            let releases: Vec<Release> =
+                serde_json::from_slice(&bytes).map_err(|_| "Invalid plugin release list")?;
+            let last = releases.len() < 100;
+            let mut groups = BTreeMap::<String, Vec<(Version, String)>>::new();
+            for release in releases {
+                let Some((id, version)) = release.plugin_version() else {
+                    continue;
+                };
+                if found.get(id).is_none_or(|(current, _)| &version > current) {
+                    groups
+                        .entry(id.to_owned())
+                        .or_default()
+                        .push((version, release.tag_name));
+                }
             }
-            let [entry] = catalog.plugins.as_mut_slice() else {
-                return None;
-            };
-            if tag != format!("{}-v{}", entry.id, entry.version) {
-                return None;
+            let mut jobs = stream::iter(groups)
+                .map(|(id, mut versions)| async move {
+                    versions.sort_unstable_by(|lhs, rhs| rhs.cmp(lhs));
+                    let mut complete = true;
+                    for (version, tag) in versions {
+                        if let Some(entry) = release_entry(client, github, &tag).await {
+                            return (id, Some((version, entry)), complete);
+                        }
+                        complete = false;
+                    }
+                    (id, None, complete)
+                })
+                .buffer_unordered(6);
+            while let Some((id, entry, verified)) = jobs.next().await {
+                complete &= verified;
+                if let Some(entry) = entry {
+                    found.insert(id, entry);
+                }
             }
-            entry.desktop_release_tag = Some(tag.to_owned());
-            catalog.plugins.pop()
-        })
-        .buffered(6)
-        .filter_map(std::future::ready)
-        .collect()
-        .await;
-    Ok(indexes)
+            if last {
+                break;
+            }
+        }
+        Ok::<_, String>(complete)
+    };
+    // Publish indexes as each plugin completes. A slow release must not erase the others.
+    let complete = matches!(
+        tokio::time::timeout(Duration::from_secs(12), collect).await,
+        Ok(Ok(true))
+    );
+    (
+        found.into_values().map(|(_, entry)| entry).collect(),
+        complete,
+    )
+}
+
+async fn release_entry(client: &Client, github: &Url, tag: &str) -> Option<Entry> {
+    let index = archive_url(github, Some(tag), "plugin-index.json").ok()?;
+    let mut catalog = Catalog::fetch(client, &index).await.ok()?;
+    if catalog.release_tag.as_deref() != Some(tag) || catalog.plugins.len() != 1 {
+        return None;
+    }
+    let mut entry = catalog.plugins.pop()?;
+    if tag != format!("{}-v{}", entry.id, entry.version) {
+        return None;
+    }
+    entry.desktop_release_tag = Some(tag.to_owned());
+    Some(entry)
 }
 
 async fn portal_plugins(client: &Client) -> Result<Vec<PortalPlugin>, String> {
@@ -273,6 +324,57 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn paginates_releases_and_keeps_verified_plugins_when_one_index_fails() {
+        use serde_json::json;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let api = base.join("api").unwrap();
+        let github = base
+            .join("releases/latest/download/plugin-index.json")
+            .unwrap();
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = requests.clone();
+        let server = tokio::spawn(async move {
+            let release = |tag: String| json!({"tag_name":tag,"draft":false,"prerelease":false,"assets":[{"name":"plugin-index.json"}]});
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut line = String::new();
+                BufReader::new(&mut stream)
+                    .read_line(&mut line)
+                    .await
+                    .unwrap();
+                let path = line.split_whitespace().nth(1).unwrap();
+                log.lock().unwrap().push(path.to_owned());
+                let body = match path {
+                    "/api?per_page=100&page=1" => json!((0..100).map(|n| release(format!("alpha-v1.0.{n}"))).collect::<Vec<_>>()),
+                    "/api?per_page=100&page=2" => json!([release("beta-v2.0.0".into()), release("broken-v1.0.0".into())]),
+                    "/releases/download/alpha-v1.0.99/plugin-index.json" |
+                    "/releases/download/beta-v2.0.0/plugin-index.json" => {
+                        let tag = path.split('/').nth(3).unwrap();
+                        let (id, version) = tag.rsplit_once("-v").unwrap();
+                        json!({"schemaVersion":1,"releaseTag":tag,"plugins":[{"id":id,"version":version,"size":512,"sha256":"a".repeat(64)}]})
+                    }
+                    _ => json!({}),
+                }.to_string();
+                stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let client = Client::builder().no_proxy().build().unwrap();
+        let (entries, complete) = release_indexes(&client, &github, &api).await;
+        server.abort();
+        assert!(!complete);
+        assert_eq!(requests.lock().unwrap().len(), 5);
+        assert_eq!(
+            entries
+                .iter()
+                .map(|e| (&*e.id, &*e.version))
+                .collect::<Vec<_>>(),
+            [("alpha", "1.0.99"), ("beta", "2.0.0")]
+        );
+    }
+
     #[test]
     fn release_discovery_excludes_previews_and_non_plugin_tags() {
         for (tag, draft, prerelease, expected) in [
@@ -290,7 +392,7 @@ mod tests {
                     name: "plugin-index.json".into(),
                 }],
             };
-            assert_eq!(release.plugin_tag().is_some(), expected, "{tag}");
+            assert_eq!(release.plugin_version().is_some(), expected, "{tag}");
         }
     }
 }
