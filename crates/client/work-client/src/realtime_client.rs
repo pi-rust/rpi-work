@@ -70,7 +70,8 @@ where
 const MAX_PENDING: usize = 16;
 const MAX_SUBSCRIPTIONS: usize = 16;
 const QUEUE_ITEMS: usize = 32;
-const STREAM_ITEMS: usize = 64;
+// A single legal batch must fit while the consumer is reading a snapshot.
+const STREAM_ITEMS: usize = realtime::MAX_EVENTS_PER_FRAME;
 const STREAM_BYTES: usize = 4 * 1024 * 1024;
 const HUB_BYTES: usize = 8 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);

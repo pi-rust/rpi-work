@@ -290,7 +290,7 @@ async fn verify_private_session_with_history(f: &Fixture, local: &WorkClient) {
         .subscribe(id, f.owner.snapshot(id).await.unwrap().last_seq)
         .await
         .unwrap();
-    for _ in 0..32 {
+    for _ in 0..=work_core::api::realtime::MAX_EVENTS_PER_FRAME / 4 {
         assert!(
             f.owner
                 .prompt(id, "build replay history")
@@ -308,10 +308,10 @@ async fn verify_private_session_with_history(f: &Fixture, local: &WorkClient) {
     }
     drop(history);
     let snapshot = f.owner.snapshot(id).await.unwrap();
-    assert!(snapshot.last_seq > 64);
+    assert!(snapshot.last_seq > work_core::api::realtime::MAX_EVENTS_PER_FRAME as u64);
     let mut connection = local.connect_session(id.clone()).await.unwrap();
     // Leave the subscription unpolled as a busy desktop would. A subscription
-    // starting at zero can overflow the 64-event buffer on covered history.
+    // starting at zero can overflow the event buffer on covered history.
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert!(local.prompt(id, "after snapshot").await.unwrap().success);
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -329,6 +329,60 @@ async fn verify_private_session_with_history(f: &Fixture, local: &WorkClient) {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn reconnect_notice_on_open_socket_restores_access_and_next_turn() {
+    let f = Fixture::new().await;
+    let client = work_client::WorkspaceClient::Remote(client(&f).await);
+    let id = &f.sessions[0];
+    let mut initial_access = client.session_access(id).await.unwrap();
+    initial_access
+        .supported_commands
+        .retain(|kind| kind != "prompt");
+    let mut connection = client
+        .connect_session_with_access(id.clone(), &initial_access)
+        .await
+        .unwrap();
+    // A reconnect must retire its previous subscription even if that stream
+    // stays open. All other slots on the shared socket remain in use.
+    let mut other_streams = Vec::new();
+    for _ in 0..15 {
+        other_streams.push(client.subscribe(&f.sessions[1], 0).await.unwrap());
+    }
+    assert!(!connection.subscription_access().supports_command("prompt"));
+    assert!(
+        f.owner
+            .prompt(id, "realtime-reconnect-fixture")
+            .await
+            .unwrap()
+            .success
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while connection.next().await.unwrap().unwrap().wire.event_type != "connection_reconnecting"
+        {
+        }
+        assert_eq!(
+            connection.projection().connection,
+            work_core::ConnectionState::Reconnecting
+        );
+        assert_eq!(
+            connection.next().await.unwrap().unwrap().wire.event_type,
+            "connection_online"
+        );
+        assert_eq!(
+            connection.projection().connection,
+            work_core::ConnectionState::Online
+        );
+        assert!(connection.subscription_access().supports_command("prompt"));
+
+        assert!(client.prompt(id, "after reconnect").await.unwrap().success);
+        while connection.next().await.unwrap().unwrap().wire.event_type != "agent_settled" {}
+    })
+    .await
+    .expect("session did not recover and settle the next turn");
+    drop((other_streams, connection, client));
+    f.finish().await;
 }
 
 /// Fifteen independently authenticated sockets leave exactly the 16th node

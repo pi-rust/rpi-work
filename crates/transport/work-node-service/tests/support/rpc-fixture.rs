@@ -257,7 +257,12 @@ fn main() {
                     json!({"type":"agent_settled","eventId":"ws-burst-settled","outcome":"completed"}),
                 );
             }
-            "prompt" => emit_prompt(&mut stdout, &id),
+            "prompt" => {
+                emit_prompt(&mut stdout, &id);
+                if request["message"] == "realtime-reconnect-fixture" {
+                    emit(&mut stdout, json!({"type":"connection_reconnecting"}));
+                }
+            }
             "stop" => {
                 emit(
                     &mut stdout,

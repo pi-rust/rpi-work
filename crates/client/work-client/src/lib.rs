@@ -1716,6 +1716,15 @@ impl SessionConnection {
         &self.access
     }
 
+    /// Wait until the next event, stream failure, or reconnection can be processed.
+    /// This wait can be cancelled without interrupting an in-flight snapshot or
+    /// consuming a control event. Call [`Self::next`] to apply the update.
+    pub async fn wait_for_event(&mut self) {
+        if !self.reconnecting {
+            let _ = Pin::new(&mut self.stream).peek().await;
+        }
+    }
+
     /// Consume the next text or reasoning delta while the current run is streaming.
     /// Other events, stream errors and EOF stay queued for [`Self::next`].
     /// A pending read may be cancelled at a display deadline.
@@ -1738,6 +1747,10 @@ impl SessionConnection {
 
     pub async fn next(&mut self) -> Result<Option<SessionEvent>, ClientError> {
         if self.reconnecting {
+            // A resync notice can leave the old subscription open. Release its
+            // slot before asking the same connection for a replacement.
+            let retired: EventStream = Box::pin(futures_util::stream::empty());
+            self.stream = retired.peekable();
             let delay = Duration::from_millis(250 * (1u64 << self.reconnect_attempt.min(4)));
             reconnect_sleep(delay).await;
             return match self.restore_snapshot().await {
@@ -1792,7 +1805,8 @@ impl SessionConnection {
         let applied =
             apply_live_message_event(&mut self.messages, &mut self.projection, normalized)?;
         if applied == ApplyResult::RebuiltForResync
-            || (applied == ApplyResult::Applied && wire.event_type == "connection_offline")
+            || (applied == ApplyResult::Applied
+                && self.projection.connection != ConnectionState::Online)
         {
             self.reconnecting = true;
         }
@@ -2777,6 +2791,32 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn waiting_for_readiness_preserves_the_event_and_skips_a_retired_stream() {
+        use futures_util::FutureExt;
+
+        run_native(async {
+            let event = WireEvent {
+                id: None,
+                seq: Some(1),
+                event_type: "agent_settled".into(),
+                data: json!({"type":"agent_settled","outcome":"completed"}),
+            };
+            let stream =
+                futures_util::stream::iter([Ok(event)]).chain(futures_util::stream::pending());
+            let mut connection = fixture_connection(Box::pin(stream));
+            connection.wait_for_event().await;
+            assert!(connection.projection().cursor.is_none());
+            assert_eq!(
+                connection.next().await.unwrap().unwrap().wire.event_type,
+                "agent_settled"
+            );
+            connection.reconnecting = true;
+            assert!(connection.wait_for_event().now_or_never().is_some());
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn text_delta_reads_keep_control_events_and_stream_end_in_order() {
         run_native(async {
             let wire = |seq, kind: &str, data| WireEvent {
@@ -2885,7 +2925,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn session_offline_event_reconnects_even_when_the_stream_stays_open() {
+    fn session_connection_loss_reconnects_even_when_the_stream_stays_open() {
         let check = |event_type: &'static str| async move {
             let offline = |seq| WireEvent {
                 id: None,
@@ -2906,12 +2946,18 @@ mod tests {
 
             let event = connection.next().await.unwrap().unwrap();
             assert_eq!(event.applied, ApplyResult::Applied);
-            assert_eq!(event.wire.event_type, "connection_offline");
-            assert_eq!(connection.projection().connection, ConnectionState::Offline);
+            let expected_state = if event_type == "connection_reconnecting" {
+                ConnectionState::Reconnecting
+            } else {
+                assert_eq!(event.wire.event_type, "connection_offline");
+                ConnectionState::Offline
+            };
+            assert_eq!(connection.projection().connection, expected_state);
             assert!(connection.reconnecting);
         };
         run_native(check("connection_offline"));
         run_native(check("host_closed"));
+        run_native(check("connection_reconnecting"));
     }
 
     #[cfg(not(target_arch = "wasm32"))]

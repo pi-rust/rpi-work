@@ -21,8 +21,8 @@ use std::{
 use tokio::sync::oneshot;
 use work_client::{ClientError, WorkClient};
 use work_core::api::realtime::{
-    ClientFrame, Discovery, Hello, OperationOutcome, OperationRef, OperationStatus,
-    RealtimeOperationKind, SUBPROTOCOL, ServerFrame, VERSION,
+    ClientFrame, Discovery, Hello, MAX_EVENTS_PER_FRAME, OperationOutcome, OperationRef,
+    OperationStatus, RealtimeOperationKind, SUBPROTOCOL, ServerFrame, VERSION,
 };
 
 #[derive(Clone, Copy)]
@@ -36,6 +36,7 @@ enum Mode {
     InvalidResult,
     CloseExecute,
     Echo,
+    EventBatch,
 }
 struct Peer {
     mode: Mode,
@@ -142,7 +143,47 @@ async fn frame(socket: &mut WebSocket, frame: ServerFrame) -> bool {
         .await
         .is_ok()
 }
-async fn serve(mut socket: WebSocket, peer: Arc<Peer>) {
+async fn publish_event_batches(
+    socket: &mut WebSocket,
+    request_id: String,
+    session_id: String,
+    subscription_id: String,
+) {
+    frame(
+        socket,
+        ServerFrame::Subscribed {
+            version: VERSION,
+            request_id,
+            session_id: session_id.clone(),
+            subscription_id: subscription_id.clone(),
+        },
+    )
+    .await;
+    let count = MAX_EVENTS_PER_FRAME;
+    let batches = if session_id == "overflow" { 2 } else { 1 };
+    for batch in 0..batches {
+        let events = (1..=count)
+            .map(|index| work_core::api::WireEvent {
+                seq: Some((batch * count + index) as u64),
+                id: None,
+                event_type: "message_update".into(),
+                data: json!({"type":"message_update","eventType":"text_delta","delta":"x"}),
+            })
+            .collect();
+        frame(
+            socket,
+            ServerFrame::Events {
+                version: VERSION,
+                session_id: session_id.clone(),
+                subscription_id: subscription_id.clone(),
+                events,
+            },
+        )
+        .await;
+    }
+}
+
+async fn handshake(socket: &mut WebSocket, peer: &Peer) -> bool {
     let mut hello = Hello {
         version: VERSION,
         node_id: "expected-node".into(),
@@ -156,15 +197,18 @@ async fn serve(mut socket: WebSocket, peer: Arc<Peer>) {
     if matches!(peer.mode, Mode::WrongOwner) {
         hello.owner_epoch = "changed-owner".into();
     }
-    if !frame(
-        &mut socket,
+    frame(
+        socket,
         ServerFrame::Hello {
             version: VERSION,
             hello,
         },
     )
     .await
-    {
+}
+
+async fn serve(mut socket: WebSocket, peer: Arc<Peer>) {
+    if !handshake(&mut socket, &peer).await {
         return;
     }
     let mut number = 0;
@@ -175,6 +219,29 @@ async fn serve(mut socket: WebSocket, peer: Arc<Peer>) {
             break;
         };
         match ClientFrame::decode_text(&text).unwrap() {
+            ClientFrame::Subscribe {
+                request_id,
+                session_id,
+                subscription_id,
+                ..
+            } if matches!(peer.mode, Mode::EventBatch) => {
+                publish_event_batches(&mut socket, request_id, session_id, subscription_id).await;
+            }
+            ClientFrame::Unsubscribe {
+                request_id,
+                subscription_id,
+                ..
+            } => {
+                frame(
+                    &mut socket,
+                    ServerFrame::Unsubscribed {
+                        version: VERSION,
+                        request_id,
+                        subscription_id,
+                    },
+                )
+                .await;
+            }
             ClientFrame::Reserve {
                 request_id, kind, ..
             } => {
@@ -341,5 +408,24 @@ async fn oversized_execute_is_rejected_before_any_reservation() {
     assert!(matches!(error, ClientError::Api { status, .. } if status.as_u16() == 429));
     assert_eq!(f.peer.reserved.lock().unwrap().len(), 0);
     assert_eq!(f.peer.executes.load(Ordering::Relaxed), 0);
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn unpolled_subscription_accepts_a_full_batch_and_reports_actual_overflow() {
+    let f = Fixture::new(Mode::EventBatch).await;
+    for session in ["full", "overflow"] {
+        let mut stream = f.client.subscribe(session, 0).await.unwrap();
+        // The peer sends the batches before reading this request. Its reply is
+        // a barrier confirming the actor processed them without a polling reader.
+        f.client.prompt("s", "fixture barrier").await.unwrap();
+        if session == "overflow" {
+            assert!(stream.next().await.unwrap().is_err());
+        } else {
+            for seq in 1..=MAX_EVENTS_PER_FRAME {
+                assert_eq!(stream.next().await.unwrap().unwrap().seq, Some(seq as u64));
+            }
+        }
+    }
     f.finish().await;
 }

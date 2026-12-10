@@ -29,7 +29,8 @@ use work_core::api::{
 const REQUEST_QUEUE: usize = 32;
 const MAX_PENDING: usize = 16;
 const MAX_SUBSCRIPTIONS: usize = 16;
-const EVENT_QUEUE: usize = 64;
+// A single legal batch must fit while the consumer is reading a snapshot.
+const EVENT_QUEUE: usize = realtime::MAX_EVENTS_PER_FRAME;
 const BYTE_BUDGET: usize = 8 * 1024 * 1024;
 const HEARTBEAT_MS: f64 = 15_000.0;
 const IDLE_TIMEOUT_MS: f64 = 45_000.0;
@@ -39,8 +40,15 @@ const REQUEST_TIMEOUT_MS: u32 = 30_000;
 type FrameResult = Result<Incoming, ClientError>;
 struct Incoming {
     frame: ServerFrame,
-    _bytes: ByteCharge,
+    bytes: ByteCharge,
 }
+struct QueuedEvent {
+    event: WireEvent,
+    // Charge the frame until its last event leaves the queue.
+    _frame_bytes: Arc<ByteCharge>,
+}
+type EventSender = mpsc::Sender<Result<QueuedEvent, ClientError>>;
+
 struct ByteCharge {
     used: Arc<AtomicUsize>,
     size: usize,
@@ -161,7 +169,7 @@ struct Packet {
     request_id: String,
     expected: Expected,
     reply: oneshot::Sender<Result<ServerFrame, ClientError>>,
-    install: Option<(String, mpsc::Sender<Result<WireEvent, ClientError>>)>,
+    install: Option<(String, EventSender)>,
     _bytes: ByteCharge,
 }
 enum Expected {
@@ -172,7 +180,7 @@ enum Expected {
         session: String,
         subscription: String,
     },
-    Unsubscribed,
+    Unsubscribed(String),
     Pong,
 }
 impl Expected {
@@ -196,7 +204,12 @@ impl Expected {
                     ..
                 },
             ) => session == session_id && subscription == subscription_id,
-            (Self::Unsubscribed, ServerFrame::Unsubscribed { .. }) => true,
+            (
+                Self::Unsubscribed(expected),
+                ServerFrame::Unsubscribed {
+                    subscription_id, ..
+                },
+            ) => expected == subscription_id,
             (Self::Pong, ServerFrame::Pong { .. }) => true,
             (_, ServerFrame::Error { .. }) => true,
             _ => false,
@@ -207,7 +220,7 @@ impl Handle {
     async fn request(
         &self,
         frame: ClientFrame,
-        install: Option<(String, mpsc::Sender<Result<WireEvent, ClientError>>)>,
+        install: Option<(String, EventSender)>,
     ) -> Result<ServerFrame, ClientError> {
         if self.current_epoch.load(Ordering::Acquire) != self.epoch
             || self.fence.load(Ordering::Acquire) != self.epoch
@@ -239,9 +252,14 @@ impl Handle {
                     subscription: subscription_id.clone(),
                 },
             ),
-            ClientFrame::Unsubscribe { request_id, .. } => {
-                (request_id.clone(), Expected::Unsubscribed)
-            }
+            ClientFrame::Unsubscribe {
+                request_id,
+                subscription_id,
+                ..
+            } => (
+                request_id.clone(),
+                Expected::Unsubscribed(subscription_id.clone()),
+            ),
             ClientFrame::Ping { request_id, .. } => (request_id.clone(), Expected::Pong),
         };
         let text = frame.encode_text().map_err(|e| realtime_error(e.code))?;
@@ -389,66 +407,38 @@ pub(crate) async fn subscribe(
         subscription_id: subscription.clone(),
         after_seq: Some(after),
     };
-    let subscribed = handle
-        .request(frame, Some((subscription.clone(), sender)))
-        .await?;
+    let subscribed = handle.request(frame, Some((subscription, sender))).await?;
     if let ServerFrame::Error { error, .. } = subscribed {
         return Err(realtime_error(error.code));
     }
     Ok(Box::pin(WasmEventStream {
         receiver,
         handle,
-        subscription,
         ended: false,
     }))
 }
 struct WasmEventStream {
-    receiver: mpsc::Receiver<Result<WireEvent, ClientError>>,
+    receiver: mpsc::Receiver<Result<QueuedEvent, ClientError>>,
     handle: Handle,
-    subscription: String,
     ended: bool,
 }
 impl Stream for WasmEventStream {
     type Item = Result<WireEvent, ClientError>;
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        if self.ended
-            || self.handle.current_epoch.load(Ordering::Acquire) != self.handle.epoch
+        if self.ended {
+            return Poll::Ready(None);
+        }
+        if self.handle.current_epoch.load(Ordering::Acquire) != self.handle.epoch
             || self.handle.fence.load(Ordering::Acquire) != self.handle.epoch
         {
             self.ended = true;
             return Poll::Ready(Some(Err(denied())));
         }
-        self.receiver.poll_next_unpin(cx)
+        self.receiver
+            .poll_next_unpin(cx)
+            .map(|item| item.map(|result| result.map(|queued| queued.event)))
     }
 }
-impl Drop for WasmEventStream {
-    fn drop(&mut self) {
-        if self.ended {
-            return;
-        }
-        self.ended = true;
-        let request_id = next_id(&self.handle.ids, "unsubscribe");
-        let frame = ClientFrame::Unsubscribe {
-            version: VERSION,
-            request_id: request_id.clone(),
-            subscription_id: self.subscription.clone(),
-        };
-        if let Ok(text) = frame.encode_text() {
-            if let Some(bytes) = charge(&self.handle.outgoing, text.len()) {
-                let (reply, _receiver) = oneshot::channel();
-                let _ = self.handle.requests.try_send(Packet {
-                    frame,
-                    request_id,
-                    expected: Expected::Unsubscribed,
-                    reply,
-                    install: None,
-                    _bytes: bytes,
-                });
-            }
-        }
-    }
-}
-
 struct WsSocket {
     socket: WebSocket,
     frames: mpsc::Receiver<FrameResult>,
@@ -514,21 +504,20 @@ async fn connect(client: &WorkClient) -> Result<(WsSocket, Hello), ClientError> 
     let message_used = used.clone();
     let mut message_sender = frames.clone();
     let message = Closure::wrap(Box::new(move |event: MessageEvent| {
-        let Some(text) = event.data().as_string() else {
-            let _ = message_sender.try_send(Err(unavailable()));
-            return;
-        };
-        let Some(bytes) = charge(&message_used, text.len()) else {
-            let _ = message_sender.try_send(Err(realtime_error(RealtimeErrorCode::LimitExceeded)));
-            return;
-        };
-        let result = ServerFrame::decode_text(&text)
-            .map(|frame| Incoming {
-                frame,
-                _bytes: bytes,
-            })
-            .map_err(|e| realtime_error(e.code));
-        let _ = message_sender.try_send(result);
+        let result = event
+            .data()
+            .as_string()
+            .ok_or_else(unavailable)
+            .and_then(|text| {
+                let bytes = charge(&message_used, text.len())
+                    .ok_or_else(|| realtime_error(RealtimeErrorCode::LimitExceeded))?;
+                let frame = ServerFrame::decode_text(&text).map_err(|e| realtime_error(e.code))?;
+                Ok(Incoming { frame, bytes })
+            });
+        if message_sender.try_send(result).is_err() {
+            // A missing frame invalidates the cursor, even if no more events arrive.
+            message_sender.close_channel();
+        }
     }) as Box<dyn FnMut(_)>);
     socket.set_onmessage(Some(message.as_ref().unchecked_ref()));
     let error_sender = frames.clone();
@@ -576,7 +565,7 @@ async fn connect(client: &WorkClient) -> Result<(WsSocket, Hello), ClientError> 
 
 struct BrowserSubscription {
     session: String,
-    sender: mpsc::Sender<Result<WireEvent, ClientError>>,
+    sender: EventSender,
 }
 
 async fn run(mut socket: WsSocket, mut requests: mpsc::Receiver<Packet>, handle: Handle) {
@@ -585,35 +574,32 @@ async fn run(mut socket: WsSocket, mut requests: mpsc::Receiver<Packet>, handle:
     let mut subscriptions: HashMap<String, BrowserSubscription> = HashMap::new();
     let mut last_read = js_sys::Date::now();
     let mut last_ping = last_read;
-    loop {
+    'actor: loop {
         let next_frame = socket.frames.next().fuse();
         let next_request = requests.next().fuse();
         let epoch_tick = gloo_timers::future::sleep(std::time::Duration::from_millis(100)).fuse();
         pin_mut!(next_frame, next_request, epoch_tick);
-        select_biased! {
+        let outgoing_request = select_biased! {
             incoming = next_frame => {
                 let Some(result) = incoming else { break; };
                 let incoming = match result { Ok(incoming) => incoming, Err(error) => { fail(&mut subscriptions, error); break; } };
                 last_read = js_sys::Date::now();
                 match incoming.frame {
                     ServerFrame::Events { session_id, subscription_id, events, .. } => {
-                        let Some(subscription) = subscriptions.get_mut(&subscription_id) else { break; };
+                        // Frames can arrive between local retirement and the server's acknowledgement.
+                        let Some(subscription) = subscriptions.get_mut(&subscription_id) else {
+                            if pending.values().any(|packet| matches!(&packet.expected,
+                                Expected::Unsubscribed(id) if id == &subscription_id)) { continue; }
+                            break;
+                        };
                         if subscription.session != session_id { break; }
-                        let mut overflow = false;
-                        for event in events { if subscription.sender.try_send(Ok(event)).is_err() { overflow = true; break; } }
-                        if overflow {
-                            let _ = subscription.sender.try_send(Err(unavailable()));
-                            subscriptions.remove(&subscription_id);
-                            let frame = ClientFrame::Unsubscribe { version: VERSION, request_id: next_id(&handle.ids, "close"), subscription_id };
-                            let request_id = match &frame { ClientFrame::Unsubscribe { request_id, .. } => request_id.clone(), _ => unreachable!() };
-                            if let Ok(text) = frame.encode_text() {
-                                if let Some(bytes) = charge(&handle.outgoing, text.len()) {
-                                    let (reply, _receiver) = oneshot::channel();
-                                    if socket.socket.send_with_str(&text).is_err() { break; }
-                                    deadlines.insert(request_id.clone(), js_sys::Date::now() + REQUEST_TIMEOUT_MS as f64);
-                                    pending.insert(request_id.clone(), Packet { frame, request_id, expected: Expected::Unsubscribed, reply, install: None, _bytes: bytes });
-                                } else { break; }
-                            } else { break; }
+                        let frame_bytes = Arc::new(incoming.bytes);
+                        for event in events {
+                            let queued = QueuedEvent { event, _frame_bytes: frame_bytes.clone() };
+                            if subscription.sender.try_send(Ok(queued)).is_err() {
+                                subscription.sender.close_channel();
+                                break;
+                            }
                         }
                     }
                     frame => {
@@ -634,11 +620,13 @@ async fn run(mut socket: WsSocket, mut requests: mpsc::Receiver<Packet>, handle:
                         if let (Expected::Subscribed { session, subscription }, ServerFrame::Subscribed { .. }) = (&packet.expected, &frame) {
                             if let Some((id, sender)) = install.take() { if &id == subscription { subscriptions.insert(id, BrowserSubscription { session: session.clone(), sender }); } }
                         } else if let ServerFrame::Error { error, .. } = &frame {
+                            if matches!(packet.expected, Expected::Unsubscribed(_)) { break; }
                             if let Some((id, _sender)) = install.take() { subscriptions.remove(&id); let _ = packet.reply.send(Err(realtime_error(error.code))); continue; }
                         }
                         let _ = packet.reply.send(Ok(frame));
                     }
                 }
+                None
             }
             _ = epoch_tick => {
                 if handle.current_epoch.load(Ordering::Acquire) != handle.epoch
@@ -646,7 +634,13 @@ async fn run(mut socket: WsSocket, mut requests: mpsc::Receiver<Packet>, handle:
                 { break; }
                 let now = js_sys::Date::now();
                 let expired: Vec<String> = deadlines.iter().filter(|(_, deadline)| **deadline <= now).map(|(id, _)| id.clone()).collect();
-                for id in expired { deadlines.remove(&id); if let Some(packet) = pending.remove(&id) { let _ = packet.reply.send(Err(unavailable())); } }
+                for id in expired {
+                    deadlines.remove(&id);
+                    if let Some(packet) = pending.remove(&id) {
+                        if matches!(packet.expected, Expected::Unsubscribed(_)) { break 'actor; }
+                        let _ = packet.reply.send(Err(unavailable()));
+                    }
+                }
                 if now - last_read >= IDLE_TIMEOUT_MS { break; }
                 if now - last_ping >= HEARTBEAT_MS && pending.len() < MAX_PENDING {
                     let frame = ClientFrame::Ping { version: VERSION, request_id: next_id(&handle.ids, "ping") };
@@ -659,21 +653,91 @@ async fn run(mut socket: WsSocket, mut requests: mpsc::Receiver<Packet>, handle:
                     pending.insert(request_id.clone(), Packet { frame, request_id, expected: Expected::Pong, reply, install: None, _bytes: bytes });
                     last_ping = now;
                 }
+                None
             }
             request = next_request => {
-                let Some(packet) = request else { break; };
-                if pending.len() >= MAX_PENDING { let _ = packet.reply.send(Err(realtime_error(RealtimeErrorCode::LimitExceeded))); continue; }
-                if matches!(packet.expected, Expected::Subscribed { .. }) && subscriptions.len() >= MAX_SUBSCRIPTIONS { let _ = packet.reply.send(Err(realtime_error(RealtimeErrorCode::LimitExceeded))); continue; }
-                let text = match packet.frame.encode_text() { Ok(text) => text, Err(error) => { let _ = packet.reply.send(Err(realtime_error(error.code))); continue; } };
-                if socket.socket.send_with_str(&text).is_err() { let _ = packet.reply.send(Err(unavailable())); break; }
-                deadlines.insert(packet.request_id.clone(), js_sys::Date::now() + REQUEST_TIMEOUT_MS as f64);
-                pending.insert(packet.request_id.clone(), packet);
+                let Some(packet) = request else { break };
+                Some(packet)
             }
-        }
+        };
         if handle.current_epoch.load(Ordering::Acquire) != handle.epoch
             || handle.fence.load(Ordering::Acquire) != handle.epoch
         {
             break;
+        }
+        // A dropped receiver is durable evidence of cancellation, even when the
+        // request queue is full or the session has stopped publishing events.
+        let closed: Vec<_> = subscriptions
+            .iter()
+            .filter(|(_, subscription)| subscription.sender.is_closed())
+            .take(MAX_PENDING.saturating_sub(pending.len()))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for subscription_id in closed {
+            subscriptions.remove(&subscription_id);
+            let request_id = next_id(&handle.ids, "unsubscribe");
+            let frame = ClientFrame::Unsubscribe {
+                version: VERSION,
+                request_id: request_id.clone(),
+                subscription_id: subscription_id.clone(),
+            };
+            let Ok(text) = frame.encode_text() else {
+                break 'actor;
+            };
+            let Some(bytes) = charge(&handle.outgoing, text.len()) else {
+                break 'actor;
+            };
+            if socket.socket.send_with_str(&text).is_err() {
+                break 'actor;
+            }
+            let (reply, _receiver) = oneshot::channel();
+            deadlines.insert(
+                request_id.clone(),
+                js_sys::Date::now() + REQUEST_TIMEOUT_MS as f64,
+            );
+            pending.insert(
+                request_id.clone(),
+                Packet {
+                    frame,
+                    request_id,
+                    expected: Expected::Unsubscribed(subscription_id),
+                    reply,
+                    install: None,
+                    _bytes: bytes,
+                },
+            );
+        }
+        if let Some(packet) = outgoing_request {
+            if pending.len() >= MAX_PENDING {
+                let _ = packet
+                    .reply
+                    .send(Err(realtime_error(RealtimeErrorCode::LimitExceeded)));
+                continue;
+            }
+            if matches!(packet.expected, Expected::Subscribed { .. })
+                && subscriptions.len() >= MAX_SUBSCRIPTIONS
+            {
+                let _ = packet
+                    .reply
+                    .send(Err(realtime_error(RealtimeErrorCode::LimitExceeded)));
+                continue;
+            }
+            let text = match packet.frame.encode_text() {
+                Ok(text) => text,
+                Err(error) => {
+                    let _ = packet.reply.send(Err(realtime_error(error.code)));
+                    continue;
+                }
+            };
+            if socket.socket.send_with_str(&text).is_err() {
+                let _ = packet.reply.send(Err(unavailable()));
+                break;
+            }
+            deadlines.insert(
+                packet.request_id.clone(),
+                js_sys::Date::now() + REQUEST_TIMEOUT_MS as f64,
+            );
+            pending.insert(packet.request_id.clone(), packet);
         }
     }
     fail(&mut subscriptions, unavailable());

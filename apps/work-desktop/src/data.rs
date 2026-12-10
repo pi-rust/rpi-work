@@ -1925,11 +1925,14 @@ async fn watch_session(
     let mut connection = client
         .connect_session_with_access(id, &initial_access)
         .await?;
-    let mut access = Some(initial_access);
+    let mut access = AccessObservation {
+        current: Some(initial_access),
+        refresh: None,
+    };
     if output
         .send(Ok(SessionFrame::capture(
             &connection,
-            access.as_ref(),
+            access.current.as_ref(),
             String::new(),
         )))
         .await
@@ -1939,7 +1942,18 @@ async fn watch_session(
     }
     const TEXT_SNAPSHOT_INTERVAL: Duration = Duration::from_millis(16);
     let mut next_text_snapshot = tokio::time::Instant::now();
-    while let Some(mut event) = connection.next().await? {
+    loop {
+        if access.refreshed_before(connection.wait_for_event()).await {
+            let frame =
+                SessionFrame::capture(&connection, access.current.as_ref(), "access".into());
+            if output.send(Ok(frame)).await.is_err() {
+                return Ok(());
+            }
+            continue;
+        }
+        let Some(mut event) = connection.next().await? else {
+            break;
+        };
         if matches!(
             event.applied,
             ApplyResult::IgnoredStale | ApplyResult::IgnoredDuplicate
@@ -1956,18 +1970,10 @@ async fn watch_session(
             None
         };
         let kind = event.wire.event_type;
-        let refresh = kind == "agent_settled";
-        match kind.as_str() {
-            "connection_online" => access = Some(connection.subscription_access().clone()),
-            "agent_settled"
-            | "connection_offline"
-            | "connection_reconnecting"
-            | "resync_required" => {
-                access = None;
-            }
-            _ => {}
-        }
-        let mut frame = SessionFrame::capture(&connection, access.as_ref(), kind);
+        access.observe(&kind, connection.subscription_access(), || {
+            refresh_session_access(|| bounded("读取会话能力", client.session_access(id)))
+        });
+        let mut frame = SessionFrame::capture(&connection, access.current.as_ref(), kind);
         if frame.event == "compaction_progress"
             && matches!(event.wire.data["lane"].as_str(), None | Some("main"))
         {
@@ -1991,24 +1997,71 @@ async fn watch_session(
         if streaming {
             next_text_snapshot = tokio::time::Instant::now() + TEXT_SNAPSHOT_INTERVAL;
         }
-        if refresh {
-            access = bounded("读取会话能力", client.session_access(id))
-                .await
-                .ok();
-            if output
-                .send(Ok(SessionFrame::capture(
-                    &connection,
-                    access.as_ref(),
-                    "access".into(),
-                )))
-                .await
-                .is_err()
-            {
-                return Ok(());
+    }
+    Err(ClientError::Protocol("会话事件流已结束".into()))
+}
+
+struct AccessObservation<'a> {
+    current: Option<SessionAccess>,
+    refresh: Option<futures_util::future::BoxFuture<'a, SessionAccess>>,
+}
+
+impl<'a> AccessObservation<'a> {
+    fn observe<F>(&mut self, event: &str, subscription: &SessionAccess, refresh: impl FnOnce() -> F)
+    where
+        F: std::future::Future<Output = SessionAccess> + Send + 'a,
+    {
+        match event {
+            "connection_online" => {
+                self.current = Some(subscription.clone());
+                self.refresh = None;
+            }
+            "agent_settled" => {
+                self.current = None;
+                self.refresh = Some(Box::pin(refresh()));
+            }
+            "connection_offline" | "connection_reconnecting" | "resync_required" => {
+                self.current = None;
+                self.refresh = None;
+            }
+            _ => {}
+        }
+    }
+
+    async fn refreshed_before(
+        &mut self,
+        event_ready: impl std::future::Future<Output = ()>,
+    ) -> bool {
+        let Some(read) = self.refresh.as_mut() else {
+            return false;
+        };
+        // A buffered disconnect invalidates its generation's pending access read.
+        // Only race readiness: SessionConnection::next can consume an event
+        // before awaiting the corresponding history snapshot.
+        tokio::select! {
+            biased;
+            _ = event_ready => false,
+            access = read => {
+                self.current = Some(access);
+                self.refresh = None;
+                true
             }
         }
     }
-    Err(ClientError::Protocol("会话事件流已结束".into()))
+}
+
+async fn refresh_session_access<F>(mut read: impl FnMut() -> F) -> SessionAccess
+where
+    F: std::future::Future<Output = Result<SessionAccess, ClientError>>,
+{
+    let mut delay = Duration::from_millis(500);
+    loop {
+        if let Ok(access) = read().await {
+            return access;
+        }
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_secs(8));
+    }
 }
 
 // Apply every delta on the connection before cloning the latest projection.
@@ -2040,6 +2093,77 @@ async fn coalesce_text_deltas(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settlement_refresh_recovers_after_a_failed_read_and_yields_to_session_events() {
+        use std::future::{pending, ready};
+        use work_core::{AgentDescriptor, CapabilitySet, TransportIdentity};
+
+        Node::runtime().unwrap().block_on(async {
+            let access = |command: &str| SessionAccess {
+                descriptor: AgentDescriptor {
+                    identity: TransportIdentity::new("rpi", None, "rpc"),
+                    capabilities: CapabilitySet::http_default(),
+                },
+                supported_commands: vec![command.into()],
+                snapshot_limit: true,
+                dialog_reply: false,
+                prompt_content: None,
+            };
+            let initial = access("abort");
+            let mut observed = AccessObservation {
+                current: Some(initial.clone()),
+                refresh: None,
+            };
+            let (attempt, first_failure) = oneshot::channel();
+            let mut attempt = Some(attempt);
+
+            observed.observe("agent_settled", &initial, || {
+                refresh_session_access(move || {
+                    ready(if let Some(signal) = attempt.take() {
+                        signal.send(()).unwrap();
+                        Err(ClientError::RequestTimeout("读取会话能力".into()))
+                    } else {
+                        Ok(access("prompt"))
+                    })
+                })
+            });
+            // Another stream event arrives while the failed read is backing off.
+            assert!(
+                !observed
+                    .refreshed_before(async { first_failure.await.unwrap() })
+                    .await
+            );
+            assert!(observed.current.is_none());
+            assert!(
+                tokio::time::timeout(Duration::from_secs(5), observed.refreshed_before(pending()))
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                observed
+                    .current
+                    .as_ref()
+                    .unwrap()
+                    .supports_command("prompt")
+            );
+
+            // A buffered disconnect wins even if an earlier read is ready.
+            observed.observe("agent_settled", &initial, || ready(access("prompt")));
+            assert!(!observed.refreshed_before(ready(())).await);
+            observed.observe("connection_offline", &initial, || pending());
+            assert!(observed.current.is_none());
+            assert!(!observed.refreshed_before(pending()).await);
+            observed.observe("connection_online", &initial, || pending());
+            assert!(
+                !observed
+                    .current
+                    .as_ref()
+                    .unwrap()
+                    .supports_command("prompt")
+            );
+        });
+    }
 
     #[test]
     fn compaction_details_use_public_history_and_only_merge_matching_settlements() {
