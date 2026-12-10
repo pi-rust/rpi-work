@@ -19,6 +19,37 @@ fn matches_model(model: &ProviderModel, query: &str) -> bool {
     model.id.to_lowercase().contains(query) || model.name.to_lowercase().contains(query)
 }
 
+fn model_labels(model: &ProviderModel) -> (&str, Option<&str>) {
+    let name = model.name.trim();
+    if name.is_empty() || name == model.id {
+        (&model.id, None)
+    } else {
+        (name, (!model.id.is_empty()).then_some(model.id.as_str()))
+    }
+}
+
+fn model_capabilities(model: &ProviderModel, locale: crate::shell::settings::Locale) -> String {
+    let mut details = Vec::new();
+    if let Some(context) = model.context_window {
+        details.push(format!(
+            "{} {}",
+            locale.text("上下文", "Context"),
+            work_viewmodel::observability::metrics::grouped(Some(context as f64))
+        ));
+    }
+    if let Some(output) = model.max_tokens {
+        details.push(format!(
+            "{} {}",
+            locale.text("最大输出", "Max output"),
+            work_viewmodel::observability::metrics::grouped(Some(output as f64))
+        ));
+    }
+    if model.reasoning {
+        details.push(locale.text("推理", "Reasoning").to_owned());
+    }
+    details.join(" · ")
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::shell) enum ProviderSearch {
     Models,
@@ -164,11 +195,13 @@ impl Shell {
                     .min_w(px(140.0))
                     .flex()
                     .items_center()
-                    .min_h(px(44.0))
+                    .min_h(px(36.0))
+                    .gap_2()
                     .px_2()
                     .rounded(px(8.0))
                     .border_1()
-                    .border_color(palette.strong_line)
+                    .border_color(palette.line)
+                    .child(crate::icons::icon("search", 14.0, palette.muted).flex_none())
                     .child(self.provider_search_element(field, cx)),
             )
             .when(
@@ -243,23 +276,11 @@ impl Shell {
                     self.palette.muted,
                 ))
             })
-            .when(!matching.is_empty(), |body| {
-                body.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .rounded(px(10.0))
-                        .border_1()
-                        .border_color(self.palette.line)
-                        .overflow_hidden()
-                        .children(matching.into_iter().enumerate().map(|(index, provider)| {
-                            self.provider_card(provider, &query, cx)
-                                .when(index > 0, |row| {
-                                    row.border_t_1().border_color(self.palette.line)
-                                })
-                        })),
-                )
-            })
+            .children(
+                matching
+                    .into_iter()
+                    .map(|provider| self.provider_card(provider, &query, cx)),
+            )
     }
 
     fn provider_card(&self, provider: &ProviderEntry, query: &str, cx: &mut Context<Self>) -> Div {
@@ -273,19 +294,18 @@ impl Shell {
                 .is_some_and(|observed| {
                     observed.runtime.provider.as_deref() == Some(provider.id.as_str())
                 });
-        let details = provider.definition.as_ref().map(|definition| {
-            let count = definition.models.len();
-            let url = reqwest::Url::parse(&definition.base_url).ok();
-            let count = if count == 1 {
-                self.tr("1 个模型", "1 model").to_owned()
-            } else {
-                format!("{count} {}", self.tr("个模型", "models"))
-            };
-            match url.as_ref().and_then(reqwest::Url::host_str) {
-                Some(host) => format!("{host} · {count}"),
-                None => count,
-            }
+        let count = provider.definition.as_ref().map_or(0, |d| d.models.len());
+        let host = provider.definition.as_ref().and_then(|d| {
+            reqwest::Url::parse(&d.base_url)
+                .ok()?
+                .host_str()
+                .map(str::to_owned)
         });
+        let expanded = !query.is_empty()
+            || self
+                .provider_settings
+                .expanded_providers
+                .contains(&provider.id);
         let status = match provider.stored_credential {
             StoredCredential::OAuth => Some(self.tr("已保存订阅授权", "Subscription saved")),
             StoredCredential::ApiKey => Some(self.tr("已保存 API Key", "API key saved")),
@@ -296,84 +316,173 @@ impl Shell {
             StoredCredential::None => None,
         };
         let id = provider.id.clone();
-        let row = self
-            .setting_choice(
-                SharedString::from(format!("manage-provider-{id}")),
-                "",
-                false,
-            )
+        let open = cx
+            .listener(move |shell, _, window, cx| shell.open_provider_management(&id, window, cx));
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_2()
             .min_w_0()
-            .w_full()
-            .h_auto()
-            .min_h(px(50.0))
             .px_3()
             .py_2()
-            .gap_3()
-            .rounded_none()
-            .justify_start()
-            .border_color(gpui::transparent_black())
-            .child(self.provider_logo(&provider.id))
+            .child(
+                self.button(
+                    SharedString::from(format!("manage-provider-{}", provider.id)),
+                    "",
+                )
+                .flex_1()
+                .min_w_0()
+                .h_auto()
+                .min_h(px(40.0))
+                .justify_start()
+                .gap_2()
+                .px_0()
+                .tab_index(0)
+                .focus(|style| style.bg(palette.hover))
+                .child(self.provider_logo(&provider.id))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            self.text(name.to_owned(), 14.0, palette.text)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate(),
+                        )
+                        .when_some(host, |col, host| {
+                            col.child(self.text(host, 12.0, palette.muted).truncate())
+                        }),
+                )
+                .on_click(open),
+            )
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
                     .flex()
-                    .flex_col()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .when(current, |bar| {
+                        bar.child(self.text(self.tr("本会话使用中", "In use"), 11.0, palette.muted))
+                    })
+                    .when_some(status, |bar, status| {
+                        bar.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(div().size(px(5.0)).rounded_full().bg(palette.success))
+                                .child(self.text(status, 11.0, palette.muted)),
+                        )
+                    })
+                    .when(provider.diagnostic.is_some(), |bar| {
+                        bar.child(crate::icons::icon("circle-alert", 14.0, palette.danger))
+                    })
+                    .when(count > 0 && query.is_empty(), |bar| {
+                        let id = provider.id.clone();
+                        bar.child(
+                            self.button(
+                                SharedString::from(format!("toggle-provider-models-{id}")),
+                                "",
+                            )
+                            .gap_1()
+                            .tab_index(0)
+                            .focus(|style| style.bg(palette.hover))
+                            .child(self.text(
+                                format!("{count} {}", self.tr("个模型", "models")),
+                                12.0,
+                                palette.text,
+                            ))
+                            .child(crate::icons::icon(
+                                if expanded {
+                                    "chevron-up"
+                                } else {
+                                    "chevron-down"
+                                },
+                                12.0,
+                                palette.muted,
+                            ))
+                            .on_click(cx.listener(
+                                move |shell, _, _, cx| {
+                                    let set = &mut shell.provider_settings.expanded_providers;
+                                    if !set.remove(&id) {
+                                        set.insert(id.clone());
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                    })
                     .child(
-                        self.text(name.to_owned(), 14.0, palette.text)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate(),
-                    )
-                    .when_some(details, |row, details| {
-                        row.child(self.text(details, 12.0, palette.muted).truncate())
-                    }),
-            )
-            .when(current, |row| {
-                row.child(
-                    self.text(self.tr("本会话使用中", "In Use"), 12.0, palette.muted)
-                        .flex_none(),
-                )
-            })
-            .when_some(status, |row, status| {
-                row.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(div().size(px(6.0)).rounded_full().bg(palette.success))
-                        .child(self.text(status, 12.0, palette.muted)),
-                )
-            })
-            .when(provider.diagnostic.is_some(), |row| {
-                row.child(crate::icons::icon("circle-alert", 14.0, palette.danger).flex_none())
-            })
-            .child(crate::icons::icon("chevron-right", 14.0, palette.muted).flex_none())
-            .on_click(cx.listener(move |shell, _, window, cx| {
-                shell.open_provider_management(&id, window, cx);
-            }));
+                        self.provider_icon_action(
+                            SharedString::from(format!("provider-management-{}", provider.id)),
+                            "chevron-right",
+                            self.tr("管理供应商", "Manage Provider").to_owned(),
+                        )
+                        .on_click(cx.listener({
+                            let id = provider.id.clone();
+                            move |shell, _, window, cx| {
+                                shell.open_provider_management(&id, window, cx)
+                            }
+                        })),
+                    ),
+            );
         div()
             .min_w_0()
+            .flex_none()
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(palette.line)
+            .overflow_hidden()
             .child(self.provider_focus_region(
                 SharedString::from(format!("provider-heading-region-{}", provider.id)),
-                self.navigation_tooltip(row, self.tr("管理供应商", "Manage Provider")),
+                header,
                 cx,
             ))
             .when(
-                !self.provider_settings.editing()
-                    && provider
-                        .definition
-                        .as_ref()
-                        .is_some_and(|d| !d.models.is_empty()),
+                expanded && count > 0 && !self.provider_settings.editing(),
                 |row| {
                     row.child(
                         div()
-                            .px_3()
-                            .pb_2()
+                            .border_t_1()
+                            .border_color(palette.line)
+                            .bg(palette.side)
+                            .pl(px(52.0))
+                            .pr_3()
+                            .pb_1()
                             .child(self.provider_models(provider, query, cx)),
                     )
                 },
             )
+    }
+
+    pub(super) fn provider_model_identity(&self, model: &ProviderModel) -> Div {
+        let (title, id) = model_labels(model);
+        let title = if title.is_empty() {
+            self.tr("未填写模型 ID", "Model ID is empty")
+        } else {
+            title
+        };
+        let details = model_capabilities(model, self.preferences.locale);
+        div()
+            .flex_1()
+            .min_w_0()
+            .child(
+                self.text(title.to_owned(), 13.0, self.palette.text)
+                    .w_full()
+                    .font_weight(FontWeight::MEDIUM)
+                    .truncate(),
+            )
+            .when_some(id, |col, id| {
+                col.child(
+                    self.text(id.to_owned(), 12.0, self.palette.muted)
+                        .w_full()
+                        .truncate(),
+                )
+            })
+            .when(!details.is_empty(), |col| {
+                col.child(self.text(details, 11.0, self.palette.muted))
+            })
     }
 
     pub(super) fn provider_credential_status(&self, provider: &ProviderEntry) -> Div {
@@ -606,17 +715,16 @@ impl Shell {
             .flex_col()
             .gap_2()
             .min_w_0()
-            .border_t_1()
-            .border_color(palette.line)
-            .pt_3()
-            .child(
-                self.text(
-                    format!("{} · {count}", self.tr("模型", "Models")),
-                    13.0,
-                    palette.text,
+            .when(self.provider_settings.editing(), |list| {
+                list.border_t_1().border_color(palette.line).pt_2().child(
+                    self.text(
+                        format!("{} · {count}", self.tr("模型", "Models")),
+                        13.0,
+                        palette.text,
+                    )
+                    .font_weight(FontWeight::SEMIBOLD),
                 )
-                .font_weight(FontWeight::SEMIBOLD),
-            )
+            })
             .when(count == 0, |list| {
                 list.child(self.text(
                     if !query.is_empty() {
@@ -633,50 +741,27 @@ impl Shell {
             })
             .children(models.into_iter().take(limit).map(|(index, model)| {
                 let copy_id = model.id.clone();
-                let has_name = !model.name.trim().is_empty() && model.name != model.id;
-                let title = if has_name { &model.name } else { &model.id };
-                let mut metadata = Vec::new();
-                if model.reasoning {
-                    metadata.push(self.tr("支持推理", "Reasoning").to_owned());
-                }
-                if let Some(context) = model.context_window {
-                    metadata.push(format!("{} {context}", self.tr("上下文", "Context")));
-                }
-                if let Some(max) = model.max_tokens {
-                    metadata.push(format!("{} {max}", self.tr("最大输出", "Max output")));
-                }
+                let is_default = default_model == Some(&model.id);
+                let in_session = Some(model.id.as_str()) == current_model;
                 let row = div()
+                    .w_full()
                     .min_w_0()
                     .flex()
-                    .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .py_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(120.0))
-                            .child(
-                                self.text(title.clone(), 14.0, palette.text)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate(),
-                            )
-                            .when(has_name, |row| {
-                                row.child(
-                                    self.text(model.id.clone(), 12.0, palette.muted).truncate(),
-                                )
-                            })
-                            .when(!metadata.is_empty(), |row| {
-                                row.child(self.text(metadata.join(" · "), 11.0, palette.muted))
-                            }),
-                    )
+                    .py_1()
+                    .child(self.provider_model_identity(model))
+                    .when(is_default || in_session, |row| {
+                        let status = match (is_default, in_session) {
+                            (true, true) => self.tr("全局默认 · 本会话", "Default · This session"),
+                            (true, false) => self.tr("全局默认", "Global default"),
+                            _ => self.tr("本会话", "This session"),
+                        };
+                        row.child(self.text(status, 11.0, palette.muted).flex_none())
+                    })
                     .when_some(defaults, |row, _| {
-                        if default_model == Some(&model.id) {
-                            return row.child(self.text(
-                                self.tr("全局默认", "Global default"),
-                                12.0,
-                                palette.success,
-                            ));
+                        if is_default {
+                            return row;
                         }
                         let provider_id = provider.id.clone();
                         let model_id = model.id.clone();
@@ -710,13 +795,6 @@ impl Shell {
                             })
                             .when(!writable, |button| button.opacity(0.55).tab_stop(false)),
                         )
-                    })
-                    .when(Some(model.id.as_str()) == current_model, |row| {
-                        row.child(self.text(
-                            self.tr("本会话", "This Session"),
-                            11.0,
-                            palette.success,
-                        ))
                     })
                     .child(
                         self.provider_icon_action(
@@ -795,6 +873,22 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_model_labels_show_the_id_once_and_keep_distinct_names() {
+        let mut model = ProviderModel {
+            id: "auto/gpt-6.2-sol".into(),
+            name: "auto/gpt-6.2-sol".into(),
+            reasoning: true,
+            context_window: None,
+            max_tokens: None,
+        };
+        assert_eq!(model_labels(&model), ("auto/gpt-6.2-sol", None));
+        model.name = "  ".into();
+        assert_eq!(model_labels(&model), ("auto/gpt-6.2-sol", None));
+        model.name = "Studio".into();
+        assert_eq!(model_labels(&model), ("Studio", Some("auto/gpt-6.2-sol")));
+    }
 
     #[test]
     fn model_search_matches_exact_ids_and_display_names_without_case_sensitivity() {

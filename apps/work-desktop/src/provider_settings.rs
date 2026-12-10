@@ -2,7 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
 };
 
@@ -40,6 +40,7 @@ pub(super) struct Panel {
     definition_inputs: Option<[super::editor::SearchInput; DefinitionField::COUNT]>,
     searches: [Option<super::editor::SearchInput>; 3],
     visible_models: BTreeMap<String, usize>,
+    expanded_providers: BTreeSet<String>,
     return_to_management: Option<String>,
     discard_confirmation: bool,
     focus_regions: RefCell<HashMap<gpui::ElementId, FocusHandle>>,
@@ -646,6 +647,9 @@ impl Shell {
         let palette = self.palette;
         let pending = panel.pending.is_some();
         let body = div()
+            .w_full()
+            .max_w(px(820.0))
+            .min_w_0()
             .flex()
             .flex_col()
             .gap_3()

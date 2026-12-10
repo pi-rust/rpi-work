@@ -154,6 +154,7 @@ impl AssetSource for Icons {
             "appearance" => r#"<circle cx="12" cy="12" r="9"/><path d="M12 3v18"/>"#,
             "chevron-left" => r#"<path d="m15 6-6 6 6 6"/>"#,
             "chevron-right" => r#"<path d="m9 6 6 6-6 6"/>"#,
+            "chevron-up" => r#"<path d="m6 15 6-6 6 6"/>"#,
             "chevron-down" => r#"<path d="m6 9 6 6 6-6"/>"#,
             "check" => r#"<path d="m5 12 4 4L19 6"/>"#,
             "x" => r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#,

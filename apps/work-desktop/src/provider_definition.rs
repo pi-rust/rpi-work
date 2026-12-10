@@ -218,6 +218,9 @@ impl Draft {
         if !self.selected.remove(id) && self.model_count() < MAX_MODELS && !self.has_model(id) {
             self.selected.insert(id.to_owned());
         }
+        if self.selected.is_empty() {
+            self.only_selected = false;
+        }
     }
 
     fn toggle_matching_models(&mut self, query: &str) {
@@ -239,9 +242,13 @@ impl Draft {
                 self.selected.insert(id);
             }
         }
+        if self.selected.is_empty() {
+            self.only_selected = false;
+        }
     }
 
     fn stage_selected_models(&mut self) {
+        self.only_selected = false;
         self.value.models.extend(
             std::mem::take(&mut self.selected)
                 .into_iter()
@@ -284,6 +291,7 @@ impl Draft {
                 return;
             }
             self.selected.remove(&model.id);
+            self.only_selected &= !self.selected.is_empty();
             self.value.models.insert(index, model);
             if saved {
                 self.saved_models += 1;
@@ -511,23 +519,6 @@ fn provider_form_error(error: &'static str, locale: Locale) -> &'static str {
         _ => error,
     };
     locale.text(error, english)
-}
-
-fn model_capabilities(model: &ProviderModel, locale: Locale) -> String {
-    let mut details = Vec::new();
-    if let Some(context) = model.context_window {
-        details.push(format!("{} {context}", locale.text("上下文", "Context")));
-    }
-    if let Some(output) = model.max_tokens {
-        details.push(format!(
-            "{} {output}",
-            locale.text("最大输出", "Max output")
-        ));
-    }
-    if model.reasoning {
-        details.push(locale.text("推理", "Reasoning").to_owned());
-    }
-    details.join(" · ")
 }
 
 impl Panel {
@@ -840,6 +831,7 @@ impl Shell {
                 draft.remove_model(index);
             } else {
                 draft.selected.remove(&draft.value.models[index].id);
+                draft.only_selected &= !draft.selected.is_empty();
             }
             draft.confirm_model_removal = false;
             draft.error = None;
@@ -1037,12 +1029,8 @@ impl Shell {
             .justify_between()
             .gap_2()
             .child(
-                self.text(
-                    format!("{} · {}", self.tr("模型", "Models"), index),
-                    14.0,
-                    self.palette.text,
-                )
-                .font_weight(FontWeight::SEMIBOLD),
+                self.text(self.tr("模型", "Models"), 14.0, self.palette.text)
+                    .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
                 div()
@@ -1180,61 +1168,81 @@ impl Shell {
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .justify_between()
                         .gap_2()
                         .child(self.text(
-                            format!(
-                                "{} {} · {} {}",
-                                results.len(),
-                                self.tr("个结果", "results"),
-                                draft.selected.len(),
-                                self.tr("个已选", "selected")
-                            ),
+                            if draft.selected.is_empty() {
+                                format!("{} {}", results.len(), self.tr("个结果", "results"))
+                            } else {
+                                format!(
+                                    "{} {} · {} {}",
+                                    results.len(),
+                                    self.tr("个结果", "results"),
+                                    draft.selected.len(),
+                                    self.tr("个待添加", "to add")
+                                )
+                            },
                             12.0,
                             palette.muted,
                         ))
                         .child(
-                            self.provider_button(
-                                "show-selected-provider-models",
-                                if draft.only_selected {
-                                    self.tr("查看全部", "Show All")
-                                } else {
-                                    self.tr("仅看已选", "Show Selected")
-                                },
-                            )
-                            .on_click(cx.listener(
-                                |shell, _, _, cx| {
-                                    if let Some(draft) = shell.provider_settings.definition_draft()
-                                    {
-                                        draft.only_selected = !draft.only_selected;
-                                        draft.discovered_page = 0;
-                                        cx.notify();
-                                    }
-                                },
-                            )),
-                        )
-                        .child(
-                            self.provider_button(
-                                "toggle-matching-provider-models",
-                                if clear_matching {
-                                    self.tr("取消选择当前结果", "Deselect Matching Models")
-                                } else {
-                                    self.tr("全选当前结果", "Select All Results")
-                                },
-                            )
-                            .when(!can_toggle, |button| button.opacity(0.55).tab_stop(false))
-                            .when(can_toggle, |button| {
-                                button.on_click(cx.listener(|shell, _, _, cx| {
-                                    let query = shell
-                                        .provider_settings
-                                        .search_query(ProviderSearch::Discovery);
-                                    if let Some(draft) = shell.provider_settings.definition_draft()
-                                    {
-                                        draft.toggle_matching_models(&query);
-                                        cx.notify();
-                                    }
-                                }))
-                            }),
+                            div()
+                                .ml_auto()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_1()
+                                .when(!draft.selected.is_empty(), |bar| {
+                                    bar.child(
+                                        self.provider_button(
+                                            "show-selected-provider-models",
+                                            if draft.only_selected {
+                                                self.tr("查看全部", "Show all")
+                                            } else {
+                                                self.tr("仅看已选", "Show selected")
+                                            },
+                                        )
+                                        .on_click(
+                                            cx.listener(|shell, _, _, cx| {
+                                                if let Some(draft) =
+                                                    shell.provider_settings.definition_draft()
+                                                {
+                                                    draft.only_selected = !draft.only_selected;
+                                                    draft.discovered_page = 0;
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .child(
+                                    self.provider_button(
+                                        "toggle-matching-provider-models",
+                                        if clear_matching {
+                                            self.tr("取消全选", "Deselect results")
+                                        } else {
+                                            self.tr("全选结果", "Select results")
+                                        },
+                                    )
+                                    .when(!can_toggle, |button| {
+                                        button.opacity(0.55).tab_stop(false)
+                                    })
+                                    .when(
+                                        can_toggle,
+                                        |button| {
+                                            button.on_click(cx.listener(|shell, _, _, cx| {
+                                                let query = shell
+                                                    .provider_settings
+                                                    .search_query(ProviderSearch::Discovery);
+                                                if let Some(draft) =
+                                                    shell.provider_settings.definition_draft()
+                                                {
+                                                    draft.toggle_matching_models(&query);
+                                                    cx.notify();
+                                                }
+                                            }))
+                                        },
+                                    ),
+                                ),
                         ),
                     cx,
                 ),
@@ -1270,12 +1278,13 @@ impl Shell {
                             gpui::SharedString::from(format!("discovered-provider-model-{id}"));
                         let row = self
                             .button(row_id.clone(), "")
-                            .flex_none()
-                            .h(px(40.0))
-                            .justify_between()
+                            .w_full()
+                            .h(px(32.0))
+                            .justify_start()
                             .gap_2()
                             .border_1()
                             .border_color(gpui::transparent_black())
+                            .when(selected, |button| button.bg(palette.subtle))
                             .when(enabled, |button| {
                                 button
                                     .tab_index(0)
@@ -1283,24 +1292,29 @@ impl Shell {
                             })
                             .when(!enabled, |button| button.opacity(0.65))
                             .child(
+                                crate::icons::icon(
+                                    if selected || added { "check" } else { "square" },
+                                    14.0,
+                                    if selected {
+                                        palette.text
+                                    } else {
+                                        palette.muted
+                                    },
+                                )
+                                .flex_none(),
+                            )
+                            .child(
                                 self.text(id.clone(), 13.0, palette.text)
+                                    .flex_1()
                                     .min_w_0()
                                     .truncate(),
                             )
-                            .child(
-                                self.text(
-                                    if added {
-                                        self.tr("已添加", "Added")
-                                    } else if selected {
-                                        self.tr("☑ 已选", "☑ Selected")
-                                    } else {
-                                        self.tr("☐ 选择", "☐ Select")
-                                    },
-                                    12.0,
-                                    palette.muted,
+                            .when(added, |row| {
+                                row.child(
+                                    self.text(self.tr("已添加", "Added"), 12.0, palette.muted)
+                                        .flex_none(),
                                 )
-                                .flex_none(),
-                            );
+                            });
                         let row = self.navigation_tooltip(
                             row.when(enabled, |row| {
                                 row.on_click(cx.listener({
@@ -1639,15 +1653,37 @@ impl Shell {
                         ),
                 )
             })
-            .children(
-                draft
-                    .value
-                    .models
-                    .iter()
-                    .enumerate()
-                    .take(if draft.show_all_models { usize::MAX } else { 8 })
-                    .map(|(index, model)| self.provider_edit_model_row(index, model, cx)),
-            )
+            .when(!draft.value.models.is_empty(), |form| {
+                form.child(self.text(
+                    format!(
+                        "{} · {}",
+                        self.tr("已配置模型", "Configured models"),
+                        draft.value.models.len()
+                    ),
+                    12.0,
+                    self.palette.muted,
+                ))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(self.palette.line)
+                        .overflow_hidden()
+                        .children(
+                            draft
+                                .value
+                                .models
+                                .iter()
+                                .enumerate()
+                                .take(if draft.show_all_models { usize::MAX } else { 8 })
+                                .map(|(index, model)| {
+                                    self.provider_edit_model_row(index, model, cx)
+                                }),
+                        ),
+                )
+            })
             .when(draft.value.models.len() > 8, |form| {
                 form.child(
                     self.provider_button(
@@ -1767,12 +1803,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let palette = self.palette;
-        let capabilities = model_capabilities(model, self.preferences.locale);
-        let id = if model.id.is_empty() {
-            self.tr("未填写模型 ID", "Model ID is empty").to_owned()
-        } else {
-            model.id.clone()
-        };
         self.navigation_tooltip(
             self.button(("provider-model", index), "")
                 .w_full()
@@ -1782,33 +1812,11 @@ impl Shell {
                 .py_2()
                 .justify_between()
                 .gap_2()
-                .border_1()
-                .border_color(palette.line)
+                .rounded_none()
+                .when(index > 0, |row| row.border_t_1().border_color(palette.line))
                 .tab_index(0)
-                .focus(|button| button.border_color(palette.strong_line))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            self.text(id.clone(), 13.0, palette.text)
-                                .font_family(crate::shell::rich_text::CODE_FONT)
-                                .min_w_0()
-                                .truncate(),
-                        )
-                        .when(!model.name.trim().is_empty(), |row| {
-                            row.child(
-                                self.text(model.name.clone(), 12.0, palette.muted)
-                                    .truncate(),
-                            )
-                        })
-                        .when(!capabilities.is_empty(), |row| {
-                            row.child(self.text(capabilities, 11.0, palette.muted).min_w_0())
-                        }),
-                )
+                .focus(|button| button.bg(palette.hover))
+                .child(self.provider_model_identity(model))
                 .child(
                     self.text(self.tr("编辑", "Edit"), 12.0, palette.muted)
                         .flex_none(),
@@ -1816,7 +1824,7 @@ impl Shell {
                 .on_click(cx.listener(move |shell, _, window, cx| {
                     shell.show_provider_model(ModelSelection::Existing(index), window, cx)
                 })),
-            id,
+            model.id.clone(),
         )
     }
 
@@ -2336,6 +2344,30 @@ mod tests {
         draft.toggle_matching_models("");
         assert!(draft.selected.is_empty());
         assert!(!draft.changed());
+    }
+
+    #[test]
+    fn clearing_the_last_pending_model_restores_the_full_discovery_list() {
+        let mut draft = Draft::new(None);
+        draft
+            .value
+            .models
+            .push(new_model("auto-gpt-6-2-sol".into()));
+        draft.replace_discovered(vec!["auto/gpt-6.2-sol".into(), "auto-gpt-6-2-sol".into()]);
+        for batch in [false, true] {
+            draft.toggle_matching_models("");
+            assert_eq!(draft.selected.len(), 1);
+            draft.only_selected = true;
+            assert_eq!(draft.discovery_matches(""), ["auto/gpt-6.2-sol"]);
+            if batch {
+                draft.toggle_matching_models("");
+            } else {
+                draft.toggle_discovered("auto/gpt-6.2-sol");
+            }
+            assert!(!draft.only_selected);
+            assert_eq!(draft.discovery_matches("").len(), 2);
+            assert_eq!(draft.value.models.len(), 1);
+        }
     }
 
     #[test]
