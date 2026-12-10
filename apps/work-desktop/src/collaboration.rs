@@ -793,7 +793,7 @@ impl Shell {
             )
         };
         let copy = match address.as_deref() {
-            Ok(url) => self.copy_web_address(url, cx),
+            Ok(url) => self.copy_web_address("copy-web", url, false, cx),
             Err(reason) => self.unavailable_control(
                 self.collaboration_button("copy-web", self.tr("复制网页地址", "Copy Web Address")),
                 reason,
@@ -1092,13 +1092,178 @@ impl Shell {
         self.access_switch("node.discovery.write", self.discovery_access(), cx)
     }
 
-    pub(super) fn web_settings_control(&self, cx: &Context<Self>) -> Div {
-        div().child(
-            self.setting_choice("web-access-settings", "rpi-web", false)
-                .on_click(cx.listener(|shell, _, window, cx| {
-                    shell.open_collaboration_modal(Modal::Web, window, cx)
-                })),
-        )
+    pub(super) fn web_access_card(
+        &self,
+        title: &'static str,
+        narrow: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let palette = self.palette;
+        let local = self.local_access();
+        let installed = self.confirmed_extension(WEB_PACKAGE);
+        let address = self.local_web_address().ok();
+        let (detail, status_color) = match (local, address.as_deref()) {
+            (Err(reason), _) => (reason, palette.muted),
+            (Ok(_), Some(url)) => (
+                if normalize_address(url, true).is_ok() {
+                    self.tr("浏览器入口已就绪", "Ready for browser access")
+                } else {
+                    self.tr(
+                        "此地址仅供本机访问",
+                        "This address works on this computer only",
+                    )
+                },
+                palette.success,
+            ),
+            (Ok(sharing), _) if sharing.web.starting => (
+                self.tr("正在启动浏览器入口…", "Starting browser access…"),
+                palette.info,
+            ),
+            (Ok(sharing), _) if sharing.web.enabled && !sharing.web.status.is_empty() => {
+                (sharing.web.status.as_str(), palette.warning)
+            }
+            (Ok(_), _) if !installed => (
+                self.tr(
+                    "安装 rpi-web 后，可在浏览器中查看桌面对话。",
+                    "Install rpi-web to view desktop conversations in your browser.",
+                ),
+                palette.muted,
+            ),
+            (Ok(_), _) => (
+                self.tr(
+                    "开启后，可在浏览器中查看本机对话。",
+                    "View desktop conversations in your browser.",
+                ),
+                palette.muted,
+            ),
+        };
+        let can_configure = self.node.as_ref().is_some_and(Node::is_local);
+        let settings_label = if installed || address.is_some() {
+            self.tr("设置", "Settings")
+        } else {
+            self.tr("安装与设置", "Install & Set Up")
+        };
+        div()
+            .mt_3()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(palette.line)
+            .bg(palette.bg)
+            .p_4()
+            .child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .when(narrow, |row| row.flex_col().items_start())
+                    .when(!narrow, |row| row.items_center())
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap_3()
+                            .min_w_0()
+                            .when(narrow, |heading| heading.w_full())
+                            .when(!narrow, |heading| heading.flex_1())
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(36.0))
+                                    .rounded(px(8.0))
+                                    .bg(palette.subtle)
+                                    .child(icon("globe", 18.0, palette.text)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(self.collaboration_heading(title))
+                                    .child(self.text(detail.to_owned(), 12.0, status_color).mt_1()),
+                            ),
+                    )
+                    .when(can_configure, |row| {
+                        row.child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .when(installed || address.is_some(), |actions| {
+                                    actions.child(self.access_switch(
+                                        "node.web.write",
+                                        self.web_access(),
+                                        cx,
+                                    ))
+                                })
+                                .child(
+                                    self.setting_choice("web-access-settings", "", false)
+                                        .child(icon("settings", 14.0, palette.muted))
+                                        .child(self.text(settings_label, 13.0, palette.text))
+                                        .on_click(cx.listener(|shell, _, window, cx| {
+                                            shell.open_collaboration_modal(Modal::Web, window, cx);
+                                        })),
+                                ),
+                        )
+                    }),
+            )
+            .when_some(address, |card, address| {
+                card.child(self.web_card_address(&address, narrow, cx))
+            })
+            .when_some(self.collaboration.local_error.as_ref(), |card, error| {
+                card.child(self.text(error.clone(), 12.0, palette.danger))
+            })
+    }
+
+    fn web_card_address(&self, address: &str, narrow: bool, cx: &Context<Self>) -> Div {
+        let palette = self.palette;
+        div()
+            .flex()
+            .gap_2()
+            .border_t_1()
+            .border_color(palette.line)
+            .pt_3()
+            .when(narrow, |row| row.flex_col().items_start())
+            .when(!narrow, |row| row.items_center().justify_between())
+            .child(
+                self.node_address(address)
+                    .when(narrow, |url| url.w_full())
+                    .when(!narrow, |url| url.flex_1()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(self.copy_web_address("copy-web-card", address, true, cx))
+                    .child(
+                        self.setting_choice(
+                            "open-web-card",
+                            self.tr("在浏览器中打开", "Open in Browser"),
+                            true,
+                        )
+                        .child(icon("arrow-up-right", 14.0, palette.text))
+                        .on_click(cx.listener(|shell, _, _, cx| {
+                            if let Ok(address) = shell.local_web_address() {
+                                if let Some(session) = shell
+                                    .session
+                                    .and_then(|index| shell.snapshot.sessions.get(index))
+                                    .filter(|session| !session.deleted && !session.project_removed)
+                                {
+                                    open_web_session(&address, &session.id, cx);
+                                } else {
+                                    cx.open_url(&address);
+                                }
+                            }
+                        })),
+                    ),
+            )
     }
 
     pub(super) fn save_web_port(&mut self, cx: &mut Context<Self>) {
@@ -1524,7 +1689,7 @@ impl Shell {
             ),
             Modal::Web => (
                 "collaboration-web-access",
-                "rpi-web",
+                self.tr("Web 访问设置", "Web Access Settings"),
                 self.web_settings_body(cx),
             ),
         };
@@ -1549,18 +1714,20 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(self.collaboration_heading("rpi-web"))
-                    .when(ready, |header| {
-                        header.child(self.access_switch("node.web.write", access, cx))
-                    }),
-            )
-            .when(ready, |body| body.child(self.web_entry(cx)))
+            .when(ready, |body| {
+                body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(self.collaboration_heading(
+                            self.tr("允许浏览器访问", "Allow Browser Access"),
+                        ))
+                        .child(self.access_switch("node.web.write", access, cx)),
+                )
+                .child(self.web_entry(cx))
+            })
             .when_some(
                 sharing
                     .filter(|_| installed)
@@ -1568,7 +1735,7 @@ impl Shell {
                     .filter(|status| !status.is_empty()),
                 |body, status| body.child(self.text(status.to_owned(), 13.0, palette.muted)),
             )
-            .when(access.is_ok(), |body| {
+            .when(ready, |body| {
                 body.child(
                     div().flex().child(
                         self.collaboration_button(
@@ -1658,10 +1825,9 @@ impl Shell {
                         })
                 },
             )
-            .when_some(
-                panel.port_notice.as_ref().or(panel.local_error.as_ref()),
-                |body, notice| body.child(self.text(notice.clone(), 12.0, palette.text)),
-            )
+            .when_some(panel.port_notice.as_ref(), |body, notice| {
+                body.child(self.text(notice.clone(), 12.0, palette.text))
+            })
             .when(!installed, |body| {
                 body.child(self.web_extension_settings(cx))
             })
@@ -2569,20 +2735,29 @@ impl Shell {
             .child(self.navigation_tooltip(button, label))
     }
 
-    fn copy_web_address(&self, address: &str, cx: &Context<Self>) -> Stateful<Div> {
-        let copied = self.collaboration.copied.as_deref() == Some("copy-web");
+    fn copy_web_address(
+        &self,
+        id: &'static str,
+        address: &str,
+        on_card: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let key = format!("{id}/{address}");
+        let copied = self.collaboration.copied.as_deref() == Some(key.as_str());
         let address = address.to_owned();
-        self.collaboration_button(
-            "copy-web",
-            if copied {
-                self.tr("已复制", "Copied")
-            } else {
-                self.tr("复制网页地址", "Copy Web Address")
-            },
-        )
-        .on_click(cx.listener(move |shell, _, _, cx| {
+        let label = if copied {
+            self.tr("已复制", "Copied")
+        } else {
+            self.tr("复制网页地址", "Copy Web Address")
+        };
+        let button = if on_card {
+            self.setting_choice(id, label, false).flex_none()
+        } else {
+            self.collaboration_button(id, label)
+        };
+        button.on_click(cx.listener(move |shell, _, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(address.clone()));
-            shell.collaboration.copied = Some("copy-web".into());
+            shell.collaboration.copied = Some(key.clone());
             cx.notify();
         }))
     }

@@ -3262,7 +3262,11 @@ impl Shell {
                 self.settings_row(Field::NearbyDiscovery, self.discovery_settings_control(cx)),
             );
         }
-        rows.push(self.settings_row(Field::WebEntry, self.web_settings_control(cx)));
+        rows.push(SettingsRow(
+            Some(Field::WebEntry),
+            self.web_access_card(Field::WebEntry.label(self.preferences.locale), narrow, cx)
+                .into_any_element(),
+        ));
         rows.push(SettingsRow(
             None,
             self.app_download(cx).mt_5().into_any_element(),
@@ -3981,7 +3985,6 @@ impl Shell {
                 && field != Field::Context
                 && field != Field::CodeNumbers
                 && field != Field::CollaborationShortcut
-                && field != Field::WebEntry
                 && field != Field::NearbyDiscovery
                 && field != Field::NotifyFinish);
         SettingsRow(
