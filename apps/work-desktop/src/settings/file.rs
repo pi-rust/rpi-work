@@ -177,6 +177,10 @@ fn parse(bytes: Option<&[u8]>) -> io::Result<Value> {
     Ok(value)
 }
 
+pub(super) fn valid_cli_path(path: &str) -> bool {
+    Path::new(path).is_absolute() && !path.chars().any(char::is_control)
+}
+
 pub(super) fn validate(value: &Value) -> io::Result<()> {
     let object = value
         .as_object()
@@ -205,6 +209,15 @@ pub(super) fn validate(value: &Value) -> io::Result<()> {
             .is_some_and(|id| !id.is_empty() && id == id.trim())
     {
         return Err(invalid("agentBackend 必须是非空的后端 ID。"));
+    }
+    if let Some(paths) = object.get("agentCliPaths")
+        && !paths.as_object().is_some_and(|paths| {
+            paths.iter().all(|(id, path)| {
+                !id.is_empty() && id == id.trim() && path.as_str().is_some_and(valid_cli_path)
+            })
+        })
+    {
+        return Err(invalid("agentCliPaths 必须是后端 ID 到绝对路径的映射。"));
     }
     one_of(
         value,
@@ -519,6 +532,41 @@ mod tests {
             file.save_text(&original, br#"{"agentBackend":" "}"#)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn agent_cli_paths_persist_and_reset_independently() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let claude = directory.path().join("Claude ACP");
+        let codex = directory.path().join("Codex ACP");
+        let (mut file, mut preferences) = SettingsFile::load(Some(path.clone()));
+        preferences.agent_backend = "codex".into();
+        preferences
+            .agent_cli_paths
+            .insert("claude".into(), claude.to_str().unwrap().into());
+        preferences
+            .agent_cli_paths
+            .insert("codex".into(), codex.to_str().unwrap().into());
+        file.save(&mut preferences).unwrap();
+        let (mut file, mut preferences) = SettingsFile::load(Some(path.clone()));
+        assert_eq!(
+            preferences
+                .agent_cli_paths
+                .get("claude")
+                .map(String::as_str),
+            claude.to_str()
+        );
+        preferences.agent_cli_paths.remove("claude");
+        file.save(&mut preferences).unwrap();
+        let (_, preferences) = SettingsFile::load(Some(path));
+        assert_eq!(preferences.agent_backend, "codex");
+        assert!(!preferences.agent_cli_paths.contains_key("claude"));
+        assert_eq!(
+            preferences.agent_cli_paths.get("codex").map(String::as_str),
+            codex.to_str()
+        );
+        assert!(validate(&json!({"agentCliPaths": {"codex": "./codex-acp"}})).is_err());
     }
 
     #[test]

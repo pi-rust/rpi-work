@@ -328,7 +328,7 @@ impl Shell {
         .detach();
     }
 
-    fn choose_host_path(&self, cx: &mut Context<Self>) {
+    pub(super) fn choose_host_path(&self, cx: &mut Context<Self>) {
         if !Updates::begin_host_path_choice(cx) {
             return;
         }

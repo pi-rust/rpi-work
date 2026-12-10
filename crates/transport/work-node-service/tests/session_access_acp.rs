@@ -28,6 +28,16 @@ fn production_acp_access_dialogs_and_unified_websocket() {
             "build existing acp-fixture first: {}",
             fixture.display()
         );
+        let config = tempfile::tempdir().unwrap();
+        let settings = config.path().join("settings.json");
+        std::fs::write(
+            &settings,
+            serde_json::to_vec(&json!({
+                "agentCliPaths": {"codex": fixture.canonicalize().unwrap()}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
         assert!(
             std::process::Command::new(executable)
                 .args([
@@ -41,7 +51,11 @@ fn production_acp_access_dialogs_and_unified_websocket() {
                     fixture.with_file_name("nonexistent-pi-acp-fixture")
                 )
                 .env("RPI_WORK_PI_ACP_ARGS", "[]")
-                .env("RPI_WORK_CODEX_ACP_BIN", fixture)
+                .env("RPI_WORK_DESKTOP_SETTINGS_FILE", settings)
+                .env(
+                    "RPI_WORK_CODEX_ACP_BIN",
+                    fixture.with_file_name("nonexistent-codex-acp-fixture")
+                )
                 .env(
                     "RPI_WORK_CODEX_ACP_ARGS",
                     r#"["--wait-permission","--load-session"]"#

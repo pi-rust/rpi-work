@@ -1,5 +1,7 @@
 //! Device preferences and the workbench settings dialog.
 
+#[path = "settings/agent_cli.rs"]
+mod agent_cli;
 #[path = "settings/avatars.rs"]
 mod avatars;
 #[path = "settings/file.rs"]
@@ -172,6 +174,7 @@ const DEFAULT_AGENT_BACKEND: &str = "rpi";
 pub(super) struct Preferences {
     pub(super) locale: Locale,
     pub(super) agent_backend: String,
+    agent_cli_paths: std::collections::BTreeMap<String, String>,
     color: ColorMode,
     theme: String,
     custom_themes: CustomThemes,
@@ -197,6 +200,7 @@ impl Default for Preferences {
         Self {
             locale: Locale::default(),
             agent_backend: DEFAULT_AGENT_BACKEND.into(),
+            agent_cli_paths: Default::default(),
             color: ColorMode::default(),
             theme: "codex".into(),
             custom_themes: CustomThemes::default(),
@@ -235,6 +239,8 @@ impl Preferences {
                 .as_str()
                 .unwrap_or(DEFAULT_AGENT_BACKEND)
                 .into(),
+            agent_cli_paths: serde_json::from_value(value["agentCliPaths"].clone())
+                .unwrap_or_default(),
             color: value["color"]
                 .as_str()
                 .map(ColorMode::from_id)
@@ -280,6 +286,7 @@ impl Preferences {
         json!({
             "locale": self.locale.id(),
             "agentBackend": self.agent_backend,
+            "agentCliPaths": self.agent_cli_paths,
             "color": self.color.id(),
             "theme": self.theme,
             "customThemes": self.custom_themes.value(),
@@ -580,13 +587,13 @@ settings_fields! {
         control: ("settings-locale", 0usize),
     },
     AgentBackend {
-        section: General,
+        section: FeatureEntries,
         labels: ("默认执行后端", "Default agent backend"),
         description: (
             "为此设备新建的对话选择 Agent。已有对话继续使用各自的后端。",
             "Choose the agent for new chats created on this device. Existing chats keep their own backend.",
         ),
-        terms: "agent 后端 执行 ACP RPI Claude Codex OpenCode Pi",
+        terms: "agent 后端 执行 ACP CLI 可执行文件 路径 executable path RPI Claude Codex OpenCode Pi",
         control: ("settings-agent-backend", 0usize),
     },
     Context {
@@ -922,6 +929,8 @@ pub(super) struct Panel {
     save_status: SaveStatus,
     agent_backends: Result<Vec<AgentBackendOption>, String>,
     agent_backends_request: Option<Task<()>>,
+    choosing_agent_cli: Option<&'static str>,
+    agent_cli_error: Option<String>,
     pub(super) update_network_form: Option<version_controls::NetworkForm>,
     file: SettingsFile,
     _file_watcher: Option<Task<()>>,
@@ -1007,6 +1016,8 @@ impl Panel {
             save_status: SaveStatus::Idle,
             agent_backends: Ok(Vec::new()),
             agent_backends_request: None,
+            choosing_agent_cli: None,
+            agent_cli_error: None,
             update_network_form: None,
             file,
             _file_watcher: watcher,
@@ -1188,6 +1199,7 @@ impl Shell {
     ) {
         let git_enabled = self.preferences.entries.shows(Entry::Git);
         let network = self.preferences.update_network.clone();
+        let cli_paths = self.preferences.agent_cli_paths.clone();
         if !self.settings.file.reload(read, &mut self.preferences) {
             return;
         }
@@ -1201,6 +1213,9 @@ impl Shell {
             }
             self.sync_update_network(cx);
             Updates::set_automatic(self.preferences.automatic_updates, cx);
+            if self.preferences.agent_cli_paths != cli_paths {
+                self.read_agent_backends(cx);
+            }
             if !self.settings.file.has_pending_changes(&self.preferences) {
                 self.settings.save_status = if self.settings.open {
                     SaveStatus::Reloaded
@@ -1319,6 +1334,7 @@ impl Shell {
     }
 
     fn read_feature_status(&mut self, cx: &mut Context<Self>) {
+        self.read_agent_backends(cx);
         self.read_rpi_host_preferences(cx);
         self.read_resource_catalog(cx);
         self.read_mcp_config(cx);
@@ -1432,7 +1448,6 @@ impl Shell {
             .content_scroll
             .set_offset(point(px(0.0), px(0.0)));
         self.settings.reveal_section();
-        self.read_agent_backends(cx);
         if self.settings.section == Section::Archives {
             self.read_session_management_capabilities(cx);
         }
@@ -1628,7 +1643,6 @@ impl Shell {
         panel.reveal_section();
         panel.content_scroll.set_offset(point(px(0.0), px(0.0)));
         self.search.clear();
-        self.read_agent_backends(cx);
         if destination.section == Section::Archives {
             self.read_session_management_capabilities(cx);
         }
@@ -2260,10 +2274,11 @@ impl Shell {
                     self.project_resources_settings(catalog_width, window, cx)
                         .into_any_element(),
                 )],
-                Section::FeatureEntries => vec![SettingsRow(
-                    None,
-                    self.feature_entry_settings(cx).into_any_element(),
-                )],
+                Section::FeatureEntries => vec![
+                    self.agent_backend_setting(cx),
+                    SettingsRow(None, self.agent_cli_settings(cx).into_any_element()),
+                    SettingsRow(None, self.feature_entry_settings(cx).into_any_element()),
+                ],
                 Section::ChatIntegrations => vec![SettingsRow(
                     None,
                     self.chat_integration_settings(cx).into_any_element(),
@@ -2822,7 +2837,7 @@ impl Shell {
     }
 
     pub(super) fn read_agent_backends(&mut self, cx: &mut Context<Self>) {
-        if !self.settings.open || self.settings.section != Section::General {
+        if !self.settings.open || self.settings.section != Section::FeatureEntries {
             return;
         }
         self.settings.agent_backends = Ok(Vec::new());
@@ -2925,7 +2940,6 @@ impl Shell {
         vec![
             self.language_setting(cx),
             self.settings_heading(self.tr("聊天", "Chat"), true),
-            self.agent_backend_setting(cx),
             self.settings_row(
                 Field::Context,
                 self.setting_switch("settings-context", self.preferences.show_context)
@@ -4303,6 +4317,16 @@ mod tests {
             ),
             ("扩展功能入口", Section::FeatureEntries, None),
             ("功能入口", Section::FeatureEntries, None),
+            (
+                "默认执行后端",
+                Section::FeatureEntries,
+                Some(Field::AgentBackend),
+            ),
+            (
+                "CLI 可执行文件",
+                Section::FeatureEntries,
+                Some(Field::AgentBackend),
+            ),
             (
                 "Extension Feature Visibility",
                 Section::FeatureEntries,

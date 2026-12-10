@@ -6,7 +6,7 @@ use async_stream::try_stream;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
     collections::HashMap,
@@ -115,25 +115,68 @@ fn resolve(program: &str) -> Option<PathBuf> {
     None
 }
 
-fn profile(id: &str) -> Result<Profile, WorkspaceError> {
-    ACP_BACKENDS
-        .iter()
-        .find(|spec| spec.id == id)
-        .map(resolve_profile)
-        .ok_or_else(|| unsupported("unknown agent backend", id))
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopSettings {
+    #[serde(default)]
+    agent_cli_paths: HashMap<String, String>,
 }
 
-fn resolve_profile(spec: &BackendSpec) -> Profile {
+fn read_desktop_settings(path: &Path) -> Option<DesktopSettings> {
+    const MAX_BYTES: usize = 1024 * 1024;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take((MAX_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_BYTES {
+        return None;
+    }
+    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).ok()
+}
+
+fn desktop_settings() -> DesktopSettings {
+    std::env::var_os(work_downloads::DESKTOP_SETTINGS_ENV)
+        .and_then(|path| read_desktop_settings(Path::new(&path)))
+        .unwrap_or_default()
+}
+
+fn profile(id: &str) -> Result<Profile, WorkspaceError> {
+    let spec = ACP_BACKENDS
+        .iter()
+        .find(|spec| spec.id == id)
+        .ok_or_else(|| unsupported("unknown agent backend", id))?;
+    let settings = desktop_settings();
+    Ok(resolve_profile(
+        spec,
+        settings.agent_cli_paths.get(id).map(String::as_str),
+    ))
+}
+
+fn resolve_profile(spec: &BackendSpec, configured: Option<&str>) -> Profile {
     let prefix = format!("RPI_WORK_{}_ACP", spec.id.to_ascii_uppercase());
-    let program = std::env::var(format!("{prefix}_BIN")).unwrap_or_else(|_| spec.program.into());
+    let program = configured.map(str::to_owned).unwrap_or_else(|| {
+        std::env::var(format!("{prefix}_BIN")).unwrap_or_else(|_| spec.program.into())
+    });
     let parsed = match std::env::var(format!("{prefix}_ARGS")) {
         Ok(value) => serde_json::from_str::<Vec<String>>(&value),
         Err(_) => Ok(spec.args.iter().map(|arg| (*arg).to_owned()).collect()),
     };
     let (args, executable, reason) = match parsed {
         Ok(args) => {
-            let found = resolve(&program);
-            let reason = found.is_none().then(|| format!("Executable {program:?} not found on PATH (or not a safe native executable); set {prefix}_BIN and {prefix}_ARGS"));
+            let found = if let Some(path) = configured.map(Path::new) {
+                (path.is_absolute() && executable(path)).then(|| path.to_owned())
+            } else {
+                resolve(&program)
+            };
+            let reason = found.is_none().then(|| {
+                if configured.is_some() {
+                    format!("Configured CLI path {program:?} is not an executable file")
+                } else {
+                    format!("Executable {program:?} not found on PATH (or not a safe native executable); set {prefix}_BIN and {prefix}_ARGS")
+                }
+            });
             (args, found, reason)
         }
         Err(_) => (
@@ -604,13 +647,20 @@ impl Manager {
         })
     }
     pub(super) fn backends() -> Vec<AgentBackendOption> {
+        let settings = desktop_settings();
         std::iter::once(AgentBackendOption {
             id: "rpi".into(),
             name: "RPI".into(),
             available: true,
             reason: None,
         })
-        .chain(ACP_BACKENDS.iter().map(|spec| resolve_profile(spec).option))
+        .chain(ACP_BACKENDS.iter().map(|spec| {
+            resolve_profile(
+                spec,
+                settings.agent_cli_paths.get(spec.id).map(String::as_str),
+            )
+            .option
+        }))
         .collect()
     }
     pub(super) async fn create(
@@ -1434,6 +1484,46 @@ mod tests {
         }
         assert_eq!(seen.len(), ACP_BACKENDS.len());
         assert!(profile("unknown-backend").is_err());
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn each_backend_uses_only_its_own_configured_cli() {
+        let directory = tempfile::tempdir().unwrap();
+        let settings_path = directory.path().join("settings.json");
+        let executable = |name: &str| {
+            let path = directory.path().join(name);
+            std::fs::write(&path, b"fixture").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            path
+        };
+        let claude = executable("Claude custom.exe");
+        let codex = executable("Codex custom.exe");
+        let missing = directory.path().join("Missing.exe");
+        std::fs::write(
+            &settings_path,
+            serde_json::to_vec(&json!({
+                "agentCliPaths": {"claude": claude, "codex": codex, "opencode": missing}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let settings = read_desktop_settings(&settings_path).unwrap();
+        let resolved = |id| {
+            let spec = ACP_BACKENDS.iter().find(|spec| spec.id == id).unwrap();
+            resolve_profile(spec, settings.agent_cli_paths.get(id).map(String::as_str))
+        };
+        assert_eq!(resolved("claude").executable, Some(claude));
+        assert_eq!(resolved("codex").executable, Some(codex));
+        assert!(!resolved("opencode").option.available);
+        assert_eq!(
+            resolved("pi").option,
+            resolve_profile(&ACP_BACKENDS[3], None).option
+        );
     }
 
     struct Fixture(PathBuf);
