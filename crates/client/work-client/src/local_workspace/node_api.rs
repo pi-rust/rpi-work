@@ -198,12 +198,53 @@ impl work_core::api::NodeApi for LocalWorkspace {
         work_core::api::NodeApi::file(self.owner.as_ref(), project_id, path)
     }
 
+    fn mutate_project_file<'a>(
+        &'a self,
+        project_id: &'a str,
+        request: work_core::api::ProjectFileMutation,
+    ) -> work_core::api::NodeFuture<'a, ()> {
+        work_core::api::NodeApi::mutate_project_file(self.owner.as_ref(), project_id, request)
+    }
+
+    fn project_file_revision<'a>(
+        &'a self,
+        project_id: &'a str,
+        path: &'a str,
+    ) -> work_core::api::NodeFuture<'a, String> {
+        work_core::api::NodeApi::project_file_revision(self.owner.as_ref(), project_id, path)
+    }
+
     fn image<'a>(
         &'a self,
         project_id: &'a str,
         path: &'a str,
     ) -> work_core::api::NodeFuture<'a, crate::ProjectImage> {
         work_core::api::NodeApi::image(self.owner.as_ref(), project_id, path)
+    }
+
+    fn project_search<'a>(
+        &'a self,
+        project_id: &'a str,
+        query: work_core::api::ProjectSearchQuery,
+    ) -> work_core::api::NodeFuture<'a, work_core::api::ProjectSearchResults> {
+        work_core::api::NodeApi::project_search(self.owner.as_ref(), project_id, query)
+    }
+
+    fn git_file_history<'a>(
+        &'a self,
+        project_id: &'a str,
+        path: &'a str,
+    ) -> work_core::api::NodeFuture<'a, work_core::api::GitFileHistory> {
+        work_core::api::NodeApi::git_file_history(self.owner.as_ref(), project_id, path)
+    }
+
+    fn git_file_diff<'a>(
+        &'a self,
+        project_id: &'a str,
+        path: &'a str,
+        revision: Option<&'a str>,
+    ) -> work_core::api::NodeFuture<'a, work_core::api::Diff> {
+        work_core::api::NodeApi::git_file_diff(self.owner.as_ref(), project_id, path, revision)
     }
 
     fn git_status<'a>(

@@ -26,7 +26,7 @@
 | `RPI_WORK_HTTP_PASSWORD` | 节点登录密码；未设置时兼容 `RPI_HTTP_PASSWORD`，无头启动需要非空显式值 |
 | `RPI_WORK_HTTP_PUBLIC_URL`、`RPI_WORK_HTTP_ALLOWED_HOSTS` | 远程协作的公开 origin 与额外允许的 Host authority |
 | `RPI_WORK_WEB_ALLOW_PROMPTS=1` | 允许登录后的附着 Web 向已打开的桌面对话发送文本，默认关闭，并要求已保存 Web 共享密码 |
-| `RPI_WORK_REMOTE_PROJECT_FILE_WRITES=1` | 节点启动时显式允许已认证的远程协作端保存和上传项目文件，默认关闭 |
+| `RPI_WORK_REMOTE_PROJECT_FILE_WRITES=1` | 节点启动时显式允许已认证的远程协作端修改项目文件，默认关闭 |
 | `RPI_WORK_WEB_LISTEN_PORT` | rpi-web 监听端口 |
 | `RPI_WORK_HTTP_ASSETS`、`RPI_WORK_HTTP_WEB_PORT`、`RPI_WORK_WEB_PUBLIC_URL` | 旧 Work 网页或代理部署的兼容配置 |
 | `RPI_WORK_APP_TLS_PORT`、`RPI_WORK_APP_TLS_PUBLIC_URL` | App TLS 监听端口及手机可达的 HTTPS origin |
@@ -38,7 +38,7 @@
 
 ### 远程项目文件
 
-在节点进程启动前设置 `RPI_WORK_REMOTE_PROJECT_FILE_WRITES=1`，并启用远程协作。连接后，桌面端可在「文件」面板保存已有 UTF-8 文本（最多 1 MiB），或将一个文件（最多 4 MiB）上传到项目根目录或展开的子目录。保存前会检查原始内容，上传遇到同名条目时会显示冲突。通过协作 HTTP 和扫码授权 HTTPS 连接均可使用。rpi-web 观察入口的项目文件写入权限始终关闭。旧节点继续以只读模式打开远程文件。
+在节点进程启动前设置 `RPI_WORK_REMOTE_PROJECT_FILE_WRITES=1`，并启用远程协作。连接后，桌面端可在「文件」面板保存已有 UTF-8 文本（最多 1 MiB）。节点支持项目文件操作时，也可新建文件和目录，并在同一项目内复制文件、重命名和删除。新建、复制和重命名遇到同名条目会返回冲突，保存、重命名和删除会检查已读取的文件版本。通过协作 HTTP 和扫码授权 HTTPS 连接均可使用。rpi-web 观察入口只读。桌面会根据节点报告的能力显示写操作。
 
 ### 登录和授权
 

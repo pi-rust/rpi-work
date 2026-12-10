@@ -374,6 +374,8 @@ impl Shell {
                     Tab::Git => "git",
                     Tab::Browser(_) => "browser",
                     Tab::Attachment => "attachment",
+                    Tab::Search => "search",
+                    Tab::FileHistory => "fileHistory",
                 };
                 json!({"project":project.map(|p|&p.id),"session":self.snapshot.sessions[session].id,
                       "tab":tab,"browserTab":self.files.tab.browser_id()})

@@ -10,6 +10,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc};
+use work_node_api::api::PROJECT_FILE_MUTATE_ACTION;
 use work_node_runtime::{
     runtime::RuntimeError,
     workspace::{LocalError, WorkspaceError},
@@ -65,9 +66,12 @@ async fn node_discovery(State(state): State<Arc<ServerState>>, headers: HeaderMa
         .filter(|value| matches!(*value, "http" | "https"))
         .unwrap_or("http");
     let origin = format!("{scheme}://{host}");
-    let Ok(capabilities) = state.workspace.capabilities().await else {
+    let Ok(mut capabilities) = state.workspace.capabilities().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    capabilities
+        .supported_actions
+        .retain(|action| action != PROJECT_FILE_MUTATE_ACTION);
     let epoch = state.workspace.remote_operations().owner_epoch().to_owned();
     match crate::node_discovery::document(&state.node_id, &epoch, &origin, &capabilities) {
         Ok(document) => Json(document).into_response(),
@@ -367,6 +371,20 @@ pub(crate) async fn execute(state: Arc<ServerState>, request: ApiRequest) {
         let _ = reply.send(response);
     }
 }
+fn require_project_file_access(prefix: &[&str], access: ProjectFileAccess) -> Result<(), ApiError> {
+    if matches!(
+        (prefix, access),
+        (["local"], ProjectFileAccess::Local) | ([], ProjectFileAccess::Collaboration)
+    ) {
+        Ok(())
+    } else {
+        Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "project file writes are disabled".into(),
+        ))
+    }
+}
+
 #[allow(clippy::too_many_lines)] // Explicit protocol mapping; no backend ownership here.
 async fn perform(
     state: Arc<ServerState>,
@@ -438,47 +456,70 @@ async fn perform(
         };
         return Ok(([(header::CACHE_CONTROL, "no-store")], result).into_response());
     }
-    if let ("POST", [prefix @ .., "projects", id, operation @ ("file" | "upload")]) =
-        (method.as_str(), parts.as_slice())
-    {
-        let enabled = matches!(
-            (prefix, state.project_file_access),
-            (["local"], ProjectFileAccess::Local) | ([], ProjectFileAccess::Collaboration)
-        );
-        if !enabled {
-            return Err(ApiError(
-                StatusCode::FORBIDDEN,
-                "project file writes are disabled".into(),
-            ));
+    match (method.as_str(), parts.as_slice()) {
+        (
+            "POST",
+            [
+                prefix @ ..,
+                "projects",
+                id,
+                operation @ ("file" | "upload" | "file-mutations"),
+            ],
+        ) => {
+            require_project_file_access(prefix, state.project_file_access)?;
+            match *operation {
+                "file" => {
+                    let request = serde_json::from_slice(&bytes).map_err(|_| {
+                        ApiError(StatusCode::BAD_REQUEST, "invalid project file save".into())
+                    })?;
+                    w.save_project_file(id, request).await?;
+                }
+                "file-mutations" => {
+                    let request = serde_json::from_slice(&bytes).map_err(|_| {
+                        ApiError(
+                            StatusCode::BAD_REQUEST,
+                            "invalid project file mutation".into(),
+                        )
+                    })?;
+                    w.mutate_project_file(id, request).await?;
+                }
+                _ => {
+                    let path = query
+                        .get("path")
+                        .filter(|_| query.len() == 1)
+                        .ok_or_else(|| {
+                            ApiError(StatusCode::BAD_REQUEST, "expected an upload path".into())
+                        })?;
+                    if bytes.len() > work_node_api::api::PROJECT_FILE_UPLOAD_MAX_BYTES {
+                        return Err(ApiError(
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            "project upload exceeds 4 MiB".into(),
+                        ));
+                    }
+                    w.upload_project_file(
+                        id,
+                        work_node_api::api::ProjectFileUpload {
+                            path: path.clone(),
+                            bytes: bytes.to_vec(),
+                        },
+                    )
+                    .await?;
+                }
+            }
+            return Ok(StatusCode::NO_CONTENT.into_response());
         }
-        if *operation == "file" {
-            let request = serde_json::from_slice(&bytes).map_err(|_| {
-                ApiError(StatusCode::BAD_REQUEST, "invalid project file save".into())
-            })?;
-            w.save_project_file(id, request).await?;
-        } else {
+        ("GET", [prefix @ .., "projects", id, "file-revision"]) => {
+            require_project_file_access(prefix, state.project_file_access)?;
             let path = query
                 .get("path")
                 .filter(|_| query.len() == 1)
                 .ok_or_else(|| {
-                    ApiError(StatusCode::BAD_REQUEST, "expected an upload path".into())
+                    ApiError(StatusCode::BAD_REQUEST, "expected a revision path".into())
                 })?;
-            if bytes.len() > work_node_api::api::PROJECT_FILE_UPLOAD_MAX_BYTES {
-                return Err(ApiError(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "project upload exceeds 4 MiB".into(),
-                ));
-            }
-            w.upload_project_file(
-                id,
-                work_node_api::api::ProjectFileUpload {
-                    path: path.clone(),
-                    bytes: bytes.to_vec(),
-                },
-            )
-            .await?;
+            let revision = w.project_file_revision(id, path).await?;
+            return Ok(([(header::CACHE_CONTROL, "no-store")], Json(revision)).into_response());
         }
-        return Ok(StatusCode::NO_CONTENT.into_response());
+        _ => {}
     }
     let body: Value = if bytes.is_empty() {
         Value::Null
@@ -591,12 +632,15 @@ async fn perform(
             let mut capabilities = w.capabilities().await?;
             let actions = &mut capabilities.supported_actions;
             actions.retain(|action| {
-                action != PROJECT_FILE_SAVE_ACTION && action != PROJECT_FILE_UPLOAD_ACTION
+                action != PROJECT_FILE_SAVE_ACTION
+                    && action != PROJECT_FILE_UPLOAD_ACTION
+                    && action != PROJECT_FILE_MUTATE_ACTION
             });
             if !matches!(state.project_file_access, ProjectFileAccess::Disabled) {
                 actions.extend([
                     PROJECT_FILE_SAVE_ACTION.into(),
                     PROJECT_FILE_UPLOAD_ACTION.into(),
+                    PROJECT_FILE_MUTATE_ACTION.into(),
                 ]);
             }
             let mut response = json!(capabilities);
@@ -705,6 +749,43 @@ async fn perform(
             )
                 .into_response());
         }
+        ("GET", ["projects", id, "search"]) => {
+            use work_node_api::api::{ProjectSearchMode, ProjectSearchQuery};
+            let mode = match query.get("mode").map(String::as_str) {
+                Some("fileName") => ProjectSearchMode::FileName,
+                Some("text") => ProjectSearchMode::Text,
+                _ => {
+                    return Err(ApiError(
+                        StatusCode::BAD_REQUEST,
+                        "expected project search mode".into(),
+                    ));
+                }
+            };
+            let query = query.get("query").ok_or_else(|| {
+                ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "expected project search query".into(),
+                )
+            })?;
+            json!(
+                w.project_search(
+                    id,
+                    ProjectSearchQuery {
+                        mode,
+                        directory: path_query.into(),
+                        query: query.clone()
+                    }
+                )
+                .await?
+            )
+        }
+        ("GET", ["projects", id, "git", "file-history"]) => {
+            json!(w.git_file_history(id, path_query).await?)
+        }
+        ("GET", ["projects", id, "git", "file-diff"]) => json!(
+            w.git_file_diff(id, path_query, query.get("revision").map(String::as_str))
+                .await?
+        ),
         ("GET", ["projects", id, "git", "status"]) => json!(w.git_status(id).await?),
         ("GET", ["projects", id, "git", "diff"]) => json!(
             w.diff(
@@ -925,8 +1006,13 @@ async fn perform(
         (
             "GET",
             ["sessions"]
-                | ["projects", _, "files"]
-                | ["projects", _, "git", "diff" | "status"]
+                | ["projects", _, "files" | "search"]
+                | [
+                    "projects",
+                    _,
+                    "git",
+                    "diff" | "status" | "file-history" | "file-diff"
+                ]
                 | ["providers", "available" | "install-extension"]
         ) | (_, ["sessions", _, "configuration" | "access" | "dialogs"])
             | (

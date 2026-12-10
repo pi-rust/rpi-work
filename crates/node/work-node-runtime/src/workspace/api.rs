@@ -295,6 +295,30 @@ impl NodeApi for LocalWorkspace {
         })
     }
 
+    fn mutate_project_file<'a>(
+        &'a self,
+        project_id: &'a str,
+        request: work_node_api::api::ProjectFileMutation,
+    ) -> NodeFuture<'a, ()> {
+        Box::pin(async move {
+            LocalWorkspace::mutate_project_file(self, project_id, request)
+                .await
+                .map_err(node_error)
+        })
+    }
+
+    fn project_file_revision<'a>(
+        &'a self,
+        project_id: &'a str,
+        path: &'a str,
+    ) -> NodeFuture<'a, String> {
+        Box::pin(async move {
+            LocalWorkspace::project_file_revision(self, project_id, path)
+                .await
+                .map_err(node_error)
+        })
+    }
+
     fn image<'a>(
         &'a self,
         project_id: &'a str,
@@ -302,6 +326,43 @@ impl NodeApi for LocalWorkspace {
     ) -> NodeFuture<'a, work_node_api::api::ProjectImage> {
         Box::pin(async move {
             LocalWorkspace::image(self, project_id, path)
+                .await
+                .map_err(node_error)
+        })
+    }
+
+    fn project_search<'a>(
+        &'a self,
+        project_id: &'a str,
+        query: work_node_api::api::ProjectSearchQuery,
+    ) -> NodeFuture<'a, work_node_api::api::ProjectSearchResults> {
+        Box::pin(async move {
+            LocalWorkspace::project_search(self, project_id, query)
+                .await
+                .map_err(node_error)
+        })
+    }
+
+    fn git_file_history<'a>(
+        &'a self,
+        project_id: &'a str,
+        path: &'a str,
+    ) -> NodeFuture<'a, work_node_api::api::GitFileHistory> {
+        Box::pin(async move {
+            LocalWorkspace::git_file_history(self, project_id, path)
+                .await
+                .map_err(node_error)
+        })
+    }
+
+    fn git_file_diff<'a>(
+        &'a self,
+        project_id: &'a str,
+        path: &'a str,
+        revision: Option<&'a str>,
+    ) -> NodeFuture<'a, work_node_api::api::Diff> {
+        Box::pin(async move {
+            LocalWorkspace::git_file_diff(self, project_id, path, revision)
                 .await
                 .map_err(node_error)
         })

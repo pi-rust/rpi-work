@@ -390,6 +390,30 @@ impl WorkspaceClient {
         }
     }
 
+    pub async fn mutate_project_file(
+        &self,
+        project_id: &str,
+        request: work_core::api::ProjectFileMutation,
+    ) -> Result<(), ClientError> {
+        match self {
+            Self::Remote(client) => client.mutate_project_file(project_id, request).await,
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(client) => client.mutate_project_file(project_id, request).await,
+        }
+    }
+
+    pub async fn project_file_revision(
+        &self,
+        project_id: &str,
+        path: &str,
+    ) -> Result<String, ClientError> {
+        match self {
+            Self::Remote(client) => client.project_file_revision(project_id, path).await,
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(client) => client.project_file_revision(project_id, path).await,
+        }
+    }
+
     pub async fn upload_project_file(
         &self,
         project_id: &str,
@@ -411,6 +435,43 @@ impl WorkspaceClient {
             Self::Remote(client) => client.image(project_id, path).await,
             #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
             Self::Local(client) => client.image(project_id, path).await,
+        }
+    }
+
+    pub async fn project_search(
+        &self,
+        project_id: &str,
+        query: work_core::api::ProjectSearchQuery,
+    ) -> Result<work_core::api::ProjectSearchResults, ClientError> {
+        match self {
+            Self::Remote(client) => client.project_search(project_id, query).await,
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(client) => client.project_search(project_id, query).await,
+        }
+    }
+
+    pub async fn git_file_history(
+        &self,
+        project_id: &str,
+        path: &str,
+    ) -> Result<work_core::api::GitFileHistory, ClientError> {
+        match self {
+            Self::Remote(client) => client.git_file_history(project_id, path).await,
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(client) => client.git_file_history(project_id, path).await,
+        }
+    }
+
+    pub async fn git_file_diff(
+        &self,
+        project_id: &str,
+        path: &str,
+        revision: Option<&str>,
+    ) -> Result<work_core::api::Diff, ClientError> {
+        match self {
+            Self::Remote(client) => client.git_file_diff(project_id, path, revision).await,
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(client) => client.git_file_diff(project_id, path, revision).await,
         }
     }
 

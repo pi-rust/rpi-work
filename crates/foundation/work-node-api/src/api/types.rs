@@ -135,6 +135,39 @@ pub struct ProjectFileUpload {
     pub bytes: Vec<u8>,
 }
 
+pub const PROJECT_FILE_MUTATE_ACTION: &str = "project.file.mutate";
+
+/// Mutate regular files and create directories within a project. A destination
+/// must be absent. For rename and delete, use a previously observed file revision.
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ProjectFileMutation {
+    CreateFile {
+        path: String,
+    },
+    CreateDirectory {
+        path: String,
+    },
+    CopyFile {
+        source: String,
+        destination: String,
+    },
+    RenameFile {
+        source: String,
+        destination: String,
+        expected_sha256: String,
+    },
+    DeleteFile {
+        path: String,
+        expected_sha256: String,
+    },
+}
+
 /// Maximum encoded project raster size; decoding/rendering is the caller's concern.
 pub const PROJECT_IMAGE_MAX_BYTES: usize = 20 * 1024 * 1024;
 

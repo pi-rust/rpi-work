@@ -4,7 +4,10 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{fs, sync::Arc};
 use work_client::{WorkClient, WorkspaceClient};
-use work_node_api::api::{PROJECT_FILE_SAVE_ACTION, PROJECT_FILE_UPLOAD_ACTION, ProjectFileUpload};
+use work_node_api::api::{
+    PROJECT_FILE_MUTATE_ACTION, PROJECT_FILE_SAVE_ACTION, PROJECT_FILE_UPLOAD_ACTION,
+    ProjectFileMutation, ProjectFileUpload,
+};
 use work_node_runtime::workspace::LocalWorkspace;
 use work_node_service::{HttpServer, ServerConfig, SharingControl};
 
@@ -179,8 +182,156 @@ async fn file_write_policy_and_existing_file_revision_are_enforced() {
         [0, 255, 1]
     );
     assert!(!project_dir.parent().unwrap().join("outside").exists());
+    assert!(
+        actions
+            .iter()
+            .any(|action| action == PROJECT_FILE_MUTATE_ACTION)
+    );
+    let mutation = json!({"type":"createFile","path":"new.txt"});
+    let mutation_path = format!("projects/{}/file-mutations", project.id);
+    for (client, base, status) in [
+        (client(), base.clone(), StatusCode::UNAUTHORIZED),
+        (
+            disabled_browser,
+            disabled_base.clone(),
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        assert_eq!(
+            client
+                .post(format!("{base}/{mutation_path}"))
+                .header("x-rpi-web", "1")
+                .json(&mutation)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            status
+        );
+    }
+    assert_eq!(
+        browser
+            .post(format!("{}/local/{mutation_path}", origin(&observer)))
+            .header("x-rpi-node-control", &token)
+            .header("x-rpi-web", "1")
+            .json(&mutation)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    remote
+        .mutate_project_file(
+            &project.id,
+            ProjectFileMutation::CreateFile {
+                path: "new.txt".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let revision = remote
+        .project_file_revision(&project.id, "new.txt")
+        .await
+        .unwrap();
+    fs::write(project_dir.join("new.txt"), "external").unwrap();
+    assert!(matches!(
+        remote
+            .mutate_project_file(
+                &project.id,
+                ProjectFileMutation::DeleteFile {
+                    path: "new.txt".into(),
+                    expected_sha256: revision
+                }
+            )
+            .await,
+        Err(work_client::ClientError::Api {
+            status: StatusCode::CONFLICT,
+            ..
+        })
+    ));
+    assert_eq!(fs::read(project_dir.join("new.txt")).unwrap(), b"external");
     public.drain().await.unwrap();
     disabled.drain().await.unwrap();
     observer.drain().await.unwrap();
+    owner.shutdown().await;
+}
+
+#[tokio::test]
+async fn project_search_and_history_use_authenticated_read_access() {
+    use work_node_api::api::{ProjectSearchMode, ProjectSearchQuery};
+
+    let root = tempfile::tempdir().unwrap();
+    let owner =
+        Arc::new(LocalWorkspace::new("unused-rpi".into(), root.path().join("node")).unwrap());
+    let project = owner.create_project("lookup", None, true).await.unwrap();
+    let project_dir = std::path::Path::new(&project.path);
+    fs::write(project_dir.join("lookup.txt"), "first\nneedle\n").unwrap();
+    let git = |arguments: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(project_dir)
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output.stderr);
+    };
+    git(&["add", "--", "lookup.txt"]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "-m",
+        "Initial lookup file",
+    ]);
+    fs::write(project_dir.join("lookup.txt"), "first\nrefined needle\n").unwrap();
+    let mut server = HttpServer::start_collaboration(
+        owner.clone(),
+        config(),
+        None,
+        SharingControl::new(true),
+        false,
+    )
+    .unwrap();
+    let remote = WorkClient::new(&format!("http://{}/", server.address())).unwrap();
+    let query = ProjectSearchQuery {
+        mode: ProjectSearchMode::Text,
+        directory: String::new(),
+        query: "needle".into(),
+    };
+    assert!(matches!(
+        remote.project_search(&project.id, query.clone()).await,
+        Err(work_client::ClientError::Api {
+            status: StatusCode::UNAUTHORIZED,
+            ..
+        })
+    ));
+    assert!(matches!(
+        remote.git_file_history(&project.id, "lookup.txt").await,
+        Err(work_client::ClientError::Api {
+            status: StatusCode::UNAUTHORIZED,
+            ..
+        })
+    ));
+    remote.login(FIXTURE_LOGIN).await.unwrap();
+    let remote = WorkspaceClient::Remote(remote);
+    let found = remote.project_search(&project.id, query).await.unwrap();
+    assert_eq!(found.hits.len(), 1);
+    assert_eq!(found.hits[0].line, Some(2));
+    assert_eq!(found.hits[0].path, "lookup.txt");
+    let history = remote
+        .git_file_history(&project.id, "lookup.txt")
+        .await
+        .unwrap();
+    assert_eq!(history.entries[0].commit.subject, "Initial lookup file");
+    let patch = remote
+        .git_file_diff(&project.id, "lookup.txt", None)
+        .await
+        .unwrap();
+    assert!(patch.patch.contains("+refined needle"));
+    server.drain().await.unwrap();
     owner.shutdown().await;
 }

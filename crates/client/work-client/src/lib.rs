@@ -757,6 +757,26 @@ impl WorkClient {
             .await
     }
 
+    pub async fn mutate_project_file(
+        &self,
+        project_id: &str,
+        request: work_core::api::ProjectFileMutation,
+    ) -> Result<(), ClientError> {
+        let url = self.project_file_write_url(project_id, "file-mutations")?;
+        self.send_project_file_write(self.http.post(url).json(&request))
+            .await
+    }
+
+    pub async fn project_file_revision(
+        &self,
+        project_id: &str,
+        path: &str,
+    ) -> Result<String, ClientError> {
+        let mut url = self.project_file_write_url(project_id, "file-revision")?;
+        url.query_pairs_mut().append_pair("path", path);
+        self.get_url(url).await
+    }
+
     pub async fn upload_project_file(
         &self,
         project_id: &str,
@@ -908,6 +928,47 @@ impl WorkClient {
             ));
         }
         Ok(ProjectImage { bytes, media_type })
+    }
+
+    pub async fn project_search(
+        &self,
+        project_id: &str,
+        query: work_core::api::ProjectSearchQuery,
+    ) -> Result<work_core::api::ProjectSearchResults, ClientError> {
+        let mut url = self.url(&format!("api/v1/projects/{project_id}/search"))?;
+        let mode = match query.mode {
+            work_core::api::ProjectSearchMode::FileName => "fileName",
+            work_core::api::ProjectSearchMode::Text => "text",
+        };
+        url.query_pairs_mut().extend_pairs([
+            ("mode", mode),
+            ("path", &query.directory),
+            ("query", &query.query),
+        ]);
+        self.get_url(url).await
+    }
+
+    pub async fn git_file_history(
+        &self,
+        project_id: &str,
+        path: &str,
+    ) -> Result<work_core::api::GitFileHistory, ClientError> {
+        let mut url = self.url(&format!("api/v1/projects/{project_id}/git/file-history"))?;
+        url.query_pairs_mut().append_pair("path", path);
+        self.get_url(url).await
+    }
+
+    pub async fn git_file_diff(
+        &self,
+        project_id: &str,
+        path: &str,
+        revision: Option<&str>,
+    ) -> Result<Diff, ClientError> {
+        let mut url = self.url(&format!("api/v1/projects/{project_id}/git/file-diff"))?;
+        url.query_pairs_mut()
+            .append_pair("path", path)
+            .extend_pairs(revision.map(|revision| ("revision", revision)));
+        self.get_url(url).await
     }
 
     pub async fn git_status(&self, project_id: &str) -> Result<GitStatus, ClientError> {

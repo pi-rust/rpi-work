@@ -1,5 +1,7 @@
 //! Project file mutations through the workspace owner.
 
+mod mutation;
+
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
@@ -17,7 +19,7 @@ use super::{
     resources::{conflict, digest, invalid, plain_directory},
 };
 
-// Compare and publish under one lock for concurrent saves through this owner.
+// Serialize project file writes and revision checks through this owner.
 static FILE_WRITES: Mutex<()> = Mutex::new(());
 
 impl LocalWorkspace {
@@ -61,10 +63,10 @@ fn read(file: File) -> Result<Vec<u8>, WorkspaceError> {
 }
 
 fn open_existing(path: &Path) -> Result<File, WorkspaceError> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| invalid("missing project file directory"))?;
-    plain_directory(parent, false)?;
+    open_regular_file(path, true)
+}
+
+fn regular_metadata(path: &Path) -> Result<fs::Metadata, WorkspaceError> {
     let metadata = fs::symlink_metadata(path).map_err(missing_file)?;
     #[cfg(windows)]
     {
@@ -74,20 +76,55 @@ fn open_existing(path: &Path) -> Result<File, WorkspaceError> {
         }
     }
     if !metadata.is_file() {
-        return Err(invalid("project editing requires an existing regular file"));
+        return Err(invalid(
+            "project operation requires an existing regular file",
+        ));
     }
+    Ok(metadata)
+}
+
+pub(super) fn open_regular_file(path: &Path, writable: bool) -> Result<File, WorkspaceError> {
+    plain_directory(parent(path)?, false)?;
+    regular_metadata(path)?;
     let mut options = OpenOptions::new();
-    options.read(true).write(true);
+    options.read(true).write(writable);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
     let file = options.open(path).map_err(missing_file)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if file.metadata().map_err(LocalError::from)?.file_attributes() & 0x400 != 0 {
+            return Err(invalid("project file reparse point rejected"));
+        }
+    }
     if !file.metadata().map_err(LocalError::from)?.is_file() {
-        return Err(invalid("project editing requires an existing regular file"));
+        return Err(invalid(
+            "project operation requires an existing regular file",
+        ));
     }
     Ok(file)
+}
+
+fn parent(path: &Path) -> Result<&Path, WorkspaceError> {
+    path.parent()
+        .ok_or_else(|| invalid("missing project file directory"))
+}
+
+fn valid_revision(revision: &str) -> bool {
+    revision.len() == 64
+        && revision
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn project_path(root: &Path, path: &str) -> Result<PathBuf, WorkspaceError> {
@@ -127,12 +164,7 @@ fn save(root: &Path, request: &ProjectFileSave) -> Result<(), WorkspaceError> {
             "project editing requires a UTF-8 text file up to 1 MiB",
         ));
     }
-    if request.expected_sha256.len() != 64
-        || !request
-            .expected_sha256
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    {
+    if !valid_revision(&request.expected_sha256) {
         return Err(invalid("invalid project file revision"));
     }
 

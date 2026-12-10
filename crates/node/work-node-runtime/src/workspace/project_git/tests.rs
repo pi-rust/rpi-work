@@ -258,3 +258,76 @@ async fn pulls_only_current_upstream_and_refuses_divergence_with_rebase_configur
     assert!(!fixture.root.join(".git/rebase-merge").exists());
     assert!(!fixture.root.join(".git/MERGE_HEAD").exists());
 }
+
+#[tokio::test]
+async fn staging_one_literal_path_preserves_other_index_entries_and_worktree() {
+    let fixture = Fixture::new().await;
+    for path in ["[file].txt", "f.txt", "keep.txt"] {
+        fs::write(fixture.root.join(path), path).unwrap();
+    }
+    fixture.git(&["add", "keep.txt"]).await;
+    let action = |staged| ProjectGitAction::SetFileStaged {
+        path: "[file].txt".into(),
+        original_path: None,
+        staged,
+    };
+    assert_eq!(fixture.action(action(true)).await.unwrap().staged, 2);
+    assert_eq!(
+        fixture.git(&["diff", "--cached", "--name-only"]).await,
+        "[file].txt\nkeep.txt"
+    );
+    fs::write(fixture.root.join("[file].txt"), "later edit").unwrap();
+    assert_eq!(fixture.action(action(false)).await.unwrap().staged, 1);
+    assert_eq!(
+        fixture.git(&["diff", "--cached", "--name-only"]).await,
+        "keep.txt"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("[file].txt")).unwrap(),
+        "later edit"
+    );
+    assert!(
+        fixture
+            .action(ProjectGitAction::SetFileStaged {
+                path: "../outside".into(),
+                original_path: None,
+                staged: true
+            })
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn staging_a_modified_rename_and_unstaging_both_rename_paths() {
+    let fixture = Fixture::new().await;
+    fs::write(
+        fixture.root.join("old.txt"),
+        "first\nsecond\nthird\nfourth\nfifth\n",
+    )
+    .unwrap();
+    fixture.git(&["add", "old.txt"]).await;
+    fixture.git(&["commit", "-m", "initial"]).await;
+    fixture.git(&["mv", "old.txt", "new.txt"]).await;
+    fs::write(
+        fixture.root.join("new.txt"),
+        "first\nsecond\nthird\nfourth\nnew last\n",
+    )
+    .unwrap();
+    let action = |staged| ProjectGitAction::SetFileStaged {
+        path: "new.txt".into(),
+        original_path: Some("old.txt".into()),
+        staged,
+    };
+    fixture.action(action(true)).await.unwrap();
+    assert!(
+        fixture
+            .git(&["diff", "--cached"])
+            .await
+            .contains("new last")
+    );
+    fixture.action(action(false)).await.unwrap();
+    assert_eq!(fixture.git(&["diff", "--cached", "--name-only"]).await, "");
+    assert!(fixture.root.join("new.txt").is_file());
+    assert!(!fixture.root.join("old.txt").exists());
+}

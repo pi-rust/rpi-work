@@ -219,7 +219,85 @@ impl<'a> Repository<'a> {
             } => {
                 self.commit(&message, &index_tree).await?;
             }
+            ProjectGitAction::SetFileStaged {
+                path,
+                original_path,
+                staged,
+            } => {
+                self.set_file_staged(&path, original_path.as_deref(), staged)
+                    .await?;
+            }
         }
+        Ok(())
+    }
+
+    async fn set_file_staged(
+        &self,
+        path: &str,
+        original_path: Option<&str>,
+        staged: bool,
+    ) -> Result<(), WorkspaceError> {
+        let paths: Vec<_> = std::iter::once(path)
+            .chain(original_path.filter(|original| *original != path))
+            .collect();
+        for path in &paths {
+            if path.contains(['\\', ':'])
+                || path.chars().any(char::is_control)
+                || path
+                    .split('/')
+                    .any(|part| part.is_empty() || matches!(part, "." | ".."))
+                || !super::super::directory::browsable(Path::new(path))
+                || self.root.join(path).is_dir()
+            {
+                return Err(git_error("Expected a project-relative Git file path"));
+            }
+        }
+        // A literal pathspec still matches descendants. Require the status query
+        // to prove these paths do not select a directory of changed files.
+        let mut status = vec![
+            "--literal-pathspecs",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+            "--",
+        ];
+        status.extend(paths.iter().copied());
+        let status = git(self.root, &status).await?;
+        let mut affected = Vec::new();
+        for entry in status
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+        {
+            let Some(path) = paths
+                .iter()
+                .find(|path| entry.get(3..) == Some(path.as_bytes()))
+            else {
+                return Err(git_error(
+                    "A selected Git path contains other changed files",
+                ));
+            };
+            let changed = if staged {
+                entry[1] != b' '
+            } else {
+                !matches!(entry[0], b' ' | b'?')
+            };
+            if changed {
+                affected.push(*path);
+            }
+        }
+        if affected.is_empty() {
+            return Ok(());
+        }
+        let mut arguments = vec!["--literal-pathspecs"];
+        if staged {
+            arguments.extend(["add", "--all", "--"]);
+        } else {
+            arguments.extend(["reset", "-q", "--"]);
+        }
+        arguments.extend(affected);
+        git(self.root, &arguments).await?;
         Ok(())
     }
 

@@ -1467,19 +1467,24 @@ impl Node {
         })
     }
 
-    pub(super) fn upload_project_file(
+    pub(super) fn mutate_project_file(
         &self,
         project: String,
-        request: work_core::api::ProjectFileUpload,
+        request: work_core::api::ProjectFileMutation,
     ) -> JoinHandle<Result<(), ClientError>> {
         let client = self.client.clone();
-        self.runtime.spawn(async move {
-            work_viewmodel::config_requests::bounded(
-                "上传项目文件",
-                client.upload_project_file(&project, request),
-            )
-            .await
-        })
+        self.runtime
+            .spawn(async move { client.mutate_project_file(&project, request).await })
+    }
+
+    pub(super) fn project_file_revision(
+        &self,
+        project: String,
+        path: String,
+    ) -> JoinHandle<Result<String, ClientError>> {
+        let client = self.client.clone();
+        self.runtime
+            .spawn(async move { client.project_file_revision(&project, &path).await })
     }
 
     pub(crate) fn project_line_counts(

@@ -1,18 +1,28 @@
-use std::{collections::HashMap, fs::OpenOptions, io::Read, path::Path};
+use std::collections::HashMap;
 
-use gpui::{Context, Div, Hsla, PathPromptOptions, SharedString, div, prelude::*, px};
-use work_client::FileListing;
-use work_core::api::{
-    PROJECT_FILE_UPLOAD_ACTION, PROJECT_FILE_UPLOAD_MAX_BYTES, ProjectFileUpload,
+use gpui::{
+    ClipboardItem, Context, DismissEvent, Div, Entity, Hsla, ScrollHandle, SharedString,
+    Subscription, Window, div, prelude::*, px,
 };
+use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
+use work_client::FileListing;
+use work_core::api::FileEntry;
 
 use super::{Contents, Pending, Route, Shell};
 use crate::{icons::icon, shell::file_format::FileFormat, theme::Palette};
+
+#[path = "file_tree_operations.rs"]
+mod operations;
 
 #[derive(Default)]
 pub(super) struct Tree {
     project: Option<String>,
     directories: HashMap<String, Directory>,
+    scroll: ScrollHandle,
+    reveal: Option<String>,
+    reveal_error: bool,
+    context_menu: Option<Subscription>,
+    operations: operations::Operations,
 }
 
 #[derive(Default)]
@@ -21,6 +31,14 @@ struct Directory {
     listing: Option<FileListing>,
     pending: Option<Pending>,
     error: Option<String>,
+}
+
+fn directory_descendant(parent: &str, path: &str) -> bool {
+    !path.is_empty()
+        && (parent.is_empty()
+            || path
+                .strip_prefix(parent)
+                .is_some_and(|suffix| suffix.starts_with('/')))
 }
 
 fn entry_icon(name: &str, folder: bool, open: bool, palette: Palette) -> (&'static str, Hsla) {
@@ -84,56 +102,6 @@ fn entry_icon(name: &str, folder: bool, open: bool, palette: Palette) -> (&'stat
     }
 }
 
-fn read_upload(directory: &str, path: &Path) -> Result<ProjectFileUpload, String> {
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or("Expected a UTF-8 filename.")?;
-    if !std::fs::symlink_metadata(path)
-        .map_err(|error| error.to_string())?
-        .is_file()
-    {
-        return Err("Choose a regular file to upload.".into());
-    }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
-    }
-    let file = options.open(path).map_err(|error| error.to_string())?;
-    let metadata = file.metadata().map_err(|error| error.to_string())?;
-    if !metadata.is_file() {
-        return Err("Choose a regular file to upload.".into());
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        if metadata.file_attributes() & 0x400 != 0 {
-            return Err("Choose a regular file to upload.".into());
-        }
-    }
-    let mut bytes = Vec::new();
-    file.take(PROJECT_FILE_UPLOAD_MAX_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    if bytes.len() > PROJECT_FILE_UPLOAD_MAX_BYTES {
-        return Err("Files up to 4 MiB can be uploaded.".into());
-    }
-    let path = if directory.is_empty() {
-        name.to_owned()
-    } else {
-        format!("{directory}/{name}")
-    };
-    Ok(ProjectFileUpload { path, bytes })
-}
-
 impl Shell {
     pub(super) fn prepare_file_tree(&mut self, cx: &mut Context<Self>) {
         let project = self
@@ -148,12 +116,15 @@ impl Shell {
         }
         self.files.tree = Tree {
             project: Some(project.id.clone()),
-            directories: HashMap::new(),
+            ..Tree::default()
         };
         self.reload_file_tree(cx);
     }
 
     fn reload_file_tree(&mut self, cx: &mut Context<Self>) {
+        self.files.tree.reveal = None;
+        self.files.tree.reveal_error = false;
+        self.files.tree.context_menu = None;
         self.files.tree.directories.clear();
         self.files
             .tree
@@ -165,6 +136,7 @@ impl Shell {
     }
 
     fn toggle_tree_directory(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.files.tree.reveal = None;
         let directory = self
             .files
             .tree
@@ -223,6 +195,7 @@ impl Shell {
                     },
                     Err(error) => directory.error = Some(error),
                 }
+                shell.advance_tree_reveal(cx);
                 cx.notify();
             });
         });
@@ -233,113 +206,293 @@ impl Shell {
         cx.notify();
     }
 
-    fn pick_project_upload(&mut self, directory: String, cx: &mut Context<Self>) {
-        if !self.can_write_project_file(PROJECT_FILE_UPLOAD_ACTION) || self.files.upload.is_some() {
+    pub(super) fn locate_source_in_tree(
+        &mut self,
+        project: &str,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_tool_source(project, path, None, window, cx);
+        if self.files.tree.project.as_deref() != Some(project) {
             return;
         }
-        let Some(project) = self.files.tree.project.clone() else {
-            return;
-        };
-        let selection = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(if directory.is_empty() {
-                self.tr("上传到项目根目录", "Upload to Project Root").into()
-            } else {
-                format!("{} {directory}", self.tr("上传到", "Upload to")).into()
-            }),
-        });
-        let executor = cx.background_executor().clone();
-        self.files.upload_status = None;
-        self.files.upload = Some(cx.spawn(async move |this, cx| {
-            let outcome = async {
-                let selection = selection
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .map_err(|error| error.to_string())?;
-                let Some(local_path) = selection.and_then(|paths| paths.into_iter().next()) else {
-                    return Ok(None);
-                };
-                let target_dir = directory.clone();
-                let request = executor
-                    .spawn(async move { read_upload(&target_dir, &local_path) })
-                    .await?;
-                let target_path = request.path.clone();
-                let work = this
-                    .update(cx, |shell, _| {
-                        if shell.files.tree.project.as_ref() != Some(&project)
-                            || !shell.can_write_project_file(PROJECT_FILE_UPLOAD_ACTION)
-                        {
-                            return None;
-                        }
-                        shell
-                            .node
-                            .as_ref()
-                            .map(|node| node.upload_project_file(project.clone(), request))
-                    })
-                    .map_err(|error| error.to_string())?;
-                let Some(work) = work else { return Ok(None) };
-                work.await
-                    .map_err(|error| error.to_string())?
-                    .map_err(|error| error.to_string())?;
-                Ok::<_, String>(Some(target_path))
-            }
-            .await;
-            let _ = this.update(cx, |shell, cx| {
-                shell.files.upload = None;
-                match outcome {
-                    Ok(Some(path)) => {
-                        if shell.files.tree.project.as_ref() == Some(&project)
-                            && let Some(entry) = shell.files.tree.directories.get_mut(&directory)
-                        {
-                            entry.listing = None;
-                            entry.pending = None;
-                            entry.error = None;
-                            if entry.expanded {
-                                shell.load_tree_directory(&directory, None, cx);
-                            }
-                        }
-                        shell.files.upload_status = Some((project, Ok(path)));
-                    }
-                    Ok(None) => {}
-                    Err(error) => shell.files.upload_status = Some((project, Err(error))),
-                }
-                cx.notify();
-            });
-        }));
+        self.files.tree.reveal = Some(path.to_owned());
+        self.files.tree.reveal_error = false;
+        self.advance_tree_reveal(cx);
         cx.notify();
     }
 
-    fn upload_file_button(
+    fn advance_tree_reveal(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.files.tree.reveal.clone() else {
+            return;
+        };
+        let mut parent = "";
+        let ancestors = target.match_indices('/').map(|(index, _)| &target[..index]);
+        for entry in ancestors.chain(std::iter::once(target.as_str())) {
+            let directory = self
+                .files
+                .tree
+                .directories
+                .entry(parent.to_owned())
+                .or_default();
+            directory.expanded = true;
+            if directory.pending.is_some() || directory.error.is_some() {
+                return;
+            }
+            match &directory.listing {
+                None => return self.load_tree_directory(parent, None, cx),
+                Some(listing)
+                    if listing.entries.iter().any(|item| {
+                        item.path == entry && (entry == target || item.kind == "directory")
+                    }) =>
+                {
+                    parent = entry
+                }
+                Some(listing) => {
+                    if let Some(cursor) = listing
+                        .pagination
+                        .as_ref()
+                        .and_then(|page| page.next_cursor.clone())
+                    {
+                        return self.load_tree_directory(parent, Some(cursor), cx);
+                    }
+                    self.files.tree.reveal = None;
+                    self.files.tree.reveal_error = true;
+                    return;
+                }
+            }
+        }
+    }
+
+    fn suppress_tree_tooltips(&mut self, menu: &Entity<PopupMenu>, cx: &mut Context<Self>) {
+        self.files.tree.context_menu =
+            Some(cx.subscribe(menu, |shell, _, _: &DismissEvent, cx| {
+                shell.files.tree.context_menu = None;
+                cx.notify();
+            }));
+        cx.notify();
+    }
+
+    fn file_tree_menu(
         &self,
-        directory: &str,
-        compact: bool,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let directory = directory.to_owned();
-        let busy = self.files.upload.is_some();
-        let label = self.tr("上传文件", "Upload File");
-        let id = SharedString::from(format!("upload-file:{directory}"));
-        self.navigation_tooltip(
-            self.button(id, if compact { "" } else { label })
-                .tab_index(0)
-                .tab_stop(self.project_keyboard_enabled() && !busy)
-                .when(compact, |button| {
-                    button
-                        .w(px(24.0))
-                        .px_0()
-                        .child(icon("arrow-up", 14.0, self.palette.muted))
-                })
-                .focus(|button| button.bg(self.palette.hover))
-                .when(busy, |button| button.opacity(0.5).cursor_default())
-                .when(!busy, |button| {
-                    button.on_click(cx.listener(move |shell, _, _, cx| {
-                        shell.pick_project_upload(directory.clone(), cx);
-                    }))
-                }),
-            label,
-        )
+        menu: PopupMenu,
+        entry: &FileEntry,
+        shell: gpui::WeakEntity<Self>,
+        cx: &gpui::App,
+    ) -> PopupMenu {
+        let relative = entry.path.clone();
+        let mut menu = menu.item(
+            PopupMenuItem::new(self.tr("复制相对路径", "Copy Relative Path")).on_click(
+                move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(relative.clone())),
+            ),
+        );
+        if entry.kind == "directory" {
+            return self.tree_directory_menu(menu, &entry.path, shell, cx);
+        }
+        if entry.kind != "file" {
+            return menu;
+        }
+        let Some(project) = self
+            .project
+            .and_then(|index| self.snapshot.projects.get(index))
+        else {
+            return menu;
+        };
+        let Some(scope) = self.tree_scope() else {
+            return menu;
+        };
+        let operation_shell = shell.clone();
+        let changes_shell = shell.clone();
+        let changes_scope = scope.clone();
+        let change_path = entry.path.clone();
+        menu = menu.item(
+            PopupMenuItem::new(self.tr("查看此文件的变更", "View File Changes")).on_click(
+                move |_, window, cx| {
+                    let _ = changes_shell.update(cx, |shell, cx| {
+                        if shell.tree_scope().as_ref() == Some(&changes_scope) {
+                            shell.show_file_changes(change_path.clone(), window, cx);
+                        }
+                    });
+                },
+            ),
+        );
+        let draft = self.draft_key();
+        if self
+            .session
+            .and_then(|index| self.snapshot.sessions.get(index))
+            .is_some_and(|session| {
+                session.project_id == project.id && !session.deleted && !session.project_removed
+            })
+        {
+            let path = entry.path.clone();
+            menu = menu.item(
+                PopupMenuItem::new(self.tr("添加到当前会话", "Add to Conversation")).on_click(
+                    move |_, window, cx| {
+                        let _ = shell.update(cx, |shell, cx| {
+                            if shell.draft_key() == draft
+                                && shell.tree_scope().as_ref() == Some(&scope)
+                            {
+                                shell
+                                    .drafts
+                                    .entry(draft)
+                                    .or_default()
+                                    .add_file_reference(&path);
+                                if shell.overlay.is_none() {
+                                    shell.focus_composer(window);
+                                }
+                                cx.notify();
+                            }
+                        });
+                    },
+                ),
+            );
+        }
+        if self.node.as_ref().is_some_and(|node| node.is_local()) {
+            let root = std::path::PathBuf::from(&project.path);
+            for (label, action) in [
+                (self.tr("复制绝对路径", "Copy Absolute Path"), 0),
+                (self.tr("用默认应用打开", "Open in Default App"), 1),
+                (self.tr("在文件管理器中显示", "Reveal in File Manager"), 2),
+            ] {
+                let root = root.clone();
+                let path = entry.path.clone();
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                    if let Some(path) = super::local_file(&root, &path) {
+                        match action {
+                            0 => cx.write_to_clipboard(ClipboardItem::new_string(
+                                path.to_string_lossy().into_owned(),
+                            )),
+                            1 => cx.open_with_system(&path),
+                            _ => cx.reveal_path(&path),
+                        }
+                    }
+                }));
+            }
+        }
+        let menu = self.project_history_menu(menu, &entry.path, operation_shell.clone());
+        self.tree_operation_menu(menu, &entry.path, false, operation_shell, cx)
+    }
+
+    fn tree_directory_menu(
+        &self,
+        menu: PopupMenu,
+        path: &str,
+        shell: gpui::WeakEntity<Self>,
+        cx: &gpui::App,
+    ) -> PopupMenu {
+        let Some(scope) = self.tree_scope() else {
+            return menu;
+        };
+        let has_expanded = self
+            .files
+            .tree
+            .directories
+            .iter()
+            .any(|(name, directory)| directory.expanded && directory_descendant(path, name));
+        let mut menu = menu;
+        if has_expanded {
+            let owner = shell.clone();
+            let target = path.to_owned();
+            let scope = scope.clone();
+            menu = menu.item(
+                PopupMenuItem::new(self.tr("折叠子目录", "Collapse Subfolders")).on_click(
+                    move |_, _, cx| {
+                        let _ = owner.update(cx, |shell, cx| {
+                            if shell.tree_scope().as_ref() == Some(&scope) {
+                                shell.files.tree.reveal = None;
+                                for (path, directory) in &mut shell.files.tree.directories {
+                                    if directory_descendant(&target, path) {
+                                        directory.expanded = false;
+                                    }
+                                }
+                                cx.notify();
+                            }
+                        });
+                    },
+                ),
+            );
+        }
+        if let Some(project) = self
+            .project
+            .and_then(|index| self.snapshot.projects.get(index))
+            .filter(|_| self.node.as_ref().is_some_and(|node| node.is_local()))
+        {
+            let root = std::path::PathBuf::from(&project.path);
+            let target = path.to_owned();
+            let owner = shell.clone();
+            let reveal_scope = scope.clone();
+            let reveal_root = root.clone();
+            let reveal_target = target.clone();
+            menu = menu.item(
+                PopupMenuItem::new(self.tr("在文件管理器中显示", "Reveal in File Manager"))
+                    .on_click(move |_, _, cx| {
+                        let _ = owner.update(cx, |shell, cx| {
+                            if shell.tree_scope().as_ref() == Some(&reveal_scope)
+                                && let Some(path) = super::file_preview::local_directory(
+                                    &reveal_root,
+                                    &reveal_target,
+                                )
+                            {
+                                cx.reveal_path(&path);
+                            }
+                        });
+                    }),
+            );
+            let owner = shell.clone();
+            menu = menu.item(
+                PopupMenuItem::new(self.tr("在终端中打开", "Open in Terminal")).on_click(
+                    move |_, _, cx| {
+                        let _ = owner.update(cx, |shell, cx| {
+                            if shell.tree_scope().as_ref() != Some(&scope) {
+                                return;
+                            }
+                            let result = super::file_preview::local_directory(&root, &target)
+                                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+                                .and_then(|path| work_host::open_project_terminal(&path));
+                            if let Err(error) = result {
+                                shell.files.tree.operations.status = Some((
+                                    format!(
+                                        "{} {error}",
+                                        shell.tr("无法打开终端。", "Could not open a terminal.")
+                                    ),
+                                    true,
+                                ));
+                                cx.notify();
+                            }
+                        });
+                    },
+                ),
+            );
+        }
+        let search_shell = shell.clone();
+        let directory = path.to_owned();
+        let search_scope = self.project_lookup_scope();
+        menu = menu.item(
+            PopupMenuItem::new(if path.is_empty() {
+                self.tr("在项目中查找", "Find in Project")
+            } else {
+                self.tr("在此目录中查找", "Find in Folder")
+            })
+            .on_click(move |_, window, cx| {
+                let search_shell = search_shell.clone();
+                let directory = directory.clone();
+                let search_scope = search_scope.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = search_shell.update(cx, |shell, cx| {
+                        if shell.project_lookup_scope() == search_scope {
+                            shell.open_project_search(
+                                work_core::api::ProjectSearchMode::Text,
+                                directory,
+                                window,
+                                cx,
+                            );
+                        }
+                    });
+                });
+            }),
+        );
+        self.tree_operation_menu(menu, path, true, shell, cx)
     }
 
     pub(super) fn file_tree(
@@ -351,8 +504,8 @@ impl Shell {
         let palette = self.palette;
         let keyboard = self.project_keyboard_enabled();
         let compact_header = width.is_some_and(|width| width < 240.0);
-        // Reserve the row padding, icons, upload button and at least 30 px of name.
-        let indent_step = width.map_or(12.0, |width| ((width - 114.0) / 6.0).clamp(0.0, 12.0));
+        // Reserve space for the row padding, file icon, and at least 30 px of name.
+        let indent_step = width.map_or(12.0, |width| ((width - 90.0) / 6.0).clamp(0.0, 12.0));
         let refresh_label = self.tr("刷新", "Refresh");
         let project = self
             .project
@@ -361,6 +514,7 @@ impl Shell {
             Some(Route::Source(path)) => Some(path.as_str()),
             _ => None,
         };
+        let shell = cx.entity().downgrade();
         div()
             .id("project-file-tree")
             .flex()
@@ -376,12 +530,27 @@ impl Shell {
             })
             .child(
                 div()
+                    .id("project-file-tree-header")
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap_1()
                     .px_2()
                     .py_1()
+                    .context_menu(move |menu, _, cx| {
+                        let Some(shell) = shell.upgrade().filter(|_| keyboard) else {
+                            return menu;
+                        };
+                        let menu =
+                            shell
+                                .read(cx)
+                                .tree_directory_menu(menu, "", shell.downgrade(), cx);
+                        if !menu.is_empty() {
+                            let view = cx.entity();
+                            shell.update(cx, |shell, cx| shell.suppress_tree_tooltips(&view, cx));
+                        }
+                        menu
+                    })
                     .child(
                         self.text(
                             project
@@ -395,10 +564,6 @@ impl Shell {
                         .flex_1()
                         .min_w_0()
                         .truncate(),
-                    )
-                    .when(
-                        self.can_write_project_file(PROJECT_FILE_UPLOAD_ACTION),
-                        |header| header.child(self.upload_file_button("", compact_header, cx)),
                     )
                     .when(self.files.tree.project.is_some(), |header| {
                         let refresh = if compact_header {
@@ -433,29 +598,19 @@ impl Shell {
                     .flex_auto()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.files.tree.scroll)
                     .px_2()
                     .pb_2()
-                    .when(self.files.upload.is_some(), |panel| {
-                        panel.child(self.project_note(
-                            self.tr("正在准备或上传文件…", "Preparing or uploading file…"),
-                            false,
+                    .children(self.tree_operation_control(cx))
+                    .when(self.files.tree.reveal_error, |tree| {
+                        tree.child(self.project_note(
+                            self.tr(
+                                "文件树中未找到此文件。",
+                                "File not found in the project tree.",
+                            ),
+                            true,
                         ))
                     })
-                    .when_some(
-                        self.files.upload_status.as_ref().filter(|(target, _)| {
-                            project.is_some_and(|active| &active.id == target)
-                        }),
-                        |panel, (_, status)| match status {
-                            Ok(path) => panel.child(self.project_note(
-                                &format!("{} {path}", self.tr("已上传", "Uploaded")),
-                                false,
-                            )),
-                            Err(error) => panel.child(self.project_note(
-                                &format!("{} {error}", self.tr("上传失败。", "Upload failed.")),
-                                true,
-                            )),
-                        },
-                    )
                     .child(if project.is_none() {
                         self.project_note("请先选择项目。", false)
                     } else if self.node.is_none() {
@@ -510,9 +665,15 @@ impl Shell {
                         });
                         let (shape, color) = entry_icon(&entry.name, folder, open, palette);
                         let id = SharedString::from(format!("tree-entry:{entry_path}"));
+                        let menu_entry = entry.clone();
+                        let shell = cx.entity().downgrade();
+                        let scroll = self.files.tree.scroll.clone();
+                        let menu_scroll = scroll.clone();
+                        let reveal = self.files.tree.reveal.as_deref() == Some(entry.path.as_str());
+                        let reveal_path = entry.path.clone();
                         div()
+                            .id(SharedString::from(format!("tree-menu:{}", entry.path)))
                             .child(div().flex().items_center().child(
-                                self.navigation_tooltip(
                                     self.button(id, "")
                                         .flex_1()
                                         .min_w_0()
@@ -567,11 +728,46 @@ impl Shell {
                                             } else {
                                                 shell.open_source(&entry_path, window, cx);
                                             }
-                                        })),
-                                    entry.path.clone(),
-                                ),
-                            ).when(open && self.can_write_project_file(PROJECT_FILE_UPLOAD_ACTION), |row| {
-                                row.child(self.upload_file_button(&entry.path, true, cx))
+                                        }))
+                                        .when(self.files.tree.context_menu.is_none(), |row| {
+                                            self.navigation_tooltip(row, entry.path.clone())
+                                        }),
+                            ).when(reveal, |row| {
+                                let shell = cx.entity().downgrade();
+                                row.on_children_prepainted(move |bounds, window, cx| {
+                                    let viewport = scroll.bounds();
+                                    if let Some(bounds) = bounds.first().filter(|_| viewport.size.height > px(0.0)) {
+                                        let delta = if bounds.top() < viewport.top() {
+                                            viewport.top() - bounds.top()
+                                        } else {
+                                            (viewport.bottom() - bounds.bottom()).min(px(0.0))
+                                        };
+                                        let mut offset = scroll.offset();
+                                        offset.y = (offset.y + delta).min(px(0.0));
+                                        scroll.set_offset(offset);
+                                        let path = reveal_path.clone();
+                                        let shell = shell.clone();
+                                        window.defer(cx, move |_, cx| {
+                                            let _ = shell.update(cx, |shell, cx| {
+                                                if shell.files.tree.reveal.as_ref() == Some(&path) {
+                                                    shell.files.tree.reveal = None;
+                                                    cx.notify();
+                                                }
+                                            });
+                                        });
+                                    }
+                                })
+                            }).context_menu(move |menu, window, cx| {
+                                if !keyboard || !menu_scroll.bounds().contains(&window.mouse_position()) {
+                                    return menu;
+                                }
+                                let Some(shell) = shell.upgrade() else { return menu };
+                                let menu = shell.read(cx).file_tree_menu(menu, &menu_entry, shell.downgrade(), cx);
+                                if !menu.is_empty() {
+                                    let view = cx.entity();
+                                    shell.update(cx, |shell, cx| shell.suppress_tree_tooltips(&view, cx));
+                                }
+                                menu
                             }))
                             .when(open, |branch| {
                                 branch.child(self.tree_directory(
@@ -631,6 +827,15 @@ impl Shell {
 mod tests {
     use super::*;
     use gpui::AssetSource;
+
+    #[test]
+    fn collapsing_a_directory_does_not_match_siblings_with_the_same_prefix() {
+        assert!(directory_descendant("src", "src/nested"));
+        assert!(directory_descendant("", "src/nested"));
+        assert!(!directory_descendant("src", "src"));
+        assert!(!directory_descendant("src", "src-other/nested"));
+        assert!(!directory_descendant("", ""));
+    }
 
     #[test]
     fn tree_icons_use_file_type_and_folder_state() {

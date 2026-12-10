@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use work_client::{ClientError, Diff, FileContent, FileListing, GitStatus, WorkspaceClient};
-use work_core::api::ChangedFile;
+use work_core::api::{ChangedFile, GitFileHistory, ProjectSearchQuery, ProjectSearchResults};
 use work_viewmodel::diff_view::LineCounts;
 use work_viewmodel::{diff_view, file_view};
 
@@ -20,10 +20,14 @@ use super::rich_text::ReadingScroll;
 use super::{Overlay, Shell, Sidebar};
 use crate::icons::icon;
 
+#[path = "project_changes_menu.rs"]
+mod changes_menu;
 #[path = "file_preview.rs"]
 mod file_preview;
 #[path = "file_tree.rs"]
 mod file_tree;
+#[path = "project_lookup.rs"]
+mod lookup;
 #[path = "source_editor.rs"]
 mod source_editor;
 pub(super) use file_preview::local_file;
@@ -42,6 +46,8 @@ pub(super) enum Tab {
     Git,
     Browser(u64),
     Attachment,
+    Search,
+    FileHistory,
 }
 
 impl Tab {
@@ -54,7 +60,12 @@ impl Tab {
 
     fn root(self) -> Option<Route> {
         match self {
-            Self::Files | Self::Git | Self::Browser(_) | Self::Attachment => None,
+            Self::Files
+            | Self::Git
+            | Self::Browser(_)
+            | Self::Attachment
+            | Self::Search
+            | Self::FileHistory => None,
             Self::Changes => Some(Route::Changes),
         }
     }
@@ -68,6 +79,12 @@ pub(crate) enum Route {
     },
     Source(String),
     Changes,
+    Search(ProjectSearchQuery),
+    FileHistory(String),
+    HistoryPatch {
+        path: String,
+        revision: Option<String>,
+    },
     Diff {
         path: String,
         staged: bool,
@@ -104,6 +121,20 @@ impl Route {
                 Ok(Contents::Source(source))
             }
             Self::Changes => client.git_status(id).await.map(Contents::Changes),
+            Self::Search(query) => client.project_search(id, query).await.map(Contents::Search),
+            Self::FileHistory(path) => client
+                .git_file_history(id, &path)
+                .await
+                .map(Contents::FileHistory),
+            Self::HistoryPatch { path, revision } => {
+                let diff = client.git_file_diff(id, &path, revision.as_deref()).await?;
+                if diff.path != path {
+                    return Err(ClientError::Protocol(
+                        "historical diff does not match request".into(),
+                    ));
+                }
+                Ok(Contents::Diff(diff))
+            }
             Self::Diff { path, staged } => {
                 let diff = client.diff(id, &path, staged).await?;
                 if diff.path != path || diff.staged.is_some_and(|returned| returned != staged) {
@@ -120,6 +151,8 @@ pub(crate) enum Contents {
     Source(FileContent),
     Image(file_preview::ImagePreview),
     Changes(GitStatus),
+    Search(ProjectSearchResults),
+    FileHistory(GitFileHistory),
     Diff(Diff),
 }
 
@@ -195,6 +228,7 @@ enum CloseSourceTabs {
     Current,
     Others,
     Right,
+    All,
 }
 
 impl SourceTabs {
@@ -213,6 +247,7 @@ impl SourceTabs {
                         CloseSourceTabs::Current => index == anchor,
                         CloseSourceTabs::Others => index != anchor,
                         CloseSourceTabs::Right => index > anchor,
+                        CloseSourceTabs::All => true,
                     };
                     close.then_some(path)
                 }),
@@ -259,10 +294,10 @@ pub(super) struct Panel {
     pub(super) tab: Tab,
     route: Option<Route>,
     tree: file_tree::Tree,
+    search: Option<lookup::Search>,
+    history: Option<lookup::History>,
     file_write_capabilities: Option<work_core::api::Capabilities>,
     file_write_capabilities_read: Option<Task<()>>,
-    upload: Option<Task<()>>,
-    upload_status: Option<(String, Result<String, String>)>,
     source_tabs: HashMap<String, SourceTabs>,
     documents: source_editor::Documents,
     show_source: HashSet<DocumentId>,
@@ -273,6 +308,9 @@ pub(super) struct Panel {
     pending: Option<Pending>,
     result: Option<Result<Contents, String>>,
     changes: Option<GitStatus>,
+    change_target: Option<(String, Option<bool>)>,
+    git_file_write: Option<Task<()>>,
+    git_file_notice: Option<(String, bool)>,
     line_counts: HashMap<String, LineCounts>,
     counts_pending: Option<Pending>,
     review_check: Option<Pending>,
@@ -364,9 +402,11 @@ impl Shell {
     }
 
     pub(super) fn reset_project_files(&mut self, cx: &mut Context<Self>) {
+        self.reset_project_lookup();
         self.update_git_plugin(cx);
         self.files.cancel_review_check();
         self.files.changes = None;
+        self.files.git_file_notice = None;
         self.files.line_counts.clear();
         self.files.counts_pending = None;
         let route = if self.files.tab == Tab::Files {
@@ -593,12 +633,14 @@ impl Shell {
     }
 
     fn read_project(&mut self, route: Option<Route>, cx: &mut Context<Self>) {
+        self.clear_source_context_menu();
         self.cancel_comment();
         self.files.pending = None;
         self.files.result = None;
         self.files.preview = None;
         self.files.open_error = None;
         self.files.source_line = None;
+        self.files.change_target = None;
         self.files.diff_scroll = ScrollHandle::new();
         self.files.route = route.clone();
         self.prune_source_documents();
@@ -631,18 +673,7 @@ impl Shell {
             let _ = this.update(cx, |shell, cx| {
                 if shell.files.sequence == sequence {
                     if let Ok(Contents::Changes(status)) = result {
-                        let first = status.files.iter().find_map(|file| {
-                            if file.status == "??" {
-                                Some(Route::Source(file.path.clone()))
-                            } else if file.unstaged || file.staged {
-                                Some(Route::Diff {
-                                    path: file.path.clone(),
-                                    staged: !file.unstaged,
-                                })
-                            } else {
-                                None
-                            }
-                        });
+                        let first = shell.change_selection(&status);
                         shell.files.changes = Some(status);
                         if first.is_some() {
                             shell.read_project(first, cx);
@@ -667,6 +698,12 @@ impl Shell {
         let was_plugin = self.plugin_ui.inspector.is_some();
         self.plugin_ui.close_inspector();
         if self.files.tab != tab {
+            if self.files.tab == Tab::Search {
+                self.files.search = None;
+            }
+            if self.files.tab == Tab::FileHistory {
+                self.files.history = None;
+            }
             self.files.tab = tab;
             self.reset_project_files(cx);
         } else if was_plugin {
@@ -679,8 +716,21 @@ impl Shell {
             [
                 (Tab::Files, "project-files", "code-xml", "文件"),
                 (Tab::Changes, "project-changes", "file-diff", "变更"),
+                (
+                    Tab::Search,
+                    "project-search",
+                    "search",
+                    self.tr("搜索", "Search"),
+                ),
+                (
+                    Tab::FileHistory,
+                    "project-file-history-tab",
+                    "clock",
+                    self.tr("文件历史", "File History"),
+                ),
             ]
             .into_iter()
+            .filter(|(tab, ..)| matches!(tab, Tab::Files | Tab::Changes) || *tab == self.files.tab)
             .map(|(tab, id, shape, label)| {
                 let palette = self.palette;
                 let selected = self.plugin_ui.inspector.is_none()
@@ -717,6 +767,11 @@ impl Shell {
         height: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        match self.files.tab {
+            Tab::Search => return self.project_search_view(cx),
+            Tab::FileHistory => return self.file_history_view(cx),
+            _ => {}
+        }
         if matches!(self.files.tab, Tab::Changes | Tab::Git) {
             let git = self.files.tab == Tab::Git && self.git_plugin_available();
             if git {
@@ -846,6 +901,11 @@ impl Shell {
                                 self.tr("关闭右侧", "Close Tabs to the Right"),
                                 index + 1 < tabs.paths.len(),
                             ),
+                            (
+                                CloseSourceTabs::All,
+                                self.tr("关闭全部", "Close All Tabs"),
+                                true,
+                            ),
                         ];
                         let row = div()
                             .flex()
@@ -917,10 +977,34 @@ impl Shell {
                                         );
                                     })),
                             );
+                        let copy_path = self.tr("复制相对路径", "Copy Relative Path");
+                        let locate = self.tr("在文件树中定位", "Reveal in File Tree");
                         let row = row.context_menu(move |menu, window, _| {
                             if !keyboard || !viewport.bounds().contains(&window.mouse_position()) {
                                 return menu;
                             }
+                            let path = menu_target.path.clone();
+                            let target = menu_target.clone();
+                            let locate_shell = shell.clone();
+                            let menu = menu
+                                .item(PopupMenuItem::new(locate).on_click(move |_, window, cx| {
+                                    let shell = locate_shell.clone();
+                                    let target = target.clone();
+                                    window.defer(cx, move |window, cx| {
+                                        let _ = shell.update(cx, |shell, cx| {
+                                            shell.locate_source_in_tree(
+                                                &target.project,
+                                                &target.path,
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    });
+                                }))
+                                .item(PopupMenuItem::new(copy_path).on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                                }))
+                                .separator();
                             actions
                                 .into_iter()
                                 .fold(menu, |menu, (action, label, enabled)| {
@@ -1210,14 +1294,12 @@ impl Shell {
                     }),
             );
         let files = status.files.iter().enumerate().filter_map(|(index, file)| {
-            let unstaged = file.unstaged;
             let staged = file.staged;
             let path = file.path.clone();
-            let target = if file.status == "??" {
-                Route::Source(path.clone())
-            } else if staged || unstaged {
-                Route::Diff { path: path.clone(), staged: !unstaged }
-            } else { return None };
+            let target = changes_menu::change_route(file, None)?;
+            let menu_file = file.clone();
+            let shell = cx.entity().downgrade();
+            let keyboard = self.project_keyboard_enabled();
             let selected = matches!(self.files.route.as_ref(), Some(Route::Diff { path: active, .. } | Route::Source(active)) if active == &path);
             Some(div().id(("change", index)).flex().items_center().gap(px(7.0)).h(px(34.0)).px(px(7.0))
                 .rounded(px(7.0)).cursor_pointer().hover(|style| style.bg(palette.hover))
@@ -1228,7 +1310,11 @@ impl Shell {
                 .when(!self.files.line_counts.contains_key(&file.path) || staged, |row| {
                     row.child(self.text(if staged { "已暂存".to_owned() } else { file.status.clone() }, 11.0, palette.muted).flex_none())
                 })
-                .on_click(cx.listener(move |this, _, _, cx| this.read_project(Some(target.clone()), cx))))
+                .on_click(cx.listener(move |this, _, _, cx| this.read_project(Some(target.clone()), cx)))
+                .context_menu(move |menu, _, cx| {
+                    let Some(shell) = shell.upgrade().filter(|_| keyboard) else { return menu };
+                    shell.read(cx).change_file_menu(menu, &menu_file, shell.downgrade())
+                }))
         });
         let preview = match (&self.files.route, &self.files.result) {
             (Some(Route::Diff { path, staged }), result) => {
@@ -1291,7 +1377,20 @@ impl Shell {
                                 }),
                         )
                     });
+                let copy_patch = self.tr("复制补丁", "Copy Patch");
+                let patch_text = patch.map(str::to_owned);
+                let keyboard = self.project_keyboard_enabled();
+                let caption = caption.context_menu(move |menu, _, _| {
+                    if let Some(patch) = patch_text.clone().filter(|_| keyboard) {
+                        menu.item(PopupMenuItem::new(copy_patch).on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(patch.clone()));
+                        }))
+                    } else {
+                        menu
+                    }
+                });
                 div()
+                    .id(("diff-file", self.files.sequence))
                     .mt(px(15.0))
                     .rounded(px(7.0))
                     .border_1()
@@ -1332,6 +1431,10 @@ impl Shell {
                     .pb(px(24.0))
                     .child(summary)
                     .child(header)
+                    .when_some(
+                        self.files.git_file_notice.as_ref(),
+                        |body, (notice, error)| body.child(self.project_note(notice, *error)),
+                    )
                     .when_some(self.files.review_error.as_deref(), |body, error| {
                         body.child(self.project_note(error, true))
                     })
@@ -1370,6 +1473,23 @@ impl Shell {
         let scroll = self.files.diff_scroll.clone();
         let viewport_width = scroll.bounds().size.width;
         let pinned_x = -scroll.offset().x;
+        let target = self
+            .project
+            .and_then(|index| self.snapshot.projects.get(index))
+            .map(|project| DocumentId {
+                project: project.id.clone(),
+                path: diff.path.clone(),
+            });
+        // Staged line numbers belong to the index. They match the worktree when
+        // the file has no unstaged edits.
+        let current_lines = !staged
+            || self.files.changes.as_ref().is_some_and(|changes| {
+                changes
+                    .files
+                    .iter()
+                    .any(|file| file.path == diff.path && !file.unstaged)
+            });
+        let row_scroll = scroll.clone();
         let rows = view.rows.iter().enumerate().filter_map(|(index, row)| {
             let first = row.line.tokens.first().map_or("", |token| token.text);
             if view.structured && row.line.kind == "meta" && !first.starts_with("@@") {
@@ -1478,6 +1598,89 @@ impl Shell {
                         )
                     },
                 );
+            let line = if let (Some(target), Some((side, number))) = (target.as_ref(), anchor) {
+                let target = target.clone();
+                let shell = cx.entity().downgrade();
+                let viewport = row_scroll.clone();
+                let jump_line = row.new_number.filter(|_| current_lines);
+                let location = format!("{}:{number}", target.path);
+                let comment_location = format!(
+                    "{} · {side}行 {number} · {}",
+                    target.path,
+                    if staged { "已暂存" } else { "工作区" }
+                );
+                let observed = observed.clone();
+                let sequence = self.files.sequence;
+                let keyboard = self.project_keyboard_enabled();
+                let label = if jump_line.is_some() {
+                    self.tr("打开源码并跳到此行", "Open Source at This Line")
+                } else {
+                    self.tr("打开当前源码", "Open Current Source")
+                };
+                let copy = self.tr("复制路径和行号", "Copy Path and Line");
+                let comment = self.tr("添加行批注", "Add Line Comment");
+                let has_current_file = row.new_number.is_some()
+                    || self.files.changes.as_ref().is_some_and(|changes| {
+                        changes
+                            .files
+                            .iter()
+                            .any(|file| file.path == diff.path && !file.status.contains('D'))
+                    });
+                div()
+                    .id(("diff-line-menu", index))
+                    .child(line.context_menu(move |mut menu, window, _| {
+                        if !keyboard || !viewport.bounds().contains(&window.mouse_position()) {
+                            return menu;
+                        }
+                        if has_current_file {
+                            let shell = shell.clone();
+                            let target = target.clone();
+                            menu = menu.item(PopupMenuItem::new(label).on_click(
+                                move |_, window, cx| {
+                                    let _ = shell.update(cx, |shell, cx| {
+                                        if shell.files.sequence == sequence {
+                                            shell.open_tool_source(
+                                                &target.project,
+                                                &target.path,
+                                                jump_line,
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    });
+                                },
+                            ));
+                        }
+                        let location = location.clone();
+                        menu = menu.item(PopupMenuItem::new(copy).on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(location.clone()));
+                        }));
+                        if let Some(diff) = observed.clone() {
+                            let shell = shell.clone();
+                            let comment_location = comment_location.clone();
+                            menu = menu.item(PopupMenuItem::new(comment).on_click(
+                                move |_, window, cx| {
+                                    let shell = shell.clone();
+                                    let diff = diff.clone();
+                                    let location = comment_location.clone();
+                                    window.defer(cx, move |window, cx| {
+                                        let _ = shell.update(cx, |shell, cx| {
+                                            if shell.files.sequence == sequence {
+                                                shell.open_comment(
+                                                    diff, staged, index, location, window, cx,
+                                                );
+                                            }
+                                        });
+                                    });
+                                },
+                            ));
+                        }
+                        menu
+                    }))
+                    .into_any_element()
+            } else {
+                line.into_any_element()
+            };
             Some(
                 div().flex().flex_col().child(line).children(
                     feedback
@@ -1737,6 +1940,13 @@ mod tests {
                 .unwrap()
                 .count(),
             0
+        );
+        assert_eq!(
+            tabs.close_targets("b", CloseSourceTabs::All)
+                .unwrap()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["a", "b"]
         );
         assert!(!tabs.remove(&HashSet::from(["b"])));
         assert_eq!(tabs.active.as_deref(), Some("a"));

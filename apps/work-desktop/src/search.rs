@@ -123,6 +123,36 @@ pub(super) static COMMANDS: &[Command] = &[
         },
     },
     Command {
+        id: "workbench.files.quick-open",
+        label: ("快速打开文件", "Quick Open File"),
+        shortcut: Some(("P", false)),
+        search: Some(("file-text", ("查找文件", "Find File"))),
+        available: Some(Shell::project_lookup_available),
+        execute: |shell, window, cx| {
+            shell.open_project_search(
+                work_core::api::ProjectSearchMode::FileName,
+                String::new(),
+                window,
+                cx,
+            )
+        },
+    },
+    Command {
+        id: "workbench.files.find-text",
+        label: ("在项目中查找", "Find in Project"),
+        shortcut: Some(("F", true)),
+        search: Some(("search", ("搜索文本", "Search Text"))),
+        available: Some(Shell::project_lookup_available),
+        execute: |shell, window, cx| {
+            shell.open_project_search(
+                work_core::api::ProjectSearchMode::Text,
+                String::new(),
+                window,
+                cx,
+            )
+        },
+    },
+    Command {
         id: "workbench.settings.open",
         label: ("打开设置", "Open Settings"),
         shortcut: Some((",", false)),

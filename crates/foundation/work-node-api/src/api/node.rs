@@ -340,6 +340,33 @@ pub trait NodeApi {
         })
     }
 
+    fn mutate_project_file<'a>(
+        &'a self,
+        _project_id: &'a str,
+        _request: super::ProjectFileMutation,
+    ) -> NodeFuture<'a, ()> {
+        Box::pin(async {
+            Err(NodeError::new(
+                NodeErrorKind::Unsupported,
+                "project file mutations unavailable",
+            ))
+        })
+    }
+
+    /// Read the lowercase SHA-256 of a regular file before a destructive mutation.
+    fn project_file_revision<'a>(
+        &'a self,
+        _project_id: &'a str,
+        _path: &'a str,
+    ) -> NodeFuture<'a, String> {
+        Box::pin(async {
+            Err(NodeError::new(
+                NodeErrorKind::Unsupported,
+                "project file revisions unavailable",
+            ))
+        })
+    }
+
     /// Read a bounded project-relative raster through the authoritative owner.
     fn image<'a>(
         &'a self,
@@ -351,6 +378,46 @@ pub trait NodeApi {
             Err(NodeError::new(
                 NodeErrorKind::Unsupported,
                 "node operation unsupported",
+            ))
+        })
+    }
+
+    fn project_search<'a>(
+        &'a self,
+        _project_id: &'a str,
+        _query: super::ProjectSearchQuery,
+    ) -> NodeFuture<'a, super::ProjectSearchResults> {
+        Box::pin(async {
+            Err(NodeError::new(
+                NodeErrorKind::Unsupported,
+                "project lookup unavailable",
+            ))
+        })
+    }
+
+    fn git_file_history<'a>(
+        &'a self,
+        _project_id: &'a str,
+        _path: &'a str,
+    ) -> NodeFuture<'a, super::GitFileHistory> {
+        Box::pin(async {
+            Err(NodeError::new(
+                NodeErrorKind::Unsupported,
+                "project lookup unavailable",
+            ))
+        })
+    }
+
+    fn git_file_diff<'a>(
+        &'a self,
+        _project_id: &'a str,
+        _path: &'a str,
+        _revision: Option<&'a str>,
+    ) -> NodeFuture<'a, super::Diff> {
+        Box::pin(async {
+            Err(NodeError::new(
+                NodeErrorKind::Unsupported,
+                "project lookup unavailable",
             ))
         })
     }

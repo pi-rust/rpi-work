@@ -7,6 +7,7 @@ use repository::Repository;
 
 mod command;
 mod draft;
+mod file_history;
 mod index;
 mod repository;
 #[cfg(test)]

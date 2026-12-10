@@ -342,6 +342,30 @@ impl NodeApi for WorkspaceClient {
         })
     }
 
+    fn mutate_project_file<'a>(
+        &'a self,
+        project_id: &'a str,
+        request: work_core::api::ProjectFileMutation,
+    ) -> NodeFuture<'a, ()> {
+        Box::pin(async move {
+            WorkspaceClient::mutate_project_file(self, project_id, request)
+                .await
+                .map_err(node_error)
+        })
+    }
+
+    fn project_file_revision<'a>(
+        &'a self,
+        project_id: &'a str,
+        path: &'a str,
+    ) -> NodeFuture<'a, String> {
+        Box::pin(async move {
+            WorkspaceClient::project_file_revision(self, project_id, path)
+                .await
+                .map_err(node_error)
+        })
+    }
+
     fn image<'a>(
         &'a self,
         project_id: &'a str,
@@ -353,6 +377,55 @@ impl NodeApi for WorkspaceClient {
         }
         Box::pin(async move {
             WorkspaceClient::image(self, project_id, path)
+                .await
+                .map_err(node_error)
+        })
+    }
+
+    fn project_search<'a>(
+        &'a self,
+        project_id: &'a str,
+        query: work_core::api::ProjectSearchQuery,
+    ) -> NodeFuture<'a, work_core::api::ProjectSearchResults> {
+        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+        if let Self::Local(client) = self {
+            return NodeApi::project_search(client.as_ref(), project_id, query);
+        }
+        Box::pin(async move {
+            WorkspaceClient::project_search(self, project_id, query)
+                .await
+                .map_err(node_error)
+        })
+    }
+
+    fn git_file_history<'a>(
+        &'a self,
+        project_id: &'a str,
+        path: &'a str,
+    ) -> NodeFuture<'a, work_core::api::GitFileHistory> {
+        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+        if let Self::Local(client) = self {
+            return NodeApi::git_file_history(client.as_ref(), project_id, path);
+        }
+        Box::pin(async move {
+            WorkspaceClient::git_file_history(self, project_id, path)
+                .await
+                .map_err(node_error)
+        })
+    }
+
+    fn git_file_diff<'a>(
+        &'a self,
+        project_id: &'a str,
+        path: &'a str,
+        revision: Option<&'a str>,
+    ) -> NodeFuture<'a, work_core::api::Diff> {
+        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+        if let Self::Local(client) = self {
+            return NodeApi::git_file_diff(client.as_ref(), project_id, path, revision);
+        }
+        Box::pin(async move {
+            WorkspaceClient::git_file_diff(self, project_id, path, revision)
                 .await
                 .map_err(node_error)
         })
@@ -1255,6 +1328,30 @@ impl NodeApi for WorkClient {
         })
     }
 
+    fn mutate_project_file<'a>(
+        &'a self,
+        project_id: &'a str,
+        request: work_core::api::ProjectFileMutation,
+    ) -> NodeFuture<'a, ()> {
+        Box::pin(async move {
+            WorkClient::mutate_project_file(self, project_id, request)
+                .await
+                .map_err(node_error)
+        })
+    }
+
+    fn project_file_revision<'a>(
+        &'a self,
+        project_id: &'a str,
+        path: &'a str,
+    ) -> NodeFuture<'a, String> {
+        Box::pin(async move {
+            WorkClient::project_file_revision(self, project_id, path)
+                .await
+                .map_err(node_error)
+        })
+    }
+
     fn image<'a>(
         &'a self,
         project_id: &'a str,
@@ -1262,6 +1359,43 @@ impl NodeApi for WorkClient {
     ) -> NodeFuture<'a, work_core::api::ProjectImage> {
         Box::pin(async move {
             WorkClient::image(self, project_id, path)
+                .await
+                .map_err(node_error)
+        })
+    }
+
+    fn project_search<'a>(
+        &'a self,
+        project_id: &'a str,
+        query: work_core::api::ProjectSearchQuery,
+    ) -> NodeFuture<'a, work_core::api::ProjectSearchResults> {
+        Box::pin(async move {
+            WorkClient::project_search(self, project_id, query)
+                .await
+                .map_err(node_error)
+        })
+    }
+
+    fn git_file_history<'a>(
+        &'a self,
+        project_id: &'a str,
+        path: &'a str,
+    ) -> NodeFuture<'a, work_core::api::GitFileHistory> {
+        Box::pin(async move {
+            WorkClient::git_file_history(self, project_id, path)
+                .await
+                .map_err(node_error)
+        })
+    }
+
+    fn git_file_diff<'a>(
+        &'a self,
+        project_id: &'a str,
+        path: &'a str,
+        revision: Option<&'a str>,
+    ) -> NodeFuture<'a, work_core::api::Diff> {
+        Box::pin(async move {
+            WorkClient::git_file_diff(self, project_id, path, revision)
                 .await
                 .map_err(node_error)
         })

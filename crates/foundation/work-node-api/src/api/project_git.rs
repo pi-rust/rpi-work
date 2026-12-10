@@ -27,8 +27,19 @@ pub struct GitCommit {
 )]
 pub enum ProjectGitAction {
     Pull,
-    Branch { name: String },
-    Commit { message: String, index_tree: String },
+    Branch {
+        name: String,
+    },
+    Commit {
+        message: String,
+        index_tree: String,
+    },
+    SetFileStaged {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        original_path: Option<String>,
+        staged: bool,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -36,4 +47,19 @@ pub enum ProjectGitAction {
 pub struct GitCommitDraft {
     pub message: String,
     pub index_tree: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitFileRevision {
+    pub commit: GitCommit,
+    pub path: String,
+    pub previous_path: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitFileHistory {
+    pub entries: Vec<GitFileRevision>,
+    pub truncated: bool,
 }

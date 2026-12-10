@@ -343,9 +343,16 @@ impl Shell {
 }
 
 pub(in crate::shell) fn local_file(root: &Path, relative: &str) -> Option<PathBuf> {
+    project_entry(root, relative).filter(|path| path.is_file())
+}
+
+pub(super) fn local_directory(root: &Path, relative: &str) -> Option<PathBuf> {
+    project_entry(root, relative).filter(|path| path.is_dir())
+}
+
+fn project_entry(root: &Path, relative: &str) -> Option<PathBuf> {
     let path = Path::new(relative);
-    if relative.is_empty()
-        || relative.contains(['\\', ':'])
+    if relative.contains(['\\', ':'])
         || !path
             .components()
             .all(|component| matches!(component, Component::Normal(_)))
@@ -353,6 +360,6 @@ pub(in crate::shell) fn local_file(root: &Path, relative: &str) -> Option<PathBu
         return None;
     }
     let root = root.canonicalize().ok()?;
-    let file = root.join(path).canonicalize().ok()?;
-    (file.starts_with(&root) && file.is_file()).then_some(file)
+    let entry = root.join(path).canonicalize().ok()?;
+    entry.starts_with(&root).then_some(entry)
 }

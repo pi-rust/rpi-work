@@ -134,6 +134,11 @@ impl Shell {
             Request::Mutate(ProjectGitAction::Branch { .. }) => {
                 Some(self.tr("已创建并切换分支", "Branch created and checked out"))
             }
+            Request::Mutate(ProjectGitAction::SetFileStaged { staged, .. }) => Some(if *staged {
+                self.tr("文件已暂存", "File staged")
+            } else {
+                self.tr("已取消暂存", "File unstaged")
+            }),
             Request::Mutate(ProjectGitAction::Commit { .. }) => {
                 Some(self.tr("已提交暂存改动", "Staged changes committed"))
             }

@@ -22,7 +22,13 @@ pub use providers::*;
 mod permissions;
 mod project_git;
 pub use packages::*;
-pub use project_git::{GitCommit, GitCommitDraft, ProjectGit, ProjectGitAction};
+pub use project_git::{
+    GitCommit, GitCommitDraft, GitFileHistory, GitFileRevision, ProjectGit, ProjectGitAction,
+};
+mod project_search;
+pub use project_search::{
+    ProjectSearchHit, ProjectSearchMode, ProjectSearchQuery, ProjectSearchResults,
+};
 mod resources;
 mod run_timings;
 mod slash;

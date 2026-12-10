@@ -12,6 +12,8 @@ mod local_node;
 pub mod node_client;
 pub mod plugins;
 pub mod setup;
+mod terminal;
+pub use terminal::open_project_terminal;
 pub use work_downloads::GITHUB_PREFIX_PRESETS;
 
 /// Connect to the supervised node, or to an owner started by a library caller.

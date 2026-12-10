@@ -2429,6 +2429,9 @@ impl Shell {
         {
             return false;
         }
+        if stroke.key == "f" && !stroke.modifiers.shift && self.source_find_focused(window, cx) {
+            return false;
+        }
         let Some(command) = workbench_search::COMMANDS.iter().find(|command| {
             command.shortcut.is_some_and(|(key, shift)| {
                 stroke.key.eq_ignore_ascii_case(key) && stroke.modifiers.shift == shift

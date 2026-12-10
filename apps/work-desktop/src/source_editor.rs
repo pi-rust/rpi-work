@@ -3,12 +3,14 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, Context, Div, Entity, Focusable, PromptButton, PromptLevel, SharedString,
-    Subscription, Task, Window, div, prelude::*, px,
+    AnyElement, ClipboardItem, Context, Corner, DismissEvent, Div, Entity, Focusable, MouseButton,
+    Pixels, Point, PromptButton, PromptLevel, SharedString, Subscription, Task, Window, anchored,
+    deferred, div, prelude::*, px,
 };
 use gpui_component::{
     Theme,
-    input::{Input, InputEvent, InputState, Position},
+    input::{Copy, Input, InputEvent, InputState, Paste, Position, Search},
+    menu::{PopupMenu, PopupMenuItem},
 };
 use sha2::{Digest, Sha256};
 use work_core::api::{PROJECT_FILE_SAVE_ACTION, PROJECT_TEXT_MAX_BYTES, ProjectFileSave};
@@ -38,6 +40,14 @@ pub(super) struct Document {
     saving: Option<Task<()>>,
     error: Option<String>,
     outline: Option<Outline>,
+    line_input: Option<Entity<InputState>>,
+    menu: Option<SourceMenu>,
+}
+
+struct SourceMenu {
+    position: Point<Pixels>,
+    view: Entity<PopupMenu>,
+    _dismiss: Subscription,
 }
 
 struct Outline {
@@ -164,6 +174,8 @@ impl Shell {
                 saving: None,
                 error: None,
                 outline: None,
+                line_input: None,
+                menu: None,
             },
         );
     }
@@ -260,6 +272,9 @@ impl Shell {
         Ok(serde_json::json!({"status":"save_requested","path":id.path}))
     }
     fn save_active_source(&mut self, id: &DocumentId, cx: &mut Context<Self>) {
+        if self.tree_file_locked(&id.path) {
+            return;
+        }
         let Some(node) = self
             .node
             .as_ref()
@@ -420,7 +435,8 @@ impl Shell {
 
     pub(super) fn source_editor_toolbar(&self, cx: &Context<Self>) -> Option<Div> {
         let (document, id) = self.active_document()?;
-        let writable = self.can_write_project_file(PROJECT_FILE_SAVE_ACTION);
+        let writable = self.can_write_project_file(PROJECT_FILE_SAVE_ACTION)
+            && !self.tree_file_locked(&id.path);
         let keyboard = self.project_keyboard_enabled();
         let palette = self.palette;
         let saving = document.saving.is_some();
@@ -520,9 +536,185 @@ impl Shell {
         )
     }
 
+    pub(in crate::shell) fn source_find_focused(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> bool {
+        self.active_document().is_some_and(|(document, _)| {
+            document.input.focus_handle(cx).contains_focused(window, cx)
+        })
+    }
+
+    fn open_source_line_input(
+        &mut self,
+        id: &DocumentId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_document_id().as_ref() != Some(id) {
+            return;
+        }
+        if let Some(document) = self.files.documents.get_mut(id) {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("1"));
+            input.focus_handle(cx).focus(window);
+            document.line_input = Some(input);
+            cx.notify();
+        }
+    }
+
+    fn finish_source_line_input(
+        &mut self,
+        cancel: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.active_document_id() else {
+            return;
+        };
+        let Some(document) = self.files.documents.get_mut(&id) else {
+            return;
+        };
+        if !cancel {
+            let Some(line) = document
+                .line_input
+                .as_ref()
+                .and_then(|input| input.read(cx).value().trim().parse::<u32>().ok())
+                .filter(|line| *line != 0)
+            else {
+                return;
+            };
+            self.files.source_line = Some(line);
+        }
+        document.line_input = None;
+        document.input.focus_handle(cx).focus(window);
+        cx.notify();
+    }
+
+    fn source_line_input(&self, input: &Entity<InputState>, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .on_key_down(
+                cx.listener(|shell, event: &gpui::KeyDownEvent, window, cx| {
+                    let cancel = event.keystroke.key == "escape";
+                    if cancel || event.keystroke.key == "enter" {
+                        shell.finish_source_line_input(cancel, window, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .child(self.text(self.tr("行号", "Line"), 12.0, self.palette.text))
+            .child(div().w(px(72.0)).child(Input::new(input)))
+            .child(
+                self.button("jump-source-line", self.tr("跳转", "Go"))
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        shell.finish_source_line_input(false, window, cx);
+                    })),
+            )
+            .child(
+                self.button("cancel-source-line", self.tr("取消", "Cancel"))
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        shell.finish_source_line_input(true, window, cx);
+                    })),
+            )
+    }
+
+    pub(super) fn clear_source_context_menu(&mut self) {
+        if let Some(id) = self.active_document_id()
+            && let Some(document) = self.files.documents.get_mut(&id)
+        {
+            document.menu = None;
+        }
+    }
+
+    fn open_source_context_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((document, id)) = self.active_document() else {
+            return;
+        };
+        if !self.project_keyboard_enabled() {
+            return;
+        }
+        let view = document.input.clone();
+        let focus = view.focus_handle(cx);
+        let writable = self.can_write_project_file(PROJECT_FILE_SAVE_ACTION)
+            && !self.tree_file_locked(&id.path);
+        let can_paste = writable
+            && cx
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .is_some();
+        let shell = cx.entity().downgrade();
+        let line_target = id.clone();
+        let path = id.path.clone();
+        let copy = self.tr("复制", "Copy");
+        let paste = self.tr("粘贴", "Paste");
+        let search = self.tr("在文件中查找", "Find in File");
+        let go_to = self.tr("转到指定行…", "Go to Line…");
+        let copy_line = self.tr("复制路径和行号", "Copy Path and Line");
+        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+            menu.action_context(focus)
+                .item(PopupMenuItem::new(copy).action(Box::new(Copy)))
+                .item(
+                    PopupMenuItem::new(paste)
+                        .disabled(!can_paste)
+                        .action(Box::new(Paste)),
+                )
+                .separator()
+                .item(PopupMenuItem::new(search).action(Box::new(Search)))
+                .item(PopupMenuItem::new(go_to).on_click(move |_, window, cx| {
+                    let shell = shell.clone();
+                    let target = line_target.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = shell.update(cx, |shell, cx| {
+                            shell.open_source_line_input(&target, window, cx)
+                        });
+                    });
+                }))
+                .item(PopupMenuItem::new(copy_line).on_click(move |_, _, cx| {
+                    let line = view.read(cx).cursor_position().line.saturating_add(1);
+                    cx.write_to_clipboard(ClipboardItem::new_string(format!("{path}:{line}")));
+                }))
+        });
+        let target = id.clone();
+        let dismiss = cx.subscribe_in(
+            &menu,
+            window,
+            move |shell, menu, _: &DismissEvent, _, cx| {
+                if let Some(document) = shell.files.documents.get_mut(&target)
+                    && document
+                        .menu
+                        .as_ref()
+                        .is_some_and(|current| current.view == *menu)
+                {
+                    document.menu = None;
+                    cx.notify();
+                }
+            },
+        );
+        menu.focus_handle(cx).focus(window);
+        if let Some(document) = self.files.documents.get_mut(&id) {
+            document.menu = Some(SourceMenu {
+                position,
+                view: menu,
+                _dismiss: dismiss,
+            });
+        }
+        cx.notify();
+    }
+
     pub(super) fn source_editor_body(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let (document, id) = self.active_document()?;
-        let writable = self.can_write_project_file(PROJECT_FILE_SAVE_ACTION);
+        let writable = self.can_write_project_file(PROJECT_FILE_SAVE_ACTION)
+            && !self.tree_file_locked(&id.path);
         let error = document.error.as_deref().map(|error| {
             self.tr(
                 "未保存。修改已保留。",
@@ -549,6 +741,12 @@ impl Shell {
                 .when_some(error, |body, error| {
                     body.child(self.project_note(&error, true))
                 })
+                .children(
+                    document
+                        .line_input
+                        .as_ref()
+                        .map(|input| self.source_line_input(input, cx)),
+                )
                 .children(
                     document
                         .outline
@@ -578,8 +776,30 @@ impl Shell {
                                 }
                             },
                         ))
+                        .capture_any_mouse_down(cx.listener(
+                            |shell, event: &gpui::MouseDownEvent, window, cx| {
+                                if event.button == MouseButton::Right
+                                    && shell.project_keyboard_enabled()
+                                {
+                                    // InputState has its own context menu. Capture the event
+                                    // so only the WorkrPi menu opens over this editor.
+                                    cx.stop_propagation();
+                                    shell.open_source_context_menu(event.position, window, cx);
+                                }
+                            },
+                        ))
                         .child(input),
                 )
+                .children(document.menu.as_ref().map(|menu| {
+                    deferred(
+                        anchored()
+                            .position(menu.position)
+                            .snap_to_window_with_margin(px(8.0))
+                            .anchor(Corner::TopLeft)
+                            .child(div().occlude().child(menu.view.clone())),
+                    )
+                    .with_priority(1)
+                }))
                 .into_any_element(),
         )
     }

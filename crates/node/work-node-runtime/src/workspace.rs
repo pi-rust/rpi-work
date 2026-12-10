@@ -47,6 +47,7 @@ mod packages;
 mod portal;
 mod project_file_save;
 mod project_git;
+mod project_search;
 mod providers;
 mod resources;
 mod session_selection;
@@ -601,7 +602,11 @@ impl LocalWorkspace {
         )))
     }
     pub async fn capabilities(&self) -> Result<Capabilities, WorkspaceError> {
-        decode(rpi_extcore::protocol::capabilities())
+        let mut capabilities: Capabilities = decode(rpi_extcore::protocol::capabilities())?;
+        capabilities
+            .supported_actions
+            .push(work_node_api::api::PROJECT_FILE_MUTATE_ACTION.into());
+        Ok(capabilities)
     }
     pub async fn projects(&self) -> Result<Vec<Project>, WorkspaceError> {
         let mut projects: Vec<_> = local(self.lock())?

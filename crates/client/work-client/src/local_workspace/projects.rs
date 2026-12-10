@@ -78,6 +78,28 @@ impl LocalWorkspace {
             .await
             .map_err(Into::into)
     }
+    pub async fn mutate_project_file(
+        &self,
+        project_id: &str,
+        request: work_core::api::ProjectFileMutation,
+    ) -> Result<(), ClientError> {
+        self.owner
+            .mutate_project_file(project_id, request)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn project_file_revision(
+        &self,
+        project_id: &str,
+        path: &str,
+    ) -> Result<String, ClientError> {
+        self.owner
+            .project_file_revision(project_id, path)
+            .await
+            .map_err(Into::into)
+    }
+
     pub async fn upload_project_file(
         &self,
         project_id: &str,
@@ -117,6 +139,40 @@ impl LocalWorkspace {
     ) -> Result<GitCommitDraft, ClientError> {
         self.owner
             .project_git_draft(project_id, model)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn project_search(
+        &self,
+        project_id: &str,
+        query: work_core::api::ProjectSearchQuery,
+    ) -> Result<work_core::api::ProjectSearchResults, ClientError> {
+        self.owner
+            .project_search(project_id, query)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn git_file_history(
+        &self,
+        project_id: &str,
+        path: &str,
+    ) -> Result<work_core::api::GitFileHistory, ClientError> {
+        self.owner
+            .git_file_history(project_id, path)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn git_file_diff(
+        &self,
+        project_id: &str,
+        path: &str,
+        revision: Option<&str>,
+    ) -> Result<work_core::api::Diff, ClientError> {
+        self.owner
+            .git_file_diff(project_id, path, revision)
             .await
             .map_err(Into::into)
     }
