@@ -59,9 +59,19 @@ pub struct ProviderEntry {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderCatalog {
-    /// Opaque owner-scoped CAS, including BOTH raw files; never a key digest.
+    /// Opaque owner-scoped revision for provider configuration and native defaults.
     pub revision: String,
     pub providers: Vec<ProviderEntry>,
+    /// Absent on older nodes or when native settings cannot be read safely.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defaults: Option<ProviderDefaults>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderDefaults {
+    pub provider: Option<String>,
+    pub model: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -82,6 +92,10 @@ pub struct ProviderMutation {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ProviderAction {
+    SetDefaultModel {
+        id: String,
+        model: String,
+    },
     Upsert {
         definition: ProviderDefinition,
     },

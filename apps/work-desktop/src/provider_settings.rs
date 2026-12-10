@@ -334,6 +334,21 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.write_provider_settings(
+            action,
+            move |catalog| matches(catalog.providers.iter().find(|entry| entry.id == id)),
+            window,
+            cx,
+        );
+    }
+
+    fn write_provider_settings(
+        &mut self,
+        action: ProviderAction,
+        matches: impl FnOnce(&ProviderCatalog) -> bool + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let panel = &mut self.provider_settings;
         let Some(catalog) = panel.writable_catalog() else {
             return;
@@ -366,7 +381,7 @@ impl Shell {
                     let catalog = observed.as_ref()?;
                     (!catalog.revision.is_empty()
                         && catalog.revision == receipt.catalog.revision
-                        && matches(catalog.providers.iter().find(|entry| entry.id == id)))
+                        && matches(catalog))
                     .then_some(receipt)
                 });
                 panel.needs_refresh = confirmed.is_none();
@@ -635,6 +650,14 @@ impl Shell {
             .flex_col()
             .gap_3()
             .child(self.provider_session_settings(cx))
+            .when_some(
+                panel
+                    .catalog
+                    .as_ref()
+                    .and_then(|c| c.as_ref().ok())
+                    .and_then(|c| c.defaults.as_ref()),
+                |body, defaults| body.child(self.provider_defaults(defaults)),
+            )
             .child(
                 div()
                     .flex()
@@ -648,21 +671,39 @@ impl Shell {
                             .font_weight(FontWeight::SEMIBOLD),
                     )
                     .when(self.node.is_some(), |heading| {
-                        heading.child(
-                            div().flex().flex_wrap().gap_2().child(
-                                self.setting_choice(
-                                    "refresh-providers",
-                                    self.tr("刷新", "Refresh"),
-                                    false,
+                        let refresh = self
+                            .provider_icon_action(
+                                "refresh-providers",
+                                "refresh-cw",
+                                self.tr("刷新服务商", "Refresh providers"),
+                            )
+                            .when(pending, |button| button.opacity(0.55).tab_stop(false))
+                            .when(!pending, |button| {
+                                button.on_click(
+                                    cx.listener(|shell, _, _, cx| shell.read_provider_catalog(cx)),
                                 )
-                                .when(pending, |button| button.opacity(0.6).tab_stop(false))
-                                .when(!pending, |button| {
-                                    button.on_click(cx.listener(|shell, _, _, cx| {
-                                        shell.read_provider_catalog(cx)
-                                    }))
-                                }),
-                            ),
-                        )
+                            });
+                        heading.child(div().flex().items_center().gap_2().child(refresh).when(
+                            panel.writable_catalog().is_some(),
+                            |bar| {
+                                bar.child(
+                                    self.dialog_button(
+                                        "add-model-provider",
+                                        self.tr("添加供应商", "Add provider"),
+                                        true,
+                                        true,
+                                    )
+                                    .tab_index(0)
+                                    .h(px(32.0))
+                                    .px_3()
+                                    .on_click(cx.listener(
+                                        |shell, _, window, cx| {
+                                            shell.open_provider_directory(window, cx)
+                                        },
+                                    )),
+                                )
+                            },
+                        ))
                     }),
             );
         let body = body.when_some(panel.notice, |body, notice| {
@@ -703,7 +744,7 @@ impl Shell {
                 palette.muted,
             ))
         });
-        let body = match &panel.catalog {
+        match &panel.catalog {
             None if self.node.is_none() => body.child(self.text(
                 self.tr(
                     "连接节点后可查看供应商。",
@@ -753,25 +794,26 @@ impl Shell {
                     .child(self.provider_cards(&catalog.providers, cx))
                 }
             }
-        };
-        body.when(panel.writable_catalog().is_some(), |body| {
-            body.child(
-                div().flex().items_center().child(
-                    self.button("add-model-provider", "")
-                        .tab_index(0)
-                        .gap_2()
-                        .child(crate::icons::icon("plus", 14.0, palette.muted))
-                        .child(self.text(
-                            self.tr("添加供应商", "Add Provider"),
-                            13.0,
-                            palette.muted,
-                        ))
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.open_provider_directory(window, cx);
-                        })),
-                ),
-            )
-        })
+        }
+    }
+
+    fn provider_icon_action(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        icon: &'static str,
+        label: impl Into<gpui::SharedString>,
+    ) -> gpui::Stateful<Div> {
+        self.navigation_tooltip(
+            self.button(id, "")
+                .size(px(32.0))
+                .px_0()
+                .tab_index(0)
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus(|button| button.border_color(self.palette.text))
+                .child(crate::icons::icon(icon, 15.0, self.palette.muted)),
+            label,
+        )
     }
 
     fn provider_button(
@@ -781,7 +823,7 @@ impl Shell {
     ) -> gpui::Stateful<Div> {
         let palette = self.palette;
         self.button(id, label)
-            .h(px(44.0))
+            .h(px(32.0))
             .border_1()
             .border_color(palette.line)
             .tab_index(0)

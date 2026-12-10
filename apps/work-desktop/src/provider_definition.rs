@@ -2362,6 +2362,7 @@ mod tests {
             unconfirmed_definition: Some(Box::new(draft)),
             needs_refresh: true,
             catalog: Some(Ok(ProviderCatalog {
+                defaults: None,
                 revision: "latest".into(),
                 providers: vec![ProviderEntry {
                     id: original.id.clone(),

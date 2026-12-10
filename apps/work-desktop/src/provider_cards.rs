@@ -5,7 +5,8 @@ use gpui::{
     prelude::*, px,
 };
 use work_core::api::{
-    CredentialLocation, ProviderApi, ProviderEntry, ProviderModel, StoredCredential,
+    CredentialLocation, ProviderAction, ProviderApi, ProviderDefaults, ProviderEntry,
+    ProviderModel, StoredCredential,
 };
 
 use super::{CredentialChange, Panel, Shell, quick_setup};
@@ -358,14 +359,21 @@ impl Shell {
                 self.navigation_tooltip(row, self.tr("管理供应商", "Manage Provider")),
                 cx,
             ))
-            .when(!query.is_empty(), |row| {
-                row.child(
-                    div()
-                        .px_3()
-                        .pb_2()
-                        .child(self.provider_models(provider, query, cx)),
-                )
-            })
+            .when(
+                !self.provider_settings.editing()
+                    && provider
+                        .definition
+                        .as_ref()
+                        .is_some_and(|d| !d.models.is_empty()),
+                |row| {
+                    row.child(
+                        div()
+                            .px_3()
+                            .pb_2()
+                            .child(self.provider_models(provider, query, cx)),
+                    )
+                },
+            )
     }
 
     pub(super) fn provider_credential_status(&self, provider: &ProviderEntry) -> Div {
@@ -521,6 +529,32 @@ impl Shell {
             )
     }
 
+    pub(super) fn provider_defaults(&self, defaults: &ProviderDefaults) -> Div {
+        let model = match (&defaults.provider, &defaults.model) {
+            (Some(provider), Some(model)) => format!("{provider} · {model}"),
+            (_, Some(model)) => model.clone(),
+            _ => self.tr("自动", "Auto").to_owned(),
+        };
+        div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                self.text(
+                    self.tr("全局默认模型", "Global default model"),
+                    13.0,
+                    self.palette.muted,
+                )
+                .flex_none(),
+            )
+            .child(
+                self.text(model, 14.0, self.palette.text)
+                    .min_w_0()
+                    .truncate(),
+            )
+    }
+
     pub(super) fn provider_models(
         &self,
         provider: &ProviderEntry,
@@ -544,7 +578,22 @@ impl Shell {
             .flat_map(|definition| definition.models.iter().enumerate())
             .filter(|(_, model)| matches_model(model, query))
             .collect();
-        models.sort_by_key(|(_, model)| Some(model.id.as_str()) != current_model);
+        let defaults = self
+            .provider_settings
+            .catalog
+            .as_ref()
+            .and_then(|c| c.as_ref().ok())
+            .and_then(|c| c.defaults.as_ref());
+        let writable = self.provider_settings.writable_catalog().is_some();
+        let default_model = defaults
+            .filter(|d| d.provider.as_deref() == Some(&provider.id))
+            .and_then(|d| d.model.as_deref());
+        models.sort_by_key(|(_, model)| {
+            (
+                Some(model.id.as_str()) != default_model,
+                Some(model.id.as_str()) != current_model,
+            )
+        });
         let count = models.len();
         let limit = self
             .provider_settings
@@ -584,6 +633,8 @@ impl Shell {
             })
             .children(models.into_iter().take(limit).map(|(index, model)| {
                 let copy_id = model.id.clone();
+                let has_name = !model.name.trim().is_empty() && model.name != model.id;
+                let title = if has_name { &model.name } else { &model.id };
                 let mut metadata = Vec::new();
                 if model.reasoning {
                     metadata.push(self.tr("支持推理", "Reasoning").to_owned());
@@ -606,23 +657,60 @@ impl Shell {
                             .flex_1()
                             .min_w(px(120.0))
                             .child(
-                                self.text(model.id.clone(), 13.0, palette.text)
-                                    .font_family(crate::shell::rich_text::CODE_FONT)
+                                self.text(title.clone(), 14.0, palette.text)
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .truncate(),
                             )
-                            .when(
-                                !model.name.trim().is_empty() && model.name != model.id,
-                                |row| {
-                                    row.child(
-                                        self.text(model.name.clone(), 12.0, palette.muted)
-                                            .truncate(),
-                                    )
-                                },
-                            )
+                            .when(has_name, |row| {
+                                row.child(
+                                    self.text(model.id.clone(), 12.0, palette.muted).truncate(),
+                                )
+                            })
                             .when(!metadata.is_empty(), |row| {
                                 row.child(self.text(metadata.join(" · "), 11.0, palette.muted))
                             }),
                     )
+                    .when_some(defaults, |row, _| {
+                        if default_model == Some(&model.id) {
+                            return row.child(self.text(
+                                self.tr("全局默认", "Global default"),
+                                12.0,
+                                palette.success,
+                            ));
+                        }
+                        let provider_id = provider.id.clone();
+                        let model_id = model.id.clone();
+                        row.child(
+                            self.setting_choice(
+                                SharedString::from(format!("default-model-{provider_id}-{index}")),
+                                self.tr("设为默认", "Set as default"),
+                                false,
+                            )
+                            .h(px(28.0))
+                            .px_2()
+                            .when(writable, |button| {
+                                button.on_click(cx.listener(move |shell, _, window, cx| {
+                                    let id = provider_id.clone();
+                                    let model = model_id.clone();
+                                    shell.write_provider_settings(
+                                        ProviderAction::SetDefaultModel {
+                                            id: id.clone(),
+                                            model: model.clone(),
+                                        },
+                                        move |catalog| {
+                                            catalog.defaults.as_ref().is_some_and(|d| {
+                                                d.provider.as_ref() == Some(&id)
+                                                    && d.model.as_ref() == Some(&model)
+                                            })
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }))
+                            })
+                            .when(!writable, |button| button.opacity(0.55).tab_stop(false)),
+                        )
+                    })
                     .when(Some(model.id.as_str()) == current_model, |row| {
                         row.child(self.text(
                             self.tr("本会话", "This Session"),
@@ -631,24 +719,17 @@ impl Shell {
                         ))
                     })
                     .child(
-                        self.navigation_tooltip(
-                            self.setting_choice(
-                                SharedString::from(format!(
-                                    "copy-provider-model-{}-{index}",
-                                    provider.id
-                                )),
-                                self.tr("复制 ID", "Copy ID"),
-                                false,
-                            )
-                            .on_click(cx.listener(
-                                move |_, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        copy_id.clone(),
-                                    ))
-                                },
+                        self.provider_icon_action(
+                            SharedString::from(format!(
+                                "copy-provider-model-{}-{index}",
+                                provider.id
                             )),
-                            model.id.clone(),
-                        ),
+                            "copy",
+                            format!("{} · {}", self.tr("复制模型 ID", "Copy model ID"), model.id),
+                        )
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy_id.clone()));
+                        })),
                     );
                 self.provider_focus_region(
                     SharedString::from(format!("provider-model-region-{}-{index}", provider.id)),

@@ -1,6 +1,6 @@
 //! Model switching for the currently opened session.
 
-use gpui::{ClipboardItem, Context, Div, FontWeight, Task, div, prelude::*, px};
+use gpui::{ClipboardItem, Context, Div, Task, div, prelude::*, px};
 use work_viewmodel::config_requests::ConfigField;
 
 use super::Shell;
@@ -42,31 +42,21 @@ impl Switch {
 impl Shell {
     pub(super) fn provider_session_settings(&self, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
-        let section = div()
-            .min_w_0()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(palette.line)
-            .bg(palette.subtle)
-            .p_4()
-            .child(
-                self.text(
-                    self.tr("当前会话模型", "Current Session Model"),
-                    15.0,
-                    palette.text,
-                )
-                .font_weight(FontWeight::SEMIBOLD),
-            );
-        if self.session.is_none() {
-            return section.child(self.text(
-                self.tr("没有打开的会话。", "No session is open."),
+        let section = div().min_w_0().flex().flex_col().gap_1();
+        let heading = self
+            .text(
+                self.tr("当前会话模型", "Current session model"),
                 13.0,
                 palette.muted,
-            ));
+            )
+            .flex_none();
+        let row = div().min_w_0().flex().items_center().gap_2().child(heading);
+        if self.session.is_none() {
+            return section.child(row.child(self.text(
+                self.tr("未打开会话", "No open session"),
+                13.0,
+                palette.muted,
+            )));
         }
 
         let controls = self.session_controls();
@@ -77,25 +67,18 @@ impl Shell {
             .switching
             .menu(revision)
             .filter(|_| can_choose_model);
-        let observed = self.composer_config.displayed_observation();
+        let observed = self.composer_config.observed.as_ref();
         let provider = observed
             .and_then(|observed| observed.runtime.provider.as_deref())
             .filter(|provider| !provider.trim().is_empty());
         let model = observed
             .and_then(|observed| observed.runtime.model_id.as_deref())
             .filter(|model| !model.trim().is_empty());
-        let status = match observed {
-            Some(_)
-                if self.composer_config.observed.is_some()
-                    && provider.is_some()
-                    && model.is_some() =>
-            {
-                self.tr("会话模型已读取", "Session model read")
-            }
-            _ if self.composer_config.observing() => {
-                self.tr("正在读取会话模型…", "Reading session model…")
-            }
-            _ => self.tr("会话模型待核对", "Session model needs checking"),
+        let label = match (provider, model) {
+            (Some(provider), Some(model)) => format!("{provider} · {model}"),
+            (_, Some(model)) => model.to_owned(),
+            _ if self.composer_config.observing() => self.tr("读取中…", "Reading…").to_owned(),
+            _ => self.tr("待核对", "Unconfirmed").to_owned(),
         };
         let reload = self.provider_settings.reload_status;
         let notice = self.config_notice().or_else(|| {
@@ -108,148 +91,71 @@ impl Shell {
                 None
             }
         });
-        section
-            .child(self.provider_focus_region(
-                "provider-session-summary-focus",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(self.text(self.tr("服务商", "Provider"), 12.0, palette.muted).w(px(76.0)).flex_none())
-                            .child(
-                                self.text(
-                                    provider.unwrap_or_else(|| self.tr("尚未读取", "Not read yet")).to_owned(),
-                                    14.0,
-                                    palette.text,
-                                )
-                                .min_w_0()
-                                .truncate(),
-                            ),
+        let model_value = div()
+            .flex_1()
+            .min_w_0()
+            .id("copy-provider-session-model")
+            .child(self.text(label.clone(), 14.0, palette.text).truncate())
+            .when_some(model, |value, model| {
+                let model = model.to_owned();
+                let copy = value.cursor_pointer().tab_index(0).on_click(cx.listener(
+                    move |_, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(model.clone()));
+                    },
+                ));
+                self.navigation_tooltip(
+                    copy,
+                    format!("{} · {label}", self.tr("复制模型 ID", "Copy model ID")),
+                )
+            });
+        let show_refresh =
+            (menu.is_some() || provider.is_none() || model.is_none() || !can_choose_model)
+                && !self.provider_settings.reloading()
+                && self.can_refresh_config();
+        let summary = row
+            .child(model_value)
+            .when(can_choose_model, |actions| {
+                let label = if menu.is_some() {
+                    self.tr("收起", "Close")
+                } else {
+                    self.tr("切换", "Switch")
+                };
+                actions.child(
+                    self.setting_choice("provider-session-model", label, menu.is_some())
+                        .h(px(28.0))
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.toggle_provider_session_models(revision, cx);
+                        })),
+                )
+            })
+            .when(show_refresh, |actions| {
+                actions.child(
+                    self.provider_icon_action(
+                        "refresh-provider-session",
+                        "refresh-cw",
+                        self.tr("重新读取会话模型", "Refresh session model"),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .child(self.text("Model ID", 12.0, palette.muted).w(px(76.0)).flex_none())
-                            .child(
-                                self.text(
-                                    model.unwrap_or_else(|| self.tr("尚未读取", "Not read yet")).to_owned(),
-                                    15.0,
-                                    palette.text,
-                                )
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .when_some(model, |row, model| {
-                                let model = model.to_owned();
-                                let full_model = model.clone();
-                                row.child(self.navigation_tooltip(
-                                    self.setting_choice(
-                                        "copy-provider-session-model",
-                                        self.tr("复制模型 ID", "Copy Model ID"),
-                                        false,
-                                    )
-                                    .flex_none()
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(model.clone()));
-                                    })),
-                                    full_model,
-                                ))
-                            }),
-                    ),
-                cx,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        self.text(status, 12.0, palette.muted)
-                            .px_2()
-                            .py_1()
-                            .rounded(px(6.0))
-                            .border_1()
-                            .border_color(palette.line),
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        if shell.composer_config.observation_revision() == revision
+                            && shell.can_refresh_config()
+                        {
+                            shell.observe_config(cx);
+                            cx.notify();
+                        }
+                    })),
+                )
+            })
+            .when(self.can_check_config(&controls), |actions| {
+                actions.child(
+                    self.setting_choice(
+                        "verify-provider-session-model",
+                        self.tr("核对会话配置", "Verify Session Configuration"),
+                        false,
                     )
-                    .child(self.text(
-                        self.tr("连接可用性需单独测试。", "Connection availability requires a separate test."),
-                        12.0,
-                        palette.muted,
-                    )),
-            )
-            .child(self.text(
-                self.tr(
-                    "切换仅影响本会话的后续消息；服务商配置需单独保存。",
-                    "Switching applies to future messages in this session. Provider settings are saved separately.",
-                ),
-                12.0,
-                palette.muted,
-            ))
-            .child(self.provider_focus_region(
-                "provider-session-actions-focus",
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .when(can_choose_model, |actions| {
-                        let label = if menu.is_some() {
-                            self.tr("关闭模型选项", "Close Model Options")
-                        } else {
-                            self.tr("切换模型", "Switch Model")
-                        };
-                        actions.child(
-                            self.setting_choice("provider-session-model", label, menu.is_some())
-                                .on_click(cx.listener(move |shell, _, _, cx| {
-                                    shell.toggle_provider_session_models(revision, cx);
-                                })),
-                        )
-                    })
-                    .when(!self.provider_settings.reloading() && self.can_refresh_config(), |actions| {
-                        actions.child(self.navigation_tooltip(
-                            self.setting_choice(
-                                "refresh-provider-session",
-                                self.tr("核对本会话模型", "Check Session Model"),
-                                false,
-                            )
-                            .on_click(cx.listener(
-                                move |shell, _, _, cx| {
-                                    if shell.composer_config.observation_revision() == revision
-                                        && shell.can_refresh_config()
-                                    {
-                                        shell.observe_config(cx);
-                                        cx.notify();
-                                    }
-                                },
-                            )),
-                            self.tr(
-                                "重新读取本会话实际使用的服务商和模型，不更改配置或刷新模型列表。",
-                                "Read this session's actual provider and model again without changing settings or refreshing model options.",
-                            ),
-                        ))
-                    })
-                    .when(self.can_check_config(&controls), |actions| {
-                        actions.child(
-                            self.setting_choice(
-                                "verify-provider-session-model",
-                                self.tr("核对会话配置", "Verify Session Configuration"),
-                                false,
-                            )
-                            .on_click(cx.listener(|shell, _, _, cx| shell.check_config(cx))),
-                        )
-                    }),
-                cx,
-            ))
+                    .on_click(cx.listener(|shell, _, _, cx| shell.check_config(cx))),
+                )
+            });
+        section.child(self.provider_focus_region("provider-session-summary-focus", summary, cx))
             .when_some(notice.filter(|_| !self.provider_settings.reloading()), |section, notice| {
                 section.child(self.text(notice.to_owned(), 13.0, palette.muted))
             })
@@ -365,10 +271,9 @@ impl Shell {
                         .flex_wrap()
                         .gap_2()
                         .child(
-                            self.setting_choice(
-                                "refresh-provider-session-model-options",
+                            self.provider_icon_action(
+                                "refresh-provider-session-model-options", "refresh-cw",
                                 self.tr("刷新模型选项", "Refresh Model Options"),
-                                false,
                             )
                             .on_click(cx.listener(move |shell, _, _, cx| {
                                 if shell.provider_settings.switching.menu(revision).is_some() {
@@ -380,7 +285,7 @@ impl Shell {
                             actions.child(self.navigation_tooltip(
                                 self.setting_choice(
                                     "reload-node-providers",
-                                    self.tr("重载节点空闲会话宿主", "Reload Idle Node Session Hosts"),
+                                    self.tr("重载空闲宿主", "Reload idle hosts"),
                                     false,
                                 )
                                 .on_click(cx.listener(move |shell, _, _, cx| {
@@ -395,14 +300,6 @@ impl Shell {
                     cx,
                 ))
             })
-            .child(self.text(
-                self.tr(
-                    "刷新模型选项只更新本会话的可选列表；重载会影响此节点的空闲会话宿主。",
-                    "Refreshing model options updates this session's list. Reloading affects idle session hosts across this node.",
-                ),
-                12.0,
-                palette.muted,
-            ))
             .when_some(status, |list, status| {
                 list.child(self.text(status.to_owned(), 13.0, palette.muted))
             })
@@ -449,9 +346,11 @@ impl Shell {
                                     .flex_none()
                                     .w_full()
                                     .justify_start()
+                                    .h(px(32.0))
+                                    .border_color(gpui::transparent_black())
                                     .child(
                                         self.text(label.clone(), 13.0, palette.text)
-                                            .min_w_0()
+                                            .flex_1().min_w_0()
                                             .truncate(),
                                     )
                                     .when(!selected, |row| {
@@ -462,7 +361,7 @@ impl Shell {
                                             );
                                         }))
                                     })
-                                    .when(selected, |row| row.cursor_default());
+                                    .when(selected, |row| row.cursor_default().child(crate::icons::icon("check", 14.0, palette.text)));
                                 Some(self.provider_focus_region(
                                     ("provider-session-option-focus", index),
                                     self.navigation_tooltip(row, label),

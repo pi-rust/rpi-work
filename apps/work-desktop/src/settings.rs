@@ -408,7 +408,7 @@ impl Section {
                     id: "settings-configuration",
                     glyph: "code-xml",
                     labels: ("模型", "Models"),
-                    terms: "配置 configuration 供应商管理 服务商管理 模型 API 密钥 Base URL provider management key",
+                    terms: "配置 configuration 供应商管理 服务商管理 模型 默认 全局 API 密钥 Base URL provider management key model default",
                 },
                 SectionLink {
                     section: Self::Shortcuts,

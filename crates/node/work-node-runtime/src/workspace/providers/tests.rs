@@ -86,6 +86,50 @@ fn remembers_default_thinking_in_native_settings() {
 }
 
 #[test]
+fn saved_model_default_preserves_native_settings_and_confirms_on_readback() {
+    let temp = tempdir();
+    let s = store(temp.path());
+    let definition = def();
+    let provider = definition.id.clone();
+    let model = definition.models[0].id.clone();
+    change(&s, ProviderAction::Upsert { definition }).unwrap();
+    let path = s.root().unwrap().join("settings.json");
+    std::fs::write(&path, r#"{"theme":"dark"}"#).unwrap();
+    let previous = snapshot(&s).unwrap().revision;
+    let set_model = |model: &str| ProviderAction::SetDefaultModel {
+        id: provider.clone(),
+        model: model.into(),
+    };
+    assert!(change(&s, set_model("not-saved")).is_err());
+    assert!(!change(&s, set_model(&model)).unwrap().requires_restart);
+    assert!(
+        mutate(
+            &s,
+            &ProviderMutation {
+                expected_revision: previous,
+                action: set_model(&model)
+            }
+        )
+        .is_err()
+    );
+    s.save_default_thinking("high").unwrap();
+    change(&s, set_model(&model)).unwrap();
+    assert_eq!(
+        raw(&s, "settings.json"),
+        json!({"theme":"dark","defaultProvider":provider,"defaultModel":model,"defaultThinkingLevel":"high"})
+    );
+    let reopened = catalog(&snapshot(&store(temp.path())).unwrap())
+        .defaults
+        .unwrap();
+    assert_eq!(reopened.provider.as_ref(), Some(&provider));
+    assert_eq!(reopened.model.as_ref(), Some(&model));
+    std::fs::write(&path, "{ malformed").unwrap();
+    assert!(catalog(&snapshot(&s).unwrap()).defaults.is_none());
+    assert!(change(&s, set_model(&model)).is_err());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "{ malformed");
+}
+
+#[test]
 fn read_is_lazy_and_crud_is_native_single_file_cas() {
     let temp = tempdir();
     let s = store(temp.path());

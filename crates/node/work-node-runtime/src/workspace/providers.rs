@@ -15,7 +15,8 @@ use std::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use work_node_api::api::{
     CredentialLocation, NativeReleaseBlock, NativeReleaseReport, ProviderAction, ProviderCatalog,
-    ProviderDefinition, ProviderEntry, ProviderMutation, ProviderReceipt, StoredCredential,
+    ProviderDefaults, ProviderDefinition, ProviderEntry, ProviderMutation, ProviderReceipt,
+    StoredCredential,
 };
 
 mod probe;
@@ -217,6 +218,7 @@ fn document(bytes: Option<&[u8]>) -> Result<Value, WorkspaceError> {
 struct Snapshot {
     models: Value,
     auth: Value,
+    defaults: Option<ProviderDefaults>,
     revision: String,
 }
 fn snapshot(store: &Store) -> Result<Snapshot, WorkspaceError> {
@@ -234,6 +236,22 @@ fn snapshot(store: &Store) -> Result<Snapshot, WorkspaceError> {
     }
     let mut h = Sha256::new();
     h.update(store.salt);
+    let defaults = read(root, "settings.json")
+        .and_then(|bytes| document(bytes.as_deref()))
+        .ok()
+        .map(|settings| {
+            let field = |key: &str| {
+                settings[key]
+                    .as_str()
+                    .filter(|value| text_ok(value, 200))
+                    .map(str::to_owned)
+            };
+            ProviderDefaults {
+                provider: field("defaultProvider"),
+                model: field("defaultModel"),
+            }
+        });
+    h.update(serde_json::to_vec(&defaults).map_err(|_| storage())?);
     for bytes in [&model_bytes, &auth_bytes] {
         h.update([u8::from(bytes.is_some())]);
         h.update(
@@ -249,6 +267,7 @@ fn snapshot(store: &Store) -> Result<Snapshot, WorkspaceError> {
     Ok(Snapshot {
         models,
         auth,
+        defaults,
         revision: format!("{:x}", h.finalize()),
     })
 }
@@ -387,6 +406,7 @@ fn catalog(s: &Snapshot) -> ProviderCatalog {
         .collect();
     ProviderCatalog {
         revision: s.revision.clone(),
+        defaults: s.defaults.clone(),
         providers,
     }
 }
@@ -462,6 +482,13 @@ fn validate_key(id: &str, key: &str) -> Result<(), WorkspaceError> {
 }
 fn check_action(action: &ProviderAction) -> Result<(), WorkspaceError> {
     match action {
+        ProviderAction::SetDefaultModel { id, model } => {
+            if id_ok(id) && !model.is_empty() && text_ok(model, 200) {
+                Ok(())
+            } else {
+                Err(invalid("invalid provider or model"))
+            }
+        }
         ProviderAction::Upsert { definition } => validate(definition),
         ProviderAction::UpsertWithKey { definition, key } => {
             validate(definition)?;
@@ -577,7 +604,30 @@ fn mutate(store: &Store, request: &ProviderMutation) -> Result<ProviderReceipt, 
     }
     let mut models = before.models.clone();
     let mut auth = before.auth.clone();
-    let name = match &request.action {
+    let (name, value) = match &request.action {
+        ProviderAction::SetDefaultModel { id, model } => {
+            let root = store.root()?;
+            let bytes = read(root, "settings.json")?;
+            let mut settings = document(bytes.as_deref())?;
+            let saved = project_definition(id, &before.models["providers"][id]);
+            if !saved.is_some_and(|def| def.models.iter().any(|m| m.id == *model)) {
+                return Err(invalid("select a model from the saved provider definition"));
+            }
+            settings["defaultProvider"] = json!(id);
+            settings["defaultModel"] = json!(model);
+            write_document(root, "settings.json", &settings, || {
+                if read(root, "settings.json")? != bytes
+                    || snapshot(store)?.revision != before.revision
+                {
+                    return Err(conflict("native configuration changed while saving"));
+                }
+                Ok(())
+            })?;
+            return Ok(ProviderReceipt {
+                catalog: catalog(&snapshot(store)?),
+                requires_restart: false,
+            });
+        }
         ProviderAction::Upsert { definition }
         | ProviderAction::UpsertWithKey { definition, .. } => {
             if models.get("providers").is_none() {
@@ -600,24 +650,24 @@ fn mutate(store: &Store, request: &ProviderMutation) -> Result<ProviderReceipt, 
                 merged["apiKey"] = json!(literal(key));
             }
             providers.insert(definition.id.clone(), merged);
-            "models.json"
+            ("models.json", &models)
         }
         ProviderAction::RemoveConfig { id } => {
             if let Some(p) = models.get_mut("providers").and_then(Value::as_object_mut) {
                 p.remove(id);
             }
-            "models.json"
+            ("models.json", &models)
         }
         ProviderAction::SetKey { id, key } => {
             auth[id] = json!({"type":"api_key","key":literal(key)});
-            "auth.json"
+            ("auth.json", &auth)
         }
         ProviderAction::ClearCredential {
             id,
             location: CredentialLocation::Stored,
         } => {
             auth.as_object_mut().expect("auth object").remove(id);
-            "auth.json"
+            ("auth.json", &auth)
         }
         ProviderAction::ClearCredential {
             id,
@@ -630,19 +680,10 @@ fn mutate(store: &Store, request: &ProviderMutation) -> Result<ProviderReceipt, 
             {
                 p.remove("apiKey");
             }
-            "models.json"
+            ("models.json", &models)
         }
     };
-    write_one(
-        store,
-        &before,
-        name,
-        if name == "models.json" {
-            &models
-        } else {
-            &auth
-        },
-    )?;
+    write_one(store, &before, name, value)?;
     let after = snapshot(store)?;
     Ok(ProviderReceipt {
         catalog: catalog(&after),
