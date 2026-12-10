@@ -243,7 +243,8 @@ pub(super) fn render(shell: &Shell, output: ToolOutput<'_>, cx: &Context<Shell>)
                     path,
                     line: location.line,
                 },
-                || None,
+                None,
+                None,
                 cx,
             )
         });

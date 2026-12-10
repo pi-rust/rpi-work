@@ -1,7 +1,10 @@
 //! Read-only previews owned by the workbench that opened the attachment.
 use super::{OpenAttachment, PreviewContent, PreviewFiles, Shell, action};
 use crate::shell::{Overlay, desktop_plugins, project_files::Tab};
-use gpui::{AnyElement, Context, Div, ObjectFit, Window, div, img, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Div, FocusHandle, ObjectFit, WeakFocusHandle, Window, div, img,
+    prelude::*, px,
+};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -14,12 +17,14 @@ pub(in crate::shell) struct Panel {
     current: Option<Item>,
     revision: u64,
     return_to: ReturnTo,
+    pub(super) preview_link_focus: Option<(String, FocusHandle)>,
 }
 
 #[derive(Default)]
 struct ReturnTo {
     tab: Tab,
     plugin: Option<(desktop_plugins::Surface, bool)>,
+    focus: Option<WeakFocusHandle>,
     visible: bool,
     immersive: bool,
     immersive_overlay: Option<Overlay>,
@@ -86,6 +91,7 @@ impl Shell {
     pub(in crate::shell) fn clear_attachment_preview(&mut self) {
         self.attachment_panel.current = None;
         self.attachment_panel.return_to = ReturnTo::default();
+        self.attachment_panel.preview_link_focus = None;
         if self.files.tab == Tab::Attachment {
             self.files.tab = Tab::Files;
         }
@@ -98,6 +104,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> u64 {
+        if self.files.tab != Tab::Attachment || !self.inspector_focus.contains_focused(window, cx) {
+            self.attachment_panel.return_to.focus =
+                window.focused(cx).map(|focus| focus.downgrade());
+        }
         let revision = self.attachment_panel.begin(label, content);
         self.select_attachment_preview(window, cx);
         revision
@@ -132,6 +142,23 @@ impl Shell {
         cx.notify();
     }
 
+    pub(in crate::shell) fn dismiss_focused_attachment_preview(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.files.tab != Tab::Attachment
+            || self.attachment_panel.current.is_none()
+            || self.plugin_ui.inspector.is_some()
+            || !(self.desktop_inspector_open() || self.overlay == Some(Overlay::Inspector))
+            || !self.inspector_focus.contains_focused(window, cx)
+        {
+            return false;
+        }
+        self.close_attachment_preview(window, cx);
+        true
+    }
+
     fn close_attachment_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let origin = std::mem::take(&mut self.attachment_panel.return_to);
         let tab = match origin.tab {
@@ -152,6 +179,12 @@ impl Shell {
         if origin.immersive {
             self.toggle_immersive(window, cx);
             self.immersive_overlay = origin.immersive_overlay;
+        }
+        if let Some(focus) = origin.focus.and_then(|focus| focus.upgrade())
+            && (self.overlay != Some(Overlay::Inspector)
+                || self.inspector_focus.contains(&focus, window))
+        {
+            focus.focus(window);
         }
         cx.notify();
     }
@@ -244,7 +277,8 @@ impl Shell {
                             path: item.label.clone(),
                             line: None,
                         },
-                        || None,
+                        None,
+                        None,
                         cx,
                     ))
                 })

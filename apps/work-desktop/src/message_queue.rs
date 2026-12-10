@@ -40,7 +40,7 @@ use crate::{
 
 #[derive(Clone, Copy)]
 enum RowAction {
-    Send,
+    Send { next_turn: bool },
     Edit,
     Remove,
 }
@@ -48,11 +48,10 @@ enum RowAction {
 impl RowAction {
     fn appearance(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Send => (
-                "play",
-                "立即发送\n当前轮结束后优先发送",
-                "Send now\nSend first when the current turn ends",
-            ),
+            Self::Send { next_turn: true } => {
+                ("play", "下一轮优先发送", "Send first on the next turn")
+            }
+            Self::Send { next_turn: false } => ("play", "发送", "Send"),
             Self::Edit => ("pencil", "撤回编辑", "Withdraw and edit"),
             Self::Remove => ("x", "移除排队消息", "Remove queued message"),
         }
@@ -799,7 +798,7 @@ impl Shell {
         if self.session != Some(index) {
             return;
         }
-        if matches!(action, RowAction::Send) {
+        if matches!(action, RowAction::Send { .. }) {
             if self.queue.prioritize(index, id) {
                 self.queue.clear_notice(index);
                 self.send_deferred_prompt(cx);
@@ -870,7 +869,7 @@ impl Shell {
         };
         let purpose = match action {
             RowAction::Remove => Cancellation::Remove,
-            RowAction::Edit | RowAction::Send => {
+            RowAction::Edit | RowAction::Send { .. } => {
                 let Some(message) = QueuedMessage::from_node(item) else {
                     return;
                 };
@@ -1261,6 +1260,7 @@ impl Shell {
         &self,
         index: usize,
         entry: &DeferredPrompt,
+        controls: &SessionControls,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let palette = self.palette;
@@ -1314,7 +1314,9 @@ impl Shell {
                     .child(self.queue_row_button(
                         index,
                         target.clone(),
-                        RowAction::Send,
+                        RowAction::Send {
+                            next_turn: controls.busy,
+                        },
                         available,
                         feedback,
                         cx,
@@ -1523,7 +1525,7 @@ impl Shell {
                                 .into_iter()
                                 .flatten()
                                 .filter(|entry| entry.priority)
-                                .map(|entry| self.deferred_queue_row(index, entry, cx)),
+                                .map(|entry| self.deferred_queue_row(index, entry, controls, cx)),
                         )
                         .children(
                             snapshot
@@ -1583,7 +1585,9 @@ impl Shell {
                                                 .child(self.queue_row_button(
                                                     index,
                                                     entry.clone(),
-                                                    RowAction::Send,
+                                                    RowAction::Send {
+                                                        next_turn: controls.busy,
+                                                    },
                                                     editable,
                                                     feedback,
                                                     cx,
@@ -1612,7 +1616,7 @@ impl Shell {
                                 .into_iter()
                                 .flatten()
                                 .filter(|entry| !entry.priority)
-                                .map(|entry| self.deferred_queue_row(index, entry, cx)),
+                                .map(|entry| self.deferred_queue_row(index, entry, controls, cx)),
                         ),
                 )
             })

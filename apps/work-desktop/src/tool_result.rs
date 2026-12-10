@@ -7,9 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use work_viewmodel::conversation::{markdown, tool_display, transcript_view::ToolView};
 
-use super::{
-    Shell, codemode_output, message_attachments, tool_files::CapturedFile, tool_preview::ToolDiff,
-};
+use super::{Shell, codemode_output, message_attachments, tool_preview::ToolDiff};
 
 #[path = "tool_search_result.rs"]
 mod search;
@@ -207,35 +205,10 @@ impl<'a> ToolResult<'a> {
         }
     }
 
-    pub(super) fn captured_file(
-        &self,
-        block: &ToolView,
-        history: &[Value],
-    ) -> Option<CapturedFile> {
-        if block.status != "completed" {
-            return None;
-        }
-        if !self.image_result {
-            return Some(CapturedFile::Text(self.text.to_string()));
-        }
-        self.live_images
-            .iter()
-            .chain(
-                block
-                    .attachments
-                    .iter()
-                    .filter_map(|reference| reference.get(history)),
-            )
-            .filter(|image| work_core::api::events::has_image_content(image))
-            .find_map(|image| {
-                let mime = image["mimeType"]
-                    .as_str()
-                    .or_else(|| image["mediaType"].as_str())?;
-                Some(CapturedFile::Image {
-                    mime: mime.to_owned(),
-                    data: image["data"].as_str()?.to_owned(),
-                })
-            })
+    pub(super) fn captured_text(&self, block: &ToolView) -> Option<&str> {
+        // Structured files already have their own preview action in the result.
+        (block.status == "completed" && !self.image_result && block.attachments.is_empty())
+            .then_some(self.text.as_ref())
     }
 
     pub(super) fn prefers_open(&self) -> bool {

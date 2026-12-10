@@ -8,8 +8,8 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::{
-    App, Context, Div, FontWeight, Global, ObjectFit, RenderImage, RenderOnce, SharedString, Task,
-    Window, div, img, prelude::*, px,
+    App, Context, Div, FontWeight, Global, ObjectFit, RenderImage, RenderOnce, SharedString,
+    Stateful, Task, Window, div, img, prelude::*, px,
 };
 use image::{ImageDecoder, ImageFormat, ImageReader};
 use rpi_extcore::prompt::PromptBlock;
@@ -490,6 +490,57 @@ fn owner(window: &Window, cx: &App) -> Option<gpui::Entity<Shell>> {
         .and_then(|root| crate::workbench(root.read(cx)))
 }
 
+#[derive(IntoElement)]
+pub(super) struct PreviewLink<F>
+where
+    F: Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
+{
+    pub(super) button: Stateful<Div>,
+    pub(super) keyboard: bool,
+    pub(super) open: F,
+}
+
+impl<F> RenderOnce for PreviewLink<F>
+where
+    F: Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
+{
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let key = window.with_global_id("preview-link-focus".into(), |id, _| id.to_string());
+        // Full screen unmounts the conversation. Reuse the handle of the
+        // preview's opener when its row is mounted again.
+        let remembered = owner(window, cx).and_then(|shell| {
+            let (source, focus) = shell
+                .read(cx)
+                .attachment_panel
+                .preview_link_focus
+                .as_ref()?;
+            (source == &key).then(|| focus.clone())
+        });
+        let focus = remembered
+            .unwrap_or_else(|| {
+                window
+                    .use_keyed_state("preview-link-focus", cx, |_, cx| cx.focus_handle())
+                    .read(cx)
+                    .clone()
+            })
+            .tab_index(0)
+            .tab_stop(self.keyboard);
+        self.button
+            .track_focus(&focus)
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                if let Some(shell) = owner(window, cx) {
+                    shell.update(cx, |shell, cx| {
+                        shell.attachment_panel.preview_link_focus =
+                            Some((key.clone(), focus.clone()));
+                        focus.focus(window);
+                        (self.open)(shell, window, cx);
+                    });
+                }
+            })
+    }
+}
+
 fn preview_bytes(bytes: &[u8], path: Option<PathBuf>) -> PreviewContent {
     if let Some(format) = image::guess_format(bytes).ok().filter(|format| {
         matches!(
@@ -585,6 +636,7 @@ struct BlockCard {
     tool_result: bool,
     max_width: f32,
     image_name: Option<SharedString>,
+    snapshot_label: Option<&'static str>,
 }
 
 impl RenderOnce for BlockCard {
@@ -657,37 +709,31 @@ impl RenderOnce for BlockCard {
                         .w_full()
                         .h(px(height.min(width / aspect)))
                         .object_fit(ObjectFit::Contain);
-                    let open = {
-                        let title = label.to_owned();
-                        let image = image.clone();
-                        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-                            if let Some(shell) = owner(window, cx) {
-                                shell.update(cx, |shell, cx| {
-                                    shell.show_attachment(
-                                        title.clone(),
-                                        OpenAttachment::Preview(PreviewContent::Image(
-                                            image.clone(),
-                                        )),
-                                        window,
-                                        cx,
-                                    )
-                                });
-                            }
-                        }
-                    };
-                    div()
-                        .id("attachment-image")
-                        .w(px(width))
-                        .max_w_full()
-                        .rounded(px(8.0))
-                        .overflow_hidden()
-                        .cursor_pointer()
-                        .tab_index(0)
-                        .tab_stop(self.keyboard)
-                        .focus(|image| image.shadow_md())
-                        .on_click(open)
-                        .child(picture)
-                        .into_any_element()
+                    let title = label.to_owned();
+                    let image = image.clone();
+                    PreviewLink {
+                        button: div()
+                            .id("attachment-image")
+                            .w(px(width))
+                            .max_w_full()
+                            .rounded(px(8.0))
+                            .overflow_hidden()
+                            .cursor_pointer()
+                            .focus(|image| image.shadow_md())
+                            .child(picture),
+                        keyboard: self.keyboard,
+                        open: move |shell: &mut Shell,
+                                    window: &mut Window,
+                                    cx: &mut Context<Shell>| {
+                            shell.show_attachment(
+                                title.clone(),
+                                OpenAttachment::Preview(PreviewContent::Image(image.clone())),
+                                window,
+                                cx,
+                            );
+                        },
+                    }
+                    .into_any_element()
                 }
             };
         }
@@ -699,7 +745,18 @@ impl RenderOnce for BlockCard {
                 .into_any_element();
         }
         if let Some(url) = url {
-            return link_card(kind, label, url, palette, self.keyboard, false).into_any_element();
+            let caption = self
+                .snapshot_label
+                .map(|prefix| format!("{prefix} · {label}"));
+            return link_card(
+                kind,
+                caption.as_deref().unwrap_or(label),
+                url,
+                palette,
+                self.keyboard,
+                false,
+            )
+            .into_any_element();
         }
         self.card(kind, label, "没有可用的附件内容")
             .into_any_element()
@@ -721,20 +778,17 @@ impl BlockCard {
         let relative_path = relative_path.to_owned();
         let system = system_preview_extension(label, "", kind).is_some();
         let title = label.to_owned();
-        div().min_w_0().child(
-            file_open_button("project-attachment", kind, label, palette, self.keyboard)
-                .on_click(move |_, window, cx| {
-                    let root = root.clone();
-                    let relative_path = relative_path.clone();
-                    if let Some(shell) = owner(window, cx) {
-                        shell.update(cx, |shell, cx| {
-                            shell.load_attachment(title.clone(), window, cx, move || {
-                                staged_preview(&root, &relative_path, system)
-                            })
-                        });
-                    }
-                }),
-        )
+        div().min_w_0().child(PreviewLink {
+            button: file_open_button("project-attachment", kind, label, palette, self.keyboard),
+            keyboard: self.keyboard,
+            open: move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                let root = root.clone();
+                let relative_path = relative_path.clone();
+                shell.load_attachment(title.clone(), window, cx, move || {
+                    staged_preview(&root, &relative_path, system)
+                });
+            },
+        })
     }
 
     fn inline_file(
@@ -753,26 +807,33 @@ impl BlockCard {
         let state = window.use_state(cx, |_, _| FileState::default());
         let current = state.read(cx);
         let preview = {
+            let caption = self
+                .snapshot_label
+                .map(|prefix| format!("{prefix} · {label}"));
             let source = self.source.clone();
             let filename = label.to_owned();
             let system = system_preview_extension(label, mime, kind);
             let is_text = text.is_some();
-            file_open_button("file-preview", kind, label, palette, self.keyboard)
-                .on_click(move |_, window, cx| {
-                    let Some(shell) = owner(window, cx) else {
-                        return;
-                    };
-                    shell.update(cx, |shell, cx| {
-                        if let Some(text) = is_text.then(|| source.text()).flatten() {
-                            shell.preview_tool_text(&filename, text, window, cx);
-                        } else {
-                            let (source, system) = (source.clone(), system.clone());
-                            shell.load_attachment(filename.clone(), window, cx, move || {
-                                encoded_preview(&source, system.as_deref())
-                            });
-                        }
-                    });
-                })
+            PreviewLink {
+                button: file_open_button(
+                    "file-preview",
+                    kind,
+                    caption.as_deref().unwrap_or(label),
+                    palette,
+                    self.keyboard,
+                ),
+                keyboard: self.keyboard,
+                open: move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                    if let Some(text) = is_text.then(|| source.text()).flatten() {
+                        shell.preview_tool_text(&filename, text, window, cx);
+                    } else {
+                        let (source, system) = (source.clone(), system.clone());
+                        shell.load_attachment(filename.clone(), window, cx, move || {
+                            encoded_preview(&source, system.as_deref())
+                        });
+                    }
+                },
+            }
         };
         let mut suggested = if label == kind.label(label) {
             "attachment".to_owned()
@@ -855,7 +916,15 @@ impl BlockCard {
             .min_w_0()
             .flex()
             .flex_col()
-            .child(div().flex().items_center().min_w_0().gap_2().child(preview).child(save))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .gap_2()
+                    .child(preview)
+                    .child(save),
+            )
             .when_some(file_status, |card, status| {
                 card.child(
                     div()
@@ -1127,6 +1196,7 @@ impl Shell {
         attachments: &[ContentRef],
         live_images: Vec<Value>,
         image_path: Option<&str>,
+        snapshot_label: Option<&'static str>,
         max_width: f32,
     ) -> Div {
         let fallback = image_path
@@ -1137,7 +1207,7 @@ impl Shell {
             history,
             attachments,
             max_width,
-            Some((live_images, fallback)),
+            Some((live_images, fallback, snapshot_label)),
         )
     }
 
@@ -1146,11 +1216,11 @@ impl Shell {
         history: &Arc<Vec<Value>>,
         attachments: &[ContentRef],
         max_width: f32,
-        tool: Option<(Vec<Value>, Option<SharedString>)>,
+        tool: Option<(Vec<Value>, Option<SharedString>, Option<&'static str>)>,
     ) -> Div {
         let palette = self.palette;
         let tool_result = tool.is_some();
-        let (images, image_name) = tool.unwrap_or_default();
+        let (images, image_name, snapshot_label) = tool.unwrap_or_default();
         let keyboard = self.navigation_keyboard_enabled() && self.overlay.is_none();
         let project = self
             .node
@@ -1193,6 +1263,7 @@ impl Shell {
                                 tool_result,
                                 max_width,
                                 image_name: image_name.clone(),
+                                snapshot_label,
                             })
                     }),
             )

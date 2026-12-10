@@ -1,16 +1,11 @@
 //! File locations presented by tool cards. Open project files through the node.
 
-use gpui::{Context, Div, Stateful, div, prelude::*, px};
+use gpui::{Context, Div, Window, div, prelude::*, px};
 use serde_json::Value;
 use work_viewmodel::conversation::tool_display;
 
-use super::Shell;
+use super::{Shell, message_attachments::PreviewLink};
 use crate::icons::icon;
-
-pub(super) enum CapturedFile {
-    Text(String),
-    Image { mime: String, data: String },
-}
 
 pub(super) struct FileLocation {
     pub(super) path: String,
@@ -18,6 +13,11 @@ pub(super) struct FileLocation {
 }
 
 impl FileLocation {
+    pub(super) fn label(&self) -> String {
+        self.line
+            .map_or_else(|| self.path.clone(), |line| format!("{}:{line}", self.path))
+    }
+
     pub(super) fn from_arguments(value: &Value) -> Option<String> {
         ["path", "filePath", "file_path", "file"]
             .into_iter()
@@ -118,9 +118,10 @@ impl Shell {
         &self,
         id: impl Into<gpui::ElementId>,
         location: &FileLocation,
-        capture: impl FnOnce() -> Option<CapturedFile>,
+        snapshot: Option<&str>,
+        label: Option<String>,
         cx: &Context<Self>,
-    ) -> Option<Stateful<Div>> {
+    ) -> Option<Div> {
         let project = self
             .project
             .and_then(|index| self.snapshot.projects.get(index))
@@ -132,75 +133,70 @@ impl Shell {
                         .and_then(|index| self.snapshot.sessions.get(index))
                         .is_some_and(|session| session.project_id == project.id)
             });
-        let source = project.and_then(|project| {
+        let source = project.filter(|_| snapshot.is_none()).and_then(|project| {
             project_path(&location.path, &project.path).map(|path| (project.id.clone(), path))
         });
-        let captured = source.is_none().then(capture).flatten();
-        if source.is_none() && captured.is_none() {
+        if source.is_none() && snapshot.is_none() {
             return None;
         }
-        let location_label = location.line.map_or_else(
-            || location.path.clone(),
-            |line| format!("{}:{line}", location.path),
-        );
-        let label = if source.is_some() {
-            self.tr("在文件面板中打开", "Open in Files")
+        let snapshot = snapshot.map(str::to_owned);
+        let location_label = location.label();
+        let kind = if source.is_some() {
+            self.tr("打开项目当前文件", "Open Current Project File")
         } else {
-            self.tr("查看当时的读取结果", "View captured read output")
+            self.tr("查看读取快照", "View Read Snapshot")
         };
-        let tooltip = format!("{label} · {location_label}");
+        let tooltip = format!("{kind} · {location_label}");
         let session = self.session;
         let line = location.line;
         let palette = self.palette;
-        Some(
-            self.navigation_tooltip(
-                self.button(id, "")
-                    .h(px(24.0))
-                    .max_w_full()
-                    .min_w_0()
-                    .px_1()
-                    .gap_1()
-                    .justify_start()
-                    .tab_index(0)
-                    .tab_stop(self.navigation_keyboard_enabled() && self.overlay.is_none())
-                    .focus(|style| style.bg(palette.hover))
-                    .child(
-                        self.text(location_label.clone(), 12.0, palette.info)
-                            .font_family(super::rich_text::CODE_FONT)
-                            .min_w_0()
-                            .line_clamp(1)
-                            .truncate(),
+        let keyboard = self.navigation_keyboard_enabled() && self.overlay.is_none();
+        let button = self.navigation_tooltip(
+            self.button(id, "")
+                .h(px(24.0))
+                .max_w_full()
+                .min_w_0()
+                .px_1()
+                .gap_1()
+                .justify_start()
+                .tab_index(0)
+                .tab_stop(keyboard)
+                .focus(|style| style.bg(palette.hover))
+                .child(
+                    self.text(
+                        label.unwrap_or_else(|| location_label.clone()),
+                        12.0,
+                        palette.info,
                     )
-                    .child(icon("arrow-up-right", 11.0, palette.info).flex_none())
-                    .on_click(cx.listener(move |shell, _, window, cx| {
-                        cx.stop_propagation();
-                        if shell.session != session {
-                            return;
-                        }
-                        if let Some((project, path)) = &source {
-                            shell.open_tool_source(project, path, line, window, cx);
-                        } else {
-                            match &captured {
-                                Some(CapturedFile::Text(text)) => {
-                                    shell.preview_tool_text(&location_label, text, window, cx);
-                                }
-                                Some(CapturedFile::Image { mime, data }) => {
-                                    shell.preview_encoded_image(
-                                        location_label.clone(),
-                                        mime.clone(),
-                                        data.clone(),
-                                        move |shell| shell.session == session,
-                                        window,
-                                        cx,
-                                    );
-                                }
-                                None => (),
-                            }
-                        }
-                    })),
-                tooltip,
-            ),
-        )
+                    .font_family(super::rich_text::CODE_FONT)
+                    .min_w_0()
+                    .line_clamp(1)
+                    .truncate(),
+                )
+                .child(icon("arrow-up-right", 11.0, palette.info).flex_none()),
+            tooltip,
+        );
+        let wrapper = div().flex().min_w_0();
+        if let Some((project, path)) = source {
+            return Some(wrapper.child(button.on_click(cx.listener(
+                move |shell, _, window, cx| {
+                    cx.stop_propagation();
+                    if shell.session == session {
+                        shell.open_tool_source(&project, &path, line, window, cx);
+                    }
+                },
+            ))));
+        }
+        let text = snapshot?;
+        Some(wrapper.child(PreviewLink {
+            button,
+            keyboard,
+            open: move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                if shell.session == session {
+                    shell.preview_tool_text(&location_label, &text, window, cx);
+                }
+            },
+        }))
     }
 
     pub(super) fn grep_file_links(
@@ -224,7 +220,7 @@ impl Shell {
             .take(12)
             .enumerate()
             .filter_map(|(index, file)| {
-                self.tool_file_button(("grep-file", index), &file, || None, cx)
+                self.tool_file_button(("grep-file", index), &file, None, None, cx)
             })
             .collect();
         (!links.is_empty()).then(|| div().flex().flex_wrap().gap_1().children(links))

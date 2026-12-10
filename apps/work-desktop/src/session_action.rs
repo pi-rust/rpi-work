@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use gpui::{Animation, AnimationExt, Context, IntoElement, div, prelude::*, px};
+use gpui::{Animation, AnimationExt, Context, IntoElement, Window, div, prelude::*, px};
 use serde_json::Value;
 use work_client::ClientError;
 use work_core::api::{
@@ -238,8 +238,13 @@ impl Shell {
             })
     }
 
-    pub(super) fn stop_from_escape(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.navigation_keyboard_enabled() || !self.can_abort(&self.session_controls()) {
+    pub(super) fn stop_from_escape(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let conversation_focused =
+            self.focus.is_focused(window) || self.transcript_focus.contains_focused(window, cx);
+        if !conversation_focused
+            || !self.navigation_keyboard_enabled()
+            || !self.can_abort(&self.session_controls())
+        {
             return false;
         }
         self.start_control(self.session, Action::Abort, cx);

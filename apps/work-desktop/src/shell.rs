@@ -4549,25 +4549,33 @@ impl Shell {
         let target = tool_display::target(name, arguments);
         let mut result = tool_result::ToolResult::present(block, history, arguments);
         let file = tool_files::FileLocation::from_call(name, arguments);
-        let file_button = file.as_ref().and_then(|file| {
-            self.tool_file_button(
-                "tool-file-link",
-                file,
-                || {
-                    read_tool
-                        .then(|| result.captured_file(block, history))
-                        .flatten()
-                },
-                cx,
-            )
-        });
-        let has_file_button = file_button.is_some();
         let has_attachments = result.image_result || !attachments.is_empty();
-        let read_text_preview = read_tool
-            && *status == "completed"
-            && has_file_button
-            && !has_attachments
-            && !result.text.trim().is_empty();
+        let captured_text = read_tool.then(|| result.captured_text(block)).flatten();
+        let project_file_button = file.as_ref().and_then(|file| {
+            let current_file = self.tr("项目当前文件", "Current Project File");
+            let label = if captured_text.is_some() {
+                Some(current_file.to_owned())
+            } else if read_tool && has_attachments {
+                Some(format!("{current_file} · {}", file.label()))
+            } else {
+                None
+            };
+            self.tool_file_button("tool-file-link", file, None, label, cx)
+        });
+        let snapshot_button = file.as_ref().and_then(|file| {
+            let text = captured_text?;
+            let label = project_file_button.as_ref().map(|_| {
+                format!(
+                    "{} · {}",
+                    self.tr("读取快照", "Read Snapshot"),
+                    file.label()
+                )
+            });
+            self.tool_file_button("tool-read-snapshot", file, Some(text), label, cx)
+        });
+        let has_snapshot_button = snapshot_button.is_some();
+        let has_file_button = has_snapshot_button || project_file_button.is_some();
+        let read_text_preview = has_snapshot_button && !result.text.trim().is_empty();
         let open = self.reading.is_open(
             self.session,
             key,
@@ -4767,15 +4775,19 @@ impl Shell {
                             panel.children(self.grep_file_links(name, arguments, text, cx))
                         })
                         .when(has_attachments, |panel| {
-                            panel.child(self.tool_attachment_cards(
-                                history,
-                                attachments,
-                                live_images,
-                                read_tool.then(|| {
-                                    file.as_ref().map_or(target.as_str(), |file| &file.path)
-                                }),
-                                READING_WIDTH,
-                            ))
+                            panel.child(
+                                self.tool_attachment_cards(
+                                    history,
+                                    attachments,
+                                    live_images,
+                                    read_tool.then(|| {
+                                        file.as_ref().map_or(target.as_str(), |file| &file.path)
+                                    }),
+                                    (read_tool && project_file_button.is_some())
+                                        .then(|| self.tr("读取快照", "Read Snapshot")),
+                                    READING_WIDTH,
+                                ),
+                            )
                         })
                         .when(structured.is_none() && !text.trim().is_empty(), |panel| {
                             panel.child(code_panel().child(self.tool_output(
@@ -4862,7 +4874,14 @@ impl Shell {
                                     })
                                     .child(label),
                             )
-                            .children(file_button.map(|link| link.flex_1()))
+                            .children(snapshot_button.map(|link| link.flex_1()))
+                            .children(project_file_button.map(|link| {
+                                if has_snapshot_button {
+                                    link.max_w(relative(0.46))
+                                } else {
+                                    link.flex_1()
+                                }
+                            }))
                             .when(!has_file_button && !target.is_empty(), |row| {
                                 row.child(
                                     self.text(target, 12.0, palette.muted)
@@ -5800,6 +5819,7 @@ impl Render for Shell {
                         cx.stop_propagation();
                     }
                     if key == "escape"
+                        && !event.is_held
                         && !modifiers.modified()
                         && !shell.focused_input_is_marked(window)
                         && (shell.dismiss_node_connection_dialog(window, cx)
@@ -5827,9 +5847,10 @@ impl Render for Shell {
                             || shell.navigation.clear_project_preview()
                             || std::mem::take(&mut shell.welcome_project_picker)
                             || shell.exit_inspector_fullscreen(window)
+                            || shell.dismiss_focused_attachment_preview(window, cx)
                             || shell.dismiss_drawer(window)
                             || shell.exit_immersive(window)
-                            || (!event.is_held && shell.stop_from_escape(cx)))
+                            || shell.stop_from_escape(window, cx))
                     {
                         cx.stop_propagation();
                         cx.notify();
