@@ -590,6 +590,7 @@
       $('content').focus();
       return;
     }
+    closePreview(false);
     state.page = Object.hasOwn(views, id) ? id : 'thread';
     clearInterval(state.timer);
     showMenu(false);
@@ -651,10 +652,22 @@
   function previewImage() {
     return `<img src="${imagePath}" alt="模型服务商设置页面截图">`;
   }
+  let previewTrigger;
   function openPreview(name, body) {
+    previewTrigger = document.activeElement;
     $('preview-title').textContent = name;
     $('preview-content').innerHTML = body;
-    $('preview').showModal();
+    $('preview').hidden = false;
+    document.body.classList.add('preview-open');
+    $('dismiss').focus({ preventScroll: true });
+  }
+  function closePreview(restoreFocus = true) {
+    if ($('preview').hidden) return;
+    $('preview').hidden = true;
+    document.body.classList.remove('preview-open');
+    $('preview-content').replaceChildren();
+    if (restoreFocus && previewTrigger?.isConnected) previewTrigger.focus({ preventScroll: true });
+    previewTrigger = undefined;
   }
   function setTheme(next) {
     state.theme = next;
@@ -703,6 +716,7 @@
     }
     if (b.id === 'theme') setTheme(state.theme === 'light' ? 'dark' : 'light');
     if (b.id === 'nav-toggle') {
+      if (matchMedia('(max-width:1023px)').matches) closePreview(false);
       if (matchMedia('(max-width:700px)').matches) {
         const open = !document.body.classList.contains('menu-open');
         showMenu(open);
@@ -716,7 +730,7 @@
       showMenu(false);
       $('nav-toggle').focus();
     }
-    if (b.id === 'dismiss') $('preview').close();
+    if (b.id === 'dismiss') closePreview();
     if (b.hasAttribute('data-image')) openPreview('model-settings.jpg', previewImage());
     if (b.dataset.media === 'audio')
       openPreview(
@@ -851,17 +865,14 @@
       tabs[i].focus();
       return;
     }
+    if (e.key === 'Escape' && !$('preview').hidden) {
+      e.preventDefault();
+      closePreview();
+      return;
+    }
     if (e.key === 'Escape' && document.body.classList.contains('menu-open')) {
       showMenu(false);
       $('nav-toggle').focus();
-    }
-  });
-  $('preview').addEventListener('close', () => $('preview-content').replaceChildren());
-  $('preview').addEventListener('click', (e) => {
-    if (e.target === $('preview')) {
-      const box = $('preview').getBoundingClientRect();
-      if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom)
-        $('preview').close();
     }
   });
   window.addEventListener('hashchange', () => route());
