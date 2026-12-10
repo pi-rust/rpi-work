@@ -414,6 +414,48 @@ fn final_delegate_percent_is_separate_from_output_and_survives_settlement() {
 }
 
 #[test]
+fn compaction_survives_connection_loss_until_main_lane_completion() {
+    use work_core::{Event, RunProjection};
+
+    let mut run = RunProjection::new("session");
+    for (index, (name, data, expected)) in [
+        (
+            "compaction_progress",
+            json!({"lane":"main","active":true}),
+            Some(true),
+        ),
+        (
+            "compaction_progress",
+            json!({"lane":"child","active":false}),
+            Some(true),
+        ),
+        ("connection_reconnecting", json!({}), Some(true)),
+        ("resync_required", json!({}), Some(true)),
+        ("connection_online", json!({}), Some(true)),
+        ("compaction_progress", json!({"active":false}), Some(false)),
+        ("compaction_progress", json!({"active":true}), Some(true)),
+        ("agent_settled", json!({"outcome":"completed"}), Some(false)),
+        ("operation_accepted", json!({"command":"prompt"}), None),
+        ("compaction_progress", json!({"active":true}), Some(true)),
+        ("agent_start", json!({}), Some(true)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        run.apply(Event {
+            id: index.to_string(),
+            seq: Some(index as u64),
+            kind: normalize_event(name, &data).unwrap(),
+        });
+        assert_eq!(
+            run.display_snapshot().compaction_active,
+            expected,
+            "{name} {data}"
+        );
+    }
+}
+
+#[test]
 fn acp_selection_uses_exact_ids_and_cancel_is_never_inferred_allow() {
     let dialog = permission(options(), json!(7));
     for (name, id) in [("No", "deny-7"), ("Yes", "allow-9")] {

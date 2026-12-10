@@ -1265,12 +1265,6 @@ impl Shell {
         if frame.projection.connection != ConnectionState::Online {
             self.session_fork.invalidate_follow();
             self.session_context.clear_observation();
-        } else {
-            self.session_context.observe_compaction(
-                frame.compaction_active,
-                &frame.projection.phase,
-                &frame.event,
-            );
         }
         if frame.projection.connection == ConnectionState::Online {
             self.reconcile_questions(index, &frame.dialogs);
@@ -1341,7 +1335,14 @@ impl Shell {
             )
             || frame.compaction_active == Some(false);
         let refresh_turn_timing = final_access || frame.event == "agent_settled";
+        let compaction_finished_while_reconnecting = frame.event == "connection_online"
+            && self
+                .frame
+                .as_ref()
+                .is_some_and(|previous| previous.projection.compaction_active == Some(true))
+            && frame.projection.compaction_active != Some(true);
         let read_compaction = frame.compaction_active == Some(false)
+            || compaction_finished_while_reconnecting
             || (final_access || frame.event == "agent_settled")
                 && frame.projection.phase == RunPhase::Settled(SettlementOutcome::Compacted);
         self.frame = Some(frame);
@@ -3723,6 +3724,7 @@ impl Shell {
                         .when_some(footer_progress, |column, label| {
                             column.child(
                                 div()
+                                    .id("conversation-loading")
                                     .h(px(28.0))
                                     .flex()
                                     .items_center()
@@ -3730,7 +3732,7 @@ impl Shell {
                                     .px(px(4.0))
                                     .child(self.reply_wait_indicator(
                                         label,
-                                        compacting || !streaming_reply,
+                                        !compacting && !streaming_reply,
                                     ))
                                     .when(compacting, |row| {
                                         row.child(self.text(
@@ -4988,13 +4990,6 @@ impl Shell {
         ];
         let turn_duration = self.turn_duration_metric();
         let context_label = self.tr("查看会话上下文", "View Session Context");
-        let compaction = if self.session_is_compacting() {
-            Some(self.tr("正在压缩消息…", "Compacting messages…"))
-        } else if self.has_compaction_details() {
-            Some(self.tr("压缩详情", "Compaction details"))
-        } else {
-            None
-        };
         let measured = self.last_measured_context();
         let usage_detail = if compact && self.session.is_some() {
             usage
@@ -5070,15 +5065,26 @@ impl Shell {
                 },
             )
             .when(
-                !self.preferences.show_context && !usage_detail.is_empty(),
+                !self.preferences.show_context
+                    && self.session.is_some()
+                    && (!usage_detail.is_empty() || self.has_compaction_details()),
                 |row| {
+                    let tooltip = if usage_detail.is_empty() {
+                        context_label.to_owned()
+                    } else {
+                        format!("{context_label}\n{source}\n{usage_detail}")
+                    };
                     row.child(self.navigation_tooltip(
-                        div().id("compact-composer-usage").flex_none().child(icon(
-                            "gauge",
-                            14.0,
-                            palette.muted,
-                        )),
-                        format!("{source}\n{usage_detail}"),
+                        self.button("open-compact-session-context", "")
+                            .size(px(24.0))
+                            .tab_index(0)
+                            .tab_stop(self.navigation_keyboard_enabled() && self.overlay.is_none())
+                            .focus(|button| button.bg(palette.hover))
+                            .child(icon("gauge", 14.0, palette.muted))
+                            .on_click(cx.listener(|shell, _, window, cx| {
+                                shell.open_session_context(window, cx);
+                            })),
+                        tooltip,
                     ))
                 },
             )
@@ -5094,14 +5100,6 @@ impl Shell {
                         cx,
                     )),
             )
-            .when_some(compaction, |row, label| {
-                row.child(self.button("open-compaction-details", "")
-                    .h(px(24.0)).px_1().tab_index(0)
-                    .tab_stop(self.navigation_keyboard_enabled() && self.overlay.is_none())
-                    .focus(|button| button.bg(palette.hover))
-                    .child(self.text(label, 11.0, palette.muted))
-                    .on_click(cx.listener(|shell, _, window, cx| shell.open_session_context(window, cx))))
-            })
             .when_some(status, |row, (label, detail)| {
                 let tooltip = if draft_save_failed && detail != save_error {
                     format!("{detail}\n{save_error}")

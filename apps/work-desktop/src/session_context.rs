@@ -100,7 +100,6 @@ pub(super) struct Panel {
     window_read: Option<(Task<()>, AbortRead)>,
     model_window: Option<(String, String, Option<u64>)>,
     runtime: Option<RuntimeState>,
-    compaction_active: Option<bool>,
     compaction_details: Option<CompactionDetails>,
     compaction_read: Option<(Task<()>, AbortRead)>,
 }
@@ -123,7 +122,6 @@ impl Panel {
             window_read: None,
             model_window: None,
             runtime: None,
-            compaction_active: None,
             compaction_details: None,
             compaction_read: None,
         }
@@ -143,21 +141,7 @@ impl Panel {
         self.window_read = None;
         self.model_window = None;
         self.runtime = None;
-        self.compaction_active = None;
         self.compaction_read = None;
-    }
-
-    pub(super) fn observe_compaction(
-        &mut self,
-        active: Option<bool>,
-        phase: &RunPhase,
-        event: &str,
-    ) {
-        if let Some(active) = active {
-            self.compaction_active = Some(active);
-        } else if event == "agent_settled" || *phase == RunPhase::Cancelling {
-            self.compaction_active = Some(false);
-        }
     }
 }
 
@@ -238,10 +222,11 @@ impl Shell {
         let Some(frame) = self.frame.as_ref() else {
             return false;
         };
-        if frame.projection.connection != ConnectionState::Online
-            || frame.projection.phase == RunPhase::Cancelling
-        {
+        if frame.projection.phase == RunPhase::Cancelling {
             return false;
+        }
+        if frame.projection.connection != ConnectionState::Online {
+            return frame.projection.compaction_active == Some(true);
         }
         let manual = self.drafts.get(&self.draft_key()).is_some_and(|draft| {
             let pending = draft.pending();
@@ -249,7 +234,7 @@ impl Shell {
                 && (pending.submitting || pending.awaiting_reply)
         });
         manual
-            || self.session_context.compaction_active.unwrap_or_else(|| {
+            || frame.projection.compaction_active.unwrap_or_else(|| {
                 self.latest_runtime_state()
                     .and_then(|runtime| runtime.active_operation.as_ref())
                     .and_then(|operation| operation["kind"].as_str())
@@ -267,7 +252,6 @@ impl Shell {
 
     pub(super) fn has_compaction_details(&self) -> bool {
         self.session_context.compaction_details.is_some()
-            || self.session_context.compaction_read.is_some()
             || self.session == self.transcript_session
                 && CompactionDetails::latest_message(&self.transcript_history).is_some()
             || self.frame.as_ref().is_some_and(|frame| {

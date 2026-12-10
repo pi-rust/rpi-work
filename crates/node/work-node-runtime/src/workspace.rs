@@ -47,6 +47,7 @@ mod project_file_save;
 mod project_git;
 mod providers;
 mod resources;
+mod session_selection;
 mod slash;
 mod usage;
 use migration::{load_aliases, migrate_registries};
@@ -187,6 +188,7 @@ struct Inner {
     portal_install: tokio::sync::Mutex<()>,
     portal_downloads: portal::Downloads,
     providers: providers::Store,
+    session_selections: session_selection::Selections,
     thinking_preference: tokio::sync::Mutex<()>,
     remote_operations: operations::RemoteOperations,
     components: work_component_api::host::Host,
@@ -383,6 +385,7 @@ impl LocalWorkspace {
                     portal_install: tokio::sync::Mutex::new(()),
                     portal_downloads: portal::Downloads::default(),
                     providers: providers::Store::new()?,
+                    session_selections: session_selection::Selections::default(),
                     thinking_preference: tokio::sync::Mutex::new(()),
                     remote_operations: operations::RemoteOperations::new().map_err(|_| {
                         LocalError::Initialization("remote operation entropy unavailable".into())
@@ -1089,8 +1092,8 @@ impl LocalWorkspace {
             Registry::load(service.config.registry.clone()).map_err(LocalError::Initialization),
         )?;
         if let Some(entry) = registry.entries().first() {
-            let _: SessionSummary =
-                decode(service::open_session(&service, entry.session_id.clone()).await)?;
+            self.open_native_session(&service, &entry.session_id)
+                .await?;
             *control = Some(entry.session_id.clone());
         } else {
             let value: Value = decode(
@@ -1236,8 +1239,7 @@ impl LocalWorkspace {
             return self.inner.agents.delete(session_id).await;
         }
         let service = self.session_service(session_id)?;
-        let _: Value = decode(service::delete_session(&service, session_id.into()).await)?;
-        Ok(())
+        self.delete_native_session(&service, session_id).await
     }
     pub async fn open_session(&self, session_id: &str) -> Result<SessionSummary, WorkspaceError> {
         let _lease = self.inner.lifecycle.read().await;
@@ -1247,7 +1249,7 @@ impl LocalWorkspace {
             return self.inner.agents.summary(session_id);
         }
         let service = self.session_service(session_id)?;
-        let summary = decode(service::open_session(&service, session_id.into()).await)?;
+        let (summary, _, _) = self.open_native_session(&service, session_id).await?;
         Self::enrich_summary(&service, summary)
     }
     pub async fn snapshot(&self, session_id: &str) -> Result<Snapshot, WorkspaceError> {
@@ -1255,8 +1257,8 @@ impl LocalWorkspace {
         if self.contains_agent_session(session_id)? {
             return self.inner.agents.snapshot(session_id);
         }
-        let service = self.session_service(session_id)?;
-        decode(service::snapshot(&service, session_id.into()).await)
+        self.native_snapshot(session_id, service::SnapshotOptions::default())
+            .await
     }
     pub async fn run_timings_page(
         &self,
@@ -1343,18 +1345,45 @@ impl LocalWorkspace {
         }
         let limit = usize::try_from(limit)
             .map_err(|_| unsupported("message_pagination", "snapshot limit exceeds usize"))?;
-        let service = self.session_service(session_id)?;
-        decode(
-            service::snapshot_with_options(
-                &service,
-                session_id.into(),
-                service::SnapshotOptions {
-                    limit: Some(limit),
-                    ..Default::default()
-                },
-            )
-            .await,
+        self.native_snapshot(
+            session_id,
+            service::SnapshotOptions {
+                limit: Some(limit),
+                ..Default::default()
+            },
         )
+        .await
+    }
+
+    async fn native_snapshot(
+        &self,
+        session_id: &str,
+        options: service::SnapshotOptions,
+    ) -> Result<Snapshot, WorkspaceError> {
+        let service = self.session_service(session_id)?;
+        let owner = service.live_session(session_id).await;
+        let mut snapshot: Snapshot =
+            decode(service::snapshot_with_options(&service, session_id.into(), options).await)?;
+        if matches!(
+            snapshot.status.as_deref(),
+            Some("running" | "awaiting_input")
+        ) && let Some(owner) = owner
+            && service
+                .live_session(session_id)
+                .await
+                .is_some_and(|current| Arc::ptr_eq(&current, &owner))
+        {
+            // The service returns events emitted during the snapshot read. Keep
+            // the last compaction boundary from before that read for remote clients.
+            let through = snapshot
+                .events
+                .first()
+                .map_or(snapshot.last_seq, |event| event.seq.saturating_sub(1));
+            if let Some(event) = observer::compaction_event(owner.history(None).await, through) {
+                snapshot.events.insert(0, event);
+            }
+        }
+        Ok(snapshot)
     }
 
     /// A bounded transcript and the in-flight rows already emitted by the same live host.
@@ -1429,10 +1458,9 @@ impl LocalWorkspace {
         }
         let lease = self.inner.lifecycle.read().await;
         let service = self.session_service(session_id)?;
-        let _: SessionSummary = decode(service::open_session(&service, session_id.into()).await)?;
-        let host = service.live_session(session_id).await.ok_or_else(|| {
-            WorkspaceError::Local(LocalError::NotFound(format!("live session {session_id}")))
-        })?;
+        let (_, host, selection) = self.open_native_session(&service, session_id).await?;
+        selection.check_run(&command.kind)?;
+        let selection = session_selection::changes_selection(&command.kind).then_some(selection);
         if !host.supports_command(&command.kind) {
             return Err(WorkspaceError::Local(LocalError::Unsupported(format!(
                 "host did not advertise {}",
@@ -1498,11 +1526,21 @@ impl LocalWorkspace {
             })?;
             return local(serde_json::from_value(response).map_err(LocalError::from));
         }
-        if !remember_thinking {
-            return decode(service::command(&service, session_id.into(), command).await);
-        }
-        self.command_with_default_thinking(&service, session_id, command)
-            .await
+        let reply = match selection {
+            Some(selection) => {
+                self.save_native_selection(
+                    &service,
+                    session_id,
+                    &host,
+                    command,
+                    remember_thinking,
+                    selection,
+                )
+                .await?
+            }
+            None => service::command(&service, session_id.into(), command).await,
+        };
+        decode(reply)
     }
 
     async fn agent_command<T: for<'de> Deserialize<'de>>(
@@ -1539,40 +1577,6 @@ impl LocalWorkspace {
             )?),
             error: None,
         })
-    }
-
-    async fn command_with_default_thinking<T: for<'de> Deserialize<'de>>(
-        &self,
-        service: &Service,
-        session_id: &str,
-        command: rpi_extcore::protocol::ApiCommand,
-    ) -> Result<HostResponse<T>, WorkspaceError> {
-        let _preference = self.inner.thinking_preference.lock().await;
-        let level = command
-            .payload
-            .get("level")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let (kind, mut response) = service::command(service, session_id.into(), command).await;
-        if kind == ReplyKind::Success && response["success"] == true {
-            let confirmed = response["data"]["thinkingLevel"].as_str();
-            let error = match confirmed.zip(level.as_deref()) {
-                Some((actual, requested)) if actual == requested => self
-                    .inner
-                    .providers
-                    .save_default_thinking(actual)
-                    .err()
-                    .map(|error| error.to_string()),
-                _ => Some("native response did not confirm the requested level".into()),
-            };
-            if let Some(error) = error {
-                response["success"] = json!(false);
-                response["error"] = json!(format!(
-                    "Could not save the default thinking level: {error}"
-                ));
-            }
-        }
-        decode((kind, response))
     }
 
     pub async fn command_data<T: for<'de> Deserialize<'de>>(
@@ -1678,7 +1682,7 @@ impl LocalWorkspace {
                 .await;
         }
         let service = self.session_service(session_id)?;
-        let _: SessionSummary = decode(service::open_session(&service, session_id.into()).await)?;
+        self.open_native_session(&service, session_id).await?;
         let subscription = service
             .subscribe_events(session_id, Some(after))
             .await
@@ -1711,6 +1715,8 @@ impl LocalWorkspace {
         }
         let lease = self.inner.lifecycle.read().await;
         let (service, host) = self.observer_host(session_id).await?;
+        self.prepare_live_prompt(&service, &host, session_id)
+            .await?;
         if !host.supports_command("prompt") {
             return Err(unsupported("prompt", "native host"));
         }

@@ -2,7 +2,32 @@
 use std::collections::HashMap;
 
 use rpi_extcore::host::BufferedEvent;
+use work_core::api::events::main_compaction_progress;
 use work_node_api::api::SnapshotEvent;
+
+pub(super) fn compaction_event(history: Vec<BufferedEvent>, through: u64) -> Option<SnapshotEvent> {
+    history
+        .into_iter()
+        .rev()
+        .filter(|event| event.seq <= through)
+        .take_while(|event| !is_run_boundary(&event.value))
+        .find(|event| is_compaction_progress(&event.value))
+        .map(|event| SnapshotEvent {
+            seq: event.seq,
+            event: event.value,
+        })
+}
+
+fn is_run_boundary(event: &serde_json::Value) -> bool {
+    matches!(
+        event["type"].as_str(),
+        Some("agent_start" | "agent_settled" | "host_closed")
+    )
+}
+
+fn is_compaction_progress(event: &serde_json::Value) -> bool {
+    event["type"] == "compaction_progress" && main_compaction_progress(event).is_some()
+}
 
 #[derive(Default)]
 struct ActiveTool {
@@ -13,17 +38,25 @@ struct ActiveTool {
 pub(super) fn live_events(history: Vec<BufferedEvent>, through: u64) -> Vec<SnapshotEvent> {
     let mut assistant = None;
     let mut assistant_finished = false;
+    let mut compaction = None;
     let mut tools = HashMap::new();
     for event in history
         .into_iter()
         .rev()
         .filter(|event| event.seq <= through)
     {
+        if is_run_boundary(&event.value) {
+            break;
+        }
         let kind = event.value["type"].as_str();
         let assistant_message =
             matches!(event.value["message"]["role"].as_str(), Some("assistant"));
         match kind {
-            Some("agent_start" | "agent_settled" | "host_closed") => break,
+            Some("compaction_progress")
+                if compaction.is_none() && is_compaction_progress(&event.value) =>
+            {
+                compaction = Some(event);
+            }
             Some("message_end") if assistant_message => assistant_finished = true,
             Some("message_start" | "message_update")
                 if assistant_message && !assistant_finished =>
@@ -55,6 +88,7 @@ pub(super) fn live_events(history: Vec<BufferedEvent>, through: u64) -> Vec<Snap
     // latest update alone has no arguments and cannot create a tool row.
     let mut live: Vec<_> = assistant
         .into_iter()
+        .chain(compaction)
         .chain(
             tools
                 .into_values()
@@ -80,6 +114,40 @@ mod tests {
         let mut value = args;
         value["type"] = json!(kind);
         BufferedEvent { seq, value }
+    }
+
+    #[test]
+    fn snapshots_restore_latest_main_lane_compaction_boundary() {
+        let history = vec![
+            event(1, "agent_start", json!({})),
+            event(
+                2,
+                "compaction_progress",
+                json!({"lane":"main","active":true}),
+            ),
+            event(
+                3,
+                "compaction_progress",
+                json!({"lane":"worker","active":false}),
+            ),
+            event(
+                4,
+                "compaction_progress",
+                json!({"lane":"main","active":false}),
+            ),
+            event(5, "agent_settled", json!({})),
+        ];
+        for (through, seq, active) in [(3, 2, true), (4, 4, false)] {
+            let events = live_events(history.clone(), through);
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].seq, seq);
+            assert_eq!(main_compaction_progress(&events[0].event), Some(active));
+            let remote = compaction_event(history.clone(), through).unwrap();
+            assert_eq!(remote.seq, events[0].seq);
+            assert_eq!(remote.event, events[0].event);
+        }
+        assert!(compaction_event(history.clone(), 5).is_none());
+        assert_eq!(live_events(history, 5), []);
     }
 
     #[test]

@@ -67,6 +67,10 @@ fn main() {
     // Only the dedicated seed session opts into bounded native reads. Existing
     // tests retain their original advertisements, including get_commands.
     let native_queries = std::env::args().any(|arg| arg.contains("native-queries-fixture"));
+    let selection_fixture = std::env::args().any(|arg| arg.contains("session-selection-fixture"));
+    let mut provider = json!("provider-a");
+    let mut model = json!("shared-model");
+    let mut thinking = json!("low");
     let mut ready = json!({
         "type":"ready", "protocol":"rpi", "piCompatibilityTarget":"1.2.0",
         "supportedCommands":["get_state","get_commands","get_messages","get_history","get_session_branch","get_stats","get_queue","queue_message","cancel_queued","clear_queue","get_available_models","get_auth_status","set_api_key","get_available_thinking_levels","set_model","set_thinking_level","get_available_tools","set_active_tools","prompt","abort","ui_dialog_response","stop"],
@@ -270,12 +274,65 @@ fn main() {
                 );
                 break;
             }
-            "set_model" | "set_thinking_level" => emit(
-                &mut stdout,
-                json!({"type":"response","id":id,"command":kind,"success":true,"data":{"request":request,"fixturePid":std::process::id()}}),
-            ),
+            "set_model" if selection_fixture => {
+                if request["provider"] == "missing-provider"
+                    || (request["provider"] == "provider-b"
+                        && std::path::Path::new("provider-b-disabled").exists())
+                {
+                    emit(
+                        &mut stdout,
+                        json!({"type":"response","id":id,"command":kind,"success":false,"error":"unknown provider"}),
+                    );
+                } else {
+                    provider = request
+                        .get("provider")
+                        .cloned()
+                        .unwrap_or_else(|| json!("provider-b"));
+                    if std::path::Path::new("provider-b-fallback").exists() {
+                        provider = json!("provider-a");
+                    }
+                    model = request["modelId"].clone();
+                    let confirmation = if request["provider"].is_null() {
+                        json!({})
+                    } else {
+                        json!({"modelId": model, "provider": provider})
+                    };
+                    emit(
+                        &mut stdout,
+                        json!({"type":"response","id":id,"command":kind,"success":true,"data":confirmation}),
+                    );
+                }
+            }
+            "set_thinking_level" if selection_fixture => {
+                thinking = request["level"].clone();
+                emit(
+                    &mut stdout,
+                    json!({"type":"response","id":id,"command":kind,"success":true,"data":{"thinkingLevel":thinking}}),
+                );
+            }
+            "set_model" | "set_thinking_level" => {
+                let mut data = json!({"request":request,"fixturePid":std::process::id()});
+                if kind == "set_model" {
+                    data["modelId"] = request["modelId"].clone();
+                    data["provider"] = request
+                        .get("provider")
+                        .cloned()
+                        .unwrap_or_else(|| json!("fixture"));
+                } else {
+                    data["thinkingLevel"] = request["level"].clone();
+                }
+                emit(
+                    &mut stdout,
+                    json!({"type":"response","id":id,"command":kind,"success":true,"data":data}),
+                );
+            }
             "get_state" => {
                 let mut data = json!({"accepted":true,"sessionId":session_id,"fixturePid":std::process::id(),"isRunning":held_run,"isStreaming":held_run,"context":{"fixturePid":std::process::id(),"isRunning":held_run,"isStreaming":held_run}});
+                if selection_fixture {
+                    data["modelId"] = model.clone();
+                    data["provider"] = provider.clone();
+                    data["thinkingLevel"] = thinking.clone();
+                }
                 if hosted_creation {
                     // Native facts used by the real owner's idle retirement check.
                     data["activeOperation"] = if held_run {

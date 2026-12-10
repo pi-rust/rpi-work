@@ -2672,6 +2672,7 @@ fn snapshot_state(snapshot: &Snapshot) -> Result<(Vec<Value>, RunProjection), Cl
     // fallback when neither the host state nor replay establishes an active or
     // settled turn; newer deltas must always win over unsequenced history.
     if !replayed_settlement
+        && projection.compaction_active != Some(true)
         && matches!(projection.phase, work_core::RunPhase::Ready)
         && let Some(settlement_data) = snapshot.latest_settlement.as_ref()
     {
@@ -4262,6 +4263,49 @@ mod tests {
         assert_eq!(
             projection.phase,
             work_core::RunPhase::Settled(SettlementOutcome::Interrupted)
+        );
+    }
+
+    #[test]
+    fn compaction_started_during_snapshot_wins_over_prior_settlement() {
+        let snapshot: Snapshot = serde_json::from_value(json!({
+            "sessionId":"session-1", "status":"ready", "lastSeq":8,
+            "latestSettlement":{"outcome":"completed"},
+            "events":[{"seq":8,"event":{"type":"compaction_progress","active":true}}]
+        }))
+        .unwrap();
+        assert_eq!(
+            projection_from_snapshot(&snapshot)
+                .unwrap()
+                .compaction_active,
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn snapshot_restores_compaction_during_a_running_turn() {
+        let mut snapshot: Snapshot = serde_json::from_value(json!({
+            "sessionId":"session-1", "status":"running", "lastSeq":8,
+            "latestSettlement":{"outcome":"completed"},
+            "events":[
+                {"seq":7,"event":{"type":"compaction_progress","lane":"main","active":true}},
+                {"seq":8,"event":{"type":"compaction_progress","lane":"worker","active":false}}
+            ]
+        }))
+        .unwrap();
+        let projection = projection_from_snapshot(&snapshot).unwrap();
+        assert_eq!(projection.compaction_active, Some(true));
+        assert_eq!(projection.phase, work_core::RunPhase::Accepted);
+        snapshot.last_seq = 9;
+        snapshot.events.push(work_core::api::SnapshotEvent {
+            seq: 9,
+            event: json!({"type":"compaction_progress","lane":"main","active":false}),
+        });
+        assert_eq!(
+            projection_from_snapshot(&snapshot)
+                .unwrap()
+                .compaction_active,
+            Some(false)
         );
     }
 

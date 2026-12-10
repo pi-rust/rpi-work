@@ -158,6 +158,9 @@ pub enum EventKind {
         error: Option<String>,
     },
     AwaitingInput,
+    CompactionProgress {
+        active: bool,
+    },
     AgentEnd,
     AgentSettled {
         outcome: SettlementOutcome,
@@ -207,6 +210,8 @@ pub struct RunProjection {
     pub blocks: Vec<MessageBlock>,
     pub usage: Option<Usage>,
     pub settlement_error: Option<String>,
+    /// Last observed main-lane progress, if the host reported it.
+    pub compaction_active: Option<bool>,
     tool_progress: HashMap<String, DelegateProgress>,
     seen_event_ids: HashSet<String>,
 }
@@ -222,6 +227,7 @@ impl RunProjection {
             blocks: Vec::new(),
             usage: None,
             settlement_error: None,
+            compaction_active: None,
             tool_progress: HashMap::new(),
             seen_event_ids: HashSet::new(),
         }
@@ -240,6 +246,7 @@ impl RunProjection {
             blocks: self.blocks.clone(),
             usage: self.usage.clone(),
             settlement_error: self.settlement_error.clone(),
+            compaction_active: self.compaction_active,
             tool_progress: self.tool_progress.clone(),
             seen_event_ids: HashSet::new(),
         }
@@ -272,6 +279,7 @@ impl RunProjection {
             self.connection = ConnectionState::Resyncing;
             self.cursor = None;
             self.blocks.clear();
+            // Keep the last compaction observation while waiting for the replacement snapshot.
             self.tool_progress.clear();
             self.usage = None;
             self.settlement_error = None;
@@ -299,7 +307,14 @@ impl RunProjection {
     #[allow(clippy::too_many_lines)] // Keep the exhaustive event transition table together.
     fn apply_kind(&mut self, kind: EventKind) {
         match kind {
-            EventKind::Accepted => self.phase = RunPhase::Accepted,
+            EventKind::Accepted => {
+                if self.compaction_active == Some(false)
+                    && matches!(self.phase, RunPhase::Settled(_) | RunPhase::Cancelling)
+                {
+                    self.compaction_active = None;
+                }
+                self.phase = RunPhase::Accepted;
+            }
             EventKind::Preparing { summary } => {
                 self.phase = RunPhase::Preparing;
                 self.upsert_summary(summary);
@@ -482,6 +497,7 @@ impl RunProjection {
                 }
             }
             EventKind::AwaitingInput => self.phase = RunPhase::AwaitingInput,
+            EventKind::CompactionProgress { active } => self.compaction_active = Some(active),
             EventKind::AgentEnd => self.phase = RunPhase::AwaitingSettlement,
             EventKind::AgentSettled {
                 outcome,
@@ -489,12 +505,16 @@ impl RunProjection {
                 error,
             } => {
                 self.settlement_error = error;
+                self.compaction_active = Some(false);
                 self.tool_progress
                     .retain(|_, progress| matches!(progress, DelegateProgress::Reported(_)));
                 self.phase = RunPhase::Settled(outcome);
                 self.usage = usage;
             }
-            EventKind::CancelRequested => self.phase = RunPhase::Cancelling,
+            EventKind::CancelRequested => {
+                self.compaction_active = Some(false);
+                self.phase = RunPhase::Cancelling;
+            }
             EventKind::ConnectionChanged(connection) => self.connection = connection,
             EventKind::Ignored => {}
             EventKind::ResyncRequired { .. } => unreachable!("handled before deduplication"),

@@ -1974,10 +1974,9 @@ async fn watch_session(
             refresh_session_access(|| bounded("读取会话能力", client.session_access(id)))
         });
         let mut frame = SessionFrame::capture(&connection, access.current.as_ref(), kind);
-        if frame.event == "compaction_progress"
-            && matches!(event.wire.data["lane"].as_str(), None | Some("main"))
-        {
-            frame.compaction_active = event.wire.data["active"].as_bool();
+        if frame.event == "compaction_progress" {
+            frame.compaction_active =
+                work_core::api::events::main_compaction_progress(&event.wire.data);
         }
         if matches!(
             frame.event.as_str(),

@@ -9972,6 +9972,7 @@ dependencies = [
  "tokio",
  "url",
  "work-component-api",
+ "work-core",
  "work-downloads",
  "work-node-api",
  "work-plugin-api",

@@ -41,6 +41,18 @@ pub fn message_update_kind(data: &Value) -> Option<&str> {
         .or_else(|| data.get("assistantMessageEvent")?.get("type")?.as_str())
 }
 
+/// Read compaction progress for the main lane. Older hosts may omit the lane.
+#[must_use]
+pub fn main_compaction_progress(data: &Value) -> Option<bool> {
+    if data
+        .get("lane")
+        .is_some_and(|lane| lane.as_str() != Some("main"))
+    {
+        return None;
+    }
+    data.get("active")?.as_bool()
+}
+
 /// Convert agent wire event names to the transport-neutral core model.
 ///
 /// # Errors
@@ -86,6 +98,10 @@ pub fn normalize_event(event_type: &str, data: &Value) -> Result<EventKind, Even
         // sends the first user message to the queue instead of starting a run.
         "operation_accepted" | "agent_start" => Ok(EventKind::Accepted),
         "agent_end" => Ok(EventKind::AgentEnd),
+        "compaction_progress" => Ok(main_compaction_progress(data)
+            .map_or(EventKind::Ignored, |active| EventKind::CompactionProgress {
+                active,
+            })),
         "agent_settled" => Ok(EventKind::AgentSettled {
             outcome: settlement(string("outcome"), data),
             usage: usage(object.and_then(|map| map.get("usage"))),

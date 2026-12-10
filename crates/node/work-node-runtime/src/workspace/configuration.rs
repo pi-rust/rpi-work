@@ -1,7 +1,7 @@
 //! Session configuration access, bound and validated by the existing owner.
-use super::{LocalError, LocalWorkspace, WorkspaceError, decode, local, service, unsupported};
+use super::{LocalError, LocalWorkspace, WorkspaceError, local, unsupported};
 use serde_json::Value;
-use work_node_api::api::{SessionConfiguration, SessionSummary};
+use work_node_api::api::SessionConfiguration;
 
 // This is a bounded configuration surface, not a second protocol command list.
 const CONFIGURATION_COMMANDS: &[&str] = &[
@@ -37,10 +37,7 @@ impl LocalWorkspace {
             });
         }
         let service = self.session_service(id)?;
-        let _: SessionSummary = decode(service::open_session(&service, id.into()).await)?;
-        let host = service.live_session(id).await.ok_or_else(|| {
-            WorkspaceError::Local(LocalError::NotFound(format!("live session {id}")))
-        })?;
+        let (_, host, _) = self.open_native_session(&service, id).await?;
         let exact = service
             .resource_configuration(id)
             .await
