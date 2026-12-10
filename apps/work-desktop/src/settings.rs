@@ -763,8 +763,8 @@ settings_fields! {
         section: Notifications,
         labels: ("任务结果与审批提醒", "Task and approval alerts"),
         description: (
-            "在工作台内显示任务完成、失败或停止的提示。",
-            "Show workbench alerts when a task completes, fails, or stops.",
+            "在工作台内显示任务结果与审批提示。窗口失去焦点时，以系统通知显示任务结果。",
+            "Show task and approval alerts in the workbench, and send system notifications for task results when the window is inactive.",
         ),
         terms: "通知 提醒 完成 失败 停止 notification",
         control: "settings-notify-finish",
@@ -1182,6 +1182,10 @@ impl Shell {
     }
 
     fn device_preferences_changed(&mut self) {
+        #[cfg(target_os = "windows")]
+        if self.window_active {
+            self.update_tray_menu();
+        }
         self.settings.appearance_dirty = true;
         if !self.preferences.notify_finish {
             self.finish_notice = None;

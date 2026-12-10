@@ -35,6 +35,12 @@ unsafe extern "C" {
     fn work_mac_enter_background(view: *mut c_void) -> bool;
     fn work_mac_hide_window(view: *mut c_void) -> bool;
     fn work_mac_double_click_interval() -> f64;
+    fn work_mac_notify(bytes: *const u8, length: usize);
+}
+
+pub(crate) fn notify(message: &str) {
+    // SAFETY: AppKit copies the UTF-8 bytes before this call returns.
+    unsafe { work_mac_notify(message.as_ptr(), message.len()) };
 }
 
 pub(crate) fn double_click_interval() -> Duration {

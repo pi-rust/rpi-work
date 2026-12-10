@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <UserNotifications/UserNotifications.h>
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -7,6 +8,24 @@ static NSStatusItem *workbenchStatusItem;
 static NSApplicationActivationPolicy foregroundPolicy;
 static bool backgroundMode;
 static void (*openBackgroundMode)(void);
+
+void work_mac_notify(const char *bytes, size_t length) {
+    if (!NSBundle.mainBundle.bundleIdentifier.length) return;
+    NSString *message = [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
+    if (!message) return;
+
+    UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+    [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert completionHandler:^(BOOL allowed, NSError *error) {
+        if (!allowed || error) return;
+        UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+        content.title = @"WorkrPi";
+        content.body = message;
+        UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString
+                                                                                content:content
+                                                                                trigger:nil];
+        [center addNotificationRequest:request withCompletionHandler:nil];
+    }];
+}
 
 double work_mac_double_click_interval(void) {
     return NSEvent.doubleClickInterval;

@@ -12,10 +12,13 @@ mod host_mode;
 mod icons;
 #[cfg(target_os = "macos")]
 mod macos;
+mod notifications;
 mod prompt;
 mod shell;
 mod theme;
 mod updates;
+#[cfg(target_os = "windows")]
+mod windows_tray;
 
 use gpui::{
     App, AppContext as _, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point,
@@ -117,6 +120,8 @@ fn main() {
         shell::project_management::bind_keys(cx);
         #[cfg(target_os = "macos")]
         macos::install_app_menu(cx);
+        #[cfg(target_os = "windows")]
+        windows_tray::initialize(cx);
         updates::Updates::initialize(arguments, cx);
         if let Some((snapshot, node)) = workspace {
             open_workbench(snapshot, node, cx).expect("open workbench window");
@@ -169,6 +174,8 @@ fn prepare_workbench(
 ) {
     #[cfg(target_os = "macos")]
     macos::install(window, cx);
+    #[cfg(target_os = "windows")]
+    windows_tray::install(window);
     #[cfg(target_os = "linux")]
     window.set_app_id("com.pirust.rpiwork");
     let workbench = view.downgrade();
@@ -185,7 +192,9 @@ fn prepare_workbench(
         if ready {
             updates::Updates::start(shell.automatic_updates(), cx);
         }
+        shell.update_window_activity(window);
         cx.observe_window_activation(window, |shell, window, cx| {
+            shell.update_window_activity(window);
             cx.notify();
             if window.is_window_active() {
                 shell.collaboration_activated(cx);

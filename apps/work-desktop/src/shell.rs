@@ -462,6 +462,7 @@ pub struct Shell {
     workbench_search: workbench_search::Panel,
     session_context: session_context::Panel,
     finish_notice: Option<(SharedString, Task<()>)>,
+    window_active: bool,
     queue: message_queue::Panel,
     dark: bool,
     navigation_layout: NavigationLayout,
@@ -627,6 +628,7 @@ impl Shell {
             workbench_search: workbench_search::Panel::new(cx),
             session_context: session_context::Panel::new(cx),
             finish_notice: None,
+            window_active: false,
             queue: message_queue::Panel::default(),
             dark: false,
             navigation_layout: NavigationLayout::Expanded,
@@ -1155,16 +1157,37 @@ impl Shell {
         cx.notify();
     }
 
+    pub(crate) fn update_window_activity(&mut self, window: &Window) {
+        self.window_active = window.is_window_active();
+        #[cfg(target_os = "windows")]
+        if self.window_active {
+            self.update_tray_menu();
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn update_tray_menu(&self) {
+        crate::windows_tray::set_menu_labels(
+            self.tr("打开 WorkrPi", "Open WorkrPi"),
+            self.tr("退出 WorkrPi", "Quit WorkrPi"),
+        );
+    }
+
     fn show_finish_notice(&mut self, outcome: &SettlementOutcome, cx: &mut Context<Self>) {
-        let message = match outcome {
-            SettlementOutcome::Completed => "任务已完成",
-            SettlementOutcome::Failed => "任务执行失败",
-            SettlementOutcome::Interrupted => return,
-            SettlementOutcome::Suspended => "任务已暂停",
-            SettlementOutcome::Declined => "任务已拒绝",
-            SettlementOutcome::Compacted | SettlementOutcome::Unknown(_) => return,
+        let Some(result) = session_filter::ResultLabel::from_outcome(outcome) else {
+            return;
         };
-        self.show_workbench_notice(message, Duration::from_secs(3), cx);
+        let message = self.task_result_message(result);
+        self.notify_task_result(message, cx);
+        if result != session_filter::ResultLabel::Interrupted {
+            self.show_workbench_notice(message, Duration::from_secs(3), cx);
+        }
+    }
+
+    fn notify_task_result(&self, message: &'static str, cx: &Context<Self>) {
+        if self.preferences.notify_finish && !self.window_active {
+            crate::notifications::show(message, cx.background_executor());
+        }
     }
 
     fn show_workbench_notice(

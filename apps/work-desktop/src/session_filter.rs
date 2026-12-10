@@ -68,7 +68,7 @@ struct CatalogEntry {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ResultLabel {
+pub(super) enum ResultLabel {
     Completed,
     Failed,
     Interrupted,
@@ -80,7 +80,14 @@ enum ResultLabel {
 impl ResultLabel {
     fn from_run(run: &CatalogRun) -> Option<Self> {
         let data = run.settlement.as_ref()?;
-        match work_core::api::events::settlement(data["outcome"].as_str(), data) {
+        Self::from_outcome(&work_core::api::events::settlement(
+            data["outcome"].as_str(),
+            data,
+        ))
+    }
+
+    pub(super) fn from_outcome(outcome: &SettlementOutcome) -> Option<Self> {
+        match outcome {
             SettlementOutcome::Completed => Some(Self::Completed),
             SettlementOutcome::Failed => Some(Self::Failed),
             SettlementOutcome::Interrupted => Some(Self::Interrupted),
@@ -494,8 +501,20 @@ impl Shell {
         if let Some(entry) = self.session_filter.observed.get_mut(id) {
             entry.unread = Some(label);
         }
+        self.notify_task_result(self.task_result_message(label), cx);
         self.show_session_alert(id.to_owned(), label, cx);
         cx.notify();
+    }
+
+    pub(super) fn task_result_message(&self, label: ResultLabel) -> &'static str {
+        match label {
+            ResultLabel::Completed => self.tr("任务已完成", "Task completed"),
+            ResultLabel::Failed => self.tr("任务执行失败", "Task failed"),
+            ResultLabel::Interrupted => self.tr("任务已停止", "Task stopped"),
+            ResultLabel::Suspended => self.tr("任务已暂停", "Task paused"),
+            ResultLabel::Declined => self.tr("任务已拒绝", "Task declined"),
+            ResultLabel::AwaitingApproval => self.tr("任务待审批", "Task awaiting approval"),
+        }
     }
 
     fn show_session_alert(&mut self, id: String, label: ResultLabel, cx: &mut Context<Self>) {
