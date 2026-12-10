@@ -1,11 +1,13 @@
 //! Local paths for the executables launched by the node.
 
-use gpui::{Context, Div, FontWeight, PathPromptOptions, SharedString, div, prelude::*};
+use crate::icons::icon;
+use gpui::{Context, Div, FontWeight, PathPromptOptions, div, prelude::*, px};
 
-use super::{SaveStatus, Shell, Updates};
+use super::{Field, SaveStatus, SettingsRow, Shell, Updates};
 use crate::updates::HostPathStatus;
 
-const ACP_AGENTS: &[(&str, &str)] = &[
+const LOCAL_AGENTS: &[(&str, &str)] = &[
+    ("rpi", "RPI"),
     ("claude", "Claude"),
     ("codex", "Codex"),
     ("opencode", "OpenCode"),
@@ -79,8 +81,23 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn agent_cli_settings(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn agent_backend_setting(&self, width: f32, cx: &Context<Self>) -> SettingsRow {
         let palette = self.palette;
+        let selected = self.preferences.agent_backend.as_str();
+        let catalog = self.settings.agent_backends.as_deref().unwrap_or_default();
+        let loading = self.settings.agent_backends_request.is_some();
+        let observed = !loading && self.node.is_some() && self.settings.agent_backends.is_ok();
+        let known = |id: &str| LOCAL_AGENTS.iter().any(|&(agent, _)| agent == id);
+        let mut agents = LOCAL_AGENTS.to_vec();
+        agents.extend(
+            catalog
+                .iter()
+                .filter(|b| !known(&b.id))
+                .map(|b| (b.id.as_str(), b.name.as_str())),
+        );
+        if !agents.iter().any(|&(id, _)| id == selected) {
+            agents.push((selected, selected));
+        }
         let update = cx.global::<Updates>();
         let pending = update.staged_host();
         let rpi_path = pending
@@ -88,82 +105,294 @@ impl Shell {
             .map(|host| host.path.as_path())
             .or(update.configured_host_path.as_deref())
             .map(super::host_path::display);
-        let choosing = self.settings.choosing_agent_cli.is_some();
-        let automatic = self.tr("自动检测", "Auto-detect");
-        let choose = self.tr("选择文件", "Choose File");
-        let rpi_note = match &update.host_path_status {
-            HostPathStatus::Verifying => Some((self.tr("正在验证 rpi…", "Verifying rpi…"), false)),
-            HostPathStatus::Failed(error) => Some((error.as_str(), true)),
+        let narrow = width < 520.0;
+        let name_width = if narrow { 116.0 } else { 146.0 };
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .bg(palette.subtle)
+            .child(self.text("Agent", 11.0, palette.muted).w(px(name_width)))
+            .when(!narrow, |row| {
+                row.child(
+                    self.text(self.tr("节点状态", "Node status"), 11.0, palette.muted)
+                        .w(px(88.0)),
+                )
+            })
+            .child(self.text(
+                self.tr("本机 CLI 路径", "Local CLI path"),
+                11.0,
+                palette.muted,
+            ));
+        let mut list = div()
+            .w_full()
+            .border_1()
+            .border_color(palette.line)
+            .rounded(px(8.0))
+            .overflow_hidden()
+            .child(header);
+        for (index, (id, name)) in agents.into_iter().enumerate() {
+            let entry = catalog.iter().find(|b| b.id == id);
+            let available = id == "rpi" || entry.is_some_and(|b| b.available);
+            let active = selected == id;
+            let label = if available {
+                self.tr("可用", "Available")
+            } else if observed {
+                self.tr("不可用", "Unavailable")
+            } else {
+                "—"
+            };
+            let state = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(div().size(px(5.0)).rounded_full().bg(if available {
+                    palette.success
+                } else {
+                    palette.strong_line
+                }))
+                .child(self.text(label, 11.0, palette.muted));
+            let state = self.navigation_tooltip(
+                state.id(("backend-state", index)),
+                entry
+                    .and_then(|b| b.reason.as_deref())
+                    .unwrap_or(label)
+                    .to_owned(),
+            );
+            let radio = div()
+                .flex_none()
+                .size(px(14.0))
+                .rounded_full()
+                .border_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_color(if active {
+                    palette.text
+                } else {
+                    palette.strong_line
+                })
+                .when(active, |ring| {
+                    ring.child(div().size(px(7.0)).rounded_full().bg(palette.text))
+                });
+            let mut choice = self
+                .setting_choice(("settings-agent-backend", index), "", false)
+                .px_1()
+                .w(px(name_width))
+                .justify_start()
+                .gap_2()
+                .border_color(gpui::transparent_black())
+                .tab_stop(available)
+                .child(radio)
+                .child(
+                    self.text(name.to_owned(), 13.0, palette.text)
+                        .min_w_0()
+                        .truncate()
+                        .when(active, |name| name.font_weight(FontWeight::SEMIBOLD)),
+                );
+            if available {
+                let id = id.to_owned();
+                choice = choice.on_click(cx.listener(move |shell, _, _, cx| {
+                    if shell.preferences.agent_backend != id {
+                        shell.preferences.agent_backend.clone_from(&id);
+                        shell.save_device_preferences();
+                        cx.notify();
+                    }
+                }));
+            } else {
+                choice = choice.cursor_default();
+            }
+            let identity = div()
+                .flex_none()
+                .flex()
+                .when(narrow, |col| col.flex_col())
+                .child(choice);
+            let identity = if narrow {
+                identity.child(div().pl(px(26.0)).child(state))
+            } else {
+                identity
+                    .gap_2()
+                    .items_center()
+                    .child(div().w(px(88.0)).child(state))
+            };
+            let path = if id == "rpi" {
+                rpi_path.as_deref()
+            } else {
+                self.preferences.agent_cli_paths.get(id).map(String::as_str)
+            };
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .border_t_1()
+                .border_color(palette.line)
+                .child(identity);
+            if let Some(&(agent, _)) = LOCAL_AGENTS.iter().find(|&&(agent, _)| agent == id) {
+                let can_choose = self.settings.choosing_agent_cli.is_none()
+                    && (agent != "rpi" || update.can_choose_host_path());
+                row = row.child(self.agent_path_control(index, agent, path, can_choose, cx));
+            } else {
+                row = row.child(self.text("—", 12.0, palette.muted));
+            }
+            list = list.child(row);
+        }
+        let notice = if loading {
+            Some(self.tr("正在读取节点后端…", "Loading node backends…"))
+        } else if self.settings.agent_backends.is_err() {
+            Some(self.tr("无法读取节点后端", "Could not load node backends"))
+        } else if self.node.is_none() {
+            Some(self.tr(
+                "连接节点后可查看其他后端",
+                "Connect to a node to see other backends",
+            ))
+        } else if selected != "rpi" && !catalog.iter().any(|b| b.id == selected && b.available) {
+            Some(self.tr(
+                "当前节点无法启动所选后端",
+                "The selected backend is unavailable on this node",
+            ))
+        } else {
+            None
+        };
+        let host_note = match &update.host_path_status {
+            HostPathStatus::Verifying => {
+                Some((self.tr("正在验证 rpi…", "Verifying rpi…"), palette.muted))
+            }
+            HostPathStatus::Failed(error) => Some((error.as_str(), palette.danger)),
             _ if pending.is_some() => Some((
                 self.tr(
-                    "下次启动本机工作台时启用。",
-                    "Applies the next time the local workbench starts.",
+                    "RPI 路径将在下次启动本机工作台时启用。",
+                    "The RPI path applies on the next local workbench start.",
                 ),
-                false,
+                palette.muted,
             )),
             _ => None,
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .border_t_1()
-            .border_color(palette.line)
-            .py_3()
-            .child(self.text(self.tr("本机 Agent CLI 路径", "Local Agent CLI Paths"), 14.0, palette.text).font_weight(FontWeight::MEDIUM))
-            .child(self.text(self.tr(
-                "适用于本机新启动的进程。Claude、Codex、OpenCode 和 Pi 使用支持 ACP 的命令行入口。远程节点使用各自的配置。",
-                "Applies to newly launched local processes. Claude, Codex, OpenCode, and Pi use ACP-compatible CLIs. Remote nodes use their own configuration.",
-            ), 12.0, palette.muted))
-            .child(self.agent_cli_row("rpi", "RPI", rpi_path.as_deref().unwrap_or(automatic))
-                .child(self.setting_choice("settings-choose-rpi-cli", choose, false)
-                    .flex_none()
-                    .tab_stop(!choosing && update.can_choose_host_path())
-                    .when(choosing || !update.can_choose_host_path(), |button| button.opacity(0.55).cursor_default())
-                    .when(!choosing && update.can_choose_host_path(), |button| {
-                        button.on_click(cx.listener(|shell, _, _, cx| shell.choose_host_path(cx)))
-                    })))
-            .when_some(rpi_note, |panel, (text, error)| {
-                panel.child(self.text(text.to_owned(), 12.0, if error { palette.danger } else { palette.muted }))
-            })
-            .children(ACP_AGENTS.iter().enumerate().map(|(index, &(agent, name))| {
-                let path = self.preferences.agent_cli_paths.get(agent).map(String::as_str);
-                self.agent_cli_row(agent, name, path.unwrap_or(automatic))
-                    .when(path.is_some(), |row| row.child(self.setting_choice(("settings-reset-agent-cli", index), automatic, false)
-                        .flex_none()
-                        .tab_stop(!choosing)
-                        .when(choosing, |button| button.opacity(0.55).cursor_default())
-                        .when(!choosing, |button| button.on_click(cx.listener(move |shell, _, _, cx| {
-                            shell.set_agent_cli_path(agent, None, cx);
-                        })))))
-                    .child(self.setting_choice(("settings-choose-agent-cli", index), choose, false)
-                        .flex_none()
-                        .tab_stop(!choosing)
-                        .when(choosing, |button| button.opacity(0.55).cursor_default())
-                        .when(!choosing, |button| button.on_click(cx.listener(move |shell, _, _, cx| {
-                            shell.choose_agent_cli(agent, cx);
-                        }))))
-            }))
-            .when_some(self.settings.agent_cli_error.as_ref(), |panel, error| {
-                panel.child(self.text(error.clone(), 12.0, palette.danger))
-            })
+        self.settings_row(
+            Field::AgentBackend,
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(list)
+                .when(
+                    self.node.as_ref().is_some_and(|node| !node.is_local()),
+                    |panel| {
+                        panel.child(self.text(
+                            self.tr(
+                                "远程节点使用自己的 CLI 路径。",
+                                "Remote nodes use their own CLI paths.",
+                            ),
+                            11.0,
+                            palette.muted,
+                        ))
+                    },
+                )
+                .when_some(notice, |panel, text| {
+                    panel.child(self.text(text, 12.0, palette.muted))
+                })
+                .when_some(host_note, |panel, (text, color)| {
+                    panel.child(self.text(text.to_owned(), 12.0, color))
+                })
+                .when_some(self.settings.agent_cli_error.as_ref(), |panel, error| {
+                    panel.child(self.text(error.clone(), 12.0, palette.danger))
+                }),
+        )
     }
 
-    fn agent_cli_row(&self, id: &str, name: &str, path: &str) -> Div {
-        let path = path.to_owned();
-        div().flex().items_center().gap_2().min_w_0().child(
-            div()
-                .flex_1()
+    fn agent_path_control(
+        &self,
+        index: usize,
+        agent: &'static str,
+        path: Option<&str>,
+        enabled: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let palette = self.palette;
+        let display = path.map_or_else(
+            || self.tr("自动检测", "Auto-detect").to_owned(),
+            |value| {
+                let path = std::path::Path::new(value);
+                if value.chars().count() > 32
+                    && let Some(parent) = path.parent().and_then(std::path::Path::file_name)
+                    && let Some(file) = path.file_name()
+                {
+                    return std::path::Path::new("…")
+                        .join(parent)
+                        .join(file)
+                        .display()
+                        .to_string();
+                }
+                value.to_owned()
+            },
+        );
+        let hint = if agent == "rpi" {
+            self.tr("选择本机 RPI 可执行文件", "Choose the local RPI executable")
+        } else {
+            self.tr("选择本机 ACP 可执行文件", "Choose a local ACP executable")
+        };
+        let tip = path.map_or_else(|| hint.to_owned(), |path| format!("{path}\n{hint}"));
+        let choose = self
+            .setting_choice(("settings-choose-agent-cli", index), "", false)
+            .flex_initial()
+            .min_w_0()
+            .px_2()
+            .gap_2()
+            .border_color(gpui::transparent_black())
+            .tab_stop(enabled)
+            .child(icon("folder", 14.0, palette.muted).flex_none())
+            .child(
+                self.text(
+                    display,
+                    12.0,
+                    if path.is_some() {
+                        palette.text
+                    } else {
+                        palette.muted
+                    },
+                )
                 .min_w_0()
-                .child(self.text(name.to_owned(), 13.0, self.palette.text))
-                .child(
+                .truncate(),
+            )
+            .when(!enabled, |button| button.opacity(0.6).cursor_default())
+            .when(enabled, |button| {
+                button.on_click(cx.listener(move |shell, _, _, cx| {
+                    if agent == "rpi" {
+                        shell.choose_host_path(cx);
+                    } else {
+                        shell.choose_agent_cli(agent, cx);
+                    }
+                }))
+            });
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .child(self.navigation_tooltip(choose, tip))
+            .when(agent != "rpi" && path.is_some(), |cell| {
+                let reset = self
+                    .setting_choice(("settings-reset-agent-cli", index), "", false)
+                    .px_1()
+                    .border_color(gpui::transparent_black())
+                    .tab_stop(enabled)
+                    .child(icon("refresh-cw", 13.0, palette.muted))
+                    .when(!enabled, |button| button.opacity(0.6).cursor_default())
+                    .when(enabled, |button| {
+                        button.on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.set_agent_cli_path(agent, None, cx)
+                        }))
+                    });
+                cell.child(
                     self.navigation_tooltip(
-                        self.text(path.clone(), 12.0, self.palette.muted)
-                            .id(SharedString::from(format!("settings-agent-cli-path-{id}")))
-                            .truncate(),
-                        path,
+                        reset,
+                        self.tr("恢复自动检测", "Restore auto-detection"),
                     ),
-                ),
-        )
+                )
+            })
     }
 }

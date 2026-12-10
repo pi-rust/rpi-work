@@ -590,8 +590,8 @@ settings_fields! {
         section: FeatureEntries,
         labels: ("默认执行后端", "Default agent backend"),
         description: (
-            "为此设备新建的对话选择 Agent。已有对话继续使用各自的后端。",
-            "Choose the agent for new chats created on this device. Existing chats keep their own backend.",
+            "为新对话选择 Agent。点击路径可更换本机 CLI。",
+            "Choose an agent for new chats. Click a path to change its local CLI.",
         ),
         terms: "agent 后端 执行 ACP CLI 可执行文件 路径 executable path RPI Claude Codex OpenCode Pi",
         control: ("settings-agent-backend", 0usize),
@@ -2275,8 +2275,7 @@ impl Shell {
                         .into_any_element(),
                 )],
                 Section::FeatureEntries => vec![
-                    self.agent_backend_setting(cx),
-                    SettingsRow(None, self.agent_cli_settings(cx).into_any_element()),
+                    self.agent_backend_setting(catalog_width, cx),
                     SettingsRow(None, self.feature_entry_settings(cx).into_any_element()),
                 ],
                 Section::ChatIntegrations => vec![SettingsRow(
@@ -2857,83 +2856,6 @@ impl Shell {
                 });
             })
         });
-    }
-
-    fn agent_backend_setting(&self, cx: &Context<Self>) -> SettingsRow {
-        let selected = &self.preferences.agent_backend;
-        let catalog = self.settings.agent_backends.as_deref().unwrap_or_default();
-        let current = catalog.iter().find(|backend| backend.id == *selected);
-        let status = if self.settings.agent_backends_request.is_some() {
-            Some(self.tr("正在读取节点后端…", "Loading node backends…"))
-        } else if self.settings.agent_backends.is_err() {
-            Some(self.tr("无法读取节点后端", "Could not load node backends"))
-        } else if self.node.is_none() {
-            Some(self.tr(
-                "连接节点后可查看其他后端",
-                "Connect to a node to see other backends",
-            ))
-        } else if selected != DEFAULT_AGENT_BACKEND
-            && !current.is_some_and(|backend| backend.available)
-        {
-            Some(self.tr(
-                "当前节点无法启动所选后端",
-                "The selected backend is unavailable on this node",
-            ))
-        } else {
-            None
-        };
-        let unavailable = self.tr("不可用", "Unavailable");
-        let missing_selection = (selected != DEFAULT_AGENT_BACKEND && current.is_none())
-            .then_some((selected.as_str(), selected.as_str(), false));
-        let choices = std::iter::once((DEFAULT_AGENT_BACKEND, "RPI", true))
-            .chain(
-                catalog
-                    .iter()
-                    .filter(|backend| backend.id != DEFAULT_AGENT_BACKEND)
-                    .map(|backend| {
-                        (
-                            backend.id.as_str(),
-                            backend.name.as_str(),
-                            backend.available,
-                        )
-                    }),
-            )
-            .chain(missing_selection)
-            .enumerate()
-            .map(|(index, (id, name, available))| {
-                let label = if available {
-                    name.to_owned()
-                } else {
-                    format!("{name} ({unavailable})")
-                };
-                let button =
-                    self.setting_choice(("settings-agent-backend", index), &label, selected == id);
-                if available {
-                    let id = id.to_owned();
-                    button.on_click(cx.listener(move |shell, _, _, cx| {
-                        if shell.preferences.agent_backend != id {
-                            shell.preferences.agent_backend.clone_from(&id);
-                            shell.save_device_preferences();
-                            cx.notify();
-                        }
-                    }))
-                } else {
-                    button.opacity(0.5).tab_stop(false).cursor_default()
-                }
-            });
-        self.settings_row(
-            Field::AgentBackend,
-            // Settings is already a deferred layer. Render choices inline so
-            // they do not enqueue another deferred draw during prepaint.
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().flex().flex_wrap().gap_2().children(choices))
-                .when_some(status, |control, status| {
-                    control.child(self.text(status, 11.0, self.palette.muted))
-                }),
-        )
     }
 
     fn general_settings(&self, cx: &mut Context<Self>) -> Vec<SettingsRow> {
