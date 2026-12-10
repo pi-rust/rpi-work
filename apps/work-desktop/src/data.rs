@@ -2151,10 +2151,10 @@ mod tests {
             // A buffered disconnect wins even if an earlier read is ready.
             observed.observe("agent_settled", &initial, || ready(access("prompt")));
             assert!(!observed.refreshed_before(ready(())).await);
-            observed.observe("connection_offline", &initial, || pending());
+            observed.observe("connection_offline", &initial, pending);
             assert!(observed.current.is_none());
             assert!(!observed.refreshed_before(pending()).await);
-            observed.observe("connection_online", &initial, || pending());
+            observed.observe("connection_online", &initial, pending);
             assert!(
                 !observed
                     .current

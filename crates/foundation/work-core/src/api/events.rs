@@ -408,6 +408,7 @@ pub fn has_tool_call_content(value: &Value) -> bool {
 }
 
 /// A percentage explicitly supplied by a tool, including its 0 and 100 endpoints.
+#[must_use]
 pub fn progress_percent(details: &Value) -> Option<u8> {
     u8::try_from(details.get("progressPercent")?.as_u64()?)
         .ok()

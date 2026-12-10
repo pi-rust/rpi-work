@@ -382,6 +382,7 @@ impl Context {
     }
 
     /// Estimate context from the latest provider usage only when the host did not report it.
+    #[must_use]
     pub fn with_measured_fallback(mut self, measured: Option<f64>) -> Self {
         if self.tokens.is_none() && self.window.is_some() && measured.is_some() {
             self.tokens = measured;
