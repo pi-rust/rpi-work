@@ -94,7 +94,7 @@ pub(super) static COMMANDS: &[Command] = &[
         shortcut: Some(("B", true)),
         search: None,
         available: None,
-        execute: |shell, window, cx| shell.toggle_inspector(shell.browser_panel_tab(), window, cx),
+        execute: Shell::toggle_browser_panel,
     },
     Command {
         id: "workbench.browser.open",
@@ -192,19 +192,27 @@ impl Shell {
         self.settings.open || self.workbench_search.open || self.node_connection_dialog_open()
     }
 
+    pub(super) fn dismiss_menus_for_search(&mut self, window: &mut Window) {
+        self.dismiss_sidebar_display(window);
+        self.dismiss_session_menu(window);
+        self.dismiss_project_menu(window);
+        self.dismiss_session_filter_menu(window);
+        if self.plugin_ui.close_message_menu() {
+            self.transcript_focus.focus(window);
+        }
+        self.composer_config.close_menu();
+        self.welcome_project_picker = false;
+    }
+
     pub(super) fn open_workbench_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.navigation_keyboard_enabled() || self.composer_is_marked() {
             return;
         }
-        self.close_sidebar_display();
+        self.dismiss_menus_for_search(window);
         self.close_resource_catalog();
         if self.overlay == Some(super::Overlay::Navigation) {
             self.dismiss_drawer(window);
         }
-        self.project_menu = None;
-        self.close_session_filter_menu();
-        self.composer_config.close_menu();
-        self.welcome_project_picker = false;
         self.browser.restore_composer_focus();
         self.input_dragging = false;
         self.search.clear();

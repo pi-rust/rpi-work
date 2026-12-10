@@ -144,7 +144,15 @@ pub(crate) type ControlAdmission = Option<Result<Option<Value>, String>>;
 
 pub(crate) fn abort_admission(reply: HostResponse<Value>) -> ControlAdmission {
     let data = reply.data.clone();
-    command_admission(reply, Some("abort"), false).map(|result| result.map(|()| data))
+    command_admission(reply, Some("abort"), false).map(|result| {
+        result.and_then(|()| {
+            if data.as_ref().and_then(|data| data["aborted"].as_bool()) == Some(false) {
+                Err("节点拒绝了停止操作。".into())
+            } else {
+                Ok(data)
+            }
+        })
+    })
 }
 
 fn control_receipt(status: OperationStatus, abort: bool) -> ControlAdmission {
@@ -184,6 +192,22 @@ fn options(dialog: &PendingDialog) -> impl Iterator<Item = (&str, &str, Option<&
             option.description.as_deref(),
         ))
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StopPlacement {
+    Composer,
+    QueuePanel,
+}
+
+impl StopPlacement {
+    pub(super) fn for_draft(busy: bool, has_content: bool) -> Option<Self> {
+        busy.then_some(if has_content {
+            Self::QueuePanel
+        } else {
+            Self::Composer
+        })
+    }
 }
 
 impl Shell {
@@ -386,7 +410,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let palette = self.palette;
-        let stop = controls.busy && !has_content;
+        let stop =
+            StopPlacement::for_draft(controls.busy, has_content) == Some(StopPlacement::Composer);
         let can_abort = stop && self.can_abort(controls);
         let enabled = if stop { can_abort } else { can_send };
         let session = self.session;
@@ -466,6 +491,7 @@ impl Shell {
     ) -> impl IntoElement {
         let palette = self.palette;
         let reply = controls.reply && self.action_available();
+        let keyboard = self.navigation_keyboard_enabled() && self.overlay.is_none();
         let session = self.session;
         div()
             .id("pending-approvals")
@@ -539,6 +565,8 @@ impl Shell {
                                             };
                                             div()
                                                 .id(("approval-option", index))
+                                                .border_1()
+                                                .border_color(gpui::transparent_black())
                                                 .rounded(px(8.0))
                                                 .bg(palette.hover)
                                                 .px_2()
@@ -560,15 +588,23 @@ impl Shell {
                                                     ))
                                                 })
                                                 .when(reply, |button| {
-                                                    button.cursor_pointer().on_click(cx.listener(
-                                                        move |shell, _, _, cx| {
-                                                            shell.start_control(
-                                                                session,
-                                                                action.clone(),
-                                                                cx,
-                                                            );
-                                                        },
-                                                    ))
+                                                    button
+                                                        .cursor_pointer()
+                                                        .tab_index(0)
+                                                        .tab_stop(keyboard)
+                                                        .focus(|button| {
+                                                            button.border_color(palette.info)
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |shell, _, window, cx| {
+                                                                shell.start_control(
+                                                                    session,
+                                                                    action.clone(),
+                                                                    cx,
+                                                                );
+                                                                shell.focus_composer(window);
+                                                            },
+                                                        ))
                                                 })
                                         },
                                     )),
@@ -583,6 +619,72 @@ mod tests {
     use super::*;
     use serde_json::json;
     use work_core::{RunProjection, SettlementOutcome};
+
+    #[test]
+    fn drafting_text_or_attaching_a_file_keeps_a_separate_stop_control_during_a_run() {
+        let mut draft = crate::prompt::Draft::default();
+        assert_eq!(
+            StopPlacement::for_draft(true, draft.has_content()),
+            Some(StopPlacement::Composer)
+        );
+        draft.input.replace(None, "next question");
+        assert_eq!(
+            StopPlacement::for_draft(true, draft.has_content()),
+            Some(StopPlacement::QueuePanel)
+        );
+        draft.input.clear_after_send();
+        draft.add_attachments(vec![super::super::attachments::Attachment::inline(
+            "notes.txt".into(),
+            rpi_extcore::prompt::PromptBlock::Text {
+                text: "notes".into(),
+            },
+        )]);
+        assert_eq!(
+            StopPlacement::for_draft(true, draft.has_content()),
+            Some(StopPlacement::QueuePanel)
+        );
+        assert_eq!(StopPlacement::for_draft(false, draft.has_content()), None);
+    }
+
+    #[test]
+    fn abort_refusal_does_not_claim_recovery_or_wait_for_settlement() {
+        let reply =
+            |data| json!({"type": "response", "command": "abort", "success": true, "data": data});
+        let payload = json!({"aborted": false, "followUp": [{"text":"still queued"}]});
+        let direct = abort_admission(serde_json::from_value(reply(payload.clone())).unwrap());
+        let checked = control_receipt(
+            OperationStatus::KnownResult {
+                outcome: OperationOutcome::Succeeded {
+                    value: reply(payload),
+                },
+            },
+            true,
+        );
+        assert_eq!(direct, checked);
+        let reason = direct.unwrap().unwrap_err();
+        let request = Request {
+            ticket: 1,
+            action: Action::Abort,
+            stage: Stage::Rejected(reason),
+            checking: false,
+            settled: false,
+        };
+        assert!(!request.locked());
+        let mut pending = PendingRequests::default();
+        request.apply_pending(&mut pending);
+        assert!(!pending.cancelling);
+
+        let recovered = json!({"aborted": true, "followUp": [{"text":"returned"}]});
+        assert_eq!(
+            abort_admission(serde_json::from_value(reply(recovered.clone())).unwrap()),
+            Some(Ok(Some(recovered)))
+        );
+        // Some hosts confirm the command without returning queue data.
+        assert_eq!(
+            abort_admission(serde_json::from_value(reply(Value::Null)).unwrap()),
+            Some(Ok(None))
+        );
+    }
 
     #[test]
     fn approval_uses_exact_values_and_only_supported_single_options() {

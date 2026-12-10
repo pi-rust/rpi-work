@@ -7,8 +7,8 @@ use std::{
 };
 
 use gpui::{
-    Bounds, Context, Corner, Div, FontWeight, MouseButton, Pixels, Task, anchored, deferred, div,
-    prelude::*, px, relative,
+    Bounds, Context, Corner, Div, FontWeight, MouseButton, Pixels, Task, Window, anchored,
+    deferred, div, prelude::*, px, relative,
 };
 use work_client::{ClientError, RuntimeState, SessionConfiguration, WorkspaceClient};
 use work_core::api::realtime::OperationRef;
@@ -758,6 +758,17 @@ impl Shell {
             .gap(px(2.0))
             .overflow_y_scroll()
             .occlude()
+            .on_key_down(
+                cx.listener(|shell, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                        shell.composer_config.close_menu();
+                        shell.focus_composer(window);
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_down_out(
                 cx.listener(move |shell, event: &gpui::MouseDownEvent, _, cx| {
                     // Leave the trigger's click to toggle the menu after this capture handler.
@@ -789,7 +800,7 @@ impl Shell {
                         )
                         .justify_start()
                         .tab_index(0)
-                        .on_click(cx.listener(|shell, _, _, cx| {
+                        .on_click(cx.listener(|shell, _, window, cx| {
                             if let Some(update) = shell
                                 .session
                                 .and_then(|index| shell.composer_config.updates.get_mut(&index))
@@ -797,6 +808,7 @@ impl Shell {
                                 update.pending_choices = Default::default();
                             }
                             shell.composer_config.close_menu();
+                            shell.focus_composer(window);
                             shell.send_deferred_prompt(cx);
                             cx.notify();
                         })),
@@ -899,8 +911,8 @@ impl Shell {
                                     slot.child(icon("check", 14.0, palette.text))
                                 }),
                         )
-                        .on_click(cx.listener(move |shell, _, _, cx| {
-                            shell.change_config(choice.clone(), cx)
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            shell.choose_composer_config(choice.clone(), window, cx)
                         }));
                     row.when_some(provider, |row, provider| {
                         self.navigation_tooltip(row, format!("{label} · {provider}"))
@@ -1007,7 +1019,7 @@ impl Shell {
                 MouseButton::Left,
                 cx.listener({
                     let bounds = bounds.clone();
-                    move |shell, event: &gpui::MouseUpEvent, _, cx| {
+                    move |shell, event: &gpui::MouseUpEvent, window, cx| {
                         if shell
                             .composer_config
                             .menu
@@ -1015,7 +1027,7 @@ impl Shell {
                             .is_some_and(|menu| menu.dragging_level.is_some())
                         {
                             shell.preview_thinking_level(bounds.get(), event.position.x, count, cx);
-                            shell.commit_thinking_level(cx);
+                            shell.commit_thinking_level(window, cx);
                         }
                     }
                 }),
@@ -1088,8 +1100,8 @@ impl Shell {
                             11.0,
                             if active { palette.info } else { palette.muted },
                         ))
-                        .on_click(cx.listener(move |shell, _, _, cx| {
-                            shell.change_config(choice.clone(), cx)
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            shell.choose_composer_config(choice.clone(), window, cx)
                         }))
                 })),
         )
@@ -1119,7 +1131,7 @@ impl Shell {
         }
     }
 
-    fn commit_thinking_level(&mut self, cx: &mut Context<Self>) {
+    fn commit_thinking_level(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let choice = self.composer_config.menu.as_mut().and_then(|menu| {
             let index = menu.dragging_level.take()?;
             menu.choices
@@ -1130,7 +1142,19 @@ impl Shell {
                 .map(|(choice, _)| choice.clone())
         });
         if let Some(choice) = choice {
-            self.change_config(choice, cx);
+            self.choose_composer_config(choice, window, cx);
+        }
+    }
+
+    fn choose_composer_config(
+        &mut self,
+        choice: Choice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_config(choice, cx);
+        if self.composer_config.menu.is_none() {
+            self.focus_composer(window);
         }
     }
 

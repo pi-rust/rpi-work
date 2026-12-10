@@ -488,7 +488,11 @@ impl Shell {
             .or_default();
         tabs.revealed.set(None);
         if matches!(&self.files.route, Some(Route::Source(open)) if open == path) {
-            cx.notify();
+            if matches!(self.files.result, Some(Err(_))) {
+                self.retry_project_read(cx);
+            } else {
+                cx.notify();
+            }
             return;
         }
         if !tabs.paths.iter().any(|open| open == path) {
@@ -580,6 +584,14 @@ impl Shell {
         });
     }
 
+    fn retry_project_read(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.files.result, Some(Err(_))) && self.files.route.is_some() {
+            let line = self.files.source_line;
+            self.read_project(self.files.route.clone(), cx);
+            self.files.source_line = line;
+        }
+    }
+
     fn read_project(&mut self, route: Option<Route>, cx: &mut Context<Self>) {
         self.cancel_comment();
         self.files.pending = None;
@@ -652,10 +664,13 @@ impl Shell {
     }
 
     pub(super) fn show_project_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        let was_plugin = self.plugin_ui.inspector.is_some();
         self.plugin_ui.close_inspector();
         if self.files.tab != tab {
             self.files.tab = tab;
             self.reset_project_files(cx);
+        } else if was_plugin {
+            cx.notify();
         }
     }
 
@@ -973,6 +988,29 @@ impl Shell {
             .into_any_element()
     }
 
+    fn project_read_error(&self, error: &str, cx: &Context<Self>) -> AnyElement {
+        let retry = self.files.route.is_some() && self.node.is_some();
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .child(self.project_note(error, true))
+            .when(retry, |panel| {
+                panel.child(
+                    self.navigation_control(
+                        self.button("retry-project-read", self.tr("重新读取", "Retry")),
+                        self.project_keyboard_enabled(),
+                    )
+                    .ml_4()
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        shell.inspector_focus.focus(window);
+                        shell.retry_project_read(cx);
+                    })),
+                )
+            })
+            .into_any_element()
+    }
+
     pub(super) fn can_run_review(&self) -> bool {
         self.session_controls().send
             && self.review_after_bind.is_none()
@@ -1017,11 +1055,34 @@ impl Shell {
                         }
                     }
                     Ok(Ok(Contents::Changes(status))) => {
-                        shell.read_project(None, cx);
+                        let notice = if status.is_repository {
+                            shell.tr(
+                                "工作树没有改动，未提交审阅。",
+                                "No working tree changes to review.",
+                            )
+                        } else {
+                            shell.tr(
+                                "该项目没有 Git 工作树，未提交审阅。",
+                                "This project has no Git working tree to review.",
+                            )
+                        };
+                        shell.drafts.entry(shell.draft_key()).or_default().notice =
+                            Some(notice.into());
+                        if shell.files.tab == Tab::Changes {
+                            shell.read_project(None, cx);
+                        }
                         shell.files.changes = Some(status);
                         shell.observe_line_counts(cx);
                     }
-                    _ => shell.files.review_error = Some("无法读取工作树，请重试。".into()),
+                    _ => {
+                        let notice = shell.tr(
+                            "无法读取工作树，请重试。",
+                            "Could not read the working tree. Try again.",
+                        );
+                        shell.files.set_review_notice(notice);
+                        shell.drafts.entry(shell.draft_key()).or_default().notice =
+                            Some(notice.into());
+                    }
                 }
                 cx.notify();
             });
@@ -1036,24 +1097,10 @@ impl Shell {
     fn review_panel(&self, cx: &Context<Self>) -> AnyElement {
         let palette = self.palette;
         let Some(status) = self.files.changes.as_ref() else {
-            let message = match self.files.result.as_ref() {
-                Some(Err(error)) => self.project_note(error, true),
-                _ => self.project_note("正在读取工作树…", false),
+            return match self.files.result.as_ref() {
+                Some(Err(error)) => self.project_read_error(error, cx),
+                _ => self.project_note(self.tr("正在读取工作树…", "Loading working tree…"), false),
             };
-            return div()
-                .child(message)
-                .when(
-                    self.files.result.is_some() && self.node.is_some(),
-                    |panel| {
-                        panel.child(
-                            self.button("review-retry", "重新读取")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.reset_project_files(cx);
-                                })),
-                        )
-                    },
-                )
-                .into_any_element();
         };
         if !status.is_repository {
             return self.project_note("该项目没有 Git 工作树。", false);
@@ -1252,7 +1299,7 @@ impl Shell {
                     .overflow_hidden()
                     .child(caption)
                     .child(match result {
-                        Some(Err(error)) => self.project_note(error, true),
+                        Some(Err(error)) => self.project_read_error(error, cx),
                         Some(Ok(Contents::Diff(diff))) => self.diff_preview(diff, *staged, cx),
                         _ => self.project_note("正在读取差异…", false),
                     })
@@ -1270,7 +1317,7 @@ impl Shell {
                 .overflow_hidden()
                 .child(self.project_file_panel(path, cx))
                 .into_any_element(),
-            (_, Some(Err(error))) => self.project_note(error, true),
+            (_, Some(Err(error))) => self.project_read_error(error, cx),
             _ => div().into_any_element(),
         };
         div()
@@ -1496,7 +1543,7 @@ impl Shell {
                 )
             }),
             Some(Ok(Contents::Image(image))) => self.image_preview(image),
-            Some(Err(error)) => self.project_note(error, true),
+            Some(Err(error)) => self.project_read_error(error, cx),
             _ => self.file_loading_panel(),
         };
         div()

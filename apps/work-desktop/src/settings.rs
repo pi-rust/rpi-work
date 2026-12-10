@@ -471,7 +471,7 @@ impl Section {
                     id: "settings-feature-entries",
                     glyph: "settings",
                     labels: ("扩展功能入口", "Extension Feature Visibility"),
-                    terms: "目标模式 goal 功能开关 菜单 Host 模式 域名称 最大会话数 闲置超时 area native-host",
+                    terms: "目标模式 goal 功能开关 菜单 Host 模式 域名称 最大会话数 闲置超时 area native-host MCP 服务器 URL rpi-mcp-adapter",
                 },
                 SectionLink {
                     section: Self::ChatIntegrations,
@@ -1289,9 +1289,8 @@ impl Shell {
 
     fn read_feature_status(&mut self, cx: &mut Context<Self>) {
         self.read_rpi_host_preferences(cx);
-        if self.preferences.entries.shows(Entry::Goal) {
-            self.read_resource_catalog(cx);
-        }
+        self.read_resource_catalog(cx);
+        self.read_mcp_config(cx);
     }
 
     pub(super) fn read_collaboration_status(&mut self, cx: &mut Context<Self>) {
@@ -1444,6 +1443,7 @@ impl Shell {
         }
         self.provider_settings.leave();
         self.chat_integrations = Default::default();
+        self.mcp_settings.leave(cx);
         self.plugin_ui.settings = None;
         self.settings.open = false;
         self.settings.agent_backends_request = None;
@@ -1515,6 +1515,13 @@ impl Shell {
                 .collect(),
         ))
     }
+    pub(super) fn mcp_editor_visible(&self) -> bool {
+        self.settings.open
+            && !(self.settings.compact && self.settings.browse)
+            && self.settings.section == Section::FeatureEntries
+            && self.mcp_settings.editing()
+    }
+
     pub(super) fn desktop_settings_sections() -> Vec<serde_json::Value> {
         Section::NAVIGATION
             .iter()
@@ -1534,7 +1541,17 @@ impl Shell {
             .flat_map(|(_, links)| links.iter())
             .find(|link| link.id == id)
             .ok_or("Unknown settings section")?;
-        if self.provider_settings.editing() || self.resource_catalog_form_open() {
+        if self.provider_settings.editing()
+            || self.resource_catalog_form_open()
+            || self.settings_form_open()
+            || self.active_settings_modal_focus().is_some()
+            || self.mcp_editor_visible()
+            || self
+                .settings
+                .update_network_form
+                .as_ref()
+                .is_some_and(|form| form.changed(self.download_network()))
+        {
             return Err("Finish the current settings form first".into());
         }
         if !self.settings.open {
@@ -1602,6 +1619,9 @@ impl Shell {
         }
         if destination.section != Section::ChatIntegrations {
             self.chat_integrations = Default::default();
+        }
+        if destination.section != Section::FeatureEntries {
+            self.mcp_settings.leave(cx);
         }
         if destination.section == Section::Configuration {
             self.read_provider_catalog(cx);
@@ -2013,8 +2033,13 @@ impl Shell {
                 } else if self.close_settings_node_connection(window, cx)
                     || self.close_collaboration_modal(window, cx)
                     || self.close_rpi_host_modal(window, cx)
+                    || (!self
+                        .settings
+                        .navigation_container
+                        .contains_focused(window, cx)
+                        && self.cancel_mcp_editor(window, cx))
                 {
-                    // Focus is restored by the modal close handler.
+                    // The close handler restores focus.
                 } else if self.settings_form_open() {
                     self.dismiss_settings_form(window, cx);
                 } else if matches!(
@@ -2029,9 +2054,7 @@ impl Shell {
                     cx.notify();
                 } else if self.settings.compact && self.settings.browse {
                     self.toggle_settings_browse(window, cx);
-                } else if self.settings.section != Section::ResourceConfiguration
-                    || !self.return_to_resource_sessions(window, cx)
-                {
+                } else {
                     self.close_settings(window, cx);
                 }
             }
@@ -3290,6 +3313,7 @@ impl Shell {
                     });
                 Some(row)
             }))
+            .child(self.mcp_feature_settings(cx))
             .child(self.rpi_host_settings(cx))
             .child(
                 div().child(

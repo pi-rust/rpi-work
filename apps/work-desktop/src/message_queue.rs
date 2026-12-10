@@ -26,7 +26,12 @@ use work_viewmodel::session_receipts::{
     ResumeAdmission, command_admission, interpret_receipt, resume_admission,
 };
 
-use super::{DraftKey, Shell, attachments::Attachment, message_attachments, rejected};
+use super::{
+    DraftKey, Shell,
+    attachments::Attachment,
+    message_attachments, rejected,
+    session_action::{self, StopPlacement},
+};
 use crate::{
     data::SessionFrame,
     icons::icon,
@@ -1311,9 +1316,28 @@ impl Shell {
 
     pub(super) fn queue_panel(&self, controls: &SessionControls, cx: &mut Context<Self>) -> Div {
         let panel = div().flex().flex_col();
-        let Some(index) = self.session.filter(|index| self.queue.shows_panel(*index)) else {
+        let Some(index) = self.session else {
             return panel;
         };
+        let has_content = self
+            .drafts
+            .get(&DraftKey::Session(index))
+            .is_some_and(Draft::has_content);
+        let stop = (StopPlacement::for_draft(controls.busy, has_content)
+            == Some(StopPlacement::QueuePanel)
+            && self.can_abort(controls))
+        .then(|| {
+            let button = self
+                .button("stop-with-draft", self.tr("停止运行", "Stop Run"))
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    shell.start_control(Some(index), session_action::Action::Abort, cx);
+                    shell.focus_composer(window);
+                }));
+            self.navigation_control(button, self.overlay.is_none())
+        });
+        if !self.queue.shows_panel(index) {
+            return panel.items_end().children(stop);
+        }
         let snapshot = self.queue.snapshot.as_ref();
         let deferred = self.queue.deferred.get(&index);
         let count = snapshot
@@ -1428,7 +1452,7 @@ impl Shell {
             .rounded(px(12.0))
             .p_1()
             .mb_2()
-            .child(header)
+            .child(header.children(stop))
             .when_some(notice, |panel, notice| {
                 panel.child(
                     self.text(notice.to_owned(), 12.0, palette.muted)
@@ -1597,6 +1621,28 @@ mod tests {
         assert!(panel.shows_panel(0));
         panel.take_deferred(0, 0);
         assert!(!panel.shows_panel(0));
+    }
+
+    #[test]
+    fn a_late_queue_acknowledgement_after_navigation_only_consumes_the_original_entry() {
+        let mut panel = Panel::default();
+        for (session, label) in [(0, "Original"), (1, "Other conversation")] {
+            panel.push_deferred(
+                session,
+                QueuedMessage {
+                    text: label.into(),
+                    attachments: vec![],
+                },
+                label.into(),
+                false,
+                DeferredStage::Sending,
+            );
+        }
+        panel.select();
+        panel.finish_deferred(0, true);
+        assert!(!panel.has_deferred(0));
+        assert_eq!(panel.deferred[&1][0].message.text, "Other conversation");
+        assert_eq!(panel.deferred[&1][0].stage, DeferredStage::Sending);
     }
 
     #[test]

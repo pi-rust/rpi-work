@@ -2,8 +2,12 @@
 
 use std::ops::Range;
 
-use gpui::{AnyElement, Context, IntoElement, Task, Window, div, prelude::*, px};
-use work_client::{FileEntry, FileListing};
+use gpui::{
+    AnyElement, Context, IntoElement, ScrollStrategy, Task, UniformListScrollHandle, Window, div,
+    prelude::*, px, uniform_list,
+};
+use rpi_extcore::reply::ReplyKind;
+use work_client::{ClientError, FileEntry, FileListing, LocalError};
 
 use crate::{icons::icon, prompt::FileReference};
 
@@ -26,6 +30,8 @@ pub(super) struct Panel {
     listing: Option<FileListing>,
     error: bool,
     selected: usize,
+    filter: String,
+    scroll: UniformListScrollHandle,
     dismissed: Option<(DraftKey, u64)>,
 }
 
@@ -39,15 +45,46 @@ impl Panel {
             .clone()
     }
 
+    fn matching_entries(&self, name: &str) -> Vec<usize> {
+        let name = name.to_lowercase();
+        self.listing
+            .iter()
+            .flat_map(|listing| &listing.entries)
+            .enumerate()
+            .filter(|(_, entry)| {
+                !entry.path.contains(['@', '\\', '"']) && entry.name.to_lowercase().contains(&name)
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    fn entry(&self, index: usize) -> Option<&FileEntry> {
+        self.listing.as_ref()?.entries.get(index)
+    }
+
+    fn has_page_row(&self) -> bool {
+        self.request.is_some() || self.error || self.next_page().is_some()
+    }
+
     fn reset(&mut self) {
         if let Some((_, request)) = self.request.take() {
             request.abort();
         }
-        self.scope = None;
-        self.listing = None;
-        self.error = false;
-        self.selected = 0;
+        *self = Self {
+            dismissed: self.dismissed,
+            ..Self::default()
+        };
     }
+}
+
+fn directory_changed(error: &ClientError) -> bool {
+    matches!(
+        error,
+        ClientError::Local(LocalError::Service {
+            kind: ReplyKind::Conflict,
+            ..
+        })
+    ) || matches!(error, ClientError::Api { status, .. } if status.as_u16() == 409)
 }
 
 fn query(text: &str, head: usize) -> Option<(Range<usize>, &str, &str)> {
@@ -108,17 +145,27 @@ impl Shell {
     }
 
     pub(super) fn sync_file_references(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let scope = self
+        let query = self
             .focus
             .is_focused(window)
             .then(|| self.reference_query())
             .flatten()
-            .map(|(scope, _, _)| scope);
+            .map(|(scope, _, name)| (scope, name.to_owned()));
+        let (scope, filter) = query.unzip();
+        let filter = filter.unwrap_or_default();
         if self.file_references.scope == scope {
+            if self.file_references.filter != filter {
+                self.file_references.filter = filter;
+                self.file_references.selected = 0;
+                self.file_references
+                    .scroll
+                    .scroll_to_item(0, ScrollStrategy::Top);
+            }
             return;
         }
         self.file_references.reset();
         self.file_references.scope = scope;
+        self.file_references.filter = filter;
         self.read_reference_page(cx);
     }
 
@@ -158,10 +205,13 @@ impl Shell {
                             None => panel.listing = Some(page),
                         }
                     }
-                    _ => {
+                    Ok(Err(error)) if directory_changed(&error) => {
+                        // A cursor belongs to one directory revision. Retry this one from the start.
                         panel.listing = None;
+                        panel.selected = 0;
                         panel.error = true;
                     }
+                    _ => panel.error = true,
                 }
                 cx.notify();
             });
@@ -170,23 +220,12 @@ impl Shell {
         cx.notify();
     }
 
-    fn file_reference_matches(&self) -> Option<(Range<usize>, Vec<&FileEntry>)> {
+    fn file_reference_matches(&self) -> Option<(Range<usize>, Vec<usize>)> {
         let (scope, range, name) = self.reference_query()?;
         if self.file_references.scope.as_ref() != Some(&scope) {
             return None;
         }
-        let name = name.to_lowercase();
-        let entries = self
-            .file_references
-            .listing
-            .iter()
-            .flat_map(|listing| &listing.entries)
-            .filter(|entry| {
-                !entry.path.contains(['@', '\\', '"']) && entry.name.to_lowercase().contains(&name)
-            })
-            .take(6)
-            .collect();
-        Some((range, entries))
+        Some((range, self.file_references.matching_entries(name)))
     }
 
     fn insert_file_reference(&mut self, path: &str, directory: bool, cx: &mut Context<Self>) {
@@ -194,7 +233,8 @@ impl Shell {
             return;
         };
         if !entries
-            .iter()
+            .into_iter()
+            .filter_map(|index| self.file_references.entry(index))
             .any(|entry| entry.path == path && (entry.kind == "directory") == directory)
         {
             return;
@@ -219,21 +259,32 @@ impl Shell {
         let Some((_, entries)) = self.file_reference_matches() else {
             return false;
         };
-        let len = entries.len();
+        let len = entries.len() + usize::from(self.file_references.has_page_row());
         let index = self.file_references.selected.min(len.saturating_sub(1));
         match key {
-            "up" if len > 0 => self.file_references.selected = (index + len - 1) % len,
-            "down" if len > 0 => self.file_references.selected = (index + 1) % len,
-            "tab" | "enter" if len > 0 => {
-                let entry = entries[index];
-                let (path, directory) = (entry.path.clone(), entry.kind == "directory");
-                self.insert_file_reference(&path, directory, cx);
+            "up" | "down" if len > 0 => {
+                let step = if key == "up" { len - 1 } else { 1 };
+                let selected = (index + step) % len;
+                self.file_references.selected = selected;
+                self.file_references.scroll.scroll_to_item(
+                    selected,
+                    if key == "up" {
+                        ScrollStrategy::Top
+                    } else {
+                        ScrollStrategy::Bottom
+                    },
+                );
             }
-            "tab" | "enter" if self.file_references.request.is_some() => {}
-            "tab" | "enter"
-                if self.file_references.error || self.file_references.next_page().is_some() =>
-            {
-                self.read_reference_page(cx);
+            "tab" | "enter" if len > 0 => {
+                if let Some(entry) = entries
+                    .get(index)
+                    .and_then(|&index| self.file_references.entry(index))
+                {
+                    let (path, directory) = (entry.path.clone(), entry.kind == "directory");
+                    self.insert_file_reference(&path, directory, cx);
+                } else {
+                    self.read_reference_page(cx);
+                }
             }
             "escape" => {
                 let draft = self.draft_key();
@@ -296,6 +347,9 @@ impl Shell {
                                 .h(px(24.0))
                                 .on_click(cx.listener(
                                     move |shell, _, window, cx| {
+                                        if shell.draft_key() != key {
+                                            return;
+                                        }
                                         if let Some(draft) = shell.drafts.get_mut(&key) {
                                             draft.references.retain(|item| item.id != id);
                                             draft.attachment_notice = None;
@@ -312,25 +366,66 @@ impl Shell {
         )
     }
 
+    fn file_reference_row(
+        &self,
+        index: usize,
+        entry: Option<&FileEntry>,
+        selected: usize,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let palette = self.palette;
+        let button = self
+            .button(("file-reference", index), "")
+            .justify_start()
+            .min_w_0()
+            .when(index == selected, |button| button.bg(palette.subtle));
+        if let Some(entry) = entry {
+            let path = entry.path.clone();
+            let directory = entry.kind == "directory";
+            let label = if directory {
+                format!("{path}/")
+            } else {
+                path.clone()
+            };
+            let text = self
+                .text(label.clone(), 12.0, palette.muted)
+                .min_w_0()
+                .truncate();
+            self.navigation_tooltip(button.child(text), label)
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    shell.insert_file_reference(&path, directory, cx);
+                    shell.focus_composer(window);
+                }))
+        } else if self.file_references.request.is_some() {
+            button.cursor_default().child(self.text(
+                self.tr("正在读取项目文件…", "Loading project files…"),
+                12.0,
+                palette.muted,
+            ))
+        } else {
+            let label = if self.file_references.error {
+                self.tr(
+                    "无法读取项目目录 · 重试",
+                    "Could not load directory · Retry",
+                )
+            } else {
+                self.tr("加载更多", "Load more")
+            };
+            button
+                .child(self.text(label, 12.0, palette.muted))
+                .on_click(cx.listener(|shell, _, window, cx| {
+                    shell.read_reference_page(cx);
+                    shell.focus_composer(window);
+                }))
+        }
+    }
+
     pub(super) fn file_reference_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let (_, entries) = self.file_reference_matches()?;
         let palette = self.palette;
-        let selected = self
-            .file_references
-            .selected
-            .min(entries.len().saturating_sub(1));
-        let can_read_more = self.file_references.request.is_none()
-            && (self.file_references.error
-                || (entries.len() < 6 && self.file_references.next_page().is_some()));
-        let status = if self.file_references.request.is_some() {
-            Some("正在读取项目文件…")
-        } else if self.file_references.error {
-            Some("无法读取项目目录")
-        } else if entries.is_empty() && self.file_references.next_page().is_none() {
-            Some("当前目录没有匹配的文件")
-        } else {
-            None
-        };
+        let panel = &self.file_references;
+        let row_count = entries.len() + usize::from(panel.has_page_row());
+        let selected = panel.selected.min(row_count.saturating_sub(1));
         Some(
             div()
                 .flex()
@@ -341,42 +436,38 @@ impl Shell {
                 .border_1()
                 .border_color(palette.line)
                 .p_1()
-                .when_some(status, |menu, status| {
-                    menu.child(self.text(status, 12.0, palette.muted).p_1())
-                })
-                .children(entries.into_iter().enumerate().map(|(index, entry)| {
-                    let path = entry.path.clone();
-                    let directory = entry.kind == "directory";
-                    let label = if directory {
-                        format!("{path}/")
-                    } else {
-                        path.clone()
-                    };
-                    self.button(("file-reference", index), &label)
-                        .justify_start()
-                        .min_w_0()
-                        .truncate()
-                        .when(index == selected, |button| button.bg(palette.subtle))
-                        .on_click(cx.listener(move |shell, _, window, cx| {
-                            shell.insert_file_reference(&path, directory, cx);
-                            shell.focus_composer(window);
-                        }))
-                }))
-                .when(can_read_more, |menu| {
+                .when(row_count == 0, |menu| {
                     menu.child(
-                        self.button(
-                            "reference-next-page",
-                            if self.file_references.error {
-                                "重试"
-                            } else {
-                                "加载更多"
-                            },
+                        self.text(
+                            self.tr(
+                                "当前目录没有匹配的文件",
+                                "No matching files in this directory",
+                            ),
+                            12.0,
+                            palette.muted,
                         )
-                        .justify_start()
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.read_reference_page(cx);
-                            shell.focus_composer(window);
-                        })),
+                        .p_1(),
+                    )
+                })
+                .when(row_count > 0, |menu| {
+                    menu.child(
+                        uniform_list(
+                            "file-reference-options",
+                            row_count,
+                            cx.processor(move |shell, range: Range<usize>, _, cx| {
+                                range
+                                    .map(|index| {
+                                        let entry = entries
+                                            .get(index)
+                                            .and_then(|&i| shell.file_references.entry(i));
+                                        shell.file_reference_row(index, entry, selected, cx)
+                                    })
+                                    .collect()
+                            }),
+                        )
+                        .track_scroll(panel.scroll.clone())
+                        .w_full()
+                        .h(px(28.0 * row_count.min(6) as f32)),
                     )
                 })
                 .into_any_element(),
@@ -386,7 +477,31 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::query;
+    use super::*;
+
+    #[test]
+    fn every_matching_file_can_be_selected_in_a_directory_larger_than_the_menu() {
+        let files = (1..=12)
+            .map(|n| FileEntry {
+                path: format!("src/Module{n}.rs"),
+                name: format!("Module{n}.rs"),
+                kind: "file".into(),
+                size: 0,
+            })
+            .collect();
+        let panel = Panel {
+            listing: Some(FileListing {
+                path: "src".into(),
+                entries: files,
+                pagination: None,
+            }),
+            ..Default::default()
+        };
+        let matches = panel.matching_entries("module");
+        assert_eq!(matches.len(), 12);
+        assert_eq!(panel.entry(matches[11]).unwrap().path, "src/Module12.rs");
+        assert_eq!(panel.matching_entries("12"), vec![11]);
+    }
 
     #[test]
     fn only_a_relative_reference_near_the_caret_opens_the_menu() {

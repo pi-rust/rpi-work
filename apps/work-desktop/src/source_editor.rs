@@ -173,7 +173,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.files.result.is_none() {
+        if self.files.source_line.is_none() || self.active_document().is_none() {
             return;
         }
         let Some(line) = self.files.source_line.take() else {
@@ -225,7 +225,13 @@ impl Shell {
             if active.as_ref() != Some(id) {
                 document.outline = None;
             }
-            active.as_ref() == Some(id) || document.retained()
+            active.as_ref() == Some(id)
+                || document.retained()
+                || self
+                    .files
+                    .source_tabs
+                    .get(&id.project)
+                    .is_some_and(|tabs| tabs.paths.contains(&id.path))
         });
     }
 

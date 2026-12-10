@@ -47,6 +47,28 @@ impl Tabs {
 }
 
 impl Shell {
+    pub(super) fn selected_browser_tab(&self) -> Option<u64> {
+        self.files
+            .tab
+            .browser_id()
+            .filter(|_| self.plugin_ui.inspector.is_none())
+    }
+
+    pub(super) fn toggle_browser_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.exit_immersive(window);
+        let drawer = self.inspector_uses_drawer(f32::from(window.viewport_size().width));
+        self.sync_inspector_layout(drawer);
+        if self.selected_browser_tab().is_some()
+            && (self.overlay == Some(super::Overlay::Inspector) || self.desktop_inspector_open())
+        {
+            self.close_inspector_panel(window);
+        } else {
+            self.reveal_inspector(window);
+            self.open_browser_from_search(window, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn browser_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         gpui::div()
@@ -62,7 +84,9 @@ impl Shell {
                     .flex_none()
                     .items_center()
                     .rounded(px(7.0))
-                    .when(self.files.tab == tab, |row| row.bg(palette.subtle))
+                    .when(self.selected_browser_tab() == Some(id), |row| {
+                        row.bg(palette.subtle)
+                    })
                     .child(
                         self.navigation_control(
                             self.button(("browser-tab", id), ""),
@@ -248,7 +272,7 @@ impl Shell {
                             && !shell.search_input_open()
                             && !shell.session_context.open
                             && !shell.composer_config.menu_open()
-                            && shell.files.tab == Tab::Browser(id)
+                            && shell.selected_browser_tab() == Some(id)
                             && shell.navigation_revision == selected.scope
                             && shell.frame.is_some()
                             && shell.session.is_some()
@@ -342,7 +366,11 @@ impl Shell {
     }
 
     pub(super) fn browser_surface_available(&self) -> bool {
-        self.project_keyboard_enabled() && !self.composer_config.menu_open()
+        self.project_keyboard_enabled()
+            && !self.composer_config.menu_open()
+            && !self.plugin_ui.inspector_menu
+            && !self.plugin_ui.view_menu
+            && !self.node_share.is_background()
     }
 
     pub(super) fn browser_contents(&self, id: u64, cx: &Context<Self>) -> AnyElement {

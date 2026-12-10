@@ -192,8 +192,6 @@ impl Shell {
         };
         visible
             && !self.immersive
-            && !self.plugin_ui.inspector_menu
-            && !self.plugin_ui.view_menu
             && self.browser_surface_available()
             && self.plugin_panel_window_active(window)
     }

@@ -311,19 +311,27 @@ impl Shell {
         cx.notify();
     }
 
-    fn upload_file_button(&self, directory: &str, cx: &Context<Self>) -> impl IntoElement {
+    fn upload_file_button(
+        &self,
+        directory: &str,
+        compact: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let directory = directory.to_owned();
-        let root = directory.is_empty();
         let busy = self.files.upload.is_some();
         let label = self.tr("上传文件", "Upload File");
         let id = SharedString::from(format!("upload-file:{directory}"));
         self.navigation_tooltip(
-            self.button(id, if root { label } else { "" })
+            self.button(id, if compact { "" } else { label })
                 .tab_index(0)
                 .tab_stop(self.project_keyboard_enabled() && !busy)
-                .when(!root, |button| {
-                    button.child(icon("arrow-up", 13.0, self.palette.muted))
+                .when(compact, |button| {
+                    button
+                        .w(px(24.0))
+                        .px_0()
+                        .child(icon("arrow-up", 14.0, self.palette.muted))
                 })
+                .focus(|button| button.bg(self.palette.hover))
                 .when(busy, |button| button.opacity(0.5).cursor_default())
                 .when(!busy, |button| {
                     button.on_click(cx.listener(move |shell, _, _, cx| {
@@ -342,6 +350,10 @@ impl Shell {
     ) -> impl IntoElement {
         let palette = self.palette;
         let keyboard = self.project_keyboard_enabled();
+        let compact_header = width.is_some_and(|width| width < 240.0);
+        // Reserve the row padding, icons, upload button and at least 30 px of name.
+        let indent_step = width.map_or(12.0, |width| ((width - 114.0) / 6.0).clamp(0.0, 12.0));
+        let refresh_label = self.tr("刷新", "Refresh");
         let project = self
             .project
             .and_then(|index| self.snapshot.projects.get(index));
@@ -373,7 +385,9 @@ impl Shell {
                     .child(
                         self.text(
                             project
-                                .map_or("项目文件", |project| &project.name)
+                                .map_or(self.tr("项目文件", "Project Files"), |project| {
+                                    &project.name
+                                })
                                 .to_owned(),
                             12.0,
                             palette.text,
@@ -384,24 +398,32 @@ impl Shell {
                     )
                     .when(
                         self.can_write_project_file(PROJECT_FILE_UPLOAD_ACTION),
-                        |header| header.child(self.upload_file_button("", cx)),
+                        |header| header.child(self.upload_file_button("", compact_header, cx)),
                     )
                     .when(self.files.tree.project.is_some(), |header| {
+                        let refresh = if compact_header {
+                            self.icon_button("refresh-file-tree", "refresh-cw", 24.0)
+                        } else {
+                            self.button("refresh-file-tree", refresh_label)
+                        };
                         header.child(
-                            self.button("refresh-file-tree", "刷新")
-                                .tab_index(0)
-                                .tab_stop(keyboard)
-                                .focus(|button| button.bg(palette.hover))
-                                .on_click(cx.listener(|shell, _, _, cx| {
-                                    shell.files.file_write_capabilities = None;
-                                    shell.read_file_write_capabilities(cx);
-                                    shell.reload_file_tree(cx);
-                                    if let Some(route @ Route::Source(_)) =
-                                        shell.files.route.clone()
-                                    {
-                                        shell.read_project(Some(route), cx);
-                                    }
-                                })),
+                            self.navigation_tooltip(
+                                refresh
+                                    .tab_index(0)
+                                    .tab_stop(keyboard)
+                                    .focus(|button| button.bg(palette.hover))
+                                    .on_click(cx.listener(|shell, _, _, cx| {
+                                        shell.files.file_write_capabilities = None;
+                                        shell.read_file_write_capabilities(cx);
+                                        shell.reload_file_tree(cx);
+                                        if let Some(route @ Route::Source(_)) =
+                                            shell.files.route.clone()
+                                        {
+                                            shell.read_project(Some(route), cx);
+                                        }
+                                    })),
+                                refresh_label,
+                            ),
                         )
                     }),
             )
@@ -439,7 +461,8 @@ impl Shell {
                     } else if self.node.is_none() {
                         self.project_note("连接节点后可读取项目文件。", false)
                     } else {
-                        self.tree_directory("", 0, active, cx).into_any_element()
+                        self.tree_directory("", 0, indent_step, active, cx)
+                            .into_any_element()
                     }),
             )
     }
@@ -448,6 +471,7 @@ impl Shell {
         &self,
         path: &str,
         depth: usize,
+        indent_step: f32,
         active: Option<&str>,
         cx: &Context<Self>,
     ) -> Div {
@@ -492,7 +516,7 @@ impl Shell {
                                     self.button(id, "")
                                         .flex_1()
                                         .min_w_0()
-                                        .pl(px(6.0 + depth.min(6) as f32 * 12.0))
+                                        .pl(px(6.0 + depth.min(6) as f32 * indent_step))
                                         .gap_1()
                                         .justify_start()
                                         .when(active == Some(entry_path.as_str()), |row| {
@@ -547,12 +571,13 @@ impl Shell {
                                     entry.path.clone(),
                                 ),
                             ).when(open && self.can_write_project_file(PROJECT_FILE_UPLOAD_ACTION), |row| {
-                                row.child(self.upload_file_button(&entry.path, cx))
+                                row.child(self.upload_file_button(&entry.path, true, cx))
                             }))
                             .when(open, |branch| {
                                 branch.child(self.tree_directory(
                                     &entry.path,
                                     depth + 1,
+                                    indent_step,
                                     active,
                                     cx,
                                 ))

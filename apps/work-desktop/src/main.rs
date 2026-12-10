@@ -153,10 +153,21 @@ fn workbench(root: &gpui_component::Root) -> Option<gpui::Entity<Shell>> {
 }
 
 fn window_options(cx: &App) -> WindowOptions {
-    let bounds = Bounds::centered(None, size(px(1440.0), px(940.0)), cx);
+    let preferred = size(px(1440.0), px(940.0));
+    let minimum = size(px(520.0), px(480.0));
+    let initial = cx.primary_display().map_or(preferred, |display| {
+        let screen = display.bounds().size;
+        // Leave space for the system menu, dock and window decorations on small displays.
+        size(
+            (screen.width - px(32.0)).max(minimum.width),
+            (screen.height - px(96.0)).max(minimum.height),
+        )
+        .min(&preferred)
+    });
+    let bounds = Bounds::centered(None, initial, cx);
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(520.0), px(480.0))),
+        window_min_size: Some(minimum),
         titlebar: Some(TitlebarOptions {
             title: Some(PRODUCT_NAME.into()),
             appears_transparent: cfg!(target_os = "macos"),

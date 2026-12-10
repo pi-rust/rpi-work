@@ -431,7 +431,9 @@ impl Shell {
                 Err(error) => Err(error),
             };
             let _ = this.update(cx, |shell, cx| {
-                shell.selecting_attachments.remove(&key);
+                if !shell.selecting_attachments.remove(&key) {
+                    return;
+                }
                 let draft = shell.drafts.entry(key).or_default();
                 match result {
                     Ok(Some(items)) if !items.is_empty() => draft.add_attachments(items),
@@ -561,7 +563,10 @@ impl Shell {
                         )
                         .on_click(cx.listener(
                             move |shell, _, window, cx| {
-                                if let Some(draft) = shell.drafts.get_mut(&shell.draft_key()) {
+                                if shell.draft_key() != key {
+                                    return;
+                                }
+                                if let Some(draft) = shell.drafts.get_mut(&key) {
                                     draft.attachments.retain(|item| item.id != id);
                                     draft.attachment_notice = None;
                                 }
@@ -577,6 +582,19 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recycled_attachment_ids_do_not_share_a_control_across_sessions_or_project_drafts() {
+        let scopes = [
+            DraftKey::Session(0),
+            DraftKey::Session(1),
+            DraftKey::NewConversation(Some(0)),
+            DraftKey::NewConversation(Some(1)),
+            DraftKey::NewConversation(None),
+        ];
+        let ids: HashSet<_> = scopes.into_iter().map(DraftKey::composer_id).collect();
+        assert_eq!(ids.len(), scopes.len());
+    }
 
     #[test]
     fn clipboard_pixels_round_trip_as_a_prompt_png() {

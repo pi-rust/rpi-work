@@ -174,10 +174,11 @@ impl Shell {
         self.prepare_add_dialog(window);
         let add_project = address.is_some();
         self.start_node_connection(address.map(|address| (address, None)), window, cx);
-        self.node_connection.dialog = Some(Dialog {
-            focus: cx.focus_handle(),
-            add_project,
-        });
+        let focus = cx.focus_handle();
+        if !self.node_client_ready() {
+            focus.focus(window);
+        }
+        self.node_connection.dialog = Some(Dialog { focus, add_project });
     }
 
     pub(super) fn node_connection_dialog_open(&self) -> bool {
@@ -423,7 +424,17 @@ impl Shell {
             }
         };
         if self.is_current_node(&address, expected.as_deref()) {
-            self.node_connection.notice = Some("此节点已在当前窗口打开。".into());
+            if self
+                .node_connection
+                .dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.add_project)
+            {
+                self.cancel_node_connection(window, cx);
+                self.select_project_node(None, window, cx);
+            } else {
+                self.node_connection.notice = Some("此节点已在当前窗口打开。".into());
+            }
             cx.notify();
             return;
         }

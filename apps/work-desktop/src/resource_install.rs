@@ -716,7 +716,9 @@ impl Shell {
     }
 
     pub(in crate::shell) fn resource_install_in_progress(&self) -> bool {
-        !self.resource_settings.install.pending.is_empty() || self.plugin_install_pending()
+        !self.resource_settings.install.pending.is_empty()
+            || self.resource_settings.portal_install.in_progress(None)
+            || self.plugin_install_pending()
     }
 
     pub(super) fn resource_install_pending_on(&self, node: &str) -> bool {

@@ -76,6 +76,11 @@ pub(super) struct Preview {
 }
 
 impl Shell {
+    fn current_file_text(&self, file: &work_client::FileContent) -> SharedString {
+        self.source_editor_text()
+            .unwrap_or_else(|| file.content.clone().into())
+    }
+
     pub(in crate::shell) fn sync_file_preview(&mut self, cx: &mut Context<Self>) {
         let Some(Ok(Contents::Source(file))) = self.files.result.as_ref() else {
             return;
@@ -83,9 +88,7 @@ impl Shell {
         let Some(format) = self.text_preview_mode(&file.path) else {
             return;
         };
-        let source = self
-            .source_editor_text()
-            .unwrap_or_else(|| file.content.clone().into());
+        let source = self.current_file_text(file);
         if self
             .files
             .preview
@@ -278,12 +281,8 @@ impl Shell {
                     let shell = shell.clone();
                     menu = menu.item(PopupMenuItem::new(labels[4]).on_click(move |_, _, cx| {
                         let _ = shell.update(cx, |shell, cx| {
-                            if let Some(text) = shell.source_editor_text().or_else(|| {
-                                match &shell.files.result {
-                                    Some(Ok(Contents::Source(file))) => Some(file.content.clone().into()),
-                                    _ => None,
-                                }
-                            }) {
+                            if let Some(Ok(Contents::Source(file))) = &shell.files.result {
+                                let text = shell.current_file_text(file);
                                 cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
                             }
                         });
@@ -302,7 +301,7 @@ impl Shell {
         }
         let bytes: Arc<[u8]> = match self.files.result.as_ref() {
             Some(Ok(Contents::Image(image))) => image.bytes.clone(),
-            Some(Ok(Contents::Source(file))) => file.content.as_bytes().into(),
+            Some(Ok(Contents::Source(file))) => self.current_file_text(file).as_bytes().into(),
             _ => return,
         };
         let directory = std::env::current_dir().unwrap_or_default();

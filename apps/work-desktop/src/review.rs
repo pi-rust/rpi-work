@@ -293,6 +293,7 @@ impl Shell {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let palette = self.palette;
+        let key = self.draft_key();
         div()
             .id("feedback-draft-list")
             .when(!items.is_empty(), |list| {
@@ -323,7 +324,10 @@ impl Shell {
                             .flex_none()
                             .h(px(22.0))
                             .on_click(cx.listener(move |shell, _, window, cx| {
-                                if let Some(draft) = shell.drafts.get_mut(&shell.draft_key()) {
+                                if shell.draft_key() != key {
+                                    return;
+                                }
+                                if let Some(draft) = shell.drafts.get_mut(&key) {
                                     draft.feedback.retain(|item| item.id != id);
                                 }
                                 shell.focus_composer(window);

@@ -71,9 +71,27 @@ pub(super) struct Panel {
     project_default_writes: HashMap<ProjectTarget, Task<()>>,
     portal: portal::Panel,
     portal_install: portal::Install,
-    resource_offers: Option<Vec<PortalPackage>>,
+    resource_offers: Option<Result<Vec<PortalPackage>, ()>>,
     offer_read: Option<Task<()>>,
     plugins: plugins::Page,
+}
+
+impl Panel {
+    fn needs_resource_offers(&self) -> bool {
+        self.resource_offers.is_none() && self.offer_read.is_none()
+    }
+
+    fn reset_resource_offers(&mut self) {
+        self.offer_read = None;
+        self.resource_offers = None;
+    }
+
+    fn offers(&self) -> &[PortalPackage] {
+        self.resource_offers
+            .as_ref()
+            .and_then(|result| result.as_deref().ok())
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Hash, PartialEq, Eq)]
@@ -151,9 +169,6 @@ impl Shell {
         if self.node.is_none() {
             return self.tr("连接节点后检查。", "Connect to a node to check.");
         }
-        if self.project.is_none() {
-            return self.tr("选择项目后检查。", "Select a project to check.");
-        }
         if self.resource_settings.pending.is_some() {
             return self.tr("正在检查节点目录…", "Checking the node catalog…");
         }
@@ -165,6 +180,10 @@ impl Shell {
                 Installation::Unverified => self.tr(
                     "节点发现了对应的库文件，安装状态待确认。",
                     "The node found the library. Its installation status is unverified.",
+                ),
+                Installation::Missing if self.project.is_none() => self.tr(
+                    "节点全局目录中未找到。",
+                    "Not found in the node’s global catalog.",
                 ),
                 Installation::Missing => self.tr(
                     "当前项目和节点全局目录中未找到。",
@@ -210,6 +229,7 @@ impl Shell {
         self.cancel_portal_install(window, cx)
             || self.cancel_resource_install(window, cx)
             || self.dismiss_plugin_preview(cx)
+            || self.return_to_resource_sessions(window, cx)
     }
 
     pub(super) fn reveal_resource_focus(&self, window: &Window) {
@@ -336,6 +356,7 @@ impl Shell {
         self.resource_settings.install_form.is_some()
             || self.resource_settings.uninstall_return.is_some()
             || self.resource_settings.configuration_form.is_some()
+            || self.resource_settings.project_defaults.is_some()
             || self.resource_settings.portal.form.is_some()
             || self.plugin_review_open()
     }
@@ -1238,15 +1259,16 @@ impl Shell {
                 self.resource_settings.pending.is_some() || self.portal_read_pending(),
                 |button| button.opacity(0.6),
             )
-            .on_click(cx.listener(|shell, _, _, cx| {
-                shell.read_resource_catalog(cx);
-                if shell.portal_open() {
-                    shell.refresh_portal_catalog(cx);
-                }
-                shell.resource_settings.resource_offers = None;
-                shell.resource_settings.offer_read = None;
-                shell.read_resource_offers(cx);
-            }))
+            .on_click(cx.listener(|shell, _, _, cx| shell.refresh_resource_catalogs(cx)))
+    }
+
+    fn refresh_resource_catalogs(&mut self, cx: &mut Context<Self>) {
+        self.read_resource_catalog(cx);
+        if self.portal_open() {
+            self.refresh_portal_catalog(cx);
+        }
+        self.resource_settings.reset_resource_offers();
+        self.read_resource_offers(cx);
     }
 
     pub(super) fn resource_settings(&self, kinds: &[NativeKind], cx: &mut Context<Self>) -> Div {
@@ -1515,6 +1537,17 @@ mod installed_catalog_tests {
     use work_core::api::NativeScope;
 
     #[test]
+    fn failed_offer_reads_stay_finished_until_the_catalog_is_refreshed() {
+        let mut panel = Panel::default();
+        assert!(panel.needs_resource_offers());
+        panel.resource_offers = Some(Err(()));
+        assert!(!panel.needs_resource_offers());
+        assert!(panel.offers().is_empty());
+        panel.reset_resource_offers();
+        assert!(panel.needs_resource_offers());
+    }
+
+    #[test]
     fn management_keeps_identical_installations_in_both_scopes() {
         let project = NativeResource {
             reference: "project".into(),
@@ -1529,12 +1562,15 @@ mod installed_catalog_tests {
             scope: NativeScope::Global,
             ..project.clone()
         };
+        let mut missing = project.clone();
+        missing.reference = "missing".into();
+        missing.facts["installed"] = json!(false);
         let catalog = NativeCatalog {
             protects_saved_references: true,
             manages_global_resources: true,
             profile: json!({}),
             diagnostics: vec![],
-            resources: vec![global, project],
+            resources: vec![global, missing, project],
         };
         let rows = installed_catalog_rows(&catalog, ResourceTab::Skills);
         assert_eq!(

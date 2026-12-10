@@ -98,6 +98,9 @@ static NSString *annotationScript(NSNumber *token) {
 @property(nonatomic, strong) NSButton *openExternally;
 @property(nonatomic, strong) NSPopUpButton *viewport;
 @property(nonatomic, strong) WKNavigation *navigation;
+@property(nonatomic, copy) NSURL *retryURL;
+@property(nonatomic) BOOL hasLoadedPage;
+@property(nonatomic) BOOL canRevealPage;
 @end
 
 @implementation WorkBrowser
@@ -190,10 +193,10 @@ static NSString *annotationScript(NSNumber *token) {
 }
 
 - (void)updateButtons {
-    self.back.enabled = self.page.canGoBack;
+    self.back.enabled = self.canRevealPage || self.page.canGoBack;
     self.forward.enabled = self.page.canGoForward;
-    self.reload.enabled = self.page.URL != nil;
-    self.openExternally.enabled = self.page.URL != nil;
+    self.reload.enabled = self.retryURL != nil || (!self.page.hidden && self.page.URL != nil);
+    self.openExternally.enabled = self.reload.enabled;
     self.annotate.enabled = self.annotatable && !self.page.hidden && self.page.URL != nil;
 }
 
@@ -246,14 +249,31 @@ static NSString *annotationScript(NSNumber *token) {
     if (utf8) self.selectionCallback(self.selectionContext, self.annotationScope, utf8);
 }
 
-- (void)goBack:(id)sender { self.navigation = [self.page goBack]; }
+- (void)goBack:(id)sender {
+    if (!self.canRevealPage) {
+        self.navigation = [self.page goBack];
+        return;
+    }
+    self.canRevealPage = NO;
+    self.retryURL = nil;
+    self.address.stringValue = self.page.URL.absoluteString;
+    self.status.hidden = YES;
+    self.page.hidden = NO;
+    [self updateButtons];
+}
 - (void)goForward:(id)sender { self.navigation = [self.page goForward]; }
-- (void)reloadPage:(id)sender { self.navigation = [self.page reload]; }
+- (void)reloadPage:(id)sender {
+    if (self.retryURL) {
+        self.navigation = [self.page loadRequest:[NSURLRequest requestWithURL:self.retryURL]];
+    } else {
+        self.navigation = [self.page reload];
+    }
+}
 
 - (void)changeViewport:(id)sender { [self setNeedsLayout:YES]; }
 
 - (void)openPageExternally:(id)sender {
-    NSURL *url = previewURL(self.page.URL.absoluteString ?: @"");
+    NSURL *url = self.retryURL ?: previewURL(self.page.URL.absoluteString ?: @"");
     if (url) [NSWorkspace.sharedWorkspace openURL:url];
 }
 
@@ -262,11 +282,15 @@ static NSString *annotationScript(NSNumber *token) {
     NSURL *url = previewURL(text);
     if (!url) {
         self.navigation = nil;
+        self.retryURL = self.retryURL ?: previewURL(self.page.URL.absoluteString ?: @"");
         [self cancelAnnotation];
         [self.page stopLoading];
+        self.canRevealPage = self.hasLoadedPage && self.page.URL != nil;
         self.page.hidden = YES;
         self.status.hidden = NO;
-        self.status.stringValue = @"请输入不含用户名或密码的完整 HTTP(S) 地址。";
+        self.status.stringValue = self.retryURL
+            ? @"请输入不含用户名或密码的完整 HTTP(S) 地址，或点击刷新重新打开上一个地址。"
+            : @"请输入不含用户名或密码的完整 HTTP(S) 地址。";
         [self updateButtons];
         return;
     }
@@ -296,6 +320,8 @@ static NSString *annotationScript(NSNumber *token) {
 
 - (void)webView:(WKWebView *)page didStartProvisionalNavigation:(WKNavigation *)navigation {
     [self cancelAnnotation];
+    self.retryURL = nil;
+    self.canRevealPage = NO;
     self.navigation = navigation;
     self.page.hidden = YES;
     [self updateButtons];
@@ -303,8 +329,13 @@ static NSString *annotationScript(NSNumber *token) {
     self.status.stringValue = @"正在加载网页…";
 }
 
+- (void)webView:(WKWebView *)page didCommitNavigation:(WKNavigation *)navigation {
+    if (navigation == self.navigation) self.hasLoadedPage = NO;
+}
+
 - (void)webView:(WKWebView *)page didFinishNavigation:(WKNavigation *)navigation {
     if (navigation != self.navigation) return;
+    self.hasLoadedPage = YES;
     self.address.stringValue = page.URL.absoluteString ?: @"";
     self.status.hidden = YES;
     self.page.hidden = NO;
@@ -317,6 +348,10 @@ static NSString *annotationScript(NSNumber *token) {
 
 - (void)webView:(WKWebView *)page didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     if (navigation != self.navigation) return;
+    NSURL *failedURL = error.userInfo[NSURLErrorFailingURLErrorKey];
+    self.retryURL = previewURL(failedURL.absoluteString ?: @"");
+    self.canRevealPage = self.hasLoadedPage && page.URL != nil;
+    if (self.retryURL) self.address.stringValue = self.retryURL.absoluteString;
     self.page.hidden = YES;
     self.status.hidden = NO;
     self.status.stringValue = error.code == NSURLErrorCancelled ? @"网页导航已取消。" : @"无法加载网页，请检查地址或网络连接。";
@@ -325,6 +360,9 @@ static NSString *annotationScript(NSNumber *token) {
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)page {
     [self cancelAnnotation];
+    self.hasLoadedPage = NO;
+    self.canRevealPage = NO;
+    self.retryURL = self.retryURL ?: previewURL(page.URL.absoluteString ?: @"");
     self.page.hidden = YES;
     self.status.hidden = NO;
     self.status.stringValue = @"网页进程已退出。可刷新后重新加载。";
@@ -390,13 +428,13 @@ void work_browser_navigate(void *raw, const char *url) {
 bool work_browser_history(void *raw, bool forward) {
     WorkBrowser *browser = (__bridge WorkBrowser *)raw;
     if (forward && browser.page.canGoForward) { [browser goForward:nil]; return true; }
-    if (!forward && browser.page.canGoBack) { [browser goBack:nil]; return true; }
+    if (!forward && browser.back.enabled) { [browser goBack:nil]; return true; }
     return false;
 }
 
 bool work_browser_reload(void *raw) {
     WorkBrowser *browser = (__bridge WorkBrowser *)raw;
-    if (!browser.page.URL) return false;
+    if (!browser.reload.enabled) return false;
     [browser reloadPage:nil];
     return true;
 }

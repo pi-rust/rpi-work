@@ -1,8 +1,9 @@
 //! GPUI outlets and host actions for registered desktop plugins.
 mod interactive;
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::{HashMap, HashSet},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -191,6 +192,8 @@ pub(in crate::shell) struct State {
     inspector_document: Option<InspectorDocument>,
     pub settings: Option<Surface>,
     menu: Option<(Binding, String)>,
+    view_trigger: OnceCell<FocusHandle>,
+    inspector_trigger: OnceCell<FocusHandle>,
     pub(in crate::shell) view_menu: bool,
     pub(in crate::shell) inspector_menu: bool,
     pub(in crate::shell) pinned: bool,
@@ -236,6 +239,20 @@ impl State {
         }) {
             self.suspend_inspector();
         }
+    }
+
+    pub(in crate::shell) fn dismiss_header_menu(&mut self, window: &mut Window) -> bool {
+        let trigger = if std::mem::take(&mut self.inspector_menu) {
+            &self.inspector_trigger
+        } else if std::mem::take(&mut self.view_menu) {
+            &self.view_trigger
+        } else {
+            return false;
+        };
+        if let Some(focus) = trigger.get() {
+            focus.focus(window);
+        }
+        true
     }
 
     pub(in crate::shell) fn close_message_menu(&mut self) -> bool {
@@ -867,7 +884,7 @@ impl Shell {
         match slot {
             UiSlot::SettingsMenuItems => self.settings_plugin_open(),
             UiSlot::SessionRowMenu => self.session_menu.is_some(),
-            UiSlot::InspectorTabs => self.project_keyboard_enabled(),
+            UiSlot::InspectorTabs | UiSlot::InspectorMenu => self.project_keyboard_enabled(),
             UiSlot::SidebarEntries | UiSlot::SidebarRailActions | UiSlot::SidebarFooterActions => {
                 self.navigation_keyboard_enabled() && self.overlay != Some(Overlay::Inspector)
             }
@@ -875,7 +892,7 @@ impl Shell {
         }
     }
 
-    pub(in crate::shell) fn plugin_view_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    fn plugin_views_available(&self) -> bool {
         let slot = UiSlot::SessionTitleView;
         let has_direct = self.desktop_plugins.entries(slot).any(|entry| {
             matches!(entry.view, Contribution::Ui { scope, .. } if self.plugin_binding(*scope).is_some())
@@ -888,116 +905,121 @@ impl Shell {
                         .is_some_and(|entry| matches!(entry.view, Contribution::Ui { scope, .. } if self.plugin_binding(*scope).is_some()))
             })
         });
-        if !has_direct && !has_nested {
-            return None;
-        }
-        Some(
-            div()
-                .relative()
-                .occlude()
-                .child(
-                    self.button("plugin-title-view", self.tr("视图", "View"))
-                        .tab_index(0)
-                        .tab_stop(self.project_keyboard_enabled())
-                        .on_click(cx.listener(|shell, _, _, cx| {
-                            shell.plugin_ui.view_menu = !shell.plugin_ui.view_menu;
-                            cx.notify();
-                        })),
-                )
-                .when(self.plugin_ui.view_menu, |menu| {
-                    let actions = self.plugin_items(slot, Input::default(), cx);
-                    menu.child(
-                        gpui::deferred(
-                            div()
-                                .id("plugin-title-view-menu")
-                                .absolute()
-                                .top_full()
-                                .right_0()
-                                .w(px(180.0))
-                                .p_2()
-                                .rounded_md()
-                                .bg(self.palette.bg)
-                                .shadow_lg()
-                                .border_1()
-                                .border_color(self.palette.line)
-                                .occlude()
-                                .children(actions)
-                                .on_mouse_down_out(cx.listener(|shell, _, _, cx| {
-                                    shell.plugin_ui.view_menu = false;
-                                    cx.notify();
-                                })),
-                        )
-                        .with_priority(3),
-                    )
-                })
-                .into_any_element(),
-        )
+        has_direct || has_nested
+    }
+
+    pub(in crate::shell) fn plugin_view_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        self.plugin_views_available()
+            .then(|| self.plugin_header_menu(UiSlot::SessionTitleView, cx))
     }
 
     pub(in crate::shell) fn plugin_inspector_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
         self.plugin_ui.inspector.as_ref()?;
+        Some(self.plugin_header_menu(UiSlot::InspectorMenu, cx))
+    }
+
+    fn plugin_header_menu(&self, slot: UiSlot, cx: &Context<Self>) -> AnyElement {
+        let inspector = slot == UiSlot::InspectorMenu;
+        let (id, label, menu_id, open, trigger) = if inspector {
+            (
+                "plugin-panel-menu",
+                "⋯",
+                "plugin-panel-menu-content",
+                self.plugin_ui.inspector_menu,
+                &self.plugin_ui.inspector_trigger,
+            )
+        } else {
+            (
+                "plugin-title-view",
+                self.tr("视图", "View"),
+                "plugin-title-view-menu",
+                self.plugin_ui.view_menu,
+                &self.plugin_ui.view_trigger,
+            )
+        };
+        let enabled = if inspector {
+            self.project_keyboard_enabled()
+        } else {
+            self.plugin_keyboard_enabled(slot)
+        };
+        let trigger = trigger
+            .get_or_init(|| cx.focus_handle())
+            .clone()
+            .tab_index(0)
+            .tab_stop(enabled);
         let pinned = self.plugin_ui.pinned;
-        Some(
-            div()
-                .relative()
-                .occlude()
-                .child(
-                    self.button("plugin-panel-menu", "⋯")
-                        .tab_index(0)
-                        .tab_stop(self.project_keyboard_enabled())
-                        .on_click(cx.listener(|shell, _, _, cx| {
-                            shell.plugin_ui.inspector_menu = !shell.plugin_ui.inspector_menu;
-                            // An embedded child window cannot paint behind a GPUI popup.
-                            shell.suspend_plugin_inspector();
-                            cx.notify();
-                        })),
-                )
-                .when(self.plugin_ui.inspector_menu, |menu| {
-                    let actions = self.plugin_items(UiSlot::InspectorMenu, Input::default(), cx);
-                    menu.child(
-                        gpui::deferred(
-                            div()
-                                .id("plugin-panel-menu-content")
-                                .absolute()
-                                .top_full()
-                                .right_0()
-                                .w(px(180.0))
-                                .p_2()
-                                .rounded_md()
-                                .bg(self.palette.bg)
-                                .shadow_lg()
-                                .border_1()
-                                .border_color(self.palette.line)
-                                .occlude()
-                                .child(
-                                    self.button(
-                                        "plugin-panel-pin",
-                                        if pinned {
-                                            self.tr("取消固定", "Unpin")
-                                        } else {
-                                            self.tr("固定到侧边", "Pin to side")
-                                        },
-                                    )
-                                    .tab_index(0)
-                                    .on_click(cx.listener(
-                                        move |shell, _, _, cx| {
-                                            shell.plugin_ui.pinned = !pinned;
-                                            shell.plugin_ui.inspector_menu = false;
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                                .children(actions)
-                                .on_mouse_down_out(cx.listener(|shell, _, _, cx| {
-                                    shell.plugin_ui.inspector_menu = false;
+        div()
+            .relative()
+            .occlude()
+            .child(
+                self.navigation_control(self.button(id, label), enabled)
+                    .track_focus(&trigger)
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.plugin_ui.inspector_menu = inspector && !open;
+                        shell.plugin_ui.view_menu = !inspector && !open;
+                        cx.notify();
+                    })),
+            )
+            .when(open, |control| {
+                let bounds = Rc::new(Cell::new(None::<gpui::Bounds<gpui::Pixels>>));
+                let trigger_bounds = bounds.clone();
+                let popup = div()
+                    .id(menu_id)
+                    .absolute()
+                    .top_full()
+                    .right_0()
+                    .w(px(180.0))
+                    .p_2()
+                    .rounded_md()
+                    .bg(self.palette.bg)
+                    .shadow_lg()
+                    .border_1()
+                    .border_color(self.palette.line)
+                    .occlude()
+                    .when(inspector, |menu| {
+                        menu.child(
+                            self.button(
+                                "plugin-panel-pin",
+                                if pinned {
+                                    self.tr("取消固定", "Unpin")
+                                } else {
+                                    self.tr("固定到侧边", "Pin to side")
+                                },
+                            )
+                            .tab_index(0)
+                            .tab_stop(enabled)
+                            .on_click(cx.listener(
+                                move |shell, _, window, cx| {
+                                    shell.plugin_ui.pinned = !pinned;
+                                    shell.plugin_ui.dismiss_header_menu(window);
                                     cx.notify();
-                                })),
+                                },
+                            )),
                         )
-                        .with_priority(3),
-                    )
-                })
-                .into_any_element(),
-        )
+                    })
+                    .children(self.plugin_items(slot, Input::default(), cx))
+                    .on_mouse_down_out(cx.listener(
+                        move |shell, event: &gpui::MouseDownEvent, _, cx| {
+                            if !bounds
+                                .get()
+                                .is_some_and(|bounds| bounds.contains(&event.position))
+                            {
+                                if inspector {
+                                    shell.plugin_ui.inspector_menu = false;
+                                } else {
+                                    shell.plugin_ui.view_menu = false;
+                                }
+                                cx.notify();
+                            }
+                        },
+                    ));
+                control
+                    .on_children_prepainted(move |children, _, _| {
+                        trigger_bounds.set(children.first().copied())
+                    })
+                    .child(gpui::deferred(popup).with_priority(3))
+            })
+            .into_any_element()
     }
 
     pub(in crate::shell) fn plugin_message_menu(
@@ -1124,8 +1146,7 @@ impl Shell {
         };
         let action = action.clone();
         self.plugin_ui.menu = None;
-        self.plugin_ui.view_menu = false;
-        self.plugin_ui.inspector_menu = false;
+        self.plugin_ui.dismiss_header_menu(window);
         if from_session_row {
             let Some(menu) = self.session_menu.as_ref() else {
                 return;
@@ -1240,6 +1261,9 @@ impl Shell {
 
     pub(in crate::shell) fn reconcile_plugin_surfaces(&mut self) {
         self.plugin_ui.usage.take();
+        if self.plugin_ui.view_menu && !self.plugin_views_available() {
+            self.plugin_ui.view_menu = false;
+        }
         if let Some(surface) = self.plugin_ui.inspector.as_ref() {
             let target = self.resolve_plugin_target(
                 surface.key.plugin.clone(),

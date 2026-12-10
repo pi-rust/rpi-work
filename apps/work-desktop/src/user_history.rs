@@ -17,13 +17,14 @@ use work_client::{
 };
 use work_viewmodel::transcript::TranscriptOrder;
 
-use super::{Row, Shell, present_rows, transcript::Reading};
+use super::{Row, Shell, present_rows, settings::Locale, transcript::Reading};
 use crate::data::{AbortRead, HistoryPage, HistoryQuery};
 
 pub(super) struct History {
     pub(super) open: bool,
     toggle: FocusHandle,
     scope: FocusHandle,
+    context_scope: FocusHandle,
     active_tick: Option<String>,
     list_scroll: ScrollHandle,
     row_focus: Vec<FocusHandle>,
@@ -44,6 +45,7 @@ impl History {
             open: false,
             toggle: cx.focus_handle().tab_stop(true),
             scope: cx.focus_handle(),
+            context_scope: cx.focus_handle(),
             active_tick: None,
             list_scroll: ScrollHandle::new(),
             row_focus: Vec::new(),
@@ -266,12 +268,12 @@ fn summary(text: &str, limit: usize) -> Option<String> {
     Some(text)
 }
 
-fn preview(text: &str, attachment: bool) -> String {
+fn preview(text: &str, attachment: bool, locale: Locale) -> String {
     summary(text, 110).unwrap_or_else(|| {
         if attachment {
-            "附件消息"
+            locale.text("附件消息", "Attachment")
         } else {
-            "用户消息"
+            locale.text("用户消息", "User message")
         }
         .into()
     })
@@ -368,9 +370,35 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.user_history.open
-            && self.user_history.scope.contains_focused(window, cx)
+        if !self.navigation_keyboard_enabled() || self.overlay.is_some() {
+            return false;
+        }
+        let history = &self.user_history;
+        if history.browsing()
+            && (self.transcript_focus.contains_focused(window, cx)
+                || history.context_scope.contains_focused(window, cx))
+        {
+            self.return_to_live_messages(window, cx);
+            return true;
+        }
+        history.open
+            && (history.scope.contains_focused(window, cx) || history.toggle.is_focused(window))
             && self.close_user_history(window, cx)
+    }
+
+    fn return_to_live_messages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.plugin_ui.close_message_menu();
+        self.user_history.clear_context();
+        self.user_history.live_highlight = None;
+        let scroll = &self.transcript_scroll;
+        self.reading.scroll_to(scroll, -scroll.max_offset().height);
+        scroll.scroll_to_bottom();
+        if self.rows.is_empty() {
+            self.focus_composer(window);
+        } else {
+            self.transcript_focus.focus(window);
+        }
+        cx.notify();
     }
 
     fn close_user_history(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -446,10 +474,11 @@ impl Shell {
         let revision = self.navigation_revision;
         let read = node.read_message_history(frame.session_id.clone(), query.clone());
         let abort = AbortRead(read.abort_handle());
+        let interrupted = self.tr("历史消息读取中断", "Message history request interrupted");
         let task = cx.spawn(async move |this, cx| {
             let result = read
                 .await
-                .unwrap_or_else(|_| Err(ClientError::Protocol("历史消息读取中断".into())));
+                .unwrap_or_else(|_| Err(ClientError::Protocol(interrupted.into())));
             let _ = this.update(cx, |shell, cx| {
                 if shell.session == session && shell.navigation_revision == revision {
                     shell.finish_history_read(query, context, result, cx);
@@ -577,9 +606,16 @@ impl Shell {
                     return;
                 }
                 let message = if unsupported(&error) {
-                    "当前节点无法读取更早的消息。".to_owned()
+                    self.tr(
+                        "当前节点无法读取更早的消息。",
+                        "This node cannot load earlier messages.",
+                    )
+                    .to_owned()
                 } else {
-                    format!("读取历史消息失败：{error}")
+                    format!(
+                        "{}{error}",
+                        self.tr("读取历史消息失败：", "Could not load message history: ")
+                    )
                 };
                 let failure = Some((query, message));
                 if context {
@@ -593,6 +629,7 @@ impl Shell {
     }
 
     fn history_ticks(&self) -> Vec<Tick> {
+        let locale = self.preferences.locale;
         let mut ticks = Vec::new();
         let mut loaded = HashSet::new();
         let live = self.session == self.transcript_session;
@@ -611,7 +648,7 @@ impl Shell {
                         .filter(|message| !loaded.contains(message.entry_id.as_str()))
                         .map(|message| Tick {
                             id: format!("native/{}", message.entry_id),
-                            preview: preview(&message.preview, message.has_images),
+                            preview: preview(&message.preview, message.has_images, locale),
                             target: Target::Native(message.entry_id.clone(), page.leaf_id.clone()),
                         }),
                 );
@@ -630,7 +667,7 @@ impl Shell {
                         };
                         Some(Tick {
                             id: format!("legacy/{index}/{key}"),
-                            preview: preview(text, !attachments.is_empty()),
+                            preview: preview(text, !attachments.is_empty(), locale),
                             target: Target::Legacy(Rc::clone(page), key.clone()),
                         })
                     }));
@@ -651,7 +688,7 @@ impl Shell {
                 };
                 Some(Tick {
                     id: key.clone(),
-                    preview: preview(text, !attachments.is_empty()),
+                    preview: preview(text, !attachments.is_empty(), locale),
                     target: Target::Live(key.clone()),
                 })
             }));
@@ -724,6 +761,21 @@ impl Shell {
             .flex()
             .flex_col()
             .min_h_0()
+            .when(has_earlier && !busy && failure.is_none(), |rail| {
+                rail.child(
+                    self.navigation_tooltip(
+                        self.navigation_control(
+                            self.icon_button("history-load-earlier", "chevron-up", 24.0),
+                            interactive,
+                        )
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.user_history.toggle.focus(window);
+                            shell.load_older_user_ticks(cx);
+                        })),
+                        self.tr("加载更早的用户消息", "Load earlier user messages"),
+                    ),
+                )
+            })
             .when(busy, |rail| {
                 rail.child(self.text("…", 12.0, palette.muted).h(px(24.0)))
             })
@@ -731,16 +783,22 @@ impl Shell {
                 let label = format!("{} · {error}", self.tr("重试", "Retry"));
                 rail.child(
                     self.navigation_tooltip(
-                        self.navigation_control(self.button("history-retry-list", "!"), true)
-                            .w(px(24.0))
-                            .h(px(24.0))
-                            .px_0()
-                            .border_color(palette.line)
-                            .on_click(cx.listener(move |shell, _, _, cx| {
+                        self.navigation_control(
+                            self.button("history-retry-list", "!"),
+                            interactive,
+                        )
+                        .w(px(24.0))
+                        .h(px(24.0))
+                        .px_0()
+                        .border_color(palette.line)
+                        .on_click(cx.listener(
+                            move |shell, _, window, cx| {
                                 if shell.user_history.list_read.is_none() {
+                                    shell.user_history.toggle.focus(window);
                                     shell.read_user_history(query.clone(), false, cx);
                                 }
-                            })),
+                            },
+                        )),
                         label,
                     ),
                 )
@@ -906,7 +964,7 @@ impl Shell {
         .track_focus(
             &self.user_history.row_focus[index]
                 .clone()
-                .tab_stop(tab_stop && self.navigation_keyboard_enabled()),
+                .tab_stop(tab_stop && self.navigation_keyboard_enabled() && self.overlay.is_none()),
         )
         .w_full()
         .h(px(TICK_HEIGHT))
@@ -966,7 +1024,7 @@ impl Shell {
     }
 
     fn history_action(&self, id: &'static str, label: &str) -> gpui::Stateful<Div> {
-        self.navigation_control(self.button(id, label), true)
+        self.navigation_control(self.button(id, label), self.overlay.is_none())
     }
 
     pub(super) fn history_context_bar(&self, cx: &mut Context<Self>) -> Div {
@@ -974,6 +1032,7 @@ impl Shell {
         let busy = history.context_read.is_some();
         let palette = self.palette;
         div()
+            .track_focus(&history.context_scope)
             .flex()
             .flex_col()
             .flex_none()
@@ -987,18 +1046,26 @@ impl Shell {
                     .items_center()
                     .gap_1()
                     .child(
-                        self.text("历史消息", 13.0, palette.text)
+                        self.text(self.tr("历史消息", "Message history"), 13.0, palette.text)
                             .font_weight(FontWeight::MEDIUM)
                             .flex_1(),
                     )
                     .when(busy, |bar| {
-                        bar.child(self.text("正在读取…", 12.0, palette.muted))
+                        bar.child(self.text(self.tr("正在读取…", "Loading…"), 12.0, palette.muted))
                     })
                     .when_some(history.context.as_deref().filter(|_| !busy), |bar, page| {
                         bar.children(
                             [
-                                ("history-context-before", "上一页", &page.before),
-                                ("history-context-after", "下一页", &page.after),
+                                (
+                                    "history-context-before",
+                                    self.tr("上一页", "Previous"),
+                                    &page.before,
+                                ),
+                                (
+                                    "history-context-after",
+                                    self.tr("下一页", "Next"),
+                                    &page.after,
+                                ),
                             ]
                             .into_iter()
                             .filter_map(|(id, label, query)| {
@@ -1015,7 +1082,7 @@ impl Shell {
                     .when_some(history.context_error.as_ref(), |bar, (query, _)| {
                         let query = query.clone();
                         bar.child(
-                            self.history_action("history-context-retry", "重试")
+                            self.history_action("history-context-retry", self.tr("重试", "Retry"))
                                 .on_click(cx.listener(move |shell, _, window, cx| {
                                     shell.transcript_focus.focus(window);
                                     shell.read_user_history(query.clone(), true, cx);
@@ -1023,17 +1090,13 @@ impl Shell {
                         )
                     })
                     .child(
-                        self.history_action("history-back-to-live", "回到最新消息")
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.plugin_ui.close_message_menu();
-                                shell.user_history.clear_context();
-                                shell.user_history.live_highlight = None;
-                                let scroll = &shell.transcript_scroll;
-                                shell.reading.scroll_to(scroll, -scroll.max_offset().height);
-                                scroll.scroll_to_bottom();
-                                shell.transcript_focus.focus(window);
-                                cx.notify();
-                            })),
+                        self.history_action(
+                            "history-back-to-live",
+                            self.tr("回到最新消息", "Back to latest"),
+                        )
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.return_to_live_messages(window, cx);
+                        })),
                     ),
             )
             .when_some(history.context_error.as_ref(), |bar, (_, error)| {
@@ -1044,13 +1107,23 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::preview;
+    use super::{Locale, preview};
 
     #[test]
     fn previews_bound_multiline_and_attachment_messages() {
-        assert_eq!(preview("多行\n 引用\t示例", false), "多行 引用 示例");
-        assert_eq!(preview("\n", true), "附件消息");
-        assert_eq!(preview(&"中".repeat(110), false).chars().count(), 110);
-        assert!(preview(&"中".repeat(111), false).ends_with('…'));
+        assert_eq!(
+            preview("多行\n 引用\t示例", false, Locale::ZhCn),
+            "多行 引用 示例"
+        );
+        assert_eq!(preview("\n", true, Locale::ZhCn), "附件消息");
+        assert_eq!(preview("\n", true, Locale::EnUs), "Attachment");
+        assert_eq!(preview("", false, Locale::EnUs), "User message");
+        assert_eq!(
+            preview(&"中".repeat(110), false, Locale::ZhCn)
+                .chars()
+                .count(),
+            110
+        );
+        assert!(preview(&"中".repeat(111), false, Locale::ZhCn).ends_with('…'));
     }
 }

@@ -15,12 +15,74 @@ use super::{
 pub(super) struct Question {
     dialog: PendingDialog,
     session: usize,
-    selected: HashSet<String>,
     scope: FocusHandle,
     spec: Spec,
     prompt: MarkdownView,
     context: Option<MarkdownView>,
+    pub(super) answer: AnswerDraft,
+}
+
+#[derive(Default)]
+pub(super) struct AnswerDraft {
+    selected: HashSet<String>,
     pub(super) input: Buffer,
+}
+
+impl AnswerDraft {
+    fn toggle_choice(&mut self, value: &str, multiple: bool) {
+        if self.selected.remove(value) {
+            return;
+        }
+        if !multiple {
+            self.selected.clear();
+        }
+        self.input.clear_after_send();
+        self.selected.insert(value.to_owned());
+    }
+
+    pub(super) fn text_edited(&mut self) {
+        if self.input.can_send() {
+            self.selected.clear();
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct QuestionDrafts(Vec<SavedAnswer>);
+
+struct SavedAnswer {
+    session: usize,
+    dialog: PendingDialog,
+    answer: AnswerDraft,
+}
+
+impl QuestionDrafts {
+    fn save(&mut self, session: usize, dialog: PendingDialog, answer: AnswerDraft) {
+        self.0.retain(|draft| {
+            draft.session != session || draft.dialog.request_id != dialog.request_id
+        });
+        self.0.push(SavedAnswer {
+            session,
+            dialog,
+            answer,
+        });
+    }
+
+    fn position(&self, session: usize, dialog: &PendingDialog) -> Option<usize> {
+        self.0
+            .iter()
+            .position(|saved| saved.session == session && &saved.dialog == dialog)
+    }
+
+    fn take(&mut self, session: usize, dialog: &PendingDialog) -> Option<AnswerDraft> {
+        let index = self.position(session, dialog)?;
+        Some(self.0.swap_remove(index).answer)
+    }
+
+    pub(super) fn reconcile(&mut self, session: usize, dialogs: &[PendingDialog]) {
+        self.0
+            .retain(|saved| saved.session != session || dialogs.contains(&saved.dialog));
+    }
 }
 
 struct Choice {
@@ -155,8 +217,8 @@ impl Spec {
         }
     }
 
-    fn answer(&self, question: &Question) -> Option<Answer> {
-        let draft = &question.input;
+    fn answer(&self, answer: &AnswerDraft) -> Option<Answer> {
+        let draft = &answer.input;
         if !draft.is_committed() {
             return None;
         }
@@ -166,7 +228,7 @@ impl Spec {
             Answer::Selection(
                 self.options
                     .iter()
-                    .filter(|option| question.selected.contains(&option.value))
+                    .filter(|option| answer.selected.contains(&option.value))
                     .map(|option| option.value.clone())
                     .collect(),
             )
@@ -209,14 +271,19 @@ impl Shell {
             .find(|dialog| Question::text_only(dialog))
     }
 
-    pub(super) fn show_pending_text_question(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn sync_question_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The online update has no Window. Its dialog still owns the focus tree
+        // from the previous frame, so restore focus before replacing that tree.
+        if let Some((session, scope)) = self.settled_question_focus.take()
+            && self.session == Some(session)
+            && self.navigation_keyboard_enabled()
+            && self.overlay.is_none()
+            && scope.contains_focused(window, cx)
+        {
+            self.focus_composer(window);
+        }
         if !self.navigation_keyboard_enabled()
             || self.overlay.is_some()
-            || self.question_draft.is_some()
             || self.composer_is_marked()
             || self
                 .frame
@@ -225,8 +292,10 @@ impl Shell {
         {
             return;
         }
-        if let Some(dialog) = self.pending_text_question().cloned() {
-            self.open_question(dialog, window, cx);
+        if let Some((session, dialog)) = self.session.zip(self.pending_text_question())
+            && self.question_drafts.position(session, dialog).is_none()
+        {
+            self.open_question(dialog.clone(), window, cx);
         }
     }
 
@@ -252,20 +321,19 @@ impl Shell {
         if let Some(draft) = self.drafts.get_mut(&self.draft_key()) {
             draft.input.finish_composition();
         }
-        let question = self
-            .question_draft
-            .take()
-            .filter(|question| question.current(session, std::slice::from_ref(&dialog)))
-            .unwrap_or_else(|| Question {
-                dialog,
-                session,
-                selected: HashSet::new(),
-                input: Buffer::default(),
-                scope: cx.focus_handle(),
-                prompt: markdown::present(&spec.title),
-                context: spec.context.as_deref().map(markdown::present),
-                spec,
-            });
+        let answer = self
+            .question_drafts
+            .take(session, &dialog)
+            .unwrap_or_default();
+        let question = Question {
+            dialog,
+            session,
+            answer,
+            scope: cx.focus_handle(),
+            prompt: markdown::present(&spec.title),
+            context: spec.context.as_deref().map(markdown::present),
+            spec,
+        };
         if question.spec.text {
             self.focus_composer(window);
         } else {
@@ -277,24 +345,40 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn close_question(&mut self) -> bool {
-        self.question_draft = None;
-        if self.question.take().is_none() {
-            return false;
-        }
+    fn take_question(&mut self) -> Option<Question> {
+        let question = self.question.take()?;
         self.input_layout = None;
         self.input_dragging = false;
+        Some(question)
+    }
+
+    pub(super) fn reconcile_questions(&mut self, session: usize, dialogs: &[PendingDialog]) {
+        if self
+            .question
+            .as_ref()
+            .is_some_and(|question| !question.current(session, dialogs))
+            && let Some(question) = self.take_question()
+        {
+            self.settled_question_focus = Some((question.session, question.scope));
+        }
+        self.question_drafts.reconcile(session, dialogs);
+    }
+
+    pub(super) fn suspend_question(&mut self) -> bool {
+        let Some(mut question) = self.take_question() else {
+            return false;
+        };
+        question.answer.input.finish_composition();
+        question.answer.text_edited();
+        self.question_drafts
+            .save(question.session, question.dialog, question.answer);
         true
     }
 
     pub(super) fn dismiss_question(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(mut question) = self.question.take() else {
+        if !self.suspend_question() {
             return false;
-        };
-        question.input.finish_composition();
-        self.input_layout = None;
-        self.input_dragging = false;
-        self.question_draft = Some(question);
+        }
         self.focus_composer(window);
         cx.notify();
         true
@@ -312,7 +396,7 @@ impl Shell {
         {
             return;
         }
-        let Some(answer) = question.spec.answer(question) else {
+        let Some(answer) = question.spec.answer(&question.answer) else {
             return;
         };
         let session = Some(question.session);
@@ -332,13 +416,9 @@ impl Shell {
     ) -> gpui::Stateful<Div> {
         let palette = self.palette;
         let dialog = dialog.clone();
-        let continuing =
-            self.question_draft
-                .as_ref()
-                .zip(self.session)
-                .is_some_and(|(question, session)| {
-                    question.current(session, std::slice::from_ref(&dialog))
-                });
+        let continuing = self
+            .session
+            .is_some_and(|session| self.question_drafts.position(session, &dialog).is_some());
         let label = if continuing {
             self.tr("继续回答", "Continue Answering")
         } else {
@@ -392,7 +472,7 @@ impl Shell {
         let palette = self.palette;
         let editable = self.session_controls().reply && self.action_available();
         let request = self.actions.get(&question.session);
-        let can_submit = editable && spec.answer(question).is_some();
+        let can_submit = editable && spec.answer(&question.answer).is_some();
         let copy = match &spec.context {
             Some(context) => format!("{}\n\n{context}", spec.title),
             None => spec.title.clone(),
@@ -524,7 +604,7 @@ impl Shell {
                                     .children(spec.options.iter().enumerate().map(
                                         |(index, option)| {
                                             let selected =
-                                                question.selected.contains(&option.value);
+                                                question.answer.selected.contains(&option.value);
                                             let value = option.value.clone();
                                             let multiple = spec.multiple;
                                             div()
@@ -582,19 +662,9 @@ impl Shell {
                                                                 if let Some(question) =
                                                                     shell.question.as_mut()
                                                                 {
-                                                                    if !question
-                                                                        .selected
-                                                                        .remove(&value)
-                                                                    {
-                                                                        if !multiple {
-                                                                            question
-                                                                                .selected
-                                                                                .clear();
-                                                                        }
-                                                                        question
-                                                                            .selected
-                                                                            .insert(value.clone());
-                                                                    }
+                                                                    question.answer.toggle_choice(
+                                                                        &value, multiple,
+                                                                    );
                                                                     cx.notify();
                                                                 }
                                                             },
@@ -625,11 +695,11 @@ impl Shell {
                                         .when(editable, |input| input.child(self.input_element(cx)))
                                         .when(!editable, |input| input.track_focus(&self.focus))
                                         .when(
-                                            !editable && !question.input.text.is_empty(),
+                                            !editable && !question.answer.input.text.is_empty(),
                                             |input| {
                                                 input.child(
                                                     self.text(
-                                                        question.input.text.clone(),
+                                                        question.answer.input.text.clone(),
                                                         13.0,
                                                         palette.muted,
                                                     )
@@ -792,6 +862,68 @@ mod tests {
             "kind":"selector", "question":"Choose", "allowFreeform":true,
             "options":[{"title":"A", "value":"a"}]
         }))));
+    }
+
+    #[test]
+    fn deferred_answers_survive_navigation_and_expire_only_with_their_original_request() {
+        let dialog = |id, text| {
+            serde_json::from_value::<PendingDialog>(json!({
+                "requestId":id, "ui":{"kind":"input","question":text}
+            }))
+            .unwrap()
+        };
+        let first = dialog("same-id", "First");
+        let next = dialog("other-id", "Next");
+        let other = dialog("same-id", "Other session");
+        let mut drafts = QuestionDrafts::default();
+        for (session, question, text) in [
+            (0, &first, "first draft"),
+            (0, &next, "second draft"),
+            (1, &other, "other draft"),
+        ] {
+            let mut answer = AnswerDraft::default();
+            answer.input.replace(None, text);
+            drafts.save(session, question.clone(), answer);
+        }
+        drafts.reconcile(1, std::slice::from_ref(&other));
+        assert!(drafts.take(1, &first).is_none());
+        assert_eq!(drafts.take(1, &other).unwrap().input.text, "other draft");
+        drafts.reconcile(
+            0,
+            &[first.clone(), dialog("other-id", "Replacement question")],
+        );
+        assert_eq!(drafts.take(0, &first).unwrap().input.text, "first draft");
+        assert!(drafts.take(0, &next).is_none());
+    }
+
+    #[test]
+    fn switching_between_freeform_and_choices_submits_the_visible_answer() {
+        let dialog = serde_json::from_value(json!({"requestId":"q", "ui":{
+            "kind":"selector", "question":"Choose", "allowFreeform":true, "allowMultiple":true,
+            "options":[{"title":"A","value":"a"}, {"title":"B","value":"b"}]
+        }}))
+        .unwrap();
+        let spec = Spec::from_dialog(&dialog).unwrap();
+        let mut draft = AnswerDraft::default();
+        draft.input.replace(None, "Custom");
+        draft.text_edited();
+        draft.toggle_choice("b", spec.multiple);
+        draft.toggle_choice("a", spec.multiple);
+        assert!(draft.input.text.is_empty());
+        assert_eq!(
+            spec.answer(&draft).unwrap().payload(),
+            json!({"kind":"selector", "values":["a","b"]})
+        );
+
+        draft.input.replace(None, "Different answer");
+        draft.text_edited();
+        assert!(draft.selected.is_empty());
+        assert_eq!(
+            spec.answer(&draft).unwrap().payload()["text"],
+            "Different answer"
+        );
+        draft.input.clear_after_send();
+        assert!(spec.answer(&draft).is_none());
     }
 
     #[test]

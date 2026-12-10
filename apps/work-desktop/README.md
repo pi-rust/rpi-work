@@ -166,6 +166,8 @@ App TLS 入口默认使用 `13033`，沿用远程协作的监听网卡。可用 
 
 开启目标模式入口时，工作台读取当前执行节点的项目和全局插件目录，检查 `rpi-goal`。可复制安装命令或打开上游安装说明，安装后点击「重新检查依赖」。重新启动执行节点上的 rpi，确认扩展已加载后，可在 rpi 会话输入 `/goal status`。
 
+同一页的「MCP 服务器」可复制 `rpi install rpi-mcp-adapter` 安装命令、刷新安装状态，以及新增或编辑 Streamable HTTP 服务器的名称和 URL（例如 `https://example.com/mcp`）。配置保存在本机 rpi 用户目录的 `mcp.json`，默认是 `~/.rpi/agent/mcp.json`，也支持 `RPI_CODING_AGENT_DIR`。已有服务器的其他配置字段会保留。安装后在新会话的资源配置中启用 `rpi-mcp-adapter`，再用「复制会话用法」把带服务器名称和配置路径的 `mcp_list` 用法贴到会话。远程节点的 MCP 配置需要在运行该节点的电脑上管理。
+
 ### Host 模式
 
 在 macOS 和 Linux 上，WorkrPi 的 Host 模式默认开启。使用支持 `rpi --host` RPC 的 rpi 时，新开的 WorkrPi 会话默认进入 `WorkrPi` 域。「高级」可以更改域名称、最大会话数和闲置超时，也可以查看所选域的当前会话数。最大会话数默认为 256，闲置超时为 0 时关闭。

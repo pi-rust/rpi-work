@@ -125,7 +125,9 @@ impl Shell {
     }
 
     pub(super) fn remove_session_draft(&mut self, index: usize) {
+        self.question_drafts.reconcile(index, &[]);
         let key = DraftKey::Session(index);
+        self.selecting_attachments.remove(&key);
         self.drafts.remove(&key);
         if let (Some(storage), Some(node)) = (
             &mut self.draft_storage,

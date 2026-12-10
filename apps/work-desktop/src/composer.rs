@@ -295,6 +295,11 @@ impl Shell {
 
     fn repaint_input(&mut self, field: InputField, cx: &mut Context<Self>) {
         match field {
+            InputField::Composer => {
+                if let Some(question) = &mut self.question {
+                    question.answer.text_edited();
+                }
+            }
             InputField::ProviderSearch(ProviderSearch::Discovery) => {
                 self.provider_settings.reset_discovery_page()
             }
@@ -391,7 +396,7 @@ impl Shell {
                 .then_some(&self.session_management.input);
         }
         if let Some(question) = &self.question {
-            return Some(&question.input);
+            return Some(&question.answer.input);
         }
         if self.project_form.open {
             return Some(self.project_form.buffer());
@@ -441,7 +446,7 @@ impl Shell {
             return &mut self.session_management.input;
         }
         if let Some(question) = &mut self.question {
-            return &mut question.input;
+            return &mut question.answer.input;
         }
         if self.project_form.open {
             return self.project_form.buffer_mut();

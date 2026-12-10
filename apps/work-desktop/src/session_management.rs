@@ -193,6 +193,12 @@ fn reported_activity(summary: &SessionSummary) -> SessionActivity {
     })
 }
 
+fn session_title_input(input: &str) -> Option<&str> {
+    let title = input.trim();
+    (!title.is_empty() && title.chars().count() <= 100 && !title.chars().any(char::is_control))
+        .then_some(title)
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     dialog: Option<Dialog>,
@@ -522,11 +528,9 @@ impl Shell {
         let Some(Dialog::Actions(index) | Dialog::Rename(index)) = panel.dialog else {
             return;
         };
-        let title = panel.input.text.trim();
         if panel.editing()
-            && panel.input.can_send()
-            && title.chars().count() <= 100
-            && !title.chars().any(char::is_control)
+            && panel.input.is_committed()
+            && let Some(title) = session_title_input(&panel.input.text)
         {
             self.edit_session(index, Edit::Rename(title.into()), cx);
         }
@@ -939,8 +943,10 @@ impl Shell {
                     self.session_controls().online
                 };
                 let can_fork = self.can_fork();
+                let valid_title = session_title_input(&panel.input.text).is_some();
+                let can_save = rename && online && panel.input.is_committed() && valid_title;
                 content = content
-                    .child(self.text("会话名称", 13.0, palette.text))
+                    .child(self.text(self.tr("会话名称", "Conversation Name"), 13.0, palette.text))
                     .child(
                         div()
                             .flex()
@@ -966,17 +972,23 @@ impl Shell {
                                     }),
                             )
                             .child(
-                                self.button("save-session-title", "保存")
-                                    .when(!(rename && online), |button| {
+                                self.button("save-session-title", self.tr("保存", "Save"))
+                                    .when(!can_save, |button| {
                                         button.opacity(0.45).cursor_default()
                                     })
-                                    .when(rename && online, |button| {
+                                    .when(can_save, |button| {
                                         button.bg(palette.subtle).on_click(cx.listener(
                                             |shell, _, _, cx| shell.rename_from_dialog(cx),
                                         ))
                                     }),
                             ),
                     )
+                    .when(panel.editing() && panel.input.is_committed() && !valid_title, |content| {
+                        content.child(self.text(
+                            self.tr("请输入 1 至 100 个字符的名称，移除换行或其他控制字符。", "Enter a name of 1–100 characters without line breaks or control characters."),
+                            12.0, palette.danger,
+                        ))
+                    })
                     .when(!rename_only, |content| {
                         content.child(
                             div()
@@ -1201,11 +1213,13 @@ impl Shell {
                             .when(!metadata, |button| button.opacity(0.45).cursor_default())
                             .when(metadata, |button| {
                                 button
-                                    .when(focus.is_some(), |button| button.tab_index(0))
+                                    .tab_index(0)
                                     .focus(|button| button.bg(palette.hover))
                                     .on_click(cx.listener(move |shell, _, window, cx| {
                                         if let Some(focus) = &focus {
                                             focus.focus(window);
+                                        } else {
+                                            shell.focus_composer(window);
                                         }
                                         shell.edit_session(index, Edit::Archive(false), cx);
                                     }))
@@ -1294,6 +1308,17 @@ impl Shell {
 mod tests {
     use super::{ConnectionState, RunPhase, RunProjection, SessionActivity, live_activity};
     use work_core::SettlementOutcome;
+
+    #[test]
+    fn rename_accepts_trimmed_titles_and_rejects_invalid_input() {
+        use super::session_title_input;
+        assert_eq!(session_title_input("  会话  "), Some("会话"));
+        let limit = "会".repeat(100);
+        assert_eq!(session_title_input(&limit), Some(limit.as_str()));
+        for invalid in [" \t", "first\nsecond", "a\0b", &"会".repeat(101)] {
+            assert_eq!(session_title_input(invalid), None);
+        }
+    }
 
     #[test]
     fn live_activity_tracks_settlement_approval_and_connection() {

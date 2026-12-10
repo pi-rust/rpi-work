@@ -57,6 +57,17 @@ struct Download {
 }
 
 impl Install {
+    pub(super) fn in_progress(&self, node: Option<&str>) -> bool {
+        let matches_node = |target: &str| node.is_none_or(|node| target == node);
+        self.pending
+            .iter()
+            .any(|job| matches_node(&job.target.node))
+            || self
+                .batches
+                .iter()
+                .any(|batch| matches_node(&batch.target.node) && batch.running())
+    }
+
     fn active(&self, entry: &PortalPackage) -> Option<&Download> {
         self.pending
             .iter()
@@ -155,8 +166,7 @@ impl Shell {
             online,
             ..Panel::default()
         };
-        self.resource_settings.resource_offers = None;
-        self.resource_settings.offer_read = None;
+        self.resource_settings.reset_resource_offers();
         self.resource_settings.installed_page = (String::new(), 0);
         self.clear_resource_detail();
         self.resource_settings
@@ -172,7 +182,7 @@ impl Shell {
 
     pub(super) fn read_resource_offers(&mut self, cx: &mut Context<Self>) {
         let panel = &mut self.resource_settings;
-        if panel.resource_offers.is_some() || panel.offer_read.is_some() {
+        if !panel.needs_resource_offers() {
             return;
         }
         let Some(node) = &self.node else { return };
@@ -204,10 +214,10 @@ impl Shell {
         let cancel = crate::data::AbortRead(read.abort_handle());
         panel.offer_read = Some(cx.spawn(async move |this, cx| {
             let _cancel = cancel;
-            let entries = read.await.ok().and_then(Result::ok);
+            let entries = read.await.ok().and_then(Result::ok).ok_or(());
             let _ = this.update(cx, |shell, cx| {
                 shell.resource_settings.offer_read = None;
-                shell.resource_settings.resource_offers = entries;
+                shell.resource_settings.resource_offers = Some(entries);
                 cx.notify();
             });
         }));
@@ -219,10 +229,7 @@ impl Shell {
     ) -> Option<&'a str> {
         resource_description(
             resource,
-            self.resource_settings
-                .resource_offers
-                .as_deref()
-                .unwrap_or_default(),
+            self.resource_settings.offers(),
             self.tr("zh", "en") == "zh",
         )
     }
@@ -369,12 +376,9 @@ impl Shell {
     }
 
     pub(super) fn portal_install_pending_on(&self, node: &str) -> bool {
-        let install = &self.resource_settings.portal_install;
-        install.pending.iter().any(|job| job.target.node == node)
-            || install
-                .batches
-                .iter()
-                .any(|batch| batch.target.node == node && batch.running())
+        self.resource_settings
+            .portal_install
+            .in_progress(Some(node))
     }
 
     fn portal_install_ready(&self) -> bool {
@@ -408,11 +412,7 @@ impl Shell {
                 .ok()
                 .filter(|catalog| target.project.is_some() || catalog.manages_global_resources)
         });
-        let offers = self
-            .resource_settings
-            .resource_offers
-            .as_deref()
-            .unwrap_or_default();
+        let offers = self.resource_settings.offers();
         catalog
             .into_iter()
             .flat_map(move |catalog| available_updates(catalog, tab, offers))
@@ -618,8 +618,7 @@ impl Shell {
         resource: &NativeResource,
     ) -> Option<&PortalPackage> {
         self.resource_settings
-            .resource_offers
-            .as_deref()?
+            .offers()
             .iter()
             .find(|entry| can_update(resource, entry))
     }
@@ -844,49 +843,70 @@ impl Shell {
             let list = catalog
                 .as_ref()
                 .map_err(|_| "Could not read resource catalog")?;
-            return Ok(
-                serde_json::json!({"bundled":bundled,"resources":list.resources.iter().filter(|r|tab.includes_installed(r)).map(|r|serde_json::json!({"name":r.name,"reference":r.reference,"scope":r.scope,"installed":r.facts["installed"]})).collect::<Vec<_>>()}),
-            );
+            let resources: Vec<_> = installed_catalog_rows(list, tab)
+                .into_iter()
+                .map(|resource| {
+                    serde_json::json!({
+                        "name": resource.name,
+                        "reference": resource.reference,
+                        "scope": resource.scope,
+                        "installed": true
+                    })
+                })
+                .collect();
+            return Ok(serde_json::json!({"bundled": bundled, "resources": resources}));
         }
         if action == "resources.refresh" {
-            self.refresh_portal_catalog(cx);
+            self.refresh_resource_catalogs(cx);
             return Ok(serde_json::json!({"status":"refresh_requested"}));
         }
-        if self.resource_settings.resource_offers.is_none()
-            && self.resource_settings.offer_read.is_none()
-        {
-            self.read_resource_offers(cx);
+        let term = name.unwrap_or_default().trim();
+        if action == "resources.install" && term.is_empty() {
+            return Err("Missing resource name".into());
         }
-        let offers = self.resource_settings.resource_offers.as_deref();
-        let page = self
-            .resource_settings
-            .portal
+        if self.resource_settings.portal.query.q != term {
+            self.resource_search.clear();
+            self.resource_search.buffer.replace(None, term);
+            self.read_portal(1, term.to_owned(), cx);
+        }
+        self.read_resource_offers(cx);
+        let portal = &self.resource_settings.portal;
+        let page = portal
             .catalog
             .as_ref()
-            .and_then(|v| v.as_ref().ok());
-        let entries = offers
+            .and_then(|result| result.as_ref().ok());
+        let loading = self.resource_settings.offer_read.is_some() || self.portal_read_pending();
+        let search = action == "resources.search";
+        let query = term.to_lowercase();
+        let mut seen = std::collections::HashSet::new();
+        let matches: Vec<_> = page
             .into_iter()
-            .flatten()
-            .chain(page.into_iter().flat_map(|p| p.items.iter()))
-            .filter(|e| Some(e.kind.as_str()) == tab.portal_kind());
-        if action == "resources.search" {
-            let mut seen = std::collections::HashSet::new();
-            let query = name.unwrap_or_default().to_lowercase();
-            let results: Vec<_> = entries
-                .filter(|e| e.name.to_lowercase().contains(&query) && seen.insert(&e.name))
-                .map(|e| serde_json::json!({"name":e.name,"version":e.version,"kind":e.kind}))
-                .collect();
-            return Ok(
-                serde_json::json!({"resources":results,"loading":self.resource_settings.offer_read.is_some()||self.portal_read_pending()}),
-            );
+            .flat_map(|page| &page.items)
+            .chain(self.resource_settings.offers())
+            .filter(|entry| Some(entry.kind.as_str()) == tab.portal_kind())
+            .filter(|entry| {
+                if search {
+                    entry.name.to_lowercase().contains(&query)
+                } else {
+                    entry.name == term
+                }
+            })
+            .filter(|entry| seen.insert(&entry.name))
+            .collect();
+        if matches.is_empty()
+            && !loading
+            && let Some(Err(error)) = &portal.catalog
+        {
+            return Err(error.clone());
         }
-        let name = name.ok_or("Missing resource name")?;
-        let entry = entries
-            .into_iter()
-            .find(|entry| entry.name == name)
-            .cloned();
-        let Some(entry) = entry else {
-            if self.resource_settings.offer_read.is_some() || self.portal_read_pending() {
+        if search {
+            let results: Vec<_> = matches.into_iter()
+                .map(|entry| serde_json::json!({"name": entry.name, "version": entry.version, "kind": entry.kind}))
+                .collect();
+            return Ok(serde_json::json!({"resources": results, "loading": loading}));
+        }
+        let Some(entry) = matches.into_iter().next().cloned() else {
+            if loading {
                 return Ok(serde_json::json!({"status":"loading","retry":true}));
             }
             return Err("Resource not found in the official catalog".into());
@@ -897,7 +917,7 @@ impl Shell {
                 "This resource cannot be installed from the current project or platform".into(),
             );
         }
-        Ok(serde_json::json!({"status":"awaiting_trust","name":name}))
+        Ok(serde_json::json!({"status":"awaiting_trust","name":term}))
     }
     fn review_portal(
         &mut self,
@@ -1754,6 +1774,27 @@ fn matches_release(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn batch_activity_is_pending_until_every_release_is_finished() {
+        let mut install = Install::default();
+        assert!(!install.in_progress(None));
+        install.batches.push(BatchUpdate {
+            target: ManagementTarget {
+                node: "local".into(),
+                project: None,
+            },
+            tab: ResourceTab::Extensions,
+            total: 2,
+            finished: 1,
+            failures: Vec::new(),
+        });
+        assert!(install.in_progress(None));
+        assert!(install.in_progress(Some("local")));
+        assert!(!install.in_progress(Some("other")));
+        install.batches[0].finished = 2;
+        assert!(!install.in_progress(None));
+    }
 
     #[test]
     fn only_confirmed_scope_conflicts_offer_retry() {

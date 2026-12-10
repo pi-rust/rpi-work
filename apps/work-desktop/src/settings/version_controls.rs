@@ -21,6 +21,15 @@ pub(in crate::shell) struct NetworkForm {
 }
 
 impl NetworkForm {
+    pub(super) fn changed(&self, saved: &NetworkSettings) -> bool {
+        NetworkSettings::parse(
+            &self.proxy.buffer.text,
+            &self.cdn.buffer.text,
+            &self.github_prefix.buffer.text,
+        )
+        .map_or(true, |network| network != *saved)
+    }
+
     pub(in crate::shell) fn input(&self, field: NetworkField) -> &SearchInput {
         match field {
             NetworkField::Proxy => &self.proxy,
@@ -190,12 +199,7 @@ impl Shell {
                         }
                     }))
             });
-        let changed = NetworkSettings::parse(
-            &form.proxy.buffer.text,
-            &form.cdn.buffer.text,
-            &form.github_prefix.buffer.text,
-        )
-        .map_or(true, |network| network != *self.download_network());
+        let changed = form.changed(self.download_network());
         div()
             .flex()
             .flex_col()

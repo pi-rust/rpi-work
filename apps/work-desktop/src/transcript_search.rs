@@ -10,6 +10,7 @@ pub(super) struct Find {
     pub(super) open: bool,
     pub(super) input: SearchInput,
     scope: FocusHandle,
+    pub(super) workbench_scope: FocusHandle,
     return_focus: Option<WeakFocusHandle>,
     query: String,
     matches: Vec<(usize, String)>,
@@ -23,6 +24,7 @@ impl Find {
             open: false,
             input: SearchInput::new(cx),
             scope: cx.focus_handle(),
+            workbench_scope: cx.focus_handle(),
             return_focus: None,
             query: String::new(),
             matches: Vec::new(),
@@ -98,12 +100,12 @@ impl Shell {
     }
 
     pub(super) fn open_transcript_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_menus_for_search(window);
         let find = &mut self.transcript_search;
         if !find.open {
             find.return_focus = window.focused(cx).map(|focus| focus.downgrade());
             find.open = true;
         }
-        self.composer_config.close_menu();
         self.browser.restore_composer_focus();
         self.input_dragging = false;
         find.input.buffer.select_all();
@@ -125,7 +127,9 @@ impl Shell {
         find.reset();
         self.input_dragging = false;
         if focused {
-            if let Some(focus) = return_focus.filter(|focus| focus.contains(focus, window)) {
+            if let Some(focus) =
+                return_focus.filter(|focus| find.workbench_scope.contains(focus, window))
+            {
                 focus.focus(window);
             } else {
                 self.focus_composer(window);
@@ -182,7 +186,7 @@ impl Shell {
         let palette = self.palette;
         let status = match find.current {
             Some(current) => format!("{} / {}", current + 1, find.matches.len()),
-            None if !find.query.is_empty() => "无匹配消息".to_owned(),
+            None if !find.query.is_empty() => self.tr("无匹配消息", "No matches").to_owned(),
             None => String::new(),
         };
         div()
@@ -202,8 +206,8 @@ impl Shell {
             })
             .children(
                 [
-                    ("find-previous", "上一个", true),
-                    ("find-next", "下一个", false),
+                    ("find-previous", self.tr("上一个", "Previous"), true),
+                    ("find-next", self.tr("下一个", "Next"), false),
                 ]
                 .map(|(id, label, previous)| {
                     self.button(id, label)
@@ -222,7 +226,7 @@ impl Shell {
                 }),
             )
             .child(
-                self.button("find-close", "关闭")
+                self.button("find-close", self.tr("关闭", "Close"))
                     .tab_index(0)
                     .tab_stop(true)
                     .focus(|style| style.bg(palette.hover))

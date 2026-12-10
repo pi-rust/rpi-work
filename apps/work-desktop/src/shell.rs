@@ -39,6 +39,8 @@ mod file_reference;
 pub(crate) mod git_plugin;
 #[path = "mcp_config.rs"]
 mod mcp_config;
+#[path = "mcp_settings.rs"]
+mod mcp_settings;
 #[path = "message_actions.rs"]
 mod message_actions;
 #[path = "message_attachments.rs"]
@@ -247,6 +249,16 @@ fn navigation_width_limit(window_width: f32, keep_inspector: bool) -> f32 {
 enum DraftKey {
     Session(usize),
     NewConversation(Option<usize>),
+}
+
+impl DraftKey {
+    fn composer_id(self) -> gpui::ElementId {
+        match self {
+            Self::Session(index) => ("session-composer", index).into(),
+            Self::NewConversation(Some(index)) => ("project-composer", index).into(),
+            Self::NewConversation(None) => "welcome-composer".into(),
+        }
+    }
 }
 
 struct WelcomeSend {
@@ -465,6 +477,7 @@ pub struct Shell {
     resource_settings: resource_settings::Panel,
     provider_settings: provider_settings::Panel,
     chat_integrations: chat_integrations::Panel,
+    mcp_settings: mcp_settings::Panel,
     rpi_hosts: rpi_hosts::Panel,
     search: editor::SearchInput,
     resource_search: editor::SearchInput,
@@ -499,7 +512,8 @@ pub struct Shell {
     session_menu: Option<session_menu::Menu>,
     welcome_project_picker: bool,
     question: Option<question::Question>,
-    question_draft: Option<question::Question>,
+    settled_question_focus: Option<(usize, FocusHandle)>,
+    question_drafts: question::QuestionDrafts,
     session_management: session_management::Panel,
     session_filter: session_filter::Panel,
     session_fork: session_fork::Panel,
@@ -634,6 +648,7 @@ impl Shell {
             resource_settings: resource_settings::Panel::default(),
             provider_settings: provider_settings::Panel::default(),
             chat_integrations: chat_integrations::Panel::default(),
+            mcp_settings: mcp_settings::Panel::default(),
             rpi_hosts: rpi_hosts::Panel::default(),
             search: editor::SearchInput::new(cx),
             resource_search: editor::SearchInput::new(cx),
@@ -668,7 +683,8 @@ impl Shell {
             session_menu: None,
             welcome_project_picker: false,
             question: None,
-            question_draft: None,
+            settled_question_focus: None,
+            question_drafts: Default::default(),
             session_management: session_management::Panel::default(),
             session_filter: session_filter::Panel::new(cx),
             session_fork: session_fork::Panel::default(),
@@ -1034,7 +1050,7 @@ impl Shell {
             self.immersive_overlay = None;
             self.session_context.reset();
             self.session_fork.invalidate_follow();
-            self.close_question();
+            self.suspend_question();
             self.cancel_comment();
             self.close_session_management();
             self.review_after_bind = None;
@@ -1256,21 +1272,8 @@ impl Shell {
                 &frame.event,
             );
         }
-        if frame.projection.connection == work_core::ConnectionState::Online
-            && self
-                .question
-                .as_ref()
-                .is_some_and(|question| !question.current(index, &frame.dialogs))
-        {
-            self.close_question();
-        }
-        if frame.projection.connection == ConnectionState::Online
-            && self
-                .question_draft
-                .as_ref()
-                .is_some_and(|question| !question.current(index, &frame.dialogs))
-        {
-            self.question_draft = None;
+        if frame.projection.connection == ConnectionState::Online {
+            self.reconcile_questions(index, &frame.dialogs);
         }
         if self
             .actions
@@ -2396,14 +2399,6 @@ impl Shell {
         cx.notify();
     }
 
-    fn browser_panel_tab(&self) -> project_files::Tab {
-        if self.files.tab.browser_id().is_some() {
-            self.files.tab
-        } else {
-            project_files::Tab::Files
-        }
-    }
-
     fn transcript_find_available(&self, _window: &Window) -> bool {
         self.transcript_search_visible() && !self.user_history.browsing()
     }
@@ -2433,6 +2428,7 @@ impl Shell {
             return false;
         }
         if !event.is_held {
+            self.plugin_ui.dismiss_header_menu(window);
             (command.execute)(self, window, cx);
         }
         true
@@ -2467,6 +2463,7 @@ impl Shell {
                 return true;
             }
             self.overview_open = false;
+            self.plugin_ui.inspector_menu = false;
             self.plugin_ui.suspend_inspector();
             self.focus_composer(window);
         }
@@ -2530,27 +2527,16 @@ impl Shell {
         self.inspector_focus.focus(window);
     }
 
-    fn toggle_inspector(
-        &mut self,
-        tab: project_files::Tab,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.exit_immersive(window);
-        let drawer = self.inspector_uses_drawer(f32::from(window.viewport_size().width));
-        self.sync_inspector_layout(drawer);
-        if self.plugin_ui.inspector.is_some() || self.files.tab != tab {
-            self.reveal_inspector(window);
-        } else if self.overlay == Some(Overlay::Inspector) {
+    fn close_inspector_panel(&mut self, window: &mut Window) {
+        self.plugin_ui.inspector_menu = false;
+        if self.overlay == Some(Overlay::Inspector) {
             self.dismiss_drawer(window);
-        } else if self.desktop_inspector_open() {
-            self.overview_open = false;
-            self.focus_composer(window);
         } else {
-            self.reveal_inspector(window);
+            self.overview_open = false;
+            self.plugin_ui.suspend_inspector();
+            self.auto_hide_empty_changes = false;
+            self.focus_composer(window);
         }
-        self.show_project_tab(tab, cx);
-        cx.notify();
     }
 
     fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2829,8 +2815,13 @@ impl Shell {
                                 )
                                 .when(inspector_visible, |button| button.bg(palette.subtle))
                                 .on_click(cx.listener(
-                                    |shell, _, window, cx| {
-                                        shell.toggle_inspector(shell.files.tab, window, cx);
+                                    move |shell, _, window, cx| {
+                                        if inspector_visible {
+                                            shell.close_inspector_panel(window);
+                                        } else {
+                                            shell.reveal_inspector(window);
+                                        }
+                                        cx.notify();
                                     },
                                 )),
                                 if inspector_visible {
@@ -2959,7 +2950,6 @@ impl Shell {
         &self,
         width: f32,
         height: f32,
-        overlay: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -3019,14 +3009,7 @@ impl Shell {
                                 .focus(|button| button.bg(palette.hover))
                                 .on_click(cx.listener(
                                     move |this, _, window, cx| {
-                                        if overlay {
-                                            this.dismiss_drawer(window);
-                                        } else {
-                                            this.overview_open = false;
-                                            this.plugin_ui.suspend_inspector();
-                                            this.auto_hide_empty_changes = false;
-                                            this.focus_composer(window);
-                                        }
+                                        this.close_inspector_panel(window);
                                         cx.notify();
                                     },
                                 )),
@@ -5354,6 +5337,7 @@ impl Shell {
             .pb(px(14.0))
             .child(
                 div()
+                    .id(key.composer_id())
                     .flex()
                     .flex_col()
                     // Give percentage-width children the final width during layout.
@@ -5594,6 +5578,9 @@ impl Render for Shell {
         if self.navigation_layout != navigation_layout {
             self.navigation_layout = navigation_layout;
             let sidebar_display = self.dismiss_sidebar_display(window);
+            self.dismiss_session_menu(window);
+            self.dismiss_project_menu(window);
+            self.dismiss_session_filter_menu(window);
             self.navigation.reopen();
             if (sidebar_display || self.navigation.scope.contains_focused(window, cx))
                 && (navigation_layout == NavigationLayout::Drawer
@@ -5604,9 +5591,6 @@ impl Render for Shell {
             if self.overlay == Some(Overlay::Navigation) {
                 self.overlay = None;
             }
-            self.project_menu = None;
-            self.dismiss_session_menu(window);
-            self.close_session_filter_menu();
         }
         let compact = navigation_layout == NavigationLayout::Drawer;
         let rail = if compact || self.immersive {
@@ -5626,7 +5610,7 @@ impl Render for Shell {
             0.0
         };
         let remaining = width - rail - navigation;
-        self.show_pending_text_question(window, cx);
+        self.sync_question_dialog(window, cx);
         self.sync_composer_commands(window);
         self.sync_file_references(window, cx);
         let default_inspector_width = (width * 0.38)
@@ -5681,9 +5665,7 @@ impl Render for Shell {
             self.attachment_panel.hide_native();
         }
         self.browser.hide_inactive(
-            self.files
-                .tab
-                .browser_id()
+            self.selected_browser_tab()
                 .filter(|_| inspector_visible && self.browser_surface_available()),
             window,
             cx,
@@ -5700,6 +5682,9 @@ impl Render for Shell {
         let welcome = self.conversation_is_empty();
         let workbench = div()
             .id("workbench")
+            .when(self.transcript_search.open, |body| {
+                body.track_focus(&self.transcript_search.workbench_scope)
+            })
             .when(
                 self.empty_workbench() && self.navigation_keyboard_enabled(),
                 |body| body.track_focus(&self.focus),
@@ -5750,7 +5735,7 @@ impl Render for Shell {
                         && (shell.dismiss_node_connection_dialog(window, cx)
                             || shell.dismiss_project_removal(window)
                             || shell.close_project_node_list(window)
-                            || shell.dismiss_focused_history(window, cx)
+                            || shell.plugin_ui.dismiss_header_menu(window)
                             || shell.close_transcript_search(window, cx)
                             || (shell.plugin_ui.close_message_menu() && {
                                 shell.transcript_focus.focus(window);
@@ -5767,11 +5752,12 @@ impl Render for Shell {
                             || shell.dismiss_sidebar_display(window)
                             || shell.dismiss_project_menu(window)
                             || shell.dismiss_session_menu(window)
+                            || shell.dismiss_focused_history(window, cx)
                             || shell.navigation.clear_project_preview()
                             || std::mem::take(&mut shell.welcome_project_picker)
                             || shell.dismiss_drawer(window)
-                            || (!event.is_held && shell.stop_from_escape(cx))
-                            || shell.exit_immersive(window))
+                            || shell.exit_immersive(window)
+                            || (!event.is_held && shell.stop_from_escape(cx)))
                     {
                         cx.stop_propagation();
                         cx.notify();
@@ -5859,7 +5845,7 @@ impl Render for Shell {
                                 .relative()
                                 .flex_none()
                                 .h_full()
-                                .child(self.inspector_panel(dock_width, height, false, window, cx)),
+                                .child(self.inspector_panel(dock_width, height, window, cx)),
                         )
                     })
                     .when(navigation > 0.0, |body| {
@@ -5918,7 +5904,6 @@ impl Render for Shell {
                                         .child(self.inspector_panel(
                                             drawer_width,
                                             height,
-                                            true,
                                             window,
                                             cx,
                                         )),
