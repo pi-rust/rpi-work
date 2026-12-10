@@ -1,6 +1,7 @@
 fn main() {
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     println!("cargo:rerun-if-changed=src/browser_mac.m");
+    println!("cargo:rerun-if-changed=src/quick_look.m");
     println!("cargo:rerun-if-changed=src/plugins/panel_mac.m");
     println!("cargo:rerun-if-changed=src/macos.m");
     println!("cargo:rerun-if-changed=src/qr_mac.m");
@@ -36,6 +37,7 @@ fn main() {
         compiler
             .files([
                 "src/browser_mac.m",
+                "src/quick_look.m",
                 "src/macos.m",
                 "src/plugins/panel_mac.m",
                 "src/qr_mac.m",
@@ -51,6 +53,7 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=UserNotifications");
         println!("cargo:rustc-link-lib=framework=Vision");
         println!("cargo:rustc-link-lib=framework=WebKit");
+        println!("cargo:rustc-link-lib=framework=QuickLookUI");
     }
 }
 

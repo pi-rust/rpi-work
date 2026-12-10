@@ -537,11 +537,11 @@ impl Shell {
                                                 .min_w_0()
                                                 .truncate(),
                                         )
-                                        .on_click(cx.listener(move |shell, _, _, cx| {
+                                        .on_click(cx.listener(move |shell, _, window, cx| {
                                             if folder {
                                                 shell.toggle_tree_directory(&entry_path, cx);
                                             } else {
-                                                shell.open_source(&entry_path, cx);
+                                                shell.open_source(&entry_path, window, cx);
                                             }
                                         })),
                                     entry.path.clone(),

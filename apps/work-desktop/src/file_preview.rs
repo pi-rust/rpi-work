@@ -343,7 +343,7 @@ impl Shell {
     }
 }
 
-fn local_file(root: &Path, relative: &str) -> Option<PathBuf> {
+pub(in crate::shell) fn local_file(root: &Path, relative: &str) -> Option<PathBuf> {
     let path = Path::new(relative);
     if relative.is_empty()
         || relative.contains(['\\', ':'])

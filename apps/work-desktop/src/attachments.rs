@@ -459,7 +459,13 @@ impl Shell {
             })
     }
 
-    fn preview_draft_image(&mut self, key: DraftKey, id: u64, cx: &mut Context<Self>) {
+    fn preview_draft_image(
+        &mut self,
+        key: DraftKey,
+        id: u64,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(item) = self
             .drafts
             .get(&key)
@@ -470,9 +476,9 @@ impl Shell {
         let PromptBlock::Image { mime_type, data } = &item.block else {
             return;
         };
-        Self::preview_encoded_image(
+        self.preview_encoded_image(
             item.name.clone(),
-            mime_type,
+            mime_type.clone(),
             data.clone(),
             move |shell| {
                 shell.draft_key() == key
@@ -481,6 +487,7 @@ impl Shell {
                         .get(&key)
                         .is_some_and(|draft| draft.attachments.iter().any(|item| item.id == id))
             },
+            window,
             cx,
         );
     }
@@ -525,8 +532,8 @@ impl Shell {
                         self.navigation_control(label, self.overlay.is_none())
                             .cursor_pointer()
                             .hover(|label| label.bg(palette.hover))
-                            .on_click(cx.listener(move |shell, _, _, cx| {
-                                shell.preview_draft_image(key, id, cx);
+                            .on_click(cx.listener(move |shell, _, window, cx| {
+                                shell.preview_draft_image(key, id, window, cx);
                             })),
                         format!("{} {}", self.tr("预览", "Preview"), item.name),
                     )

@@ -1110,11 +1110,12 @@ impl Shell {
     }
 
     fn preview_queued_image(
-        &self,
+        &mut self,
         index: usize,
         entry: QueueEntry,
         ordinal: usize,
         label: String,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
         if self.session != Some(index) {
@@ -1123,14 +1124,15 @@ impl Shell {
         let Some((mime, data)) = self.queue.entry_image(index, &entry, ordinal) else {
             return;
         };
-        Self::preview_encoded_image(
+        self.preview_encoded_image(
             label,
-            mime,
+            mime.to_owned(),
             data.to_owned(),
             move |shell| {
                 shell.session == Some(index)
                     && shell.queue.entry_image(index, &entry, ordinal).is_some()
             },
+            window,
             cx,
         );
     }
@@ -1152,8 +1154,15 @@ impl Shell {
                         self.icon_button("preview-queued-image", "image", 26.0),
                         keyboard,
                     )
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        shell.preview_queued_image(index, entry.clone(), 0, label.into(), cx);
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.preview_queued_image(
+                            index,
+                            entry.clone(),
+                            0,
+                            label.into(),
+                            window,
+                            cx,
+                        );
                     })),
                     label,
                 )
@@ -1176,13 +1185,14 @@ impl Shell {
                                 let entry = entry.clone();
                                 let label = format!("{image} {}", ordinal + 1);
                                 menu.item(PopupMenuItem::new(label.clone()).on_click(
-                                    move |_, _, cx| {
+                                    move |_, window, cx| {
                                         let _ = shell.update(cx, |shell, cx| {
                                             shell.preview_queued_image(
                                                 index,
                                                 entry.clone(),
                                                 ordinal,
                                                 label.clone(),
+                                                window,
                                                 cx,
                                             );
                                         });

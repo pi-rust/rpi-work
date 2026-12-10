@@ -171,14 +171,15 @@ impl Shell {
                         } else {
                             match &captured {
                                 Some(CapturedFile::Text(text)) => {
-                                    shell.preview_tool_text(&location_label, text, cx);
+                                    shell.preview_tool_text(&location_label, text, window, cx);
                                 }
                                 Some(CapturedFile::Image { mime, data }) => {
-                                    Shell::preview_encoded_image(
+                                    shell.preview_encoded_image(
                                         location_label.clone(),
-                                        mime,
+                                        mime.clone(),
                                         data.clone(),
                                         move |shell| shell.session == session,
+                                        window,
                                         cx,
                                     );
                                 }

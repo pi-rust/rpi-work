@@ -26,6 +26,7 @@ mod file_preview;
 mod file_tree;
 #[path = "source_editor.rs"]
 mod source_editor;
+pub(super) use file_preview::local_file;
 use source_editor::DocumentId;
 
 pub(super) const SPLIT_VIEW_WIDTH: f32 = 570.0;
@@ -40,6 +41,7 @@ pub(super) enum Tab {
     Changes,
     Git,
     Browser(u64),
+    Attachment,
 }
 
 impl Tab {
@@ -52,7 +54,7 @@ impl Tab {
 
     fn root(self) -> Option<Route> {
         match self {
-            Self::Files | Self::Git | Self::Browser(_) => None,
+            Self::Files | Self::Git | Self::Browser(_) | Self::Attachment => None,
             Self::Changes => Some(Route::Changes),
         }
     }
@@ -447,7 +449,10 @@ impl Shell {
         }
         self.reveal_inspector(window);
         self.show_project_tab(Tab::Files, cx);
-        self.open_source(path, cx);
+        self.open_source(path, window, cx);
+        if self.files.tab != Tab::Files {
+            return;
+        }
         self.files.source_line = line;
         if line.is_some()
             && let Some(document) = self.active_document_id()
@@ -456,7 +461,20 @@ impl Shell {
         }
     }
 
-    fn open_source(&mut self, path: &str, cx: &mut Context<Self>) {
+    fn open_source(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(root) = self
+            .node
+            .as_ref()
+            .filter(|node| node.is_local())
+            .and_then(|_| {
+                self.project
+                    .and_then(|index| self.snapshot.projects.get(index))
+            })
+            .map(|p| std::path::PathBuf::from(&p.path))
+            && self.preview_local_document(root, path, window, cx)
+        {
+            return;
+        }
         let Some(project) = self
             .project
             .and_then(|index| self.snapshot.projects.get(index))
@@ -839,8 +857,8 @@ impl Shell {
                                     .tab_index(0)
                                     .tab_stop(keyboard)
                                     .focus(|button| button.bg(palette.hover))
-                                    .on_click(cx.listener(move |shell, _, _, cx| {
-                                        shell.open_source(&open, cx);
+                                    .on_click(cx.listener(move |shell, _, window, cx| {
+                                        shell.open_source(&open, window, cx);
                                     })),
                             )
                             .child(

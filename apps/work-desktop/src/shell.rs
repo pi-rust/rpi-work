@@ -483,6 +483,7 @@ pub struct Shell {
     session_history: Vec<(Option<usize>, Option<usize>)>,
     history_position: usize,
     files: project_files::Panel,
+    attachment_panel: message_attachments::AttachmentPanel,
     git_plugin: git_plugin::Plugin,
     comment: Option<review::Comment>,
     project_form: project_management::Form,
@@ -649,6 +650,7 @@ impl Shell {
             session_history: vec![(project, session)],
             history_position: 0,
             files: project_files::Panel::default(),
+            attachment_panel: Default::default(),
             git_plugin: git_plugin::Plugin::new(cx),
             comment: None,
             project_form: project_management::Form::default(),
@@ -778,6 +780,7 @@ impl Shell {
                 self.input_dragging = false;
             }
             self.close_session_filter_menu();
+            self.clear_attachment_preview();
             self.project = project;
             self.auto_hide_empty_changes = true;
             self.reset_resource_catalog();
@@ -1008,6 +1011,10 @@ impl Shell {
             return;
         }
         if changed {
+            if self.files.tab == project_files::Tab::Attachment {
+                self.show_project_tab(project_files::Tab::Files, cx);
+            }
+            self.clear_attachment_preview();
             self.navigation.selected_in_project = false;
             self.transcript_search.reset();
             self.earlier_history = transcript_history::History::default();
@@ -2975,6 +2982,7 @@ impl Shell {
                             .min_w(px(0.0))
                             .overflow_x_scroll()
                             .child(self.project_tabs(cx))
+                            .children(self.attachment_panel_tab(cx))
                             .child(self.browser_tabs(cx))
                             .children(self.plugin_items(
                                 UiSlot::InspectorTabs,
@@ -3014,6 +3022,8 @@ impl Shell {
             )
             .child(if let Some(plugin) = self.plugin_inspector(window, cx) {
                 plugin
+            } else if self.files.tab == project_files::Tab::Attachment {
+                self.attachment_panel_body(cx)
             } else if let Some(id) = self.files.tab.browser_id() {
                 self.browser_contents(id, cx)
             } else {
@@ -5638,6 +5648,14 @@ impl Render for Shell {
             }
         }) {
             self.sidebar_resize = None;
+        }
+        #[cfg(target_os = "macos")]
+        if !inspector_visible
+            || self.files.tab != project_files::Tab::Attachment
+            || self.plugin_ui.inspector.is_some()
+            || !self.browser_surface_available()
+        {
+            self.attachment_panel.hide_native();
         }
         self.browser.hide_inactive(
             self.files

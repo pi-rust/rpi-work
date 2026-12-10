@@ -4,14 +4,12 @@ use std::{
     io::{Cursor, Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::{
-    App, Bounds, Context, Div, FocusHandle, FontWeight, Global, ObjectFit, Render, RenderImage,
-    RenderOnce, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, img,
-    prelude::*, px, size,
+    App, Context, Div, FontWeight, Global, ObjectFit, RenderImage, RenderOnce, SharedString, Task,
+    Window, div, img, prelude::*, px,
 };
 use image::{ImageDecoder, ImageFormat, ImageReader};
 use rpi_extcore::prompt::PromptBlock;
@@ -27,6 +25,10 @@ use super::{
     file_format::FileFormat,
 };
 use crate::{icons::icon, theme::Palette};
+
+#[path = "attachment_inspector.rs"]
+mod inspector;
+pub(super) use inspector::Panel as AttachmentPanel;
 
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_FILE_BYTES: usize = 24 * 1024 * 1024;
@@ -342,13 +344,12 @@ impl ImageLoad {
 
 #[derive(Default)]
 struct FileState {
-    opening: bool,
     saving: bool,
     status: Option<&'static str>,
 }
 
 #[derive(Default)]
-struct PreviewFiles(Vec<tempfile::TempPath>);
+struct PreviewFiles(Vec<Arc<tempfile::TempPath>>);
 impl Global for PreviewFiles {}
 
 enum PreviewContent {
@@ -367,159 +368,98 @@ impl PreviewContent {
     }
 }
 
-struct AttachmentPreview {
-    palette: Palette,
-    content: PreviewContent,
-    focus: FocusHandle,
-}
-
-impl Render for AttachmentPreview {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.palette;
-        let viewport = window.viewport_size();
-        div()
-            .id("attachment-preview-window")
-            .track_focus(&self.focus)
-            .tab_group()
-            .size_full()
-            .min_h_0()
-            .bg(palette.bg)
-            .p_4()
-            .text_color(palette.text)
-            .on_key_down(|event, window, _| {
-                if event.keystroke.key == "escape" {
-                    window.remove_window();
-                }
-            })
-            .child(match &self.content {
-                PreviewContent::Image(image) => img(image.clone())
-                    .w((viewport.width - px(32.0)).max(px(0.0)))
-                    .h((viewport.height - px(32.0)).max(px(0.0)))
-                    .object_fit(ObjectFit::Contain)
-                    .into_any_element(),
-                PreviewContent::Text { body, truncated } => div()
-                    .id("attachment-preview-text")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .text_size(px(14.0))
-                    .line_height(px(22.0))
-                    .child(super::rich_text::selectable_plain(body, palette))
-                    .when(*truncated, |view| {
-                        view.child(
-                            div()
-                                .mt_3()
-                                .text_color(palette.muted)
-                                .child("仅预览前 32 KiB"),
-                        )
-                    })
-                    .into_any_element(),
-                PreviewContent::File(path) => div()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap_2()
-                    .child("此文件格式无可显示的预览。")
-                    .when_some(path.clone(), |view, path| {
-                        view.child(
-                            action("reveal-file", "在文件夹中显示", palette, true)
-                                .on_click(move |_, _, cx| cx.reveal_path(&path)),
-                        )
-                    })
-                    .into_any_element(),
-            })
-    }
+enum OpenAttachment {
+    Loading,
+    Failed,
+    Preview(PreviewContent),
+    System(PathBuf),
+    Temporary(Arc<tempfile::TempPath>),
 }
 
 impl Shell {
-    pub(super) fn preview_tool_text(&self, label: &str, text: &str, cx: &mut Context<Self>) {
-        let label = label.to_owned();
-        let palette = self.palette;
-        let content = PreviewContent::text(text);
-        cx.defer(move |cx| open_preview(&label, palette, content, cx));
+    pub(super) fn preview_tool_text(
+        &mut self,
+        label: &str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_attachment(
+            label.to_owned(),
+            OpenAttachment::Preview(PreviewContent::text(text)),
+            window,
+            cx,
+        );
     }
 
     pub(super) fn preview_encoded_image(
+        &mut self,
         label: String,
-        mime: &str,
+        mime: String,
         data: String,
         is_current: impl FnOnce(&Self) -> bool + 'static,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let format = image_format(mime);
+        let id = self.show_attachment(label, OpenAttachment::Loading, window, cx);
+        let format = image_format(&mime);
         let decode =
             cx.background_spawn(async move { format.and_then(|format| raster(&data, format)) });
         cx.spawn(async move |this, cx| {
             let image = decode.await;
             let _ = this.update(cx, |shell, cx| {
-                if !is_current(shell) {
-                    return;
-                }
-                if let Some(image) = image {
-                    let palette = shell.palette;
-                    cx.defer(move |cx| open_image_preview(&label, palette, image, cx));
-                } else {
-                    shell.show_workbench_notice(
-                        shell.tr("无法预览图片", "Could not preview image"),
-                        Duration::from_secs(3),
-                        cx,
-                    );
-                }
+                let content = image
+                    .filter(|_| is_current(shell))
+                    .map_or(OpenAttachment::Failed, |image| {
+                        OpenAttachment::Preview(PreviewContent::Image(image))
+                    });
+                shell.finish_attachment(id, content, cx);
             });
         })
         .detach();
     }
-}
 
-fn open_image_preview(label: &str, palette: Palette, image: Arc<RenderImage>, cx: &mut App) {
-    open_preview(label, palette, PreviewContent::Image(image), cx);
-}
-
-fn open_preview(label: &str, palette: Palette, content: PreviewContent, cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(850.0), px(650.0)), cx);
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(360.0), px(250.0))),
-        titlebar: Some(TitlebarOptions {
-            title: Some(label.to_owned().into()),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    if let Err(error) = cx.open_window(options, |window, cx| {
-        cx.new(|cx| {
-            let focus = cx.focus_handle();
-            focus.focus(window);
-            AttachmentPreview {
-                palette,
-                content,
-                focus,
-            }
+    fn load_attachment(
+        &mut self,
+        label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        load: impl FnOnce() -> std::io::Result<OpenAttachment> + Send + 'static,
+    ) {
+        let id = self.show_attachment(label, OpenAttachment::Loading, window, cx);
+        let task = cx.background_spawn(async move { load() });
+        cx.spawn(async move |this, cx| {
+            let result = task.await.unwrap_or(OpenAttachment::Failed);
+            let _ = this.update(cx, |shell, cx| shell.finish_attachment(id, result, cx));
         })
-    }) {
-        eprintln!("Could not open attachment preview: {error}");
+        .detach();
     }
-}
 
-enum OpenAttachment {
-    Preview(PreviewContent),
-    System(PathBuf),
-    Temporary(tempfile::TempPath),
-}
-
-impl OpenAttachment {
-    fn open(self, title: &str, palette: Palette, cx: &mut App) {
-        match self {
-            Self::Preview(content) => open_preview(title, palette, content, cx),
-            Self::System(path) => cx.open_with_system(&path),
-            Self::Temporary(path) => {
-                cx.open_with_system(&path);
-                if !cx.has_global::<PreviewFiles>() {
-                    cx.set_global(PreviewFiles::default());
-                }
-                cx.global_mut::<PreviewFiles>().0.push(path);
-            }
+    pub(super) fn preview_local_document(
+        &mut self,
+        root: PathBuf,
+        relative: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if system_preview_extension(relative, "", Kind::File(FileFormat::Generic)).is_none() {
+            return false;
         }
+        let path = relative.to_owned();
+        self.load_attachment(path.clone(), window, cx, move || {
+            super::project_files::local_file(&root, &path)
+                .map(OpenAttachment::System)
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+        });
+        true
     }
+}
+
+fn owner(window: &Window, cx: &App) -> Option<gpui::Entity<Shell>> {
+    window
+        .root::<gpui_component::Root>()
+        .flatten()
+        .and_then(|root| crate::workbench(root.read(cx)))
 }
 
 fn preview_bytes(bytes: &[u8], path: Option<PathBuf>) -> PreviewContent {
@@ -577,44 +517,10 @@ fn encoded_preview(block: &Block, extension: Option<&str>) -> std::io::Result<Op
             .suffix(&suffix)
             .tempfile()?;
         file.write_all(&bytes)?;
-        Ok(OpenAttachment::Temporary(file.into_temp_path()))
+        Ok(OpenAttachment::Temporary(Arc::new(file.into_temp_path())))
     } else {
         Ok(OpenAttachment::Preview(preview_bytes(&bytes, None)))
     }
-}
-
-fn open_attachment(
-    state: &gpui::Entity<FileState>,
-    label: &str,
-    palette: Palette,
-    load: impl FnOnce() -> std::io::Result<OpenAttachment> + Send + 'static,
-    cx: &mut App,
-) {
-    if state.read(cx).opening {
-        return;
-    }
-    state.update(cx, |state, cx| {
-        state.opening = true;
-        state.status = None;
-        cx.notify();
-    });
-    let label = label.to_owned();
-    let task = cx.background_spawn(async move { load() });
-    let state = state.downgrade();
-    cx.spawn(async move |cx| {
-        let result = task.await;
-        let _ = cx.update(|cx| {
-            let _ = state.update(cx, |state, cx| {
-                state.opening = false;
-                state.status = result.is_err().then_some("无法打开附件");
-                cx.notify();
-            });
-            if let Ok(preview) = result {
-                preview.open(&label, palette, cx);
-            }
-        });
-    })
-    .detach();
 }
 
 fn save_file(path: &Path, block: &Block, text: bool) -> std::io::Result<()> {
@@ -687,7 +593,7 @@ impl RenderOnce for BlockCard {
         let palette = self.palette;
         if let Some((_, relative_path)) = project_file {
             return self
-                .project_card(kind, label, relative_path, window, cx)
+                .project_card(kind, label, relative_path)
                 .into_any_element();
         }
         if let Some(encoded) = self.source.encoded().filter(|_| kind == Kind::Image)
@@ -724,8 +630,19 @@ impl RenderOnce for BlockCard {
                     let open = {
                         let title = label.to_owned();
                         let image = image.clone();
-                        move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-                            open_image_preview(&title, palette, image.clone(), cx);
+                        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                            if let Some(shell) = owner(window, cx) {
+                                shell.update(cx, |shell, cx| {
+                                    shell.show_attachment(
+                                        title.clone(),
+                                        OpenAttachment::Preview(PreviewContent::Image(
+                                            image.clone(),
+                                        )),
+                                        window,
+                                        cx,
+                                    )
+                                });
+                            }
                         }
                     };
                     if !self.tool_result {
@@ -789,54 +706,29 @@ impl BlockCard {
             .child(card_title(kind, label, Some(status), self.palette))
     }
 
-    fn project_card(
-        &self,
-        kind: Kind,
-        label: &str,
-        relative_path: &str,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Div {
+    fn project_card(&self, kind: Kind, label: &str, relative_path: &str) -> Div {
         let palette = self.palette;
         let Some(root) = self.project.clone() else {
             return self.card(kind, label, "附件保存在原本机项目中");
         };
         let relative_path = relative_path.to_owned();
-        let state = window.use_state(cx, |_, _| FileState::default());
-        let current = state.read(cx);
         let system = system_preview_extension(label, "", kind).is_some();
         let title = label.to_owned();
         card_frame(palette, self.tool_result).w(px(400.0)).child(
-            card_title(
-                kind,
-                label,
-                current.status.or(Some(kind.label(label))),
-                palette,
-            )
-            .child(
-                action(
-                    "project-attachment",
-                    if current.opening {
-                        "正在打开…"
-                    } else if system {
-                        kind.open_label()
-                    } else {
-                        "预览"
+            card_title(kind, label, Some(kind.label(label)), palette).child(
+                action("project-attachment", "预览", palette, self.keyboard).on_click(
+                    move |_, window, cx| {
+                        let root = root.clone();
+                        let relative_path = relative_path.clone();
+                        if let Some(shell) = owner(window, cx) {
+                            shell.update(cx, |shell, cx| {
+                                shell.load_attachment(title.clone(), window, cx, move || {
+                                    staged_preview(&root, &relative_path, system)
+                                })
+                            });
+                        }
                     },
-                    palette,
-                    self.keyboard && !current.opening,
-                )
-                .on_click(move |_, _, cx| {
-                    let root = root.clone();
-                    let relative_path = relative_path.clone();
-                    open_attachment(
-                        &state,
-                        &title,
-                        palette,
-                        move || staged_preview(&root, &relative_path, system),
-                        cx,
-                    );
-                }),
+                ),
             ),
         )
     }
@@ -861,32 +753,20 @@ impl BlockCard {
             let filename = label.to_owned();
             let system = system_preview_extension(label, mime, kind);
             let is_text = text.is_some();
-            let state = state.clone();
-            action(
-                "file-preview",
-                if current.opening {
-                    "正在打开…"
-                } else if !is_text && system.is_some() {
-                    kind.open_label()
-                } else {
-                    "预览"
-                },
-                palette,
-                self.keyboard && !current.opening,
-            )
-            .on_click(move |_, _, cx| {
-                if let Some(text) = is_text.then(|| source.text()).flatten() {
-                    open_preview(&filename, palette, PreviewContent::text(text), cx);
-                } else {
-                    let (source, system) = (source.clone(), system.clone());
-                    open_attachment(
-                        &state,
-                        &filename,
-                        palette,
-                        move || encoded_preview(&source, system.as_deref()),
-                        cx,
-                    );
-                }
+            action("file-preview", "预览", palette, self.keyboard).on_click(move |_, window, cx| {
+                let Some(shell) = owner(window, cx) else {
+                    return;
+                };
+                shell.update(cx, |shell, cx| {
+                    if let Some(text) = is_text.then(|| source.text()).flatten() {
+                        shell.preview_tool_text(&filename, text, window, cx);
+                    } else {
+                        let (source, system) = (source.clone(), system.clone());
+                        shell.load_attachment(filename.clone(), window, cx, move || {
+                            encoded_preview(&source, system.as_deref())
+                        });
+                    }
+                });
             })
         });
         let mut suggested = if label == kind.label(label) {
@@ -1088,7 +968,7 @@ fn link_card(
     card_frame(palette, framed).w(px(360.0)).child(
         card_title(kind, label, Some(kind.label(label)), palette).child(
             action("attachment-open", kind.open_label(), palette, keyboard)
-                .on_click(move |_, _, cx| cx.open_url(&url)),
+                .on_click(move |_, window, cx| Shell::open_message_link(&url, window, cx)),
         ),
     )
 }
@@ -1410,6 +1290,22 @@ mod tests {
         let output = directory.path().join("clip.wav");
         save_file(&output, &block, false).unwrap();
         assert_eq!(std::fs::read(output).unwrap(), bytes);
+    }
+
+    #[test]
+    fn embedded_document_keeps_its_original_bytes_and_cleans_up_on_close() {
+        let bytes = b"%PDF-1.4\nfixture\n%%EOF";
+        let source = Block::Inline(Arc::new(json!({
+            "type":"file", "name":"layout.pdf", "mimeType":"application/pdf", "data": STANDARD.encode(bytes)
+        })));
+        let OpenAttachment::Temporary(file) = encoded_preview(&source, Some("pdf")).unwrap() else {
+            panic!("expected a temporary preview file");
+        };
+        let path = file.to_path_buf();
+        assert_eq!(path.extension().unwrap(), "pdf");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        drop(file);
+        assert!(!path.exists());
     }
 
     #[test]

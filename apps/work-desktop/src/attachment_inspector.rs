@@ -1,0 +1,317 @@
+//! Read-only previews owned by the workbench that opened the attachment.
+use super::{OpenAttachment, PreviewContent, PreviewFiles, Shell, action};
+use crate::shell::project_files::Tab;
+use gpui::{AnyElement, Context, Div, ObjectFit, Window, div, img, prelude::*, px};
+use std::path::Path;
+use std::sync::Arc;
+
+#[cfg(target_os = "macos")]
+#[path = "quick_look.rs"]
+mod quick_look;
+
+#[derive(Default)]
+pub(in crate::shell) struct Panel {
+    current: Option<Item>,
+    revision: u64,
+}
+
+struct Item {
+    label: String,
+    #[cfg(target_os = "macos")]
+    native: Option<quick_look::Surface>,
+    content: OpenAttachment,
+}
+
+impl Item {
+    fn set(&mut self, content: OpenAttachment) {
+        #[cfg(target_os = "macos")]
+        {
+            self.native = content.path().and_then(quick_look::Surface::new);
+        }
+        self.content = content;
+    }
+}
+
+impl Panel {
+    fn begin(&mut self, label: String, content: OpenAttachment) -> u64 {
+        self.revision += 1;
+        let mut item = Item {
+            label,
+            content: OpenAttachment::Loading,
+            #[cfg(target_os = "macos")]
+            native: None,
+        };
+        item.set(content);
+        self.current = Some(item);
+        self.revision
+    }
+
+    fn finish(&mut self, revision: u64, content: OpenAttachment) {
+        if self.revision == revision
+            && let Some(item) = &mut self.current
+        {
+            item.set(content);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::shell) fn hide_native(&self) {
+        if let Some(surface) = self.current.as_ref().and_then(|item| item.native.as_ref()) {
+            surface.hide();
+        }
+    }
+}
+
+impl OpenAttachment {
+    fn path(&self) -> Option<&Path> {
+        match self {
+            Self::System(path) => Some(path),
+            Self::Temporary(path) => Some(path.as_ref().as_ref()),
+            _ => None,
+        }
+    }
+}
+
+impl Shell {
+    pub(in crate::shell) fn clear_attachment_preview(&mut self) {
+        self.attachment_panel.current = None;
+        if self.files.tab == Tab::Attachment {
+            self.files.tab = Tab::Files;
+        }
+    }
+
+    pub(super) fn show_attachment(
+        &mut self,
+        label: String,
+        content: OpenAttachment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let revision = self.attachment_panel.begin(label, content);
+        self.reveal_inspector(window);
+        self.show_project_tab(Tab::Attachment, cx);
+        cx.notify();
+        revision
+    }
+
+    pub(super) fn finish_attachment(
+        &mut self,
+        revision: u64,
+        content: OpenAttachment,
+        cx: &mut Context<Self>,
+    ) {
+        self.attachment_panel.finish(revision, content);
+        cx.notify();
+    }
+
+    pub(in crate::shell) fn attachment_panel_tab(&self, cx: &Context<Self>) -> Option<Div> {
+        self.attachment_panel.current.as_ref()?;
+        let selected = self.files.tab == Tab::Attachment && self.plugin_ui.inspector.is_none();
+        Some(
+            div().flex_none().child(
+                self.navigation_control(
+                    self.button_frame("attachment-tab"),
+                    self.project_keyboard_enabled(),
+                )
+                .gap_1()
+                .child(crate::icons::icon("file-text", 14.0, self.palette.muted))
+                .child(self.text(self.tr("预览", "Preview"), 12.0, self.palette.text))
+                .when(selected, |tab| tab.bg(self.palette.hover))
+                .on_click(cx.listener(|shell, _, _, cx| {
+                    shell.show_project_tab(Tab::Attachment, cx);
+                    cx.notify();
+                })),
+            ),
+        )
+    }
+
+    pub(in crate::shell) fn attachment_panel_body(&self, cx: &Context<Self>) -> AnyElement {
+        let Some(item) = self.attachment_panel.current.as_ref() else {
+            return div().into_any_element();
+        };
+        let palette = self.palette;
+        let keyboard = self.project_keyboard_enabled();
+        let note = |message| {
+            div()
+                .px_3()
+                .py_2()
+                .child(self.text(message, 13.0, palette.muted))
+                .into_any_element()
+        };
+        let body = match &item.content {
+            OpenAttachment::Loading => note(self.tr("正在读取…", "Loading…")),
+            OpenAttachment::Failed => {
+                note(self.tr("无法读取此文件。", "Could not read this file."))
+            }
+            OpenAttachment::Preview(PreviewContent::Text { body, truncated }) => div()
+                .id(("attachment-text", self.attachment_panel.revision))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p_3()
+                .text_size(px(14.0))
+                .line_height(px(22.0))
+                .text_color(palette.text)
+                .child(crate::shell::rich_text::selectable_plain(body, palette))
+                .when(*truncated, |view| {
+                    view.child(self.text(
+                        self.tr("仅预览前 32 KiB", "Showing the first 32 KiB"),
+                        12.0,
+                        palette.muted,
+                    ))
+                })
+                .into_any_element(),
+            OpenAttachment::Preview(PreviewContent::Image(image)) => div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .p_2()
+                .child(
+                    img(image.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                )
+                .into_any_element(),
+            OpenAttachment::Preview(PreviewContent::File(path)) => div()
+                .p_3()
+                .child(note(self.tr(
+                    "此格式暂无内置预览。",
+                    "No built-in preview for this format.",
+                )))
+                .when_some(path.clone(), |v, path| {
+                    v.child(
+                        action(
+                            "reveal-attachment",
+                            self.tr("在文件夹中显示", "Reveal in Folder"),
+                            palette,
+                            keyboard,
+                        )
+                        .on_click(move |_, _, cx| cx.reveal_path(&path)),
+                    )
+                })
+                .into_any_element(),
+            OpenAttachment::System(_) | OpenAttachment::Temporary(_) => {
+                #[cfg(target_os = "macos")]
+                if let Some(surface) = item.native.as_ref() {
+                    if self.browser_surface_available() {
+                        surface.element(self.dark)
+                    } else {
+                        div().flex_1().into_any_element()
+                    }
+                } else {
+                    note(self.tr(
+                        "此格式暂无内置预览。",
+                        "No built-in preview for this format.",
+                    ))
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    note(self.tr(
+                        "此格式可用默认应用查看。",
+                        "Use the default app to view this format.",
+                    ))
+                }
+            }
+        };
+        let title = self.navigation_tooltip(
+            self.text(item.label.clone(), 13.0, palette.text)
+                .id("attachment-preview-name")
+                .flex_1()
+                .min_w_0()
+                .truncate(),
+            item.label.clone(),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(
+                div()
+                    .h(px(36.0))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .bg(palette.subtle)
+                    .border_b_1()
+                    .border_color(palette.line)
+                    .child(title)
+                    .when(item.content.path().is_some(), |header| {
+                        header.child(
+                            action(
+                                "open-attachment-externally",
+                                self.tr("用默认应用打开", "Open in Default App"),
+                                palette,
+                                keyboard,
+                            )
+                            .on_click(cx.listener(
+                                |shell, _, _, cx| {
+                                    if let Some(item) = &shell.attachment_panel.current {
+                                        if let OpenAttachment::Temporary(file) = &item.content {
+                                            if !cx.has_global::<PreviewFiles>() {
+                                                cx.set_global(PreviewFiles::default());
+                                            }
+                                            let files = &mut cx.global_mut::<PreviewFiles>().0;
+                                            if !files.iter().any(|f| Arc::ptr_eq(f, file)) {
+                                                files.push(file.clone());
+                                            }
+                                        }
+                                        if let Some(path) = item.content.path() {
+                                            cx.open_with_system(path);
+                                        }
+                                    }
+                                },
+                            )),
+                        )
+                    })
+                    .child(
+                        self.navigation_tooltip(
+                            self.navigation_control(
+                                self.icon_button("close-attachment", "x", 24.0),
+                                keyboard,
+                            ),
+                            self.tr("关闭文件预览", "Close File Preview"),
+                        )
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.show_project_tab(Tab::Files, cx);
+                            shell.clear_attachment_preview();
+                            shell.inspector_focus.focus(window);
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .child(body)
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_or_closed_preview_cannot_replace_new_content() {
+        let mut panel = Panel::default();
+        let first = panel.begin("a".into(), OpenAttachment::Loading);
+        let second = panel.begin("b".into(), OpenAttachment::Loading);
+        panel.finish(first, OpenAttachment::Failed);
+        assert!(matches!(
+            panel.current.as_ref().unwrap().content,
+            OpenAttachment::Loading
+        ));
+        panel.finish(
+            second,
+            OpenAttachment::Preview(PreviewContent::text("ready")),
+        );
+        assert!(
+            matches!(&panel.current.as_ref().unwrap().content, OpenAttachment::Preview(PreviewContent::Text {body, ..}) if body == "ready")
+        );
+        panel.current = None;
+        panel.finish(second, OpenAttachment::Failed);
+        assert!(panel.current.is_none());
+    }
+}
