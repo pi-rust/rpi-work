@@ -189,6 +189,27 @@ impl Shell {
         syntax: ToolSyntax<'_>,
         wrap: bool,
     ) -> impl IntoElement {
+        self.render_tool_output(id, source, syntax, wrap, None)
+    }
+
+    pub(super) fn tool_file_excerpt(
+        &self,
+        id: &'static str,
+        source: &str,
+        path: &str,
+        first_line: u32,
+    ) -> impl IntoElement {
+        self.render_tool_output(id, source, ToolSyntax::File(path), false, Some(first_line))
+    }
+
+    fn render_tool_output(
+        &self,
+        id: &'static str,
+        source: &str,
+        syntax: ToolSyntax<'_>,
+        wrap: bool,
+        first_line: Option<u32>,
+    ) -> impl IntoElement {
         let palette = self.palette;
         let display = source
             .strip_suffix("\r\n")
@@ -201,6 +222,21 @@ impl Shell {
                 display.to_owned()
             },
         );
+        let numbers = first_line.and_then(|first| {
+            let count = display
+                .bytes()
+                .filter(|&byte| byte == b'\n')
+                .take(10_000)
+                .count();
+            let last = first.checked_add(count as u32)?;
+            (!display.is_empty() && count < 10_000).then(|| {
+                let digits = last.to_string().len();
+                (first..=last)
+                    .map(|line| format!("{line:>digits$}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+        });
         let highlights = tool_highlights(&display, syntax, palette);
         ReadingScroll {
             id,
@@ -223,6 +259,16 @@ impl Shell {
                 .text_size(px(self.preferences.activity_size()))
                 .line_height(px(self.preferences.line_height() - 2.0))
                 .when(!wrap, |viewport| viewport.whitespace_nowrap())
+                .children(numbers.map(|numbers| {
+                    div()
+                        .flex_none()
+                        .mr_2()
+                        .pr_2()
+                        .border_r_1()
+                        .border_color(palette.line)
+                        .text_color(palette.muted)
+                        .child(numbers)
+                }))
                 .child(
                     div()
                         .when(wrap, |text| text.flex_1().min_w_0())

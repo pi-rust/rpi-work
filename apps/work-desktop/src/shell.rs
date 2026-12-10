@@ -4383,7 +4383,7 @@ impl Shell {
             .into_iter()
             .find(|status| tools.iter().any(|tool| tool.status == *status));
         type ToolCategory = (fn(&str) -> bool, &'static str);
-        let categories: [ToolCategory; 6] = [
+        let categories: [ToolCategory; 7] = [
             (
                 |name| name.strip_prefix("functions.").unwrap_or(name) == "delegate_task",
                 self.tr("委派任务", "Delegate task"),
@@ -4392,12 +4392,13 @@ impl Shell {
             (tool_display::is_search, self.tr("搜索", "Search")),
             (tool_display::is_read, self.tr("读取文件", "Read files")),
             (tool_display::is_list, self.tr("列出文件", "List files")),
+            (tool_display::is_write, self.tr("写入文件", "Write files")),
             (
                 tool_display::is_file_change,
                 self.tr("编辑文件", "Edit files"),
             ),
         ];
-        let mut counts = [0; 6];
+        let mut counts = [0; 7];
         for tool in &tools {
             if let Some(index) = categories
                 .iter()
@@ -4575,11 +4576,13 @@ impl Shell {
         });
         let has_snapshot_button = snapshot_button.is_some();
         let has_file_button = has_snapshot_button || project_file_button.is_some();
-        let read_text_preview = has_snapshot_button && !result.text.trim().is_empty();
+        let read_excerpt = file
+            .as_ref()
+            .filter(|_| has_snapshot_button && !result.text.trim().is_empty());
         let open = self.reading.is_open(
             self.session,
             key,
-            !read_text_preview && (group.is_none() || result.prefers_open()),
+            read_excerpt.is_none() && (group.is_none() || result.prefers_open()),
         );
         let timing = context
             .is_none()
@@ -4620,6 +4623,7 @@ impl Shell {
         let expandable = has_output
             || empty_result
             || result.diff.is_some()
+            || result.shell.is_some()
             || has_raw_arguments
             || progress.is_some();
         let live_images = std::mem::take(&mut result.live_images);
@@ -4637,7 +4641,7 @@ impl Shell {
             let raw = result.raw_text(block);
             let has_raw_output = !raw.trim().is_empty();
             let available = Tab::ALL.into_iter().filter(|tab| match tab {
-                Tab::Result => !read_text_preview,
+                Tab::Result => true,
                 Tab::Arguments => has_raw_arguments,
                 Tab::Raw => has_raw_output,
             });
@@ -4645,24 +4649,18 @@ impl Shell {
                 .clone()
                 .rev()
                 .find(|tab| self.reading.is_open(self.session, &tab.key(key), false))
-                .unwrap_or(if read_text_preview {
-                    Tab::Raw
-                } else {
-                    Tab::Result
-                });
+                .unwrap_or(Tab::Result);
             let (copy, copy_label) = match active {
                 Tab::Arguments => (arguments, self.tr("复制参数", "Copy arguments")),
                 _ => (raw, self.tr("复制输出", "Copy output")),
             };
-            let toolbar = (has_raw_arguments || has_raw_output).then(|| {
-                self.tool_detail_tabs(
-                    key,
-                    active,
-                    available,
-                    (!copy.trim().is_empty()).then_some((copy, copy_label)),
-                    cx,
-                )
-            });
+            let toolbar = self.tool_detail_tabs(
+                key,
+                active,
+                available,
+                (!copy.trim().is_empty()).then_some((copy, copy_label)),
+                cx,
+            );
             let code_panel = || {
                 div()
                     .min_w_0()
@@ -4737,13 +4735,37 @@ impl Shell {
                     } else {
                         rich_text::ToolSyntax::Output
                     };
-                    let text = result.text.as_ref();
+                    let write_content = file
+                        .as_ref()
+                        .and_then(|_| tool_result::write_content(block, history, arguments));
+                    let output = result.text.as_ref();
+                    let shell_output = result.shell.as_ref();
+                    let stderr = shell_output
+                        .and_then(|output| output.stderr)
+                        .filter(|text| !text.trim().is_empty());
+                    let stdout = shell_output.and_then(|output| output.stdout);
+                    let shell_empty =
+                        shell_tool && *status == "completed" && output.trim() == "(no output)";
+                    let text = stdout.unwrap_or(output);
+                    let show_text = structured.is_none()
+                        && read_excerpt.is_none()
+                        && !(shell_empty && stdout.is_none())
+                        && !text.trim().is_empty()
+                        && !(stdout.is_none() && stderr == Some(text))
+                        && write_content.as_deref() != Some(text);
+                    let section_label = |label, color| {
+                        self.text(label, size - 1.0, color)
+                            .font_weight(FontWeight::MEDIUM)
+                    };
                     div()
                         .min_w_0()
                         .flex()
                         .flex_col()
                         .gap_2()
                         .children(progress_items)
+                        .when(command.is_some(), |panel| {
+                            panel.child(section_label(self.tr("命令", "Command"), palette.muted))
+                        })
                         .children(command.as_deref().map(|value| {
                             code_panel()
                                 .id("tool-command-panel")
@@ -4772,7 +4794,7 @@ impl Shell {
                                 .map(|diff| self.tool_diff_preview(diff)),
                         )
                         .when(*status == "completed" && structured.is_none(), |panel| {
-                            panel.children(self.grep_file_links(name, arguments, text, cx))
+                            panel.children(self.grep_file_links(name, arguments, output, cx))
                         })
                         .when(has_attachments, |panel| {
                             panel.child(
@@ -4789,26 +4811,117 @@ impl Shell {
                                 ),
                             )
                         })
-                        .when(structured.is_none() && !text.trim().is_empty(), |panel| {
-                            panel.child(code_panel().child(self.tool_output(
-                                "tool-result",
-                                text,
-                                output_syntax,
-                                result.image_result || !read_tool && !shell_tool,
-                            )))
+                        .when_some(read_excerpt, |panel, file| {
+                            let first_line = file.line.unwrap_or(1);
+                            let (excerpt, note) =
+                                result.read_excerpt(block, history, arguments, first_line);
+                            panel
+                                .when(!excerpt.is_empty(), |panel| {
+                                    panel.child(code_panel().child(self.tool_file_excerpt(
+                                        "tool-read-excerpt",
+                                        excerpt,
+                                        &file.path,
+                                        first_line,
+                                    )))
+                                })
+                                .when(!note.is_empty(), |panel| {
+                                    panel.child(self.text(
+                                        note.to_owned(),
+                                        size - 1.0,
+                                        palette.muted,
+                                    ))
+                                })
                         })
+                        .when(show_text, |panel| {
+                            panel
+                                .when(shell_tool, |panel| {
+                                    let label = if stdout.is_some() {
+                                        self.tr("标准输出", "Standard output")
+                                    } else {
+                                        self.tr("输出", "Output")
+                                    };
+                                    panel.child(section_label(label, palette.muted))
+                                })
+                                .child(code_panel().child(self.tool_output(
+                                    "tool-result",
+                                    text,
+                                    output_syntax,
+                                    result.image_result || !read_tool && !shell_tool,
+                                )))
+                        })
+                        .when_some(stderr, |panel, text| {
+                            panel
+                                .child(section_label(
+                                    self.tr("错误输出", "Standard error"),
+                                    palette.danger,
+                                ))
+                                .child(code_panel().child(self.tool_output(
+                                    "tool-stderr",
+                                    text,
+                                    rich_text::ToolSyntax::Output,
+                                    false,
+                                )))
+                        })
+                        .when_some(
+                            shell_output.and_then(|output| output.exit_code),
+                            |panel, code| {
+                                let label = self.tr("退出码", "Exit code");
+                                panel.child(self.text(
+                                    format!("{label} {code}"),
+                                    size - 1.0,
+                                    if code == 0 {
+                                        palette.muted
+                                    } else {
+                                        palette.danger
+                                    },
+                                ))
+                            },
+                        )
+                        .when_some(
+                            file.as_ref().zip(write_content.as_deref()),
+                            |panel, (file, content)| {
+                                panel
+                                    .child(section_label(
+                                        self.tr(
+                                            "写入内容（调用参数）",
+                                            "Written content (arguments)",
+                                        ),
+                                        palette.muted,
+                                    ))
+                                    .child(if content.is_empty() {
+                                        code_panel().child(self.text(
+                                            self.tr("空文件", "Empty file"),
+                                            size,
+                                            palette.muted,
+                                        ))
+                                    } else {
+                                        code_panel().child(self.tool_file_excerpt(
+                                            "tool-write-content",
+                                            content,
+                                            &file.path,
+                                            1,
+                                        ))
+                                    })
+                            },
+                        )
                         .children(structured)
-                        .when(show_empty, |panel| {
-                            panel.child(self.text(
-                                if running {
-                                    self.tr("等待输出", "Waiting for output")
-                                } else {
-                                    self.tr("无输出", "No output")
-                                },
-                                size - 2.0,
-                                palette.muted,
-                            ))
-                        })
+                        .when(
+                            (show_empty || shell_empty)
+                                && !show_text
+                                && stderr.is_none()
+                                && write_content.is_none(),
+                            |panel| {
+                                panel.child(self.text(
+                                    if running {
+                                        self.tr("等待输出", "Waiting for output")
+                                    } else {
+                                        self.tr("无输出", "No output")
+                                    },
+                                    size - 2.0,
+                                    palette.muted,
+                                ))
+                            },
+                        )
                 }
             };
             div()
@@ -4818,8 +4931,7 @@ impl Shell {
                 .gap_2()
                 .px_2()
                 .pb_2()
-                .when(toolbar.is_none(), |body| body.pt_2())
-                .children(toolbar.map(|toolbar| div().id("tool-detail-toolbar").child(toolbar)))
+                .child(div().id("tool-detail-toolbar").child(toolbar))
                 .child(content)
         });
         div()
@@ -4884,12 +4996,16 @@ impl Shell {
                             }))
                             .when(!has_file_button && !target.is_empty(), |row| {
                                 row.child(
-                                    self.text(target, 12.0, palette.muted)
-                                        .flex_1()
-                                        .min_w_0()
-                                        .font_family(rich_text::CODE_FONT)
-                                        .line_clamp(1)
-                                        .truncate(),
+                                    self.navigation_tooltip(
+                                        self.text(target.clone(), 12.0, palette.muted)
+                                            .id("tool-target")
+                                            .flex_1()
+                                            .min_w_0()
+                                            .font_family(rich_text::CODE_FONT)
+                                            .line_clamp(1)
+                                            .truncate(),
+                                        target,
+                                    ),
                                 )
                             }),
                     )
@@ -4973,16 +5089,17 @@ impl Shell {
         let keyboard = self.navigation_keyboard_enabled() && self.overlay.is_none();
         div()
             .flex()
+            .flex_wrap()
             .items_center()
             .min_w_0()
             .gap_1()
             .border_b_1()
             .border_color(palette.line)
             .children(tabs.into_iter().map(|tab| {
-                let (shape, label) = match tab {
-                    Tab::Result => ("list", self.tr("结果", "Result")),
-                    Tab::Arguments => ("settings", self.tr("调用参数", "Arguments")),
-                    Tab::Raw => ("code-xml", self.tr("原始输出", "Raw output")),
+                let label = match tab {
+                    Tab::Result => self.tr("结果", "Result"),
+                    Tab::Arguments => self.tr("调用参数", "Arguments"),
+                    Tab::Raw => self.tr("原始输出", "Raw output"),
                 };
                 let selected = tab == active;
                 let button = self
@@ -4990,41 +5107,38 @@ impl Shell {
                         self.button_frame(SharedString::from(tab.key("tab"))),
                         keyboard,
                     )
-                    .w(px(28.0))
-                    .px_0()
                     .rounded_b(px(0.0))
                     .border_0()
                     .border_b_2()
                     .when(selected, |button| button.border_color(palette.text))
                     .hover(move |button| button.bg(palette.hover))
-                    .child(icon(
-                        shape,
-                        15.0,
+                    .child(self.text(
+                        label,
+                        12.0,
                         if selected {
                             palette.text
                         } else {
                             palette.muted
                         },
                     ));
-                self.navigation_tooltip(button, label)
-                    .on_click(cx.listener({
-                        let arguments = Tab::Arguments.key(key);
-                        let raw = Tab::Raw.key(key);
-                        move |shell, _, _, cx| {
-                            if !selected {
-                                shell.reading.set_open(
-                                    shell.session,
-                                    arguments.clone(),
-                                    tab == Tab::Arguments,
-                                );
-                                shell
-                                    .reading
-                                    .set_open(shell.session, raw.clone(), tab == Tab::Raw);
-                                shell.schedule_reading_save(cx);
-                                cx.notify();
-                            }
+                button.on_click(cx.listener({
+                    let arguments = Tab::Arguments.key(key);
+                    let raw = Tab::Raw.key(key);
+                    move |shell, _, _, cx| {
+                        if !selected {
+                            shell.reading.set_open(
+                                shell.session,
+                                arguments.clone(),
+                                tab == Tab::Arguments,
+                            );
+                            shell
+                                .reading
+                                .set_open(shell.session, raw.clone(), tab == Tab::Raw);
+                            shell.schedule_reading_save(cx);
+                            cx.notify();
                         }
-                    }))
+                    }
+                }))
             }))
             .child(div().flex_1())
             .children(copy.map(|(text, label)| rich_text::CopyCode {
@@ -6376,6 +6490,7 @@ fn tool_glyph(name: &str) -> &'static str {
     match tool_display::icon(name) {
         "terminal" => "terminal-square",
         "file" => "file-text",
+        "edit" if tool_display::is_write(name) => "file-code",
         "edit" => "pencil",
         "search" if tool_display::is_list(name) => "folder",
         "search" => "search",

@@ -66,11 +66,19 @@ fn edit_name(name: &str) -> bool {
 }
 
 fn file_change_name(name: &str) -> bool {
-    edit_name(name) || matches!(name, "write" | "write_file" | "apply_patch")
+    edit_name(name) || write_name(name) || name == "apply_patch"
+}
+
+fn write_name(name: &str) -> bool {
+    matches!(name, "write" | "write_file")
 }
 
 pub fn is_file_change(name: &str) -> bool {
     file_change_name(&normalized_name(name))
+}
+
+pub fn is_write(name: &str) -> bool {
+    write_name(&normalized_name(name))
 }
 
 pub fn is_read(name: &str) -> bool {

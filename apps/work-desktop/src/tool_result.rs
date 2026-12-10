@@ -135,11 +135,56 @@ pub(super) struct ToolResult<'a> {
     pub(super) live_images: Vec<Value>,
     pub(super) image_result: bool,
     pub(super) diff: Option<ToolDiff>,
+    pub(super) shell: Option<ShellOutput<'a>>,
     renderer: Option<Renderer>,
 }
 
+pub(super) struct ShellOutput<'a> {
+    pub(super) stdout: Option<&'a str>,
+    pub(super) stderr: Option<&'a str>,
+    pub(super) exit_code: Option<i64>,
+}
+
+impl<'a> ShellOutput<'a> {
+    fn from_details(details: &'a Value) -> Option<Self> {
+        let stdout = details.get("stdout").and_then(Value::as_str);
+        let stderr = details.get("stderr").and_then(Value::as_str);
+        let exit_code = details
+            .get("exit_code")
+            .and_then(Value::as_i64)
+            .or_else(|| details.get("exitCode").and_then(Value::as_i64));
+        (stdout.is_some() || stderr.is_some() || exit_code.is_some()).then_some(Self {
+            stdout,
+            stderr,
+            exit_code,
+        })
+    }
+}
+
+pub(super) fn write_content<'a>(
+    block: &ToolView,
+    history: &'a [Value],
+    arguments: &str,
+) -> Option<Cow<'a, str>> {
+    if block.status != "completed" || !tool_display::is_write(&block.name) {
+        return None;
+    }
+    if let Some(content) = block
+        .historical_arguments(history)
+        .and_then(|arguments| arguments.get("content"))
+        .and_then(Value::as_str)
+    {
+        return Some(Cow::Borrowed(content));
+    }
+    let mut arguments = serde_json::from_str::<Value>(arguments).ok()?;
+    match arguments.get_mut("content")?.take() {
+        Value::String(content) => Some(Cow::Owned(content)),
+        _ => None,
+    }
+}
+
 impl<'a> ToolResult<'a> {
-    pub(super) fn present(block: &'a ToolView, history: &[Value], arguments: &str) -> Self {
+    pub(super) fn present(block: &'a ToolView, history: &'a [Value], arguments: &str) -> Self {
         let name = block.name.as_str();
         let (mut text, live_images) = block
             .result_message
@@ -157,12 +202,15 @@ impl<'a> ToolResult<'a> {
                     .is_some_and(work_core::api::events::has_image_content)
             });
         let rendered_text = text.as_ref();
+        let details = block
+            .result_message
+            .and_then(|index| history.get(index))
+            .and_then(|message| message.get("details"));
         let observed_patch = tool_display::is_file_change(name)
             .then(|| {
-                block
-                    .result_message
-                    .and_then(|index| history.get(index))
-                    .and_then(|message| message["details"]["patch"].as_str())
+                details
+                    .and_then(|details| details.get("patch"))
+                    .and_then(Value::as_str)
                     .or_else(|| {
                         (rendered_text.starts_with("diff --git ")
                             || rendered_text.starts_with("--- "))
@@ -185,6 +233,9 @@ impl<'a> ToolResult<'a> {
             live_images,
             image_result,
             diff: observed_diff.or_else(|| ToolDiff::requested(name, arguments)),
+            shell: details
+                .filter(|_| tool_display::is_shell(name))
+                .and_then(ShellOutput::from_details),
             renderer,
         }
     }
@@ -209,6 +260,42 @@ impl<'a> ToolResult<'a> {
         // Structured files already have their own preview action in the result.
         (block.status == "completed" && !self.image_result && block.attachments.is_empty())
             .then_some(self.text.as_ref())
+    }
+
+    pub(super) fn read_excerpt(
+        &self,
+        block: &ToolView,
+        history: &[Value],
+        arguments: &str,
+        first_line: u32,
+    ) -> (&str, &str) {
+        let text = self.text.as_ref();
+        let truncated = block
+            .result_message
+            .and_then(|index| history.get(index))
+            .and_then(|message| message.pointer("/details/truncation/content"))
+            .and_then(Value::as_str);
+        if let Some(content) = truncated
+            && let Some(note) = text.strip_prefix(content)
+        {
+            return (&text[..content.len()], note.trim());
+        }
+        // A read with an explicit line limit can have a continuation note without truncation metadata.
+        if let Some((excerpt, note)) = text.rsplit_once("\n\n[")
+            && let Some((remaining, resume)) = note.split_once(" more lines in file. Use offset=")
+            && let Some(resume) = resume.strip_suffix(" to continue.]")
+            && remaining.parse::<u32>().is_ok_and(|count| count > 0)
+            && let Ok(resume) = resume.parse::<u32>()
+            && let Some(limit) = resume.checked_sub(first_line)
+            && serde_json::from_str::<Value>(arguments)
+                .ok()
+                .and_then(|value| value["limit"].as_u64())
+                == Some(u64::from(limit))
+            && excerpt.lines().count() == limit as usize
+        {
+            return (excerpt, &text[excerpt.len() + 2..]);
+        }
+        (text, "")
     }
 
     pub(super) fn prefers_open(&self) -> bool {
@@ -333,6 +420,67 @@ mod tests {
         let result = ToolResult::present(&block, &[], &block.arguments);
         assert!(result.diff.is_none());
         assert_eq!(result.text, bad_patch);
+    }
+
+    #[test]
+    fn shell_details_are_typed_and_do_not_change_raw_output() {
+        let mut block = tool("functions.bash", "combined text");
+        block.result_message = Some(0);
+        let history = [json!({ "details": {
+            "stdout": "output\n", "stderr": "error\n", "exit_code": 17
+        }})];
+        let result = ToolResult::present(&block, &history, "{}");
+        let shell = result.shell.as_ref().unwrap();
+        assert_eq!(shell.stdout, Some("output\n"));
+        assert_eq!(shell.stderr, Some("error\n"));
+        assert_eq!(shell.exit_code, Some(17));
+        assert_eq!(result.raw_text(&block), "combined text");
+
+        let block = tool("bash", r#"{"exit_code":17}"#);
+        assert!(ToolResult::present(&block, &[], "{}").shell.is_none());
+    }
+
+    #[test]
+    fn write_content_requires_completion_and_preserves_exact_input() {
+        let mut block = tool("functions.Write", "Successfully wrote to theme.rs");
+        let arguments = r#"{"path":"theme.rs","content":"first\r\nsecond\n"}"#;
+        assert_eq!(
+            write_content(&block, &[], arguments).as_deref(),
+            Some("first\r\nsecond\n")
+        );
+        assert_eq!(
+            write_content(&block, &[], r#"{"content":""}"#).as_deref(),
+            Some("")
+        );
+        block.status = "failed";
+        assert!(write_content(&block, &[], arguments).is_none());
+    }
+
+    #[test]
+    fn read_excerpt_keeps_truncation_note_outside_numbered_source() {
+        let mut block = tool("read", "line 18\nline 19\n\n[More lines available.]");
+        block.result_message = Some(0);
+        let history = [json!({ "details": { "truncation": { "content": "line 18\nline 19" } } })];
+        let result = ToolResult::present(&block, &history, "{}");
+        assert_eq!(
+            result.read_excerpt(&block, &history, "{}", 18),
+            ("line 18\nline 19", "[More lines available.]")
+        );
+        assert_eq!(result.raw_text(&block), block.output);
+
+        let block = tool(
+            "read",
+            "line 18\nline 19\n\n[20 more lines in file. Use offset=20 to continue.]",
+        );
+        let result = ToolResult::present(&block, &[], "{}");
+        assert_eq!(
+            result.read_excerpt(&block, &[], r#"{"limit":2}"#, 18).0,
+            "line 18\nline 19"
+        );
+        assert_eq!(
+            result.read_excerpt(&block, &[], "{}", 18),
+            (block.output.as_str(), "")
+        );
     }
 
     #[test]
