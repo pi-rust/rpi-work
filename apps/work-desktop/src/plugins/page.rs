@@ -128,7 +128,9 @@ struct OfficialIndex {
 impl OfficialIndex {
     fn is_update(&self, record: &Record, entry: &catalog::Entry) -> bool {
         !record.development
-            && record.source.as_deref() == Some(self.url.as_str())
+            && record.source.as_deref().is_some_and(|source| {
+                source == self.url.as_str() || catalog::is_official_source(source)
+            })
             && record.manifest.id == entry.id
             && newer_resource_version(&entry.version, &record.manifest.version)
     }
@@ -1087,14 +1089,38 @@ impl Shell {
             .enumerate()
             .filter(|(_, entry)| matches_plugin_query(&query, &[&entry.id, &entry.version]))
             .peekable();
-        body.when(entries.peek().is_none(), |body| {
-            let message = if query.is_empty() {
-                self.tr("暂无官方插件。", "No official plugins available.")
-            } else {
-                self.tr("没有匹配的官方插件。", "No official plugins match.")
-            };
-            body.child(self.text(message, 13.0, palette.muted))
+        let mut portal = index
+            .catalog
+            .portal_plugins
+            .iter()
+            .filter(|entry| {
+                matches_plugin_query(
+                    &query,
+                    &[&entry.name, &entry.name_zh, &entry.name_en, &entry.version],
+                )
+            })
+            .peekable();
+        body.when(index.catalog.desktop_partial, |body| {
+            body.child(self.text(
+                self.tr(
+                    "部分来源暂时无法读取。刷新可重新加载插件目录。",
+                    "Some sources are unavailable. Refresh to reload the plugin catalog.",
+                ),
+                13.0,
+                palette.muted,
+            ))
         })
+        .when(
+            entries.peek().is_none() && portal.peek().is_none(),
+            |body| {
+                let message = if query.is_empty() {
+                    self.tr("暂无官方插件。", "No official plugins available.")
+                } else {
+                    self.tr("没有匹配的官方插件。", "No official plugins match.")
+                };
+                body.child(self.text(message, 13.0, palette.muted))
+            },
+        )
         .children(entries.map(|(position, entry)| {
             let installed = self
                 .desktop_plugins
@@ -1146,6 +1172,30 @@ impl Shell {
             .when_some(download, |card, job| {
                 card.child(self.plugin_download_controls(job, cx))
             })
+        }))
+        .children(portal.map(|entry| {
+            let title = if self.tr("zh", "en") == "zh" {
+                &entry.name_zh
+            } else {
+                &entry.name_en
+            };
+            let title = if title.is_empty() { &entry.name } else { title };
+            let action = entry.page.clone().map(|url| {
+                self.catalog_action_button(
+                    gpui::SharedString::from(format!("official-plugin-page/{}", entry.name)),
+                    self.tr("查看官网", "View on Website"),
+                    "external-link",
+                    true,
+                )
+                .on_click(move |_, _, cx| cx.open_url(url.as_str()))
+                .into_any_element()
+            });
+            self.catalog_card(title, &entry.version, None, action)
+                .child(self.text(
+                    self.tr("安装说明见官网", "Installation instructions on the website"),
+                    12.0,
+                    palette.muted,
+                ))
         }))
     }
 

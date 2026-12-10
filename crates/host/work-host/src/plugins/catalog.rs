@@ -6,6 +6,10 @@ use serde::Deserialize;
 use work_downloads::{NetworkSettings, Url, append_path, parse_url, required_url};
 use work_plugin_api::{Archive, MAX_ARCHIVE_BYTES, is_digest, is_plugin_id};
 
+#[path = "desktop_catalog.rs"]
+mod desktop;
+pub use desktop::{desktop_index, is_official_source};
+
 const INDEX_URL: &str = "RPI_WORK_PLUGIN_INDEX_URL";
 const CDN_INDEX_URL: &str = "RPI_WORK_PLUGIN_CDN_INDEX_URL";
 const MAX_INDEX_BYTES: usize = 256 * 1024;
@@ -17,14 +21,6 @@ pub fn source(selected: Option<&str>, saved: Option<&str>) -> Result<Url, String
         Some("github") => work_downloads::bundled_url(INDEX_URL),
         Some(url) => parse_url(INDEX_URL, url),
     }
-}
-
-/// Desktop prefers the official CDN index. A missing or invalid mirror can be
-/// bypassed without changing the meaning of an explicitly selected CLI source.
-pub async fn desktop_index(client: &Client) -> Result<(Url, Catalog), String> {
-    let cdn = source(Some("cdn"), None).ok();
-    let github = source(Some("github"), None)?;
-    fetch_preferred_index(client, cdn, github).await
 }
 
 async fn fetch_preferred_index(
@@ -77,6 +73,10 @@ pub struct Catalog {
     // Published GitHub and CDN indexes pin downloads to a release tag.
     release_tag: Option<String>,
     pub plugins: Vec<Entry>,
+    #[serde(skip)]
+    pub portal_plugins: Vec<desktop::PortalPlugin>,
+    #[serde(skip)]
+    pub desktop_partial: bool,
 }
 
 #[derive(Deserialize)]
@@ -86,6 +86,8 @@ pub struct Entry {
     pub version: String,
     pub sha256: String,
     size: usize,
+    #[serde(skip)]
+    desktop_release_tag: Option<String>,
 }
 
 impl Catalog {
@@ -97,9 +99,12 @@ impl Catalog {
         if catalog.schema_version != 1
             || catalog.plugins.len() > 512
             || catalog.release_tag.as_deref().is_some_and(|tag| {
-                tag.strip_prefix('v')
-                    .and_then(|version| Version::parse(version).ok())
-                    .is_none_or(|version| !version.pre.is_empty() || !version.build.is_empty())
+                !stable_version(tag.strip_prefix('v').unwrap_or_default())
+                    && !catalog.plugins.as_slice().first().is_some_and(|entry| {
+                        catalog.plugins.len() == 1
+                            && stable_version(&entry.version)
+                            && tag == format!("{}-v{}", entry.id, entry.version)
+                    })
             })
             || catalog.plugins.iter().any(|entry| {
                 !is_plugin_id(&entry.id)
@@ -141,9 +146,13 @@ impl Catalog {
         network: &NetworkSettings,
     ) -> Result<(Archive, Vec<u8>), String> {
         let file = format!("{}-{}.tar", entry.id, entry.version);
+        let tag = entry
+            .desktop_release_tag
+            .as_deref()
+            .or(self.release_tag.as_deref());
         if let Ok(cdn) = source(Some("cdn"), None)
-            && (self.release_tag.is_some() || &cdn == index)
-            && let Ok(url) = archive_url(&cdn, self.release_tag.as_deref(), &file)
+            && (tag.is_some() || &cdn == index)
+            && let Ok(url) = archive_url(&cdn, tag, &file)
             && let Ok(bytes) = download(client, url, entry.size, &file).await
             && let Ok(archive) = verify_archive(&bytes, entry, &file, host_version)
         {
@@ -163,7 +172,11 @@ impl Catalog {
         network: &NetworkSettings,
     ) -> Result<(Archive, Vec<u8>), String> {
         let file = format!("{}-{}.tar", entry.id, entry.version);
-        let url = archive_url(index, self.release_tag.as_deref(), &file)?;
+        let tag = entry
+            .desktop_release_tag
+            .as_deref()
+            .or(self.release_tag.as_deref());
+        let url = archive_url(index, tag, &file)?;
         if let Some(mirror) = network.mirror_asset(&url)
             && let Ok(bytes) = download(client, mirror, entry.size, &file).await
             && let Ok(archive) = verify_archive(&bytes, entry, &file, host_version)
@@ -174,6 +187,10 @@ impl Catalog {
         let archive = verify_archive(&bytes, entry, &file, host_version)?;
         Ok((archive, bytes))
     }
+}
+
+fn stable_version(version: &str) -> bool {
+    Version::parse(version).is_ok_and(|version| version.pre.is_empty() && version.build.is_empty())
 }
 
 fn verify_archive(
