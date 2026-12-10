@@ -10,12 +10,10 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use work_host::node_client::{self, DiscoveredNode};
 use work_viewmodel::connection::normalize_address;
 
-use super::{Shell, feature_entries::WEB_PACKAGE, node_share::Qr};
+use super::{Shell, node_share::Qr};
 use crate::data::{AbortRead, Node};
 use crate::icons::{icon, remote_node_icon};
-
-const WEB_INSTALL: &str = "rpi install rpi-web";
-const WEB_GUIDE: &str = "https://github.com/pi-rust/rpi-extension/tree/main/packages/rpi-web";
+use work_host::setup::WebExtension;
 
 #[derive(Default)]
 pub(super) struct Panel {
@@ -26,6 +24,11 @@ pub(super) struct Panel {
     relay_pending: Option<Task<()>>,
     relay_devices: Option<Result<Vec<String>, String>>,
     nearby: Option<Result<Vec<DiscoveredNode>, String>>,
+    web_extension: Option<Result<WebExtension, String>>,
+    web_check: Option<Task<()>>,
+    web_install: Option<Task<()>>,
+    web_install_error: Option<String>,
+    web_change: Option<bool>,
     client_check: Option<Task<()>>,
     client_ready: bool,
     client_installed: bool,
@@ -102,6 +105,7 @@ enum ConnectionList {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Modal {
+    DownloadWeb,
     Web,
     SharingPassword,
     DeviceName,
@@ -265,6 +269,8 @@ impl Shell {
 
     pub(crate) fn collaboration_activated(&mut self, cx: &mut Context<Self>) {
         if self.collaboration_settings_open() {
+            self.refresh_local_sharing(None, cx);
+            self.check_web_extension(cx);
             self.check_node_client(cx);
         }
         if self.settings.open {
@@ -298,6 +304,9 @@ impl Shell {
             return;
         }
         self.collaboration.local_error = None;
+        self.collaboration.web_change = change
+            .filter(|(cap, _)| *cap == "node.web.write")
+            .map(|(_, enabled)| enabled);
         let result = node.local_sharing(change);
         self.collaboration.local_pending = Some(cx.spawn(async move |this, cx| {
             let result = result.await;
@@ -310,6 +319,7 @@ impl Shell {
                         .is_none_or(|sharing| sharing.web_port.is_none());
                 let panel = &mut shell.collaboration;
                 panel.local_pending = None;
+                panel.web_change = None;
                 match result {
                     Ok((sharing, error)) => {
                         if initialize_port
@@ -440,7 +450,7 @@ impl Shell {
     fn web_access(&self) -> Result<bool, &str> {
         let sharing = self.local_access()?;
         if sharing.web_trusted_hosts.is_some() || sharing.web.listening {
-            Ok(sharing.web.enabled)
+            Ok(sharing.web.enabled && sharing.web.listening)
         } else if !sharing.web.status.is_empty() {
             Err(&sharing.web.status)
         } else {
@@ -867,6 +877,7 @@ impl Shell {
         self.collaboration.modal = Some((modal, scope));
         self.collaboration.sharing_settings_result = None;
         match modal {
+            Modal::DownloadWeb => {}
             Modal::DeviceName => {
                 let current = self.device_name().unwrap_or_default().to_owned();
                 let input = cx.new(|cx| InputState::new(window, cx).default_value(current));
@@ -911,7 +922,7 @@ impl Shell {
                 {
                     self.search.buffer.replace(None, &port.to_string());
                 }
-                self.read_collaboration_status(cx);
+                self.refresh_local_sharing(None, cx);
             }
         }
         cx.notify();
@@ -1099,12 +1110,38 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Div {
         let palette = self.palette;
-        let local = self.local_access();
-        let installed = self.confirmed_extension(WEB_PACKAGE);
+        let panel = &self.collaboration;
+        let access = self.web_access();
         let address = self.local_web_address().ok();
-        let (detail, status_color) = match (local, address.as_deref()) {
-            (Err(reason), _) => (reason, palette.muted),
-            (Ok(_), Some(url)) => (
+        let ready = self.web_extension_ready();
+        let installing = panel.web_install.is_some();
+        let (detail, status_color) = if let Err(reason) = access {
+            (reason, palette.muted)
+        } else if installing {
+            (
+                self.tr(
+                    "正在下载并安装 rpi-web…",
+                    "Downloading and installing rpi-web…",
+                ),
+                palette.info,
+            )
+        } else if panel.web_change == Some(false) {
+            (
+                self.tr("正在停止 Web 访问…", "Stopping web access…"),
+                palette.muted,
+            )
+        } else if panel.web_change == Some(true)
+            || panel
+                .local
+                .as_ref()
+                .is_some_and(|sharing| sharing.web.starting)
+        {
+            (
+                self.tr("正在启动浏览器入口…", "Starting browser access…"),
+                palette.info,
+            )
+        } else if let Some(url) = &address {
+            (
                 if normalize_address(url, true).is_ok() {
                     self.tr("浏览器入口已就绪", "Ready for browser access")
                 } else {
@@ -1114,34 +1151,57 @@ impl Shell {
                     )
                 },
                 palette.success,
-            ),
-            (Ok(sharing), _) if sharing.web.starting => (
-                self.tr("正在启动浏览器入口…", "Starting browser access…"),
-                palette.info,
-            ),
-            (Ok(sharing), _) if sharing.web.enabled && !sharing.web.status.is_empty() => {
-                (sharing.web.status.as_str(), palette.warning)
+            )
+        } else if ready {
+            match panel
+                .local
+                .as_ref()
+                .filter(|s| s.web.enabled && !s.web.status.is_empty())
+            {
+                Some(sharing) => (sharing.web.status.as_str(), palette.warning),
+                None => (
+                    self.tr(
+                        "rpi-web 已就绪。可先设置端口，再启动。",
+                        "rpi-web is ready. Configure the port or start web access.",
+                    ),
+                    palette.muted,
+                ),
             }
-            (Ok(_), _) if !installed => (
-                self.tr(
-                    "安装 rpi-web 后，可在浏览器中查看桌面对话。",
-                    "Install rpi-web to view desktop conversations in your browser.",
-                ),
-                palette.muted,
-            ),
-            (Ok(_), _) => (
-                self.tr(
-                    "开启后，可在浏览器中查看本机对话。",
-                    "View desktop conversations in your browser.",
-                ),
-                palette.muted,
-            ),
-        };
-        let can_configure = self.node.as_ref().is_some_and(Node::is_local);
-        let settings_label = if installed || address.is_some() {
-            self.tr("设置", "Settings")
         } else {
-            self.tr("安装与设置", "Install & Set Up")
+            match &panel.web_extension {
+                Some(Ok(WebExtension::NeedsUpdate)) => (
+                    self.tr(
+                        "当前 rpi-web 需要更新才能连接桌面。",
+                        "Update rpi-web to connect to the desktop.",
+                    ),
+                    palette.muted,
+                ),
+                Some(Ok(_)) => (
+                    self.tr(
+                        "开启后可下载 rpi-web，在浏览器中查看本机对话。",
+                        "Enable web access to download rpi-web and view local conversations.",
+                    ),
+                    palette.muted,
+                ),
+                Some(Err(error)) => (error.as_str(), palette.warning),
+                None => (
+                    self.tr("正在检查 rpi-web…", "Checking rpi-web…"),
+                    palette.muted,
+                ),
+            }
+        };
+        let busy = installing
+            || panel.local_pending.is_some()
+            || (panel.web_check.is_some() && access != Ok(true));
+        let running = access == Ok(true);
+        let label = if running {
+            self.tr("停止", "Stop")
+        } else if ready {
+            self.tr("启动", "Start")
+        } else if matches!(panel.web_extension, Some(Err(_))) {
+            self.tr("重新检查", "Check again")
+        } else {
+            self.tr("开启", "Enable")
         };
         div()
             .mt_3()
@@ -1186,38 +1246,161 @@ impl Shell {
                                     .child(self.text(detail.to_owned(), 12.0, status_color).mt_1()),
                             ),
                     )
-                    .when(can_configure, |row| {
+                    .when(access.is_ok() && !installing, |row| {
                         row.child(
                             div()
                                 .flex()
                                 .flex_none()
-                                .flex_wrap()
                                 .items_center()
                                 .gap_2()
-                                .when(installed || address.is_some(), |actions| {
-                                    actions.child(self.access_switch(
-                                        "node.web.write",
-                                        self.web_access(),
-                                        cx,
-                                    ))
+                                .when(ready, |actions| {
+                                    actions.child(
+                                        self.setting_choice("web-access-settings", "", false)
+                                            .child(icon("settings", 14.0, palette.muted))
+                                            .child(self.text(
+                                                self.tr("设置", "Settings"),
+                                                13.0,
+                                                palette.text,
+                                            ))
+                                            .on_click(cx.listener(|shell, _, window, cx| {
+                                                shell.open_collaboration_modal(
+                                                    Modal::Web,
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
                                 })
                                 .child(
-                                    self.setting_choice("web-access-settings", "", false)
-                                        .child(icon("settings", 14.0, palette.muted))
-                                        .child(self.text(settings_label, 13.0, palette.text))
-                                        .on_click(cx.listener(|shell, _, window, cx| {
-                                            shell.open_collaboration_modal(Modal::Web, window, cx);
-                                        })),
+                                    self.dialog_button("web-access-action", label, !busy, !running)
+                                        .when(!busy, |button| {
+                                            button.tab_index(0).on_click(cx.listener(
+                                                |shell, _, window, cx| {
+                                                    shell.toggle_web_access(window, cx)
+                                                },
+                                            ))
+                                        }),
                                 ),
                         )
                     }),
             )
+            .when(installing, |card| {
+                card.child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .h(px(5.))
+                        .rounded_full()
+                        .bg(palette.subtle)
+                        .child(
+                            div()
+                                .absolute()
+                                .h_full()
+                                .w(gpui::relative(0.28))
+                                .rounded_full()
+                                .bg(palette.info)
+                                .with_animation(
+                                    "web-install-progress",
+                                    Animation::new(Duration::from_millis(1400)).repeat(),
+                                    |bar, t| {
+                                        bar.left(gpui::relative(
+                                            0.72 * (1.0 - (2.0 * t - 1.0).abs()),
+                                        ))
+                                    },
+                                ),
+                        ),
+                )
+            })
+            .when_some(panel.web_install_error.as_ref(), |card, error| {
+                card.child(self.bounded_install_error(
+                    "web-install-error",
+                    self.text(error.clone(), 12.0, palette.danger),
+                ))
+            })
             .when_some(address, |card, address| {
                 card.child(self.web_card_address(&address, narrow, cx))
             })
             .when_some(self.collaboration.local_error.as_ref(), |card, error| {
                 card.child(self.text(error.clone(), 12.0, palette.danger))
             })
+    }
+
+    fn toggle_web_access(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(running) = self.web_access() else {
+            return;
+        };
+        if self.web_extension_ready() {
+            self.refresh_local_sharing(Some(("node.web.write", !running)), cx);
+        } else if matches!(self.collaboration.web_extension, Some(Ok(_))) {
+            self.open_collaboration_modal(Modal::DownloadWeb, window, cx);
+        } else {
+            self.check_web_extension(cx);
+        }
+    }
+
+    fn web_extension_ready(&self) -> bool {
+        self.collaboration
+            .local
+            .as_ref()
+            .is_some_and(|s| s.web.listening)
+            || matches!(
+                self.collaboration.web_extension,
+                Some(Ok(WebExtension::Ready))
+            )
+    }
+
+    pub(super) fn check_web_extension(&mut self, cx: &mut Context<Self>) {
+        let Some(node) = self.node.as_ref().filter(|node| node.is_local()) else {
+            return;
+        };
+        if self.collaboration.web_check.is_some() || self.collaboration.web_install.is_some() {
+            return;
+        }
+        let check = node.check_web_extension();
+        self.collaboration.web_check = Some(cx.spawn(async move |this, cx| {
+            let result = check.await.unwrap_or_else(|e| Err(e.to_string()));
+            let _ = this.update(cx, |shell, cx| {
+                shell.collaboration.web_check = None;
+                if matches!(result, Ok(WebExtension::Ready)) {
+                    shell.collaboration.web_install_error = None;
+                }
+                shell.collaboration.web_extension = Some(result);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn install_web_extension(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_collaboration_modal(window, cx);
+        if self.web_access().is_err()
+            || self.web_extension_ready()
+            || self.collaboration.web_install.is_some()
+        {
+            return;
+        }
+        let Some(node) = self.node.as_ref().filter(|node| node.is_local()) else {
+            return;
+        };
+        let install = node.download_web_extension(self.download_network().clone());
+        self.collaboration.web_check = None;
+        self.collaboration.web_install_error = None;
+        self.collaboration.web_install = Some(cx.spawn(async move |this, cx| {
+            let result = install.await.unwrap_or_else(|e| Err(e.to_string()));
+            let _ = this.update(cx, |shell, cx| {
+                shell.collaboration.web_install = None;
+                shell.refresh_local_sharing(None, cx);
+                match result {
+                    Ok(()) => shell.collaboration.web_extension = Some(Ok(WebExtension::Ready)),
+                    Err(error) => {
+                        shell.collaboration.web_install_error = Some(error);
+                        shell.check_web_extension(cx);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     fn web_card_address(&self, address: &str, narrow: bool, cx: &Context<Self>) -> Div {
@@ -1232,6 +1415,16 @@ impl Shell {
             .when(!narrow, |row| row.items_center().justify_between())
             .child(
                 self.node_address(address)
+                    .id("web-card-url")
+                    .cursor_pointer()
+                    .tab_index(0)
+                    .text_color(palette.info)
+                    .underline()
+                    .on_click(cx.listener(|shell, _, _, cx| {
+                        if let Ok(url) = shell.local_web_address() {
+                            cx.open_url(&url);
+                        }
+                    }))
                     .when(narrow, |url| url.w_full())
                     .when(!narrow, |url| url.flex_1()),
             )
@@ -1687,6 +1880,17 @@ impl Shell {
                 self.tr("高级设置", "Advanced Settings"),
                 self.sharing_password_body(window, cx),
             ),
+            Modal::DownloadWeb => (
+                "collaboration-download-web", self.tr("下载 rpi-web", "Download rpi-web"),
+                div().flex().flex_col().gap_4()
+                    .child(self.text(self.tr("下载并安装支持桌面连接的 rpi-web？安装后可设置端口，再启动 Web 访问。",
+                        "Download and install rpi-web for desktop access? After installation you can configure the port and start the service."), 14.0, self.palette.text))
+                    .child(div().flex().justify_end().gap_2()
+                        .child(self.dialog_button("web-download-cancel", self.tr("取消", "Cancel"), true, false)
+                            .tab_index(0).on_click(cx.listener(|shell, _, window, cx| { shell.close_collaboration_modal(window, cx); })))
+                        .child(self.dialog_button("web-download-confirm", self.tr("下载并安装", "Download and Install"), true, true)
+                            .tab_index(0).on_click(cx.listener(|shell, _, window, cx| shell.install_web_extension(window, cx))))),
+            ),
             Modal::Web => (
                 "collaboration-web-access",
                 self.tr("Web 访问设置", "Web Access Settings"),
@@ -1708,7 +1912,7 @@ impl Shell {
         let palette = self.palette;
         let access = self.web_access();
         let sharing = self.local_access().ok();
-        let installed = self.confirmed_extension(WEB_PACKAGE);
+        let installed = self.web_extension_ready();
         let ready = installed && access.is_ok();
         div()
             .flex()
@@ -1828,74 +2032,6 @@ impl Shell {
             .when_some(panel.port_notice.as_ref(), |body, notice| {
                 body.child(self.text(notice.clone(), 12.0, palette.text))
             })
-            .when(!installed, |body| {
-                body.child(self.web_extension_settings(cx))
-            })
-    }
-
-    fn web_extension_settings(&self, cx: &Context<Self>) -> Div {
-        let installed = self.confirmed_extension(WEB_PACKAGE);
-        let status = self.extension_status(WEB_PACKAGE);
-        let refresh = self.collaboration_button(
-            "recheck-web-extension",
-            self.tr("刷新状态", "Refresh Status"),
-        );
-        let refresh = if self.node.is_some() {
-            refresh.on_click(cx.listener(|shell, _, _, cx| shell.read_collaboration_status(cx)))
-        } else {
-            self.unavailable_control(refresh, status)
-        };
-        let detail = self.tr(
-            "在当前节点安装支持桌面连接的 rpi-web 扩展，再刷新状态。",
-            "Install a version of rpi-web that supports desktop attachment on this node, then refresh.",
-        );
-        let guide = self.tr("rpi-web 安装说明", "rpi-web Install Guide");
-        let heading = self.collaboration_heading(self.tr("安装 rpi-web", "Install rpi-web"));
-        let actions = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .when(!installed, |row| {
-                row.child(
-                    self.collaboration_button(
-                        "copy-web-install",
-                        self.tr("复制安装命令", "Copy Install Command"),
-                    )
-                    .on_click(cx.listener(|shell, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(WEB_INSTALL.into()));
-                        shell.collaboration.copied = Some("web-install".into());
-                        cx.notify();
-                    })),
-                )
-            })
-            .child(
-                self.collaboration_button("open-web-install-guide", guide)
-                    .on_click(|_, _, cx| cx.open_url(WEB_GUIDE)),
-            );
-        self.divided_group()
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(heading)
-                    .child(refresh),
-            )
-            .child(self.text(status, 13.0, self.palette.text))
-            .child(self.text(detail, 12.0, self.palette.muted))
-            .child(actions)
-            .when(
-                !installed && self.collaboration.copied.as_deref() == Some("web-install"),
-                |body| {
-                    body.child(self.text(
-                        self.tr("已复制安装命令。", "Install command copied."),
-                        12.0,
-                        self.palette.muted,
-                    ))
-                },
-            )
     }
 
     pub(super) fn collaboration_node_details(

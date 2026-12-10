@@ -24,6 +24,7 @@ mod shutdown;
 mod startup;
 #[cfg(test)]
 mod web_assets;
+pub use attached_web::{WebExtension, check_web_extension};
 pub use headless::{run_headless, run_headless_with};
 pub use ready_output::report_error;
 pub use service::{LOCAL_SERVICE_FLAG, SERVICE_FLAG, run as run_node_service};

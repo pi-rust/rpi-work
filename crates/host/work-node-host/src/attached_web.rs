@@ -217,7 +217,78 @@ fn publish(report: &Mutex<Report>, revision: u64, result: Result<(SocketAddr, St
     }
 }
 
+/// Probe the same global extension environment used by the attached server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebExtension {
+    Missing,
+    NeedsUpdate,
+    Ready,
+}
+
+pub async fn check_web_extension(runtime: &std::path::Path) -> Result<WebExtension, String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let mut command = tokio::process::Command::from(web_command(runtime, directory.path()));
+    command
+        .arg("--webserver=help")
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(12), command.output())
+        .await
+        .map_err(|_| "检查 rpi-web 超时，请重试。")?
+        .map_err(|error| format!("无法运行 rpi 检查 Web 扩展：{error}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if output.status.success() {
+        return Ok(web_extension_from_help(&stdout));
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("missing, disabled, or failed to load")
+        || stderr.contains("unknown option") && stderr.contains("--webserver")
+    {
+        return Ok(WebExtension::Missing);
+    }
+    Err(format!("无法检查 rpi-web（{}），请重试。", output.status))
+}
+
+fn web_extension_from_help(help: &str) -> WebExtension {
+    match help.lines().find_map(|line| {
+        line.strip_prefix("rpi --webserver[=")
+            .and_then(|modes| modes.strip_suffix(']'))
+    }) {
+        Some(modes) if modes.split('|').any(|mode| mode == "desktop") => WebExtension::Ready,
+        Some(_) => WebExtension::NeedsUpdate,
+        None => WebExtension::Missing,
+    }
+}
+
+fn web_command(runtime: &std::path::Path, directory: &std::path::Path) -> Command {
+    let mut command = Command::new(runtime);
+    // The native CLI resolves a model before dispatching SessionStart.
+    // This child only serves Web, with no persisted session or model calls.
+    command
+        .current_dir(directory)
+        .args([
+            "--offline",
+            "--no-session",
+            "--no-tools",
+            "--no-context-files",
+            "--provider",
+            "anthropic",
+            "--model",
+            "claude-sonnet-4-5",
+            "--api-key",
+            "unused-desktop-web",
+        ])
+        .env("RPI_DISABLE_UPDATE_CHECK", "1");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    command
+}
+
 struct Process {
+    _directory: tempfile::TempDir,
     child: Child,
     ready: Option<mpsc::Receiver<Option<SocketAddr>>>,
     deadline: Instant,
@@ -233,22 +304,9 @@ impl Process {
         settings: &Settings,
         listener: SocketAddr,
     ) -> Result<Self, String> {
-        let mut command = Command::new(workspace.runtime_executable());
-        // The native CLI resolves a model before dispatching SessionStart.
-        // This child only serves Web, with no persisted session or model calls.
+        let directory = tempfile::tempdir().map_err(|_| "无法创建 Web 工作目录。")?;
+        let mut command = web_command(workspace.runtime_executable(), directory.path());
         command
-            .args([
-                "--offline",
-                "--no-session",
-                "--no-tools",
-                "--no-context-files",
-                "--provider",
-                "anthropic",
-                "--model",
-                "claude-sonnet-4-5",
-                "--api-key",
-                "unused-desktop-web",
-            ])
             .arg("--webserver=desktop")
             .arg("--bind")
             .arg(listener.ip().to_string())
@@ -262,7 +320,6 @@ impl Process {
             .env_remove("RPI_WEB_DESKTOP_PASSWORD_DIGEST")
             .env_remove("RPI_WEB_DESKTOP_ALLOW_PROMPTS")
             .env("RPI_WEB_ALLOWED_HOSTS", settings.trusted_hosts.join(","))
-            .env("RPI_DISABLE_UPDATE_CHECK", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -272,18 +329,19 @@ impl Process {
                 command.env("RPI_WEB_DESKTOP_ALLOW_PROMPTS", "1");
             }
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt as _;
-            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-        Self::launch(&mut command, listener, settings.bind != listener.ip())
+        Self::launch(
+            &mut command,
+            listener,
+            settings.bind != listener.ip(),
+            directory,
+        )
     }
 
     fn launch(
         command: &mut Command,
         listener: SocketAddr,
         local_only: bool,
+        directory: tempfile::TempDir,
     ) -> Result<Self, String> {
         let child = command
             .spawn()
@@ -295,6 +353,7 @@ impl Process {
             deadline: Instant::now() + READY_TIMEOUT,
             listener,
             local_only,
+            _directory: directory,
         };
         let stdout = process
             .child
@@ -403,4 +462,21 @@ fn hex_digest(digest: &[u8; 32]) -> String {
         let _ = write!(hex, "{byte:02x}");
     }
     hex
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn desktop_support_requires_the_loaded_extensions_desktop_mode() {
+        assert_eq!(web_extension_from_help(""), WebExtension::Missing);
+        assert_eq!(
+            web_extension_from_help("rpi --webserver[=CONFIG|init|help]"),
+            WebExtension::NeedsUpdate
+        );
+        assert_eq!(
+            web_extension_from_help("rpi --webserver[=CONFIG|desktop|init|help]"),
+            WebExtension::Ready
+        );
+    }
 }

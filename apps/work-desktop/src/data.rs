@@ -626,6 +626,40 @@ impl Node {
         })
     }
 
+    pub(super) fn check_web_extension(
+        &self,
+    ) -> JoinHandle<Result<work_host::setup::WebExtension, String>> {
+        self.runtime.spawn(async {
+            let runtime = work_host::setup::runtime_executable()?;
+            work_host::setup::check_web_extension(&runtime).await
+        })
+    }
+
+    pub(super) fn download_web_extension(
+        &self,
+        network: work_update::native::gpui::NetworkSettings,
+    ) -> JoinHandle<Result<(), String>> {
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            let runtime = work_host::setup::runtime_executable()?;
+            // Clear a previous failed start so saving settings after the download
+            // cannot implicitly start the service before the user chooses Start.
+            let web = work_host::http::sharing().await.web;
+            if web.enabled && !web.listening && !web.starting {
+                work_viewmodel::config_requests::bounded(
+                    "重置 Web 启动状态",
+                    client.component_capability(
+                        "node.web.write",
+                        serde_json::json!({"enabled": false}),
+                    ),
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            }
+            work_host::setup::install_web_extension(&runtime, &network).await
+        })
+    }
+
     pub(super) fn local_sharing(
         &self,
         change: Option<(&'static str, bool)>,

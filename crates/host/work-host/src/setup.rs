@@ -14,6 +14,7 @@ use tokio::{
     sync::watch,
 };
 use work_downloads::NetworkSettings;
+pub use work_node_host::{WebExtension, check_web_extension};
 use work_update::native::rpi_runtime::{self, RuntimeInstallProgress};
 
 #[cfg(windows)]
@@ -800,7 +801,7 @@ fn collaboration_requested() -> bool {
 /// An install, compatibility check, or preference write can fail.
 pub async fn prepare_collaboration(path: &Path, network: &NetworkSettings) -> Result<(), String> {
     if !supports_collaboration(path).await {
-        install_node(path, network).await?;
+        install_extension(path, network, "rpi-node").await?;
         if !supports_collaboration(path).await {
             return Err("已安装的 rpi-node 不支持托管 Work 服务。需要等待兼容版本发布。".into());
         }
@@ -818,7 +819,7 @@ pub async fn prepare_collaboration(path: &Path, network: &NetworkSettings) -> Re
 /// The install or the outbound capability check can fail.
 pub async fn prepare_node_client(path: &Path, network: &NetworkSettings) -> Result<(), String> {
     if !supports_node_client(path).await {
-        install_node(path, network).await?;
+        install_extension(path, network, "rpi-node").await?;
         if !supports_node_client(path).await {
             return Err(
                 "已安装的 rpi-node 版本暂不支持查找和连接其他节点。请安装支持此功能的版本。".into(),
@@ -828,10 +829,28 @@ pub async fn prepare_node_client(path: &Path, network: &NetworkSettings) -> Resu
     Ok(())
 }
 
-async fn install_node(path: &Path, network: &NetworkSettings) -> Result<(), String> {
+/// Install the global Web extension using the active runtime's verified installer.
+pub async fn install_web_extension(path: &Path, network: &NetworkSettings) -> Result<(), String> {
+    install_extension(path, network, "rpi-web").await?;
+    match check_web_extension(path).await? {
+        WebExtension::Ready => Ok(()),
+        WebExtension::Missing => {
+            Err("安装结束，但当前 rpi 未能加载 rpi-web。请检查扩展是否已禁用。".into())
+        }
+        WebExtension::NeedsUpdate => {
+            Err("下载的 rpi-web 版本尚不支持桌面连接。请在兼容版本发布后重试。".into())
+        }
+    }
+}
+
+async fn install_extension(
+    path: &Path,
+    network: &NetworkSettings,
+    package: &'static str,
+) -> Result<(), String> {
     let install = |cdn: Option<&str>| {
         let mut command = Command::new(path);
-        command.args(["install", "rpi-node", "--github", "pi-rust/rpi-extension"]);
+        command.args(["install", package, "--github", "pi-rust/rpi-extension"]);
         command.envs(network.command_env());
         if let Some(cdn) = cdn {
             command.args(["--cdn", cdn]);
@@ -853,15 +872,18 @@ async fn install_node(path: &Path, network: &NetworkSettings) -> Result<(), Stri
     } else {
         tokio::time::timeout(Duration::from_secs(180), install(None)).await
     }
-    .map_err(|_| "安装 rpi-node 超时。")?
-    .map_err(|error| format!("无法运行 rpi-node 安装程序：{error}"))?;
+    .map_err(|_| format!("安装 {package} 超时。"))?
+    .map_err(|error| format!("无法运行 {package} 安装程序：{error}"))?;
     if !output.status.success() {
         let details: String = String::from_utf8_lossy(&output.stderr)
             .trim()
             .chars()
             .take(600)
             .collect();
-        return Err(format!("rpi-node 安装失败（{}）。{details}", output.status));
+        return Err(format!(
+            "{package} 安装失败（{}）。{details}",
+            output.status
+        ));
     }
     Ok(())
 }

@@ -1343,7 +1343,7 @@ impl Shell {
     pub(super) fn read_collaboration_status(&mut self, cx: &mut Context<Self>) {
         self.check_node_client(cx);
         self.refresh_local_sharing(None, cx);
-        self.read_resource_catalog(cx);
+        self.check_web_extension(cx);
     }
 
     pub(super) fn collaboration_settings_open(&self) -> bool {
@@ -3400,7 +3400,7 @@ impl Shell {
         ));
         rows.push(SettingsRow(
             None,
-            self.app_download(cx).mt_5().into_any_element(),
+            div().pt_5().child(self.app_download(cx)).into_any_element(),
         ));
         rows
     }
