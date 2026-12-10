@@ -24,9 +24,12 @@ fn legacy_rpc(args: &[OsString]) -> bool {
         .any(|pair| pair[0] == "--mode" && pair[1] == "rpc");
     // Native exact selections describe the full resource set. The native CLI
     // rejects an explicit extension flag alongside a configuration or transition.
-    rpc && !args
-        .iter()
-        .any(|arg| arg == "--resource-config" || arg == "--resource-transition")
+    rpc && !args.iter().any(|arg| {
+        matches!(
+            arg.as_encoded_bytes().split(|b| *b == b'=').next(),
+            Some(b"--resource-config" | b"--resource-transition")
+        )
+    })
 }
 
 pub(crate) fn forward(extension: &OsStr) -> Result<i32, String> {
@@ -43,9 +46,18 @@ pub(crate) fn forward(extension: &OsStr) -> Result<i32, String> {
         crate::host_mode::launch(&runtime, &args, std::path::Path::new(extension))?;
     }
     let mut command = Command::new(&runtime);
-    command.args(&args).env_remove(DESKTOP_AGENT_LIBRARY_ENV);
+    command
+        .args(&args)
+        .env_remove(DESKTOP_AGENT_LIBRARY_ENV)
+        .env_remove(desktop_tools_protocol::ENV);
     if legacy_rpc(&args) {
         command.arg("--extension").arg(extension);
+        if let Some(parent) = std::path::Path::new(extension).parent() {
+            command.env(
+                desktop_tools_protocol::ENV,
+                parent.join(desktop_tools_protocol::DIRECTORY),
+            );
+        }
     }
     #[cfg(unix)]
     {
@@ -74,6 +86,14 @@ mod tests {
         for (args, expected) in [
             (&["--mode", "rpc", "--session-id", "existing"][..], true),
             (&["--mode", "rpc", "--fork", "previous"][..], true),
+            (
+                &["--mode", "rpc", "--resource-config=selection.json"][..],
+                false,
+            ),
+            (
+                &["--mode", "rpc", "--resource-transition=next.json"][..],
+                false,
+            ),
             (
                 &["--mode", "rpc", "--resource-config", "exact.json"][..],
                 false,

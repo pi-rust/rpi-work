@@ -1,5 +1,5 @@
 [package]
-name = "work-desktop-agent"
+name = "desktop-tools"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
@@ -9,6 +9,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+desktop-tools-protocol = { path = "../desktop-tools-protocol" }
 rpi-plugin-sdk = { version = "=0.31.0" }
 serde_json = "1"
 

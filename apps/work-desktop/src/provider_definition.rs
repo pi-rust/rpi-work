@@ -656,6 +656,24 @@ impl Shell {
         cx.notify();
     }
 
+    pub(in crate::shell) fn desktop_provider_definition(
+        &mut self,
+        definition: ProviderDefinition,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<serde_json::Value, String> {
+        let panel = &self.provider_settings;
+        if panel.editing() || panel.writable_catalog().is_none() {
+            return Err("Provider editor unavailable".into());
+        }
+        if panel.provider_entry(&definition.id).is_some() {
+            return Err("Provider ID already exists".into());
+        }
+        let mut draft = Draft::new(None);
+        draft.value = definition;
+        self.open_provider_editor(Editor::Definition(Box::new(draft)), window, cx);
+        Ok(serde_json::json!({"status":"awaiting_apply"}))
+    }
     pub(super) fn open_new_provider(
         &mut self,
         preset: Option<&str>,

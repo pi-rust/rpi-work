@@ -387,6 +387,20 @@ void work_browser_navigate(void *raw, const char *url) {
     [browser navigate:nil];
 }
 
+bool work_browser_history(void *raw, bool forward) {
+    WorkBrowser *browser = (__bridge WorkBrowser *)raw;
+    if (forward && browser.page.canGoForward) { [browser goForward:nil]; return true; }
+    if (!forward && browser.page.canGoBack) { [browser goBack:nil]; return true; }
+    return false;
+}
+
+bool work_browser_reload(void *raw) {
+    WorkBrowser *browser = (__bridge WorkBrowser *)raw;
+    if (!browser.page.URL) return false;
+    [browser reloadPage:nil];
+    return true;
+}
+
 void work_browser_restore_focus(void *raw) {
     [(__bridge WorkBrowser *)raw restoreFocus];
 }

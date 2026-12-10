@@ -45,7 +45,7 @@ fn line_number(value: &Value) -> Option<u32> {
     u32::try_from(value.as_u64()?).ok().filter(|line| *line > 0)
 }
 
-fn project_path(path: &str, root: &str) -> Option<String> {
+pub(super) fn project_path(path: &str, root: &str) -> Option<String> {
     let path = path.strip_prefix('@').unwrap_or(path);
     if path.contains(char::is_control) || path.starts_with('~') || path.is_empty() {
         return None;

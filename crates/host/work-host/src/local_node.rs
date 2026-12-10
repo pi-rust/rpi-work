@@ -234,7 +234,7 @@ fn prepare_desktop_agent(
         work_http_runtime::random_secret()?
     ));
     let extension_path = directory.join(format!(
-        "{}work_desktop_agent{}",
+        "{}desktop_tools{}",
         std::env::consts::DLL_PREFIX,
         std::env::consts::DLL_SUFFIX,
     ));
@@ -258,8 +258,14 @@ impl Process {
     ) -> Result<(Self, NodeReady, String), StartError> {
         let capability = work_http_runtime::random_secret()?;
         let desktop = std::env::current_exe().map_err(|_| "无法定位 RpiWork 程序")?;
-        let desktop_agent = tempfile::Builder::new()
-            .prefix("rpiw-")
+        let mut directory = tempfile::Builder::new();
+        directory.prefix("rpiw-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            directory.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let desktop_agent = directory
             .tempdir()
             .map_err(|error| format!("无法准备内置桌面扩展：{error}"))?;
         let (endpoint, extension_path) = prepare_desktop_agent(desktop_agent.path(), extension)?;

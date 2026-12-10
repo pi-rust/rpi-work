@@ -23,6 +23,8 @@ pub(crate) mod composer_config;
 mod composer_error;
 #[path = "plugins/mod.rs"]
 mod desktop_plugins;
+#[path = "desktop_tools.rs"]
+mod desktop_tools;
 #[path = "draft_storage.rs"]
 mod draft_storage;
 #[path = "composer.rs"]
@@ -35,6 +37,8 @@ mod file_format;
 mod file_reference;
 #[path = "git_plugin.rs"]
 pub(crate) mod git_plugin;
+#[path = "mcp_config.rs"]
+mod mcp_config;
 #[path = "message_actions.rs"]
 mod message_actions;
 #[path = "message_attachments.rs"]
@@ -435,6 +439,7 @@ pub struct Shell {
     node: Option<Node>,
     startup: Option<startup::Setup>,
     local_recovery: Option<startup::LocalRecovery>,
+    desktop_tools: Option<gpui::Task<()>>,
     watcher: Option<(Task<()>, tokio::task::AbortHandle)>,
     frame: Option<SessionFrame>,
     actions: HashMap<usize, session_action::Request>,
@@ -598,6 +603,7 @@ impl Shell {
             node,
             startup: None,
             local_recovery: None,
+            desktop_tools: None,
             watcher: None,
             frame: None,
             actions: HashMap::new(),

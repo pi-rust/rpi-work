@@ -558,6 +558,16 @@ pub async fn stage_runtime_path(path: PathBuf) -> Result<RuntimeExecutable, Stri
 }
 
 impl DesktopSetup {
+    /// Private directory shared with this supervised node’s bundled extension.
+    #[must_use]
+    pub fn session_launcher_dir(&self) -> Option<PathBuf> {
+        let state = self.control.lock().ok()?;
+        match state.guard.as_ref()? {
+            Owner::Extension(node) => Some(node.session_launcher_dir().to_owned()),
+            Owner::Embedded(_) => None,
+        }
+    }
+
     /// Install a verified release and select it for newly launched session hosts.
     /// The current node and already-running RPC hosts retain their executables.
     ///

@@ -229,6 +229,30 @@ impl Shell {
         });
     }
 
+    pub(super) fn desktop_save_document(
+        &mut self,
+        id: &DocumentId,
+        cx: &mut Context<Self>,
+    ) -> Result<serde_json::Value, String> {
+        if !self.can_write_project_file(PROJECT_FILE_SAVE_ACTION) {
+            return Err("Current source is read-only".into());
+        }
+        let document = self
+            .files
+            .documents
+            .get(id)
+            .ok_or("Source editor is not ready")?;
+        if !document.dirty() {
+            return Ok(serde_json::json!({"status":"unchanged","path":id.path}));
+        }
+        self.save_active_source(id, cx);
+        if let Some(doc) = self.files.documents.get(id)
+            && let Some(error) = &doc.error
+        {
+            return Err(error.to_string());
+        }
+        Ok(serde_json::json!({"status":"save_requested","path":id.path}))
+    }
     fn save_active_source(&mut self, id: &DocumentId, cx: &mut Context<Self>) {
         let Some(node) = self
             .node

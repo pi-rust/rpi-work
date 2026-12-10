@@ -36,7 +36,7 @@ type Labels = (&'static str, &'static str);
 type Execute = fn(&mut Shell, &mut Window, &mut Context<Shell>);
 
 pub(super) struct Command {
-    id: &'static str,
+    pub(super) id: &'static str,
     pub(super) label: Labels,
     pub(super) shortcut: Option<(&'static str, bool)>,
     search: Option<(&'static str, Labels)>,

@@ -92,25 +92,7 @@ impl Shell {
                         )
                         .on_click(cx.listener(
                             move |shell, _, window, cx| {
-                                if let Some(index) =
-                                    shell.browser.items.iter().position(|(key, _)| *key == id)
-                                {
-                                    let (_, surface) = shell.browser.items.remove(index);
-                                    window.defer(cx, move |_, _| drop(surface));
-                                    if shell.files.tab == tab {
-                                        let next =
-                                            shell
-                                                .browser
-                                                .items
-                                                .get(index.min(
-                                                    shell.browser.items.len().saturating_sub(1),
-                                                ))
-                                                .map_or(Tab::Files, |(key, _)| Tab::Browser(*key));
-                                        shell.show_project_tab(next, cx);
-                                    }
-                                    shell.inspector_focus.focus(window);
-                                    cx.notify();
-                                }
+                                shell.close_browser_tab(id, window, cx);
                             },
                         )),
                     )
@@ -127,6 +109,71 @@ impl Shell {
                     shell.add_browser_tab(None, window, cx);
                 })),
             )
+    }
+
+    pub(super) fn close_browser_tab(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(index) = self.browser.items.iter().position(|(key, _)| *key == id) else {
+            return false;
+        };
+        let (_, surface) = self.browser.items.remove(index);
+        window.defer(cx, move |_, _| drop(surface));
+        if self.files.tab == Tab::Browser(id) {
+            let next = self
+                .browser
+                .items
+                .get(index)
+                .or_else(|| self.browser.items.last());
+            self.files.tab = next.map_or(Tab::Files, |(id, _)| Tab::Browser(*id));
+            self.reset_project_files(cx);
+        }
+        self.inspector_focus.focus(window);
+        cx.notify();
+        true
+    }
+
+    pub(super) fn browser_ids(&self) -> Vec<u64> {
+        self.browser.items.iter().map(|(id, _)| *id).collect()
+    }
+    pub(super) fn browser_history(&self, id: u64, forward: bool) -> bool {
+        self.browser
+            .items
+            .iter()
+            .find(|(key, _)| *key == id)
+            .is_some_and(|(_, s)| s.history(forward))
+    }
+    pub(super) fn desktop_navigate(
+        &self,
+        id: u64,
+        url: String,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((_, surface)) = self.browser.items.iter().find(|(key, _)| *key == id) else {
+            return false;
+        };
+        #[cfg(target_os = "macos")]
+        surface.navigate(&url);
+        #[cfg(not(target_os = "macos"))]
+        {
+            surface
+                .address
+                .update(cx, |input, cx| input.set_value(url.clone(), _window, cx));
+            surface.navigate(url);
+        }
+        cx.notify();
+        true
+    }
+    pub(super) fn reload_browser_tab(&self, id: u64) -> bool {
+        self.browser
+            .items
+            .iter()
+            .find(|(key, _)| *key == id)
+            .is_some_and(|(_, surface)| surface.reload())
     }
 
     pub(super) fn open_browser_from_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -164,7 +211,7 @@ impl Shell {
     }
 
     #[cfg(target_os = "macos")]
-    fn add_browser_tab(
+    pub(super) fn add_browser_tab(
         &mut self,
         url: Option<String>,
         window: &mut Window,
@@ -216,7 +263,7 @@ impl Shell {
     }
 
     #[cfg(not(target_os = "macos"))]
-    fn add_browser_tab(
+    pub(super) fn add_browser_tab(
         &mut self,
         url: Option<String>,
         window: &mut Window,
@@ -447,6 +494,8 @@ mod mac {
             annotatable: bool,
         );
         fn work_browser_navigate(view: *mut c_void, url: *const c_char);
+        fn work_browser_history(view: *mut c_void, forward: bool) -> bool;
+        fn work_browser_reload(view: *mut c_void) -> bool;
         fn work_browser_restore_focus(view: *mut c_void);
         fn work_browser_hide(view: *mut c_void);
         fn work_browser_destroy(view: *mut c_void);
@@ -524,6 +573,13 @@ mod mac {
                     annotatable,
                 );
             }
+        }
+
+        pub(super) fn history(&self, forward: bool) -> bool {
+            unsafe { work_browser_history(self.0.native.as_ptr(), forward) }
+        }
+        pub(super) fn reload(&self) -> bool {
+            unsafe { work_browser_reload(self.0.native.as_ptr()) }
         }
 
         pub(super) fn navigate(&self, url: &str) {

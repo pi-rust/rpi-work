@@ -1465,6 +1465,96 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn desktop_preferences(
+        &mut self,
+        changes: Option<&Value>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, String> {
+        const KEYS: &[&str] = &[
+            "locale",
+            "color",
+            "theme",
+            "messageWidth",
+            "classic",
+            "largeText",
+            "compact",
+            "expandToolActivity",
+            "codeNumbers",
+            "showContext",
+            "automaticUpdates",
+            "showUpdateNotices",
+            "detachedReview",
+            "notifyFinish",
+        ];
+        let mut values = self.preferences.value();
+        if let Some(changes) = changes {
+            let updates = changes.as_object().ok_or("changes must be an object")?;
+            for (key, value) in updates {
+                if !KEYS.contains(&key.as_str()) {
+                    return Err(format!("Unknown desktop preference: {key}"));
+                }
+                values[key] = value.clone();
+            }
+            file::validate(&values).map_err(|error| error.to_string())?;
+            let mut candidate = Preferences::from_value(&values);
+            self.settings
+                .file
+                .save(&mut candidate)
+                .map_err(|error| format!("Could not save desktop preferences: {error}"))?;
+            self.preferences = candidate;
+            self.device_preferences_changed();
+            self.apply_appearance(window.appearance(), true);
+            Updates::set_automatic(self.preferences.automatic_updates, cx);
+            cx.notify();
+            values = self.preferences.value();
+        }
+        Ok(Value::Object(
+            KEYS.iter()
+                .map(|&key| (key.into(), values[key].clone()))
+                .collect(),
+        ))
+    }
+    pub(super) fn desktop_settings_sections() -> Vec<serde_json::Value> {
+        Section::NAVIGATION
+            .iter()
+            .flat_map(|(_, links)| links.iter())
+            .map(|link| serde_json::json!({"id":link.id, "label":link.labels.0}))
+            .collect()
+    }
+
+    pub(super) fn desktop_settings_section(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let link = Section::NAVIGATION
+            .iter()
+            .flat_map(|(_, links)| links.iter())
+            .find(|link| link.id == id)
+            .ok_or("Unknown settings section")?;
+        if self.provider_settings.editing() || self.resource_catalog_form_open() {
+            return Err("Finish the current settings form first".into());
+        }
+        if !self.settings.open {
+            self.open_settings(window, cx);
+        }
+        if !self.settings.open {
+            return Err("Settings are unavailable in the current view".into());
+        }
+        if self.settings.section != link.section || self.settings.browse {
+            self.select_settings_destination(
+                Destination {
+                    section: link.section,
+                    field: None,
+                },
+                window,
+                cx,
+            );
+        }
+        Ok(())
+    }
     fn select_settings_destination(
         &mut self,
         destination: Destination,

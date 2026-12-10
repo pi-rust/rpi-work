@@ -62,6 +62,7 @@ fn embed_agent_extension(out: &std::path::Path, os: &str) {
         "Cargo.lock",
         "agent-extension/Cargo.toml",
         "agent-extension/src",
+        "desktop-tools-protocol",
     ] {
         println!("cargo:rerun-if-changed={path}");
     }
@@ -98,9 +99,9 @@ fn embed_agent_extension(out: &std::path::Path, os: &str) {
         "failed to build the desktop agent extension"
     );
     let library = match os {
-        "windows" => "work_desktop_agent.dll",
-        "macos" => "libwork_desktop_agent.dylib",
-        _ => "libwork_desktop_agent.so",
+        "windows" => "desktop_tools.dll",
+        "macos" => "libdesktop_tools.dylib",
+        _ => "libdesktop_tools.so",
     };
     let embedded = out.join(library);
     std::fs::copy(build.join(target).join("release").join(library), &embedded)

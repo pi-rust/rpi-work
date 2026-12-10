@@ -396,6 +396,48 @@ impl Shell {
             .focus(window);
     }
 
+    pub(super) fn desktop_providers(
+        &mut self,
+        operation: &str,
+        args: &serde_json::Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<serde_json::Value, String> {
+        self.desktop_settings_section("settings-configuration", window, cx)?;
+        let Some(result) = &self.provider_settings.catalog else {
+            self.read_provider_catalog(cx);
+            return Ok(serde_json::json!({"status":"loading","retry":true}));
+        };
+        let catalog = result
+            .as_ref()
+            .map_err(|_| "Provider catalog unavailable")?;
+        match operation {
+            "providers.list" => Ok(
+                serde_json::json!({"providers":catalog.providers.iter().map(|p|serde_json::json!({"id":p.id,"models":p.definition.as_ref().map(|d|d.models.iter().map(|m|&m.id).collect::<Vec<_>>())})).collect::<Vec<_>>()}),
+            ),
+            "providers.add" => {
+                if let Some(definition) = args.get("definition") {
+                    let definition = serde_json::from_value(definition.clone())
+                        .map_err(|_| "Invalid provider definition")?;
+                    return self.desktop_provider_definition(definition, window, cx);
+                }
+                self.open_provider_directory(window, cx);
+                if !self.provider_settings.choosing_provider() {
+                    return Err("Provider setup is unavailable".into());
+                }
+                Ok(serde_json::json!({"status":"choose_provider"}))
+            }
+            _ => {
+                let id = args["id"].as_str().ok_or("Missing provider id")?;
+                if !catalog.providers.iter().any(|p| p.id == id) {
+                    return Err("Unknown provider".into());
+                }
+                self.open_provider_management(id, window, cx);
+                Ok(serde_json::json!({"status":"editor_open"}))
+            }
+        }
+    }
+
     fn open_provider_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panel = &mut self.provider_settings;
         if panel.editing() || panel.writable_catalog().is_none() {

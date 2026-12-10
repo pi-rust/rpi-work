@@ -1362,7 +1362,7 @@ impl Shell {
             }))
     }
 
-    pub(super) fn plugin_install_pending(&self) -> bool {
+    pub(in crate::shell) fn plugin_install_pending(&self) -> bool {
         let page = &self.resource_settings.plugins;
         page.batch_progress.is_some() || page.installations.iter().any(|job| job.task.is_some())
     }
@@ -1785,6 +1785,111 @@ impl Shell {
             })
     }
 
+    pub(in crate::shell) fn desktop_plugin_enabled(
+        &mut self,
+        id: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<serde_json::Value, String> {
+        let record = self
+            .desktop_plugins
+            .archives
+            .records()
+            .iter()
+            .find(|r| r.manifest.id == id)
+            .ok_or("Unknown installed plugin")?;
+        if record.enabled == enabled {
+            return Ok(serde_json::json!({"status":"unchanged","enabled":enabled}));
+        }
+        if self.resource_settings.plugins.pending.is_some() {
+            return Err("Another plugin operation is running".into());
+        }
+        self.set_plugin_enabled(id.into(), enabled, cx);
+        Ok(serde_json::json!({"status":"change_requested","id":id,"enabled":enabled}))
+    }
+    pub(in crate::shell) fn desktop_plugin_action(
+        &mut self,
+        action: &str,
+        name: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Result<serde_json::Value, String> {
+        if action == "resources.list" {
+            self.select_plugin_source(false, cx);
+            return Ok(
+                serde_json::json!({"resources":self.desktop_plugins.archives.records().iter().map(|r|serde_json::json!({"id":r.manifest.id,"name":r.manifest.name,"version":r.manifest.version,"enabled":r.enabled})).collect::<Vec<_>>()}),
+            );
+        }
+        self.select_plugin_source(true, cx);
+        if action == "resources.refresh" {
+            self.refresh_plugin_page(cx);
+            return Ok(serde_json::json!({"status":"refresh_requested"}));
+        }
+        let page = &self.resource_settings.plugins;
+        let Some(index) = &page.index else {
+            return Ok(serde_json::json!({"status":"loading","retry":true}));
+        };
+        let index = index.as_ref().map_err(Clone::clone)?;
+        let entries = &index.catalog.plugins;
+        if action == "resources.search" {
+            let q = name.unwrap_or_default().to_lowercase();
+            return Ok(
+                serde_json::json!({"resources":entries.iter().filter(|e|e.id.to_lowercase().contains(&q)).map(|e|serde_json::json!({"id":e.id,"version":e.version})).collect::<Vec<_>>()}),
+            );
+        }
+        let name = name.ok_or("Missing plugin id")?;
+        let i = entries
+            .iter()
+            .position(|e| e.id == name)
+            .ok_or("Unknown official plugin id")?;
+        if page.pending.is_some() {
+            return Err("Another plugin operation is running".into());
+        }
+        self.preview_official_plugin(i, cx);
+        Ok(serde_json::json!({"status":"preparing_trust_preview","id":name}))
+    }
+
+    pub(in crate::shell) fn desktop_archive_preview(
+        &mut self,
+        source: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<serde_json::Value, String> {
+        let project = self
+            .project
+            .and_then(|i| self.snapshot.projects.get(i))
+            .ok_or("No project selected")?;
+        let root = std::path::Path::new(&project.path);
+        let archive = root.join(super::super::desktop_tools::project_file(
+            &project.path,
+            source,
+        )?);
+        if self.resource_settings.plugins.pending.is_some() {
+            return Err("Another plugin operation is running".into());
+        }
+        let offset = self.resource_settings.scroll.offset();
+        let background = cx.background_executor().clone();
+        self.resource_settings.plugins.pending = Some(cx.spawn(async move |this, cx| {
+            let result = background
+                .spawn(async move {
+                    Archive::read(&archive, HOST_VERSION).map(|(archive, bytes)| {
+                        Arc::new(Preview {
+                            archive,
+                            bytes,
+                            source: None,
+                        })
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.resource_settings.plugins.pending = None;
+                match result {
+                    Ok(preview) => shell.show_plugin_preview(preview, offset, cx),
+                    Err(error) => shell.resource_settings.plugins.notice = Some(Err(error)),
+                }
+                cx.notify();
+            });
+        }));
+        Ok(serde_json::json!({"status":"preparing_trust_preview"}))
+    }
     fn pick_plugin(&mut self, cx: &mut Context<Self>) {
         let offset = self.resource_settings.scroll.offset();
         let page = &mut self.resource_settings.plugins;

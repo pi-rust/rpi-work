@@ -1731,6 +1731,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "desktop-tools"
+version = "0.1.0"
+dependencies = [
+ "desktop-tools-protocol",
+ "rpi-plugin-sdk",
+ "serde_json",
+]
+
+[[package]]
+name = "desktop-tools-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9784,6 +9802,7 @@ dependencies = [
  "base64 0.22.1",
  "cc",
  "chrono",
+ "desktop-tools-protocol",
  "embed-resource",
  "futures-util",
  "gdkx11",
@@ -9797,6 +9816,7 @@ dependencies = [
  "keyring",
  "libc",
  "markup5ever_rcdom",
+ "notify",
  "qrcodegen",
  "quircs",
  "raw-window-handle",
@@ -9832,14 +9852,6 @@ dependencies = [
  "work-viewmodel",
  "wry",
  "x11rb",
-]
-
-[[package]]
-name = "work-desktop-agent"
-version = "0.1.0"
-dependencies = [
- "rpi-plugin-sdk",
- "serde_json",
 ]
 
 [[package]]

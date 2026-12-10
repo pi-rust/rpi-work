@@ -362,6 +362,90 @@ impl Shell {
         cx.notify();
     }
 
+    pub(in crate::shell) fn desktop_local_install(
+        &mut self,
+        kind: &str,
+        name: &str,
+        source: &str,
+        version: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<serde_json::Value, String> {
+        let (tab, kind) = match kind {
+            "package" => (ResourceTab::Packages, NativeKind::Package),
+            "extension" => (ResourceTab::Extensions, NativeKind::Extension),
+            "skill" => (ResourceTab::Skills, NativeKind::Skill),
+            "plugin" => {
+                self.desktop_settings_section("settings-resource-catalog", window, cx)?;
+                self.resource_tab = Some(ResourceTab::Plugins);
+                return self.desktop_archive_preview(source, cx);
+            }
+            _ => return Err("Unknown resource kind".into()),
+        };
+        if !valid_install_name(name) || source.chars().any(char::is_control) {
+            return Err("Invalid resource name or source".into());
+        }
+        self.desktop_settings_section("settings-resource-catalog", window, cx)?;
+        self.resource_tab = Some(tab);
+        self.set_portal_mode(false, cx);
+        self.begin_resource_install(kind, window, cx);
+        let form = self
+            .resource_settings
+            .install_form
+            .as_mut()
+            .ok_or("Installation form unavailable")?;
+        form.values = [
+            name.into(),
+            source.into(),
+            version.unwrap_or_default().into(),
+        ];
+        self.resource_search.buffer.replace(None, name);
+        cx.notify();
+        Ok(serde_json::json!({"status":"awaiting_trust","name":name}))
+    }
+    pub(in crate::shell) fn desktop_resource_change(
+        &mut self,
+        operation: &str,
+        reference: &str,
+        kind: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<serde_json::Value, String> {
+        let tab = match kind {
+            "extension" => ResourceTab::Extensions,
+            "package" => ResourceTab::Packages,
+            "skill" => ResourceTab::Skills,
+            _ => return Err("Use an installed extension, package, or skill reference".into()),
+        };
+        let action = match operation {
+            "update" => Action::Update,
+            "reinstall" => Action::Reinstall,
+            "copy" => Action::Copy,
+            "remove" => Action::Remove,
+            _ => return Err("Unknown resource operation".into()),
+        };
+        self.desktop_settings_section("settings-resource-catalog", window, cx)?;
+        self.resource_tab = Some(tab);
+        let Some(catalog) = &self.resource_settings.catalog else {
+            self.read_resource_catalog(cx);
+            return Ok(serde_json::json!({"status":"loading","retry":true}));
+        };
+        let resource = catalog
+            .as_ref()
+            .map_err(|_| "Cannot read resource catalog")?
+            .resources
+            .iter()
+            .find(|r| r.reference == reference && tab.includes_installed(r))
+            .ok_or("Unknown installed resource reference")?
+            .clone();
+        self.set_portal_mode(false, cx);
+        self.begin_resource_change(resource, action, window, cx);
+        if self.resource_settings.install_form.is_none() {
+            return Err("Resource action unavailable".into());
+        }
+        Ok(serde_json::json!({"status":"awaiting_confirmation","operation":operation}))
+    }
+
     fn begin_resource_install(
         &mut self,
         kind: NativeKind,
@@ -631,7 +715,7 @@ impl Shell {
         true
     }
 
-    pub(super) fn resource_install_in_progress(&self) -> bool {
+    pub(in crate::shell) fn resource_install_in_progress(&self) -> bool {
         !self.resource_settings.install.pending.is_empty() || self.plugin_install_pending()
     }
 

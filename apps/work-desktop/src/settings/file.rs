@@ -177,7 +177,7 @@ fn parse(bytes: Option<&[u8]>) -> io::Result<Value> {
     Ok(value)
 }
 
-fn validate(value: &Value) -> io::Result<()> {
+pub(super) fn validate(value: &Value) -> io::Result<()> {
     let object = value
         .as_object()
         .ok_or_else(|| invalid("设置文件必须是 JSON 对象。"))?;

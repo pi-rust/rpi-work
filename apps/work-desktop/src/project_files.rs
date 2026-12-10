@@ -34,7 +34,7 @@ const DEFAULT_FILE_TREE_WIDTH: f32 = 152.0;
 const MIN_FILE_TREE_WIDTH: f32 = 120.0;
 const MIN_SOURCE_PANE_WIDTH: f32 = 240.0;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Tab {
     #[default]
     Files,
@@ -498,6 +498,29 @@ impl Shell {
         self.read_project(Some(Route::Source(path.to_owned())), cx);
     }
 
+    pub(super) fn desktop_documents(
+        &mut self,
+        action: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<serde_json::Value, String> {
+        let project = self
+            .project
+            .and_then(|i| self.snapshot.projects.get(i))
+            .ok_or("No current project")?;
+        let tabs = self.files.source_tabs.get(&project.id);
+        if action == "files.tabs" {
+            return Ok(
+                serde_json::json!({"paths":tabs.map_or(&[][..],|t|t.paths.as_slice()),"active":tabs.and_then(|t|t.active.as_ref())}),
+            );
+        }
+        let id = self.active_document_id().ok_or("No active source file")?;
+        if action == "files.close" {
+            self.close_source_tabs(&id, CloseSourceTabs::Current, window, cx);
+            return Ok(serde_json::json!({"status":"close_requested","path":id.path}));
+        }
+        self.desktop_save_document(&id, cx)
+    }
     fn close_source_tabs(
         &mut self,
         target: &DocumentId,

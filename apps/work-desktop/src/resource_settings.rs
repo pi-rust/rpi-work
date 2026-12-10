@@ -57,6 +57,7 @@ pub(super) struct Panel {
     detail: Option<Detail>,
     scroll: ScrollHandle,
     more_actions: bool,
+    desktop_tools_expanded: bool,
     installed_page: (String, usize),
     install_form: Option<install::Form>,
     uninstall_return: Option<install::Form>,
@@ -662,6 +663,14 @@ impl Shell {
             })
     }
 
+    fn show_builtin_tools(&self, tab: ResourceTab) -> bool {
+        tab == ResourceTab::Extensions
+            && !self.portal_open()
+            && self.node.as_ref().is_some_and(crate::data::Node::is_local)
+            && "desktop-tools desktop-docs 桌面工具 内置"
+                .contains(&self.resource_search.buffer.text.trim().to_lowercase())
+    }
+
     fn resource_page_body(
         &self,
         tab: ResourceTab,
@@ -687,17 +696,49 @@ impl Shell {
         let Some(kind) = tab.kind() else {
             return body.child(self.plugin_page(cx));
         };
-        body.children(self.resource_batch_notice(tab))
-            .children(self.resource_install_notice(Some(kind)))
-            .children(self.portal_install_notice(cx))
-            .child(if self.portal_open() {
-                self.portal_catalog(width, cx)
-            } else {
-                self.resource_page_content(tab, width < 640.0, cx)
-            })
-            .when(self.node.is_some() && !self.portal_open(), |body| {
-                body.child(self.resource_more_actions(kind, cx))
-            })
+        let show_builtin = self.show_builtin_tools(tab);
+        body.when(show_builtin, |body| {
+            let expanded = self.resource_settings.desktop_tools_expanded;
+            body.child(
+                div()
+                    .mb_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        self.button("builtin-desktop-tools", "desktop-tools")
+                            .gap_2()
+                            .tab_index(0)
+                            .child(self.text(self.tr("桌面内置", "Built in"), 12.0, palette.muted))
+                            .child(icon(
+                                if expanded {
+                                    "chevron-down"
+                                } else {
+                                    "chevron-right"
+                                },
+                                12.0,
+                                palette.muted,
+                            ))
+                            .on_click(cx.listener(|shell, _, _, cx| {
+                                shell.resource_settings.desktop_tools_expanded =
+                                    !shell.resource_settings.desktop_tools_expanded;
+                                cx.notify();
+                            })),
+                    )
+                    .when(expanded, |row| row.child(self.desktop_tools_directory())),
+            )
+        })
+        .children(self.resource_batch_notice(tab))
+        .children(self.resource_install_notice(Some(kind)))
+        .children(self.portal_install_notice(cx))
+        .child(if self.portal_open() {
+            self.portal_catalog(width, cx)
+        } else {
+            self.resource_page_content(tab, width < 640.0, cx)
+        })
+        .when(self.node.is_some() && !self.portal_open(), |body| {
+            body.child(self.resource_more_actions(kind, cx))
+        })
     }
 
     fn resource_more_actions(&self, kind: NativeKind, cx: &mut Context<Self>) -> Div {
@@ -983,6 +1024,9 @@ impl Shell {
             })
             .or_else(|| visible.clone().next());
         let Some(selected) = selected else {
+            if self.show_builtin_tools(tab) {
+                return div();
+            }
             let message = if query.is_empty() {
                 "节点未报告此类型的已安装资源。"
             } else {

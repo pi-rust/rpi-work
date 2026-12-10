@@ -312,6 +312,7 @@ fn run(prefs: &Preferences, runtime: &Path, args: &[OsString], extension: &Path)
         fs::metadata(runtime)?.modified()?,
         exact,
         short_hash(&library),
+        (!exact).then_some(extension.parent()),
         std::env::var_os(EXTENSION_DIRS).map(|value| value.as_encoded_bytes().to_vec()),
     ))?;
     let name = format!("{AREA_PREFIX}{}", short_hash(&key));
@@ -360,6 +361,13 @@ fn run(prefs: &Preferences, runtime: &Path, args: &[OsString], extension: &Path)
             profile(&home, &name, &policy, true)?;
             let mut command = Command::new(std::env::current_exe()?);
             configure_client(&mut command);
+            command.env_remove(desktop_tools_protocol::ENV);
+            if !exact && let Some(parent) = extension.parent() {
+                command.env(
+                    desktop_tools_protocol::ENV,
+                    parent.join(desktop_tools_protocol::DIRECTORY),
+                );
+            }
             let mut supervisor = command
                 .arg(super::SUPERVISOR)
                 .arg(runtime)

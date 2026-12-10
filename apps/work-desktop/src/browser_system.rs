@@ -42,6 +42,24 @@ impl Surface {
         }
     }
 
+    pub(super) fn history(&self, forward: bool) -> bool {
+        self.state.borrow().native.as_ref().is_some_and(|native| {
+            let web = &native.view;
+            if forward {
+                web.can_go_forward().unwrap_or(false) && web.go_forward().is_ok()
+            } else {
+                web.can_go_back().unwrap_or(false) && web.go_back().is_ok()
+            }
+        })
+    }
+    pub(super) fn reload(&self) -> bool {
+        self.state
+            .borrow()
+            .native
+            .as_ref()
+            .is_some_and(|native| native.view.reload().is_ok())
+    }
+
     pub(super) fn navigate(&self, url: String) {
         let mut state = self.state.borrow_mut();
         state.url = Some(url);

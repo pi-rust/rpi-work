@@ -1,6 +1,6 @@
 # Keep desktop builds and release packaging in a standalone Cargo workspace.
 [workspace]
-members = ["agent-extension"]
+members = ["agent-extension", "desktop-tools-protocol"]
 
 [package]
 name = "work-desktop"
@@ -44,6 +44,8 @@ wry = { version = "0.58.2", default-features = false, features = ["os-webview"] 
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }
 
 [dependencies]
+desktop-tools-protocol = { path = "desktop-tools-protocol" }
+notify = "7"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 futures-util = "0.3"

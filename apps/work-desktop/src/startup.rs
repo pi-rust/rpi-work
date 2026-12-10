@@ -313,6 +313,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.listen_desktop_tools(&owner, window, cx);
         let mut updates = owner.subscribe();
         let initial = updates.borrow_and_update().phase;
         let monitor = cx.spawn_in(window, async move |this, cx| {
@@ -384,7 +385,7 @@ impl Shell {
         let read = cx.background_executor().spawn(async { Node::local() });
         cx.spawn_in(window, async move |this, cx| {
             let result = read.await;
-            let _ = cx.update(|_, cx| {
+            let _ = cx.update(|window, cx| {
                 this.update(cx, |shell, cx| {
                     let Some(recovery) = shell.local_recovery.as_mut().filter(|recovery| {
                         recovery.state == RecoveryState::Restarting
@@ -395,7 +396,9 @@ impl Shell {
                     match result {
                         Ok((_snapshot, node)) => {
                             recovery.state = RecoveryState::Online;
+                            let owner = recovery.owner.clone();
                             shell.node = Some(node);
+                            shell.listen_desktop_tools(&owner, window, cx);
                             shell.rebind_session(cx);
                             shell.read_agent_backends(cx);
                             if shell.collaboration_settings_open() {

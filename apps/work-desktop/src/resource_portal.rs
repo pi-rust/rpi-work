@@ -806,6 +806,99 @@ impl Shell {
         })
     }
 
+    pub(in crate::shell) fn desktop_resources(
+        &mut self,
+        action: &str,
+        kind: &str,
+        name: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<serde_json::Value, String> {
+        let tab = match kind {
+            "extension" => ResourceTab::Extensions,
+            "package" => ResourceTab::Packages,
+            "skill" => ResourceTab::Skills,
+            "plugin" => ResourceTab::Plugins,
+            _ => return Err("Unknown resource kind".into()),
+        };
+        self.desktop_settings_section("settings-resource-catalog", window, cx)?;
+        if tab == ResourceTab::Plugins {
+            self.resource_tab = Some(tab);
+            return self.desktop_plugin_action(action, name, cx);
+        }
+        let online = action != "resources.list";
+        if self.resource_tab != Some(tab) || self.portal_open() != online {
+            self.resource_tab = Some(tab);
+            self.set_portal_mode(online, cx);
+        }
+        if action == "resources.list" {
+            let bundled: &[&str] = if tab == ResourceTab::Extensions {
+                &["desktop-tools"]
+            } else {
+                &[]
+            };
+            let Some(catalog) = &self.resource_settings.catalog else {
+                self.read_resource_catalog(cx);
+                return Ok(serde_json::json!({"status":"loading", "bundled":bundled}));
+            };
+            let list = catalog
+                .as_ref()
+                .map_err(|_| "Could not read resource catalog")?;
+            return Ok(
+                serde_json::json!({"bundled":bundled,"resources":list.resources.iter().filter(|r|tab.includes_installed(r)).map(|r|serde_json::json!({"name":r.name,"reference":r.reference,"scope":r.scope,"installed":r.facts["installed"]})).collect::<Vec<_>>()}),
+            );
+        }
+        if action == "resources.refresh" {
+            self.refresh_portal_catalog(cx);
+            return Ok(serde_json::json!({"status":"refresh_requested"}));
+        }
+        if self.resource_settings.resource_offers.is_none()
+            && self.resource_settings.offer_read.is_none()
+        {
+            self.read_resource_offers(cx);
+        }
+        let offers = self.resource_settings.resource_offers.as_deref();
+        let page = self
+            .resource_settings
+            .portal
+            .catalog
+            .as_ref()
+            .and_then(|v| v.as_ref().ok());
+        let entries = offers
+            .into_iter()
+            .flatten()
+            .chain(page.into_iter().flat_map(|p| p.items.iter()))
+            .filter(|e| Some(e.kind.as_str()) == tab.portal_kind());
+        if action == "resources.search" {
+            let mut seen = std::collections::HashSet::new();
+            let query = name.unwrap_or_default().to_lowercase();
+            let results: Vec<_> = entries
+                .filter(|e| e.name.to_lowercase().contains(&query) && seen.insert(&e.name))
+                .map(|e| serde_json::json!({"name":e.name,"version":e.version,"kind":e.kind}))
+                .collect();
+            return Ok(
+                serde_json::json!({"resources":results,"loading":self.resource_settings.offer_read.is_some()||self.portal_read_pending()}),
+            );
+        }
+        let name = name.ok_or("Missing resource name")?;
+        let entry = entries
+            .into_iter()
+            .find(|entry| entry.name == name)
+            .cloned();
+        let Some(entry) = entry else {
+            if self.resource_settings.offer_read.is_some() || self.portal_read_pending() {
+                return Ok(serde_json::json!({"status":"loading","retry":true}));
+            }
+            return Err("Resource not found in the official catalog".into());
+        };
+        self.review_portal(entry, false, window, cx);
+        if self.resource_settings.portal.form.is_none() {
+            return Err(
+                "This resource cannot be installed from the current project or platform".into(),
+            );
+        }
+        Ok(serde_json::json!({"status":"awaiting_trust","name":name}))
+    }
     fn review_portal(
         &mut self,
         entry: PortalPackage,
