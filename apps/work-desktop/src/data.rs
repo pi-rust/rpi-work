@@ -1821,6 +1821,7 @@ async fn replay_settlement(
         if seq > after
             && seq <= through
             && event.event_type == "agent_settled"
+            && event.data.get("lane").is_none_or(|lane| lane == "main")
             && expected.is_none_or(|value| *value == event.data)
         {
             return Ok(true);
@@ -1905,6 +1906,7 @@ pub struct SessionFrame {
     pub history: Arc<Vec<Value>>,
     pub message_page: MessagePageInfo,
     pub projection: RunProjection,
+    pub(super) settlement: Option<Arc<work_client::SessionSettlement>>,
     pub access: Option<SessionAccess>,
     pub dialogs: Vec<PendingDialog>,
     pub pending_resume: bool,
@@ -1964,6 +1966,7 @@ impl SessionFrame {
             history: connection.shared_messages(),
             message_page: connection.message_page_info().clone(),
             projection: connection.projection().display_snapshot(),
+            settlement: connection.latest_settlement(),
             access: access.cloned(),
             dialogs: connection.pending_dialogs().to_vec(),
             pending_resume: connection.pending_resume(),
@@ -2267,6 +2270,7 @@ mod tests {
             session_id: "session".into(),
             history: Default::default(),
             message_page: Default::default(),
+            settlement: None,
             projection,
             access: None,
             dialogs: Vec::new(),

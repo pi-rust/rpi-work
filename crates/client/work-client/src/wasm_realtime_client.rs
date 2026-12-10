@@ -315,6 +315,12 @@ pub(crate) async fn command<T: DeserializeOwned>(
             ServerFrame::Result { value, .. } => {
                 serde_json::from_value(value).map_err(ClientError::Json)
             }
+            ServerFrame::Error { error, .. } if error.is_query_result_too_large() => {
+                Err(ClientError::Api {
+                    status: reqwest::StatusCode::PAYLOAD_TOO_LARGE,
+                    message: error.message,
+                })
+            }
             ServerFrame::Error { error, .. } => Err(realtime_error(error.code)),
             _ => Err(unavailable()),
         };

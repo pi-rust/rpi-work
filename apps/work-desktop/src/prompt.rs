@@ -1,5 +1,7 @@
 use rpi_extcore::prompt::{PromptBlock, PromptContent};
 use serde_json::Value;
+use std::sync::Arc;
+use work_client::SessionSettlement;
 use work_core::api::realtime::OperationRef;
 use work_core::{ConnectionState, RunPhase, RunProjection, SettlementOutcome};
 use work_viewmodel::{diff_view::DraftFeedback, session_controls::PendingRequests};
@@ -59,6 +61,7 @@ pub(crate) struct SubmittedDraft {
 struct Submission {
     kind: &'static str,
     after: Option<u64>,
+    previous_settlement: Option<Arc<SessionSettlement>>,
     stage: Stage,
     draft: Option<SubmittedDraft>,
     saw_activity: bool,
@@ -270,7 +273,13 @@ impl Draft {
         self.message_parts().collect::<Vec<_>>().join("\n\n")
     }
 
-    pub fn begin(&mut self, include_draft: bool, kind: &'static str, after: Option<u64>) {
+    pub fn begin(
+        &mut self,
+        include_draft: bool,
+        kind: &'static str,
+        after: Option<u64>,
+        previous_settlement: Option<Arc<SessionSettlement>>,
+    ) {
         self.notice = None;
         if include_draft {
             self.attachment_notice = None;
@@ -278,6 +287,7 @@ impl Draft {
         self.request = Some(Submission {
             kind,
             after,
+            previous_settlement,
             stage: Stage::Sending,
             draft: include_draft.then(|| self.submitted()),
             saw_activity: false,
@@ -380,12 +390,18 @@ impl Draft {
         }
     }
 
-    pub fn observe(&mut self, event: &str, run: &RunProjection) -> Option<(u64, u64)> {
+    pub fn observe(
+        &mut self,
+        event: &str,
+        run: &RunProjection,
+        settlement: Option<&SessionSettlement>,
+    ) -> Option<(u64, u64)> {
         let request = self.request.as_mut()?;
         if request.settled || run.connection != ConnectionState::Online {
             return None;
         }
-        let terminal = matches!(run.phase, RunPhase::Settled(_));
+        let terminal =
+            matches!(run.phase, RunPhase::Settled(_)) && run.compaction_active != Some(true);
         // Native /compact can settle without an assistant message or agent_start.
         let compact_settled = request.kind == "compact"
             && event == "agent_settled"
@@ -398,7 +414,22 @@ impl Draft {
                 .after
                 .zip(run.cursor)
                 .filter(|(after, through)| through > after);
-            if !request.saw_activity
+            if event != "agent_settled" && request.after.is_some() {
+                let (after, through) = gap?;
+                match settlement.and_then(|current| {
+                    new_settlement(
+                        current,
+                        request.previous_settlement.as_deref(),
+                        after,
+                        through,
+                    )
+                }) {
+                    Some(false) => return None,
+                    Some(true) => {}
+                    // Older hosts may report identical settlements without an ID.
+                    None => return gap,
+                }
+            } else if !request.saw_activity
                 && !compact_settled
                 && !(event == "agent_settled" && gap.is_some())
             {
@@ -415,6 +446,46 @@ impl Draft {
         }
         None
     }
+}
+
+fn new_settlement(
+    current: &SessionSettlement,
+    previous: Option<&SessionSettlement>,
+    after: u64,
+    through: u64,
+) -> Option<bool> {
+    if let Some(seq) = current.seq {
+        return Some(after < seq && seq <= through);
+    }
+    let Some(previous) = previous else {
+        // A non-empty cursor can also lack a usable baseline on an older host.
+        return (after == 0
+            && (current.run_id.is_some()
+                || current.execution_id.is_some()
+                || current.request_id.is_some()))
+        .then_some(true);
+    };
+    let mut comparable = [
+        previous
+            .run_id
+            .as_ref()
+            .zip(current.run_id.as_ref())
+            .map(|(a, b)| a != b),
+        previous
+            .execution_id
+            .as_ref()
+            .zip(current.execution_id.as_ref())
+            .map(|(a, b)| a != b),
+        previous
+            .request_id
+            .as_ref()
+            .zip(current.request_id.as_ref())
+            .map(|(a, b)| a != b),
+    ]
+    .into_iter()
+    .flatten();
+    let changed = comparable.next()?;
+    comparable.all(|other| changed == other).then_some(changed)
 }
 
 #[cfg(test)]
@@ -444,8 +515,8 @@ mod tests {
     fn manual_compaction_can_settle_without_streamed_activity() {
         for outcome in [SettlementOutcome::Compacted, SettlementOutcome::Declined] {
             let mut draft = Draft::default();
-            draft.begin(false, "compact", None);
-            draft.observe("agent_settled", &run(RunPhase::Settled(outcome)));
+            draft.begin(false, "compact", None, None);
+            draft.observe("agent_settled", &run(RunPhase::Settled(outcome)), None);
             draft.accept();
             assert!(draft.request_kind().is_none());
         }
@@ -455,13 +526,13 @@ mod tests {
     fn acceptance_requires_new_activity_and_settlement() {
         let mut draft = Draft::default();
         draft.input.replace(None, "hello");
-        draft.begin(true, "prompt", None);
+        draft.begin(true, "prompt", None, None);
         draft.accept();
-        draft.observe("", &run(RunPhase::Accepted));
-        draft.observe("connection_online", &run(COMPLETED));
+        draft.observe("", &run(RunPhase::Accepted), None);
+        draft.observe("connection_online", &run(COMPLETED), None);
         assert!(draft.pending().awaiting_reply);
-        draft.observe("agent_start", &run(RunPhase::Accepted));
-        draft.observe("agent_settled", &run(COMPLETED));
+        draft.observe("agent_start", &run(RunPhase::Accepted), None);
+        draft.observe("agent_settled", &run(COMPLETED), None);
         assert!(!draft.pending().awaiting_reply);
         assert!(draft.input.text.is_empty());
     }
@@ -470,16 +541,19 @@ mod tests {
     fn recovering_a_missed_settlement_still_requires_the_original_acknowledgement() {
         let mut draft = Draft::default();
         draft.input.replace(None, "keep this message");
-        draft.begin(true, "prompt", Some(8));
+        draft.begin(true, "prompt", Some(8), None);
         draft.unknown(None);
         let mut run = RunProjection::new("session");
         run.phase = COMPLETED;
         run.cursor = Some(8);
-        assert_eq!(draft.observe("connection_online", &run), None);
+        assert_eq!(draft.observe("connection_online", &run, None), None);
         run.cursor = Some(15);
-        assert_eq!(draft.observe("connection_online", &run), Some((8, 15)));
+        assert_eq!(
+            draft.observe("connection_online", &run, None),
+            Some((8, 15))
+        );
         draft.confirm_settlement(Some(4));
-        assert!(draft.observe("", &run).is_some());
+        assert!(draft.observe("", &run, None).is_some());
         draft.confirm_settlement(Some(8));
         assert!(draft.pending().uncertain);
         assert_eq!(draft.input.text, "keep this message");
@@ -487,13 +561,149 @@ mod tests {
         assert!(!draft.pending().awaiting_reply);
         assert!(draft.input.text.is_empty());
 
-        draft.begin(true, "prompt", Some(15));
+        draft.begin(true, "prompt", Some(15), None);
         draft.accept();
         draft.confirm_settlement(Some(8));
         assert!(draft.pending().awaiting_reply);
         run.cursor = Some(16);
-        assert_eq!(draft.observe("agent_settled", &run), None);
+        assert_eq!(draft.observe("agent_settled", &run, None), None);
         assert!(!draft.pending().awaiting_reply);
+    }
+
+    fn native_settlement(id: &str) -> SessionSettlement {
+        SessionSettlement {
+            run_id: Some(format!("run-{id}")),
+            execution_id: Some(format!("execution-{id}")),
+            request_id: Some(Value::String(format!("native-{id}"))),
+            seq: None,
+        }
+    }
+
+    #[test]
+    fn recovered_auto_compacted_prompt_finishes_without_replaying_its_event_history() {
+        let previous = Arc::new(native_settlement("previous"));
+        let current = native_settlement("current");
+        let mut draft = Draft::default();
+        draft.begin(true, "prompt", Some(16), Some(previous.clone()));
+        draft.accept();
+        let mut frame = run(RunPhase::Accepted);
+        frame.cursor = Some(19);
+        assert_eq!(
+            draft.observe("connection_online", &frame, Some(&previous)),
+            None
+        );
+        assert!(draft.pending().awaiting_reply);
+        frame.phase = COMPLETED;
+        assert_eq!(
+            draft.observe("connection_online", &frame, Some(&previous)),
+            None
+        );
+        assert!(draft.pending().awaiting_reply);
+        frame.cursor = Some(700);
+        frame.compaction_active = Some(true);
+        assert_eq!(
+            draft.observe("connection_online", &frame, Some(&current)),
+            None
+        );
+        assert!(draft.pending().awaiting_reply);
+        frame.compaction_active = None;
+        frame.connection = ConnectionState::Reconnecting;
+        assert_eq!(
+            draft.observe("connection_online", &frame, Some(&current)),
+            None
+        );
+        assert!(draft.pending().awaiting_reply);
+        frame.connection = ConnectionState::Online;
+        assert_eq!(
+            draft.observe("connection_online", &frame, Some(&current)),
+            None
+        );
+        assert!(draft.request.is_none());
+    }
+
+    #[test]
+    fn recovered_native_settlement_keeps_the_draft_until_the_work_receipt_is_known() {
+        let mut draft = Draft::default();
+        draft.input.replace(None, "recover my prompt");
+        draft.begin(true, "prompt", Some(0), None);
+        let receipt = OperationRef {
+            owner_epoch: "node".into(),
+            operation_id: "work-outer-id".into(),
+        };
+        draft.unknown(Some(receipt.clone()));
+        let mut frame = run(COMPLETED);
+        frame.cursor = Some(16);
+        assert_eq!(
+            draft.observe("", &frame, Some(&native_settlement("inner-id"))),
+            None
+        );
+        assert_eq!(draft.receipt(), Some(&receipt));
+        assert!(draft.pending().uncertain);
+        assert_eq!(draft.input.text, "recover my prompt");
+        draft.accept();
+        assert!(draft.request.is_none());
+        assert!(draft.input.text.is_empty());
+    }
+
+    #[test]
+    fn settlement_sequences_are_authoritative_and_ambiguous_identities_require_replay() {
+        let previous = Arc::new(native_settlement("previous"));
+        let mut draft = Draft::default();
+        draft.begin(true, "prompt", Some(16), Some(previous.clone()));
+        draft.accept();
+        let mut frame = run(COMPLETED);
+        frame.cursor = Some(32);
+        let mut missing_baseline = Draft::default();
+        missing_baseline.begin(true, "prompt", Some(16), None);
+        missing_baseline.accept();
+        assert_eq!(
+            missing_baseline.observe("connection_online", &frame, Some(&previous)),
+            Some((16, 32))
+        );
+        assert!(missing_baseline.pending().awaiting_reply);
+        let mut anonymous = SessionSettlement {
+            seq: None,
+            run_id: None,
+            execution_id: None,
+            request_id: None,
+        };
+        assert_eq!(
+            draft.observe("connection_online", &frame, Some(&anonymous)),
+            Some((16, 32))
+        );
+        // An older host can put a non-settlement in latestSettlement. Even
+        // seeing agent_start before disconnecting cannot authenticate that record.
+        draft.observe("agent_start", &run(RunPhase::Accepted), None);
+        assert_eq!(
+            draft.observe("connection_online", &frame, None),
+            Some((16, 32))
+        );
+        assert!(draft.pending().awaiting_reply);
+        let mut conflicting = native_settlement("different");
+        conflicting.execution_id = previous.execution_id.clone();
+        assert_eq!(
+            draft.observe("connection_online", &frame, Some(&conflicting)),
+            Some((16, 32))
+        );
+        conflicting.seq = Some(5);
+        assert_eq!(
+            draft.observe("connection_online", &frame, Some(&conflicting)),
+            None
+        );
+        assert!(draft.pending().awaiting_reply);
+        anonymous.seq = Some(33);
+        assert_eq!(
+            draft.observe("connection_online", &frame, Some(&anonymous)),
+            None
+        );
+        assert!(draft.pending().awaiting_reply);
+        let mut reused = native_settlement("previous");
+        reused.seq = Some(32);
+        assert_eq!(
+            draft.observe("connection_online", &frame, Some(&reused)),
+            None
+        );
+        assert!(draft.request.is_none());
     }
 
     #[test]
@@ -506,10 +716,10 @@ mod tests {
         let mut draft = Draft::default();
         assert!(draft.add_feedback(feedback("first")));
         assert!(draft.can_send());
-        draft.begin(false, "prompt", None);
+        draft.begin(false, "prompt", None, None);
         draft.accept();
         assert_eq!(draft.feedback.len(), 1);
-        draft.begin(true, "prompt", None);
+        draft.begin(true, "prompt", None, None);
         assert!(draft.add_feedback(feedback("later")));
         draft.accept();
         assert_eq!(draft.feedback.len(), 1);
@@ -527,7 +737,7 @@ mod tests {
             draft.message(),
             "请检查\n\n引用项目文件 · \"src/my file.rs\""
         );
-        draft.begin(true, "prompt", None);
+        draft.begin(true, "prompt", None, None);
         assert!(draft.add_file_reference("src/second.rs"));
         draft.accept();
         assert_eq!(draft.input.text, "");
@@ -543,7 +753,7 @@ mod tests {
         let mut draft = Draft::default();
         draft.add_attachments(vec![item("first")]);
         assert!(draft.can_send());
-        draft.begin(true, "prompt", None);
+        draft.begin(true, "prompt", None, None);
         draft.add_attachments(vec![item("later")]);
         draft.unknown(None);
         assert_eq!(draft.attachments.len(), 2);
@@ -573,10 +783,10 @@ mod tests {
     fn late_acceptance_preserves_edits_and_observed_settlement() {
         let mut draft = Draft::default();
         draft.input.replace(None, "hello");
-        draft.begin(true, "prompt", None);
+        draft.begin(true, "prompt", None, None);
         draft.input.replace(None, " again");
-        draft.observe("agent_start", &run(RunPhase::Accepted));
-        draft.observe("connection_online", &run(COMPLETED));
+        draft.observe("agent_start", &run(RunPhase::Accepted), None);
+        draft.observe("connection_online", &run(COMPLETED), None);
         draft.unknown(None);
         assert!(draft.pending().uncertain);
         draft.accept();

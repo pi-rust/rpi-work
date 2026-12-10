@@ -1757,7 +1757,7 @@ mod tests {
     fn marking_existing_text_protects_it_from_a_late_acknowledgement() {
         let mut draft = crate::prompt::Draft::default();
         draft.input.replace(None, "中文");
-        draft.begin(true, "prompt", None);
+        draft.begin(true, "prompt", None, None);
         draft.input.compose(Some(0..2), "中文", None);
         draft.accept();
         assert_eq!(draft.input.text, "中文");

@@ -763,6 +763,7 @@ mod tests {
             session_id: "session".into(),
             history: Default::default(),
             message_page: Default::default(),
+            settlement: None,
             projection: RunProjection::new("session"),
             access: None,
             dialogs: Vec::new(),

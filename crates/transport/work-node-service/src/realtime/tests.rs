@@ -72,6 +72,49 @@ fn node_byte_budget_is_shared_and_failed_acquisition_rolls_back_local_charge() {
     assert_eq!(node.available_permits(), 8);
 }
 
+#[test]
+fn oversized_history_reply_and_event_leave_the_connection_available() {
+    let (out, mut rx) = outbox(Arc::new(Semaphore::new(NODE_OUTBOX_BYTES)));
+    let body = serde_json::Value::String("x".repeat(MAX_MESSAGE_BYTES));
+    out.frame(&ServerFrame::Result {
+        version: VERSION,
+        request_id: "history".into(),
+        value: body.clone(),
+    });
+    assert_eq!(*out.close.borrow(), None);
+    let Message::Text(reply) = rx.try_recv().unwrap().message else {
+        panic!("expected query error");
+    };
+    assert!(matches!(
+        ServerFrame::decode_text(&reply).unwrap(),
+        ServerFrame::Error {request_id: Some(id), error, ..}
+            if id == "history" && error.is_query_result_too_large()
+    ));
+    assert!(!out.frame(&ServerFrame::Events {
+        version: VERSION,
+        session_id: "chat".into(),
+        subscription_id: "live".into(),
+        events: vec![WireEvent {
+            id: Some("8".into()),
+            seq: Some(8),
+            event_type: "message_end".into(),
+            data: body,
+        }],
+    }));
+    let Message::Text(notice) = rx.try_recv().unwrap().message else {
+        panic!("expected resync notice");
+    };
+    assert!(matches!(
+        ServerFrame::decode_text(&notice).unwrap(),
+        ServerFrame::Events {session_id, subscription_id, events, ..}
+            if session_id == "chat" && subscription_id == "live"
+                && events.len() == 1 && events[0].event_type == "resync_required"
+                && events[0].seq.is_none()
+    ));
+    assert!(out.message(Message::Ping(Vec::new().into())));
+    assert_eq!(*out.close.borrow(), None);
+}
+
 #[tokio::test]
 async fn natural_source_end_sends_resync_after_ack_not_fake_settlement() {
     let (out, mut rx) = outbox(Arc::new(Semaphore::new(NODE_OUTBOX_BYTES)));

@@ -920,6 +920,7 @@ mod tests {
                 has_more: true,
                 ..Default::default()
             },
+            settlement: None,
             projection: work_core::RunProjection::new("test"),
             access: None,
             dialogs: vec![],
@@ -973,6 +974,7 @@ mod tests {
             session_id: "session".into(),
             history: Default::default(),
             message_page: Default::default(),
+            settlement: None,
             projection,
             access: None,
             dialogs: vec![],

@@ -1280,7 +1280,8 @@ impl Shell {
         }
         self.queue.observe(index, &frame);
         let draft = self.drafts.entry(DraftKey::Session(index)).or_default();
-        if let Some((after, through)) = draft.observe(&frame.event, &frame.projection)
+        if let Some((after, through)) =
+            draft.observe(&frame.event, &frame.projection, frame.settlement.as_deref())
             && let Some(node) = &self.node
         {
             let read = node.confirm_prompt_settlement(frame.session_id.clone(), after, through);
@@ -1585,7 +1586,12 @@ impl Shell {
         if kind == "prompt" && self.rows.is_empty() {
             self.reading.show_start(&self.transcript_scroll);
         }
-        draft.begin(include_draft, kind, frame.projection.cursor);
+        draft.begin(
+            include_draft,
+            kind,
+            frame.projection.cursor,
+            frame.settlement.clone(),
+        );
         if include_draft && let Some(storage) = &mut self.draft_storage {
             storage.persist(key, &self.drafts, &self.queue);
         }

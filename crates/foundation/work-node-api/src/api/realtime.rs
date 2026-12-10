@@ -52,6 +52,24 @@ pub struct RealtimeError {
     pub message: String,
 }
 
+impl RealtimeError {
+    // V1 peers strictly decode the error-code enum. Keep the size-specific
+    // response recognizable without changing the existing wire vocabulary.
+    const QUERY_RESULT_TOO_LARGE: &str = "Session query result exceeds the realtime message limit";
+
+    pub fn query_result_too_large() -> Self {
+        Self {
+            code: RealtimeErrorCode::LimitExceeded,
+            message: Self::QUERY_RESULT_TOO_LARGE.into(),
+        }
+    }
+
+    pub fn is_query_result_too_large(&self) -> bool {
+        self.code == RealtimeErrorCode::LimitExceeded
+            && self.message == Self::QUERY_RESULT_TOO_LARGE
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum RealtimeErrorCode {

@@ -186,9 +186,26 @@ impl Outbox {
         });
     }
     fn frame(&self, frame: &ServerFrame) -> bool {
-        let Ok(text) = frame.encode_text() else {
-            self.close((1013, "resync required"));
-            return false;
+        let text = match frame.encode_text() {
+            Ok(text) => text,
+            Err(error) => {
+                // A single oversized result or event can recur on every
+                // reconnect to a long conversation. Fence only its reader.
+                match frame {
+                    ServerFrame::Result { request_id, .. } if error.code == Code::LimitExceeded => {
+                        self.error(request_id.clone(), RealtimeError::query_result_too_large());
+                    }
+                    ServerFrame::Events {
+                        session_id,
+                        subscription_id,
+                        ..
+                    } if error.code == Code::LimitExceeded => {
+                        resync(self, session_id, subscription_id);
+                    }
+                    _ => self.close((1013, "resync required")),
+                }
+                return false;
+            }
         };
         self.message(Message::Text(text.into()))
     }

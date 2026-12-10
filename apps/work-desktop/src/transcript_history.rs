@@ -312,6 +312,7 @@ mod tests {
                 has_more: true,
                 ..Default::default()
             },
+            settlement: None,
             projection: RunProjection::new("session"),
             access: None,
             dialogs: Vec::new(),

@@ -934,7 +934,7 @@ impl WorkspaceClient {
     pub async fn message_page(
         &self,
         session_id: &str,
-        limit: u64,
+        mut limit: u64,
         before_id: &str,
     ) -> Result<MessagePage, ClientError> {
         #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
@@ -946,13 +946,23 @@ impl WorkspaceClient {
         if before_id.trim().is_empty() || limit == 0 {
             return Err(unsupported("message_pagination", "invalid cursor or limit"));
         }
-        let data: Value = self
-            .command_data(
-                session_id,
-                "get_messages",
-                serde_json::json!({"limit": limit, "beforeId": before_id}),
-            )
-            .await?;
+        let data: Value = loop {
+            let result = self
+                .command_data(
+                    session_id,
+                    "get_messages",
+                    serde_json::json!({"limit": limit, "beforeId": before_id}),
+                )
+                .await;
+            match result {
+                Err(ClientError::Api { status, .. })
+                    if status == reqwest::StatusCode::PAYLOAD_TOO_LARGE && limit > 1 =>
+                {
+                    limit /= 2;
+                }
+                result => break result?,
+            }
+        };
         let page: MessagePage = serde_json::from_value(data)
             .map_err(|_| unsupported("message_pagination", "get_messages metadata"))?;
         page.validate_before(before_id)?;
@@ -1115,6 +1125,7 @@ impl WorkspaceClient {
             client: self.clone(),
             session_id,
             projection,
+            settlement: super::SessionSettlement::from_snapshot(&snapshot),
             stream: stream.peekable(),
             access: access.clone(),
             message_page_info,

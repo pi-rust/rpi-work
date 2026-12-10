@@ -22,7 +22,8 @@ use tokio::sync::oneshot;
 use work_client::{ClientError, WorkClient};
 use work_core::api::realtime::{
     ClientFrame, Discovery, Hello, MAX_EVENTS_PER_FRAME, OperationOutcome, OperationRef,
-    OperationStatus, RealtimeOperationKind, SUBPROTOCOL, ServerFrame, VERSION,
+    OperationStatus, RealtimeError, RealtimeErrorCode, RealtimeOperationKind, SUBPROTOCOL,
+    ServerFrame, VERSION,
 };
 
 #[derive(Clone, Copy)]
@@ -37,6 +38,7 @@ enum Mode {
     CloseExecute,
     Echo,
     EventBatch,
+    HistoryPages,
 }
 struct Peer {
     mode: Mode,
@@ -219,6 +221,15 @@ async fn serve(mut socket: WebSocket, peer: Arc<Peer>) {
             break;
         };
         match ClientFrame::decode_text(&text).unwrap() {
+            ClientFrame::Query {
+                request_id,
+                payload,
+                ..
+            } if matches!(peer.mode, Mode::HistoryPages) => {
+                let reply = history_page_reply(request_id, &payload);
+                peer.payloads.lock().unwrap().push(payload);
+                frame(&mut socket, reply).await;
+            }
             ClientFrame::Subscribe {
                 request_id,
                 session_id,
@@ -306,6 +317,63 @@ async fn serve(mut socket: WebSocket, peer: Arc<Peer>) {
             _ => break,
         }
     }
+}
+
+fn history_page_reply(request_id: String, payload: &Value) -> ServerFrame {
+    if payload["beforeId"] == "fits-once" && payload["limit"] == 1 {
+        return ServerFrame::Result {
+            version: VERSION,
+            request_id,
+            value: json!({
+                "type":"response","command":"get_messages","success":true,
+                "data":{"messages":[{"entryId":"previous","role":"user","content":"earlier"}],
+                    "total":3,"firstId":"previous","lastId":"previous",
+                    "beforeId":"fits-once","hasMore":true}
+            }),
+        };
+    }
+    ServerFrame::Error {
+        version: VERSION,
+        request_id: Some(request_id),
+        error: if payload["beforeId"] == "rate-limited" {
+            RealtimeError {
+                code: RealtimeErrorCode::LimitExceeded,
+                message: "too many requests".into(),
+            }
+        } else {
+            RealtimeError::query_result_too_large()
+        },
+    }
+}
+
+#[tokio::test]
+async fn oversized_history_pages_shrink_at_the_same_cursor_only_on_size_errors() {
+    let f = Fixture::new(Mode::HistoryPages).await;
+    let client = work_client::WorkspaceClient::Remote(f.client.clone());
+    let page = client.message_page("s", 4, "fits-once").await.unwrap();
+    assert!(page.has_more);
+    assert_eq!(page.first_id.as_deref(), Some("previous"));
+    for (cursor, expected) in [("oversized-entry", 413), ("rate-limited", 429)] {
+        let error = client.message_page("s", 4, cursor).await.unwrap_err();
+        assert!(matches!(error, ClientError::Api { status, .. } if status.as_u16() == expected));
+    }
+    let requests = f.peer.payloads.lock().unwrap().clone();
+    let expected = [
+        ("fits-once", &[4, 2, 1][..]),
+        ("oversized-entry", &[4, 2, 1]),
+        ("rate-limited", &[4]),
+    ];
+    let expected: Vec<_> = expected
+        .into_iter()
+        .flat_map(|(cursor, limits)| {
+            limits
+                .iter()
+                .map(move |limit| json!({"type":"get_messages","beforeId":cursor,"limit":limit}))
+        })
+        .collect();
+    assert_eq!(requests, expected);
+    drop(client);
+    f.finish().await;
 }
 
 #[tokio::test]

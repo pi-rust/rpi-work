@@ -1492,10 +1492,60 @@ impl SessionEvent {
     }
 }
 
+/// The last main-lane settlement observed in this session's snapshot or event stream.
+/// A snapshot can report the operation identity without its original event cursor.
+#[derive(Debug)]
+pub struct SessionSettlement {
+    pub seq: Option<u64>,
+    pub run_id: Option<String>,
+    pub execution_id: Option<String>,
+    pub request_id: Option<Value>,
+}
+
+impl SessionSettlement {
+    fn from_wire(data: &Value, seq: Option<u64>) -> Self {
+        let id = |field: &str| {
+            data[field]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        Self {
+            seq,
+            run_id: id("runId"),
+            execution_id: id("executionId"),
+            request_id: data
+                .get("requestId")
+                .filter(|v| v.is_number() || v.as_str().is_some_and(|s| !s.is_empty()))
+                .cloned(),
+        }
+    }
+
+    fn from_snapshot(snapshot: &Snapshot) -> Option<Arc<Self>> {
+        let event = snapshot.events.iter().rev().find(|item| {
+            item.event["type"] == "agent_settled"
+                && item.event.get("lane").is_none_or(|lane| lane == "main")
+        });
+        if let Some(item) = event {
+            return Some(Arc::new(Self::from_wire(&item.event, Some(item.seq))));
+        }
+        snapshot
+            .latest_settlement
+            .as_ref()
+            .filter(|data| {
+                data.is_object()
+                    && data.get("type").is_none_or(|kind| kind == "agent_settled")
+                    && data.get("lane").is_none_or(|lane| lane == "main")
+            })
+            .map(|data| Arc::new(Self::from_wire(data, None)))
+    }
+}
+
 pub struct SessionConnection {
     client: WorkspaceClient,
     session_id: String,
     projection: RunProjection,
+    settlement: Option<Arc<SessionSettlement>>,
     stream: futures_util::stream::Peekable<EventStream>,
     access: SessionAccess,
     message_page_info: MessagePageInfo,
@@ -1679,6 +1729,11 @@ impl SessionConnection {
     }
 
     #[must_use]
+    pub fn latest_settlement(&self) -> Option<Arc<SessionSettlement>> {
+        self.settlement.clone()
+    }
+
+    #[must_use]
     pub fn history_len(&self) -> usize {
         self.history_len
     }
@@ -1812,6 +1867,10 @@ impl SessionConnection {
         }
         if applied == ApplyResult::Applied && wire.event_type == "agent_settled" {
             self.pending_resume = wire.data["pendingResume"].as_bool() == Some(true);
+            if wire.data.get("lane").is_none_or(|lane| lane == "main") {
+                self.settlement =
+                    Some(Arc::new(SessionSettlement::from_wire(&wire.data, wire.seq)));
+            }
         }
         if self.access.snapshot_limit
             && matches!(wire.event_type.as_str(), "agent_start" | "agent_settled")
@@ -1889,6 +1948,7 @@ impl SessionConnection {
         }
         // Publish the new snapshot only once its subscription is ready.
         self.projection = projection;
+        self.settlement = SessionSettlement::from_snapshot(&snapshot);
         self.identity = MessageIdentity::default();
         for item in &snapshot.events {
             self.identity.annotate(&item.event, Some(item.seq));
@@ -2767,6 +2827,7 @@ mod tests {
             client: WorkspaceClient::Remote(WorkClient::new("http://127.0.0.1").unwrap()),
             session_id: "session".into(),
             projection: RunProjection::new("session"),
+            settlement: None,
             stream: stream.peekable(),
             access: SessionAccess {
                 descriptor: AgentDescriptor {
@@ -4188,6 +4249,46 @@ mod tests {
         snapshot.events.last_mut().unwrap().event =
             json!({"type":"agent_settled","requestId":"newer","pendingResume":true});
         assert!(snapshot_pending_resume(&snapshot));
+    }
+
+    #[test]
+    fn session_settlement_tracks_the_snapshot_boundary_and_newer_main_lane_events() {
+        let mut snapshot: Snapshot = serde_json::from_value(json!({
+            "sessionId":"s", "status":"ready", "lastSeq":17,
+            "latestSettlement":{"type":"agent_settled","outcome":"completed","lane":"main","runId":"first","executionId":"exec-1","requestId":"native-1"},
+            "events":[{"seq":17,"event":{"type":"agent_settled","lane":"worker","runId":"child"}}]
+        })).unwrap();
+        let boundary = SessionSettlement::from_snapshot(&snapshot).unwrap();
+        assert_eq!(boundary.seq, None);
+        assert_eq!(boundary.run_id.as_deref(), Some("first"));
+        assert_eq!(boundary.execution_id.as_deref(), Some("exec-1"));
+        assert_eq!(boundary.request_id, Some(json!("native-1")));
+        snapshot.events.push(work_core::api::SnapshotEvent {
+            seq: 18,
+            event: json!({"type":"agent_settled","outcome":"completed","runId":"second","requestId":42}),
+        });
+        snapshot.last_seq = 18;
+        let latest = SessionSettlement::from_snapshot(&snapshot).unwrap();
+        assert_eq!(latest.seq, Some(18));
+        assert_eq!(latest.run_id.as_deref(), Some("second"));
+        assert_eq!(latest.request_id, Some(json!(42)));
+    }
+
+    #[test]
+    fn nonterminal_history_records_with_a_run_id_do_not_confirm_a_prompt() {
+        let mut snapshot: Snapshot = serde_json::from_value(json!({
+            "sessionId":"s", "status":"ready", "lastSeq":19,
+            "latestSettlement":{"type":"operation_finished","runId":"history-run","outcome":"completed"}
+        })).unwrap();
+        assert!(SessionSettlement::from_snapshot(&snapshot).is_none());
+        snapshot.latest_settlement = Some(json!({"runId":"legacy-run","outcome":"completed"}));
+        assert_eq!(
+            SessionSettlement::from_snapshot(&snapshot)
+                .unwrap()
+                .run_id
+                .as_deref(),
+            Some("legacy-run")
+        );
     }
 
     #[test]
