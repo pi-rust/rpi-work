@@ -105,6 +105,8 @@ mod transcript;
 mod transcript_history;
 #[path = "transcript_search.rs"]
 mod transcript_search;
+#[path = "turn_changes.rs"]
+mod turn_changes;
 #[path = "turn_timing.rs"]
 mod turn_timing;
 #[path = "user_history.rs"]
@@ -450,6 +452,7 @@ pub struct Shell {
     run_timing: session_context::RunTiming,
     turn_timings: turn_timing::TurnTimings,
     tool_timings: tool_timing::ToolTimings,
+    turn_changes: turn_changes::Cache,
     palette: Palette,
     preferences: settings::Preferences,
     settings: settings::Panel,
@@ -614,6 +617,7 @@ impl Shell {
             run_timing: session_context::RunTiming::default(),
             turn_timings: turn_timing::TurnTimings::default(),
             tool_timings: tool_timing::ToolTimings::default(),
+            turn_changes: turn_changes::Cache::default(),
             palette: Palette::from_theme(
                 preferences.theme_definition(),
                 false,
@@ -3264,6 +3268,27 @@ impl Shell {
                 }
             }
         };
+        let run_finished = self.frame.as_ref().is_none_or(|frame| {
+            matches!(
+                frame.projection.phase,
+                RunPhase::Ready | RunPhase::Settled(_)
+            )
+        }) && self.drafts.get(&self.draft_key()).is_none_or(|draft| {
+            let pending = draft.pending();
+            !pending.submitting && !pending.awaiting_reply
+        });
+        let tail_finished = context.map_or(
+            run_finished,
+            user_history::ContextPage::ends_at_latest_message,
+        );
+        let project_root = self
+            .project
+            .and_then(|i| self.snapshot.projects.get(i))
+            .map(|project| project.path.as_str())
+            .unwrap_or_default();
+        let summaries =
+            self.turn_changes
+                .summaries(rows, history, project_root, tail_finished && run_finished);
         let row_keys: Vec<_> = rows
             .iter()
             .map(|row| (row.key().to_owned(), row.has_durable_key()))
@@ -3286,6 +3311,7 @@ impl Shell {
                 .iter()
                 .enumerate()
                 .map(|(index, row)| match row {
+                    _ if summaries.contains_key(&index) => None,
                     Row::User {
                         durable_key: true,
                         attachments,
@@ -3373,20 +3399,6 @@ impl Shell {
             frame.projection.phase == RunPhase::Text
                 && matches!(rows.last(), Some(Row::Assistant { source, .. }) if !source.trim().is_empty())
         });
-        let tail_finished = context.map_or_else(
-            || {
-                self.frame.as_ref().is_none_or(|frame| {
-                    matches!(
-                        frame.projection.phase,
-                        RunPhase::Ready | RunPhase::Settled(_)
-                    )
-                }) && self.drafts.get(&self.draft_key()).is_none_or(|draft| {
-                    let pending = draft.pending();
-                    !pending.submitting && !pending.awaiting_reply
-                })
-            },
-            user_history::ContextPage::ends_at_latest_message,
-        );
         let turn_durations = self.turn_timings.for_rows(rows);
         let rendered_rows = rows.iter().enumerate().map(|(index, row)| {
             let previous = index.checked_sub(1).and_then(|index| rows.get(index));
@@ -3572,6 +3584,9 @@ impl Shell {
                     },
                 )
                 .child(content)
+                .when_some(summaries.get(&index), |outer, summary| {
+                    outer.child(self.turn_changes_panel(summary, cx))
+                })
                 .when_some(
                     match row {
                         Row::User { text, .. } => self.plugin_message_menu(row.key(), text, cx),

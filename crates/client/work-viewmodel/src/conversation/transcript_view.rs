@@ -89,6 +89,12 @@ pub struct ToolView {
 }
 
 impl ToolView {
+    /// Borrow structured arguments without serializing a historical file write's contents.
+    pub fn historical_arguments<'a>(&self, history: &'a [Value]) -> Option<&'a Value> {
+        let call = self.argument_source?.get(history)?;
+        call.get("arguments").or_else(|| call.get("input"))
+    }
+
     pub fn display_arguments<'a>(&'a self, history: &'a [Value]) -> Cow<'a, str> {
         self.argument_source
             .and_then(|source| source.get(history))

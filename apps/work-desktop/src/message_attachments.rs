@@ -353,8 +353,15 @@ struct PreviewFiles(Vec<Arc<tempfile::TempPath>>);
 impl Global for PreviewFiles {}
 
 enum PreviewContent {
+    Changes {
+        diffs: Vec<super::tool_preview::ToolDiff>,
+        incomplete: bool,
+    },
     Image(Arc<RenderImage>),
-    Text { body: String, truncated: bool },
+    Text {
+        body: String,
+        truncated: bool,
+    },
     File(Option<PathBuf>),
 }
 
@@ -377,6 +384,26 @@ enum OpenAttachment {
 }
 
 impl Shell {
+    pub(super) fn preview_turn_changes(
+        &mut self,
+        path: &str,
+        patches: &[std::rc::Rc<str>],
+        incomplete: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let diffs = patches
+            .iter()
+            .filter_map(|p| super::tool_preview::ToolDiff::observed(p))
+            .collect();
+        self.show_attachment(
+            path.to_owned(),
+            OpenAttachment::Preview(PreviewContent::Changes { diffs, incomplete }),
+            window,
+            cx,
+        );
+    }
+
     pub(super) fn preview_tool_text(
         &mut self,
         label: &str,

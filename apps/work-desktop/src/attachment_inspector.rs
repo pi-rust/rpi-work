@@ -143,6 +143,51 @@ impl Shell {
             OpenAttachment::Failed => {
                 note(self.tr("无法读取此文件。", "Could not read this file."))
             }
+            OpenAttachment::Preview(PreviewContent::Changes { diffs, incomplete }) => div()
+                .id(("turn-file-diffs", self.attachment_panel.revision))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p_2()
+                .children(diffs.iter().enumerate().map(|(index, diff)| {
+                    div()
+                        .id(("turn-edit", index))
+                        .mb_2()
+                        .when(diffs.len() > 1, |row| {
+                            row.child(
+                                self.text(
+                                    format!("{} {}", self.tr("改动", "Edit"), index + 1),
+                                    12.0,
+                                    palette.muted,
+                                )
+                                .mb_1(),
+                            )
+                        })
+                        .child(self.tool_diff_preview(diff))
+                }))
+                .when(*incomplete, |body| {
+                    let message = if diffs.is_empty() {
+                        self.tr(
+                            "此次操作未记录文本差异。",
+                            "No text diff was recorded for this operation.",
+                        )
+                    } else {
+                        self.tr(
+                            "部分操作未记录文本差异。",
+                            "Some operations did not record a text diff.",
+                        )
+                    };
+                    body.child(note(message)).children(self.tool_file_button(
+                        "turn-current-file",
+                        &crate::shell::tool_files::FileLocation {
+                            path: item.label.clone(),
+                            line: None,
+                        },
+                        || None,
+                        cx,
+                    ))
+                })
+                .into_any_element(),
             OpenAttachment::Preview(PreviewContent::Text { body, truncated }) => div()
                 .id(("attachment-text", self.attachment_panel.revision))
                 .flex_1()

@@ -18,15 +18,20 @@ pub(super) struct FileLocation {
 }
 
 impl FileLocation {
+    pub(super) fn from_arguments(value: &Value) -> Option<String> {
+        ["path", "filePath", "file_path", "file"]
+            .into_iter()
+            .find_map(|key| value[key].as_str().filter(|p| !p.is_empty()))
+            .map(str::to_owned)
+    }
+
     pub(super) fn from_call(name: &str, arguments: &str) -> Option<Self> {
         let read = tool_display::is_read(name);
         if !read && !tool_display::is_file_change(name) {
             return None;
         }
         let value: Value = serde_json::from_str(arguments).ok()?;
-        let path = ["path", "filePath", "file_path", "file"]
-            .into_iter()
-            .find_map(|key| value[key].as_str().filter(|path| !path.is_empty()))?;
+        let path = Self::from_arguments(&value)?;
         let line = read
             .then(|| {
                 ["offset", "start_line", "startLine"]
@@ -34,10 +39,7 @@ impl FileLocation {
                     .find_map(|key| line_number(&value[key]))
             })
             .flatten();
-        Some(Self {
-            path: path.to_owned(),
-            line,
-        })
+        Some(Self { path, line })
     }
 }
 

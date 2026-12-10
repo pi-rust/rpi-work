@@ -8,8 +8,8 @@ use super::{
     rich_text::{CODE_FONT, CopyCode, ReadingScroll},
 };
 
-const MAX_PATCH_BYTES: usize = 128 * 1024;
-const MAX_PATCH_ROWS: usize = 2_000;
+pub(super) const MAX_PATCH_BYTES: usize = 128 * 1024;
+pub(super) const MAX_PATCH_ROWS: usize = 2_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChangeKind {
