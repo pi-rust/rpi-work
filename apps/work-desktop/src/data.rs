@@ -1592,11 +1592,40 @@ impl Node {
     pub(super) fn read_runtime_state(
         &self,
         id: String,
+        has_state: bool,
+        has_stats: bool,
     ) -> JoinHandle<Result<work_client::RuntimeState, ClientError>> {
         let client = self.client.clone();
         self.runtime.spawn(async move {
-            work_viewmodel::config_requests::bounded("读取会话上下文", client.runtime_state(&id))
-                .await
+            let mut state = if has_state {
+                work_viewmodel::config_requests::bounded(
+                    "读取会话上下文",
+                    client.runtime_state(&id),
+                )
+                .await?
+            } else {
+                work_client::RuntimeState::default()
+            };
+            let counters = Metrics::session(state.stats.as_ref());
+            if has_stats
+                && counters.input.is_none()
+                && counters.output.is_none()
+                && counters.total.is_none()
+            {
+                let stats = work_viewmodel::config_requests::bounded(
+                    "读取会话用量",
+                    client.command_data::<Value>(&id, "get_stats", Value::Null),
+                )
+                .await;
+                match stats {
+                    Ok(value) if !value.is_null() => {
+                        state.stats = Some(value.get("stats").cloned().unwrap_or(value));
+                    }
+                    Err(error) if !has_state => return Err(error),
+                    _ => {}
+                }
+            }
+            Ok(state)
         })
     }
 

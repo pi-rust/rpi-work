@@ -10,7 +10,7 @@ use gpui::{
 };
 use work_client::{RuntimeState, canonical_entry_id};
 use work_viewmodel::observability::metrics::{
-    Context as Usage, MessageUsage, Metrics, grouped, percent,
+    Context as Usage, FooterUsageSource, MessageUsage, Metrics, grouped, percent,
 };
 
 use super::Shell;
@@ -37,7 +37,7 @@ impl RunTiming {
         }
         match frame.projection.phase {
             RunPhase::Ready | RunPhase::Settled(_) => {
-                if frame.event == "agent_settled" {
+                if frame.event == "agent_settled" && self.start.is_some() {
                     self.elapsed = self
                         .start
                         .take()
@@ -158,7 +158,11 @@ impl Shell {
     pub(super) fn turn_duration_metric(&self) -> Option<(String, &'static str)> {
         if let Some(running) = self.run_timing.running_duration() {
             return Some((
-                format_run_duration(running),
+                if self.run_timing.joined_in_progress {
+                    format!("≥{}", format_run_duration(running))
+                } else {
+                    format_run_duration(running)
+                },
                 if self.run_timing.joined_in_progress {
                     self.tr(
                         "本轮耗时（从桌面看到任务运行起）",
@@ -282,14 +286,10 @@ impl Shell {
         self.session_context.compaction_read = Some((task, abort));
     }
 
-    pub(super) fn composer_usage(&self) -> (Usage, Metrics, UsageSource) {
+    fn runtime_usage(&self) -> (Usage, Metrics) {
         if self.node.is_none() && self.session.is_some() && self.session == self.transcript_session
         {
-            return (
-                self.snapshot.context.clone(),
-                self.snapshot.metrics.clone(),
-                UsageSource::Runtime,
-            );
+            return (self.snapshot.context.clone(), self.snapshot.metrics.clone());
         }
         let runtime = self.latest_runtime_state();
         let mut context = Usage::reported(runtime.and_then(|state| state.context.as_ref()));
@@ -300,10 +300,30 @@ impl Shell {
             })
         {
             context.window = Some(*window as f64);
-            context.percent = context.percent_for(context.tokens);
+            context.percent = context.percent_for(context.tokens).or(context.percent);
         }
-        let context = context.with_measured_fallback(self.last_measured_context());
-        let mut reported = Metrics::session(runtime.and_then(|state| state.stats.as_ref()));
+        if context.tokens.is_none() && context.percent.is_none() {
+            context = context.with_measured_fallback(self.last_measured_context());
+        }
+        (
+            context,
+            Metrics::session(runtime.and_then(|state| state.stats.as_ref())),
+        )
+    }
+
+    pub(super) fn composer_usage(&self) -> (Usage, Metrics, FooterUsageSource) {
+        let (context, runtime) = self.runtime_usage();
+        let history = if self.session.is_some() && self.session == self.transcript_session {
+            self.transcript_history.as_slice()
+        } else {
+            &[]
+        };
+        let (metrics, source) = runtime.for_footer(history);
+        (context, metrics, source)
+    }
+
+    fn session_usage_details(&self) -> (Usage, Metrics, UsageSource) {
+        let (context, mut reported) = self.runtime_usage();
         if let Some(frame) = self.frame.as_ref() {
             let earlier_loaded = self
                 .transcript_history
@@ -341,6 +361,9 @@ impl Shell {
     }
 
     fn refresh_usage_history(&mut self, cx: &mut Context<Self>) {
+        if !self.session_context.open {
+            return;
+        }
         let Some((node, frame)) = self.node.as_ref().zip(self.frame.as_ref()) else {
             return;
         };
@@ -451,11 +474,12 @@ impl Shell {
         if frame.projection.connection != ConnectionState::Online {
             return;
         }
-        let read = frame
-            .access
-            .as_ref()
-            .filter(|access| access.supports_command("get_state"))
-            .map(|_| node.read_runtime_state(frame.session_id.clone()));
+        let read = frame.access.as_ref().and_then(|access| {
+            let state = access.supports_command("get_state");
+            let stats = access.supports_command("get_stats");
+            (state || stats)
+                .then(|| node.read_runtime_state(frame.session_id.clone(), state, stats))
+        });
         self.refresh_usage_history(cx);
         let Some(read) = read else { return };
         let abort = AbortRead(read.abort_handle());
@@ -495,6 +519,7 @@ impl Shell {
 
     fn close_session_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.session_context.open = false;
+        self.session_context.prefix_read = None;
         self.session_context
             .scroll
             .set_offset(point(px(0.0), px(0.0)));
@@ -510,7 +535,7 @@ impl Shell {
         let palette = self.palette;
         let missing = "—";
         let runtime = self.latest_runtime_state();
-        let (usage, metrics, source) = self.composer_usage();
+        let (usage, metrics, source) = self.session_usage_details();
         let message_count = runtime
             .and_then(|state| state.stats.as_ref())
             .and_then(|stats| stats["messageCount"].as_u64());
@@ -1003,6 +1028,12 @@ mod tests {
             end,
         )));
         assert!(timing.running_duration().is_none());
+        assert_eq!(timing.elapsed().as_deref(), Some("2.4 s"));
+        timing.observe(&timing_frame(
+            "agent_settled",
+            RunPhase::Settled(work_core::SettlementOutcome::Completed),
+            end,
+        ));
         assert_eq!(timing.elapsed().as_deref(), Some("2.4 s"));
         assert!(timing.observe(&timing_frame("operation_accepted", RunPhase::Accepted, end)));
         assert_eq!(timing.start, Some(end));

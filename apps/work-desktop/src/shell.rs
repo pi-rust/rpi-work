@@ -136,7 +136,7 @@ use work_viewmodel::conversation::transcript_view::{
     self, ActivityItem, ContentRef, Part, ToolView,
 };
 use work_viewmodel::conversation::{markdown, tool_display};
-use work_viewmodel::observability::metrics::{grouped, percent, tokens};
+use work_viewmodel::observability::metrics::{FooterUsageSource, grouped, percent, tokens};
 use work_viewmodel::session_controls::{
     PendingRequests, SessionControls, SessionObservation, UNSETTLED_REASON, controls,
 };
@@ -4951,113 +4951,93 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Div {
         let palette = self.palette;
-        let compact = width < 570.0;
         let (context, metrics, source) = self.composer_usage();
-        let partial = if matches!(source, session_context::UsageSource::LoadedMessages) {
-            "≥"
-        } else {
-            ""
-        };
-        let source = match source {
-            session_context::UsageSource::Runtime => {
-                self.tr("会话累计 Token", "Total session tokens")
-            }
-            session_context::UsageSource::SessionMessages => {
-                self.tr("按会话消息统计", "Totals from session messages")
-            }
-            session_context::UsageSource::LoadedMessages => self.tr(
-                "已加载消息的部分统计",
-                "Partial totals from loaded messages",
+        let (input, output, hit, scope) = match source {
+            FooterUsageSource::Session => (
+                self.tr("输入", "Input"),
+                self.tr("输出", "Output"),
+                self.tr("缓存命中", "Cache hit"),
+                self.tr("会话累计", "Session total"),
+            ),
+            FooterUsageSource::LastRequest => (
+                self.tr("上次输入", "Last input"),
+                self.tr("上次输出", "Last output"),
+                self.tr("上次命中", "Last cache hit"),
+                self.tr("最近一次有用量的请求", "Last request reporting usage"),
             ),
         };
-        let usage = [
-            (
-                "arrow-down",
-                self.tr("输入（含缓存）", "Input (including cache)"),
-                metrics.input,
-            ),
-            ("arrow-up", self.tr("输出", "Output"), metrics.output),
-            (
-                "cache-read",
-                self.tr("缓存读", "Cache reads"),
-                metrics.cached,
-            ),
-            (
-                "cache-write",
-                self.tr("缓存写", "Cache writes"),
-                metrics.writes.filter(|value| *value > 0.0),
-            ),
-        ];
-        let turn_duration = self.turn_duration_metric();
-        let context_label = self.tr("查看会话上下文", "View Session Context");
-        let measured = self.last_measured_context();
-        let usage_detail = if compact && self.session.is_some() {
-            usage
-                .iter()
-                .filter_map(|(_, label, value)| {
-                    Some(format!("{label} {partial}{}", grouped(Some((*value)?))))
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        } else {
-            String::new()
-        };
+        let context_label = self.tr("上下文", "Context");
         let save_error = self.tr("无法保存本机草稿。", "Could not save the local draft.");
         let status = status.or_else(|| draft_save_failed.then_some((save_error, save_error)));
         div()
             .flex()
             .flex_none()
             .w_full()
-            .h(px(24.0))
+            .min_h(px(24.0))
+            .flex_wrap()
             .items_center()
-            .gap_2()
+            .gap_x_2()
             .px(px(4.0))
-            .when(self.session.is_some() && !compact, |row| {
-                row.children(usage.into_iter().filter_map(|(shape, label, value)| {
-                    let value = Some(value?);
-                    let exact = grouped(value);
-                    Some(self.composer_metric(
-                        shape,
-                        format!("{partial}{}", tokens(value)),
-                        format!("{label} {partial}{exact} · {source}"),
-                    ))
-                }))
+            .when(self.session.is_some(), |row| {
+                row.children(
+                    [
+                        ("arrow-up", input, metrics.input),
+                        ("arrow-down", output, metrics.output),
+                    ]
+                    .into_iter()
+                    .map(|(shape, label, value)| {
+                        self.composer_metric(
+                            shape,
+                            format!("{label} {}", tokens(value)),
+                            format!("{scope} · {label} {} Token", grouped(value)),
+                        )
+                    }),
+                )
+                .child(self.composer_metric(
+                    "cache-read",
+                    format!("{hit} {}", percent(metrics.cache_percent)),
+                    format!(
+                        "{scope} · {} / {}",
+                        self.tr("缓存读取", "Cache reads"),
+                        self.tr("含缓存的总输入", "Total input including cache")
+                    ),
+                ))
             })
             .when(
                 self.session.is_some() && self.preferences.show_context,
                 |row| {
-                    let current_label = self.current_context_label(&context);
-                    let window_label = self.tr("模型上下文窗口", "Model context window");
-                    let measured_label = self.tr(
-                        "实际用量（最近一次模型请求）",
-                        "Measured usage (latest model request)",
+                    let estimate = if context.estimated && context.tokens.is_some() {
+                        "≈"
+                    } else {
+                        ""
+                    };
+                    let sizes = format!(
+                        "{context_label} {estimate}{} / {} ({})",
+                        tokens(context.tokens),
+                        tokens(context.window),
+                        context
+                            .percent
+                            .map_or_else(|| "—".into(), |p| format!("{p:.1}%"))
                     );
-                    let current_percent = context.percent.map_or_else(String::new, |percent| {
-                        format!(" ({percent:.1}%)")
-                    });
-                    let mut tooltip = format!(
-                        "{context_label}\n{current_label} {} Token{current_percent}\n{window_label} {} Token\n{measured_label} {} Token",
+                    let tooltip = format!(
+                        "{} {} / {} Token",
+                        self.current_context_label(&context),
                         grouped(context.tokens),
-                        grouped(context.window),
-                        grouped(measured),
+                        grouped(context.window)
                     );
-                    let sizes = format!("{}/{}", tokens(context.tokens), tokens(context.window));
-                    if !usage_detail.is_empty() {
-                        tooltip.push_str(&format!("\n{source}\n{usage_detail}"));
-                    }
                     row.child(
                         self.navigation_tooltip(
                             self.button("open-session-context", "")
                                 .h(px(24.0))
-                                .px(px(5.0))
+                                .flex_none()
+                                .px(px(4.0))
                                 .gap_1()
                                 .tab_index(0)
                                 .focus(|button| button.bg(palette.hover))
+                                .child(icon("gauge", 13.0, palette.muted))
                                 .child(self.text(sizes, 11.0, palette.muted))
-                                .child(icon("gauge", 14.0, palette.muted))
-                                .child(self.text(percent(context.percent), 11.0, palette.muted))
                                 .on_click(cx.listener(|shell, _, window, cx| {
-                                    shell.open_session_context(window, cx);
+                                    shell.open_session_context(window, cx)
                                 })),
                             tooltip,
                         ),
@@ -5067,27 +5047,36 @@ impl Shell {
             .when(
                 !self.preferences.show_context
                     && self.session.is_some()
-                    && (!usage_detail.is_empty() || self.has_compaction_details()),
+                    && self.has_compaction_details(),
                 |row| {
-                    let tooltip = if usage_detail.is_empty() {
-                        context_label.to_owned()
-                    } else {
-                        format!("{context_label}\n{source}\n{usage_detail}")
-                    };
-                    row.child(self.navigation_tooltip(
-                        self.button("open-compact-session-context", "")
-                            .size(px(24.0))
-                            .tab_index(0)
-                            .tab_stop(self.navigation_keyboard_enabled() && self.overlay.is_none())
-                            .focus(|button| button.bg(palette.hover))
-                            .child(icon("gauge", 14.0, palette.muted))
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.open_session_context(window, cx);
-                            })),
-                        tooltip,
-                    ))
+                    row.child(
+                        self.navigation_tooltip(
+                            self.button("open-compact-session-context", "")
+                                .size(px(24.0))
+                                .tab_index(0)
+                                .tab_stop(
+                                    self.navigation_keyboard_enabled() && self.overlay.is_none(),
+                                )
+                                .focus(|button| button.bg(palette.hover))
+                                .child(icon("gauge", 14.0, palette.muted))
+                                .on_click(cx.listener(|shell, _, window, cx| {
+                                    shell.open_session_context(window, cx)
+                                })),
+                            self.tr("查看会话上下文", "View Session Context"),
+                        ),
+                    )
                 },
             )
+            .when(self.session.is_some(), |row| {
+                let label = self.tr("本轮耗时", "Turn time");
+                let (elapsed, detail) = self.turn_duration_metric().unwrap_or_else(|| {
+                    (
+                        "—".into(),
+                        self.tr("暂无本轮计时记录", "No timing for this turn"),
+                    )
+                });
+                row.child(self.composer_metric("timer", format!("{label} {elapsed}"), detail))
+            })
             .child(
                 div()
                     .flex()
@@ -5120,9 +5109,6 @@ impl Shell {
                         tooltip,
                     ),
                 )
-            })
-            .when_some(turn_duration, |row, (elapsed, label)| {
-                row.child(self.composer_metric("timer", elapsed, label))
             })
     }
 

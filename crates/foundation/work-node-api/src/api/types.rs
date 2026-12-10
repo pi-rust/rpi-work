@@ -405,7 +405,7 @@ pub struct SessionPreferences {
     pub pinned: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
 pub struct RuntimeState {
     #[serde(rename = "modelId")]
     pub model_id: Option<String>,

@@ -44,28 +44,83 @@ pub struct Metrics {
     pub compactions: Option<f64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FooterUsageSource {
+    Session,
+    LastRequest,
+}
+
 impl Metrics {
-    // get_state.stats uses native input (excluding cache reads/writes). An explicit
-    // uncachedTokens already includes writes: never add cacheWrite a second time.
+    // Session stats report an inclusive input count or its cached / uncached split.
+    // Native assistant message usage, handled by turn(), lists cache tokens separately.
     pub fn session(source: Option<&Value>) -> Self {
         let mut metrics = Self::reported(source);
-        metrics.uncached = number(source, &["uncachedTokens", "uncached_tokens"]).or_else(|| {
-            number(source, &["inputTokens", "input_tokens", "input"])
-                .zip(metrics.writes)
-                .map(|(input, writes)| input + writes)
-        });
-        metrics.input = metrics
-            .cached
-            .zip(metrics.uncached)
-            .map(|(cached, uncached)| cached + uncached);
+        metrics.uncached = number(source, &["uncachedTokens", "uncached_tokens"]);
+        let raw_input = number(source, &["input"]);
+        metrics.input = number(source, &["inputTokens", "input_tokens", "promptTokens"])
+            .or_else(|| {
+                metrics
+                    .cached
+                    .zip(metrics.uncached)
+                    .map(|(cached, uncached)| cached + uncached)
+            })
+            .or_else(|| {
+                // Some hosts embed native provider usage with all three input counters.
+                let split =
+                    raw_input? + number(source, &["cacheRead", "cache_read"])? + metrics.writes?;
+                metrics
+                    .total
+                    .zip(metrics.output)
+                    .is_none_or(|(total, output)| (split + output - total).abs() < 0.5)
+                    .then_some(split)
+            })
+            .or(raw_input);
         metrics.finish(source);
         metrics
+    }
+
+    /// The Web footer prefers session counters. Old hosts may only report usage on messages.
+    pub fn for_footer(self, history: &[Value]) -> (Self, FooterUsageSource) {
+        if !self.has_token_usage() {
+            for entry in history.iter().rev() {
+                let message = entry.get("message").unwrap_or(entry);
+                if message
+                    .get("role")
+                    .or_else(|| message.get("kind"))
+                    .and_then(Value::as_str)
+                    != Some("assistant")
+                {
+                    continue;
+                }
+                let usage = message.get("usage");
+                let mut latest = Self::turn(usage);
+                if latest.input.is_none() {
+                    latest.input = number(
+                        usage,
+                        &["input", "inputTokens", "input_tokens", "promptTokens"],
+                    )
+                    .map(|input| {
+                        input
+                            + latest.cached.unwrap_or_default()
+                            + latest.writes.unwrap_or_default()
+                    });
+                    latest.finish(usage);
+                }
+                if latest.has_token_usage() {
+                    return (latest, FooterUsageSource::LastRequest);
+                }
+            }
+        }
+        (self, FooterUsageSource::Session)
     }
 
     // Only explicit settlement usage belongs here. No fallback to get_state.stats.
     pub fn turn(source: Option<&Value>) -> Self {
         let mut metrics = Self::reported(source);
-        let input = number(source, &["inputTokens", "input_tokens", "input"]);
+        let input = number(
+            source,
+            &["inputTokens", "input_tokens", "input", "promptTokens"],
+        );
         metrics.input = input
             .zip(metrics.cached)
             .zip(metrics.writes)
@@ -79,7 +134,15 @@ impl Metrics {
 
     fn reported(source: Option<&Value>) -> Self {
         Self {
-            output: number(source, &["outputTokens", "output_tokens", "output"]),
+            output: number(
+                source,
+                &[
+                    "outputTokens",
+                    "output_tokens",
+                    "output",
+                    "completionTokens",
+                ],
+            ),
             cached: number(
                 source,
                 &[
@@ -243,8 +306,12 @@ pub fn tokens(value: Option<f64>) -> String {
     value.map_or_else(
         || "—".into(),
         |n| {
-            if n >= 1000.0 {
-                format!("{:.1}k", n / 1000.0).replace(".0k", "k")
+            if n >= 1_000_000.0 {
+                format!("{:.1}M", (n / 100_000.0).round() / 10.0)
+            } else if n >= 10_000.0 {
+                format!("{:.0}k", (n / 1_000.0).round())
+            } else if n >= 1000.0 {
+                format!("{:.1}k", (n / 100.0).round() / 10.0)
             } else {
                 format!("{n:.0}")
             }
@@ -266,7 +333,7 @@ pub fn grouped(value: Option<f64>) -> String {
     result
 }
 pub fn percent(value: Option<f64>) -> String {
-    value.map_or_else(|| "—".into(), |n| format!("{n:.0}%"))
+    value.map_or_else(|| "—".into(), |n| format!("{:.0}%", n.round()))
 }
 pub fn cost(value: Option<f64>) -> String {
     value.map_or_else(|| "—".into(), |n| format!("${n:.4}"))
@@ -384,7 +451,7 @@ impl Context {
     /// Estimate context from the latest provider usage only when the host did not report it.
     #[must_use]
     pub fn with_measured_fallback(mut self, measured: Option<f64>) -> Self {
-        if self.tokens.is_none() && self.window.is_some() && measured.is_some() {
+        if self.tokens.is_none() && self.percent.is_none() && measured.is_some() {
             self.tokens = measured;
             self.percent = self.percent_for(measured);
             self.estimated = true;
@@ -435,6 +502,39 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn footer_matches_web_session_totals_then_the_latest_reported_message() {
+        let history = [
+            json!({"role":"assistant","usage":{"input":10,"output":20,"cacheRead":0,"totalTokens":30}}),
+            json!({"message":{"role":"assistant","usage":{"input":1530,"output":1182,"cacheRead":158_208,"cacheWrite":0,"totalTokens":160_920}}}),
+            json!({"role":"assistant","usage":{"input":0,"output":0,"totalTokens":0}}),
+            json!({"role":"toolResult","usage":{"totalTokens":900_000}}),
+        ];
+        for stats in [
+            json!({"cachedTokens":800,"uncachedTokens":200,"totalTokens":1050}),
+            json!({"inputTokens":1000,"outputTokens":50,"cachedTokens":800,"cacheWrite":10}),
+            json!({"promptTokens":1000,"completionTokens":50,"cachedTokens":800}),
+            json!({"usage":{"input":190,"output":50,"cacheRead":800,"cacheWrite":10,"totalTokens":1050}}),
+        ] {
+            let (metrics, source) = Metrics::session(Some(&stats)).for_footer(&history);
+            assert_eq!(source, FooterUsageSource::Session);
+            assert_eq!((metrics.input, metrics.output), (Some(1000.0), Some(50.0)));
+            assert_eq!(metrics.cache_percent, Some(80.0));
+        }
+        let (metrics, source) =
+            Metrics::session(Some(&json!({"totalTokens":0}))).for_footer(&history);
+        assert_eq!(source, FooterUsageSource::LastRequest);
+        assert_eq!(
+            (metrics.input, metrics.output),
+            (Some(159_738.0), Some(1182.0))
+        );
+        assert_eq!(percent(metrics.cache_percent), "99%");
+        assert_eq!(Metrics::default().for_footer(&[]).0.cache_percent, None);
+        assert_eq!(tokens(Some(1_250_000.0)), "1.3M");
+        assert_eq!(percent(Some(62.5)), "63%");
+        assert_eq!(tokens(Some(159_738.0)), "160k");
+    }
+
+    #[test]
     fn current_context_uses_token_counts_and_marks_estimated_tail() {
         let context = Context::reported(Some(&json!({
             "tokens": 101_500, "window": 100_000, "percent": 99.0,
@@ -470,6 +570,14 @@ mod tests {
         assert_eq!(fallback.tokens, Some(9000.0));
         assert_eq!(fallback.percent, Some(90.0));
         assert!(fallback.estimated);
+        let percent_only = Context::reported(Some(&json!({"window": 10000, "percent": 18})));
+        assert_eq!(
+            percent_only.clone().with_measured_fallback(Some(9000.0)),
+            percent_only
+        );
+        let size_only = Context::default().with_measured_fallback(Some(9000.0));
+        assert_eq!(size_only.tokens, Some(9000.0));
+        assert_eq!(size_only.percent, None);
         assert_eq!(
             window_only.clone().with_measured_fallback(None),
             window_only
