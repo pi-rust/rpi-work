@@ -218,7 +218,7 @@ pub trait RemoteAccessOwner: Send + Sync {
     fn configure(&self, _request: Configure) -> Result<(), String> {
         Err("Configuration is unavailable".into())
     }
-    fn begin_two_factor_setup(&self) -> Result<String, String> {
+    fn begin_two_factor_setup(&self, _replace: bool) -> Result<String, String> {
         Err("节点不支持连接验证码".into())
     }
     fn issue_authorization(&self) -> Result<Authorization, String> {
@@ -248,11 +248,19 @@ pub fn register(
         "node.sharing.two-factor-setup",
         true,
         std::sync::Arc::new(move |args, _| {
-            if !args.as_object().is_some_and(serde_json::Map::is_empty) {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct SetupRequest {
+                #[serde(default)]
+                replace: bool,
+            }
+            if !args.is_object() {
                 return Err("验证码请求参数无效".into());
             }
+            let request: SetupRequest =
+                serde_json::from_value(args).map_err(|_| "验证码请求参数无效".to_owned())?;
             Ok(serde_json::Value::String(
-                login_code.begin_two_factor_setup()?,
+                login_code.begin_two_factor_setup(request.replace)?,
             ))
         }),
     )?;

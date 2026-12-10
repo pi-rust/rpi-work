@@ -45,8 +45,8 @@ impl work_http_component::RemoteAccessOwner for RemoteAccess {
     fn configure(&self, request: work_http_component::Configure) -> Result<(), String> {
         crate::http::configure(request)
     }
-    fn begin_two_factor_setup(&self) -> Result<String, String> {
-        crate::http::begin_two_factor_setup()
+    fn begin_two_factor_setup(&self, replace: bool) -> Result<String, String> {
+        crate::http::begin_two_factor_setup(replace)
     }
     fn issue_authorization(&self) -> Result<work_http_component::Authorization, String> {
         let grant = crate::http::issue_qr_authorization()?;

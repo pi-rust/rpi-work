@@ -104,7 +104,7 @@ struct OwnedSharing {
     configuration_file: PathBuf,
     configuration: Configuration,
     restart_required: bool,
-    pending_totp: Option<(Totp, Instant)>,
+    pending_totp: Option<(Totp, Instant, bool)>,
 }
 impl OwnedSharing {
     fn snapshot(&self) -> Sharing {
@@ -175,8 +175,10 @@ pub fn configure(request: Configure) -> Result<(), String> {
         let totp = state
             .pending_totp
             .as_ref()
-            .filter(|(_, expires)| Instant::now() < *expires)
-            .map(|(totp, _)| totp)
+            .filter(|(_, expires, replace)| {
+                Instant::now() < *expires && state.info.login_code_required == Some(*replace)
+            })
+            .map(|(totp, _, _)| totp)
             .ok_or("请重新生成验证器绑定二维码")?;
         let code = request
             .enrollment_code
@@ -248,18 +250,18 @@ pub fn configure(request: Configure) -> Result<(), String> {
     }
     Ok(())
 }
-pub(crate) fn begin_two_factor_setup() -> Result<String, String> {
+pub(crate) fn begin_two_factor_setup(replace: bool) -> Result<String, String> {
     let mut state = SHARING
         .get()
         .ok_or("节点尚未准备好")?
         .lock()
         .map_err(|_| "共享状态不可用")?;
-    if state.control.is_none() || state.info.login_code_required != Some(false) {
-        return Err("请先关闭现有两步验证，再绑定验证器".into());
+    if state.control.is_none() || state.info.login_code_required != Some(replace) {
+        return Err("两步验证状态已变化，请刷新后重试".into());
     }
     let totp = Totp::generate()?;
     let uri = totp.provisioning_uri();
-    state.pending_totp = Some((totp, Instant::now() + Duration::from_secs(300)));
+    state.pending_totp = Some((totp, Instant::now() + Duration::from_secs(300), replace));
     Ok(uri)
 }
 

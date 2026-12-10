@@ -47,6 +47,7 @@ pub(super) struct Panel {
     web_trusted_hosts_input: Option<Entity<InputState>>,
     device_name_input: Option<Entity<InputState>>,
     login_code_required: Option<bool>,
+    rebind_authenticator: bool,
     authenticator_setup: Option<AuthenticatorSetup>,
     enrollment_code: Option<Entity<InputState>>,
     login_code_task: Option<Task<()>>,
@@ -936,6 +937,7 @@ impl Shell {
         self.collaboration.web_trusted_hosts_input = None;
         self.collaboration.device_name_input = None;
         self.collaboration.login_code_required = None;
+        self.collaboration.rebind_authenticator = false;
         self.collaboration.authenticator_setup = None;
         self.collaboration.enrollment_code = None;
         self.collaboration.login_code_task = None;
@@ -970,8 +972,14 @@ impl Shell {
         })
     }
 
-    pub(super) fn device_name_settings_control(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn device_name_settings(
+        &self,
+        label: &str,
+        description: &str,
+        cx: &Context<Self>,
+    ) -> Div {
         let name = self.device_name();
+        let palette = self.palette;
         let edit = self.collaboration_button("edit-device-name", self.tr("编辑", "Edit"));
         let edit = match name {
             Ok(_) if !self.sharing_status_pending() => {
@@ -986,18 +994,36 @@ impl Shell {
                     .unwrap_or_else(|| self.tr("正在更新…", "Updating…")),
             ),
         };
+        let value = match name {
+            Ok("") => self.tr("使用节点地址", "Using node address"),
+            Ok(name) => name,
+            Err(_) => self.tr("设备名称不可用", "Device name unavailable"),
+        };
         div()
             .flex()
             .items_center()
-            .gap_2()
-            .max_w(px(280.0))
-            .min_w_0()
-            .when_some(name.ok().filter(|name| !name.is_empty()), |row, name| {
-                row.child(
-                    self.text(name.to_owned(), 13.0, self.palette.muted)
-                        .min_w_0(),
-                )
-            })
+            .gap_3()
+            .p_4()
+            .mb_5()
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(palette.line)
+            .bg(palette.subtle)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.text(label.to_owned(), 12.0, palette.muted))
+                    .child(
+                        self.text(value.to_owned(), 19.0, palette.text)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate(),
+                    )
+                    .child(
+                        self.text(description.to_owned(), 12.0, palette.muted)
+                            .mt_1(),
+                    ),
+            )
             .child(edit)
     }
 
@@ -1668,16 +1694,16 @@ impl Shell {
             .local
             .as_ref()
             .and_then(|sharing| sharing.login_code_required);
-        self.collaboration
-            .login_code_required
-            .filter(|required| Some(*required) != saved)
+        self.collaboration.login_code_required.filter(|required| {
+            Some(*required) != saved || (*required && self.collaboration.rebind_authenticator)
+        })
     }
 
     fn begin_two_factor_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(node) = self.node.as_ref() else {
+        let Some(node) = self.node.as_ref().filter(|node| node.is_local()) else {
             return;
         };
-        let issue = node.begin_two_factor_setup();
+        let issue = node.begin_two_factor_setup(self.collaboration.rebind_authenticator);
         self.collaboration.authenticator_setup = None;
         self.collaboration.enrollment_expiry = None;
         let placeholder = self.tr("6 位验证码", "Six-digit code");
@@ -1816,6 +1842,7 @@ impl Shell {
                                 .when(!can_issue, |switch| switch.opacity(0.55).tab_stop(false))
                                 .when(can_issue, |switch| switch.on_click(cx.listener(move |shell, _, window, cx| {
                                     shell.collaboration.login_code_required = Some(!required);
+                                    shell.collaboration.rebind_authenticator = false;
                                     if shell.login_code_change() == Some(true) && shell.collaboration.authenticator_setup.is_none() {
                                         shell.begin_two_factor_setup(window, cx);
                                     }
@@ -1825,6 +1852,17 @@ impl Shell {
                     .when(required, |group| group.child(self.text(self.tr(
                         "设备密码登录需输入验证器的动态验证码。WorkrPi 扫码授权照常使用。",
                         "Device password sign-in requires an authenticator code. WorkrPi QR authorization works as usual.",
+                    ), 12.0, palette.muted)))
+                    .when(required && !requires_enrollment, |group| group.child(div().flex().child(
+                        self.dialog_button("rebind-authenticator", self.tr("重新绑定", "Rebind Authenticator"), can_issue, false)
+                            .when(can_issue, |button| button.on_click(cx.listener(|shell, _, window, cx| {
+                                shell.collaboration.rebind_authenticator = true;
+                                shell.begin_two_factor_setup(window, cx);
+                            }))),
+                    )))
+                    .when(panel.rebind_authenticator, |group| group.child(self.text(self.tr(
+                        "新验证码验证成功并保存后，旧验证器失效。",
+                        "Your current authenticator works until you verify and save the new one.",
                     ), 12.0, palette.muted)))
                     .when(requires_enrollment, |group| group
                         .when_some(panel.authenticator_setup.as_ref().zip(panel.enrollment_code.as_ref()), |group, (setup, input)| {

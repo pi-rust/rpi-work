@@ -729,12 +729,22 @@ impl Node {
         })
     }
 
-    pub(super) fn begin_two_factor_setup(&self) -> JoinHandle<Result<String, String>> {
+    pub(super) fn begin_two_factor_setup(
+        &self,
+        replace: bool,
+    ) -> JoinHandle<Result<String, String>> {
         let client = self.client.clone();
         self.runtime.spawn(async move {
             let response = work_viewmodel::config_requests::bounded(
                 "绑定验证器",
-                client.component_capability("node.sharing.two-factor-setup", serde_json::json!({})),
+                client.component_capability(
+                    "node.sharing.two-factor-setup",
+                    if replace {
+                        serde_json::json!({"replace": true})
+                    } else {
+                        serde_json::json!({})
+                    },
+                ),
             )
             .await
             .map_err(|error| error.to_string())?;

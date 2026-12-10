@@ -3286,6 +3286,16 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Vec<SettingsRow> {
         let mut rows = Vec::new();
+        let show_host_controls = self.show_node_host_controls();
+        if show_host_controls {
+            let field = Field::DeviceName;
+            let locale = self.preferences.locale;
+            rows.push(SettingsRow(
+                Some(field),
+                self.device_name_settings(field.label(locale), field.description(locale), cx)
+                    .into_any_element(),
+            ));
+        }
         if let Some(details) = self.collaboration_node_details(window, cx) {
             rows.push(SettingsRow(None, details.mb_4().into_any_element()));
         }
@@ -3299,18 +3309,17 @@ impl Shell {
         } else {
             // A settings search for LAN discovery should reveal its installation prerequisite.
             rows.push(SettingsRow(
-                (!self.show_node_host_controls()).then_some(Field::NearbyDiscovery),
+                (!show_host_controls).then_some(Field::NearbyDiscovery),
                 self.collaboration_install_card(narrow, cx)
                     .mb_5()
                     .into_any_element(),
             ));
         }
-        if self.show_node_host_controls() {
+        if show_host_controls {
             rows.push(SettingsRow(
                 None,
                 self.local_sharing_settings(cx).into_any_element(),
             ));
-            rows.push(self.settings_row(Field::DeviceName, self.device_name_settings_control(cx)));
             rows.push(
                 self.settings_row(Field::NearbyDiscovery, self.discovery_settings_control(cx)),
             );
