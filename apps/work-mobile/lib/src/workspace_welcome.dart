@@ -63,8 +63,8 @@ class WorkspaceWelcome extends StatelessWidget {
         ),
       ),
     ];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return Wrap(
+      spacing: 6,
       children: [
         for (final (icon, label, prompt) in suggestions)
           OutlinedButton.icon(
@@ -75,7 +75,7 @@ class WorkspaceWelcome extends StatelessWidget {
               shape: const StadiumBorder(),
               minimumSize: const Size(44, 36),
               tapTargetSize: MaterialTapTargetSize.padded,
-              padding: const EdgeInsets.symmetric(horizontal: 14),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
             ),
             onPressed: busy ? null : () => _addSuggestion(prompt),
             icon: Icon(icon, size: 17),
@@ -169,6 +169,14 @@ class WorkspaceWelcome extends StatelessWidget {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
+                              Image.asset(
+                                'assets/rpi-gear.png',
+                                width: 48,
+                                height: 48,
+                                color: theme.colorScheme.onSurface,
+                                excludeFromSemantics: true,
+                              ),
+                              const SizedBox(height: 12),
                               Text(
                                 context.tr(
                                   '今天想做点什么？',

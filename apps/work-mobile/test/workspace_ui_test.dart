@@ -42,6 +42,11 @@ void main() {
     expect(find.text('今天想做点什么？'), findsOneWidget);
     expect(find.text('了解项目'), findsOneWidget);
     final heading = tester.getRect(find.text('今天想做点什么？'));
+    final logo = tester.getRect(
+      find.image(const AssetImage('assets/rpi-gear.png')),
+    );
+    expect(logo.left, closeTo(heading.left, 1));
+    expect(logo.bottom, lessThan(heading.top));
     final shortcuts = ['了解项目', '审阅变更', '检查测试']
         .map(
           (label) => tester.getRect(find.widgetWithText(OutlinedButton, label)),
@@ -49,8 +54,10 @@ void main() {
         .toList();
     expect(shortcuts.first.left, closeTo(heading.left, 1));
     expect(shortcuts.first.top, greaterThan(heading.bottom));
-    expect(shortcuts[1].top, greaterThanOrEqualTo(shortcuts[0].bottom));
-    expect(shortcuts[2].top, greaterThanOrEqualTo(shortcuts[1].bottom));
+    for (var i = 1; i < shortcuts.length; i++) {
+      expect(shortcuts[i].top, closeTo(shortcuts.first.top, 1));
+      expect(shortcuts[i].left, greaterThan(shortcuts[i - 1].right));
+    }
     final input = tester.getRect(
       find.byKey(const ValueKey('welcome-composer')),
     );
