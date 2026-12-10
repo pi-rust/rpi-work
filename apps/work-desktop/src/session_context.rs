@@ -318,7 +318,8 @@ impl Shell {
             context.window = Some(*window as f64);
             context.percent = context.percent_for(context.tokens);
         }
-        let reported = Metrics::session(runtime.and_then(|state| state.stats.as_ref()));
+        let context = context.with_measured_fallback(self.last_measured_context());
+        let mut reported = Metrics::session(runtime.and_then(|state| state.stats.as_ref()));
         if let Some(frame) = self.frame.as_ref() {
             let earlier_loaded = self
                 .transcript_history
@@ -342,7 +343,7 @@ impl Shell {
                 messages.extend(&self.transcript_history);
             }
             let messages = messages.into_metrics();
-            if (complete && messages.has_token_usage()) || reported.undercounts(&messages) {
+            if reported.undercounts(&messages) {
                 let source = if complete {
                     UsageSource::SessionMessages
                 } else {
@@ -350,6 +351,7 @@ impl Shell {
                 };
                 return (context, messages, source);
             }
+            reported.fill_matching_message_totals(&messages);
         }
         (context, reported, UsageSource::Runtime)
     }
@@ -525,17 +527,9 @@ impl Shell {
         let missing = "—";
         let runtime = self.latest_runtime_state();
         let (usage, metrics, source) = self.composer_usage();
-        let history = if self.node.is_none() && self.session == self.transcript_session {
-            Some(self.snapshot.history.as_slice())
-        } else {
-            self.frame.as_ref().map(|frame| frame.history.as_slice())
-        };
-        let turns = history.map(|history| {
-            history
-                .iter()
-                .filter(|message| message["role"] == "user")
-                .count()
-        });
+        let message_count = runtime
+            .and_then(|state| state.stats.as_ref())
+            .and_then(|stats| stats["messageCount"].as_u64());
         let model = runtime.and_then(|state| state.model_id.as_deref());
         let model = match (model, runtime.and_then(|state| state.provider.as_deref())) {
             (Some(model), Some(provider)) => format!("{provider} · {model}"),
@@ -621,8 +615,8 @@ impl Shell {
                     .to_owned(),
             ),
             (
-                "消息轮次",
-                turns.map_or_else(|| missing.into(), |count| count.to_string()),
+                self.tr("会话消息数", "Session messages"),
+                message_count.map_or_else(|| missing.into(), |count| count.to_string()),
             ),
             (
                 "后续消息",

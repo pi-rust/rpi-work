@@ -154,6 +154,20 @@ impl Metrics {
         .any(|value| value > 0.0)
     }
 
+    /// Use message counters to fill gaps only when both sources account for the same total.
+    pub fn fill_matching_message_totals(&mut self, messages: &Self) {
+        if !self.total.zip(messages.total).is_some_and(|(native, sum)| {
+            native > 0.0 && (native - sum).abs() < 0.5
+        }) {
+            return;
+        }
+        self.input = self.input.or(messages.input);
+        self.output = self.output.or(messages.output);
+        self.cached = self.cached.or(messages.cached);
+        self.writes = self.writes.or(messages.writes);
+        self.cache_percent = self.cache_percent.or(messages.cache_percent);
+    }
+
     /// A message sum is a lower bound on recorded usage for the session.
     pub fn undercounts(&self, messages: &Self) -> bool {
         if !self.has_token_usage() {
@@ -365,6 +379,16 @@ impl Context {
             .filter(|percent| percent.is_finite() && *percent >= 0.0)
     }
 
+    /// Estimate context from the latest provider usage only when the host did not report it.
+    pub fn with_measured_fallback(mut self, measured: Option<f64>) -> Self {
+        if self.tokens.is_none() && self.window.is_some() && measured.is_some() {
+            self.tokens = measured;
+            self.percent = self.percent_for(measured);
+            self.estimated = true;
+        }
+        self
+    }
+
     /// The last successful provider measurement in the uncompressed tail.
     pub fn last_measured(history: &[Value]) -> Option<f64> {
         for entry in history.iter().rev() {
@@ -432,6 +456,21 @@ mod tests {
     }
 
     #[test]
+    fn footer_prefers_current_context_and_marks_last_request_as_fallback() {
+        let reported = Context::reported(Some(&json!({"tokens": 1800, "window": 10000})));
+        let context = reported.clone().with_measured_fallback(Some(9000.0));
+        assert_eq!(context, reported);
+        assert_eq!(context.percent, Some(18.0));
+
+        let window_only = Context::reported(Some(&json!({"window": 10000})));
+        let fallback = window_only.clone().with_measured_fallback(Some(9000.0));
+        assert_eq!(fallback.tokens, Some(9000.0));
+        assert_eq!(fallback.percent, Some(90.0));
+        assert!(fallback.estimated);
+        assert_eq!(window_only.clone().with_measured_fallback(None), window_only);
+    }
+
+    #[test]
     fn measured_context_ignores_failed_requests_and_prior_compaction_history() {
         let mut history = vec![
             json!({"role":"assistant", "usage":{"totalTokens": 90_000}}),
@@ -462,6 +501,32 @@ mod tests {
         assert!(!reported(20, 13, 38).undercounts(&messages));
         assert!(!reported(25, 17, 50).undercounts(&messages));
         assert!(!reported(12, 8, 50).undercounts(&messages));
+    }
+
+    #[test]
+    fn message_counters_only_supplement_matching_runtime_totals() {
+        let mut usage = MessageUsage::default();
+        usage.extend(&[json!({"role":"assistant","usage": {
+            "input": 10, "output": 5, "cacheRead": 20, "cacheWrite": 3, "totalTokens": 38,
+        }})]);
+        let usage = usage.into_metrics();
+        let runtime = |total| {
+            Metrics::session(Some(&json!({
+                "cachedTokens": 20, "uncachedTokens": 13, "totalTokens": total,
+                "costTotal": 0.1,
+            })))
+        };
+        let mut matching = runtime(38);
+        matching.fill_matching_message_totals(&usage);
+        assert_eq!(matching.writes, Some(3.0));
+        assert_eq!(matching.input, Some(33.0));
+        assert_eq!(matching.output, Some(5.0));
+        assert_eq!(matching.cost, Some(0.1));
+
+        let mut larger = runtime(50);
+        larger.fill_matching_message_totals(&usage);
+        assert_eq!(larger.writes, None);
+        assert_eq!(larger.output, Some(17.0));
     }
 
     #[test]

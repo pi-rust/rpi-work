@@ -1328,7 +1328,10 @@ impl Shell {
             self.slash_catalog = composer_commands::SessionCatalog::default();
         }
         let refresh_usage = final_access
-            || matches!(frame.event.as_str(), "agent_start" | "turn_end")
+            || matches!(
+                frame.event.as_str(),
+                "agent_start" | "message_end" | "turn_end" | "agent_settled"
+            )
             || frame.compaction_active == Some(false);
         let refresh_turn_timing = final_access || frame.event == "agent_settled";
         let read_compaction = frame.compaction_active == Some(false)
@@ -5045,8 +5048,7 @@ impl Shell {
                         grouped(context.window),
                         grouped(measured),
                     );
-                    let sizes = format!("{}/{}", tokens(measured), tokens(context.window));
-                    let measured_percent = percent(context.percent_for(measured));
+                    let sizes = format!("{}/{}", tokens(context.tokens), tokens(context.window));
                     if !usage_detail.is_empty() {
                         tooltip.push_str(&format!("\n{source}\n{usage_detail}"));
                     }
@@ -5060,7 +5062,7 @@ impl Shell {
                                 .focus(|button| button.bg(palette.hover))
                                 .child(self.text(sizes, 11.0, palette.muted))
                                 .child(icon("gauge", 14.0, palette.muted))
-                                .child(self.text(measured_percent, 11.0, palette.muted))
+                                .child(self.text(percent(context.percent), 11.0, palette.muted))
                                 .on_click(cx.listener(|shell, _, window, cx| {
                                     shell.open_session_context(window, cx);
                                 })),
