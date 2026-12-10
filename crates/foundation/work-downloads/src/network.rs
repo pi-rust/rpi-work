@@ -281,6 +281,20 @@ mod tests {
     }
 
     #[test]
+    fn bundled_android_download_defaults_match_desktop() {
+        assert_eq!(
+            crate::bundled_url("RPI_CDN_BASE_URL").unwrap(),
+            Url::parse(OFFICIAL_ASSET_CDN).unwrap()
+        );
+        assert_eq!(
+            crate::bundled_url("RPI_GITHUB_DOWNLOAD_PREFIX")
+                .unwrap()
+                .as_str(),
+            NetworkSettings::default().github_prefix().unwrap()
+        );
+    }
+
+    #[test]
     fn official_cdn_uses_the_published_layout_and_leaves_custom_sources_alone() {
         let source = |path| Url::parse(&format!("https://github.com/{path}")).unwrap();
         let entries = [

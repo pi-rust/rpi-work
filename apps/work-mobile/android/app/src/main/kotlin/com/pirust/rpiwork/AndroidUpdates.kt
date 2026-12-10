@@ -25,6 +25,10 @@ internal class AndroidUpdates(private val activity: MainActivity) {
 
     private val latest by lazy { configuredUrl(BuildConfig.RPI_WORK_UPDATE_METADATA_URL) }
     private val releases by lazy { configuredUrl(BuildConfig.RPI_WORK_UPDATE_RELEASES_URL) }
+    private val cdn by lazy { configuredUrl(BuildConfig.RPI_CDN_BASE_URL) }
+    private val accelerator by lazy {
+        BuildConfig.RPI_GITHUB_DOWNLOAD_PREFIX.takeIf { it.isNotBlank() }?.let(::configuredUrl)
+    }
     private val assetHosts by lazy {
         BuildConfig.RPI_WORK_ANDROID_ASSET_REDIRECT_HOSTS.split(',')
             .map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet() + releases.host.lowercase()
@@ -121,36 +125,42 @@ internal class AndroidUpdates(private val activity: MainActivity) {
 
     private fun download() {
         val selected = release ?: throw UpdateError("请先检查更新。")
-        val line = readText(URI("${selected.url}.sha256"), 1024).trim()
-        val expected = CHECKSUM.matchEntire(line)?.groupValues?.get(1)?.lowercase()
-            ?: throw UpdateError("发布文件缺少有效的 SHA-256 校验值。")
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException()
         val target = File(directory, "v${selected.version}-$APK")
         val expiry = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
         directory.listFiles()?.filter { it != target && it.lastModified() < expiry }?.forEach { it.delete() }
-        if (target.isFile && target.length() == selected.bytes &&
-            target.inputStream().use { digest(it, selected.bytes) } == expected) {
-            validatePackage(target, selected)
-            prepared = target
-            return
-        }
         prepared = null
         val partial = File.createTempFile("download-", ".apk", directory)
         try {
-            val checksum = fetch(selected.url) { input ->
-                partial.outputStream().use { output ->
-                    digest(input, selected.bytes) { bytes, count -> output.write(bytes, 0, count) }
-                }
+            val verified = tryAndroidUpdateSources(androidUpdateSources(selected.url, cdn, accelerator)) { source ->
+                verifiedPackage(source, selected, target, partial)
             }
-            if (partial.length() != selected.bytes || checksum != expected) {
-                throw UpdateError("更新包的大小或 SHA-256 校验失败。")
-            }
-            validatePackage(partial, selected)
-            if (!partial.renameTo(target)) throw IOException()
+            if (verified != target && !verified.renameTo(target)) throw IOException()
             prepared = target
         } finally {
             partial.delete()
         }
+    }
+
+    private fun verifiedPackage(source: URI, selected: Release, cached: File, partial: File): File {
+        val line = readText(URI("$source.sha256"), 1024).trim()
+        val expected = CHECKSUM.matchEntire(line)?.groupValues?.get(1)?.lowercase()
+            ?: throw UpdateError("发布文件缺少有效的 SHA-256 校验值。")
+        if (cached.isFile && cached.length() == selected.bytes &&
+            cached.inputStream().use { digest(it, selected.bytes) } == expected) {
+            validatePackage(cached, selected)
+            return cached
+        }
+        val checksum = fetch(source) { input ->
+            partial.outputStream().use { output ->
+                digest(input, selected.bytes) { bytes, count -> output.write(bytes, 0, count) }
+            }
+        }
+        if (partial.length() != selected.bytes || checksum != expected) {
+            throw UpdateError("更新包的大小或 SHA-256 校验失败。")
+        }
+        validatePackage(partial, selected)
+        return partial
     }
 
     private fun validatePackage(file: File, selected: Release) {
@@ -253,7 +263,7 @@ internal class AndroidUpdates(private val activity: MainActivity) {
 
     private fun <T> fetch(source: URI, read: (InputStream) -> T): T {
         val metadata = source == latest
-        val hosts = if (metadata) setOf(latest.host.lowercase()) else assetHosts
+        val hosts = if (metadata) setOf(latest.host.lowercase()) else assetHosts + source.host.lowercase()
         var uri = source
         repeat(5) {
             val host = uri.host?.lowercase()

@@ -36,9 +36,12 @@ android {
             "RPI_WORK_UPDATE_METADATA_URL",
             "RPI_WORK_UPDATE_RELEASES_URL",
             "RPI_WORK_ANDROID_ASSET_REDIRECT_HOSTS",
+            "RPI_CDN_BASE_URL",
+            "RPI_GITHUB_DOWNLOAD_PREFIX",
         )) {
             val overrideValue = providers.environmentVariable(key).filter {
-                key == "RPI_WORK_ANDROID_ASSET_REDIRECT_HOSTS" || it.isNotBlank()
+                key == "RPI_WORK_ANDROID_ASSET_REDIRECT_HOSTS" ||
+                    key == "RPI_GITHUB_DOWNLOAD_PREFIX" || it.isNotBlank()
             }
             val defaultValue = downloadDefaults[key] as? String
                 ?: error("Missing string download default for $key")
