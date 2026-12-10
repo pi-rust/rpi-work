@@ -586,7 +586,7 @@ settings_fields! {
             "Choose the agent for new chats created on this device. Existing chats keep their own backend.",
         ),
         terms: "agent 后端 执行 ACP RPI Claude Codex OpenCode Pi",
-        control: "settings-agent-backend",
+        control: ("settings-agent-backend", 0usize),
     },
     Context {
         section: General,
@@ -2711,11 +2711,6 @@ impl Shell {
         let selected = &self.preferences.agent_backend;
         let catalog = self.settings.agent_backends.as_deref().unwrap_or_default();
         let current = catalog.iter().find(|backend| backend.id == *selected);
-        let label = if selected == DEFAULT_AGENT_BACKEND {
-            "RPI"
-        } else {
-            current.map_or(selected.as_str(), |backend| backend.name.as_str())
-        };
         let status = if self.settings.agent_backends_request.is_some() {
             Some(self.tr("正在读取节点后端…", "Loading node backends…"))
         } else if self.settings.agent_backends.is_err() {
@@ -2735,70 +2730,54 @@ impl Shell {
         } else {
             None
         };
-        let details = self
-            .settings
-            .agent_backends
-            .as_ref()
-            .err()
-            .or_else(|| current.and_then(|backend| backend.reason.as_ref()));
-        let shell = cx.weak_entity();
         let unavailable = self.tr("不可用", "Unavailable");
-        let button = Button::new("settings-agent-backend")
-            .label(label.to_owned())
-            .dropdown_caret(true)
-            .small()
-            .when_some(details, |button, details| button.tooltip(details.clone()))
-            .dropdown_menu_with_anchor(Corner::TopRight, move |menu, _, cx| {
-                let Some(entity) = shell.upgrade() else {
-                    return menu;
+        let missing_selection = (selected != DEFAULT_AGENT_BACKEND && current.is_none())
+            .then_some((selected.as_str(), selected.as_str(), false));
+        let choices = std::iter::once((DEFAULT_AGENT_BACKEND, "RPI", true))
+            .chain(
+                catalog
+                    .iter()
+                    .filter(|backend| backend.id != DEFAULT_AGENT_BACKEND)
+                    .map(|backend| {
+                        (
+                            backend.id.as_str(),
+                            backend.name.as_str(),
+                            backend.available,
+                        )
+                    }),
+            )
+            .chain(missing_selection)
+            .enumerate()
+            .map(|(index, (id, name, available))| {
+                let label = if available {
+                    name.to_owned()
+                } else {
+                    format!("{name} ({unavailable})")
                 };
-                let state = entity.read(cx);
-                let backends = state.settings.agent_backends.as_deref().unwrap_or_default();
-                let selected = &state.preferences.agent_backend;
-                let options = std::iter::once((DEFAULT_AGENT_BACKEND, "RPI", true)).chain(
-                    backends
-                        .iter()
-                        .filter(|backend| backend.id != DEFAULT_AGENT_BACKEND)
-                        .map(|backend| {
-                            (
-                                backend.id.as_str(),
-                                backend.name.as_str(),
-                                backend.available,
-                            )
-                        }),
-                );
-                options.fold(menu, |menu, (id, name, available)| {
-                    let shell = shell.clone();
-                    let checked = selected == id;
+                let button =
+                    self.setting_choice(("settings-agent-backend", index), &label, selected == id);
+                if available {
                     let id = id.to_owned();
-                    let label = if available {
-                        name.to_owned()
-                    } else {
-                        format!("{name} ({unavailable})")
-                    };
-                    menu.item(
-                        PopupMenuItem::new(label)
-                            .checked(checked)
-                            .disabled(!available)
-                            .on_click(move |_, _, cx| {
-                                let _ = shell.update(cx, |shell, cx| {
-                                    if shell.preferences.agent_backend != id {
-                                        shell.preferences.agent_backend.clone_from(&id);
-                                        shell.save_device_preferences();
-                                        cx.notify();
-                                    }
-                                });
-                            }),
-                    )
-                })
+                    button.on_click(cx.listener(move |shell, _, _, cx| {
+                        if shell.preferences.agent_backend != id {
+                            shell.preferences.agent_backend.clone_from(&id);
+                            shell.save_device_preferences();
+                            cx.notify();
+                        }
+                    }))
+                } else {
+                    button.opacity(0.5).tab_stop(false).cursor_default()
+                }
             });
         self.settings_row(
             Field::AgentBackend,
+            // Settings is already a deferred layer. Render choices inline so
+            // they do not enqueue another deferred draw during prepaint.
             div()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(button)
+                .child(div().flex().flex_wrap().gap_2().children(choices))
                 .when_some(status, |control, status| {
                     control.child(self.text(status, 11.0, self.palette.muted))
                 }),
@@ -3980,7 +3959,7 @@ impl Shell {
     }
 
     fn settings_row(&self, field: Field, control: impl IntoElement) -> SettingsRow {
-        let stacked = field == Field::Theme
+        let stacked = matches!(field, Field::Theme | Field::AgentBackend)
             || (self.settings.compact
                 && field != Field::Context
                 && field != Field::CodeNumbers
