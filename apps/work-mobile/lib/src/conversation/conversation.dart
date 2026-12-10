@@ -34,6 +34,7 @@ class SessionSubmission extends ChangeNotifier {
   String draft = '';
   int draftRevision = 0;
   int? _firstPromptRevision;
+  RuntimePicker? _configureOnEntry;
   final _attachments = <DraftAttachment>[];
   final _reclaimedImages = <ReclaimedQueueImage>[];
   final _activityOverrides = <String, bool>{};
@@ -87,6 +88,11 @@ class SessionSubmission extends ChangeNotifier {
   void prepareFirstPrompt(String value) {
     changeDraft(value);
     _firstPromptRevision = draftRevision;
+  }
+
+  void prepareRuntimeSetup(String value, RuntimePicker picker) {
+    changeDraft(value);
+    _configureOnEntry = picker;
   }
 
   void refresh() => notifyListeners();
@@ -250,6 +256,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   bool _canReadState = false;
   bool _composerFocused = false;
   int? _firstPromptRevision;
+  RuntimePicker? _configureOnEntry;
   int _generation = 0;
   int _failures = 0;
   int _limit = 80;
@@ -264,6 +271,8 @@ class _ConversationScreenState extends State<ConversationScreen>
     WidgetsBinding.instance.addObserver(this);
     _firstPromptRevision = _submission._firstPromptRevision;
     _submission._firstPromptRevision = null;
+    _configureOnEntry = _submission._configureOnEntry;
+    _submission._configureOnEntry = null;
     _draft.addListener(_draftUpdated);
     _submission.addListener(_submissionChanged);
     _scroll.addListener(_updateLatestShortcut);
@@ -596,6 +605,7 @@ class _ConversationScreenState extends State<ConversationScreen>
         );
       }
     }
+    if (!wasCaughtUp && _caughtUp) _finishEntry();
     if (event.type == 'agent_settled') {
       if (widget.node.keepsHistory) {
         widget.node
@@ -608,7 +618,6 @@ class _ConversationScreenState extends State<ConversationScreen>
       unawaited(_refreshRuntimeSummary());
       _checkReadback();
     } else if (!wasCaughtUp && _caughtUp) {
-      _sendFirstPrompt();
       _checkReadback();
     }
     _schedulePendingWork();
@@ -635,7 +644,7 @@ class _ConversationScreenState extends State<ConversationScreen>
         _connectionError = null;
       });
       if (restored) _reportSessionStatus();
-      _sendFirstPrompt();
+      _finishEntry();
       _checkReadback();
       _schedulePendingWork();
     } on NodeException catch (error) {
@@ -982,9 +991,27 @@ class _ConversationScreenState extends State<ConversationScreen>
       );
   }
 
-  void _sendFirstPrompt() {
+  void _finishEntry() {
+    if (!_caughtUp) return;
+    if (_configureOnEntry case final picker?) {
+      _configureOnEntry = null;
+      if (_hasRuntime && picker.supportedBy(_access?.commands)) {
+        unawaited(_showRuntime(picker));
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              context.tr(
+                '当前会话无法调整模型或思考等级。',
+                'Model and thinking settings are unavailable for this session.',
+              ),
+            ),
+          ),
+        );
+      }
+      return;
+    }
     final revision = _firstPromptRevision;
-    if (revision == null || !_caughtUp) return;
     _firstPromptRevision = null;
     if (revision == _submission.draftRevision && _canSend) unawaited(_send());
   }
@@ -2928,6 +2955,7 @@ class _ConversationScreenState extends State<ConversationScreen>
         ? ListView.builder(
             controller: _scroll,
             reverse: true,
+            shrinkWrap: !hasMore,
             physics: historyPhysics,
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             padding: padding,
@@ -2974,9 +3002,12 @@ class _ConversationScreenState extends State<ConversationScreen>
     return Stack(
       fit: StackFit.expand,
       children: [
-        NotificationListener<ScrollNotification>(
-          onNotification: _onTimelineScroll,
-          child: timeline,
+        Align(
+          alignment: Alignment.topCenter,
+          child: NotificationListener<ScrollNotification>(
+            onNotification: _onTimelineScroll,
+            child: timeline,
+          ),
         ),
         if (showRail)
           ConversationHistoryRail(
@@ -3134,7 +3165,6 @@ class _ConversationScreenState extends State<ConversationScreen>
   }
 
   Widget _composerRuntimeButton(RuntimePicker picker) {
-    final theme = Theme.of(context);
     final isModel = picker == RuntimePicker.model;
     final summary = _runtimeSummary;
     final pending =
@@ -3151,50 +3181,20 @@ class _ConversationScreenState extends State<ConversationScreen>
       null =>
         isModel
             ? _runtimeModelNames[(summary?.provider, summary?.modelId)] ??
-                  summary?.modelId ??
-                  context.tr('模型', 'Model')
+                  summary?.modelId
             : switch (summary?.thinkingLevel) {
                 final String level => runtimeThinkingLabel(
                   level,
                   context: context,
                 ),
-                null => context.tr('思考', 'Thinking'),
+                null => null,
               },
     };
-    final title = picker.titleFor(context);
-    return Tooltip(
-      message: title,
-      excludeFromSemantics: true,
-      child: TextButton(
-        onPressed: _canChooseRuntime ? () => _showRuntime(picker) : null,
-        style: TextButton.styleFrom(
-          foregroundColor: theme.colorScheme.onSurfaceVariant,
-          textStyle: theme.textTheme.labelMedium,
-          minimumSize: const Size(48, 48),
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          spacing: 4,
-          children: [
-            Icon(isModel ? LucideIcons300.cpu : LucideIcons300.brain, size: 15),
-            Flexible(
-              child: Text(
-                label,
-                semanticsLabel: context.tr('$title，$label', '$title, $label'),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            Icon(
-              pending == null
-                  ? LucideIcons300.chevronDown
-                  : LucideIcons300.clock,
-              size: 12,
-            ),
-          ],
-        ),
-      ),
+    return RuntimeComposerButton(
+      picker: picker,
+      label: label,
+      pending: pending != null,
+      onPressed: _canChooseRuntime ? () => _showRuntime(picker) : null,
     );
   }
 

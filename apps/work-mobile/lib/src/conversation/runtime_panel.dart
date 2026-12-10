@@ -3,6 +3,7 @@ import 'dart:async';
 // Use the same Material components as the conversation screen.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
 import '../node/work_node.dart';
 import '../work_controls.dart'
@@ -36,6 +37,63 @@ enum RuntimePicker {
       commands != null &&
       commands.contains(listCommand) &&
       commands.contains(setCommand);
+}
+
+class RuntimeComposerButton extends StatelessWidget {
+  const RuntimeComposerButton({
+    super.key,
+    required this.picker,
+    required this.onPressed,
+    this.label,
+    this.pending = false,
+  });
+
+  final RuntimePicker picker;
+  final VoidCallback? onPressed;
+  final String? label;
+  final bool pending;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isModel = picker == RuntimePicker.model;
+    final label =
+        this.label ??
+        (isModel ? context.tr('模型', 'Model') : context.tr('思考', 'Thinking'));
+    final title = picker.titleFor(context);
+    return Tooltip(
+      message: title,
+      excludeFromSemantics: true,
+      child: TextButton(
+        onPressed: onPressed,
+        style: TextButton.styleFrom(
+          foregroundColor: theme.colorScheme.onSurfaceVariant,
+          textStyle: theme.textTheme.labelMedium,
+          minimumSize: const Size(48, 48),
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 4,
+          children: [
+            Icon(isModel ? LucideIcons300.cpu : LucideIcons300.brain, size: 15),
+            Flexible(
+              child: Text(
+                label,
+                semanticsLabel: context.tr('$title，$label', '$title, $label'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            Icon(
+              pending ? LucideIcons300.clock : LucideIcons300.chevronDown,
+              size: 12,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 sealed class RuntimeChoice {

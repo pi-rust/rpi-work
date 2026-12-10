@@ -504,11 +504,79 @@ void main() {
           expect(field.controller!.text, 'First message');
         } else {
           expect(node.prompts, [('new', 'First message')]);
-          expect(find.text('First message'), findsOneWidget);
+          final firstMessage = find.text('First message');
+          expect(firstMessage, findsOneWidget);
+          expect(tester.getTopLeft(firstMessage).dy, lessThan(160));
         }
       },
     );
   }
+
+  testWidgets('welcome setup keeps the first message unsent until configured', (
+    tester,
+  ) async {
+    _setViewport(tester, const Size(390, 820));
+    final node = _RuntimeNode(_catalog(sessions: []));
+    final draft = TextEditingController(text: 'Keep this draft');
+    addTearDown(draft.dispose);
+    await tester.pumpWidget(
+      WorkMobileApp(
+        home: WorkspaceScreen(
+          node: node,
+          welcomeDraft: draft,
+          disconnect: (_) => fail('Unexpected disconnect'),
+          authorizationLost: () => fail('Unexpected authorization loss'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final model = find.byTooltip('选择模型');
+    final thinking = find.byTooltip('选择思考等级');
+    final composer = find.byKey(const ValueKey('welcome-composer'));
+    expect(model, findsNothing);
+    expect(thinking, findsNothing);
+    await tester.tap(composer);
+    await tester.pumpAndSettle();
+    expect(model.hitTestable(), findsOneWidget);
+    expect(thinking.hitTestable(), findsOneWidget);
+    expect(node.sessionProjects, isEmpty);
+
+    await tester.tap(find.text('今天想做点什么？'));
+    await tester.pumpAndSettle();
+    expect(model, findsNothing);
+    expect(thinking, findsNothing);
+    expect(draft.text, 'Keep this draft');
+
+    await tester.tap(composer);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    expect(model.hitTestable(), findsOneWidget);
+    expect(thinking.hitTestable(), findsOneWidget);
+    await tester.tap(model);
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expect(find.text('选择模型'), findsOneWidget);
+    expect(node.sessionProjects, ['alpha']);
+    expect(node.prompts, isEmpty);
+
+    await tester.tap(find.text('Second model'));
+    await tester.pumpAndSettle();
+    expect(node.selectedModel.id, 'second');
+    expect(find.text('Keep this draft'), findsOneWidget);
+    expect(node.prompts, isEmpty);
+
+    await tester.tap(thinking);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('高'));
+    await tester.pumpAndSettle();
+    expect(node.selectedLevel, 'high');
+    expect(node.prompts, isEmpty);
+    await tester.tap(find.byTooltip('发送消息'));
+    await tester.pumpAndSettle();
+    expect(node.prompts, [('new', 'Keep this draft')]);
+    expect(node.settingsAtPrompt, ('second', 'high'));
+  });
 
   testWidgets(
     'recent sessions and the directory tree share their expansion state',
@@ -2229,6 +2297,100 @@ class _Node extends Fake implements WorkNode {
     if (onSubscribed != null) scheduleMicrotask(onSubscribed);
     return _stream.stream;
   }
+}
+
+class _RuntimeNode extends _Node {
+  _RuntimeNode(super.data) {
+    commands = {
+      'prompt',
+      'get_state',
+      'get_available_models',
+      'set_model',
+      'get_available_thinking_levels',
+      'set_thinking_level',
+    };
+  }
+
+  final secondModel = _TestModel('second', 'Second model');
+  RuntimeModel selectedModel = _TestModel('first', 'First model');
+  String selectedLevel = 'low';
+  (String, String)? settingsAtPrompt;
+
+  @override
+  Future<RuntimeConfiguration> runtimeConfiguration(String id) async =>
+      _TestConfiguration(commands);
+
+  @override
+  Future<RuntimeSummary> runtimeSummary(String id) async =>
+      _TestRuntimeSummary(selectedModel, selectedLevel);
+
+  @override
+  Future<List<RuntimeModel>> runtimeModels(String id) async => [
+    selectedModel,
+    if (selectedModel != secondModel) secondModel,
+  ];
+
+  @override
+  Future<List<String>> runtimeThinkingLevels(String id) async => [
+    'low',
+    'high',
+  ];
+
+  @override
+  Future<void> setRuntimeModel(String id, RuntimeModel model) async {
+    selectedModel = model;
+  }
+
+  @override
+  Future<void> setRuntimeThinking(String id, String level) async {
+    selectedLevel = level;
+  }
+
+  @override
+  Future<void> prompt(String id, String text) async {
+    settingsAtPrompt = (selectedModel.id, selectedLevel);
+    await super.prompt(id, text);
+  }
+}
+
+class _TestModel extends Fake implements RuntimeModel {
+  _TestModel(this.id, this.name);
+
+  @override
+  final String id;
+  @override
+  final String name;
+  @override
+  String get provider => 'fixture';
+}
+
+class _TestConfiguration extends Fake implements RuntimeConfiguration {
+  _TestConfiguration(this.commands);
+
+  @override
+  final Set<String> commands;
+  @override
+  String get protocol => 'rpi';
+}
+
+class _TestRuntimeSummary extends Fake implements RuntimeSummary {
+  _TestRuntimeSummary(this.model, this.thinkingLevel);
+
+  final RuntimeModel model;
+  @override
+  final String thinkingLevel;
+  @override
+  String get modelId => model.id;
+  @override
+  String get provider => model.provider;
+  @override
+  String get modelLabel => model.name;
+  @override
+  bool get busy => false;
+  @override
+  Json get stats => const {};
+  @override
+  Json get context => const {};
 }
 
 Future<void> _waitForWidget(WidgetTester tester, Finder finder) async {

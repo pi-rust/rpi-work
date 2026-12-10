@@ -9,6 +9,7 @@ import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
 import 'conversation/conversation.dart';
 import 'conversation/question_history.dart' show QuestionHistoryForkCancelled;
+import 'conversation/runtime_panel.dart' show RuntimePicker;
 import 'node/work_node.dart';
 import 'project_browser.dart';
 import 'session_status.dart';
@@ -334,9 +335,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         projects.firstOrNull;
   }
 
-  Future<void> _sendWelcome() async {
+  Future<void> _startWelcomeConversation({RuntimePicker? picker}) async {
     final draft = widget.welcomeDraft!;
-    if (draft.text.trim().isEmpty) {
+    if (picker == null && draft.text.trim().isEmpty) {
       await _focusWelcome();
       return;
     }
@@ -360,18 +361,29 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       return;
     }
     final projectId = visibleProjectId ?? _welcomeProject!.id;
-    if (_busy || draft.text.trim().isEmpty) return;
+    if (_busy ||
+        _selected != null ||
+        (picker == null && draft.text.trim().isEmpty)) {
+      return;
+    }
     final text = draft.text;
     await _mutate(() async {
       final id = await node.createSession(projectId);
       if (!mounted) return;
       final submission = _submissions.putIfAbsent(id, SessionSubmission.new);
-      if (draft.text == text) draft.clear();
+      final conversationDraft = picker != null && _selected == null
+          ? draft.text
+          : text;
+      if (draft.text == conversationDraft) draft.clear();
       if (_selected != null) {
-        submission.changeDraft(text);
+        submission.changeDraft(conversationDraft);
         return;
       }
-      submission.prepareFirstPrompt(text);
+      if (picker != null) {
+        submission.prepareRuntimeSetup(conversationDraft, picker);
+      } else {
+        submission.prepareFirstPrompt(conversationDraft);
+      }
       _openConversation(
         SessionSummary(
           id: id,
@@ -1112,7 +1124,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                       online: _online,
                       busy: busy,
                       onInput: _focusWelcome,
-                      onSend: _sendWelcome,
+                      onConfigure: (picker) =>
+                          _startWelcomeConversation(picker: picker),
+                      onSend: _startWelcomeConversation,
                     );
                     if (constraints.maxWidth < 760) return welcome;
                     return Row(

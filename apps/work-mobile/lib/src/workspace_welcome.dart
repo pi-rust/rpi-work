@@ -2,8 +2,10 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
+import 'conversation/runtime_panel.dart';
 import 'work_controls.dart';
 import 'work_language.dart';
+import 'work_theme.dart' show workComposerRadius;
 
 class WorkspaceWelcome extends StatelessWidget {
   const WorkspaceWelcome({
@@ -14,6 +16,7 @@ class WorkspaceWelcome extends StatelessWidget {
     required this.online,
     required this.busy,
     required this.onInput,
+    required this.onConfigure,
     required this.onSend,
   });
 
@@ -23,6 +26,7 @@ class WorkspaceWelcome extends StatelessWidget {
   final bool online;
   final bool busy;
   final VoidCallback onInput;
+  final ValueChanged<RuntimePicker> onConfigure;
   final VoidCallback onSend;
 
   void _addSuggestion(String prompt) {
@@ -89,56 +93,97 @@ class WorkspaceWelcome extends StatelessWidget {
     final theme = Theme.of(context);
     return ListenableBuilder(
       listenable: Listenable.merge([draft, focus]),
-      builder: (context, _) => Material(
-        color: theme.colorScheme.surface,
-        elevation: 2,
-        shadowColor: Colors.black26,
-        shape: StadiumBorder(
-          side: BorderSide(
-            color: focus.hasFocus
-                ? theme.colorScheme.onSurfaceVariant
-                : theme.colorScheme.outlineVariant,
-          ),
-        ),
-        child: Padding(
-          padding: const EdgeInsetsDirectional.fromSTEB(20, 3, 6, 3),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  key: const ValueKey('welcome-composer'),
-                  controller: draft,
-                  focusNode: focus,
-                  canRequestFocus: online,
-                  readOnly: !online,
-                  minLines: 1,
-                  maxLines: compact ? 2 : 4,
-                  textInputAction: TextInputAction.newline,
-                  keyboardType: TextInputType.multiline,
-                  style: theme.textTheme.bodyLarge,
-                  contextMenuBuilder: workEditableMenu,
-                  onTap: online || busy ? null : onInput,
-                  decoration: InputDecoration(
-                    isCollapsed: true,
-                    contentPadding: const EdgeInsets.symmetric(vertical: 8),
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                    hintText: context.tr('输入消息', 'Enter a message'),
-                    filled: false,
-                  ),
+      builder: (context, _) {
+        final focused = online && focus.hasFocus;
+        final send = WorkComposerAction(
+          tooltip: context.tr('发送消息', 'Send message'),
+          onPressed: busy ? null : onSend,
+          primary: online && !busy && draft.text.trim().isNotEmpty,
+          icon: LucideIcons300.arrowUp,
+        );
+        return Material(
+          color: theme.colorScheme.surface,
+          elevation: 2,
+          shadowColor: Colors.black26,
+          shape: focused
+              ? RoundedRectangleBorder(
+                  borderRadius: workComposerRadius,
+                  side: BorderSide(color: theme.colorScheme.onSurfaceVariant),
+                )
+              : StadiumBorder(
+                  side: BorderSide(color: theme.colorScheme.outlineVariant),
                 ),
-              ),
-              WorkComposerAction(
-                tooltip: context.tr('发送消息', 'Send message'),
-                onPressed: busy ? null : onSend,
-                primary: online && !busy && draft.text.trim().isNotEmpty,
-                icon: LucideIcons300.arrowUp,
-              ),
-            ],
+          child: Padding(
+            padding: EdgeInsetsDirectional.fromSTEB(focused ? 12 : 20, 3, 6, 3),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        key: const ValueKey('welcome-composer'),
+                        controller: draft,
+                        focusNode: focus,
+                        canRequestFocus: online,
+                        readOnly: !online,
+                        minLines: 1,
+                        maxLines: compact ? 2 : 4,
+                        textInputAction: TextInputAction.newline,
+                        keyboardType: TextInputType.multiline,
+                        style: theme.textTheme.bodyLarge,
+                        contextMenuBuilder: workEditableMenu,
+                        onTap: online || busy ? null : onInput,
+                        onTapOutside: (_) => focus.unfocus(),
+                        decoration: InputDecoration(
+                          isCollapsed: true,
+                          contentPadding: const EdgeInsets.symmetric(
+                            vertical: 8,
+                          ),
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          hintText: context.tr('输入消息', 'Enter a message'),
+                          filled: false,
+                        ),
+                      ),
+                    ),
+                    if (!focused) send,
+                  ],
+                ),
+                if (focused)
+                  TextFieldTapRegion(
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: RuntimeComposerButton(
+                              picker: RuntimePicker.model,
+                              onPressed: busy
+                                  ? null
+                                  : () => onConfigure(RuntimePicker.model),
+                            ),
+                          ),
+                        ),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 92),
+                          child: RuntimeComposerButton(
+                            picker: RuntimePicker.thinking,
+                            onPressed: busy
+                                ? null
+                                : () => onConfigure(RuntimePicker.thinking),
+                          ),
+                        ),
+                        send,
+                      ],
+                    ),
+                  ),
+              ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
