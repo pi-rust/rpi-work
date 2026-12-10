@@ -666,6 +666,7 @@ mod tests {
             id: "project".into(),
             name: "Project".into(),
             path: "/project".into(),
+            package_appearance: None,
         }];
         let mut sessions = vec![
             session("older", 10, Some("project"), false),

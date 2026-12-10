@@ -249,6 +249,8 @@ pub enum NativeOperationStatus {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeOperation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_appearance: Option<super::PackageAppearance>,
     pub retry: Option<NativeApply>,
     pub operation_id: String,
     pub expected_revision: u64,

@@ -11,6 +11,7 @@ use crate::icons::icon;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Rename,
+    Icon,
     Pin,
     Unread,
     Fork,
@@ -22,8 +23,9 @@ enum Action {
 }
 
 impl Action {
-    const ITEMS: [Self; 9] = [
+    const ITEMS: [Self; 10] = [
         Self::Rename,
+        Self::Icon,
         Self::Pin,
         Self::Unread,
         Self::Fork,
@@ -42,6 +44,7 @@ impl Action {
     ) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::Rename => ("pencil", locale.text("重命名", "Rename"), "R"),
+            Self::Icon => ("appearance", locale.text("更换图标", "Change Icon"), ""),
             Self::Pin => (
                 "pin",
                 if pinned {
@@ -115,6 +118,7 @@ impl Shell {
             return;
         }
         self.dismiss_project_menu(window);
+        self.dismiss_navigation_icon_menu(window);
         self.close_session_filter_menu();
         self.navigation.clear_project_preview();
         self.dismiss_session_menu(window);
@@ -160,7 +164,7 @@ impl Shell {
             Action::Delete => self.can_delete_session(index),
             Action::Fork => self.session == Some(index) && self.can_fork(),
             Action::Resources => self.node.is_some(),
-            Action::Unread | Action::CopyId | Action::Status => true,
+            Action::Icon | Action::Unread | Action::CopyId | Action::Status => true,
         }
     }
 
@@ -188,9 +192,17 @@ impl Shell {
             return;
         }
         let session_id = session.id.clone();
+        let anchor = menu.anchor;
         self.dismiss_session_menu(window);
         match action {
             Action::Rename => self.open_session_rename(index, window, cx),
+            Action::Icon => self.open_navigation_icon_menu(
+                super::navigation::IconTarget::Session,
+                session_id,
+                anchor,
+                window,
+                cx,
+            ),
             Action::Pin => self.quick_session_edit(index, false, cx),
             Action::Unread => self.toggle_session_unread(index),
             Action::Fork => self.start_fork(None, cx),

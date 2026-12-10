@@ -10,6 +10,8 @@ mod error;
 pub mod events;
 mod langfuse;
 pub use langfuse::{LangfuseCursor, LangfusePage, LangfusePreview, LangfuseQuery, LangfuseRow};
+mod navigation;
+pub use navigation::{NavigationIcon, NavigationIcons, PackageAppearance};
 mod node;
 mod packages;
 mod portal;

@@ -97,6 +97,35 @@ fn desktop_ui_example_is_an_installable_archive_with_every_outlet() {
 }
 
 #[test]
+fn navigation_icons_are_validated_in_the_plugin_and_bundled_package() {
+    use serde_json::json;
+    use work_node_api::api::NavigationIcon;
+
+    let mut manifest: serde_json::Value = serde_json::from_slice(EXAMPLE).unwrap();
+    manifest["schemaVersion"] = json!(2);
+    manifest["navigationIcons"] = json!({"project":"blocks", "session":"git-branch"});
+    let build = |manifest: &serde_json::Value, icons: &[u8]| {
+        tar_with_manifest(&serde_json::to_vec(manifest).unwrap(), |tar| {
+            add(tar, "resources/review-kit/workrpi-icons.json", icons);
+        })
+    };
+    let valid = br#"{"session":"goal"}"#;
+    let bytes = build(&manifest, valid);
+    let archive = Archive::parse(&bytes, HOST).unwrap();
+    assert_eq!(
+        archive.manifest().navigation_icons.unwrap().project,
+        Some(NavigationIcon::Blocks)
+    );
+    assert_eq!(
+        archive.file("resources/review-kit/workrpi-icons.json"),
+        Some(valid.as_slice())
+    );
+    assert!(Archive::parse(&build(&manifest, br#"{"session":"external.svg"}"#), HOST).is_err());
+    manifest["navigationIcons"] = json!({"project":"external.svg"});
+    assert!(Archive::parse(&build(&manifest, valid), HOST).is_err());
+}
+
+#[test]
 fn accepts_a_short_plugin_id_in_the_archive() {
     let mut manifest: serde_json::Value = serde_json::from_slice(EXAMPLE).unwrap();
     manifest["id"] = "review-workbench".into();

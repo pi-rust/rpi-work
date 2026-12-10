@@ -40,6 +40,7 @@ pub(super) struct Catalog {
     pub(super) archives: Store,
     pub(super) preferences: Preferences,
     outlets: HashMap<UiSlot, Vec<(usize, usize)>>,
+    navigation_plugins: Vec<usize>,
     nested: ui::NestedState,
     has_host_slots: bool,
 }
@@ -128,10 +129,14 @@ impl Catalog {
 
     fn reindex(&mut self) {
         self.outlets.clear();
+        self.navigation_plugins.clear();
         let records = self.archives.records();
         for (record_index, record) in records.iter().enumerate() {
             if !record.enabled || record.manifest.validate(HOST_VERSION).is_err() {
                 continue;
+            }
+            if record.manifest.navigation_icons.is_some() {
+                self.navigation_plugins.push(record_index);
             }
             for (item_index, item) in record.manifest.contributions.iter().enumerate() {
                 if let Contribution::Ui { id, slot, when, .. } = item
@@ -171,6 +176,8 @@ impl Catalog {
                 }
             }
         }
+        self.navigation_plugins
+            .sort_by_key(|&index| &records[index].manifest.id);
         for entries in self.outlets.values_mut() {
             entries.sort_by_key(|&(record, item)| {
                 let manifest = &records[record].manifest;
@@ -239,6 +246,13 @@ impl Catalog {
             }
         }
         self.nested.register(registrations);
+    }
+
+    pub(super) fn navigation_plugins(&self) -> impl Iterator<Item = &work_plugin_api::Manifest> {
+        let records = self.archives.records();
+        self.navigation_plugins
+            .iter()
+            .map(|&index| &records[index].manifest)
     }
 
     pub(super) fn has_transcript_outlets(&self) -> bool {

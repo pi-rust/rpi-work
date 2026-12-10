@@ -39,6 +39,7 @@ mod configuration;
 mod directory;
 mod langfuse;
 mod migration;
+mod navigation;
 mod observer;
 pub mod operations;
 mod package_cli;
@@ -279,6 +280,7 @@ fn public_project(alias: &Alias) -> Result<Project, LocalError> {
         id: core.id,
         name: alias.name.clone(),
         path: core.path,
+        package_appearance: None,
     })
 }
 
@@ -602,13 +604,18 @@ impl LocalWorkspace {
         decode(rpi_extcore::protocol::capabilities())
     }
     pub async fn projects(&self) -> Result<Vec<Project>, WorkspaceError> {
-        let state = local(self.lock())?;
-        // Legacy aliases that were already inaccessible on first upgrade have
-        // no known core ID yet. Keep them on disk; expose them once accessible.
-        Ok(state
+        let mut projects: Vec<_> = local(self.lock())?
             .registered_projects()
             .filter_map(|alias| self.public_project(alias).ok())
-            .collect())
+            .collect();
+        // Legacy aliases that were already inaccessible on first upgrade have
+        // no known core ID yet. Keep them on disk; expose them once accessible.
+        for project in &mut projects {
+            project.package_appearance = self
+                .project_package_appearance(&project.id, Path::new(&project.path))
+                .await;
+        }
+        Ok(projects)
     }
     pub async fn create_project(
         &self,
@@ -764,15 +771,12 @@ impl LocalWorkspace {
             service.cloned()
         };
         if let Some(service) = &service
-            && Self::project_sessions(service)
-                .await?
-                .iter()
-                .any(|session| {
-                    matches!(
-                        session.activity,
-                        Some(SessionActivity::Running | SessionActivity::AwaitingApproval)
-                    )
-                })
+            && self.project_sessions(service).await?.iter().any(|session| {
+                matches!(
+                    session.activity,
+                    Some(SessionActivity::Running | SessionActivity::AwaitingApproval)
+                )
+            })
         {
             return Err(active_project_removal());
         }
@@ -982,7 +986,10 @@ impl LocalWorkspace {
         self.get_session(id).await?;
         Ok(None)
     }
-    async fn project_sessions(service: &Service) -> Result<Vec<SessionSummary>, WorkspaceError> {
+    async fn project_sessions(
+        &self,
+        service: &Service,
+    ) -> Result<Vec<SessionSummary>, WorkspaceError> {
         #[derive(Deserialize)]
         struct Listing {
             sessions: Vec<SessionSummary>,
@@ -997,6 +1004,9 @@ impl LocalWorkspace {
                 "ready" | "closed" | "offline" => SessionActivity::Inactive,
                 _ => SessionActivity::Unknown,
             });
+        }
+        if let Ok(registry) = Registry::load(service.config.registry.clone()) {
+            self.apply_session_icons(&registry, &service.config.project, &mut listing.sessions);
         }
         Ok(listing.sessions)
     }
@@ -1014,7 +1024,7 @@ impl LocalWorkspace {
                     Err(LocalError::NotFound(_)) => continue,
                     Err(error) => return Err(error.into()),
                 };
-                sessions.extend(Self::project_sessions(&service).await?);
+                sessions.extend(self.project_sessions(&service).await?);
             }
         }
         let removed: std::collections::HashSet<_> = aliases
@@ -1125,10 +1135,11 @@ impl LocalWorkspace {
         }
         let service = self.session_service(session_id)?;
         let summary = decode(service::get_session(&service, session_id.into()).await)?;
-        Self::enrich_summary(&service, summary)
+        self.enrich_summary(&service, summary)
     }
 
     fn enrich_summary(
+        &self,
         service: &Service,
         mut summary: SessionSummary,
     ) -> Result<SessionSummary, WorkspaceError> {
@@ -1141,6 +1152,11 @@ impl LocalWorkspace {
             summary.pinned = prefs.pinned;
             summary.archived = prefs.archived;
         }
+        self.apply_session_icons(
+            &registry,
+            &service.config.project,
+            std::slice::from_mut(&mut summary),
+        );
         Ok(summary)
     }
     pub async fn rename_session(
@@ -1296,7 +1312,7 @@ impl LocalWorkspace {
         }
         let service = self.session_service(session_id)?;
         let (summary, _, _) = self.open_native_session(&service, session_id).await?;
-        Self::enrich_summary(&service, summary)
+        self.enrich_summary(&service, summary)
     }
     pub async fn snapshot(&self, session_id: &str) -> Result<Snapshot, WorkspaceError> {
         local(self.lock().map(|_| ()))?;

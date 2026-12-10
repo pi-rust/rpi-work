@@ -33,6 +33,7 @@ impl Catalog {
                 name: format!("{owner} project"),
                 // A label only: this path is never accessed on disk.
                 path: format!("/fixture-only/{owner}"),
+                package_appearance: None,
             },
             session: serde_json::from_value(json!({
                 "sessionId": SESSION_ID, "projectId": PROJECT_ID,

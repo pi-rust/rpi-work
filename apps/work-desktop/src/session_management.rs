@@ -1344,6 +1344,11 @@ impl Shell {
                     .min_h(px(60.0))
                     .border_t_1()
                     .border_color(palette.line)
+                    .child(crate::icons::icon(
+                        self.session_icon(session),
+                        14.0,
+                        palette.muted,
+                    ))
                     .child(
                         div()
                             .flex_1()

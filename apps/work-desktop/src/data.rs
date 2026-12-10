@@ -13,8 +13,9 @@ use work_client::{
 };
 use work_core::api::realtime::{OperationRef, OperationStatus};
 use work_core::api::{
-    HostResponse, NativeCatalog, PendingDialog, PortalInstallReceipt, ProviderCatalog,
-    ProviderMutation, ProviderReceipt, SessionActivity, SessionSlashCommands, SessionSummary,
+    HostResponse, NativeCatalog, PackageAppearance, PendingDialog, PortalInstallReceipt,
+    ProviderCatalog, ProviderMutation, ProviderReceipt, SessionActivity, SessionSlashCommands,
+    SessionSummary,
 };
 use work_core::{ApplyResult, MessageBlock, RunProjection, ToolStatus};
 use work_viewmodel::observability::metrics::{Context, MessageUsage, Metrics};
@@ -52,6 +53,7 @@ pub(super) enum HistoryPage {
 }
 
 pub struct ProjectItem {
+    pub(super) package_appearance: Option<PackageAppearance>,
     pub id: String,
     pub name: String,
     pub path: String,
@@ -62,6 +64,7 @@ pub struct ProjectItem {
 impl From<Project> for ProjectItem {
     fn from(project: Project) -> Self {
         Self {
+            package_appearance: project.package_appearance,
             id: project.id,
             name: project.name,
             path: project.path,
@@ -82,6 +85,7 @@ async fn read_sharing_after_web_start() -> work_host::http::Sharing {
 }
 
 pub struct SessionItem {
+    pub(super) package_appearance: Option<PackageAppearance>,
     pub id: String,
     pub project_id: String,
     pub title: String,
@@ -118,6 +122,7 @@ impl SessionItem {
 impl From<SessionSummary> for SessionItem {
     fn from(session: SessionSummary) -> Self {
         Self {
+            package_appearance: session.package_appearance,
             id: session.session_id,
             project_id: session.project_id.unwrap_or_default(),
             title: session.title.unwrap_or_default(),
@@ -204,12 +209,14 @@ impl Snapshot {
             mode: "示例 · 未连接".into(),
             projects: vec![
                 ProjectItem {
+                    package_appearance: None,
                     id: "rpi-work".into(),
                     name: "rpi-work".into(),
                     path: String::new(),
                     removed: false,
                 },
                 ProjectItem {
+                    package_appearance: None,
                     id: "pi-rust".into(),
                     name: "pi-rust".into(),
                     path: String::new(),
@@ -218,6 +225,7 @@ impl Snapshot {
             ],
             sessions: vec![
                 SessionItem {
+                    package_appearance: None,
                     id: "dark".into(),
                     project_id: "rpi-work".into(),
                     title: "为工作台添加深色模式".into(),
@@ -231,6 +239,7 @@ impl Snapshot {
                     catalog_run: CatalogRun::default(),
                 },
                 SessionItem {
+                    package_appearance: None,
                     id: "architecture".into(),
                     project_id: "rpi-work".into(),
                     title: "梳理 Agent 架构".into(),
@@ -244,6 +253,7 @@ impl Snapshot {
                     catalog_run: CatalogRun::default(),
                 },
                 SessionItem {
+                    package_appearance: None,
                     id: "mobile".into(),
                     project_id: "rpi-work".into(),
                     title: "检查手机端布局".into(),
@@ -257,6 +267,7 @@ impl Snapshot {
                     catalog_run: CatalogRun::default(),
                 },
                 SessionItem {
+                    package_appearance: None,
                     id: "rpc".into(),
                     project_id: "pi-rust".into(),
                     title: "验证 RPC 事件协议".into(),

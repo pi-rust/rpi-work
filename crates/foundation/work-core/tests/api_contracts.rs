@@ -135,6 +135,7 @@ impl NodeApi for MemoryNode {
                 id: "p".into(),
                 name: "Project".into(),
                 path: "/fixture".into(),
+                package_appearance: None,
             }])
         })
     }

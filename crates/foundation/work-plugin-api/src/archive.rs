@@ -192,12 +192,16 @@ impl Archive {
                     }
                     let mut count = 0;
                     for (relative, _) in self.files_under(path) {
-                        if resource.kind == NativeKind::Package
-                            && !relative.split_once('/').is_some_and(|(root, _)| {
+                        if resource.kind == NativeKind::Package {
+                            if relative == "workrpi-icons.json" {
+                                validate_package_icons(self.file(&format!("{path}/{relative}")))?;
+                            } else if !relative.split_once('/').is_some_and(|(root, _)| {
                                 matches!(root, "prompts" | "skills" | "themes")
-                            })
-                        {
-                            return Err(format!("Unexpected Package file in {path}: {relative}"));
+                            }) {
+                                return Err(format!(
+                                    "Unexpected Package file in {path}: {relative}"
+                                ));
+                            }
                         }
                         claim(&mut claimed, format!("{path}/{relative}"))?;
                         count += 1;
@@ -277,4 +281,12 @@ pub(super) fn portable_part(part: &str) -> bool {
 
 pub(super) fn portable_path(path: &str) -> bool {
     path.len() <= 160 && path.split('/').count() <= 12 && path.split('/').all(portable_part)
+}
+
+fn validate_package_icons(bytes: Option<&[u8]>) -> Result<(), String> {
+    bytes
+        .filter(|bytes| bytes.len() <= 4096)
+        .and_then(|bytes| serde_json::from_slice::<work_node_api::api::NavigationIcons>(bytes).ok())
+        .map(|_| ())
+        .ok_or_else(|| "Invalid Package workrpi-icons.json".into())
 }

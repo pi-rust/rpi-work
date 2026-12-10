@@ -634,6 +634,7 @@ impl Manager {
             },
             cwd,
             summary: SessionSummary {
+                package_appearance: None,
                 session_id: id.clone(),
                 project_id: project,
                 title: None,

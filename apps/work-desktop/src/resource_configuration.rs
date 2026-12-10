@@ -473,6 +473,20 @@ impl Shell {
             .as_ref()
             .and_then(|write| write.receipt.as_ref().err());
         let confirmed = observed.is_some_and(|state| confirmed_project_selection(state, request));
+        if confirmed
+            && let Some(receipt) = result
+                .as_ref()
+                .and_then(|write| write.receipt.as_ref().ok())
+            && let Some(project) = self
+                .snapshot
+                .projects
+                .iter_mut()
+                .find(|project| project.id == target.project && !project.removed)
+        {
+            project
+                .package_appearance
+                .clone_from(&receipt.package_appearance);
+        }
         let conflict = error.is_some_and(project_defaults_conflict)
             || observed.is_some_and(|state| state.revision != request.expected_revision);
         let message = if confirmed {

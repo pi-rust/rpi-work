@@ -28,6 +28,9 @@ use crate::{
 #[path = "navigation/display.rs"]
 mod display;
 pub(super) use display::{Layout, SessionOrder};
+#[path = "navigation/icons.rs"]
+mod icons;
+pub(super) use icons::IconTarget;
 
 const TREE_INSET: f32 = 7.0;
 const TREE_STEP: f32 = 16.0;
@@ -46,6 +49,7 @@ pub(super) struct Panel {
     pub(super) last: FocusHandle,
     display_trigger: FocusHandle,
     display_menu: Option<display::Menu>,
+    icon_menu: Option<icons::IconMenu>,
     scroll: ScrollHandle,
     last_focus: Option<FocusHandle>,
     revealed: Rc<Cell<Option<(ElementId, usize, Pixels)>>>,
@@ -107,6 +111,7 @@ impl Panel {
             last: cx.focus_handle(),
             display_trigger: cx.focus_handle(),
             display_menu: None,
+            icon_menu: None,
             scroll: ScrollHandle::new(),
             last_focus: None,
             revealed: Rc::default(),
@@ -123,6 +128,7 @@ impl Panel {
     pub(super) fn reopen(&mut self) {
         self.revealed.set(None);
         self.last_focus = None;
+        self.icon_menu = None;
         self.hovered_session_row = None;
         self.clear_project_preview();
     }
@@ -153,6 +159,7 @@ pub(super) struct Preferences {
     collapsed_nodes: BTreeSet<String>,
     pinned_projects: BTreeMap<String, BTreeSet<String>>,
     archived_projects: BTreeMap<String, BTreeSet<String>>,
+    icons: icons::IconPreferences,
 }
 
 impl Preferences {
@@ -168,6 +175,7 @@ impl Preferences {
                 .unwrap_or_default(),
             archived_projects: serde_json::from_value(value["archivedProjects"].clone())
                 .unwrap_or_default(),
+            icons: serde_json::from_value(value["icons"].clone()).unwrap_or_default(),
         }
     }
 
@@ -179,6 +187,7 @@ impl Preferences {
             "collapsedNodes": self.collapsed_nodes,
             "pinnedProjects": self.pinned_projects,
             "archivedProjects": self.archived_projects,
+            "icons": self.icons,
         })
     }
 
@@ -200,6 +209,7 @@ enum ProjectAction {
     NewConversation,
     ResourceConfiguration,
     Rename,
+    Icon,
     Pin,
     OpenFolder,
     CopyPath,
@@ -220,6 +230,7 @@ impl ProjectAction {
                 ("blocks", locale.text("资源配置", "Resource Configuration"))
             }
             Self::Rename => ("pencil", locale.text("重命名项目", "Rename Project")),
+            Self::Icon => ("appearance", locale.text("更换图标", "Change Icon")),
             Self::Pin if pinned => ("pin", locale.text("取消置顶项目", "Unpin Project")),
             Self::Pin => ("pin", locale.text("置顶项目", "Pin Project")),
             Self::OpenFolder => (
@@ -896,7 +907,7 @@ impl Shell {
                 12.0,
                 palette.muted,
             ))
-            .child(icon("folder", 14.0, palette.muted))
+            .child(icon(self.project_icon(project), 14.0, palette.muted))
             .child(
                 self.text(project.name.clone(), 13.0, palette.text)
                     .font_weight(FontWeight::MEDIUM)
@@ -1091,7 +1102,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .child(
-                        line("folder", project.name.clone())
+                        line(self.project_icon(project), project.name.clone())
                             .flex_1()
                             .min_w_0()
                             .font_weight(FontWeight::MEDIUM),
@@ -1166,6 +1177,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.dismiss_session_menu(window);
+        self.dismiss_navigation_icon_menu(window);
         self.navigation.clear_project_preview();
         let project = &self.snapshot.projects[index];
         let local = self.node.as_ref().is_some_and(|node| node.is_local());
@@ -1174,6 +1186,7 @@ impl Shell {
             (ProjectAction::NewConversation, true),
             (ProjectAction::ResourceConfiguration, self.node.is_some()),
             (ProjectAction::Rename, self.node.is_some()),
+            (ProjectAction::Icon, true),
             (ProjectAction::Pin, true),
             (ProjectAction::OpenFolder, local && path.is_absolute()),
             (ProjectAction::CopyPath, !project.path.is_empty()),
@@ -1323,6 +1336,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let anchor = self.project_menu.as_ref().map(|menu| menu.anchor);
         self.dismiss_project_menu(window);
         match action {
             ProjectAction::NewConversation => {
@@ -1332,6 +1346,12 @@ impl Shell {
                 self.open_project_resource_configuration(index, window, cx);
             }
             ProjectAction::Rename => self.open_project_rename(index, window, cx),
+            ProjectAction::Icon => {
+                if let Some(anchor) = anchor {
+                    let id = self.snapshot.projects[index].id.clone();
+                    self.open_navigation_icon_menu(IconTarget::Project, id, anchor, window, cx);
+                }
+            }
             ProjectAction::Pin => {
                 let node = self.navigation_node_key();
                 let id = &self.snapshot.projects[index].id;
@@ -1416,7 +1436,7 @@ impl Shell {
                         .py_1()
                         .border_t_1()
                         .border_color(palette.line)
-                        .child(icon("folder", 14.0, palette.muted))
+                        .child(icon(self.project_icon(project), 14.0, palette.muted))
                         .child(
                             self.text(project.name.clone(), 14.0, palette.text)
                                 .flex_1()
@@ -1497,7 +1517,9 @@ impl Shell {
                             .tab_index(0)
                             .tab_stop(keyboard)
                             .focus(|button| button.bg(palette.hover))
-                            .child(icon("folder", 14.0, palette.muted).flex_none())
+                            .child(
+                                icon(self.project_icon(project), 14.0, palette.muted).flex_none(),
+                            )
                             .child(name)
                             .child(icon("chevron-down", 13.0, palette.muted).flex_none())
                             .on_click(cx.listener(|shell, _, _, cx| {
@@ -1513,7 +1535,9 @@ impl Shell {
                             .min_w_0()
                             .max_w_full()
                             .gap_2()
-                            .child(icon("folder", 14.0, palette.muted).flex_none())
+                            .child(
+                                icon(self.project_icon(project), 14.0, palette.muted).flex_none(),
+                            )
                             .child(name),
                     )
                 }
@@ -1542,7 +1566,7 @@ impl Shell {
                                         row.bg(palette.hover)
                                     })
                                     .focus(|row| row.bg(palette.hover))
-                                    .child(icon("folder", 13.0, palette.muted))
+                                    .child(icon(self.project_icon(project), 13.0, palette.muted))
                                     .child(
                                         self.text(project.name.clone(), 13.0, palette.text)
                                             .min_w(px(0.0))
@@ -1670,6 +1694,10 @@ mod tests {
         assert_eq!(navigation.value()["sessionOrder"], "updated");
         let mut legacy = navigation.value();
         legacy.as_object_mut().unwrap().remove("sessionOrder");
+        assert_eq!(
+            legacy.as_object_mut().unwrap().remove("icons"),
+            Some(json!({"projects": {}, "sessions": {}}))
+        );
         assert_eq!(legacy, stored);
 
         let merged = Preferences::load(&json!({"layout": "merged", "sessionOrder": "created"}));

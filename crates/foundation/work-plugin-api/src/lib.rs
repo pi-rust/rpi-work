@@ -42,6 +42,8 @@ pub struct Manifest {
     pub slots: slots::SlotManifest,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onboarding: Option<Onboarding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub navigation_icons: Option<work_node_api::api::NavigationIcons>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -211,7 +213,12 @@ impl Manifest {
             || !text(&self.name, 120, false)
             || self.resources.len() > 16
             || self.contributions.len() > max_contributions
-            || (!self.needs_local_resources() && self.contributions.is_empty())
+            || self.navigation_icons.is_some_and(|icons| {
+                self.schema_version != 2 || (icons.project.is_none() && icons.session.is_none())
+            })
+            || (!self.needs_local_resources()
+                && self.contributions.is_empty()
+                && self.navigation_icons.is_none())
         {
             return Err("Invalid plugin identity, name or contribution count".into());
         }

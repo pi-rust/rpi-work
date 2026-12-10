@@ -69,7 +69,7 @@ impl Store {
         })
     }
 
-    fn root(&self) -> Result<&Path, WorkspaceError> {
+    pub(super) fn root(&self) -> Result<&Path, WorkspaceError> {
         self.root.as_deref().ok_or_else(|| {
             LocalError::Unsupported(
                 "set an absolute RPI_CODING_AGENT_DIR before starting the node".into(),

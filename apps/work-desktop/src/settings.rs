@@ -1177,6 +1177,10 @@ impl Shell {
         };
     }
 
+    pub(super) fn device_preferences_save_failed(&self) -> bool {
+        matches!(self.settings.save_status, SaveStatus::Failed)
+    }
+
     fn reload_settings_file(
         &mut self,
         read: std::io::Result<Option<Vec<u8>>>,

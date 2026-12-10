@@ -57,6 +57,12 @@ pub struct Project {
     pub id: String,
     pub name: String,
     pub path: String,
+    #[serde(
+        default,
+        rename = "packageAppearance",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub package_appearance: Option<super::PackageAppearance>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
@@ -371,6 +377,12 @@ pub enum SessionActivity {
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 pub struct SessionSummary {
+    #[serde(
+        default,
+        rename = "packageAppearance",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub package_appearance: Option<super::PackageAppearance>,
     #[serde(rename = "sessionId")]
     pub session_id: String,
     #[serde(rename = "projectId")]

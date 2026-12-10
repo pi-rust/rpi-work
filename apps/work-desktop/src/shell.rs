@@ -2176,7 +2176,7 @@ impl Shell {
             .pr(px(4.0))
             .gap_1()
             .justify_start()
-            .child(icon("message-circle", 13.0, palette.muted))
+            .child(icon(self.session_icon(session), 13.0, palette.muted))
             .child(
                 // Use a single line so GPUI 0.2.2 cannot reuse already-truncated
                 // text runs while measuring a different wrap width.
@@ -2474,6 +2474,7 @@ impl Shell {
             self.close_session_filter_menu();
             if navigation {
                 self.close_sidebar_display();
+                self.dismiss_navigation_icon_menu(window);
                 self.navigation.clear_project_preview();
                 self.navigation.toggle.focus(window);
                 return true;
@@ -2494,6 +2495,7 @@ impl Shell {
             self.dismiss_drawer(window);
             self.dismiss_session_menu(window);
             self.dismiss_project_menu(window);
+            self.dismiss_navigation_icon_menu(window);
             self.dismiss_session_filter_menu(window);
             self.close_sidebar_display();
             self.composer_config.close_menu();
@@ -2773,6 +2775,18 @@ impl Shell {
                     .justify_center()
                     .min_w(px(0.0))
                     .gap_1()
+                    .when_some(
+                        self.session
+                            .and_then(|index| self.snapshot.sessions.get(index))
+                            .map(|session| self.session_icon(session))
+                            .or_else(|| {
+                                self.project
+                                    .and_then(|index| self.snapshot.projects.get(index))
+                                    .map(|project| self.project_icon(project))
+                            })
+                            .filter(|shape| !matches!(*shape, "folder" | "message-circle")),
+                        |title, shape| title.child(icon(shape, 14.0, palette.muted)),
+                    )
                     .child(
                         self.text(self.title().to_owned(), 14.0, palette.text)
                             .font_weight(FontWeight::MEDIUM)
@@ -5803,6 +5817,7 @@ impl Render for Shell {
                             || shell.composer_config.close_menu()
                             || shell.dismiss_session_filter_menu(window)
                             || shell.dismiss_sidebar_display(window)
+                            || shell.dismiss_navigation_icon_menu(window)
                             || shell.dismiss_project_menu(window)
                             || shell.dismiss_session_menu(window)
                             || shell.dismiss_focused_history(window, cx)
@@ -5981,6 +5996,9 @@ impl Render for Shell {
                 body.child(gpui::deferred(menu).with_priority(5))
             })
             .when_some(self.session_menu_overlay(cx), |body, menu| {
+                body.child(gpui::deferred(menu).with_priority(5))
+            })
+            .when_some(self.navigation_icon_menu(cx), |body, menu| {
                 body.child(gpui::deferred(menu).with_priority(5))
             })
             .when(self.runtime_dialog_open(), |body| {

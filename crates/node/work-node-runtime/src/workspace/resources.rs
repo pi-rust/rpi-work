@@ -1335,6 +1335,24 @@ impl LocalWorkspace {
         Ok(Some(Self::shipped_resource_selection(name)))
     }
 
+    pub(super) async fn project_package_appearance(
+        &self,
+        project: &str,
+        root: &Path,
+    ) -> Option<work_node_api::api::PackageAppearance> {
+        let intent = self.read_project_resource_intent(project).ok()??;
+        if let Some(package) = intent.main_package {
+            let root = self.selected_package_root(root, &package);
+            return Some(super::navigation::package_appearance(
+                &package.name,
+                root.as_deref(),
+            ));
+        }
+        let service = self.project_service(project).ok()?;
+        let catalog = self.catalog_for(&service).await.ok()?;
+        selected_package_appearance(&catalog, &intent.target)
+    }
+
     pub async fn native_project_resources(
         &self,
         project: &str,
@@ -1369,9 +1387,13 @@ impl LocalWorkspace {
             .resolve_selection(&service, request.target.clone())
             .await?;
         let catalog = self.catalog_for(&service).await?;
-        let result_revision =
-            commit_project_resource_intent(&self.project_resource_path(project), &request)?;
+        let result_revision = commit_project_resource_intent(
+            &self.project_resource_path(project),
+            &request,
+            target.main_package.clone(),
+        )?;
         Ok(NativeOperation {
+            package_appearance: selected_package_appearance(&catalog, &request.target),
             retry: None,
             operation_id: request.operation_id,
             expected_revision: request.expected_revision,
@@ -1698,6 +1720,7 @@ impl LocalWorkspace {
             (intent.native == op.request).then_some(intent.request)
         })();
         NativeOperation {
+            package_appearance: None,
             retry,
             operation_id: op.request.operation_id.clone(),
             expected_revision: op.request.expected_revision,
@@ -1715,12 +1738,28 @@ impl LocalWorkspace {
         }
     }
 }
+fn selected_package_appearance(
+    catalog: &NativeCatalog,
+    selection: &NativeSelection,
+) -> Option<work_node_api::api::PackageAppearance> {
+    let package =
+        LocalWorkspace::resolve(catalog, &selection.main_package, Some(NativeKind::Package))
+            .ok()?;
+    if package.facts["ownership"] != "resource" || package.facts["installed"] != true {
+        return None;
+    }
+    let root = package.facts["path"].as_str().map(Path::new);
+    Some(super::navigation::package_appearance(&package.name, root))
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProjectResourceIntent {
     revision: u64,
     operation_id: String,
     target: NativeSelection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    main_package: Option<MainPackage>,
 }
 
 fn read_project_resource_intent(
@@ -1739,6 +1778,7 @@ fn read_project_resource_intent(
 fn commit_project_resource_intent(
     path: &Path,
     request: &NativeApply,
+    main_package: Option<MainPackage>,
 ) -> Result<u64, WorkspaceError> {
     use std::io::Write;
 
@@ -1794,6 +1834,7 @@ fn commit_project_resource_intent(
         revision,
         operation_id: request.operation_id.clone(),
         target: request.target.clone(),
+        main_package,
     };
     let bytes = serde_json::to_vec(&intent).map_err(LocalError::from)?;
     if bytes.len() > 128 * 1024 {

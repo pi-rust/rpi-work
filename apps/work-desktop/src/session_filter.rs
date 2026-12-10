@@ -663,11 +663,13 @@ pub(super) fn merge_catalog_metadata(current: &mut SessionItem, incoming: Sessio
     let changed = current.title != incoming.title
         || current.updated_at != updated_at
         || current.pinned != incoming.pinned
-        || current.archived != incoming.archived;
+        || current.archived != incoming.archived
+        || current.package_appearance != incoming.package_appearance;
     current.title = incoming.title;
     current.updated_at = updated_at;
     current.pinned = incoming.pinned;
     current.archived = incoming.archived;
+    current.package_appearance = incoming.package_appearance;
     changed
 }
 

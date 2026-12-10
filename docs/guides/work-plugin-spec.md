@@ -137,6 +137,14 @@ v2 清单可在顶层声明 `dependencies`，最多 16 项。每项通过 `kind`
 - 其余依赖由本机 rpi 全局目录提供。受管理资源须有匹配的安装记录及实际摘要。由旧版原生安装器登记的资源须在依赖中固定摘要，并能从目录读到版本。项目作用域中的同名资源只可用于该项目的原生配置。
 - 桌面导入预览会列出依赖。桌面和 CLI 在安装或更新时先验证外部依赖，集中提示缺失、版本不符或摘要不符。需要一同安装的资源应随归档提供，外部依赖可通过原生资源管理器预先安装。归档注册和会话启用是两个操作，按项目和会话的现有资源配置选择要加载的内容。
 
+## 项目与会话图标
+
+v2 插件可以在 `plugin.json` 顶层声明 `"navigationIcons": { "project": "blocks", "session": "git-branch" }`，两个字段可各自省略。启用插件后，用户可在对应条目的「更换图标」菜单中按插件名称选择。插件在 `resources` 或 `dependencies` 声明主 Package 时，该 Package 绑定的条目也可以自动采用插件图标。
+
+独立 Package 或随插件安装的 Package 可以在包根目录放置 `workrpi-icons.json`，内容为 `{ "project": "blocks", "session": "git-branch" }`。项目按默认主 Package 取图标，会话按自身保存的主 Package 取图标。文件上限为 4 KiB。
+
+可用图标为 `folder`、`message-circle`、`blocks`、`code-xml`、`database`、`file-text`、`git-branch`、`globe`、`goal`、`list-checks`、`terminal` 和 `layers`。手动选择优先于 Package 声明，然后才是匹配的插件图标和工作台内置默认图标。多款插件匹配同一主 Package 时，按插件 ID 排序取第一个声明对应图标的插件。
+
 ## 桌面挂载点 v2
 
 使用理解 `schemaVersion: 2` 的桌面与 CLI。v2 可混用原有 `promptTemplate`、`settingsPanel` 与新的 `ui` 贡献项，最多声明 32 项。归档、原生资源和版本约束沿用前面的规范。
