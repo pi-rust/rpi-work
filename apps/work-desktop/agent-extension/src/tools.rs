@@ -8,12 +8,26 @@ use std::{path::PathBuf, sync::atomic::Ordering, time::Instant};
 pub(super) fn schema() -> StableToolSchema {
     StableToolSchema {
         name: StbString::from_string("desktop-tools".into()),
-        description: StbString::from_string("Operate the current WorkrPi workbench. Call capabilities first for the action catalog, arguments, command IDs, and settings sections. Use files.open for project files, browser.reload for the embedded tab, resources.install for an installation review, and mcp.add to save a local HTTP MCP server. Report returned status accurately.".into()),
+        description: StbString::from_string("Operate the current WorkrPi workbench. Call capabilities first for the action catalog, arguments, command IDs, and settings sections. Use files.open for project files, browser.screenshot to see the visible webpage, browser.click with screenshot coordinates or browser.scroll to interact, resources.install for an installation review, and mcp.add to save a local HTTP MCP server. Report returned status accurately.".into()),
         parameters: StbString::from_string(json!({"type":"object","required":["action"],"properties":{"action":{"type":"string","description":"capabilities, or an action ID returned by capabilities"},"arguments":{"type":"object","description":"Named arguments from the action catalog"}},"additionalProperties":false}).to_string())
     }
 }
 
+fn tool_content(mut value: Value, screenshot: bool) -> Value {
+    let image = if screenshot {
+        value
+            .as_object_mut()
+            .and_then(|fields| fields.remove("image"))
+    } else {
+        None
+    };
+    let mut content = vec![json!({"type":"text","text":value.to_string()})];
+    content.extend(image);
+    json!({"content":content})
+}
+
 struct Pending {
+    screenshot: bool,
     call: Call,
     deadline: Instant,
 }
@@ -41,6 +55,7 @@ fn submit(params: &str) -> Result<Pending, String> {
     let call = Call::submit(&root, &Request::new(session, action, args))
         .map_err(|_| "WorkrPi desktop is unavailable")?;
     Ok(Pending {
+        screenshot: action == "browser.screenshot",
         call,
         deadline: Instant::now() + TIMEOUT,
     })
@@ -67,7 +82,7 @@ pub(super) extern "C" fn poll(
                 .reply()
                 .map_err(|_| "Could not read desktop response")?
             {
-                Some(reply) => reply.map(Some),
+                Some(reply) => reply.map(|value| Some(tool_content(value, pending.screenshot))),
                 None if Instant::now() >= pending.deadline => Err(
                     "No desktop receipt. Check the open session before retrying a change.".into(),
                 ),
@@ -75,9 +90,7 @@ pub(super) extern "C" fn poll(
             }
         })();
         match result {
-            Ok(Some(value)) => StepResult::done(StbString::from_string(
-                json!({"content":[{"type":"text","text":value.to_string()}]}).to_string(),
-            )),
+            Ok(Some(value)) => StepResult::done(StbString::from_string(value.to_string())),
             Ok(None) => StepResult::pending(StbString::empty()),
             Err(error) => StepResult::err(StbString::from_string(error)),
         }
@@ -89,4 +102,19 @@ pub(super) extern "C" fn cancel(handle: StepHandle) {
 }
 pub(super) extern "C" fn destroy(handle: StepHandle) {
     drop(CALLS.remove(handle));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn screenshot_emits_one_image_block_and_text_metadata() {
+        let image = json!({"type":"image","mimeType":"image/jpeg","data":"abcd"});
+        let data = tool_content(json!({"width":390,"image":image}), true);
+        let blocks = data["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[1], image);
+        let metadata: Value = serde_json::from_str(blocks[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(metadata, json!({"width":390}));
+    }
 }

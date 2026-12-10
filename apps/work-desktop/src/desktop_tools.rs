@@ -8,18 +8,18 @@ use std::path::Path;
 use work_host::setup::DesktopSetup;
 
 macro_rules! actions {
-    ($( $case:ident => ($name:literal, $args:literal, $help:literal) ),+ $(,)?) => {
+    ($( $(#[$attr:meta])* $case:ident => ($name:literal, $args:literal, $help:literal) ),+ $(,)?) => {
         #[derive(Clone, Copy, PartialEq)]
-        enum Action { $($case),+ }
+        enum Action { $($(#[$attr])* $case),+ }
         impl Action {
             fn parse(id: &str) -> Option<Self> {
-                match id { $( $name => Some(Self::$case), )+ _ => None }
+                match id { $( $(#[$attr])* $name => Some(Self::$case), )+ _ => None }
             }
             fn parameters(self) -> &'static str {
-                match self { $( Self::$case => $args, )+ }
+                match self { $( $(#[$attr])* Self::$case => $args, )+ }
             }
             fn catalog() -> Vec<Value> {
-                vec![$(json!({"action": $name, "arguments": $args, "description": $help})),+]
+                vec![$($(#[$attr])* json!({"action": $name, "arguments": $args, "description": $help})),+]
             }
         }
     }
@@ -56,6 +56,13 @@ actions! {
     Forward => ("browser.forward", "id?", "前进到下一页"),
     Show => ("browser.select", "id", "显示指定网页标签"),
     Reload => ("browser.reload", "id?", "刷新指定或当前嵌入的网页"),
+    #[cfg(target_os="macos")]
+    Annotate => ("browser.annotate", "enabled, id?", "开启或取消当前网页的元素批注，开启后等待用户点选"),
+    Viewport => ("browser.viewport", "mode, id?", "调整网页视口：fit 自适应，mobile 最大 390 像素"),
+    External => ("browser.open_external", "id?", "在系统默认浏览器打开标签当前的 HTTP(S) 地址"),
+    Screenshot => ("browser.screenshot", "id?", "截取当前可见网页，返回图片和像素宽高"),
+    Click => ("browser.click", "x, y, id?", "点击当前可见网页，坐标以网页截图左上角为原点"),
+    Scroll => ("browser.scroll", "dy, dx?, id?", "按像素滚动当前网页，正数向下或向右"),
     Close => ("browser.close", "id?", "关闭指定或当前网页"),
     Resources => ("resources.list", "kind?", "列出已安装的 extension、package、skill 或 plugin"),
     Search => ("resources.search", "kind?, name?", "查询官方目录中的资源"),
@@ -98,6 +105,13 @@ impl Action {
             let valid = match name {
                 "changes" | "definition" => value.is_object(),
                 "enabled" | "pinned" => value.is_boolean(),
+                "mode" if self == Self::Viewport => {
+                    matches!(value.as_str(), Some("fit" | "mobile"))
+                }
+                "x" | "y" => value.as_u64().is_some_and(|v| u32::try_from(v).is_ok()),
+                "dx" | "dy" => value.as_i64().is_some_and(|v| i32::try_from(v).is_ok()),
+                #[cfg(target_os = "macos")]
+                "id" if self == Self::Annotate => value.as_u64().is_some_and(|n| n > 0),
                 "line" => value
                     .as_u64()
                     .is_some_and(|n| n > 0 && u32::try_from(n).is_ok()),
@@ -109,6 +123,11 @@ impl Action {
                         | Self::Close
                         | Self::Show
                         | Self::Navigate
+                        | Self::Viewport
+                        | Self::External
+                        | Self::Screenshot
+                        | Self::Click
+                        | Self::Scroll
                 ) =>
                 {
                     value.as_u64().is_some_and(|n| n > 0)
@@ -218,9 +237,11 @@ impl Shell {
                 if cx
                     .update(|window, cx| {
                         this.update(cx, |shell, cx| {
-                            if let Err(error) = desktop_tools_protocol::serve(&root, |request| {
-                                shell.handle_desktop_request(request, window, cx)
-                            }) {
+                            if let Err(error) =
+                                desktop_tools_protocol::serve(&root, |request, response| {
+                                    shell.handle_desktop_request(request, response, window, cx)
+                                })
+                            {
                                 eprintln!("desktop-tools inbox: {error}");
                             }
                         })
@@ -235,9 +256,82 @@ impl Shell {
     fn handle_desktop_request(
         &mut self,
         request: Request,
+        response: desktop_tools_protocol::Response,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Reply {
+    ) {
+        let (session, action) = match self.validated_request(&request) {
+            Ok(target) => target,
+            Err(error) => {
+                response.send(Err(error));
+                return;
+            }
+        };
+        let args = &request.arguments;
+        let interaction = match action {
+            Action::Screenshot => Some(super::browser::Interaction::Screenshot),
+            Action::Click => Some(super::browser::Interaction::Click {
+                x: args["x"].as_u64().unwrap() as u32,
+                y: args["y"].as_u64().unwrap() as u32,
+            }),
+            Action::Scroll => Some(super::browser::Interaction::Scroll {
+                dx: args["dx"].as_i64().unwrap_or(0) as i32,
+                dy: args["dy"].as_i64().unwrap() as i32,
+            }),
+            _ => None,
+        };
+        if let Some(interaction) = interaction {
+            match self
+                .target_browser(args)
+                .and_then(|id| self.browser_interaction(id, interaction, window))
+            {
+                Ok(pending) => {
+                    let revision = self.navigation_revision;
+                    let timeout = cx
+                        .background_executor()
+                        .timer(desktop_tools_protocol::TIMEOUT);
+                    let job = cx.background_spawn(async move {
+                        match futures_util::future::select(Box::pin(pending.finish()), timeout)
+                            .await
+                        {
+                            futures_util::future::Either::Left((result, _)) => result,
+                            futures_util::future::Either::Right(_) => {
+                                Err("Browser operation timed out".into())
+                            }
+                        }
+                    });
+                    cx.spawn(async move |this, cx| {
+                        let mut result = job.await;
+                        if action == Action::Screenshot
+                            && result.is_ok()
+                            && !this
+                                .read_with(cx, |shell, _| {
+                                    shell.navigation_revision == revision
+                                        && shell.validated_request(&request).is_ok()
+                                })
+                                .unwrap_or(false)
+                        {
+                            result = Err("The calling session changed during capture".into());
+                        }
+                        cx.background_spawn(async move { response.send(result) })
+                            .await;
+                    })
+                    .detach();
+                }
+                Err(error) => response.send(Err(error)),
+            }
+        } else {
+            response.send(self.desktop_action(session, action, &request.action, args, window, cx));
+        }
+    }
+
+    fn target_browser(&self, args: &Value) -> Result<u64, String> {
+        number(args, "id")?
+            .or(self.selected_browser_tab())
+            .ok_or_else(|| "Specify a browser tab id".into())
+    }
+
+    fn validated_request(&self, request: &Request) -> Result<(usize, Action), String> {
         if !self.node.as_ref().is_some_and(crate::data::Node::is_local) {
             return Err("This window is not connected to the supervised local node".into());
         }
@@ -250,20 +344,21 @@ impl Shell {
                     .is_some_and(|s| s.id == request.session && !s.deleted)
             })
             .ok_or("Open the calling session in the local workbench first")?;
-        self.desktop_action(session, &request.action, &request.arguments, window, cx)
+        let action = Action::parse(&request.action)
+            .ok_or("Unknown action. Call capabilities for the available actions.")?;
+        action.validate(&request.arguments)?;
+        Ok((session, action))
     }
     fn desktop_action(
         &mut self,
         session: usize,
+        action: Action,
         name: &str,
         args: &Value,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Reply {
         use Action::*;
-        let action = Action::parse(name)
-            .ok_or("Unknown action. Call capabilities for the available actions.")?;
-        action.validate(args)?;
         let project = self
             .project
             .and_then(|i| self.snapshot.projects.get(i))
@@ -427,6 +522,26 @@ impl Shell {
                 json!({"status":"opened","id":ids.last()})
             }
             Tabs => json!({"tabs":self.browser_ids(),"active":self.files.tab.browser_id()}),
+            Screenshot | Click | Scroll => {
+                unreachable!("browser readback is dispatched asynchronously")
+            }
+            #[cfg(target_os = "macos")]
+            Annotate => {
+                let id = self.target_browser(args)?;
+                let enabled = args["enabled"].as_bool().ok_or("Missing enabled")?;
+                self.set_browser_annotation(id, enabled, window)?;
+                json!({"id":id,"status":if enabled {"selection_requested"}else{"cancelled"} })
+            }
+            Viewport => {
+                let id = self.target_browser(args)?;
+                self.set_browser_viewport(id, args["mode"] == "mobile", cx)?;
+                json!({"id":id,"status":"applied","mode":args["mode"]})
+            }
+            External => {
+                let id = self.target_browser(args)?;
+                self.browser_external(id, cx)?;
+                json!({"id":id,"status":"open_requested"})
+            }
             Reload | Show | Close | Back | Forward | Navigate => {
                 let id = number(args, "id")?
                     .or(self.files.tab.browser_id())
@@ -567,6 +682,18 @@ mod tests {
                 .validate(&json!({"name":"x","trust":true}))
                 .is_err()
         );
+        assert!(Action::Viewport.validate(&json!({"mode":"mobile"})).is_ok());
+        assert!(Action::Viewport.validate(&json!({"mode":"wide"})).is_err());
+        assert!(Action::Screenshot.validate(&json!({"id":0})).is_err());
+        assert!(Action::Click.validate(&json!({"x":0,"y":0})).is_ok());
+        assert!(Action::Click.validate(&json!({"x":-1,"y":0})).is_err());
+        assert!(
+            Action::Click
+                .validate(&json!({"x":0,"y":4294967296_u64}))
+                .is_err()
+        );
+        assert!(Action::Scroll.validate(&json!({"dy":-240})).is_ok());
+        assert!(Action::Scroll.validate(&json!({"dx":5})).is_err());
         assert!(Action::Reload.validate(&json!({})).is_ok());
         assert!(Action::Reload.validate(&json!({"id":"1"})).is_err());
         assert!(

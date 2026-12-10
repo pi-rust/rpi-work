@@ -1,9 +1,11 @@
 """Run the embedded extension against a real WorkrPi window and a local model fixture.
 
 Usage: python3 tests/e2e/desktop-tools.py /absolute/work-desktop /absolute/rpi
+       python3 tests/e2e/desktop-tools.py --native-browser   (macOS)
 Requires a graphical session on macOS or Linux, Unix sockets and Python 3.11+.
 """
 
+import base64
 import http.client
 import json
 import os
@@ -87,10 +89,26 @@ class Model(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/browser-check":
             self.server.page_visits += 1
+        elif self.path in ("/ready", "/clicked", "/scrolled"):
+            self.server.events.append(self.path)
+            if self.path == "/scrolled":
+                self.server.scrolled.set()
+            self.send_response(204)
+            self.end_headers()
+            return
         self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(b"<title>Desktop tools test</title>")
+        self.wfile.write(b"""<!doctype html><meta name="viewport" content="width=device-width">
+            <title>Browser check</title><style>*{box-sizing:border-box}body{margin:0;font:20px system-ui}
+            section{height:100vh;padding:14px;background:#eff6fa;color:#19364a}section+section{background:#245142;color:white}
+            button{height:48px;width:154px;border:0;border-radius:8px;background:#1c526c;color:white;font:inherit}
+            </style><section><button onclick="fetch('/clicked')">Check position</button><h1>Browser check</h1></section>
+            <section><h1>After scroll</h1></section><script>
+            addEventListener('load',()=>fetch('/ready'));
+            addEventListener('scroll',()=>{if(scrollY>100)fetch('/scrolled')},{once:true});
+            </script>""")
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -102,12 +120,22 @@ class Model(BaseHTTPRequestHandler):
         index = len(self.server.seen)
         outputs = [message for message in body["messages"] if message["role"] == "tool"]
         self.server.seen.append(outputs[-1]["content"] if outputs else None)
+        if index and self.server.calls[index - 1][0] == "browser.screenshot":
+            images = [part["image_url"]["url"] for message in body["messages"]
+                      if isinstance(message.get("content"), list) for part in message["content"]
+                      if part.get("type") == "image_url"]
+            if images:
+                prefix, data = images[-1].split(",", 1)
+                assert prefix == "data:image/jpeg;base64"
+                self.server.snapshots.append(base64.b64decode(data, validate=True))
         if index < len(self.server.calls):
             action, arguments = self.server.calls[index]
             if action == "browser.reload":
-                until(lambda: self.server.page_visits >= 1)
-            elif action == "browser.close":
-                until(lambda: self.server.page_visits >= 2)
+                until(lambda: self.server.events.count("/ready") >= 1)
+            elif action == "browser.viewport" and arguments["mode"] == "mobile":
+                until(lambda: self.server.events.count("/ready") >= 2)
+            elif action == "browser.screenshot" and self.server.calls[index - 1][0] == "browser.scroll":
+                self.server.scrolled.wait(timeout=3)
             delta = {"role": "assistant", "tool_calls": [{
                 "index": 0, "id": f"call_{index}", "type": "function",
                 "function": {"name": "desktop-tools", "arguments": json.dumps({
@@ -134,7 +162,8 @@ class Model(BaseHTTPRequestHandler):
 
 
 def check_results(server):
-    for (action, _), content in zip(server.calls, server.seen[1:], strict=True):
+    shots = iter(server.snapshots)
+    for (action, args), content in zip(server.calls, server.seen[1:], strict=True):
         if isinstance(content, list):
             content = "".join(part["text"] for part in content if part.get("type") == "text")
         try:
@@ -153,6 +182,23 @@ def check_results(server):
             assert result["status"] == "opened"
         elif action == "browser.reload":
             assert result["status"] == "reload_requested"
+        elif action == "browser.viewport":
+            assert result["mode"] == args["mode"] and result["status"] == "applied"
+        elif action == "browser.screenshot":
+            assert result["status"] == "captured" and 0 < result["width"] <= 390 and result["height"] > 0
+            data = next(shots, b"")
+            assert data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9"), "Missing JPEG tool image"
+            # The baseline JPEG SOF stores its actual height and width immediately after the precision byte.
+            header = data.index(b"\xff\xc0") + 5
+            assert int.from_bytes(data[header:header + 2], "big") == result["height"]
+            assert int.from_bytes(data[header + 2:header + 4], "big") == result["width"]
+        elif action == "browser.click":
+            assert result["status"] == "clicked" and (result["x"], result["y"]) == (20, 20)
+            assert "/clicked" in server.events
+        elif action == "browser.scroll":
+            assert result["status"] == "scroll_dispatched" and "/scrolled" in server.events
+        elif action == "browser.annotate":
+            assert result["status"] == ("selection_requested" if args["enabled"] else "cancelled")
         elif action == "browser.close":
             assert result["status"] == "closed" and server.page_visits >= 2
         elif action == "resources.list":
@@ -164,6 +210,32 @@ def check_results(server):
         elif action == "mcp.list":
             assert result["servers"] == [{"name": "example", "transport": "http"}]
         print("PASS", action, flush=True)
+    assert len(server.snapshots) == 2 and server.snapshots[0] != server.snapshots[1], "Scroll produced identical screenshots"
+
+
+def browser_fixture(stack):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+    server.page_visits = 0
+    server.events = []
+    server.scrolled = threading.Event()
+    server.snapshots = []
+    stack.callback(server.server_close)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    stack.callback(server.shutdown)
+    return server
+
+
+def run_native_browser():
+    repo = Path(__file__).resolve().parents[2]
+    with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+        server = browser_fixture(stack)
+        binary = Path(directory) / "verify-browser"
+        subprocess.run(["xcrun", "clang", "-fobjc-arc", "-Iapps/work-desktop/src",
+                        "tests/e2e/verify-browser-mac.m", "-framework", "AppKit", "-framework", "WebKit",
+                        "-framework", "QuartzCore", "-framework", "CoreGraphics", "-o", binary], cwd=repo, check=True)
+        subprocess.run([binary, "apps/work-desktop/src/browser_gesture.js",
+                        f"http://127.0.0.1:{server.server_port}/browser-check"], cwd=repo, check=True)
+        assert "/clicked" in server.events and server.scrolled.wait(timeout=3), server.events
 
 
 def run(desktop, rpi):
@@ -175,15 +247,11 @@ def run(desktop, rpi):
         (project / ".rpi/extensions").mkdir(parents=True)
         (project / "sample.txt").write_text("Desktop tools integration fixture")
 
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
-        server.page_visits = 0
-        stack.callback(server.server_close)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        stack.callback(server.shutdown)
+        server = browser_fixture(stack)
         origin = f"http://127.0.0.1:{server.server_port}"
         (agent / "models.json").write_text(json.dumps({"providers": {"fixture": {
             "api": "openai-completions", "apiKey": "isolated-fixture", "baseUrl": origin + "/v1",
-            "models": [{"id": "test", "contextWindow": 131072, "maxTokens": 512}],
+            "models": [{"id": "test", "input": ["text", "image"], "contextWindow": 131072, "maxTokens": 512}],
         }}}))
         (agent / "settings.json").write_text(json.dumps({
             "defaultProvider": "fixture", "defaultModel": "test", "retry": {"enabled": False},
@@ -226,6 +294,14 @@ def run(desktop, rpi):
             ("preferences.update", {"changes": {"messageWidth": "narrow", "expandToolActivity": True}}),
             ("browser.open", {"url": origin + "/browser-check"}),
             ("browser.reload", {}),
+            ("browser.viewport", {"mode": "mobile"}),
+            ("browser.screenshot", {}),
+            ("browser.click", {"x": 20, "y": 20}),
+            ("browser.scroll", {"dy": 900}),
+            ("browser.screenshot", {}),
+            *([("browser.annotate", {"enabled": True}), ("browser.annotate", {"enabled": False})]
+              if sys.platform == "darwin" else []),
+            ("browser.viewport", {"mode": "fit"}),
             ("browser.close", {}),
             ("resources.list", {"kind": "extension"}),
             ("resources.install", {"kind": "extension", "name": "local-example", "source": str(library)}),
@@ -257,4 +333,7 @@ def run(desktop, rpi):
 
 
 if __name__ == "__main__":
-    run(*(str(Path(path).resolve()) for path in sys.argv[1:]))
+    if sys.argv[1:] == ["--native-browser"] and sys.platform == "darwin":
+        run_native_browser()
+    else:
+        run(*(str(Path(path).resolve()) for path in sys.argv[1:]))

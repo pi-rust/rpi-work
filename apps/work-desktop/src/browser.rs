@@ -16,6 +16,10 @@ use system::Surface;
 #[cfg(target_os = "linux")]
 pub(in crate::shell) use system::build_embedded_child;
 
+#[path = "browser_interaction.rs"]
+mod interaction;
+pub(super) use interaction::{Interaction, Pending};
+
 #[derive(Default)]
 pub(super) struct Tabs {
     next_id: u64,
@@ -192,6 +196,91 @@ impl Shell {
         cx.notify();
         true
     }
+    fn tool_surface(&self, id: u64) -> Result<&Surface, String> {
+        self.browser
+            .items
+            .iter()
+            .find(|(key, _)| *key == id)
+            .map(|(_, s)| s)
+            .ok_or_else(|| "Unknown browser tab".into())
+    }
+
+    pub(super) fn browser_interaction(
+        &self,
+        id: u64,
+        action: Interaction,
+        window: &Window,
+    ) -> Result<Pending, String> {
+        self.check_visible_browser(id, window)?;
+        Pending::start(self.tool_surface(id)?, id, action)
+    }
+
+    fn check_visible_browser(&self, id: u64, window: &Window) -> Result<(), String> {
+        let visible = if self.inspector_uses_drawer(f32::from(window.viewport_size().width)) {
+            self.overlay == Some(super::Overlay::Inspector)
+        } else {
+            self.desktop_inspector_open()
+        };
+        if self.selected_browser_tab() != Some(id)
+            || !visible
+            || self.immersive
+            || !self.browser_surface_available()
+        {
+            return Err("Select and reveal this browser tab first".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn set_browser_viewport(
+        &self,
+        id: u64,
+        mobile: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.tool_surface(id)?.set_mobile(mobile)?;
+        cx.notify();
+        Ok(())
+    }
+
+    pub(super) fn browser_external(&self, id: u64, cx: &mut Context<Self>) -> Result<(), String> {
+        let surface = self.tool_surface(id)?;
+        #[cfg(target_os = "macos")]
+        {
+            let _ = cx;
+            if !surface.open_external() {
+                return Err("No HTTP(S) page could be opened externally".into());
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let url = surface
+                .external_url(None)
+                .ok_or("No navigated HTTP(S) page")?;
+            cx.open_url(&url);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn set_browser_annotation(
+        &self,
+        id: u64,
+        enabled: bool,
+        window: &Window,
+    ) -> Result<(), String> {
+        if enabled {
+            self.check_visible_browser(id, window)?;
+        }
+        if self
+            .tool_surface(id)?
+            .set_annotation(enabled, self.navigation_revision)
+        {
+            Ok(())
+        } else {
+            Err("Select a loaded webpage in the current session to start annotation".into())
+        }
+    }
+
     pub(super) fn reload_browser_tab(&self, id: u64) -> bool {
         self.browser
             .items
@@ -323,8 +412,8 @@ impl Shell {
         };
         if let Some(url) = safe_href(surface.address.read(cx).value().trim()) {
             if !system::can_embed() {
-                surface.set_notice(None);
                 cx.open_url(&url);
+                surface.navigate(url);
                 cx.notify();
                 return;
             }
@@ -417,15 +506,30 @@ impl Shell {
     ) -> AnyElement {
         use gpui_component::input::Input;
         let address = surface.address.clone();
-        let external = address.clone();
+        let external = surface.clone();
+        let mobile = surface.mobile();
         let preview = surface.clone();
-        let notice = surface.notice();
+        let notice = surface.notice().or_else(|| {
+            (!system::can_embed()).then(|| {
+                self.tr(
+                    "此会话中的网页在默认浏览器中打开。",
+                    "Webpages open in the default browser in this session.",
+                )
+                .into()
+            })
+        });
         let failure = self.tr(
             "无法在右栏显示。可以用默认浏览器打开。",
             "Could not show the page here. You can open it in your default browser.",
         );
         let palette = self.palette;
         let keyboard = self.project_keyboard_enabled();
+        let control = |key, glyph, label| {
+            self.navigation_tooltip(
+                self.navigation_control(self.icon_button(key, glyph, 26.0), keyboard),
+                label,
+            )
+        };
         gpui::div()
             .flex()
             .flex_col()
@@ -438,33 +542,79 @@ impl Shell {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap_1()
-                    .p_2()
+                    .flex_wrap()
+                    .gap(px(3.0))
+                    .px_2()
+                    .py_1()
                     .border_b_1()
                     .border_color(palette.line)
-                    .child(gpui::div().flex_1().min_w_0().child(Input::new(&address)))
-                    .when(system::can_embed(), |toolbar| {
-                        toolbar.child(
-                            self.navigation_control(
-                                self.button("preview-webpage", self.tr("预览", "Preview")),
-                                keyboard,
+                    .when(system::can_embed(), |bar| {
+                        bar.child(
+                            control("web-back", "chevron-left", self.tr("后退", "Back")).on_click(
+                                cx.listener(move |shell, _, _, _| {
+                                    shell.browser_history(id, false);
+                                }),
+                            ),
+                        )
+                        .child(
+                            control("web-forward", "chevron-right", self.tr("前进", "Forward"))
+                                .on_click(cx.listener(move |shell, _, _, _| {
+                                    shell.browser_history(id, true);
+                                })),
+                        )
+                        .child(
+                            control(
+                                "web-reload",
+                                "refresh-cw",
+                                self.tr("刷新网页", "Reload Page"),
+                            )
+                            .on_click(cx.listener(
+                                move |shell, _, _, _| {
+                                    shell.reload_browser_tab(id);
+                                },
+                            )),
+                        )
+                    })
+                    .child(
+                        gpui::div()
+                            .flex_1()
+                            .min_w(px(92.0))
+                            .child(Input::new(&address)),
+                    )
+                    .when(system::can_embed(), |bar| {
+                        let mode = if mobile {
+                            self.tr("切换到自适应视口", "Use Full Width")
+                        } else {
+                            self.tr("切换到移动视口", "Use Mobile Width")
+                        };
+                        bar.child(
+                            control(
+                                "preview-webpage",
+                                "arrow-right",
+                                self.tr("打开地址", "Go to Address"),
                             )
                             .on_click(
                                 cx.listener(move |shell, _, _, cx| shell.navigate_browser(id, cx)),
                             ),
                         )
+                        .child(
+                            control("web-viewport", "smartphone", mode)
+                                .when(mobile, |button| button.bg(palette.subtle))
+                                .on_click(cx.listener(move |shell, _, _, cx| {
+                                    let _ = shell.set_browser_viewport(id, !mobile, cx);
+                                })),
+                        )
                     })
                     .child(
-                        self.navigation_control(
-                            self.button(
-                                "open-webpage-externally",
-                                self.tr("默认浏览器", "Default Browser"),
-                            ),
-                            keyboard,
+                        control(
+                            "open-webpage-externally",
+                            "arrow-up-right",
+                            self.tr("在默认浏览器中打开", "Open in Default Browser"),
                         )
                         .on_click(move |_, _, cx| {
-                            let entered = external.read(cx).value();
-                            if let Some(url) = safe_href(entered.trim()) {
+                            let entered = external.address.read(cx).value();
+                            let url = external.external_url(Some(entered.as_ref()));
+                            if let Some(url) = url {
                                 cx.open_url(&url);
                             }
                         }),
@@ -505,6 +655,7 @@ mod mac {
     use gpui::{Bounds, Pixels, Window};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+    type Completion = unsafe extern "C" fn(*mut c_void, bool, *const u8, usize);
     unsafe extern "C" {
         fn work_browser_create(
             context: *const c_void,
@@ -524,6 +675,17 @@ mod mac {
         fn work_browser_navigate(view: *mut c_void, url: *const c_char);
         fn work_browser_history(view: *mut c_void, forward: bool) -> bool;
         fn work_browser_reload(view: *mut c_void) -> bool;
+        fn work_browser_set_mobile(view: *mut c_void, mobile: bool);
+        fn work_browser_annotation(view: *mut c_void, enabled: bool, scope: u64) -> bool;
+        fn work_browser_open_external(view: *mut c_void) -> bool;
+        fn work_browser_page_size(view: *mut c_void, width: *mut u32, height: *mut u32) -> bool;
+        fn work_browser_snapshot(view: *mut c_void, context: *mut c_void, done: Completion);
+        fn work_browser_gesture(
+            view: *mut c_void,
+            script: *const c_char,
+            context: *mut c_void,
+            done: Completion,
+        );
         fn work_browser_restore_focus(view: *mut c_void);
         fn work_browser_hide(view: *mut c_void);
         fn work_browser_destroy(view: *mut c_void);
@@ -544,6 +706,26 @@ mod mac {
                 location: location.to_owned(),
             });
         }
+    }
+
+    unsafe extern "C" fn completed(
+        context: *mut c_void,
+        success: bool,
+        bytes: *const u8,
+        len: usize,
+    ) {
+        // Each native operation calls this once. The byte slice is borrowed for the callback only.
+        let tx = unsafe { Box::from_raw(context.cast::<super::interaction::Sender>()) };
+        let result = if !success {
+            Err("The webpage could not complete the operation".to_owned())
+        } else if len == 0 {
+            Ok(Vec::new())
+        } else if bytes.is_null() || len > 40 * 1024 * 1024 {
+            Err("Invalid browser snapshot size".to_owned())
+        } else {
+            Ok(unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec())
+        };
+        let _ = tx.send(result);
     }
 
     #[derive(Clone)]
@@ -603,6 +785,47 @@ mod mac {
             }
         }
 
+        pub(super) fn set_mobile(&self, mobile: bool) -> Result<(), String> {
+            unsafe { work_browser_set_mobile(self.0.native.as_ptr(), mobile) };
+            Ok(())
+        }
+        pub(super) fn set_annotation(&self, enabled: bool, scope: u64) -> bool {
+            unsafe { work_browser_annotation(self.0.native.as_ptr(), enabled, scope) }
+        }
+        pub(super) fn open_external(&self) -> bool {
+            unsafe { work_browser_open_external(self.0.native.as_ptr()) }
+        }
+        pub(super) fn page_size(&self) -> Option<(u32, u32)> {
+            let (mut w, mut h) = (0, 0);
+            unsafe { work_browser_page_size(self.0.native.as_ptr(), &mut w, &mut h) }
+                .then_some((w, h))
+        }
+        pub(super) fn screenshot(&self, tx: super::interaction::Sender) -> Result<(), String> {
+            unsafe {
+                work_browser_snapshot(
+                    self.0.native.as_ptr(),
+                    Box::into_raw(Box::new(tx)).cast(),
+                    completed,
+                )
+            };
+            Ok(())
+        }
+        pub(super) fn gesture(
+            &self,
+            script: &str,
+            tx: super::interaction::Sender,
+        ) -> Result<(), String> {
+            let script = CString::new(script).map_err(|_| "Invalid browser interaction")?;
+            unsafe {
+                work_browser_gesture(
+                    self.0.native.as_ptr(),
+                    script.as_ptr(),
+                    Box::into_raw(Box::new(tx)).cast(),
+                    completed,
+                )
+            };
+            Ok(())
+        }
         pub(super) fn history(&self, forward: bool) -> bool {
             unsafe { work_browser_history(self.0.native.as_ptr(), forward) }
         }

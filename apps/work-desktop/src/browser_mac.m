@@ -94,9 +94,19 @@ static NSString *annotationScript(NSNumber *token) {
 @property(nonatomic) const void *selectionContext;
 @property(nonatomic) WorkAnnotationSelected selectionCallback;
 @property(nonatomic, strong) NSView *toolbar;
-@property(nonatomic, strong) NSView *footer;
+@property(nonatomic, strong) NSView *addressWell;
+@property(nonatomic, strong) NSImageView *addressIcon;
+@property(nonatomic, strong) NSView *divider;
+@property(nonatomic, strong) NSPopUpButton *more;
+@property(nonatomic, strong) NSMenuItem *externalItem;
+@property(nonatomic, strong) NSMenuItem *fitItem;
+@property(nonatomic, strong) NSMenuItem *mobileItem;
+@property(nonatomic, strong) NSMenuItem *forwardItem;
+@property(nonatomic, strong) NSMenuItem *backItem;
+@property(nonatomic, strong) NSMenuItem *reloadItem;
+@property(nonatomic, strong) NSMenuItem *annotationItem;
 @property(nonatomic, strong) NSButton *openExternally;
-@property(nonatomic, strong) NSPopUpButton *viewport;
+@property(nonatomic, strong) NSSegmentedControl *viewport;
 @property(nonatomic, strong) WKNavigation *navigation;
 @property(nonatomic, copy) NSURL *retryURL;
 @property(nonatomic) BOOL hasLoadedPage;
@@ -111,6 +121,9 @@ static NSString *annotationScript(NSNumber *token) {
     NSButton *button = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:label]
                                           target:self action:action];
     button.toolTip = label;
+    button.accessibilityLabel = label;
+    button.imagePosition = NSImageOnly;
+    button.bezelStyle = NSBezelStyleTexturedRounded;
     button.bordered = NO;
     [self.toolbar addSubview:button];
     return button;
@@ -132,14 +145,24 @@ static NSString *annotationScript(NSNumber *token) {
     self.annotate.accessibilityLabel = @"批注";
     self.annotate.font = [NSFont systemFontOfSize:12];
     self.address = [NSTextField textFieldWithString:@""];
-    self.address.font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
-    self.address.placeholderString = @"输入 http:// 或 https:// 地址";
+    self.addressWell = [NSView new];
+    self.addressWell.wantsLayer = YES;
+    self.addressWell.layer.cornerRadius = 7;
+    self.addressWell.layer.borderWidth = 1;
+    [self.toolbar addSubview:self.addressWell];
+    self.addressIcon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"globe" accessibilityDescription:nil]];
+    self.addressIcon.contentTintColor = NSColor.secondaryLabelColor;
+    [self.addressWell addSubview:self.addressIcon];
+    self.address.font = [NSFont systemFontOfSize:12];
+    self.address.bezeled = NO;
+    self.address.drawsBackground = NO;
+    self.address.placeholderString = @"输入网页地址";
     self.address.accessibilityLabel = @"浏览器地址";
     self.address.target = self;
     self.address.action = @selector(navigate:);
     self.address.cell.sendsActionOnEndEditing = NO;
     self.address.usesSingleLineMode = YES;
-    [self.toolbar addSubview:self.address];
+    [self.addressWell addSubview:self.address];
     WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
     configuration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     self.page = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:configuration];
@@ -151,45 +174,96 @@ static NSString *annotationScript(NSNumber *token) {
     self.status = [NSTextField wrappingLabelWithString:@"输入地址并按 Enter 打开网页。"];
     self.status.textColor = NSColor.secondaryLabelColor;
     [self addSubview:self.status];
-    self.footer = [NSView new];
-    self.footer.wantsLayer = YES;
-    [self addSubview:self.footer];
-    self.openExternally = [NSButton buttonWithTitle:@"在新窗口打开" target:self action:@selector(openPageExternally:)];
-    self.openExternally.bordered = NO;
-    self.openExternally.font = [NSFont systemFontOfSize:11];
-    [self.footer addSubview:self.openExternally];
-    self.viewport = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
-    self.viewport.accessibilityLabel = @"视口";
+    self.status.font = [NSFont systemFontOfSize:13];
+    self.status.alignment = NSTextAlignmentCenter;
+    self.divider = [NSView new];
+    self.divider.wantsLayer = YES;
+    [self.toolbar addSubview:self.divider];
+    self.openExternally = [self button:@"arrow.up.right.square" label:@"在默认浏览器中打开" action:@selector(openPageExternally:)];
+    NSArray *images = @[[NSImage imageWithSystemSymbolName:@"desktopcomputer" accessibilityDescription:@"自适应"],
+                        [NSImage imageWithSystemSymbolName:@"iphone" accessibilityDescription:@"移动视口"]];
+    self.viewport = [NSSegmentedControl segmentedControlWithImages:images trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(changeViewport:)];
     self.viewport.controlSize = NSControlSizeSmall;
-    self.viewport.font = [NSFont systemFontOfSize:11];
-    [self.viewport addItemsWithTitles:@[@"自适应", @"移动设备"]];
-    self.viewport.target = self;
-    self.viewport.action = @selector(changeViewport:);
-    [self.footer addSubview:self.viewport];
+    self.viewport.selectedSegment = 0;
+    self.viewport.accessibilityLabel = @"网页视口";
+    [self.viewport setToolTip:@"自适应" forSegment:0];
+    [self.viewport setToolTip:@"移动视口（390 像素）" forSegment:1];
+    [self.toolbar addSubview:self.viewport];
+
+    self.more = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:YES];
+    self.more.bordered = NO;
+    self.more.toolTip = @"网页操作";
+    self.more.accessibilityLabel = self.more.toolTip;
+    self.more.menu.autoenablesItems = NO;
+    [(NSPopUpButtonCell *)self.more.cell setArrowPosition:NSPopUpNoArrow];
+    [self.more addItemWithTitle:@""];
+    self.more.itemArray.firstObject.image = [NSImage imageWithSystemSymbolName:@"ellipsis.circle" accessibilityDescription:nil];
+    self.backItem = [self menuItem:@"后退" action:@selector(goBack:)];
+    self.forwardItem = [self menuItem:@"前进" action:@selector(goForward:)];
+    self.reloadItem = [self menuItem:@"刷新网页" action:@selector(reloadPage:)];
+    self.annotationItem = [self menuItem:@"批注" action:@selector(toggleAnnotation:)];
+    self.fitItem = [self menuItem:@"自适应" action:@selector(selectViewport:)];
+    self.mobileItem = [self menuItem:@"移动视口（390 像素）" action:@selector(selectViewport:)];
+    [self.more.menu addItem:NSMenuItem.separatorItem];
+    self.externalItem = [self menuItem:@"在默认浏览器中打开" action:@selector(openPageExternally:)];
+    [self.toolbar addSubview:self.more];
     [self updateButtons];
     return self;
 }
 
+- (NSMenuItem *)menuItem:(NSString *)title action:(SEL)action {
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:@""];
+    item.target = self;
+    [self.more.menu addItem:item];
+    return item;
+}
+
 - (void)layout {
     [super layout];
-    CGFloat width = NSWidth(self.bounds);
-    CGFloat height = NSHeight(self.bounds);
-    self.toolbar.frame = NSMakeRect(0, 0, width, 42);
-    self.back.frame = NSMakeRect(6, 7, 26, 28);
-    self.forward.frame = NSMakeRect(34, 7, 26, 28);
-    self.reload.frame = NSMakeRect(62, 7, 26, 28);
-    BOOL showAnnotationTitle = width >= 420;
-    CGFloat annotationWidth = showAnnotationTitle ? 56 : 26;
-    self.annotate.title = showAnnotationTitle ? @"批注" : @"";
-    self.annotate.imagePosition = showAnnotationTitle ? NSImageLeft : NSImageOnly;
-    self.address.frame = NSMakeRect(96, 7, MAX(0, width - 110 - annotationWidth), 28);
-    self.annotate.frame = NSMakeRect(MAX(0, width - 8 - annotationWidth), 7, annotationWidth, 28);
-    self.status.frame = NSMakeRect(18, 60, MAX(0, width - 36), 66);
-    self.footer.frame = NSMakeRect(0, MAX(42, height - 29), width, 29);
-    self.openExternally.frame = NSMakeRect(5, 2, 98, 25);
-    self.viewport.frame = NSMakeRect(MAX(105, width - 94), 3, 86, 23);
-    CGFloat viewportWidth = self.viewport.indexOfSelectedItem == 1 ? MIN(width, 390) : width;
-    self.page.frame = NSMakeRect((width - viewportWidth) / 2, 42, viewportWidth, MAX(0, height - 71));
+    CGFloat width = NSWidth(self.bounds), height = NSHeight(self.bounds);
+    CGFloat barHeight = MIN(40, height);
+    self.toolbar.frame = NSMakeRect(0, 0, width, barHeight);
+    self.divider.frame = NSMakeRect(0, 0, width, 1);
+    BOOL wide = width >= 570;
+    self.back.hidden = width < 230;
+    self.forward.hidden = width < 350;
+    self.reload.hidden = width < 265;
+    self.annotate.hidden = width < 285;
+    self.backItem.hidden = !self.back.hidden;
+    self.forwardItem.hidden = !self.forward.hidden;
+    self.reloadItem.hidden = !self.reload.hidden;
+    self.annotationItem.hidden = !self.annotate.hidden;
+    self.viewport.hidden = self.openExternally.hidden = !wide;
+    self.more.hidden = wide;
+    CGFloat left = 6, right = MAX(6, width - 6);
+    for (NSButton *control in @[self.back, self.forward, self.reload]) {
+        if (!control.hidden) {
+            control.frame = NSMakeRect(left, 6, 26, 28);
+            left += 27;
+        }
+    }
+    if (wide) {
+        right -= 26; self.openExternally.frame = NSMakeRect(right, 6, 26, 28);
+        right -= 69; self.viewport.frame = NSMakeRect(right, 7, 65, 26);
+    } else {
+        right = MAX(0,right-26); self.more.frame = NSMakeRect(right, 6, 26, 28);
+    }
+    if (!self.annotate.hidden) {
+        BOOL titled = width >= 430;
+        self.annotate.title = titled ? @"批注" : @"";
+        self.annotate.imagePosition = titled ? NSImageLeft : NSImageOnly;
+        CGFloat size = titled ? 55 : 27;
+        right -= size + 3; self.annotate.frame = NSMakeRect(right, 6, size, 28);
+    }
+    CGFloat fieldWidth = MAX(0,right-left-8);
+    self.addressWell.frame = NSMakeRect(left+3, 6, fieldWidth, 28);
+    self.addressIcon.hidden = fieldWidth < 105;
+    self.addressIcon.frame = NSMakeRect(8, 7, 14, 14);
+    CGFloat inset = self.addressIcon.hidden ? 6 : 27;
+    self.address.frame = NSMakeRect(inset, 4, MAX(0,fieldWidth-inset-5), 19);
+    CGFloat viewportWidth = self.viewport.selectedSegment == 1 ? MIN(width, 390) : width;
+    self.page.frame = NSMakeRect(floor((width - viewportWidth) / 2), barHeight, viewportWidth, MAX(0,height-barHeight));
+    self.status.frame = NSMakeRect(14, barHeight + MAX(0,(height-barHeight)/2 - 26), MAX(0,width-28), 52);
 }
 
 - (void)updateButtons {
@@ -198,6 +272,14 @@ static NSString *annotationScript(NSNumber *token) {
     self.reload.enabled = self.retryURL != nil || (!self.page.hidden && self.page.URL != nil);
     self.openExternally.enabled = self.reload.enabled;
     self.annotate.enabled = self.annotatable && !self.page.hidden && self.page.URL != nil;
+    self.externalItem.enabled = self.openExternally.enabled;
+    self.backItem.enabled = self.back.enabled;
+    self.forwardItem.enabled = self.forward.enabled;
+    self.reloadItem.enabled = self.reload.enabled;
+    self.annotationItem.enabled = self.annotate.enabled;
+    self.annotationItem.state = self.annotate.state;
+    self.fitItem.state = self.viewport.selectedSegment == 0 ? NSControlStateValueOn : NSControlStateValueOff;
+    self.mobileItem.state = self.viewport.selectedSegment == 1 ? NSControlStateValueOn : NSControlStateValueOff;
 }
 
 - (void)cancelAnnotation {
@@ -206,6 +288,7 @@ static NSString *annotationScript(NSNumber *token) {
     self.annotate.state = NSControlStateValueOff;
     self.annotate.contentTintColor = nil;
     self.annotate.toolTip = @"批注";
+    self.annotationItem.state = NSControlStateValueOff;
     [self.page evaluateJavaScript:@"window.workStopAnnotation?.()" inFrame:nil inContentWorld:annotationWorld() completionHandler:nil];
 }
 
@@ -215,6 +298,7 @@ static NSString *annotationScript(NSNumber *token) {
     NSNumber *token = @(++self.annotationCounter);
     self.annotationToken = token;
     self.annotate.state = NSControlStateValueOn;
+    self.annotationItem.state = NSControlStateValueOn;
     self.annotate.contentTintColor = NSColor.controlAccentColor;
     self.annotate.toolTip = @"选择要批注的页面元素，或再次点击取消";
     [self.window makeFirstResponder:self.page];
@@ -270,11 +354,22 @@ static NSString *annotationScript(NSNumber *token) {
     }
 }
 
-- (void)changeViewport:(id)sender { [self setNeedsLayout:YES]; }
+- (void)selectViewport:(NSMenuItem *)sender {
+    self.viewport.selectedSegment = sender == self.mobileItem ? 1 : 0;
+    [self changeViewport:nil];
+}
 
-- (void)openPageExternally:(id)sender {
+- (void)changeViewport:(id)sender {
+    [self setNeedsLayout:YES];
+    [self layoutSubtreeIfNeeded];
+    [self updateButtons];
+}
+
+- (void)openPageExternally:(id)sender { [self openCurrentPage]; }
+
+- (BOOL)openCurrentPage {
     NSURL *url = self.retryURL ?: previewURL(self.page.URL.absoluteString ?: @"");
-    if (url) [NSWorkspace.sharedWorkspace openURL:url];
+    return url && [NSWorkspace.sharedWorkspace openURL:url];
 }
 
 - (void)navigate:(id)sender {
@@ -404,11 +499,13 @@ void work_browser_mount(void *raw, void *parent, double x, double y, double widt
     NSAppearanceName appearance = dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua;
     if (![browser.appearance.name isEqualToString:appearance]) {
         browser.appearance = [NSAppearance appearanceNamed:appearance];
-        NSColor *background = dark ? [NSColor colorWithWhite:0.12 alpha:1.0] : NSColor.whiteColor;
-        browser.layer.backgroundColor = background.CGColor;
-        NSColor *controls = dark ? [NSColor colorWithWhite:0.17 alpha:1.0] : [NSColor colorWithWhite:0.95 alpha:1.0];
-        browser.toolbar.layer.backgroundColor = controls.CGColor;
-        browser.footer.layer.backgroundColor = controls.CGColor;
+        [browser.appearance performAsCurrentDrawingAppearance:^{
+            browser.layer.backgroundColor = NSColor.underPageBackgroundColor.CGColor;
+            browser.toolbar.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
+            browser.addressWell.layer.backgroundColor = NSColor.controlBackgroundColor.CGColor;
+            browser.addressWell.layer.borderColor = NSColor.separatorColor.CGColor;
+            browser.divider.layer.backgroundColor = NSColor.separatorColor.CGColor;
+        }];
     }
     if (browser.annotationScope != scope || !annotatable) [browser cancelAnnotation];
     browser.annotationScope = scope;
@@ -437,6 +534,64 @@ bool work_browser_reload(void *raw) {
     if (!browser.reload.enabled) return false;
     [browser reloadPage:nil];
     return true;
+}
+
+void work_browser_set_mobile(void *raw, bool mobile) {
+    WorkBrowser *browser = (__bridge WorkBrowser *)raw;
+    browser.viewport.selectedSegment = mobile ? 1 : 0;
+    [browser changeViewport:nil];
+}
+
+bool work_browser_annotation(void *raw, bool enabled, uint64_t scope) {
+    WorkBrowser *browser = (__bridge WorkBrowser *)raw;
+    if (!enabled) { [browser cancelAnnotation]; return true; }
+    if (browser.hidden || !browser.window || !browser.annotate.enabled || browser.annotationScope != scope) return false;
+    if (!browser.annotationToken) [browser toggleAnnotation:nil];
+    return browser.annotationToken != nil;
+}
+
+bool work_browser_open_external(void *raw) {
+    return [(__bridge WorkBrowser *)raw openCurrentPage];
+}
+
+bool work_browser_page_size(void *raw, uint32_t *width, uint32_t *height) {
+    WorkBrowser *browser = (__bridge WorkBrowser *)raw;
+    if (!browser.window || browser.hidden || browser.page.hidden || !browser.hasLoadedPage) return false;
+    [browser layoutSubtreeIfNeeded];
+    *width = (uint32_t)floor(NSWidth(browser.page.bounds));
+    *height = (uint32_t)floor(NSHeight(browser.page.bounds));
+    return *width && *height;
+}
+
+typedef void (*WorkBrowserCompletion)(void *, bool, const uint8_t *, size_t);
+
+void work_browser_snapshot(void *raw, void *context, WorkBrowserCompletion done) {
+    WorkBrowser *browser = (__bridge WorkBrowser *)raw;
+    WKSnapshotConfiguration *config = [WKSnapshotConfiguration new];
+    config.rect = browser.page.bounds;
+    config.snapshotWidth = @(NSWidth(config.rect) / MAX(1,browser.window.backingScaleFactor));
+    [browser.page takeSnapshotWithConfiguration:config completionHandler:^(NSImage *image, NSError *error) {
+        CGImageRef cg = error || !image ? NULL : [image CGImageForProposedRect:NULL context:nil hints:nil];
+        if (!cg) { done(context,false,NULL,0); return; }
+        CGImageRetain(cg);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+            @autoreleasepool {
+                NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:cg];
+                NSData *data = [rep representationUsingType:NSBitmapImageFileTypeJPEG properties:@{NSImageCompressionFactor: @0.84}];
+                CGImageRelease(cg);
+                done(context,data.length != 0,data.bytes,data.length);
+            }
+        });
+    }];
+}
+
+void work_browser_gesture(void *raw, const char *script, void *context, WorkBrowserCompletion done) {
+    WorkBrowser *browser = (__bridge WorkBrowser *)raw;
+    if (browser.annotationToken) { done(context,false,NULL,0); return; }
+    [browser.page evaluateJavaScript:[NSString stringWithUTF8String:script] inFrame:nil inContentWorld:annotationWorld()
+        completionHandler:^(id result, NSError *error) {
+            done(context,!error && [result isKindOfClass:NSNumber.class] && [result boolValue],NULL,0);
+        }];
 }
 
 void work_browser_restore_focus(void *raw) {

@@ -79,7 +79,7 @@ cargo run --locked --manifest-path apps/work-desktop/Cargo.toml
 
 窗口空间足够时，右栏的文件树和打开的文件默认并排。Markdown 和 HTML 文件可在「预览」「源码」之间切换，预览会读取当前编辑中的内容。HTML 静态预览显示文档正文和基本排版。PNG、JPEG、GIF、WebP 和 BMP 可直接查看。「打开方式」可复制路径或源码。本机文件也可用默认应用打开或在文件管理器中显示。支持预览的远程文件可保存副本。
 
-右栏的「＋」打开网页标签，可输入 HTTP(S) 地址。macOS 使用系统 WebKit，提供前进、后退、刷新和移动视口。「批注」可将选中的网页元素位置添加到当前会话草稿。Windows 使用已安装的 WebView2 Runtime。Linux 在 X11 会话中使用系统 WebKitGTK 4.1，在 Wayland 会话中可通过「默认浏览器」打开输入的地址。Debian 和 Ubuntu 运行桌面包需要 `libwebkit2gtk-4.1-0`，从源码构建需要 `libwebkit2gtk-4.1-dev`。
+右栏的「＋」打开网页标签，可输入 HTTP(S) 地址。内置浏览器支持前进、后退、刷新和移动视口。本机会话可以通过 `desktop-tools` 截取可见网页、按图中坐标点击或滚动页面。macOS 使用系统 WebKit，窄栏可从「网页操作」菜单切换视口或在默认浏览器打开当前页。「批注」可将选中的网页元素位置添加到当前会话草稿。Windows 使用已安装的 WebView2 Runtime。Linux 在 X11 会话中使用系统 WebKitGTK 4.1，在 Wayland 会话中可通过「默认浏览器」打开输入的地址。Debian 和 Ubuntu 运行桌面包需要 `libwebkit2gtk-4.1-0`，从源码构建需要 `libwebkit2gtk-4.1-dev`。
 
 输入栏「＋」提供「添加附件」和「引用项目文件」。支持附件的会话可使用系统文件选择器、把文件拖进输入框，或粘贴剪贴板截图。截图超过图片尺寸或大小限制时会缩小。PNG、JPEG 和 UTF-8 文本可随消息发送，附件先显示为可移除的草稿标签。输入 `@` 或 `@目录/` 可从当前项目目录选择文件，Enter 或 Tab 将相对路径添加为可移除的引用标签。引用随消息发送。节点受理后清理本次提交的标签，结果未知时保留草稿以便核对。
 

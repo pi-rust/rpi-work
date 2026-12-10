@@ -25,11 +25,13 @@ struct State {
     loaded: Option<String>,
     notice: Option<SharedString>,
     native: Option<NativeView>,
+    mobile: bool,
 }
 
 struct NativeView {
     view: WebView,
     bounds: Rect,
+    logical_size: (u32, u32),
     visible: bool,
 }
 
@@ -60,6 +62,68 @@ impl Surface {
             .is_some_and(|native| native.view.reload().is_ok())
     }
 
+    pub(super) fn set_mobile(&self, mobile: bool) -> Result<(), String> {
+        if !can_embed() {
+            return Err("An embedded browser is required for viewport controls".into());
+        }
+        self.state.borrow_mut().mobile = mobile;
+        Ok(())
+    }
+
+    pub(super) fn mobile(&self) -> bool {
+        self.state.borrow().mobile
+    }
+
+    pub(super) fn external_url(&self, address_field: Option<&str>) -> Option<String> {
+        let state = self.state.borrow();
+        if let Some(entered) = address_field {
+            let edited = safe_href(entered.trim())?;
+            if state.url.as_ref() != Some(&edited) {
+                return Some(edited);
+            }
+        }
+        state
+            .native
+            .as_ref()
+            .and_then(|n| n.view.url().ok())
+            .and_then(|url| safe_href(&url))
+            .or_else(|| state.url.as_deref().and_then(safe_href))
+    }
+
+    pub(super) fn page_size(&self) -> Option<(u32, u32)> {
+        let state = self.state.borrow();
+        let view = state.native.as_ref().filter(|n| n.visible)?;
+        safe_href(&view.view.url().ok()?)?;
+        Some(view.logical_size)
+    }
+
+    pub(super) fn gesture(
+        &self,
+        script: &str,
+        tx: super::interaction::Sender,
+    ) -> Result<(), String> {
+        let state = self.state.borrow();
+        let view = &state.native.as_ref().ok_or("Webpage is not loaded")?.view;
+        let tx = std::sync::Mutex::new(Some(tx));
+        view.evaluate_script_with_callback(script, move |value| {
+            if let Some(tx) = tx.lock().ok().and_then(|mut sender| sender.take()) {
+                let result = if value == "true" {
+                    Ok(Vec::new())
+                } else {
+                    Err("No actionable element at this point or webpage unavailable".to_owned())
+                };
+                let _ = tx.send(result);
+            }
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    pub(super) fn screenshot(&self, tx: super::interaction::Sender) -> Result<(), String> {
+        let state = self.state.borrow();
+        let native = state.native.as_ref().ok_or("Webpage is not loaded")?;
+        snapshot(&native.view, tx)
+    }
+
     pub(super) fn navigate(&self, url: String) {
         let mut state = self.state.borrow_mut();
         state.url = Some(url);
@@ -85,6 +149,15 @@ impl Surface {
         // A failed mount can be retried explicitly by submitting the address again.
         let navigate = state.loaded.as_ref() != Some(&url);
         state.loaded = Some(url.clone());
+        let mut bounds = bounds;
+        if state.mobile && bounds.size.width > gpui::px(390.) {
+            bounds.origin.x += (bounds.size.width - gpui::px(390.)) * 0.5;
+            bounds.size.width = gpui::px(390.);
+        }
+        let logical_size = (
+            f32::from(bounds.size.width).floor() as u32,
+            f32::from(bounds.size.height).floor() as u32,
+        );
         let scale = window.scale_factor();
         let physical = |pixels: Pixels| (f32::from(pixels) * scale).round();
         let bounds = Rect {
@@ -100,6 +173,7 @@ impl Surface {
             .into(),
         };
         if let Some(native) = &mut state.native {
+            native.logical_size = logical_size;
             let result = (|| {
                 if native.bounds.position != bounds.position || native.bounds.size != bounds.size {
                     native.view.set_bounds(bounds)?;
@@ -125,6 +199,7 @@ impl Surface {
                     state.native = Some(NativeView {
                         view,
                         bounds,
+                        logical_size,
                         visible: true,
                     })
                 }
@@ -150,6 +225,81 @@ impl Surface {
 
     pub(super) fn hide(&self) {
         hide(&mut self.state.borrow_mut());
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn snapshot(view: &WebView, tx: super::interaction::Sender) -> Result<(), String> {
+    use gtk::prelude::WidgetExt;
+    use webkit2gtk::{SnapshotOptions, SnapshotRegion, WebViewExt};
+    use wry::WebViewExtUnix;
+    let web = view.webview();
+    let (w, h) = (web.allocated_width(), web.allocated_height());
+    web.snapshot(
+        SnapshotRegion::Visible,
+        SnapshotOptions::empty(),
+        None::<&gtk::gio::Cancellable>,
+        move |result| {
+            let result = result.map_err(|e| e.to_string()).and_then(|surface| {
+                gtk::gdk::pixbuf_get_from_surface(&surface, 0, 0, w, h)
+                    .ok_or_else(|| "Could not read WebKit snapshot".to_owned())?
+                    .save_to_bufferv("jpeg", &[("quality", "84")])
+                    .map_err(|e| e.to_string())
+            });
+            let _ = tx.send(result);
+        },
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn snapshot(view: &WebView, tx: super::interaction::Sender) -> Result<(), String> {
+    use webview2_com::{
+        CapturePreviewCompletedHandler,
+        Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+    };
+    use windows::Win32::{
+        System::Com::{STREAM_SEEK_END, STREAM_SEEK_SET},
+        UI::Shell::SHCreateMemStream,
+    };
+    use wry::WebViewExtWindows;
+    // WebView2 and the memory stream belong to the UI STA until capture completes.
+    unsafe {
+        let stream = SHCreateMemStream(None).ok_or("Could not create snapshot stream")?;
+        let output = stream.clone();
+        view.webview()
+            .CapturePreview(
+                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+                &stream,
+                &CapturePreviewCompletedHandler::create(Box::new(move |status| {
+                    let result = (|| {
+                        status.map_err(|e| e.to_string())?;
+                        let mut len = 0;
+                        output
+                            .Seek(0, STREAM_SEEK_END, Some(&mut len))
+                            .map_err(|e| e.to_string())?;
+                        if len == 0 || len > 40 * 1024 * 1024 {
+                            return Err("Invalid WebView2 snapshot size".to_owned());
+                        }
+                        output
+                            .Seek(0, STREAM_SEEK_SET, None)
+                            .map_err(|e| e.to_string())?;
+                        let mut bytes = vec![0u8; len as usize];
+                        let mut read = 0;
+                        output
+                            .Read(bytes.as_mut_ptr().cast(), len as u32, Some(&mut read))
+                            .ok()
+                            .map_err(|e| e.to_string())?;
+                        if u64::from(read) != len {
+                            return Err("Incomplete WebView2 snapshot".to_owned());
+                        }
+                        Ok(bytes)
+                    })();
+                    let _ = tx.send(result);
+                    Ok(())
+                })),
+            )
+            .map_err(|e| e.to_string())
     }
 }
 
