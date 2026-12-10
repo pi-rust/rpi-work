@@ -47,6 +47,10 @@ async fn login(browser: &reqwest::Client, base: &str) {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Compare remote and local write paths against the same project state"
+)]
 async fn file_write_policy_and_existing_file_revision_are_enforced() {
     let root = tempfile::tempdir().unwrap();
     let owner =

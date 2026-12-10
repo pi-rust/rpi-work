@@ -28,6 +28,10 @@ fn owner(root: &tempfile::TempDir) -> Arc<LocalWorkspace> {
     )
 }
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Verify the same native owner before, during, and after browser observation"
+)]
 async fn desktop_reads_observe_the_existing_host_and_never_open_a_saved_session() {
     tokio::task::LocalSet::new()
         .run_until(async {

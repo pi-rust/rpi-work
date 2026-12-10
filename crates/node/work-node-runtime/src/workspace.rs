@@ -88,6 +88,7 @@ pub enum LocalError {
 pub const HOST_STARTUP_TIMEOUT: &str = "native rpi host startup timed out";
 
 impl LocalError {
+    #[must_use]
     pub fn is_host_startup_timeout(&self) -> bool {
         matches!(self, Self::Service { kind: ReplyKind::HostUnavailable, message }
             if message == HOST_STARTUP_TIMEOUT)
@@ -1402,10 +1403,6 @@ impl LocalWorkspace {
         Ok(snapshot)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Keep command validation, admission and dispatch lease ordering together"
-    )]
     pub async fn command<T: for<'de> Deserialize<'de>>(
         &self,
         session_id: &str,

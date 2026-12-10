@@ -114,6 +114,6 @@ mod tests {
             live.iter().map(|event| event.seq).collect::<Vec<_>>(),
             [6, 8, 9]
         );
-        assert!(live_events(history, 11).is_empty());
+        assert_eq!(live_events(history, 11), []);
     }
 }

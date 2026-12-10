@@ -91,7 +91,7 @@ pub(crate) async fn run_with_headers(
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(15))
         .build()
-        .map_err(transport_error)?;
+        .map_err(|error| transport_error(&error))?;
     let build = |body: Option<&Value>| {
         let builder = match body {
             Some(body) => client.post(url.clone()).json(body),
@@ -99,7 +99,10 @@ pub(crate) async fn run_with_headers(
         };
         builder.headers(headers.clone())
     };
-    let mut response = build(body.as_ref()).send().await.map_err(transport_error)?;
+    let mut response = build(body.as_ref())
+        .send()
+        .await
+        .map_err(|error| transport_error(&error))?;
     if api == ProviderApi::OpenaiCompletions
         && matches!(
             response.status(),
@@ -110,11 +113,27 @@ pub(crate) async fn run_with_headers(
         && let Some(limit) = object.remove("max_completion_tokens")
     {
         object.insert("max_tokens".into(), limit);
-        response = build(Some(&body)).send().await.map_err(transport_error)?;
+        response = build(Some(&body))
+            .send()
+            .await
+            .map_err(|error| transport_error(&error))?;
     }
+    check_response(&response, &request, !secrets.is_empty())?;
+    let value = read_response(response).await?;
+    if !value["error"].is_null() {
+        return Err(INVALID_RESPONSE.into());
+    }
+    match request {
+        Request::Models => Ok(Output::Models(model_ids(&value, &secrets)?)),
+        Request::Test(_) if valid_generation(api, &value) => Ok(Output::Tested),
+        Request::Test(_) => Err(INVALID_RESPONSE.into()),
+    }
+}
+
+fn check_response(response: &Response, request: &Request, sent_key: bool) -> Result<(), String> {
     let status = response.status();
     if !status.is_success() {
-        return Err(status_error(status, &request, !secrets.is_empty()));
+        return Err(status_error(status, request, sent_key));
     }
     if response
         .headers()
@@ -132,15 +151,7 @@ pub(crate) async fn run_with_headers(
             status.as_u16()
         ));
     }
-    let value = read_response(response).await?;
-    if !value["error"].is_null() {
-        return Err(INVALID_RESPONSE.into());
-    }
-    match request {
-        Request::Models => Ok(Output::Models(model_ids(&value, &secrets)?)),
-        Request::Test(_) if valid_generation(api, &value) => Ok(Output::Tested),
-        Request::Test(_) => Err(INVALID_RESPONSE.into()),
-    }
+    Ok(())
 }
 
 fn endpoint(api: ProviderApi, base_url: &str, suffix: &str) -> Result<Url, &'static str> {
@@ -212,7 +223,7 @@ fn status_error(status: StatusCode, request: &Request, sent_key: bool) -> String
     format!("供应商返回 HTTP {}。{hint}", status.as_u16())
 }
 
-fn transport_error(error: reqwest::Error) -> String {
+fn transport_error(error: &reqwest::Error) -> String {
     if error.is_timeout() {
         "供应商请求超时。".into()
     } else {
@@ -228,7 +239,11 @@ async fn read_response(mut response: Response) -> Result<Value, String> {
         return Err(LARGE_RESPONSE.into());
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| transport_error(&error))?
+    {
         if chunk.len() > MAX_RESPONSE_BYTES - bytes.len() {
             return Err(LARGE_RESPONSE.into());
         }
@@ -397,21 +412,18 @@ mod tests {
 
     fn assert_auth(api: ProviderApi, headers: &str) {
         let carrying_key: Vec<_> = headers.lines().filter(|line| line.contains(KEY)).collect();
-        let expected = match api {
-            ProviderApi::AnthropicMessages => {
-                assert!(
-                    headers
-                        .lines()
-                        .any(|line| line == "anthropic-version: 2023-06-01")
-                );
-                format!("x-api-key: {KEY}")
-            }
-            _ => {
-                assert!(!headers.contains("anthropic-version:"));
-                format!("authorization: Bearer {KEY}")
-            }
+        let expected = if api == ProviderApi::AnthropicMessages {
+            assert!(
+                headers
+                    .lines()
+                    .any(|line| line == "anthropic-version: 2023-06-01")
+            );
+            format!("x-api-key: {KEY}")
+        } else {
+            assert!(!headers.contains("anthropic-version:"));
+            format!("authorization: Bearer {KEY}")
         };
-        assert!(carrying_key == [expected.as_str()]);
+        assert_eq!(carrying_key, [expected.as_str()]);
     }
 
     #[test]

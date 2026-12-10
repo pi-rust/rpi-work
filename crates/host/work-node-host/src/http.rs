@@ -260,7 +260,8 @@ pub fn configure(request: Configure) -> Result<(), String> {
         }
     }
     if web_trusted_hosts_changed {
-        state.info.web_trusted_hosts = saved.web_trusted_hosts.clone();
+        let trusted_hosts = &mut state.info.web_trusted_hosts;
+        trusted_hosts.clone_from(&saved.web_trusted_hosts);
         if let Some(settings) = &mut state.attached_settings {
             settings.trusted_hosts = saved.web_trusted_hosts.unwrap_or_default();
         }
@@ -1161,7 +1162,7 @@ fn prepare_web(
     ))
 }
 
-/// Stop the child first and hand its control executor back to LocalGuard to drain.
+/// Stop the child first and hand its control executor back to `LocalGuard` to drain.
 pub(crate) fn stop_attached_web() -> Result<Option<HttpServer>, String> {
     let Some(state) = SHARING.get() else {
         return Ok(None);

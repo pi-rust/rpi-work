@@ -211,6 +211,10 @@ async fn isolated_provider_worker() {
         .await;
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Exercise saved credential and header precedence against a single upstream"
+)]
 async fn saved_provider_probe(root: &std::path::Path) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use work_core::api::{ProviderProbeAction, ProviderProbeOutput, ProviderProbeRequest};

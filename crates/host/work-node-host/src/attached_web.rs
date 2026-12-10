@@ -77,7 +77,7 @@ impl Supervisor {
         {
             return;
         }
-        self.desired = desired.clone();
+        self.desired.clone_from(&desired);
         let revision = report.revision.wrapping_add(1);
         *report = Report {
             revision,

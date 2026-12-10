@@ -1,4 +1,4 @@
-//! Native RPC workspace and HTTP/WebSocket clients for WorkrPi.
+//! Native RPC workspace and HTTP/WebSocket clients for `WorkrPi`.
 #![allow(
     clippy::cast_lossless,
     clippy::ignored_unit_patterns,

@@ -361,7 +361,7 @@ impl Langfuse {
             .basic_auth(&self.public_key, Some(&self.secret_key))
             .send()
             .await
-            .map_err(connection_error)?;
+            .map_err(|error| connection_error(&error))?;
         match response.status() {
             StatusCode::OK => (),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
@@ -383,7 +383,11 @@ impl Langfuse {
             return Err(oversized());
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(connection_error)? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| connection_error(&error))?
+        {
             if chunk.len() > MAX_BODY_BYTES - bytes.len() {
                 return Err(oversized());
             }
@@ -437,7 +441,7 @@ impl Scope<'_> {
         let verified = match self {
             Self::Roots { session, trace } => {
                 row.session_id.as_deref() == Some(session)
-                    && row.is_root_observation == Some(true)
+                    && row.is_root == Some(true)
                     && trace.is_none_or(|trace| row.trace_id == trace)
             }
             Self::Trace { trace, project } => row.trace_id == trace && row.project_id == project,
@@ -470,10 +474,11 @@ struct Observation {
     trace_id: String,
     project_id: String,
     session_id: Option<String>,
-    is_root_observation: Option<bool>,
+    #[serde(rename = "isRootObservation")]
+    is_root: Option<bool>,
     parent_observation_id: Option<String>,
     #[serde(rename = "type")]
-    observation_type: String,
+    kind: String,
     name: Option<String>,
     trace_name: Option<String>,
     start_time: String,
@@ -513,7 +518,7 @@ impl Observation {
             id: self.id,
             trace_id: self.trace_id,
             parent_observation_id: parent,
-            observation_type: clip(self.observation_type, 48).text,
+            observation_type: clip(self.kind, 48).text,
             name: summary_text(self.name, 144),
             trace_name: summary_text(self.trace_name, 144),
             start_time: checked_time(self.start_time)?,
@@ -632,7 +637,7 @@ fn timed_out() -> NodeError {
     NodeError::new(Kind::Timeout, "Langfuse request timed out")
 }
 
-fn connection_error(error: reqwest::Error) -> NodeError {
+fn connection_error(error: &reqwest::Error) -> NodeError {
     if error.is_timeout() {
         timed_out()
     } else {

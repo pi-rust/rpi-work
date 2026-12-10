@@ -98,6 +98,7 @@ pub fn start() -> Option<LocalGuard> {
     start_with(LaunchOverrides::default())
 }
 
+#[must_use]
 pub fn start_with(options: LaunchOverrides) -> Option<LocalGuard> {
     start_in_mode(options, true)
 }

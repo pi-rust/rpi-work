@@ -45,7 +45,7 @@ fn row(id: &str, trace: &str, session: &str, root: bool) -> Value {
 }
 
 fn page(rows: Vec<Value>, cursor: Option<&str>) -> Response {
-    Json(json!({"data": rows, "meta": {"cursor": cursor}})).into_response()
+    Json(json!({"data": Value::Array(rows), "meta": {"cursor": cursor}})).into_response()
 }
 
 async fn upstream(
@@ -215,6 +215,10 @@ async fn langfuse_remote_reads() {
 
 #[tokio::test]
 #[ignore = "run by langfuse_remote_reads in its isolated environment"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The trace and observation assertions share a single isolated node and upstream"
+)]
 async fn langfuse_node_fixture() {
     tokio::task::LocalSet::new()
         .run_until(async {
@@ -343,7 +347,7 @@ async fn langfuse_node_fixture() {
                 .unwrap();
             assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
             let empty: work_client::LangfusePage = response.json().await.unwrap();
-            assert!(empty.rows.is_empty());
+            assert_eq!(empty.rows, []);
             let next = empty.next_cursor.unwrap();
             assert_eq!(next.before_ms, cursor.before_ms);
             let response = post(SESSION, json!({"type":"traces","cursor":next}))
