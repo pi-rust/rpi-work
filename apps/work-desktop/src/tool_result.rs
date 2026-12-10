@@ -100,6 +100,18 @@ fn render_delegation(shell: &Shell, raw: &str) -> Option<Div> {
     )
 }
 
+// The meter already presents this payload. Keep the original available in the raw tab.
+fn only_progress(text: &str) -> bool {
+    if text.len() > 128 || !text.trim_start().starts_with('{') {
+        return false;
+    }
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    value.as_object().is_some_and(|fields| fields.len() == 1)
+        && work_core::api::events::progress_percent(&value).is_some()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tab {
     Result,
@@ -161,10 +173,12 @@ impl<'a> ToolResult<'a> {
             })
             .flatten();
         let observed_diff = observed_patch.and_then(ToolDiff::observed);
-        if observed_diff.is_some() && observed_patch == Some(rendered_text) {
+        let name_key = name.strip_prefix("functions.").unwrap_or(name);
+        if observed_diff.is_some() && observed_patch == Some(rendered_text)
+            || name_key == "delegate_task" && only_progress(rendered_text)
+        {
             text = Cow::Borrowed("");
         }
-        let name_key = name.strip_prefix("functions.").unwrap_or(name);
         let renderer = RENDERERS
             .iter()
             .find_map(|&(kind, render)| (kind == name_key).then_some(render));
@@ -300,6 +314,21 @@ mod tests {
         let result = ToolResult::present(&block, &[], &block.arguments);
         assert!(result.prefers_open());
         assert_eq!(result.text, "Unstructured output");
+    }
+
+    #[test]
+    fn a_progress_only_payload_stays_available_as_raw_output() {
+        for (raw, meter_only) in [
+            (r#"{"progressPercent":0}"#, true),
+            (r#"{"progressPercent":100}"#, true),
+            (r#"{"progressPercent":101}"#, false),
+            (r#"{"progressPercent":50,"notice":"reviewing"}"#, false),
+        ] {
+            let block = tool("functions.delegate_task", raw);
+            let result = ToolResult::present(&block, &[], "{}");
+            assert_eq!(result.text.is_empty(), meter_only);
+            assert_eq!(result.raw_text(&block), raw);
+        }
     }
 
     #[test]

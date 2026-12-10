@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self' file:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>消息阅读 · WorkrPi</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script src="../tool-messages/examples.js" defer></script>
+    <script src="prototype.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#content">跳到消息正文</a>
+    <header class="bar">
+      <button class="icon-button" id="nav-toggle" aria-label="切换侧栏" aria-controls="sidebar"></button>
+      <strong id="section-title"></strong>
+      <button class="icon-button" id="theme" aria-label="切换深色"></button>
+    </header>
+    <div class="rail" aria-label="工作台视图">
+      <a class="icon-button" href="#thread" id="rail-thread" aria-label="完整对话" title="完整对话"></a>
+      <a class="icon-button" href="#tools" id="rail-tools" aria-label="工具与结果" title="工具与结果"></a>
+    </div>
+    <aside id="sidebar" aria-label="消息原型导航">
+      <div class="brand"><img src="../../assets/branding/rpi-256.png" alt="" /><b>WorkrPi</b></div>
+      <nav id="navigation" aria-label="会话与样式目录"></nav>
+    </aside>
+    <button id="scrim" aria-label="收起导航" hidden></button>
+    <main>
+      <div class="scroll" id="scroll">
+        <article class="paper" id="content" tabindex="-1"></article>
+      </div>
+      <div class="composer-area" id="composer-area">
+        <form class="composer" id="composer">
+          <textarea rows="1" id="draft" aria-label="输入示例消息" placeholder="输入消息"></textarea>
+          <div id="draft-file" hidden></div>
+          <div class="composer-toolbar">
+            <label class="attach-picker" title="添加示例附件">
+              <span aria-hidden="true">＋</span>
+              <select id="attach-choice" aria-label="添加示例附件">
+                <option value="">添加示例附件</option>
+                <option>article.css</option>
+                <option>reading-notes.md</option>
+              </select>
+            </label>
+            <span class="composer-mode">本地示例</span>
+            <button
+              class="send"
+              type="submit"
+              aria-label="发送示例消息"
+              title="发送示例消息"
+              disabled
+            ></button>
+          </div>
+        </form>
+      </div>
+    </main>
+    <dialog id="preview" aria-labelledby="preview-title">
+      <header>
+        <strong id="preview-title"></strong
+        ><button id="dismiss" class="icon-button" aria-label="关闭预览" autofocus></button>
+      </header>
+      <div id="preview-content"></div>
+    </dialog>
+    <div id="feedback" role="status" aria-live="polite"></div>
+  </body>
+</html>

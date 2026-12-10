@@ -358,6 +358,62 @@ fn delegation_estimate_survives_replay_without_becoming_tool_text() {
 }
 
 #[test]
+fn final_delegate_percent_is_separate_from_output_and_survives_settlement() {
+    use work_core::{DelegateProgress, Event, MessageBlock, RunProjection};
+    for (name, percent, expected) in [
+        ("functions.delegate_task", json!(0), Some(0)),
+        ("delegate_task", json!(100), Some(100)),
+        ("delegate_task", json!(73), Some(73)),
+        ("delegate_task", json!(101), None),
+        ("delegate_task", json!("42"), None),
+        ("read", json!(20), None),
+    ] {
+        let mut run = RunProjection::new("test");
+        for (index, (kind, data)) in [
+            (
+                "tool_execution_start",
+                json!({"toolCallId":"call","toolName":name}),
+            ),
+            (
+                "tool_execution_end",
+                json!({"toolCallId":"call","result":{
+                    "content":[{"type":"text","text":"Review complete"}],
+                    "details":{"progressPercent":percent}
+                }}),
+            ),
+            ("agent_settled", json!({"outcome":"completed"})),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            run.apply(Event {
+                id: index.to_string(),
+                seq: Some(index as u64),
+                kind: normalize_event(kind, &data).unwrap(),
+            });
+        }
+        assert_eq!(
+            run.display_snapshot().delegate_progress("call"),
+            expected.map(DelegateProgress::Reported)
+        );
+        assert_eq!(run.estimated_tool_progress_percent("call"), None);
+        assert!(
+            matches!(&run.blocks[0], MessageBlock::ToolCall { output, .. } if output == "Review complete")
+        );
+        run.apply(Event {
+            id: "restart".into(),
+            seq: Some(4),
+            kind: normalize_event(
+                "tool_execution_start",
+                &json!({"toolCallId":"call","toolName":name}),
+            )
+            .unwrap(),
+        });
+        assert_eq!(run.delegate_progress("call"), None);
+    }
+}
+
+#[test]
 fn acp_selection_uses_exact_ids_and_cancel_is_never_inferred_allow() {
     let dialog = permission(options(), json!(7));
     for (name, id) in [("No", "deny-7"), ("Yes", "allow-9")] {

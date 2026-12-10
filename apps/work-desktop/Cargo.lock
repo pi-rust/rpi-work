@@ -9783,6 +9783,7 @@ dependencies = [
  "arboard",
  "base64 0.22.1",
  "cc",
+ "chrono",
  "embed-resource",
  "futures-util",
  "gdkx11",

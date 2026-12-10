@@ -195,8 +195,7 @@ impl Snapshot {
         snapshot
     }
 
-    /// Same content as the browser fixture: two projects, four sessions, one
-    /// seeded run with a read + bash tool pair.
+    /// Offline desktop layout sample with a file read, command and an in-progress delegated layout review.
     pub fn fixture() -> Self {
         let read_output = "pub fn theme() { /* test fixture */ }";
         Self {
@@ -228,7 +227,7 @@ impl Snapshot {
                     deleted: false,
                     project_removed: false,
                     pinned: false,
-                    activity: Some(SessionActivity::Inactive),
+                    activity: Some(SessionActivity::Running),
                     catalog_run: CatalogRun::default(),
                 },
                 SessionItem {
@@ -273,13 +272,14 @@ impl Snapshot {
             ],
             history: Arc::new(vec![json!({
                 "id": "user-dark",
+                "timestamp": 1_792_910_000_000_u64,
                 "role": "user",
                 "content": "帮我为工作台增加一个深色主题，并保持手机端可用。",
             })]),
             blocks: vec![
                 MessageBlock::Text {
                     id: "answer".into(),
-                    text: "主题切换已经准备好，接下来运行组件测试。".into(),
+                    text: "主题样式已更新，组件测试已通过。正在复查窄窗口下的布局。".into(),
                 },
                 MessageBlock::ToolCall {
                     id: "read-1".into(),
@@ -296,6 +296,13 @@ impl Snapshot {
                             .to_string(),
                     output: "12 passed; 0 failed (test fixture)".into(),
                     status: ToolStatus::Completed,
+                },
+                MessageBlock::ToolCall {
+                    id: "delegate-1".into(),
+                    name: "delegate_task".into(),
+                    arguments: json!({"task": "复查深色主题和窄窗口布局"}).to_string(),
+                    output: json!({"progressPercent": 50}).to_string(),
+                    status: ToolStatus::Running,
                 },
             ],
             metrics: Metrics::session(Some(&json!({

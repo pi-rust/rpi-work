@@ -167,7 +167,7 @@ const READING_WIDTH: f32 = 720.0;
 const READING_INSET: f32 = 24.0;
 const CONVERSATION_AVATAR_SIZE: f32 = 26.0;
 const CONVERSATION_AVATAR_GAP: f32 = 8.0;
-const PROGRESS_REPLY_GROUP: &str = "progress-reply";
+const MESSAGE_ACTION_GROUP: &str = "transcript-message-actions";
 const COMPACT_NAVIGATION_WIDTH: f32 = 700.0;
 const EXPANDED_NAVIGATION_WIDTH: f32 = 1200.0;
 const NAVIGATION_WIDTH: f32 = 275.0;
@@ -290,6 +290,7 @@ enum Row {
         key: String,
         durable_key: bool,
         entry_id: Option<String>,
+        sent_time: Option<SharedString>,
         text: String,
         view: Rc<markdown::MarkdownView>,
         attachments: Vec<ContentRef>,
@@ -3391,6 +3392,7 @@ impl Shell {
                 Row::User {
                     key,
                     entry_id,
+                    sent_time,
                     text,
                     view,
                     attachments,
@@ -3399,6 +3401,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
+                    .group(MESSAGE_ACTION_GROUP)
                     .when(!classic, |row| row.items_end())
                     .when(!text.trim().is_empty(), |row| {
                         row.child(
@@ -3426,6 +3429,7 @@ impl Shell {
                         entry_id.as_deref().filter(|_| fork_messages),
                         text,
                         edit_messages,
+                        sent_time.as_ref(),
                         cx,
                     ))
                     .into_any_element(),
@@ -3475,7 +3479,7 @@ impl Shell {
                     });
                     if progress {
                         div()
-                            .group(PROGRESS_REPLY_GROUP)
+                            .group(MESSAGE_ACTION_GROUP)
                             .flex()
                             .items_end()
                             .gap_2()
@@ -3825,7 +3829,7 @@ impl Shell {
             .when(reveal_on_interaction, |button| {
                 button
                     .opacity(0.0)
-                    .group_hover(PROGRESS_REPLY_GROUP, |style| style.opacity(1.0))
+                    .group_hover(MESSAGE_ACTION_GROUP, |style| style.opacity(1.0))
             })
             .focus(|button| button.bg(self.palette.hover).opacity(1.0))
     }
@@ -4044,23 +4048,41 @@ impl Shell {
     }
 
     fn reply_failure(&self, key: &str, detail: &str, cx: &Context<Self>) -> Div {
-        let muted = self.palette.muted;
-        let label = self.text(self.tr("回复生成失败", "Reply failed"), 11.0, muted);
-        if detail.trim().is_empty() {
-            return label;
-        }
+        let palette = self.palette;
+        let muted = palette.muted;
+        let label = || {
+            self.text(self.tr("回复生成失败", "Reply failed"), 13.0, palette.text)
+                .font_weight(FontWeight::MEDIUM)
+        };
+        let badge = || icon("circle-alert", 15.0, palette.danger).flex_none();
         let open = self.reading.is_open(self.session, key, false);
         div()
             .min_w_0()
             .flex()
             .flex_col()
             .items_start()
-            .child(
+            .gap_1()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(palette.danger.opacity(0.32))
+            .bg(palette.danger.opacity(0.08))
+            .px_3()
+            .py_2()
+            .child(if detail.trim().is_empty() {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(badge())
+                    .child(label())
+                    .into_any_element()
+            } else {
                 self.activity_disclosure("reply-failure", key, open, cx)
                     .h(px(22.0))
                     .px_0()
-                    .gap_1()
-                    .child(label)
+                    .gap_2()
+                    .child(badge())
+                    .child(label())
                     .child(icon(
                         if open {
                             "chevron-down"
@@ -4069,9 +4091,10 @@ impl Shell {
                         },
                         10.0,
                         muted,
-                    )),
-            )
-            .when(open, |row| {
+                    ))
+                    .into_any_element()
+            })
+            .when(open && !detail.trim().is_empty(), |row| {
                 row.child(
                     div()
                         .w_full()
@@ -4236,11 +4259,29 @@ impl Shell {
                 ActivityItem::Note { .. } => None,
             })
             .collect();
+        let group_meter = if open {
+            None
+        } else {
+            sole_running_tool(&tools).and_then(|tool| {
+                let progress = self.delegate_progress(tool)?;
+                Some((
+                    tool,
+                    tool_progress::Progress {
+                        compact: true,
+                        ..progress
+                    },
+                ))
+            })
+        };
         let status = ["failed", "cancelled", "unknown"]
             .into_iter()
             .find(|status| tools.iter().any(|tool| tool.status == *status));
         type ToolCategory = (fn(&str) -> bool, &'static str);
-        let categories: [ToolCategory; 5] = [
+        let categories: [ToolCategory; 6] = [
+            (
+                |name| name.strip_prefix("functions.").unwrap_or(name) == "delegate_task",
+                self.tr("委派任务", "Delegate task"),
+            ),
             (tool_display::is_shell, self.tr("运行命令", "Run commands")),
             (tool_display::is_search, self.tr("搜索", "Search")),
             (tool_display::is_read, self.tr("读取文件", "Read files")),
@@ -4250,7 +4291,7 @@ impl Shell {
                 self.tr("编辑文件", "Edit files"),
             ),
         ];
-        let mut counts = [0; 5];
+        let mut counts = [0; 6];
         for tool in &tools {
             if let Some(index) = categories
                 .iter()
@@ -4314,14 +4355,39 @@ impl Shell {
                     .when_some(status, |button, status| {
                         button.child(self.tool_state_icon(status, false))
                     })
-                    .when_some(progress, |button, label| {
-                        let label = if tools.iter().any(|tool| tool.status == "running") {
-                            self.tr("工具运行中", "Tool running")
-                        } else {
-                            label
-                        };
-                        button.child(self.activity_progress_dot(label))
+                    .when_some(group_meter, |button, (tool, meter)| {
+                        let instance = format!("{key}/progress/{}", tool.id);
+                        button
+                            .when(tools.len() > 1, |row| {
+                                row.child(self.text(
+                                    self.tr("委派", "Delegate"),
+                                    self.preferences.activity_size() - 2.0,
+                                    palette.muted,
+                                ))
+                            })
+                            .children(self.plugin_tool_message_slot(
+                                work_plugin_api::slots::TOOL_MESSAGE_STATUS,
+                                PluginInput {
+                                    instance: Some(&instance),
+                                    tool: Some("delegate_task"),
+                                    message: None,
+                                },
+                                Some(meter),
+                                vec![meter.render(self, Default::default()).into_any_element()],
+                                cx,
+                            ))
                     })
+                    .when_some(
+                        progress.filter(|_| group_meter.is_none()),
+                        |button, label| {
+                            let label = if tools.iter().any(|tool| tool.status == "running") {
+                                self.tr("工具运行中", "Tool running")
+                            } else {
+                                label
+                            };
+                            button.child(self.activity_progress_dot(label))
+                        },
+                    )
                     .when_some(elapsed, |button, elapsed| {
                         let label = if running.is_some() {
                             self.tr("本轮实时耗时", "Current turn elapsed time")
@@ -4365,10 +4431,7 @@ impl Shell {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap(px(2.0))
-                        .pl(px(12.0))
-                        .border_l_1()
-                        .border_color(palette.line)
+                        .gap(px(5.0))
                         .children(items.iter().filter_map(|item| match item {
                             ActivityItem::Tool {
                                 key: tool_key,
@@ -4434,31 +4497,7 @@ impl Shell {
         let empty_result = !running && matches!(*status, "completed" | "failed") && !has_output;
         let has_raw_arguments = !matches!(arguments.trim(), "" | "{}");
         let tool_key = name.strip_prefix("functions.").unwrap_or(name);
-        let estimate = (running && context.is_none() && tool_key == "delegate_task")
-            .then(|| {
-                self.frame
-                    .as_ref()?
-                    .projection
-                    .estimated_tool_progress_percent(&block.id)
-            })
-            .flatten();
-        let progress = estimate
-            .or_else(|| {
-                tool_progress::reported_percent(
-                    tool_key,
-                    &result.text,
-                    block
-                        .result_message
-                        .and_then(|index| history.get(index))
-                        .and_then(|value| value.get("details")),
-                )
-            })
-            .map(|percent| tool_progress::Progress {
-                percent,
-                completed: *status == "completed",
-                estimated: estimate.is_some(),
-                compact: false,
-            });
+        let progress = self.delegate_progress(block);
         let progress_input = PluginInput {
             instance: Some(key),
             tool: Some(tool_key),
@@ -4684,12 +4723,10 @@ impl Shell {
             .flex()
             .flex_col()
             .min_w_0()
-            .when(group.is_none() || open && expandable, |card| {
-                card.rounded(px(8.0))
-                    .border_1()
-                    .border_color(palette.line)
-                    .bg(palette.bg)
-            })
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(palette.line)
+            .bg(palette.bg)
             .child(
                 self.button("tool-summary", "")
                     .w_full()
@@ -6027,6 +6064,7 @@ fn present_rows(
                 key,
                 reading_key,
                 fork_entry_id,
+                sent_at_ms,
                 text,
                 attachments,
                 ..
@@ -6044,6 +6082,15 @@ fn present_rows(
                     key,
                     durable_key,
                     entry_id: fork_entry_id,
+                    sent_time: sent_at_ms
+                        .and_then(chrono::DateTime::from_timestamp_millis)
+                        .map(|utc| {
+                            SharedString::from(
+                                utc.with_timezone(&chrono::Local)
+                                    .format("%H:%M")
+                                    .to_string(),
+                            )
+                        }),
                     text,
                     view,
                     attachments,
@@ -6184,6 +6231,16 @@ fn retain_stop_messages(rows: &mut Vec<Row>, previous: &[Row], stopped: bool) {
     for (index, key) in inserts.into_iter().rev() {
         rows.insert(index, Row::Stopped { key });
     }
+}
+
+// A group percentage is meaningful only when it refers to one identifiable running call.
+fn sole_running_tool<'a>(tools: &[&'a ToolView]) -> Option<&'a ToolView> {
+    let mut running = tools
+        .iter()
+        .copied()
+        .filter(|tool| tool.status == "running");
+    let only = running.next()?;
+    running.next().is_none().then_some(only)
 }
 
 fn activity_sections(items: &[ActivityItem]) -> impl Iterator<Item = &[ActivityItem]> {
@@ -6366,6 +6423,48 @@ mod activity_tests {
                 Row::User { .. }
             ]
         ));
+    }
+
+    #[test]
+    fn only_one_active_call_can_own_the_collapsed_groups_percentage() {
+        let blocks = [
+            ("done", "read", work_core::ToolStatus::Completed),
+            (
+                "first",
+                "functions.delegate_task",
+                work_core::ToolStatus::Running,
+            ),
+            ("second", "bash", work_core::ToolStatus::Running),
+        ]
+        .map(|(id, name, status)| work_core::MessageBlock::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments: "{}".into(),
+            output: String::new(),
+            status,
+        });
+        let rows = present_rows(
+            &mut TranscriptOrder::default(),
+            "sample",
+            &[],
+            &blocks,
+            None,
+            Default::default(),
+            &[],
+        );
+        let [Row::Activity { items, .. }] = rows.as_slice() else {
+            panic!("expected a single tool group")
+        };
+        let tools: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                ActivityItem::Tool { block, .. } => Some(block),
+                _ => None,
+            })
+            .collect();
+        assert!(sole_running_tool(&tools[..1]).is_none());
+        assert_eq!(sole_running_tool(&tools[..2]).unwrap().id, "first");
+        assert!(sole_running_tool(&tools).is_none());
     }
 
     #[test]

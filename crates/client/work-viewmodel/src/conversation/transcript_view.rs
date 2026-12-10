@@ -30,6 +30,8 @@ pub enum Part {
         #[serde(rename = "ratingEntryId", skip_serializing_if = "Option::is_none")]
         rating_entry_id: Option<String>,
         role: &'static str,
+        #[serde(skip)]
+        sent_at_ms: Option<i64>,
         text: String,
         #[serde(skip)]
         attachments: Vec<ContentRef>,
@@ -452,6 +454,7 @@ impl Builder<'_> {
                 reading_key,
                 fork_entry_id: fork_entry_id.map(str::to_owned),
                 rating_entry_id: None,
+                sent_at_ms: None,
                 role,
                 text,
                 attachments,
@@ -506,6 +509,14 @@ impl Builder<'_> {
             }
             let attachments = self.attachment_refs(content, index, role);
             self.text(identity, reading_key, fork_entry, role, text, attachments);
+            if role == "user"
+                && let Some(Part::Message { sent_at_ms, .. }) = self.parts[first_part..].last_mut()
+            {
+                *sent_at_ms = message
+                    .get("timestamp")
+                    .and_then(Value::as_i64)
+                    .filter(|ms| *ms > 0);
+            }
             if role == "assistant" {
                 self.mark_rating(first_part, fork_entry);
                 if let Some(detail) = assistant_failure(message) {

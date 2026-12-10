@@ -31,10 +31,11 @@ impl Shell {
         anchor: Option<&str>,
         text: &str,
         edit: bool,
+        sent_time: Option<&SharedString>,
         cx: &Context<Self>,
     ) -> Option<Div> {
         let copy = !text.trim().is_empty();
-        if !copy && anchor.is_none() && !edit {
+        if !copy && anchor.is_none() && !edit && sent_time.is_none() {
             return None;
         }
         let session = self.session;
@@ -49,7 +50,7 @@ impl Shell {
                         self.navigation_tooltip(
                             self.message_action(
                                 SharedString::from(format!("copy-user/{key}")),
-                                false,
+                                true,
                             )
                             .child(icon("copy", 15.0, self.palette.muted))
                             .on_click(move |_, _, cx| {
@@ -60,7 +61,7 @@ impl Shell {
                     )
                 })
                 .when_some(anchor, |actions, entry| {
-                    actions.child(self.fork_message_button(key, entry, false, cx))
+                    actions.child(self.fork_message_button(key, entry, true, cx))
                 })
                 .when(edit, |actions| {
                     let key = key.to_owned();
@@ -68,7 +69,7 @@ impl Shell {
                         self.navigation_tooltip(
                             self.message_action(
                                 SharedString::from(format!("edit-user/{key}")),
-                                false,
+                                true,
                             )
                             .child(icon("pencil", 15.0, self.palette.muted))
                             .on_click(cx.listener(
@@ -80,6 +81,12 @@ impl Shell {
                             )),
                             self.tr("在输入框修改", "Edit in Composer"),
                         ),
+                    )
+                })
+                .when_some(sent_time, |row, time| {
+                    row.child(
+                        self.text(time.clone(), 11.0, self.palette.muted)
+                            .font_family(super::rich_text::CODE_FONT),
                     )
                 }),
         )

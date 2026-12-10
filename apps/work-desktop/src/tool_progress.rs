@@ -1,21 +1,28 @@
 use gpui::{Div, PathBuilder, canvas, div, point, prelude::*, px, relative};
+use serde::Deserialize;
 use serde_json::Value;
+use work_core::DelegateProgress;
 use work_plugin_api::ToolProgressStyle;
+use work_viewmodel::conversation::transcript_view::ToolView;
 
 use super::{Shell, rich_text::CODE_FONT};
 
-pub(super) fn reported_percent(name: &str, output: &str, details: Option<&Value>) -> Option<u8> {
-    if name != "delegate_task" {
-        return None;
+fn reported_percent(output: &str, details: Option<&Value>) -> Option<u8> {
+    #[derive(Deserialize)]
+    struct Report {
+        #[serde(rename = "progressPercent")]
+        percent: u8,
     }
-    let from_value = |value: &Value| {
-        let percent = value.get("progressPercent")?.as_u64()?;
-        (percent <= 100).then_some(percent as u8)
-    };
-    details.and_then(from_value).or_else(|| {
-        let result: Value = serde_json::from_str(output.trim()).ok()?;
-        from_value(&result)
-    })
+    details
+        .and_then(work_core::api::events::progress_percent)
+        .or_else(|| {
+            let text = output.trim_start();
+            if !text.starts_with('{') {
+                return None;
+            }
+            let report = serde_json::from_str::<Report>(text).ok()?;
+            (report.percent <= 100).then_some(report.percent)
+        })
 }
 
 #[derive(Clone, Copy)]
@@ -27,6 +34,39 @@ pub(super) struct Progress {
 }
 
 impl Progress {
+    pub(super) fn resolve(
+        name: &str,
+        status: &str,
+        output: &str,
+        details: Option<&Value>,
+        projected: Option<DelegateProgress>,
+    ) -> Option<Self> {
+        if name != "delegate_task" {
+            return None;
+        }
+        let projected = projected.filter(|progress| match progress {
+            DelegateProgress::Estimated(_) => status == "running",
+            DelegateProgress::Reported(_) => matches!(status, "completed" | "failed"),
+        });
+        // The final event's details are authoritative even if its text contains an older value.
+        let value = match projected {
+            Some(value @ DelegateProgress::Reported(_)) => value,
+            estimate => reported_percent(output, details)
+                .map(DelegateProgress::Reported)
+                .or(estimate)?,
+        };
+        let (percent, estimated) = match value {
+            DelegateProgress::Estimated(p) => (p, true),
+            DelegateProgress::Reported(p) => (p, false),
+        };
+        Some(Self {
+            percent,
+            estimated,
+            completed: status == "completed",
+            compact: false,
+        })
+    }
+
     pub fn render(self, shell: &Shell, style: ToolProgressStyle) -> Div {
         let fraction = f32::from(self.percent) / 100.0;
         let track = shell.palette.line;
@@ -35,7 +75,11 @@ impl Progress {
         } else {
             shell.palette.info
         };
-        let percent = format!("{}%", self.percent);
+        let percent = if self.estimated {
+            format!("≈{}%", self.percent)
+        } else {
+            format!("{}%", self.percent)
+        };
         let tooltip = if self.estimated {
             shell.tr(
                 "按执行时间估算的进度",
@@ -72,7 +116,7 @@ impl Progress {
                     .child(label)
             }
             ToolProgressStyle::Ring => {
-                let size = if self.compact { 16.0 } else { 42.0 };
+                let size = if self.compact { 16.0 } else { 46.0 };
                 let stroke = if self.compact { 1.8 } else { 3.0 };
                 let ring = div().size(px(size)).relative().child(
                     canvas(
@@ -117,6 +161,29 @@ impl Progress {
     }
 }
 
+impl Shell {
+    pub(super) fn delegate_progress(&self, block: &ToolView) -> Option<Progress> {
+        let name = block.name.strip_prefix("functions.").unwrap_or(&block.name);
+        if name != "delegate_task" {
+            return None;
+        }
+        let context = self.user_history.context.as_deref();
+        let history = context.map_or(&self.transcript_history, |page| &page.messages);
+        let details = block
+            .result_message
+            .and_then(|index| history.get(index))
+            .and_then(|message| message.get("details"));
+        let projected = if context.is_none() && block.result_message.is_none() {
+            self.frame
+                .as_ref()
+                .and_then(|frame| frame.projection.delegate_progress(&block.id))
+        } else {
+            None
+        };
+        Progress::resolve(name, block.status, &block.output, details, projected)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,16 +201,40 @@ mod tests {
             (r#"{"turns":2,"maxTurns":4}"#, None),
             ("Partial stream output", None),
         ] {
-            assert_eq!(reported_percent("delegate_task", output, None), expected);
-            assert_eq!(reported_percent("other", output, None), None);
+            assert_eq!(reported_percent(output, None), expected);
+            assert!(Progress::resolve("other", "running", output, None, None).is_none());
         }
         assert_eq!(
-            reported_percent(
-                "delegate_task",
-                "final output",
-                Some(&json!({"progressPercent":75}))
-            ),
+            reported_percent("final output", Some(&json!({"progressPercent":75}))),
             Some(75)
         );
+    }
+    #[test]
+    fn planned_and_observed_progress_keep_their_provenance() {
+        let resolve = |status, output, projected| {
+            Progress::resolve("delegate_task", status, output, None, projected)
+                .map(|p| (p.percent, p.estimated, p.completed))
+        };
+        let estimate = Some(DelegateProgress::Estimated(32));
+        let final_report = Some(DelegateProgress::Reported(88));
+        assert_eq!(
+            resolve("running", "Working", estimate),
+            Some((32, true, false))
+        );
+        assert_eq!(
+            resolve("running", r#"{"progressPercent":0}"#, estimate),
+            Some((0, false, false))
+        );
+        assert_eq!(resolve("completed", "Done", estimate), None);
+        assert_eq!(resolve("cancelled", "", estimate), None);
+        assert_eq!(
+            resolve("completed", r#"{"progressPercent":12}"#, final_report),
+            Some((88, false, true))
+        );
+        assert_eq!(
+            resolve("failed", "Stopped", final_report),
+            Some((88, false, false))
+        );
+        assert_eq!(resolve("running", "", final_report), None);
     }
 }

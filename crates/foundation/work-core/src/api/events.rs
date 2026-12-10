@@ -110,7 +110,7 @@ pub fn normalize_event(event_type: &str, data: &Value) -> Result<EventKind, Even
             let estimated_progress_percent = result
                 .and_then(|result| result.get("details"))
                 .filter(|details| details["kind"] == "rpi-delegation-progress")
-                .and_then(|details| u8::try_from(details["progressPercent"].as_u64()?).ok())
+                .and_then(progress_percent)
                 .filter(|percent| *percent < 100);
             Ok(EventKind::ToolOutput {
                 tool_id: required_string(object, "toolCallId")?,
@@ -129,6 +129,9 @@ pub fn normalize_event(event_type: &str, data: &Value) -> Result<EventKind, Even
                 })
             });
             Ok(EventKind::ToolFinished {
+                reported_progress_percent: data
+                    .pointer("/result/details")
+                    .and_then(progress_percent),
                 tool_id: required_string(object, "toolCallId")?,
                 result: object
                     .and_then(|map| map.get("result"))
@@ -402,6 +405,13 @@ pub fn has_tool_call_content(value: &Value) -> bool {
             )
         })
     })
+}
+
+/// A percentage explicitly supplied by a tool, including its 0 and 100 endpoints.
+pub fn progress_percent(details: &Value) -> Option<u8> {
+    u8::try_from(details.get("progressPercent")?.as_u64()?)
+        .ok()
+        .filter(|p| *p <= 100)
 }
 
 fn tool_result_text(value: &Value) -> String {

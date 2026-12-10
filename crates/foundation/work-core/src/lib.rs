@@ -152,6 +152,7 @@ pub enum EventKind {
         estimated_progress_percent: Option<u8>,
     },
     ToolFinished {
+        reported_progress_percent: Option<u8>,
         tool_id: String,
         result: String,
         error: Option<String>,
@@ -189,6 +190,12 @@ pub enum ApplyResult {
     RebuiltForResync,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DelegateProgress {
+    Estimated(u8),
+    Reported(u8),
+}
+
 /// A pure, incrementally updated projection of one run.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RunProjection {
@@ -200,7 +207,7 @@ pub struct RunProjection {
     pub blocks: Vec<MessageBlock>,
     pub usage: Option<Usage>,
     pub settlement_error: Option<String>,
-    tool_progress: HashMap<String, u8>,
+    tool_progress: HashMap<String, DelegateProgress>,
     seen_event_ids: HashSet<String>,
 }
 
@@ -241,6 +248,14 @@ impl RunProjection {
     /// Latest estimate reported for an active call in this run.
     #[must_use]
     pub fn estimated_tool_progress_percent(&self, tool_id: &str) -> Option<u8> {
+        match self.delegate_progress(tool_id)? {
+            DelegateProgress::Estimated(percent) => Some(percent),
+            DelegateProgress::Reported(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub fn delegate_progress(&self, tool_id: &str) -> Option<DelegateProgress> {
         self.tool_progress.get(tool_id).copied()
     }
 
@@ -430,26 +445,40 @@ impl RunProjection {
                     if let Some(percent) = estimated_progress_percent
                         .filter(|percent| running_delegate && *percent < 100)
                     {
-                        self.tool_progress.insert(tool_id, percent);
+                        self.tool_progress
+                            .insert(tool_id, DelegateProgress::Estimated(percent));
                     }
                 }
             }
             EventKind::ToolFinished {
+                reported_progress_percent,
                 tool_id,
                 result,
                 error,
             } => {
                 self.phase = RunPhase::Tool;
                 self.tool_progress.remove(&tool_id);
-                if let Some(MessageBlock::ToolCall { output, status, .. }) =
-                    self.find_block_mut(&tool_id)
+                if let Some(MessageBlock::ToolCall {
+                    name,
+                    output,
+                    status,
+                    ..
+                }) = self.find_block_mut(&tool_id)
                 {
+                    let delegate =
+                        name.strip_prefix("functions.").unwrap_or(name) == "delegate_task";
                     *output = result;
                     *status = if error.is_some() {
                         ToolStatus::Failed
                     } else {
                         ToolStatus::Completed
                     };
+                    if let Some(percent) =
+                        reported_progress_percent.filter(|p| delegate && *p <= 100)
+                    {
+                        self.tool_progress
+                            .insert(tool_id, DelegateProgress::Reported(percent));
+                    }
                 }
             }
             EventKind::AwaitingInput => self.phase = RunPhase::AwaitingInput,
@@ -460,7 +489,8 @@ impl RunProjection {
                 error,
             } => {
                 self.settlement_error = error;
-                self.tool_progress.clear();
+                self.tool_progress
+                    .retain(|_, progress| matches!(progress, DelegateProgress::Reported(_)));
                 self.phase = RunPhase::Settled(outcome);
                 self.usage = usage;
             }

@@ -239,6 +239,7 @@ mod tests {
             key: "next-user".into(),
             durable_key: true,
             entry_id: Some("next-user".into()),
+            sent_time: None,
             text: String::new(),
             view: std::rc::Rc::new(work_viewmodel::conversation::markdown::present("")),
             attachments: vec![],
