@@ -16,6 +16,16 @@ use work_viewmodel::session_receipts::{command_admission, interpret_receipt};
 use super::{Shell, question::Question, rejected};
 use crate::data::SessionFrame;
 
+pub(super) fn rejection(error: &ClientError) -> Option<String> {
+    // Realtime session writes return OperationOutcomeUnknown with a receipt
+    // if the connection drops after dispatch. A bare socket error is earlier.
+    match error {
+        ClientError::WebSocket { .. } => Some("操作未发送到节点。重新连接后可重试。".into()),
+        ClientError::RealtimeNotAdvertised => Some("节点未提供实时连接，操作未发送。".into()),
+        _ => rejected(error).then(|| error.to_string()),
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum Action {
     Abort,
@@ -292,7 +302,10 @@ impl Shell {
                 Ok(Err(ClientError::OperationOutcomeUnknown { operation })) => {
                     (Stage::Unknown(Some(operation)), None)
                 }
-                Ok(Err(error)) if rejected(&error) => (Stage::Rejected(error.to_string()), None),
+                Ok(Err(error)) => (
+                    rejection(&error).map_or(Stage::Unknown(None), Stage::Rejected),
+                    None,
+                ),
                 _ => (Stage::Unknown(None), None),
             };
             this.update(cx, |shell, cx| {
@@ -619,6 +632,43 @@ mod tests {
     use super::*;
     use serde_json::json;
     use work_core::{RunProjection, SettlementOutcome};
+
+    #[tokio::test]
+    async fn losing_the_connection_before_sending_leaves_the_prompt_retryable() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            work_client::WorkClient::new(&format!("http://{}", server.local_addr().unwrap()))
+                .unwrap();
+        let disconnect = tokio::spawn(async move {
+            let (socket, _) = server.accept().await.unwrap();
+            let mut request = String::new();
+            BufReader::new(socket)
+                .read_line(&mut request)
+                .await
+                .unwrap();
+            assert!(request.starts_with("GET /api/v1/auth "));
+            // Drop the connection before the handshake, reservation or execute.
+        });
+        let error = client
+            .prompt("session", "keep this message")
+            .await
+            .unwrap_err();
+        disconnect.await.unwrap();
+        assert!(matches!(error, ClientError::WebSocket { .. }));
+        assert!(
+            rejection(&error).is_some(),
+            "pre-dispatch failure must release the draft"
+        );
+        let lost_ack = ClientError::OperationOutcomeUnknown {
+            operation: OperationRef {
+                owner_epoch: "owner".into(),
+                operation_id: "sent".into(),
+            },
+        };
+        assert!(rejection(&lost_ack).is_none());
+    }
 
     #[test]
     fn drafting_text_or_attaching_a_file_keeps_a_separate_stop_control_during_a_run() {

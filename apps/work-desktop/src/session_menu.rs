@@ -92,6 +92,7 @@ pub(super) struct Menu {
     nested: bool,
     anchor: Point<Pixels>,
     trigger: FocusHandle,
+    scope: FocusHandle,
     items: Vec<(Action, FocusHandle)>,
 }
 
@@ -123,7 +124,7 @@ impl Shell {
             .unwrap_or_else(|| self.navigation.first.clone());
         let items: Vec<_> = Action::ITEMS
             .into_iter()
-            .map(|action| (action, cx.focus_handle()))
+            .map(|action| (action, cx.focus_handle().tab_stop(true)))
             .collect();
         if let Some((_, focus)) = items
             .iter()
@@ -137,6 +138,7 @@ impl Shell {
             nested,
             anchor,
             trigger,
+            scope: cx.focus_handle(),
             items,
         });
         cx.notify();
@@ -215,6 +217,8 @@ impl Shell {
         let unread = self.session_is_unread(session);
         let popup = div()
             .id("session-context-menu")
+            .track_focus(&menu.scope)
+            .map(|popup| super::project_management::trap_dialog_focus(popup, &menu.scope))
             .flex()
             .flex_col()
             .w(px(216.0))
@@ -242,7 +246,7 @@ impl Shell {
                             shell.dismiss_session_menu(window);
                             cx.notify();
                         }
-                        "up" | "down" | "tab" => {
+                        "up" | "down" => {
                             if let Some(menu) = &shell.session_menu {
                                 let enabled: Vec<_> = menu
                                     .items
@@ -251,7 +255,7 @@ impl Shell {
                                         shell.session_menu_enabled(menu.index, *action)
                                     })
                                     .collect();
-                                let backwards = key == "up" || key == "tab" && modifiers.shift;
+                                let backwards = key == "up";
                                 let current = enabled
                                     .iter()
                                     .position(|(_, focus)| focus.is_focused(window));
@@ -312,7 +316,6 @@ impl Shell {
                                     .when(!enabled, |item| item.opacity(0.45).cursor_default())
                                     .when(enabled, |item| {
                                         item.track_focus(focus)
-                                            .tab_index(0)
                                             .focus(|item| item.bg(palette.hover))
                                             .on_click(cx.listener(move |shell, _, window, cx| {
                                                 shell.run_session_menu_action(action, window, cx);

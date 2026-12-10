@@ -15,7 +15,7 @@ use crate::{
     icons::icon,
 };
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Edit {
     Rename(String),
     Pin(bool),
@@ -23,7 +23,7 @@ pub(crate) enum Edit {
     Delete,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Request {
     index: usize,
     id: String,
@@ -34,8 +34,15 @@ pub(crate) struct Request {
 }
 
 pub(crate) enum Outcome {
-    Verified(SessionItem),
+    Observed {
+        session: SessionItem,
+        matched: bool,
+    },
     Deleted,
+    DeleteBlocked {
+        chinese: &'static str,
+        english: &'static str,
+    },
     Rejected(String),
     Unverified(String),
 }
@@ -88,6 +95,9 @@ impl Request {
         }
         let session = match bounded("核对会话资料", client.get_session(&self.id)).await {
             Ok(session) => SessionItem::from(session),
+            Err(error) if verify_only && session_not_found(&error) => {
+                return Outcome::Rejected("节点中已找不到此会话。".into());
+            }
             Err(error) => return Outcome::Unverified(error.to_string()),
         };
         if session.id != self.id || session.project_id != self.project {
@@ -99,8 +109,8 @@ impl Request {
             Edit::Archive(archived) => session.archived == *archived,
             Edit::Delete => unreachable!(),
         };
-        if matched {
-            Outcome::Verified(session)
+        if matched || verify_only {
+            Outcome::Observed { session, matched }
         } else {
             Outcome::Unverified("节点尚未显示请求的会话资料。".into())
         }
@@ -123,27 +133,50 @@ impl Request {
         }
         match bounded("永久删除会话", client.delete_session(&self.id)).await {
             Ok(()) => Outcome::Deleted,
-            Err(error) if session_not_found(&error) => {
+            Err(error) => {
+                let missing = session_not_found(&error);
+                let failure = if missing {
+                    Outcome::Rejected(format!("删除会话失败：{error}"))
+                } else {
+                    delete_failure(error)
+                };
+                if !missing && !matches!(failure, Outcome::Unverified(_)) {
+                    return failure;
+                }
+                // The node may have removed the record before the reply was lost.
+                // Check once without issuing a second destructive request.
                 match bounded("核对删除结果", client.get_session(&self.id)).await {
                     Err(error) if session_not_found(&error) => Outcome::Deleted,
-                    Ok(_) => Outcome::Rejected(format!("删除会话失败：{error}")),
+                    Ok(_) => failure,
                     Err(error) => Outcome::Unverified(format!("无法确认删除结果：{error}")),
                 }
             }
-            Err(error)
-                if rejected(&error)
-                    || matches!(
-                        error,
-                        ClientError::Local(LocalError::Service {
-                            kind: ReplyKind::Conflict,
-                            ..
-                        })
-                    ) =>
-            {
-                Outcome::Rejected(format!("删除会话失败：{error}"))
-            }
-            Err(error) => Outcome::Unverified(format!("无法确认删除结果：{error}")),
         }
+    }
+}
+
+fn delete_failure(error: ClientError) -> Outcome {
+    let conflict = match &error {
+        ClientError::Api { status, message } if status.as_u16() == 409 => Some(message.as_str()),
+        ClientError::Local(LocalError::Service {
+            kind: ReplyKind::Conflict,
+            message,
+        }) => Some(message.as_str()),
+        _ => None,
+    };
+    match conflict {
+        Some("Session is busy") => Outcome::DeleteBlocked {
+            chinese: "会话仍有操作在进行。请在操作结束后删除。",
+            english: "This conversation still has an operation in progress. Delete it after the operation finishes.",
+        },
+        Some("Native session is in use") => Outcome::DeleteBlocked {
+            chinese: "会话历史文件仍被占用。若其他 rpi 实例打开了这个会话，请先关闭会话，再删除。",
+            english: "The conversation history is still in use. If another rpi instance has this conversation open, close the conversation there before deleting it.",
+        },
+        _ if conflict.is_some() || rejected(&error) => {
+            Outcome::Rejected(format!("删除会话失败：{error}"))
+        }
+        _ => Outcome::Unverified(format!("无法确认删除结果：{error}")),
     }
 }
 
@@ -203,7 +236,10 @@ fn session_title_input(input: &str) -> Option<&str> {
 pub(super) struct Panel {
     dialog: Option<Dialog>,
     return_after_delete: Option<Dialog>,
-    delete_focus: Option<(FocusHandle, FocusHandle)>,
+    scope: Option<FocusHandle>,
+    opener: Option<FocusHandle>,
+    delete_focus: Option<FocusHandle>,
+    settled_scope: Option<FocusHandle>,
     dialog_revision: u64,
     status: Option<SessionActivity>,
     status_poll: Option<Task<()>>,
@@ -328,9 +364,9 @@ impl Shell {
             .dialog
             .filter(|dialog| !matches!(dialog, Dialog::Delete(_)));
         self.open_session_management(Dialog::Delete(index), window, cx);
-        let cancel = cx.focus_handle();
+        let cancel = cx.focus_handle().tab_stop(true);
         cancel.focus(window);
-        self.session_management.delete_focus = Some((cx.focus_handle(), cancel));
+        self.session_management.delete_focus = Some(cancel);
         self.session_management.return_after_delete = previous;
         self.session_management.error = None;
     }
@@ -391,6 +427,12 @@ impl Shell {
         if let Some(draft) = self.drafts.get_mut(&self.draft_key()) {
             draft.input.finish_composition();
         }
+        if !self.session_management.open() {
+            self.session_management.scope = Some(cx.focus_handle());
+            self.session_management.opener = window.focused(cx);
+        }
+        self.session_management.settled_scope = None;
+        self.session_management.return_after_delete = None;
         if let Dialog::Actions(index) | Dialog::Rename(index) = dialog {
             let panel = &mut self.session_management;
             let title = match panel.request.as_ref() {
@@ -407,6 +449,16 @@ impl Shell {
                 panel.input.select_all();
             }
         }
+        self.show_session_management(dialog, window, cx);
+    }
+
+    fn show_session_management(
+        &mut self,
+        dialog: Dialog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.session_management.delete_focus = None;
         self.session_management.dialog = Some(dialog);
         self.session_management.dialog_revision += 1;
         self.session_management.status = None;
@@ -514,6 +566,8 @@ impl Shell {
         }
         self.session_management.return_after_delete = None;
         self.session_management.delete_focus = None;
+        self.session_management.scope = None;
+        self.session_management.opener = None;
         self.session_management.status_poll = None;
         self.input_layout = None;
         self.input_dragging = false;
@@ -668,7 +722,9 @@ impl Shell {
         let Some(node) = self.node.as_ref() else {
             return;
         };
-        if self.session_management.pending.is_some() {
+        if self.session_management.pending.is_some()
+            || verify_only && self.session_management.request.as_ref() != Some(&request)
+        {
             return;
         }
         let dialog_revision = self.session_management.dialog_revision;
@@ -683,52 +739,36 @@ impl Shell {
             let _ = this.update(cx, |shell, cx| {
                 shell.session_management.pending = None;
                 match outcome {
-                    Outcome::Verified(session) => {
-                        let archived = session.archived;
-                        let Some(index) = shell.snapshot.sessions.iter().position(|item| item.id == request.id && item.project_id == request.project) else {
-                            shell.session_management.request = None;
-                            cx.notify();
-                            return;
-                        };
-                        let panel = &mut shell.session_management;
-                        let original_archives = panel.dialog_revision == dialog_revision
-                            && matches!(panel.dialog, Some(Dialog::Archives));
-                        if matches!(request.edit, Edit::Rename(_))
-                            && matches!(panel.dialog, Some(Dialog::Actions(target)) if target == index) {
-                            panel.input = Buffer::default();
-                            panel.input.replace(None, &session.title);
-                            shell.input_layout = None;
-                        }
-                        shell.snapshot.sessions[index] = session;
-                        shell.session_catalog_revision += 1;
-                        panel.request = None;
-                        if matches!(request.edit, Edit::Rename(_))
-                            && panel.dialog_revision == dialog_revision
-                            && matches!(panel.dialog, Some(Dialog::Rename(target)) if target == index)
-                        {
-                            shell.close_session_management();
-                        } else if archived && shell.session == Some(index) {
-                            shell.close_session_management();
-                            if let Some(project) = shell.project {
-                                shell.select_project(project, cx);
-                            } else {
-                                shell.navigate_session(None, cx);
-                            }
-                        } else if matches!(request.edit, Edit::Archive(false)) && original_archives {
-                            shell.close_session_management();
-                            shell.select_session(index, cx);
-                        }
-                    }
+                    Outcome::Observed { session, matched } => shell.finish_session_metadata(
+                        &request,
+                        session,
+                        matched,
+                        dialog_revision,
+                        cx,
+                    ),
                     Outcome::Deleted => {
                         shell.session_management.request = None;
                         if shell.session_management.dialog_revision == dialog_revision
                             && matches!(shell.session_management.dialog, Some(Dialog::Delete(_)))
                         {
-                            shell.session_management.dialog = shell.session_management.return_after_delete.take()
-                                .filter(|dialog| matches!(dialog, Dialog::Archives));
-                            shell.session_management.delete_focus = None;
+                            shell.session_management.settled_scope =
+                                shell.session_management.scope.clone();
+                            if matches!(
+                                shell.session_management.return_after_delete.take(),
+                                Some(Dialog::Archives)
+                            ) {
+                                shell.session_management.dialog = Some(Dialog::Archives);
+                                shell.session_management.delete_focus = None;
+                            } else {
+                                shell.close_session_management();
+                            }
                         }
                         shell.remove_deleted_session(&request, cx);
+                    }
+                    Outcome::DeleteBlocked { chinese, english } => {
+                        shell.session_management.request = None;
+                        shell.session_management.error =
+                            Some(shell.tr(chinese, english).to_owned());
                     }
                     Outcome::Rejected(error) => {
                         shell.session_management.request = None;
@@ -740,6 +780,68 @@ impl Shell {
             });
         }));
         cx.notify();
+    }
+
+    fn finish_session_metadata(
+        &mut self,
+        request: &Request,
+        session: SessionItem,
+        matched: bool,
+        dialog_revision: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.session_management.request = None;
+        let Some(index) = self.snapshot.sessions.iter().position(|item| {
+            item.id == session.id
+                && item.project_id == session.project_id
+                && !item.deleted
+                && !item.project_removed
+        }) else {
+            return;
+        };
+        let archived = session.archived;
+        let renamed = matched && matches!(request.edit, Edit::Rename(_));
+        let original_dialog = self.session_management.dialog_revision == dialog_revision;
+        let dialog = self.session_management.dialog;
+        if !matched {
+            self.session_management.error = Some(match request.edit {
+                Edit::Rename(_) => format!(
+                    "{}“{}”",
+                    self.tr("节点当前的会话名称为", "The current conversation name is "),
+                    self.session_title(&session),
+                ),
+                _ => self.tr(
+                    "已按节点当前的置顶和归档状态刷新，可重新选择操作。",
+                    "Pin and archive status refreshed from the node. You can choose another action.",
+                ).to_owned(),
+            });
+        } else if renamed && matches!(dialog, Some(Dialog::Actions(target)) if target == index) {
+            self.session_management.input = Buffer::default();
+            self.session_management.input.replace(None, &session.title);
+            self.input_layout = None;
+        }
+        super::session_filter::merge_catalog_metadata(&mut self.snapshot.sessions[index], session);
+        self.session_catalog_revision += 1;
+        if renamed
+            && original_dialog
+            && matches!(dialog, Some(Dialog::Rename(target)) if target == index)
+        {
+            self.close_session_management();
+        } else if archived && self.session == Some(index) {
+            self.close_session_management();
+            if let Some(project) = self.project {
+                self.select_project(project, cx);
+            } else {
+                self.navigate_session(None, cx);
+            }
+        } else if matched
+            && matches!(request.edit, Edit::Archive(false))
+            && original_dialog
+            && matches!(dialog, Some(Dialog::Archives))
+        {
+            self.close_session_management();
+            self.select_session(index, cx);
+        }
     }
 
     fn remove_deleted_session(&mut self, request: &Request, cx: &mut Context<Self>) {
@@ -762,17 +864,49 @@ impl Shell {
         self.remove_session_draft(request.index);
     }
 
-    fn cancel_session_deletion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let previous = self.session_management.return_after_delete.take();
-        self.close_session_management();
-        if let Some(dialog) = previous {
-            self.open_session_management(dialog, window, cx);
-        } else if self.settings.open {
-            self.focus_settings_title(window);
-        } else {
-            self.focus_composer(window);
+    pub(super) fn dismiss_session_management(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.session_management.open() {
+            return false;
         }
-        cx.notify();
+        if let Some(parent) = self.session_management.return_after_delete.take() {
+            if !self.session_management.has_request() {
+                self.session_management.error = None;
+            }
+            self.show_session_management(parent, window, cx);
+        } else {
+            let opener = self.session_management.opener.take();
+            self.close_session_management();
+            if let Some(opener) = opener {
+                opener.focus(window);
+            } else if self.settings.open {
+                self.focus_settings_title(window);
+            } else {
+                self.focus_composer(window);
+            }
+            cx.notify();
+        }
+        true
+    }
+
+    pub(super) fn restore_session_management_focus(
+        &mut self,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) {
+        let Some(scope) = self.session_management.settled_scope.take() else {
+            return;
+        };
+        if scope.contains_focused(window, cx) || window.focused(cx).is_none() {
+            if self.session_management.open() || self.navigation_keyboard_enabled() {
+                self.focus_composer(window);
+            } else if self.settings.open {
+                self.focus_settings_title(window);
+            }
+        }
     }
 
     fn delete_session_button(&self, index: usize, cx: &Context<Self>) -> gpui::Stateful<Div> {
@@ -796,12 +930,15 @@ impl Shell {
     }
 
     pub(super) fn session_actions_button(&self, cx: &Context<Self>) -> impl IntoElement {
-        self.icon_button("session-actions", "ellipsis", 26.0)
-            .on_click(cx.listener(|shell, _, window, cx| {
-                if let Some(index) = shell.session {
-                    shell.open_session_actions(index, window, cx);
-                }
-            }))
+        self.navigation_control(
+            self.icon_button("session-actions", "ellipsis", 26.0),
+            self.overlay.is_none(),
+        )
+        .on_click(cx.listener(|shell, _, window, cx| {
+            if let Some(index) = shell.session {
+                shell.open_session_actions(index, window, cx);
+            }
+        }))
     }
 
     pub(super) fn archives_button(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -816,7 +953,10 @@ impl Shell {
             }))
     }
 
-    pub(super) fn session_management_dialog(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn session_management_dialog(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<Div>> {
         let panel = &self.session_management;
         let dialog = panel.dialog?;
         let palette = self.palette;
@@ -833,6 +973,7 @@ impl Shell {
             Dialog::Delete(_) => self.tr("永久删除会话？", "Permanently delete this conversation?"),
         };
         let confirming_delete = matches!(dialog, Dialog::Delete(_));
+        let scope = panel.scope.as_ref()?;
         let mut content = div()
             .id("session-management")
             .flex()
@@ -851,37 +992,6 @@ impl Shell {
             .when(!panel.editing() && !confirming_delete, |dialog| {
                 dialog.track_focus(&self.focus)
             })
-            .when_some(panel.delete_focus.as_ref(), |dialog, (group, _)| {
-                let group = group.clone();
-                dialog
-                    .track_focus(&group)
-                    .tab_group()
-                    .capture_key_down(cx.listener(
-                        move |shell, event: &gpui::KeyDownEvent, window, cx| {
-                            match event.keystroke.key.as_str() {
-                                "escape" => shell.cancel_session_deletion(window, cx),
-                                "tab" => {
-                                    let initial = window.focused(cx);
-                                    loop {
-                                        if event.keystroke.modifiers.shift {
-                                            window.focus_prev();
-                                        } else {
-                                            window.focus_next();
-                                        }
-                                        if group.contains_focused(window, cx)
-                                            || window.focused(cx) == initial
-                                        {
-                                            break;
-                                        }
-                                    }
-                                }
-                                _ => return,
-                            }
-                            window.prevent_default();
-                            cx.stop_propagation();
-                        },
-                    ))
-            })
             .child(
                 div()
                     .flex()
@@ -891,9 +1001,10 @@ impl Shell {
                     .when(!confirming_delete, |heading| {
                         heading.child(
                             self.icon_button("close-session-management", "x", 24.0)
-                                .on_click(cx.listener(|shell, _, _, cx| {
-                                    shell.close_session_management();
-                                    cx.notify();
+                                .tab_index(0)
+                                .focus(|button| button.bg(palette.hover))
+                                .on_click(cx.listener(|shell, _, window, cx| {
+                                    shell.dismiss_session_management(window, cx);
                                 })),
                         )
                     }),
@@ -927,6 +1038,8 @@ impl Shell {
                     )
                     .child(
                         self.button("open-status-session", "打开会话")
+                            .tab_index(0)
+                            .focus(|button| button.bg(palette.hover))
                             .on_click(cx.listener(move |shell, _, window, cx| {
                                 shell.close_session_management();
                                 shell.select_session(index, cx);
@@ -977,9 +1090,16 @@ impl Shell {
                                         button.opacity(0.45).cursor_default()
                                     })
                                     .when(can_save, |button| {
-                                        button.bg(palette.subtle).on_click(cx.listener(
-                                            |shell, _, _, cx| shell.rename_from_dialog(cx),
-                                        ))
+                                        button
+                                            .tab_index(0)
+                                            .bg(palette.subtle)
+                                            .border_1()
+                                            .border_color(gpui::transparent_black())
+                                            .focus(|button| button.border_color(palette.muted))
+                                            .on_click(cx.listener(|shell, _, window, cx| {
+                                                shell.focus_composer(window);
+                                                shell.rename_from_dialog(cx);
+                                            }))
                                     }),
                             ),
                     )
@@ -1011,9 +1131,13 @@ impl Shell {
                                         metadata && online,
                                         |button| {
                                             let desired = !session.pinned;
-                                            button.on_click(cx.listener(move |shell, _, _, cx| {
-                                                shell.edit_session(index, Edit::Pin(desired), cx)
-                                            }))
+                                            button
+                                                .tab_index(0)
+                                                .focus(|button| button.bg(palette.hover))
+                                                .on_click(cx.listener(move |shell, _, window, cx| {
+                                                    shell.focus_composer(window);
+                                                    shell.edit_session(index, Edit::Pin(desired), cx);
+                                                }))
                                         },
                                     ),
                                 )
@@ -1023,11 +1147,14 @@ impl Shell {
                                             button.opacity(0.45).cursor_default()
                                         })
                                         .when(can_fork, |button| {
-                                            button.on_click(cx.listener(|shell, _, window, cx| {
-                                                shell.close_session_management();
-                                                shell.focus_composer(window);
-                                                shell.start_fork(None, cx);
-                                            }))
+                                            button
+                                                .tab_index(0)
+                                                .focus(|button| button.bg(palette.hover))
+                                                .on_click(cx.listener(|shell, _, window, cx| {
+                                                    shell.close_session_management();
+                                                    shell.focus_composer(window);
+                                                    shell.start_fork(None, cx);
+                                                }))
                                         }),
                                 )
                                 .child(
@@ -1039,15 +1166,17 @@ impl Shell {
                                         .when(
                                             metadata && self.session_idle_for_history_change(),
                                             |button| {
-                                                button.on_click(cx.listener(
-                                                    move |shell, _, _, cx| {
+                                                button
+                                                    .tab_index(0)
+                                                    .focus(|button| button.bg(palette.hover))
+                                                    .on_click(cx.listener(move |shell, _, window, cx| {
+                                                        shell.focus_composer(window);
                                                         shell.edit_session(
                                                             index,
                                                             Edit::Archive(true),
                                                             cx,
-                                                        )
-                                                    },
-                                                ))
+                                                        );
+                                                    }))
                                             },
                                         ),
                                 )
@@ -1082,14 +1211,14 @@ impl Shell {
                                         "取消"
                                     },
                                 )
-                                .when_some(panel.delete_focus.as_ref(), |button, (_, focus)| {
+                                .when_some(panel.delete_focus.as_ref(), |button, focus| {
                                     button.track_focus(focus)
                                 })
                                 .tab_index(0)
                                 .focus(|button| button.bg(palette.hover))
                                 .on_click(cx.listener(
                                     |shell, _, window, cx| {
-                                        shell.cancel_session_deletion(window, cx)
+                                        shell.dismiss_session_management(window, cx);
                                     },
                                 )),
                             )
@@ -1105,7 +1234,12 @@ impl Shell {
                                         button
                                             .tab_index(0)
                                             .focus(|button| button.bg(palette.hover))
-                                            .on_click(cx.listener(move |shell, _, _, cx| {
+                                            .on_click(cx.listener(move |shell, _, window, cx| {
+                                                if let Some(cancel) =
+                                                    &shell.session_management.delete_focus
+                                                {
+                                                    cancel.focus(window);
+                                                }
                                                 shell.delete_from_dialog(index, cx)
                                             }))
                                     }),
@@ -1125,6 +1259,28 @@ impl Shell {
         }
         Some(
             div()
+                .id("session-management-scrim")
+                .track_focus(scope)
+                .map(|dialog| {
+                    let scope = if panel.editing() && self.composer_is_marked() {
+                        &self.focus
+                    } else {
+                        scope
+                    };
+                    super::project_management::trap_dialog_focus(dialog, scope)
+                })
+                .capture_key_down(
+                    cx.listener(|shell, event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape"
+                            && !event.keystroke.modifiers.modified()
+                            && !shell.focused_input_is_marked(window)
+                        {
+                            shell.dismiss_session_management(window, cx);
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    }),
+                )
                 .absolute()
                 .inset_0()
                 .occlude()
@@ -1284,15 +1440,25 @@ impl Shell {
                                     "核对会话资料"
                                 },
                             )
-                            .when(
-                                focus.is_some() || matches!(panel.dialog, Some(Dialog::Delete(_))),
-                                |button| button.tab_index(0),
-                            )
+                            .tab_index(0)
+                            .tab_stop(if focus.is_some() {
+                                !panel.open()
+                            } else {
+                                panel.open()
+                                    || self.navigation_keyboard_enabled()
+                                        && self.overlay != Some(super::Overlay::Inspector)
+                            })
                             .focus(|button| button.bg(palette.hover))
                             .on_click(cx.listener(
                                 move |shell, _, window, cx| {
                                     if let Some(focus) = &focus {
                                         focus.focus(window);
+                                    } else if let Some(cancel) =
+                                        &shell.session_management.delete_focus
+                                    {
+                                        cancel.focus(window);
+                                    } else {
+                                        shell.focus_composer(window);
                                     }
                                     shell.submit_session_edit(request.clone(), true, cx);
                                 },
@@ -1308,6 +1474,115 @@ impl Shell {
 mod tests {
     use super::{ConnectionState, RunPhase, RunProjection, SessionActivity, live_activity};
     use work_core::SettlementOutcome;
+
+    async fn session_reply(
+        listener: &tokio::net::TcpListener,
+        method: &str,
+        status: &str,
+        body: &str,
+    ) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(stream);
+        let mut line = String::new();
+        stream.read_line(&mut line).await.unwrap();
+        assert_eq!(
+            line,
+            format!("{method} /api/v1/sessions/original HTTP/1.1\r\n")
+        );
+        loop {
+            line.clear();
+            assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn uncertain_delete_reads_back_the_original_record_without_deleting_again() {
+        use super::{Edit, Outcome, Request, WorkspaceClient};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            WorkspaceClient::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let request = Request {
+            index: 0,
+            id: "original".into(),
+            project: "project".into(),
+            edit: Edit::Delete,
+            quick: false,
+            check_idle: false,
+        };
+        let record = r#"{"sessionId":"original","projectId":"project","status":"idle","createdAt":1,"updatedAt":2,"lastSeq":0}"#;
+        for (status, body) in [
+            ("404 Not Found", r#"{"error":"missing"}"#),
+            ("200 OK", record),
+        ] {
+            let serve = async {
+                session_reply(&listener, "GET", "200 OK", record).await;
+                session_reply(
+                    &listener,
+                    "DELETE",
+                    "500 Internal Server Error",
+                    r#"{"error":"unavailable"}"#,
+                )
+                .await;
+                session_reply(&listener, "GET", status, body).await;
+            };
+            let (outcome, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                tokio::join!(request.run(&client, false), serve)
+            })
+            .await
+            .unwrap();
+            if status == "404 Not Found" {
+                assert!(matches!(outcome, Outcome::Deleted));
+            } else {
+                assert!(matches!(outcome, Outcome::Unverified(_)));
+            }
+        }
+    }
+
+    #[test]
+    fn manual_metadata_check_finishes_on_a_conflict_or_missing_session() {
+        use super::{Edit, Outcome, Request, WorkspaceClient};
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let client = WorkspaceClient::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+                let request = Request {
+                    index: 0,
+                    id: "original".into(),
+                    project: "project".into(),
+                    edit: Edit::Rename("Requested title".into()),
+                    quick: false,
+                    check_idle: false,
+                };
+                let renamed = r#"{"sessionId":"original","projectId":"project","title":"Other title","status":"idle","createdAt":1,"updatedAt":2,"lastSeq":0}"#;
+                for (status, body) in [
+                    ("503 Service Unavailable", r#"{"error":"unavailable"}"#),
+                    ("200 OK", renamed),
+                    ("404 Not Found", r#"{"error":"missing"}"#),
+                ] {
+                    let reply = session_reply(&listener, "GET", status, body);
+                    let (outcome, ()) = tokio::join!(request.run(&client, true), reply);
+                    match status {
+                        "200 OK" => assert!(matches!(outcome, Outcome::Observed { session, matched: false } if session.title == "Other title")),
+                        "404 Not Found" => assert!(matches!(outcome, Outcome::Rejected(_))),
+                        _ => assert!(matches!(outcome, Outcome::Unverified(_))),
+                    }
+                }
+            });
+    }
 
     #[test]
     fn rename_accepts_trimmed_titles_and_rejects_invalid_input() {

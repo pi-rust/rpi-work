@@ -658,7 +658,7 @@ impl Shell {
     }
 }
 
-fn merge_catalog_metadata(current: &mut SessionItem, incoming: SessionItem) -> bool {
+pub(super) fn merge_catalog_metadata(current: &mut SessionItem, incoming: SessionItem) -> bool {
     let updated_at = current.updated_at.max(incoming.updated_at);
     let changed = current.title != incoming.title
         || current.updated_at != updated_at

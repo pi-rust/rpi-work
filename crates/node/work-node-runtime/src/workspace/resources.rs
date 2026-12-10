@@ -1160,6 +1160,7 @@ impl LocalWorkspace {
             desired: self.project_selection(&catalog, &c.selection),
             historical_observation: c.observation.as_ref().map(|o| o.body.clone()),
         });
+        let _read = self.native_read(id).await?;
         let (actual, diagnostic) = match service.live_session(id).await {
             Some(host) => match host.resource_state().await { Ok(state) => (Some(state.body), None), Err(e) => (None, Some(e.to_string())) },
             None => (None, Some("No live verified host; saved observations are historical. Read blocked history or reopen/recover the original operation.".into())),
@@ -1231,6 +1232,10 @@ impl LocalWorkspace {
         id: &str,
         request: NativeApply,
     ) -> Result<NativeOperation, WorkspaceError> {
+        // This retained worker may publish a replacement under the same ID.
+        // Recheck the session after any deletion that already owns its gate.
+        let gate = self.native_retirement_gate(id)?;
+        let publication = gate.read().await;
         let service = self.native_service(id)?;
         let intent_path = self.resource_intent_path(id, &request.operation_id);
         let intent = match read_intent_bytes(&intent_path) {
@@ -1293,6 +1298,7 @@ impl LocalWorkspace {
             .apply_resources(id.into(), intent.native)
             .await
             .map_err(resource_error)?;
+        drop(publication);
         // A replacement has a new host generation; existing streams must resync normally.
         let catalog = self.catalog_for(&service).await?;
         Ok(self.project_operation(&catalog, &result, id))

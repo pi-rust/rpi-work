@@ -24,6 +24,45 @@ pub(crate) fn bind_keys(cx: &mut App) {
     ]);
 }
 
+pub(super) fn cycle_dialog_focus(
+    scope: &FocusHandle,
+    backwards: bool,
+    window: &mut Window,
+    cx: &App,
+) {
+    let advance = if backwards {
+        Window::focus_prev
+    } else {
+        Window::focus_next
+    };
+    advance(window);
+    let first = window.focused(cx);
+    while !scope.contains_focused(window, cx) {
+        advance(window);
+        if window.focused(cx) == first {
+            // Pending dialogs can disable every control in their scope.
+            scope.focus(window);
+            break;
+        }
+    }
+}
+
+pub(super) fn trap_dialog_focus(
+    dialog: gpui::Stateful<Div>,
+    scope: &FocusHandle,
+) -> gpui::Stateful<Div> {
+    let next_scope = scope.clone();
+    let previous_scope = scope.clone();
+    dialog
+        .key_context(PROJECT_FORM_CONTEXT)
+        .on_action(move |_: &NextProjectControl, window, cx| {
+            cycle_dialog_focus(&next_scope, false, window, cx);
+        })
+        .on_action(move |_: &PreviousProjectControl, window, cx| {
+            cycle_dialog_focus(&previous_scope, true, window, cx);
+        })
+}
+
 struct NodeSelector {
     focus: FocusHandle,
     scope: FocusHandle,
@@ -221,19 +260,7 @@ impl Shell {
         {
             if selector.scope.contains_focused(window, cx) {
                 if selector.expanded {
-                    let initial = window.focused(cx);
-                    loop {
-                        if backwards {
-                            window.focus_prev();
-                        } else {
-                            window.focus_next();
-                        }
-                        if selector.scope.contains_focused(window, cx)
-                            || window.focused(cx) == initial
-                        {
-                            break;
-                        }
-                    }
+                    cycle_dialog_focus(&selector.scope, backwards, window, cx);
                 } else {
                     self.select_project_field(
                         if backwards { Field::Name } else { Field::Path },
@@ -712,9 +739,7 @@ impl Shell {
                 enabled,
                 false,
             )
-            .track_focus(&removal.cancel)
-            .tab_index(0)
-            .tab_stop(enabled)
+            .track_focus(&removal.cancel.clone().tab_stop(enabled))
             .when(enabled, |button| {
                 button.on_click(cx.listener(|shell, _, window, cx| {
                     shell.dismiss_project_removal(window);
@@ -1123,7 +1148,6 @@ impl Shell {
         content: Div,
     ) -> Div {
         let palette = self.palette;
-        let scope = focus.clone();
         div()
             .absolute()
             .inset_0()
@@ -1137,6 +1161,7 @@ impl Shell {
                 div()
                     .id(id)
                     .track_focus(focus)
+                    .map(|dialog| trap_dialog_focus(dialog, focus))
                     .tab_group()
                     .w_full()
                     .max_w(px(450.0))
@@ -1151,30 +1176,6 @@ impl Shell {
                     .border_color(palette.line)
                     .rounded(px(12.0))
                     .shadow_lg()
-                    .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
-                        let key = &event.keystroke;
-                        if key.key == "tab"
-                            && !key.modifiers.platform
-                            && !key.modifiers.control
-                            && !key.modifiers.alt
-                        {
-                            let initial = window.focused(cx);
-                            loop {
-                                if key.modifiers.shift {
-                                    window.focus_prev();
-                                } else {
-                                    window.focus_next();
-                                }
-                                if scope.contains_focused(window, cx)
-                                    || window.focused(cx) == initial
-                                {
-                                    break;
-                                }
-                            }
-                            window.prevent_default();
-                            cx.stop_propagation();
-                        }
-                    })
                     .child(
                         self.text(title, 15.0, palette.text)
                             .font_weight(gpui::FontWeight::SEMIBOLD),

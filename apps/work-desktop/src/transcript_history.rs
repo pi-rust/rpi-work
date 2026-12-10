@@ -252,17 +252,37 @@ impl Shell {
                             ))
                         })
                         .when_some(error, |row, error| {
+                            if !self.frame.as_ref().is_some_and(|frame| {
+                                frame.projection.connection == ConnectionState::Online
+                            }) {
+                                return row.child(self.text(
+                                    self.tr(
+                                        "重新连接后可重试加载历史消息",
+                                        "Reconnect to retry loading earlier messages",
+                                    ),
+                                    12.0,
+                                    self.palette.muted,
+                                ));
+                            }
                             row.child(
                                 self.navigation_tooltip(
-                                    self.button(
-                                        "retry-earlier-transcript",
-                                        self.tr(
-                                            "重试加载历史消息",
-                                            "Retry Loading Earlier Messages",
+                                    self.navigation_control(
+                                        self.button(
+                                            "retry-earlier-transcript",
+                                            self.tr(
+                                                "重试加载历史消息",
+                                                "Retry Loading Earlier Messages",
+                                            ),
                                         ),
+                                        self.overlay.is_none(),
                                     )
                                     .on_click(cx.listener(
-                                        |shell, _, _, cx| shell.load_earlier_messages(cx),
+                                        |shell, event: &gpui::ClickEvent, window, cx| {
+                                            shell.reading_keyboard_focus =
+                                                event.mouse_position().is_none();
+                                            shell.transcript_focus.focus(window);
+                                            shell.load_earlier_messages(cx);
+                                        },
                                     )),
                                     error.clone(),
                                 ),

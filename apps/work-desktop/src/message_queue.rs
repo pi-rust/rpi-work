@@ -29,7 +29,7 @@ use work_viewmodel::session_receipts::{
 use super::{
     DraftKey, Shell,
     attachments::Attachment,
-    message_attachments, rejected,
+    message_attachments,
     session_action::{self, StopPlacement},
 };
 use crate::{
@@ -71,7 +71,9 @@ enum Action {
         entry: String,
         purpose: Cancellation,
     },
-    Resume,
+    Resume {
+        after: Option<u64>,
+    },
 }
 
 impl Action {
@@ -79,12 +81,12 @@ impl Action {
         match self {
             Self::Enqueue(_) => "queue_message",
             Self::Cancel { .. } => "cancel_queued",
-            Self::Resume => "resume_pending",
+            Self::Resume { .. } => "resume_pending",
         }
     }
 
     fn admission(&self, reply: HostResponse<Value>) -> Option<Result<Admission, String>> {
-        if matches!(self, Self::Resume) {
+        if matches!(self, Self::Resume { .. }) {
             return resume_admission(reply).map(|result| {
                 result.map(|admission| match admission {
                     ResumeAdmission::Accepted => Admission::Running,
@@ -103,7 +105,7 @@ impl Action {
                 return None;
             }
             return match data["outcome"].as_str()? {
-                "cancelled" => Some(Ok(Admission::Complete)),
+                "cancelled" | "canceled" => Some(Ok(Admission::Complete)),
                 "alreadycleared" if !matches!(purpose, Cancellation::Remove) => {
                     Some(Err("这条消息已从队列移除。".into()))
                 }
@@ -538,12 +540,18 @@ impl Panel {
         let Some(request) = self.requests.get_mut(&index) else {
             return;
         };
-        if !matches!(request.action, Action::Resume) {
+        let Action::Resume { after } = request.action else {
             return;
-        }
+        };
+        // A fresh snapshot may be the first observation after the user returns.
+        // The terminal state from before resume must not complete this request.
+        let newer = after
+            .zip(frame.projection.cursor)
+            .is_some_and(|(start, cursor)| cursor > start);
         match frame.projection.phase {
             RunPhase::Settled(_)
-                if request.saw_activity
+                if (request.saw_activity
+                    || newer && (!frame.pending_resume || frame.event == "agent_settled"))
                     && matches!(
                         frame.event.as_str(),
                         "agent_settled" | "connection_online" | ""
@@ -555,7 +563,7 @@ impl Panel {
                 }
             }
             RunPhase::Ready | RunPhase::Settled(_) => {}
-            _ if !matches!(frame.event.as_str(), "" | "access" | "connection_online") => {
+            _ if newer || !matches!(frame.event.as_str(), "" | "access" | "connection_online") => {
                 request.saw_activity = true;
             }
             _ => {}
@@ -863,7 +871,12 @@ impl Shell {
         {
             return;
         }
-        let action = Action::Resume;
+        let action = Action::Resume {
+            after: self
+                .frame
+                .as_ref()
+                .and_then(|frame| frame.projection.cursor),
+        };
         self.start_queue_operation(index, action, json!({"type":"resume_pending"}), cx);
     }
 
@@ -907,7 +920,7 @@ impl Shell {
                         cx.notify();
                         return;
                     }
-                    Ok(Err(error)) if rejected(&error) => Some(Err(error.to_string())),
+                    Ok(Err(error)) => session_action::rejection(&error).map(Err),
                     _ => None,
                 };
                 if let Some(outcome) = outcome {
@@ -988,7 +1001,7 @@ impl Shell {
                         Cancellation::Remove => {}
                     }
                 }
-                Action::Resume => {}
+                Action::Resume { .. } => {}
             },
             Ok(Admission::NothingToResume) => {
                 if !request.settled {
@@ -1855,9 +1868,41 @@ mod tests {
             Some(Err(_))
         ));
         assert_eq!(
-            Action::Resume.admission(response("resume_pending", json!({"resumed": false}))),
+            Action::Resume { after: None }
+                .admission(response("resume_pending", json!({"resumed": false}))),
             Some(Ok(Admission::NothingToResume))
         );
+    }
+
+    #[test]
+    fn direct_and_recovered_withdrawals_accept_both_node_cancellation_spellings() {
+        let action = Action::Cancel {
+            entry: "original-entry".into(),
+            purpose: Cancellation::Restore(QueuedMessage {
+                text: "restore this text".into(),
+                attachments: Vec::new(),
+            }),
+        };
+        for spelling in ["cancelled", "canceled"] {
+            let reply = response(
+                "cancel_queued",
+                json!({
+                    "entryId": "original-entry", "outcome": spelling, "cancelled": true
+                }),
+            );
+            assert_eq!(
+                action.admission(reply.clone()),
+                Some(Ok(Admission::Complete))
+            );
+            assert_eq!(
+                action.receipt(OperationStatus::KnownResult {
+                    outcome: OperationOutcome::Succeeded {
+                        value: json!(reply)
+                    },
+                }),
+                Some(Ok(Admission::Complete))
+            );
+        }
     }
 
     #[test]
@@ -1866,7 +1911,7 @@ mod tests {
         panel.requests.insert(
             0,
             Request {
-                action: Action::Resume,
+                action: Action::Resume { after: None },
                 stage: Stage::Sending,
                 saw_activity: false,
                 settled: false,
@@ -1896,5 +1941,49 @@ mod tests {
         frame.projection.phase = RunPhase::Settled(SettlementOutcome::Completed);
         panel.observe(0, &frame);
         assert!(panel.requests[&0].settled);
+    }
+
+    #[test]
+    fn returning_after_a_resumed_run_finished_releases_the_queue_controls() {
+        let mut panel = Panel::default();
+        panel.requests.insert(
+            0,
+            Request {
+                action: Action::Resume { after: Some(12) },
+                stage: Stage::Running,
+                saw_activity: false,
+                settled: false,
+                checking: false,
+            },
+        );
+        panel.select();
+        let mut frame = SessionFrame {
+            session_id: "original".into(),
+            history: Default::default(),
+            message_page: Default::default(),
+            projection: RunProjection::new("original"),
+            access: None,
+            dialogs: Vec::new(),
+            pending_resume: true,
+            event: "connection_online".into(),
+            tool_call_id: None,
+            compaction_active: None,
+            observed_at: std::time::Instant::now(),
+        };
+        frame.projection.cursor = Some(12);
+        frame.projection.phase = RunPhase::Settled(SettlementOutcome::Interrupted);
+        panel.observe(0, &frame);
+        assert!(panel.operation_pending(0));
+        frame.projection.cursor = Some(13);
+        panel.observe(0, &frame);
+        assert!(panel.operation_pending(0));
+        frame.projection.cursor = Some(18);
+        frame.projection.phase = RunPhase::Settled(SettlementOutcome::Completed);
+        frame.pending_resume = false;
+        panel.observe(1, &frame);
+        assert!(panel.operation_pending(0));
+        frame.event.clear();
+        panel.observe(0, &frame);
+        assert!(!panel.operation_pending(0));
     }
 }

@@ -1154,7 +1154,13 @@ impl Node {
                     tasks.spawn(async move {
                         let result = tokio::time::timeout(
                             std::time::Duration::from_secs(2),
-                            replay_settlement(&client, &request),
+                            replay_settlement(
+                                &client,
+                                &request.session_id,
+                                request.after,
+                                request.through,
+                                Some(&request.settlement),
+                            ),
                         )
                         .await
                         .ok()
@@ -1168,6 +1174,25 @@ impl Node {
                     None => return results,
                 }
             }
+        })
+    }
+
+    pub(super) fn confirm_prompt_settlement(
+        &self,
+        session: String,
+        after: u64,
+        through: u64,
+    ) -> JoinHandle<bool> {
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            matches!(
+                tokio::time::timeout(
+                    Duration::from_secs(2),
+                    replay_settlement(&client, &session, after, through, None)
+                )
+                .await,
+                Ok(Ok(true))
+            )
         })
     }
 
@@ -1778,26 +1803,29 @@ where
     }
 }
 
-// Read only the catalog's newly observed cursor range, without loading a transcript.
+// Read only the newly observed cursor range, without loading a transcript.
 async fn replay_settlement(
     client: &WorkspaceClient,
-    request: &SettlementReplay,
+    session: &str,
+    after: u64,
+    through: u64,
+    expected: Option<&Value>,
 ) -> Result<bool, ClientError> {
-    let mut stream = client.subscribe(&request.session_id, request.after).await?;
+    let mut stream = client.subscribe(session, after).await?;
     while let Some(event) = std::future::poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
         let event = event?;
         if event.event_type == "resync_required" {
             return Ok(false);
         }
         let Some(seq) = event.seq else { continue };
-        if seq > request.after
-            && seq <= request.through
+        if seq > after
+            && seq <= through
             && event.event_type == "agent_settled"
-            && event.data == request.settlement
+            && expected.is_none_or(|value| *value == event.data)
         {
             return Ok(true);
         }
-        if seq >= request.through {
+        if seq >= through {
             return Ok(false);
         }
     }

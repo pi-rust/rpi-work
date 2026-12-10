@@ -12,7 +12,7 @@ use work_node_api::api::{
     SlashCommand, SlashCommandKind, is_slash_name,
 };
 
-use super::{LocalError, LocalWorkspace, Service, SessionSummary, WorkspaceError, decode, service};
+use super::{LocalError, LocalWorkspace, Service, WorkspaceError};
 
 use super::resources::{conflict, invalid, plain_directory};
 
@@ -30,11 +30,8 @@ impl LocalWorkspace {
             return Ok(SessionSlashCommands::default());
         }
         let service = self.session_service(id)?;
-        let _: SessionSummary = decode(service::open_session(&service, id.into()).await)?;
-        let host = service
-            .live_session(id)
-            .await
-            .ok_or_else(|| LocalError::NotFound(format!("live session {id}")))?;
+        let _read = self.native_read(id).await?;
+        let (_, host, _) = self.open_native_host(&service, id).await?;
         drop(lease);
 
         let reports_live_skills = host.supports_command(GET_AVAILABLE_SKILLS)

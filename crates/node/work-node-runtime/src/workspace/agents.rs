@@ -194,6 +194,20 @@ struct Store {
     runtime: HashMap<String, Runtime>,
 }
 impl Store {
+    fn activity(&self, summary: &SessionSummary) -> SessionActivity {
+        if self
+            .runtime
+            .get(&summary.session_id)
+            .is_some_and(|runtime| runtime.terminal.is_none() && !runtime.permissions.is_empty())
+        {
+            return SessionActivity::AwaitingApproval;
+        }
+        match summary.status.as_str() {
+            "running" => SessionActivity::Running,
+            "idle" | "offline" => SessionActivity::Inactive,
+            _ => SessionActivity::Unknown,
+        }
+    }
     fn save(&self, records: &HashMap<String, Record>) -> Result<(), WorkspaceError> {
         local((|| {
             let tmp = self.path.with_extension("json.tmp");
@@ -467,22 +481,7 @@ impl Manager {
             .values()
             .map(|record| {
                 let mut summary = record.summary.clone();
-                let awaiting_approval =
-                    store
-                        .runtime
-                        .get(&summary.session_id)
-                        .is_some_and(|runtime| {
-                            runtime.terminal.is_none() && !runtime.permissions.is_empty()
-                        });
-                summary.activity = Some(if awaiting_approval {
-                    SessionActivity::AwaitingApproval
-                } else {
-                    match summary.status.as_str() {
-                        "running" => SessionActivity::Running,
-                        "idle" | "offline" => SessionActivity::Inactive,
-                        _ => SessionActivity::Unknown,
-                    }
-                });
+                summary.activity = Some(store.activity(&summary));
                 summary
             })
             .collect())
@@ -790,19 +789,38 @@ impl Manager {
     }
     pub(super) async fn delete(&self, id: &str) -> Result<(), WorkspaceError> {
         let _start = self.start.lock().await;
-        let live = local(self.live.lock().map_err(|_| LocalError::Poisoned))?.remove(id);
+        let live = local(self.live.lock().map_err(|_| LocalError::Poisoned))?
+            .get(id)
+            .cloned();
+        {
+            let mut store = lock_store(&self.store)?;
+            let Some(record) = store.records.get(id) else {
+                return Ok(());
+            };
+            if store.activity(&record.summary) != SessionActivity::Inactive
+                || record.summary.pending_resume
+                || live
+                    .as_ref()
+                    .is_some_and(|agent| agent.prompt.try_lock().is_err())
+            {
+                return Err(super::resources::conflict("Session is busy"));
+            }
+            // Prepared handles admit prompts and publish permissions under this same lock.
+            // Revoke the generation before stopping the child or releasing the lock.
+            store.runtime.remove(id);
+        }
         if let Some(live) = live {
             live.client.stop().await?;
             if let Some(task) = live.task.lock().await.take() {
                 let _ = task.await;
             }
+            local(self.live.lock().map_err(|_| LocalError::Poisoned))?.remove(id);
         }
         let mut store = lock_store(&self.store)?;
         let mut records = store.records.clone();
         records.remove(id);
         store.save(&records)?;
         store.records = records;
-        store.runtime.remove(id);
         Ok(())
     }
     pub(super) async fn shutdown(&self) {
@@ -1467,6 +1485,69 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[tokio::test]
+    async fn deletion_refuses_running_and_pending_permission_until_settled() {
+        let fixture = Fixture::new();
+        fixture.write_record("idle", "");
+        let manager = Manager::new(&fixture.0).unwrap();
+        let id = "test";
+        {
+            let mut store = manager.store.lock().unwrap();
+            store
+                .change(id, |r| r.summary.status = "running".into())
+                .unwrap();
+            store.runtime.insert(
+                id.into(),
+                Runtime {
+                    generation: 1,
+                    last_checkpoint: std::time::Instant::now(),
+                    sender: broadcast::channel(1).0,
+                    terminal: None,
+                    completion: watch::channel(0).0,
+                    permissions: HashMap::new(),
+                },
+            );
+        }
+        let assert_busy = || async {
+            assert!(matches!(
+                manager.delete(id).await,
+                Err(WorkspaceError::Local(LocalError::Service {
+                    kind: rpi_extcore::reply::ReplyKind::Conflict,
+                    ..
+                }))
+            ));
+            assert_eq!(fixture.persisted().summary, manager.summary(id).unwrap());
+        };
+        assert_busy().await;
+        {
+            let mut store = manager.store.lock().unwrap();
+            store
+                .runtime
+                .get_mut(id)
+                .unwrap()
+                .permissions
+                .insert("permission".into(), json!(7));
+            store
+                .change(id, |r| r.summary.status = "idle".into())
+                .unwrap();
+        }
+        assert_busy().await;
+        let permission = manager
+            .store
+            .lock()
+            .unwrap()
+            .runtime
+            .get_mut(id)
+            .unwrap()
+            .permissions
+            .remove("permission");
+        assert_eq!(permission, Some(json!(7)));
+        manager.delete(id).await.unwrap();
+        assert!(manager.find_summary(id).unwrap().is_none());
+        let restarted = Manager::new(&fixture.0).unwrap();
+        assert!(restarted.find_summary(id).unwrap().is_none());
     }
 
     #[test]

@@ -3,8 +3,8 @@ use super::resources::{
     conflict, digest, immutable, invalid, plain_directory, resource_error, safe_relative,
 };
 use super::{
-    Duration, LocalError, LocalWorkspace, Path, PathBuf, Service, SessionSummary, Value,
-    WorkspaceError, decode, json, service, unsupported,
+    Duration, LocalError, LocalWorkspace, Path, PathBuf, Service, Value, WorkspaceError, decode,
+    json, service, unsupported,
 };
 use rpi_extcore::resources::{
     MainPackage, ResourceScope, ResourceSelection, ResourceTools,

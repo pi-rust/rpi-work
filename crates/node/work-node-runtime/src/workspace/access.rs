@@ -1,7 +1,7 @@
 //! Bound session observations and typed permission replies, not authorization.
-use super::{LocalError, LocalWorkspace, WorkspaceError, decode, local, service};
+use super::{LocalError, LocalWorkspace, WorkspaceError, local};
 use serde_json::{Value, json};
-use work_node_api::api::{SessionAccess, SessionSummary};
+use work_node_api::api::SessionAccess;
 
 pub(super) fn native_prompt_profile() -> Value {
     json!({
@@ -43,10 +43,8 @@ impl LocalWorkspace {
             });
         }
         let service = self.session_service(id)?;
-        let _: SessionSummary = decode(service::open_session(&service, id.into()).await)?;
-        let host = service.live_session(id).await.ok_or_else(|| {
-            WorkspaceError::Local(LocalError::NotFound(format!("live session {id}")))
-        })?;
+        let _read = self.native_read(id).await?;
+        let (_, host, _) = self.open_native_host(&service, id).await?;
         let supported_commands: Vec<String> = super::command_allowlist::allowed_commands()
             .filter(|command| host.supports_command(command))
             .map(str::to_owned)

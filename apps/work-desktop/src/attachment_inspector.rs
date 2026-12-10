@@ -1,6 +1,6 @@
 //! Read-only previews owned by the workbench that opened the attachment.
 use super::{OpenAttachment, PreviewContent, PreviewFiles, Shell, action};
-use crate::shell::project_files::Tab;
+use crate::shell::{Overlay, desktop_plugins, project_files::Tab};
 use gpui::{AnyElement, Context, Div, ObjectFit, Window, div, img, prelude::*, px};
 use std::path::Path;
 use std::sync::Arc;
@@ -13,6 +13,16 @@ mod quick_look;
 pub(in crate::shell) struct Panel {
     current: Option<Item>,
     revision: u64,
+    return_to: ReturnTo,
+}
+
+#[derive(Default)]
+struct ReturnTo {
+    tab: Tab,
+    plugin: Option<(desktop_plugins::Surface, bool)>,
+    visible: bool,
+    immersive: bool,
+    immersive_overlay: Option<Overlay>,
 }
 
 struct Item {
@@ -75,6 +85,7 @@ impl OpenAttachment {
 impl Shell {
     pub(in crate::shell) fn clear_attachment_preview(&mut self) {
         self.attachment_panel.current = None;
+        self.attachment_panel.return_to = ReturnTo::default();
         if self.files.tab == Tab::Attachment {
             self.files.tab = Tab::Files;
         }
@@ -88,10 +99,61 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> u64 {
         let revision = self.attachment_panel.begin(label, content);
+        self.select_attachment_preview(window, cx);
+        revision
+    }
+
+    fn select_attachment_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let overlay = if self.immersive {
+            self.immersive_overlay
+        } else {
+            self.overlay
+        };
+        let visible = self.desktop_inspector_open() || overlay == Some(Overlay::Inspector);
+        let switching = self.files.tab != Tab::Attachment || self.plugin_ui.inspector.is_some();
+        let origin = &mut self.attachment_panel.return_to;
+        if switching {
+            if self.files.tab != Tab::Attachment {
+                origin.tab = self.files.tab;
+            }
+            origin.plugin = self
+                .plugin_ui
+                .inspector
+                .clone()
+                .map(|surface| (surface, self.plugin_ui.pinned));
+        }
+        if switching || self.immersive || !visible {
+            origin.visible = visible;
+            origin.immersive = self.immersive;
+            origin.immersive_overlay = self.immersive_overlay;
+        }
         self.reveal_inspector(window);
         self.show_project_tab(Tab::Attachment, cx);
         cx.notify();
-        revision
+    }
+
+    fn close_attachment_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let origin = std::mem::take(&mut self.attachment_panel.return_to);
+        let tab = match origin.tab {
+            Tab::Browser(id) if !self.browser_ids().contains(&id) => Tab::Files,
+            tab => tab,
+        };
+        self.show_project_tab(tab, cx);
+        self.attachment_panel.current = None;
+        if let Some((surface, pinned)) = origin.plugin {
+            self.plugin_ui.inspector = Some(surface);
+            self.plugin_ui.pinned = pinned;
+        }
+        if origin.visible {
+            self.inspector_focus.focus(window);
+        } else {
+            self.close_inspector_panel(window);
+        }
+        if origin.immersive {
+            self.toggle_immersive(window, cx);
+            self.immersive_overlay = origin.immersive_overlay;
+        }
+        cx.notify();
     }
 
     pub(super) fn finish_attachment(
@@ -117,9 +179,8 @@ impl Shell {
                 .child(crate::icons::icon("file-text", 14.0, self.palette.muted))
                 .child(self.text(self.tr("预览", "Preview"), 12.0, self.palette.text))
                 .when(selected, |tab| tab.bg(self.palette.hover))
-                .on_click(cx.listener(|shell, _, _, cx| {
-                    shell.show_project_tab(Tab::Attachment, cx);
-                    cx.notify();
+                .on_click(cx.listener(|shell, _, window, cx| {
+                    shell.select_attachment_preview(window, cx);
                 })),
             ),
         )
@@ -322,10 +383,7 @@ impl Shell {
                             self.tr("关闭文件预览", "Close File Preview"),
                         )
                         .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.show_project_tab(Tab::Files, cx);
-                            shell.clear_attachment_preview();
-                            shell.inspector_focus.focus(window);
-                            cx.notify();
+                            shell.close_attachment_preview(window, cx);
                         })),
                     ),
             )

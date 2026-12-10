@@ -2,9 +2,9 @@
 //! Core owns admission; this value keeps its guard alive across source IO.
 use super::{
     AuthoringDraft, AuthoringRelease, AuthoringRequest, AuthoringState, Duration, LocalError,
-    LocalWorkspace, MAX_SOURCE, NativeKind, Path, PathBuf, Service, SessionSummary, WorkspaceError,
-    conflict, decode, digest, identifier, immutable, invalid, json, nonce, read_sources,
-    resource_error, save_store, service, sources_digest, templates, validation, write_sources,
+    LocalWorkspace, MAX_SOURCE, NativeKind, Path, PathBuf, Service, WorkspaceError, conflict,
+    digest, identifier, immutable, invalid, json, nonce, read_sources, resource_error, save_store,
+    sources_digest, templates, validation, write_sources,
 };
 mod testing;
 use rpi_extcore::service::ResourceProjectFence;
@@ -238,12 +238,10 @@ impl Transaction<'_> {
             return Err(conflict("immutable test snapshot was changed"));
         }
         drop(fence.take());
-        let _: SessionSummary =
-            decode(service::open_session(service, test.session_id.clone()).await)?;
-        let host = service
-            .live_session(&test.session_id)
-            .await
-            .ok_or_else(|| conflict("test host unavailable"))?;
+        let (_, host, admission) = self
+            .owner
+            .open_native_host(service, &test.session_id)
+            .await?;
         let before = host.resource_state().await.map_err(resource_error)?;
         if before.body["binding"] != test.readback["binding"] {
             return Err(conflict(
@@ -254,6 +252,8 @@ impl Transaction<'_> {
             .begin_prompt(prompt.clone())
             .await
             .map_err(|e| conflict(&format!("test execution refused: {e}")))?;
+        // The native run lease now protects execution, including pending dialogs.
+        drop(admission);
         let outcome = tokio::time::timeout(Duration::from_secs(120), async {
             loop {
                 let event =
@@ -275,7 +275,10 @@ impl Transaction<'_> {
         // Settlement completes the run, but PromptRun still owns its
         // admission lease until dropped. Release it before project CAS.
         drop(run);
-        let after = host.resource_state().await.map_err(resource_error)?;
+        let after = {
+            let _read = self.owner.native_read(&test.session_id).await?;
+            host.resource_state().await.map_err(resource_error)?
+        };
         if before.binding != after.binding || before.generation != after.generation {
             return Err(conflict("test binding/generation changed during execution"));
         }

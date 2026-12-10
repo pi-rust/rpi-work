@@ -63,6 +63,7 @@ fn main() {
     } else {
         "fixture-session".into()
     };
+    let deletion_fixture = std::path::Path::new("test-session-deletion").exists();
     let mut fork_at_answer = false;
     // Only the dedicated seed session opts into bounded native reads. Existing
     // tests retain their original advertisements, including get_commands.
@@ -96,6 +97,17 @@ fn main() {
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        if deletion_fixture
+            && matches!(kind, "get_state" | "get_messages")
+            && std::fs::rename(format!("hold-{kind}"), "read-started").is_ok()
+        {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !std::path::Path::new("release-read").exists()
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
         match kind {
             "get_message_summaries" | "get_message_window" if native_queries => {
                 // Contract fixture pages; never reads a real transcript or models performance.
@@ -333,7 +345,7 @@ fn main() {
                     data["provider"] = provider.clone();
                     data["thinkingLevel"] = thinking.clone();
                 }
-                if hosted_creation {
+                if hosted_creation || deletion_fixture {
                     // Native facts used by the real owner's idle retirement check.
                     data["activeOperation"] = if held_run {
                         json!({"id":"headless-run"})
@@ -341,6 +353,10 @@ fn main() {
                         Value::Null
                     };
                     data["queue"] = json!({"steering":[],"followUp":[]});
+                    if deletion_fixture {
+                        data["queue"]["steeringCount"] = json!(0);
+                        data["queue"]["followUpCount"] = json!(0);
+                    }
                 }
                 emit(
                     &mut stdout,
@@ -375,7 +391,7 @@ fn main() {
             }
             "get_history" => {
                 let mut data = json!({"records":[],"total":0,"hasMore":false});
-                if hosted_creation {
+                if hosted_creation || deletion_fixture {
                     data["openOperations"] = if held_run {
                         json!([{"id":"headless-run"}])
                     } else {

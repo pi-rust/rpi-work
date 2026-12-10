@@ -1,7 +1,12 @@
 //! Work-owned session selections for native RPC hosts that start from global defaults.
 
 use super::{LocalError, LocalWorkspace, WorkspaceError, decode, local, service};
-use rpi_extcore::{host::HostSession, protocol::ApiCommand, reply::ReplyKind, service::Service};
+use rpi_extcore::{
+    host::HostSession,
+    protocol::ApiCommand,
+    reply::{ReplyKind, ServiceReply},
+    service::Service,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -66,20 +71,41 @@ pub(super) fn changes_selection(command: &str) -> bool {
     matches!(command, "set_model" | "set_thinking_level")
 }
 
+fn native_writer_locked(reply: &ServiceReply) -> bool {
+    reply.kind == ReplyKind::Conflict && reply.value["code"] == "session_in_use"
+}
+
 impl LocalWorkspace {
     pub(super) async fn open_native_session(
         &self,
         service: &Service,
         id: &str,
     ) -> Result<(SessionSummary, Arc<HostSession>, SelectionGuard), WorkspaceError> {
-        let mut selection = local(self.inner.session_selections.lock(id).await)?;
-        let summary = decode(service::open_session(service, id.into()).await)?;
-        let host = service
-            .live_session(id)
-            .await
-            .ok_or_else(|| LocalError::NotFound(format!("live session {id}")))?;
+        let (summary, host, mut selection) = self.open_native_host(service, id).await?;
         selection.restore(&host, &selection_path(service, id)).await;
         Ok((summary, host, selection))
+    }
+
+    pub(super) async fn open_native_host(
+        &self,
+        service: &Service,
+        id: &str,
+    ) -> Result<(SessionSummary, Arc<HostSession>, SelectionGuard), WorkspaceError> {
+        let selection = self.inner.session_selections.lock(id).await?;
+        let service = service.clone();
+        let id = id.to_owned();
+        // A cancelled caller must not drop the session lock while core's retained
+        // open task is still able to publish a replacement host.
+        tokio::spawn(async move {
+            let summary = decode(service::open_session(&service, id.clone()).await)?;
+            let host = service
+                .live_session(&id)
+                .await
+                .ok_or_else(|| LocalError::NotFound(format!("live session {id}")))?;
+            Ok((summary, host, selection))
+        })
+        .await
+        .map_err(|_| LocalError::Initialization("native session open worker failed".into()))?
     }
 
     pub(super) async fn prepare_live_prompt(
@@ -99,7 +125,40 @@ impl LocalWorkspace {
         id: &str,
     ) -> Result<(), WorkspaceError> {
         let _selection = local(self.inner.session_selections.lock(id).await)?;
-        let _: Value = decode(service::delete_session(service, id.into()).await)?;
+        let owner = match service.live_session(id).await {
+            Some(host) if host.snapshot().await.status != "closed" => Some(host),
+            _ => None,
+        };
+        let mut reply = service::delete_session(service, id.into()).await;
+        // A local Host daemon can hold the native writer briefly after its RPC
+        // client has exited. Keep the session gates and repeat lock acquisition
+        // only for the host this request just retired, before any durable intent.
+        if let Some(host) = owner
+            && native_writer_locked(&reply)
+            && host.snapshot().await.status == "closed"
+        {
+            let closed_at = tokio::time::Instant::now();
+            for elapsed_ms in [40, 160, 480, 1280] {
+                let retry_at = closed_at + Duration::from_millis(elapsed_ms);
+                if retry_at < tokio::time::Instant::now() {
+                    continue;
+                }
+                tokio::time::sleep_until(retry_at).await;
+                let (kind, detail) = service::get_session(service, id.into()).await;
+                if kind != ReplyKind::Success
+                    || detail["status"] != "offline"
+                    || detail["deleting"] != false
+                    || service.live_session(id).await.is_some()
+                {
+                    break;
+                }
+                reply = service::delete_session(service, id.into()).await;
+                if !native_writer_locked(&reply) {
+                    break;
+                }
+            }
+        }
+        let _: Value = decode(reply)?;
         match fs::remove_file(selection_path(service, id)) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),

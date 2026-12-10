@@ -836,35 +836,41 @@ impl RenderOnce for ReadingScroll {
             .tab_stop(self.keyboard)
             .focus(|style| style.border_color(self.focus))
             .when(self.keyboard, |viewport| {
-                viewport.on_key_down(move |event, window, cx| {
-                    let key = &event.keystroke;
-                    if key.modifiers.modified() {
-                        return;
-                    }
-                    let max = scroll.max_offset();
-                    let current = scroll.offset();
-                    let mut next = current;
-                    let line = px(24.0);
-                    let page = (scroll.bounds().size.height - line).max(line);
-                    match key.key.as_str() {
-                        "left" => next.x += line,
-                        "right" => next.x -= line,
-                        "up" => next.y += line,
-                        "down" => next.y -= line,
-                        "pageup" => next.y += page,
-                        "pagedown" => next.y -= page,
-                        _ => return,
-                    }
-                    next.x = next.x.clamp(-max.width, px(0.0));
-                    next.y = next.y.clamp(-max.height, px(0.0));
-                    if next != current {
-                        scroll.set_offset(next);
-                        window.refresh();
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    }
-                })
+                viewport.on_key_down(reading_scroll_keys(scroll))
             })
+    }
+}
+
+pub(super) fn reading_scroll_keys(
+    scroll: ScrollHandle,
+) -> impl Fn(&gpui::KeyDownEvent, &mut Window, &mut App) {
+    move |event, window, cx| {
+        let key = &event.keystroke;
+        if key.modifiers.modified() {
+            return;
+        }
+        let max = scroll.max_offset();
+        let current = scroll.offset();
+        let mut next = current;
+        let line = px(24.0);
+        let page = (scroll.bounds().size.height - line).max(line);
+        match key.key.as_str() {
+            "left" => next.x += line,
+            "right" => next.x -= line,
+            "up" => next.y += line,
+            "down" => next.y -= line,
+            "pageup" => next.y += page,
+            "pagedown" => next.y -= page,
+            _ => return,
+        }
+        next.x = next.x.clamp(-max.width, px(0.0));
+        next.y = next.y.clamp(-max.height, px(0.0));
+        if next != current {
+            scroll.set_offset(next);
+            window.refresh();
+            window.prevent_default();
+            cx.stop_propagation();
+        }
     }
 }
 

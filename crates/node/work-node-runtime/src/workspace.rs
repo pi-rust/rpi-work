@@ -17,9 +17,10 @@ use std::{
     collections::HashMap,
     ffi::OsString,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
+use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 use work_node_api::api::{
     AuthState, AuthStatus, Capabilities, Diff, FileContent, FileListing, GitStatus, Health,
     History, HostResponse, ModelDescriptor, Project, ProjectFolder, ProjectFolders,
@@ -138,6 +139,7 @@ struct State {
     aliases: Vec<Alias>,
     services: HashMap<String, Arc<Service>>,
     native_commands: HashMap<PathBuf, usize>,
+    native_retirement_gates: HashMap<String, Weak<RwLock<()>>>,
     closed: bool,
 }
 
@@ -399,6 +401,7 @@ impl LocalWorkspace {
                         aliases,
                         services: HashMap::new(),
                         native_commands: HashMap::new(),
+                        native_retirement_gates: HashMap::new(),
                         closed: false,
                     }),
                     project_cache: Mutex::new(project_cache),
@@ -1232,14 +1235,57 @@ impl LocalWorkspace {
         .map_err(|_| LocalError::Initialization("session clone worker failed".into()))?;
         decode(reply)
     }
+    // Reads and host publication may overlap. Deletion takes the exclusive side
+    // for this session, then checks native ownership and idle state.
+    fn native_retirement_gate(&self, session_id: &str) -> Result<Arc<RwLock<()>>, LocalError> {
+        let mut state = self.lock()?;
+        if let Some(gate) = state
+            .native_retirement_gates
+            .get(session_id)
+            .and_then(Weak::upgrade)
+        {
+            return Ok(gate);
+        }
+        state
+            .native_retirement_gates
+            .retain(|_, gate| gate.strong_count() > 0);
+        let gate = Arc::new(RwLock::new(()));
+        state
+            .native_retirement_gates
+            .insert(session_id.into(), Arc::downgrade(&gate));
+        Ok(gate)
+    }
+
+    async fn native_read(&self, session_id: &str) -> Result<OwnedRwLockReadGuard<()>, LocalError> {
+        Ok(self.native_retirement_gate(session_id)?.read_owned().await)
+    }
+
     pub async fn delete_session(&self, session_id: &str) -> Result<(), WorkspaceError> {
-        let _lease = self.inner.lifecycle.read().await;
+        let lease = self.inner.lifecycle.clone().read_owned().await;
         local(self.lock().map(|_| ()))?;
         if self.contains_agent_session(session_id)? {
             return self.inner.agents.delete(session_id).await;
         }
         let service = self.session_service(session_id)?;
-        self.delete_native_session(&service, session_id).await
+        // A background snapshot or get_state holds extcore's shared admission until
+        // the reply arrives. Let those reads finish without retrying a refused deletion.
+        let gate = self.native_retirement_gate(session_id)?;
+        let exclusive = tokio::time::timeout(Duration::from_secs(5), gate.write_owned())
+            .await
+            .map_err(|_| LocalError::Service {
+                kind: ReplyKind::Conflict,
+                message: "Session is busy".into(),
+            })?;
+        // Core retains its deletion task on cancellation. Retain both Work guards
+        // through the same operation, including any native writer handoff.
+        let owner = self.clone();
+        let id = session_id.to_owned();
+        tokio::spawn(async move {
+            let (_lease, _exclusive) = (lease, exclusive);
+            owner.delete_native_session(&service, &id).await
+        })
+        .await
+        .map_err(|_| LocalError::Initialization("native session deletion worker failed".into()))?
     }
     pub async fn open_session(&self, session_id: &str) -> Result<SessionSummary, WorkspaceError> {
         let _lease = self.inner.lifecycle.read().await;
@@ -1289,6 +1335,7 @@ impl LocalWorkspace {
         let request: rpi_extcore::service::tool_program_queries::ChildPageQuery =
             serde_json::from_value(payload).map_err(LocalError::from)?;
         let service = self.session_service(session_id)?;
+        let _read = self.native_read(session_id).await?;
         decode_tool_program(service::child_summaries(&service, session_id.into(), request).await)
     }
 
@@ -1303,6 +1350,7 @@ impl LocalWorkspace {
         let request: rpi_extcore::service::tool_program_queries::ChildPhaseQuery =
             serde_json::from_value(payload).map_err(LocalError::from)?;
         let service = self.session_service(session_id)?;
+        let _read = self.native_read(session_id).await?;
         decode_tool_program(service::child_phases(&service, session_id.into(), request).await)
     }
 
@@ -1317,6 +1365,7 @@ impl LocalWorkspace {
         let request: rpi_extcore::service::tool_program_queries::ChildBodyQuery =
             serde_json::from_value(payload).map_err(LocalError::from)?;
         let service = self.session_service(session_id)?;
+        let _read = self.native_read(session_id).await?;
         decode_tool_program(service::child_body(&service, session_id.into(), request).await)
     }
 
@@ -1331,6 +1380,7 @@ impl LocalWorkspace {
         let request: rpi_extcore::service::ChildSnapshotQuery =
             serde_json::from_value(payload).map_err(LocalError::from)?;
         let service = self.session_service(session_id)?;
+        let _read = self.native_read(session_id).await?;
         decode_tool_program(service::child_snapshot(&service, session_id.into(), request).await)
     }
 
@@ -1361,6 +1411,7 @@ impl LocalWorkspace {
         options: service::SnapshotOptions,
     ) -> Result<Snapshot, WorkspaceError> {
         let service = self.session_service(session_id)?;
+        let _read = self.native_read(session_id).await?;
         let owner = service.live_session(session_id).await;
         let mut snapshot: Snapshot =
             decode(service::snapshot_with_options(&service, session_id.into(), options).await)?;
@@ -1393,6 +1444,7 @@ impl LocalWorkspace {
         limit: Option<usize>,
     ) -> Result<Snapshot, WorkspaceError> {
         let _lease = self.inner.lifecycle.read().await;
+        let _read = self.native_read(session_id).await?;
         let (service, host) = self.observer_host(session_id).await?;
         let mut snapshot: Snapshot = decode(
             service::snapshot_with_options(
@@ -1458,6 +1510,11 @@ impl LocalWorkspace {
         }
         let lease = self.inner.lifecycle.read().await;
         let service = self.session_service(session_id)?;
+        let _read = if command_allowlist::is_native_read(&command.kind) {
+            Some(self.native_read(session_id).await?)
+        } else {
+            None
+        };
         let (_, host, selection) = self.open_native_session(&service, session_id).await?;
         selection.check_run(&command.kind)?;
         let selection = session_selection::changes_selection(&command.kind).then_some(selection);
@@ -1604,6 +1661,7 @@ impl LocalWorkspace {
             "get_message_summaries"
         };
         let _lease = self.inner.lifecycle.read().await;
+        let _read = self.native_read(session_id).await?;
         let (_, host) = self.observer_host(session_id).await?;
         if !host.supports_command(command) {
             return Err(

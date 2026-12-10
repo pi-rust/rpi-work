@@ -94,11 +94,20 @@ pub(super) fn project_path(path: &str, root: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
+pub(super) fn parse_grep_line(line: &str) -> Option<(&str, u32, &str, bool)> {
+    // The excerpt may itself contain a location. Take the first complete
+    // path:line: or path-line- prefix in the order it appears.
+    line.match_indices([':', '-']).find_map(|(end, delimiter)| {
+        let excerpt = line[end + 1..].strip_prefix(' ')?;
+        let (path, number) = line[..end].rsplit_once(delimiter)?;
+        let number = number.parse::<u32>().ok().filter(|&n| n > 0)?;
+        (!path.is_empty()).then_some((path, number, excerpt, delimiter == "-"))
+    })
+}
+
 fn grep_location(line: &str) -> Option<FileLocation> {
-    let (position, _) = line.split_once(": ")?;
-    let (path, line) = position.rsplit_once(':')?;
-    let line = line.parse::<u32>().ok().filter(|line| *line > 0)?;
-    Some(FileLocation {
+    let (path, line, _, context) = parse_grep_line(line)?;
+    (!context).then(|| FileLocation {
         path: path.to_owned(),
         line: Some(line),
     })
@@ -265,5 +274,6 @@ mod tests {
             Some(31)
         );
         assert!(grep_location("src/main.rs-30- context").is_none());
+        assert!(grep_location("src/main.rs-30- see README.md:99: example").is_none());
     }
 }

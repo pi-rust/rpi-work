@@ -532,7 +532,13 @@ impl Shell {
             | InputField::UpdateNetwork(_)
             | InputField::GitBranch
             | InputField::GitMessage => field.focus(self).clone().tab_stop(true),
-            InputField::Composer if self.runtime_dialog_open() => self.focus.clone().tab_stop(true),
+            InputField::Composer
+                if self.runtime_dialog_open()
+                    || self.question.is_some()
+                    || self.session_management.editing() =>
+            {
+                self.focus.clone().tab_stop(true)
+            }
             InputField::Composer => self.focus.clone(),
         };
         let provider = matches!(field, InputField::ProviderDefinition(_));
@@ -1751,7 +1757,7 @@ mod tests {
     fn marking_existing_text_protects_it_from_a_late_acknowledgement() {
         let mut draft = crate::prompt::Draft::default();
         draft.input.replace(None, "中文");
-        draft.begin(true, "prompt");
+        draft.begin(true, "prompt", None);
         draft.input.compose(Some(0..2), "中文", None);
         draft.accept();
         assert_eq!(draft.input.text, "中文");

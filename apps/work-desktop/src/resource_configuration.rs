@@ -32,6 +32,7 @@ pub(super) struct ProjectDefaults {
     pub(super) target: ProjectTarget,
     pending: Option<Task<()>>,
     saved: Option<NativeProjectResources>,
+    draft_revision: Option<u64>,
     kind: NativeKind,
     draft: NativeSelection,
     notice: Option<(bool, String)>,
@@ -43,10 +44,22 @@ impl ProjectDefaults {
             target,
             pending: None,
             saved: None,
+            draft_revision: None,
             kind: NativeKind::Package,
             draft: empty_selection(),
             notice: None,
         }
+    }
+
+    fn accept(&mut self, saved: Option<NativeProjectResources>, reset_draft: bool) {
+        if let Some(state) = &saved {
+            if reset_draft || self.draft_revision != Some(state.revision) {
+                self.draft = state.selection.clone().unwrap_or_else(empty_selection);
+            }
+            self.draft_revision = Some(state.revision);
+        }
+        // A failed read blocks saving but keeps the draft's revision for retry.
+        self.saved = saved;
     }
 }
 
@@ -385,11 +398,7 @@ impl Shell {
                 };
                     if let Some(form) = shell.resource_settings.project_defaults.as_mut() {
                         form.pending = None;
-                        form.draft = saved
-                            .as_ref()
-                            .and_then(|state| state.selection.clone())
-                            .unwrap_or_else(empty_selection);
-                        form.saved = saved;
+                        form.accept(saved, false);
                         form.notice = notice.map(|notice| (false, notice));
                         cx.notify();
                     }
@@ -492,14 +501,10 @@ impl Shell {
             .as_mut()
             .filter(|form| &form.target == target)
         {
-            form.saved = result.and_then(|write| write.observed);
-            if confirmed || conflict {
-                form.draft = form
-                    .saved
-                    .as_ref()
-                    .and_then(|state| state.selection.clone())
-                    .unwrap_or_else(empty_selection);
-            }
+            form.accept(
+                result.and_then(|write| write.observed),
+                confirmed || conflict,
+            );
             form.notice = Some((confirmed, message));
             cx.notify();
         }
@@ -1732,6 +1737,32 @@ impl Shell {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn project_refresh_keeps_edits_until_the_node_revision_changes() {
+        let mut form = ProjectDefaults::new(ProjectTarget {
+            node: "fixture-node".into(),
+            project: "fixture-project".into(),
+        });
+        let snapshot = |revision, package: &str| NativeProjectResources {
+            revision,
+            selection: Some(NativeSelection {
+                main_package: package.into(),
+                ..empty_selection()
+            }),
+            diagnostic: None,
+        };
+        form.accept(Some(snapshot(7, "original")), false);
+        choose_resource(&mut form.draft, None, NativeKind::Package, "edited");
+        form.accept(Some(snapshot(7, "original")), false);
+        assert_eq!(form.draft.main_package, "edited");
+        form.accept(None, false);
+        assert!(form.saved.is_none());
+        form.accept(Some(snapshot(7, "original")), false);
+        assert_eq!(form.draft.main_package, "edited");
+        form.accept(Some(snapshot(8, "newer")), false);
+        assert_eq!(form.draft.main_package, "newer");
+    }
 
     #[test]
     fn project_package_change_preserves_shared_defaults_and_requires_exact_readback() {

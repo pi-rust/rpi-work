@@ -1,11 +1,15 @@
 //! Search the current workspace catalog and open workbench actions.
 
 use gpui::{
-    Context, FocusHandle, FontWeight, MouseButton, ScrollHandle, Window, div, point, prelude::*, px,
+    App, Context, FocusHandle, FontWeight, KeyBinding, MouseButton, ScrollHandle, Window, div,
+    point, prelude::*, px,
 };
 
 use super::{Shell, project_files::Tab};
 use crate::icons::icon;
+
+const SEARCH_CONTEXT: &str = "WorkrPiWorkbenchSearch";
+gpui::actions!(workbench, [NextSearchControl, PreviousSearchControl]);
 
 pub(super) struct Panel {
     pub(super) open: bool,
@@ -188,6 +192,13 @@ struct ResultRow<'a> {
 }
 
 impl Shell {
+    pub(crate) fn bind_search_keys(cx: &mut App) {
+        cx.bind_keys([
+            KeyBinding::new("tab", NextSearchControl, Some(SEARCH_CONTEXT)),
+            KeyBinding::new("shift-tab", PreviousSearchControl, Some(SEARCH_CONTEXT)),
+        ]);
+    }
+
     pub(super) fn search_input_open(&self) -> bool {
         self.settings.open || self.workbench_search.open || self.node_connection_dialog_open()
     }
@@ -452,21 +463,24 @@ impl Shell {
             .items_center()
             .justify_center()
             .p_3()
+            .key_context(SEARCH_CONTEXT)
+            .on_action(cx.listener(|shell, _: &NextSearchControl, window, cx| {
+                shell.tab_workbench_search(false, window);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|shell, _: &PreviousSearchControl, window, cx| {
+                shell.tab_workbench_search(true, window);
+                cx.notify();
+            }))
             .capture_key_down(
                 cx.listener(|shell, event: &gpui::KeyDownEvent, window, cx| {
-                    let modifiers = event.keystroke.modifiers;
-                    match event.keystroke.key.as_str() {
-                        "escape" if !modifiers.modified() && !shell.composer_is_marked() => {
-                            shell.close_workbench_search(window, cx);
-                        }
-                        "tab" if !modifiers.alt && !modifiers.control && !modifiers.platform => {
-                            shell.tab_workbench_search(modifiers.shift, window);
-                            window.prevent_default();
-                            cx.notify();
-                        }
-                        _ => return,
+                    if event.keystroke.key == "escape"
+                        && !event.keystroke.modifiers.modified()
+                        && !shell.composer_is_marked()
+                    {
+                        shell.close_workbench_search(window, cx);
+                        cx.stop_propagation();
                     }
-                    cx.stop_propagation();
                 }),
             )
             .child(

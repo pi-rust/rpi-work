@@ -5,7 +5,11 @@ use serde_json::Value;
 use work_viewmodel::conversation::markdown::safe_href;
 
 use super::{Shell, ToolOutput};
-use crate::shell::{icon, rich_text::CODE_FONT, tool_files::FileLocation};
+use crate::shell::{
+    icon,
+    rich_text::CODE_FONT,
+    tool_files::{FileLocation, parse_grep_line},
+};
 
 struct Hit<'a> {
     title: &'a str,
@@ -16,15 +20,7 @@ struct Hit<'a> {
 }
 
 fn grep_hit(line: &str) -> Option<Hit<'_>> {
-    let (path, number, excerpt, context) =
-        [(':', false), ('-', true)]
-            .into_iter()
-            .find_map(|(delimiter, context)| {
-                let (location, excerpt) = line.split_once(if context { "- " } else { ": " })?;
-                let (path, number) = location.rsplit_once(delimiter)?;
-                let number = number.parse::<u32>().ok().filter(|&n| n > 0)?;
-                (!path.is_empty()).then_some((path, number, excerpt, context))
-            })?;
+    let (path, number, excerpt, context) = parse_grep_line(line)?;
     Some(Hit {
         title: path,
         location: Some(FileLocation {
@@ -372,6 +368,11 @@ mod tests {
         assert_eq!(hit.location.unwrap().line, Some(42));
         assert_eq!(hit.excerpt, "let value = 1;");
         assert!(grep_hit("src/lib.rs-41- fn task() {").unwrap().context);
+        let context = grep_hit("src/lib.rs-41- see README.md:99: example").unwrap();
+        assert!(context.context);
+        assert_eq!(context.title, "src/lib.rs");
+        assert_eq!(context.location.unwrap().line, Some(41));
+        assert_eq!(context.excerpt, "see README.md:99: example");
         assert!(grep_hit("No matches found").is_none());
         assert!(destination("lib.rs", "src/lib.rs").is_none());
         assert_eq!(destination("lib.rs", "src/").as_deref(), Some("src/lib.rs"));

@@ -208,6 +208,7 @@ pub(super) fn image_format(mime: &str) -> Option<ImageFormat> {
         "image/jpeg" => Some(ImageFormat::Jpeg),
         "image/gif" => Some(ImageFormat::Gif),
         "image/webp" => Some(ImageFormat::WebP),
+        "image/bmp" => Some(ImageFormat::Bmp),
         _ => None,
     }
 }
@@ -493,7 +494,11 @@ fn preview_bytes(bytes: &[u8], path: Option<PathBuf>) -> PreviewContent {
     if let Some(format) = image::guess_format(bytes).ok().filter(|format| {
         matches!(
             format,
-            ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP
+            ImageFormat::Png
+                | ImageFormat::Jpeg
+                | ImageFormat::Gif
+                | ImageFormat::WebP
+                | ImageFormat::Bmp
         )
     }) && let Some(image) = preview_raster(bytes, format)
     {
@@ -1359,6 +1364,25 @@ mod tests {
                 .as_deref(),
             Some("pptx")
         );
+    }
+
+    #[test]
+    fn bitmap_attachments_render_from_project_files_and_inline_blocks() {
+        let mut bmp = Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(2, 1, image::Rgb([240, 100, 20]))
+            .write_to(&mut bmp, ImageFormat::Bmp)
+            .unwrap();
+        let bytes = bmp.into_inner();
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("sample.bmp"), &bytes).unwrap();
+        let OpenAttachment::Preview(PreviewContent::Image(image)) =
+            staged_preview(directory.path(), "sample.bmp", false).unwrap()
+        else {
+            panic!("expected a bitmap preview for a staged attachment");
+        };
+        assert_eq!(image.as_bytes(0).unwrap()[..4], [20, 100, 240, 255]);
+        let format = image_format("image/bmp").unwrap();
+        assert!(raster(&STANDARD.encode(bytes), format).is_some());
     }
 
     #[test]

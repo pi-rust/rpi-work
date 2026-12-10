@@ -1,7 +1,7 @@
 use rpi_extcore::prompt::{PromptBlock, PromptContent};
 use serde_json::Value;
 use work_core::api::realtime::OperationRef;
-use work_core::{ConnectionState, RunPhase, SettlementOutcome};
+use work_core::{ConnectionState, RunPhase, RunProjection, SettlementOutcome};
 use work_viewmodel::{diff_view::DraftFeedback, session_controls::PendingRequests};
 
 use crate::shell::{
@@ -58,6 +58,7 @@ pub(crate) struct SubmittedDraft {
 
 struct Submission {
     kind: &'static str,
+    after: Option<u64>,
     stage: Stage,
     draft: Option<SubmittedDraft>,
     saw_activity: bool,
@@ -269,13 +270,14 @@ impl Draft {
         self.message_parts().collect::<Vec<_>>().join("\n\n")
     }
 
-    pub fn begin(&mut self, include_draft: bool, kind: &'static str) {
+    pub fn begin(&mut self, include_draft: bool, kind: &'static str, after: Option<u64>) {
         self.notice = None;
         if include_draft {
             self.attachment_notice = None;
         }
         self.request = Some(Submission {
             kind,
+            after,
             stage: Stage::Sending,
             draft: include_draft.then(|| self.submitted()),
             saw_activity: false,
@@ -365,34 +367,53 @@ impl Draft {
         }
     }
 
-    pub fn observe(&mut self, event: &str, phase: &RunPhase, connection: &ConnectionState) {
-        let Some(request) = &mut self.request else {
-            return;
-        };
-        if *connection != ConnectionState::Online {
-            return;
-        }
-        let terminal = matches!(phase, RunPhase::Settled(_));
-        // Native /compact can settle without an assistant message or agent_start.
-        let compact_settled = request.kind == "compact"
-            && event == "agent_settled"
-            && matches!(
-                phase,
-                RunPhase::Settled(SettlementOutcome::Compacted | SettlementOutcome::Declined)
-            );
-        if (request.saw_activity || compact_settled)
-            && terminal
-            && matches!(event, "agent_settled" | "connection_online" | "")
+    pub fn confirm_settlement(&mut self, after: Option<u64>) {
+        if let Some(request) = self
+            .request
+            .as_mut()
+            .filter(|request| request.after == after)
         {
             request.settled = true;
             if matches!(request.stage, Stage::Accepted) {
                 self.request = None;
             }
-        } else if !matches!(phase, RunPhase::Ready | RunPhase::Settled(_))
+        }
+    }
+
+    pub fn observe(&mut self, event: &str, run: &RunProjection) -> Option<(u64, u64)> {
+        let request = self.request.as_mut()?;
+        if request.settled || run.connection != ConnectionState::Online {
+            return None;
+        }
+        let terminal = matches!(run.phase, RunPhase::Settled(_));
+        // Native /compact can settle without an assistant message or agent_start.
+        let compact_settled = request.kind == "compact"
+            && event == "agent_settled"
+            && matches!(
+                run.phase,
+                RunPhase::Settled(SettlementOutcome::Compacted | SettlementOutcome::Declined)
+            );
+        if terminal && matches!(event, "agent_settled" | "connection_online" | "") {
+            let gap = request
+                .after
+                .zip(run.cursor)
+                .filter(|(after, through)| through > after);
+            if !request.saw_activity
+                && !compact_settled
+                && !(event == "agent_settled" && gap.is_some())
+            {
+                // A reconnect snapshot can contain the previous turn's settlement.
+                // Verify a settlement inside the new cursor range before unlocking.
+                return gap;
+            }
+            let after = request.after;
+            self.confirm_settlement(after);
+        } else if !matches!(run.phase, RunPhase::Ready | RunPhase::Settled(_))
             && !matches!(event, "" | "access" | "connection_online")
         {
             request.saw_activity = true;
         }
+        None
     }
 }
 
@@ -401,7 +422,11 @@ mod tests {
     use super::*;
     use work_core::SettlementOutcome;
 
-    const ONLINE: ConnectionState = ConnectionState::Online;
+    fn run(phase: RunPhase) -> RunProjection {
+        let mut run = RunProjection::new("session");
+        run.phase = phase;
+        run
+    }
     const COMPLETED: RunPhase = RunPhase::Settled(SettlementOutcome::Completed);
 
     #[test]
@@ -419,8 +444,8 @@ mod tests {
     fn manual_compaction_can_settle_without_streamed_activity() {
         for outcome in [SettlementOutcome::Compacted, SettlementOutcome::Declined] {
             let mut draft = Draft::default();
-            draft.begin(false, "compact");
-            draft.observe("agent_settled", &RunPhase::Settled(outcome), &ONLINE);
+            draft.begin(false, "compact", None);
+            draft.observe("agent_settled", &run(RunPhase::Settled(outcome)));
             draft.accept();
             assert!(draft.request_kind().is_none());
         }
@@ -430,15 +455,45 @@ mod tests {
     fn acceptance_requires_new_activity_and_settlement() {
         let mut draft = Draft::default();
         draft.input.replace(None, "hello");
-        draft.begin(true, "prompt");
+        draft.begin(true, "prompt", None);
         draft.accept();
-        draft.observe("", &RunPhase::Accepted, &ONLINE);
-        draft.observe("connection_online", &COMPLETED, &ONLINE);
+        draft.observe("", &run(RunPhase::Accepted));
+        draft.observe("connection_online", &run(COMPLETED));
         assert!(draft.pending().awaiting_reply);
-        draft.observe("agent_start", &RunPhase::Accepted, &ONLINE);
-        draft.observe("agent_settled", &COMPLETED, &ONLINE);
+        draft.observe("agent_start", &run(RunPhase::Accepted));
+        draft.observe("agent_settled", &run(COMPLETED));
         assert!(!draft.pending().awaiting_reply);
         assert!(draft.input.text.is_empty());
+    }
+
+    #[test]
+    fn recovering_a_missed_settlement_still_requires_the_original_acknowledgement() {
+        let mut draft = Draft::default();
+        draft.input.replace(None, "keep this message");
+        draft.begin(true, "prompt", Some(8));
+        draft.unknown(None);
+        let mut run = RunProjection::new("session");
+        run.phase = COMPLETED;
+        run.cursor = Some(8);
+        assert_eq!(draft.observe("connection_online", &run), None);
+        run.cursor = Some(15);
+        assert_eq!(draft.observe("connection_online", &run), Some((8, 15)));
+        draft.confirm_settlement(Some(4));
+        assert!(draft.observe("", &run).is_some());
+        draft.confirm_settlement(Some(8));
+        assert!(draft.pending().uncertain);
+        assert_eq!(draft.input.text, "keep this message");
+        draft.accept();
+        assert!(!draft.pending().awaiting_reply);
+        assert!(draft.input.text.is_empty());
+
+        draft.begin(true, "prompt", Some(15));
+        draft.accept();
+        draft.confirm_settlement(Some(8));
+        assert!(draft.pending().awaiting_reply);
+        run.cursor = Some(16);
+        assert_eq!(draft.observe("agent_settled", &run), None);
+        assert!(!draft.pending().awaiting_reply);
     }
 
     #[test]
@@ -451,10 +506,10 @@ mod tests {
         let mut draft = Draft::default();
         assert!(draft.add_feedback(feedback("first")));
         assert!(draft.can_send());
-        draft.begin(false, "prompt");
+        draft.begin(false, "prompt", None);
         draft.accept();
         assert_eq!(draft.feedback.len(), 1);
-        draft.begin(true, "prompt");
+        draft.begin(true, "prompt", None);
         assert!(draft.add_feedback(feedback("later")));
         draft.accept();
         assert_eq!(draft.feedback.len(), 1);
@@ -472,7 +527,7 @@ mod tests {
             draft.message(),
             "请检查\n\n引用项目文件 · \"src/my file.rs\""
         );
-        draft.begin(true, "prompt");
+        draft.begin(true, "prompt", None);
         assert!(draft.add_file_reference("src/second.rs"));
         draft.accept();
         assert_eq!(draft.input.text, "");
@@ -488,7 +543,7 @@ mod tests {
         let mut draft = Draft::default();
         draft.add_attachments(vec![item("first")]);
         assert!(draft.can_send());
-        draft.begin(true, "prompt");
+        draft.begin(true, "prompt", None);
         draft.add_attachments(vec![item("later")]);
         draft.unknown(None);
         assert_eq!(draft.attachments.len(), 2);
@@ -518,10 +573,10 @@ mod tests {
     fn late_acceptance_preserves_edits_and_observed_settlement() {
         let mut draft = Draft::default();
         draft.input.replace(None, "hello");
-        draft.begin(true, "prompt");
+        draft.begin(true, "prompt", None);
         draft.input.replace(None, " again");
-        draft.observe("agent_start", &RunPhase::Accepted, &ONLINE);
-        draft.observe("connection_online", &COMPLETED, &ONLINE);
+        draft.observe("agent_start", &run(RunPhase::Accepted));
+        draft.observe("connection_online", &run(COMPLETED));
         draft.unknown(None);
         assert!(draft.pending().uncertain);
         draft.accept();

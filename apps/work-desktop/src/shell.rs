@@ -37,6 +37,8 @@ mod file_format;
 mod file_reference;
 #[path = "git_plugin.rs"]
 pub(crate) mod git_plugin;
+#[path = "help.rs"]
+mod help;
 #[path = "mcp_config.rs"]
 mod mcp_config;
 #[path = "mcp_settings.rs"]
@@ -1278,11 +1280,25 @@ impl Shell {
         }
         self.queue.observe(index, &frame);
         let draft = self.drafts.entry(DraftKey::Session(index)).or_default();
-        draft.observe(
-            &frame.event,
-            &frame.projection.phase,
-            &frame.projection.connection,
-        );
+        if let Some((after, through)) = draft.observe(&frame.event, &frame.projection)
+            && let Some(node) = &self.node
+        {
+            let read = node.confirm_prompt_settlement(frame.session_id.clone(), after, through);
+            cx.spawn(async move |this, cx| {
+                if matches!(read.await, Ok(true)) {
+                    let _ = this.update(cx, |shell, cx| {
+                        if let Some(draft) = shell.drafts.get_mut(&DraftKey::Session(index)) {
+                            draft.confirm_settlement(Some(after));
+                            if shell.session == Some(index) {
+                                shell.send_deferred_prompt(cx);
+                            }
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
         let pending = self.pending_session_requests();
         self.transcript_history = self.earlier_history.merge(&frame, &self.transcript_history);
         let rows = present_rows(
@@ -1569,7 +1585,7 @@ impl Shell {
         if kind == "prompt" && self.rows.is_empty() {
             self.reading.show_start(&self.transcript_scroll);
         }
-        draft.begin(include_draft, kind);
+        draft.begin(include_draft, kind, frame.projection.cursor);
         if include_draft && let Some(storage) = &mut self.draft_storage {
             storage.persist(key, &self.drafts, &self.queue);
         }
@@ -1602,9 +1618,10 @@ impl Shell {
                     Ok(Ok(Err(ClientError::OperationOutcomeUnknown { operation }))) => {
                         draft.unknown(Some(operation))
                     }
-                    Ok(Ok(Err(error))) if rejected(&error) => {
-                        shell.finish_prompt(index, Err(error.to_string()))
-                    }
+                    Ok(Ok(Err(error))) => match session_action::rejection(&error) {
+                        Some(reason) => shell.finish_prompt(index, Err(reason)),
+                        None => draft.unknown(None),
+                    },
                     Ok(Err(error)) => shell.finish_prompt(index, Err(error)),
                     _ => draft.unknown(None),
                 }
@@ -1839,9 +1856,12 @@ impl Shell {
         } else {
             self.tr("新对话", "New Conversation")
         };
-        div().flex().justify_end().gap(px(4.0)).flex_none().when(
-            self.node.is_some() && self.project.is_some(),
-            |row| {
+        div()
+            .flex()
+            .justify_end()
+            .gap(px(4.0))
+            .flex_none()
+            .when(self.node.is_some() && self.project.is_some(), |row| {
                 row.child(
                     self.navigation_control(self.button("new-session", ""), enabled)
                         .flex_1()
@@ -1859,22 +1879,8 @@ impl Shell {
                         })
                         .when(!enabled, |button| button.opacity(0.6).cursor_default()),
                 )
-                .child(
-                    self.navigation_tooltip(
-                        self.navigation_control(
-                            self.icon_button("desktop-help", "circle-help", 30.0),
-                            enabled,
-                        )
-                        .h(px(30.0))
-                        .when(enabled, |button| {
-                            button.on_click(cx.listener(Self::create_sidebar_conversation))
-                        })
-                        .when(!enabled, |button| button.opacity(0.6).cursor_default()),
-                        self.tr("使用帮助", "Help"),
-                    ),
-                )
-            },
-        )
+            })
+            .child(self.sidebar_help_button(cx))
     }
 
     fn create_sidebar_conversation(
@@ -5594,6 +5600,7 @@ impl Render for Shell {
             0.0
         };
         let remaining = width - rail - navigation;
+        self.restore_session_management_focus(window, cx);
         self.sync_question_dialog(window, cx);
         self.sync_composer_commands(window);
         self.sync_file_references(window, cx);
@@ -5728,7 +5735,7 @@ impl Render for Shell {
                             || (shell.inspector_focus.contains_focused(window, cx)
                                 && shell.cancel_git_form(window, cx))
                             || shell.dismiss_project_form()
-                            || shell.close_session_management()
+                            || shell.dismiss_session_management(window, cx)
                             || shell.dismiss_question(window, cx)
                             || shell.cancel_comment()
                             || shell.composer_config.close_menu()
@@ -5943,7 +5950,8 @@ impl Render for Shell {
             })
             .when_some(self.question.as_ref(), |body, question| {
                 body.child(
-                    gpui::deferred(self.question_dialog(question, height, cx)).with_priority(100),
+                    gpui::deferred(self.question_dialog(question, window, height, cx))
+                        .with_priority(100),
                 )
             })
             .when(self.settings.open, |body| {

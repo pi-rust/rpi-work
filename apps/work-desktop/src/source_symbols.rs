@@ -8,7 +8,7 @@ pub(super) fn language(path: &str) -> &'static str {
 }
 
 macro_rules! grammars {
-    ($($name:literal => ($grammar:path, $query:path)),* $(,)?) => {
+    ($($name:literal => ($grammar:path, $query:expr)),* $(,)?) => {
         pub(super) fn navigable(language: &str) -> bool {
             matches!(language, $($name)|*)
         }
@@ -32,12 +32,20 @@ const CSHARP_TAGS: &str = "
     (constructor_declaration name: (identifier) @name) @definition.constructor
 ";
 
+// TypeScript's upstream query covers signatures. The JavaScript query covers bodies.
+fn typescript_tags() -> String {
+    [
+        tree_sitter_javascript::TAGS_QUERY,
+        tree_sitter_typescript::TAGS_QUERY,
+    ]
+    .join("\n")
+}
+
 grammars! {
     "rust" => (tree_sitter_rust::LANGUAGE, tree_sitter_rust::TAGS_QUERY),
     "javascript" => (tree_sitter_javascript::LANGUAGE, tree_sitter_javascript::TAGS_QUERY),
-    // TypeScript's upstream query covers signatures. The JavaScript query covers bodies.
-    "typescript" => (tree_sitter_typescript::LANGUAGE_TYPESCRIPT, tree_sitter_javascript::TAGS_QUERY),
-    "tsx" => (tree_sitter_typescript::LANGUAGE_TSX, tree_sitter_javascript::TAGS_QUERY),
+    "typescript" => (tree_sitter_typescript::LANGUAGE_TYPESCRIPT, &typescript_tags()),
+    "tsx" => (tree_sitter_typescript::LANGUAGE_TSX, &typescript_tags()),
     "python" => (tree_sitter_python::LANGUAGE, tree_sitter_python::TAGS_QUERY),
     "go" => (tree_sitter_go::LANGUAGE, tree_sitter_go::TAGS_QUERY),
     "java" => (tree_sitter_java::LANGUAGE, tree_sitter_java::TAGS_QUERY),
@@ -127,6 +135,43 @@ mod tests {
             assert_eq!(symbols.len(), 1, "{path}: {symbols:?}");
             assert_eq!(symbols[0].name, "actual");
             assert_eq!(symbols[0].position.line, 1);
+        }
+    }
+
+    #[test]
+    fn typescript_outlines_include_declarations_and_implementations() {
+        let text = concat!(
+            "declare function initialize(): void;\n",
+            "interface Worker {\n",
+            "  start(): void;\n",
+            "}\n",
+            "abstract class Job {\n",
+            "  abstract stop(): void;\n",
+            "  run() {}\n",
+            "}",
+        );
+        for path in ["api.d.ts", "widget.tsx"] {
+            let symbols = definitions(language(path), text);
+            let locations = symbols
+                .iter()
+                .map(|symbol| {
+                    (
+                        symbol.name.as_str(),
+                        symbol.position.line,
+                        symbol.position.character,
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                locations,
+                [
+                    ("initialize", 0, 17),
+                    ("start", 2, 2),
+                    ("stop", 5, 11),
+                    ("run", 6, 2)
+                ],
+                "{path}"
+            );
         }
     }
 

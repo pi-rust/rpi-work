@@ -73,7 +73,10 @@ impl LocalWorkspace {
             })
             .await;
             let outcome = match live {
-                Ok(Some(host)) => scan_live(&host, &mut budget, &mut usage).await,
+                Ok(Some(host)) => {
+                    let reads = self.native_retirement_gate(&summary.session_id)?;
+                    scan_live(&host, &reads, &mut budget, &mut usage).await
+                }
                 Ok(None) => {
                     scan_saved(&service, &summary.session_id, &mut budget, &mut usage).await
                 }
@@ -155,6 +158,7 @@ async fn scan_saved(
 
 async fn scan_live(
     host: &HostSession,
+    reads: &tokio::sync::RwLock<()>,
     budget: &mut Budget,
     usage: &mut SessionScan<'_>,
 ) -> ScanOutcome {
@@ -169,11 +173,15 @@ async fn scan_live(
             break;
         }
         // This is an RPC to the existing host, never a workspace session command.
-        let command = host.command(
-            "get_messages",
-            json!({"limit": PAGE_SIZE, "beforeId": before}),
-            LIVE_PAGE_TIME,
-        );
+        let command = async {
+            let _read = reads.read().await;
+            host.command(
+                "get_messages",
+                json!({"limit": PAGE_SIZE, "beforeId": before}),
+                LIVE_PAGE_TIME,
+            )
+            .await
+        };
         let data = match timeout_at(budget.deadline, command).await {
             Ok(Ok(data)) => data,
             Ok(Err(_)) => return ScanOutcome::Unavailable,

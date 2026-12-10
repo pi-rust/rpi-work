@@ -1,8 +1,10 @@
 //! Native editing for node questions with multiple choices or a text answer.
 
-use std::collections::HashSet;
+use std::{cell::Cell, collections::HashSet};
 
-use gpui::{ClipboardItem, Context, Div, FocusHandle, FontWeight, Window, div, prelude::*, px};
+use gpui::{
+    ClipboardItem, Context, Div, FocusHandle, FontWeight, ScrollHandle, Window, div, prelude::*, px,
+};
 use work_core::api::{PendingDialog, UiDialogPayload};
 use work_viewmodel::conversation::markdown::{self, MarkdownView};
 
@@ -16,6 +18,10 @@ pub(super) struct Question {
     dialog: PendingDialog,
     session: usize,
     scope: FocusHandle,
+    reading: FocusHandle,
+    choice_focus: Vec<FocusHandle>,
+    last_focused_choice: Cell<Option<usize>>,
+    scroll: ScrollHandle,
     spec: Spec,
     prompt: MarkdownView,
     context: Option<MarkdownView>,
@@ -330,6 +336,14 @@ impl Shell {
             session,
             answer,
             scope: cx.focus_handle(),
+            reading: cx.focus_handle().tab_stop(true),
+            choice_focus: spec
+                .options
+                .iter()
+                .map(|_| cx.focus_handle().tab_stop(true))
+                .collect(),
+            last_focused_choice: Cell::new(None),
+            scroll: ScrollHandle::new(),
             prompt: markdown::present(&spec.title),
             context: spec.context.as_deref().map(markdown::present),
             spec,
@@ -337,7 +351,7 @@ impl Shell {
         if question.spec.text {
             self.focus_composer(window);
         } else {
-            question.scope.focus(window);
+            question.reading.focus(window);
         }
         self.question = Some(question);
         self.input_layout = None;
@@ -465,10 +479,22 @@ impl Shell {
     pub(super) fn question_dialog(
         &self,
         question: &Question,
+        window: &Window,
         height: f32,
         cx: &mut Context<Self>,
     ) -> Div {
         let spec = &question.spec;
+        let focused = question
+            .choice_focus
+            .iter()
+            .position(|choice| choice.is_focused(window));
+        if question.last_focused_choice.replace(focused) != focused
+            && let Some(index) = focused
+        {
+            question
+                .scroll
+                .scroll_to_item(1 + usize::from(question.context.is_some()) + index);
+        }
         let palette = self.palette;
         let editable = self.session_controls().reply && self.action_available();
         let request = self.actions.get(&question.session);
@@ -498,6 +524,14 @@ impl Shell {
                     .id("question-dialog")
                     .track_focus(&question.scope)
                     .tab_group()
+                    .map(|dialog| {
+                        let scope = if self.composer_is_marked() {
+                            &self.focus
+                        } else {
+                            &question.scope
+                        };
+                        super::project_management::trap_dialog_focus(dialog, scope)
+                    })
                     .capture_key_down(cx.listener(Self::question_key))
                     .flex()
                     .flex_col()
@@ -569,110 +603,101 @@ impl Shell {
                     .child(
                         div()
                             .id("question-content")
+                            .flex()
+                            .flex_col()
                             .min_h_0()
                             .min_w_0()
                             .overflow_y_scroll()
-                            .tab_index(0)
-                            .tab_stop(true)
-                            .child(
+                            .track_scroll(&question.scroll)
+                            .track_focus(&question.reading)
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .focus(|body| body.border_color(palette.strong_line))
+                            .on_key_down(super::rich_text::reading_scroll_keys(
+                                question.scroll.clone(),
+                            ))
+                            .gap_3()
+                            .p_4()
+                            .child(div().flex_none().child(self.render_markdown(
+                                "question-prompt",
+                                &question.prompt,
+                                false,
+                                true,
+                            )))
+                            .when_some(question.context.as_ref(), |body, context| {
+                                body.child(
+                                    div()
+                                        .flex_none()
+                                        .border_t_1()
+                                        .border_color(palette.line)
+                                        .pt_3()
+                                        .child(self.render_markdown(
+                                            "question-context",
+                                            context,
+                                            true,
+                                            true,
+                                        )),
+                                )
+                            })
+                            .children(spec.options.iter().enumerate().map(|(index, option)| {
+                                let selected = question.answer.selected.contains(&option.value);
+                                let value = option.value.clone();
+                                let multiple = spec.multiple;
                                 div()
+                                    .id(("question-choice", index))
+                                    .flex_none()
                                     .flex()
-                                    .flex_col()
+                                    .items_start()
                                     .min_w_0()
-                                    .gap_3()
-                                    .p_4()
-                                    .child(self.render_markdown(
-                                        "question-prompt",
-                                        &question.prompt,
-                                        false,
-                                        true,
-                                    ))
-                                    .when_some(question.context.as_ref(), |body, context| {
-                                        body.child(
-                                            div()
-                                                .border_t_1()
-                                                .border_color(palette.line)
-                                                .pt_3()
-                                                .child(self.render_markdown(
-                                                    "question-context",
-                                                    context,
-                                                    true,
-                                                    true,
-                                                )),
-                                        )
+                                    .gap_2()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded(px(8.0))
+                                    .border_1()
+                                    .border_color(if selected {
+                                        palette.info
+                                    } else {
+                                        palette.line
                                     })
-                                    .children(spec.options.iter().enumerate().map(
-                                        |(index, option)| {
-                                            let selected =
-                                                question.answer.selected.contains(&option.value);
-                                            let value = option.value.clone();
-                                            let multiple = spec.multiple;
-                                            div()
-                                                .id(("question-choice", index))
-                                                .flex()
-                                                .items_start()
-                                                .min_w_0()
-                                                .gap_2()
-                                                .px_3()
-                                                .py_2()
-                                                .rounded(px(8.0))
-                                                .border_1()
-                                                .border_color(if selected {
-                                                    palette.info
-                                                } else {
-                                                    palette.line
-                                                })
-                                                .when(selected, |row| row.bg(palette.subtle))
-                                                .child(
-                                                    self.text(
-                                                        if selected { "✓" } else { "○" },
-                                                        13.0,
-                                                        palette.info,
-                                                    )
-                                                    .flex_none(),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .child(self.text(
-                                                            option.title.clone(),
-                                                            13.0,
-                                                            palette.text,
-                                                        ))
-                                                        .when_some(
-                                                            option.description.as_ref(),
-                                                            |row, text| {
-                                                                row.child(self.text(
-                                                                    text.clone(),
-                                                                    12.0,
-                                                                    palette.muted,
-                                                                ))
-                                                            },
-                                                        ),
-                                                )
-                                                .when(editable, |row| {
-                                                    row.cursor_pointer()
-                                                        .tab_index(0)
-                                                        .tab_stop(true)
-                                                        .hover(|row| row.bg(palette.hover))
-                                                        .focus(|row| row.border_color(palette.info))
-                                                        .on_click(cx.listener(
-                                                            move |shell, _, _, cx| {
-                                                                if let Some(question) =
-                                                                    shell.question.as_mut()
-                                                                {
-                                                                    question.answer.toggle_choice(
-                                                                        &value, multiple,
-                                                                    );
-                                                                    cx.notify();
-                                                                }
-                                                            },
-                                                        ))
-                                                })
-                                        },
-                                    )),
-                            ),
+                                    .when(selected, |row| row.bg(palette.subtle))
+                                    .child(
+                                        self.text(
+                                            if selected { "✓" } else { "○" },
+                                            13.0,
+                                            palette.info,
+                                        )
+                                        .flex_none(),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(self.text(
+                                                option.title.clone(),
+                                                13.0,
+                                                palette.text,
+                                            ))
+                                            .when_some(option.description.as_ref(), |row, text| {
+                                                row.child(self.text(
+                                                    text.clone(),
+                                                    12.0,
+                                                    palette.muted,
+                                                ))
+                                            }),
+                                    )
+                                    .when(editable, |row| {
+                                        row.cursor_pointer()
+                                            .track_focus(&question.choice_focus[index])
+                                            .hover(|row| row.bg(palette.hover))
+                                            .focus(|row| row.border_color(palette.info))
+                                            .on_click(cx.listener(move |shell, _, _, cx| {
+                                                if let Some(question) = shell.question.as_mut() {
+                                                    question.answer.toggle_choice(&value, multiple);
+                                                    cx.notify();
+                                                }
+                                            }))
+                                    })
+                            })),
                     )
                     .child(
                         div()
@@ -798,27 +823,6 @@ impl Shell {
             {
                 if !event.is_held {
                     self.submit_question(cx);
-                }
-            }
-            "tab"
-                if !modifiers.platform
-                    && !modifiers.control
-                    && !modifiers.alt
-                    && !self.composer_is_marked() =>
-            {
-                let Some(question) = &self.question else {
-                    return;
-                };
-                let focus = window.focused(cx);
-                loop {
-                    if modifiers.shift {
-                        window.focus_prev();
-                    } else {
-                        window.focus_next();
-                    }
-                    if question.scope.contains_focused(window, cx) || window.focused(cx) == focus {
-                        break;
-                    }
                 }
             }
             _ => return,

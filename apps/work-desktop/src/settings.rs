@@ -14,9 +14,9 @@ mod version_controls;
 use std::{io, path::PathBuf, time::Duration};
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, Corner, Div, ElementId, FocusHandle, FontWeight,
-    ScrollHandle, Task, Window, WindowAppearance, WindowControlArea, div, img, point, prelude::*,
-    px,
+    AnyElement, App, ClipboardItem, Context, Corner, Div, ElementId, FocusHandle, FontWeight,
+    KeyBinding, ScrollHandle, Task, Window, WindowAppearance, WindowControlArea, div, img, point,
+    prelude::*, px,
 };
 use gpui_component::{
     IconName, Sizable,
@@ -34,6 +34,7 @@ use self::{
     file::SettingsFile,
     theme_files::ThemeFiles,
 };
+use super::project_management::cycle_dialog_focus;
 use super::{
     InstallFeedback, Shell,
     editor::{Buffer, Layout},
@@ -1097,7 +1098,33 @@ impl Panel {
     }
 }
 
+const SETTINGS_CONTEXT: &str = "WorkrPiSettings";
+gpui::actions!(workbench, [NextSettingsControl, PreviousSettingsControl]);
+
 impl Shell {
+    pub(crate) fn bind_settings_keys(cx: &mut App) {
+        cx.bind_keys([
+            KeyBinding::new("tab", NextSettingsControl, Some(SETTINGS_CONTEXT)),
+            KeyBinding::new("shift-tab", PreviousSettingsControl, Some(SETTINGS_CONTEXT)),
+        ]);
+    }
+
+    fn move_settings_focus(
+        &mut self,
+        backwards: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(scope) = self.active_settings_modal_focus() {
+            cycle_dialog_focus(scope, backwards, window, cx);
+        } else {
+            self.settings.tab(backwards, window, cx);
+            self.reveal_resource_focus(window);
+        }
+        self.provider_settings.reveal_focus.set(true);
+        cx.notify();
+    }
+
     pub(crate) fn automatic_updates(&self) -> bool {
         self.preferences.automatic_updates
     }
@@ -2058,26 +2085,6 @@ impl Shell {
                     self.close_settings(window, cx);
                 }
             }
-            "tab" if !key.modifiers.platform && !key.modifiers.control && !key.modifiers.alt => {
-                if let Some(scope) = self.active_settings_modal_focus() {
-                    let initial = window.focused(cx);
-                    loop {
-                        if key.modifiers.shift {
-                            window.focus_prev();
-                        } else {
-                            window.focus_next();
-                        }
-                        if scope.contains_focused(window, cx) || window.focused(cx) == initial {
-                            break;
-                        }
-                    }
-                } else {
-                    self.settings.tab(key.modifiers.shift, window, cx);
-                    self.reveal_resource_focus(window);
-                }
-                self.provider_settings.reveal_focus.set(true);
-                cx.notify();
-            }
             "up" | "down" if !key.modifiers.modified() => {
                 let Some(index) = self
                     .settings
@@ -2483,6 +2490,15 @@ impl Shell {
             });
         div()
             .id("settings-scrim")
+            .key_context(SETTINGS_CONTEXT)
+            .on_action(cx.listener(|shell, _: &NextSettingsControl, window, cx| {
+                shell.move_settings_focus(false, window, cx);
+            }))
+            .on_action(
+                cx.listener(|shell, _: &PreviousSettingsControl, window, cx| {
+                    shell.move_settings_focus(true, window, cx);
+                }),
+            )
             .absolute()
             .inset_0()
             .occlude()

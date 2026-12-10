@@ -16,7 +16,7 @@ use work_viewmodel::config_requests::{CatalogAccess, ConfigField, bounded};
 use work_viewmodel::session_controls::SessionControls;
 use work_viewmodel::session_receipts::interpret_receipt;
 
-use super::{SessionCreation, Shell, rejected};
+use super::{SessionCreation, Shell, session_action};
 use crate::icons::icon;
 
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -184,8 +184,12 @@ pub(crate) async fn update(
                     "配置结果未知，可核对节点回执。".into(),
                 );
             }
-            Err(error) if rejected(&error) => return ResultState::Rejected(error.to_string()),
-            Err(error) => return ResultState::Uncertain(Evidence::Unknown, error.to_string()),
+            Err(error) => {
+                return match session_action::rejection(&error) {
+                    Some(reason) => ResultState::Rejected(reason),
+                    None => ResultState::Uncertain(Evidence::Unknown, error.to_string()),
+                };
+            }
         }
     }
     match bounded("核对当前会话配置", client.runtime_state(id)).await {

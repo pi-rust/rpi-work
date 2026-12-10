@@ -362,7 +362,7 @@ impl Shell {
                             false,
                         )
                         .when(ready, |button| {
-                            button.on_click(
+                            button.tab_index(0).on_click(
                                 cx.listener(|shell, _, _, cx| shell.read_rpi_host_preferences(cx)),
                             )
                         }),
@@ -383,9 +383,11 @@ impl Shell {
                 div().flex().justify_end().child(
                     self.dialog_button("save-host-settings", self.tr("保存", "Save"), ready, true)
                         .when(ready, |button| {
-                            button.on_click(cx.listener(|shell, _, window, cx| {
-                                shell.save_rpi_host_settings(window, cx)
-                            }))
+                            button
+                                .tab_index(0)
+                                .on_click(cx.listener(|shell, _, window, cx| {
+                                    shell.save_rpi_host_settings(window, cx)
+                                }))
                         }),
                 ),
             );

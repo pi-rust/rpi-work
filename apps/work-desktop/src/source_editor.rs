@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, Context, Div, Entity, PromptButton, PromptLevel, SharedString, Subscription, Task,
-    Window, div, prelude::*, px,
+    AnyElement, Context, Div, Entity, Focusable, PromptButton, PromptLevel, SharedString,
+    Subscription, Task, Window, div, prelude::*, px,
 };
 use gpui_component::{
     Theme,
@@ -380,6 +380,10 @@ impl Shell {
         if dirty.len() > 5 {
             details.push_str("\n…");
         }
+        let editor_focus = self
+            .active_document()
+            .filter(|(_, id)| documents.contains(id))
+            .map(|(document, _)| document.input.focus_handle(cx));
         let answer = window.prompt(
             PromptLevel::Warning,
             self.tr("放弃未保存的修改？", "Discard unsaved changes?"),
@@ -390,9 +394,10 @@ impl Shell {
             ],
             cx,
         );
-        cx.spawn(async move |this, cx| {
-            if answer.await == Ok(0) {
-                let _ = this.update(cx, |shell, cx| {
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(choice) = answer.await else { return };
+            let _ = this.update_in(cx, |shell, window, cx| {
+                if choice == 0 {
                     if !documents.iter().any(|id| {
                         shell
                             .files
@@ -402,8 +407,13 @@ impl Shell {
                     }) {
                         discard(shell, documents, cx);
                     }
-                });
-            }
+                } else if let Some(focus) = editor_focus
+                    && shell.project_keyboard_enabled()
+                    && shell.inspector_focus.contains(&focus, window)
+                {
+                    focus.focus(window);
+                }
+            });
         })
         .detach();
     }
