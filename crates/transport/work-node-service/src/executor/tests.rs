@@ -52,6 +52,7 @@ impl Fixture {
             admission: work_http_runtime::access::Admission::new(64).unwrap(),
             realtime: Arc::new(crate::realtime::RealtimeState::new()),
             discovery_name: crate::DiscoveryName::default(),
+            project_file_access: crate::ProjectFileAccess::Disabled,
         });
         let response = security::login(
             State(state.access.clone()),
