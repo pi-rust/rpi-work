@@ -513,6 +513,13 @@ impl Shell {
         let session = self.session;
         div()
             .id("pending-approvals")
+            .track_focus(&self.approvals_focus)
+            .when(
+                self.frame
+                    .as_ref()
+                    .is_some_and(|frame| !frame.dialogs.is_empty()),
+                |panel| panel.focus(|panel| panel.bg(palette.subtle)),
+            )
             .max_h(px(158.0))
             .overflow_y_scroll()
             .w_full()

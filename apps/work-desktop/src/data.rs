@@ -395,6 +395,7 @@ impl From<String> for NodeOpenError {
 pub struct Node {
     client: WorkspaceClient,
     _connection: Option<work_host::node_client::Connection>,
+    pub(super) certificate_pin: Option<String>,
     runtime: tokio::runtime::Runtime,
 }
 
@@ -444,6 +445,7 @@ impl Node {
                 client,
                 runtime,
                 _connection: Some(connection),
+                certificate_pin: None,
             },
         ))
     }
@@ -474,6 +476,7 @@ impl Node {
                 client,
                 runtime,
                 _connection: None,
+                certificate_pin: None,
             },
         ))
     }
@@ -492,15 +495,17 @@ impl Node {
         credential: Option<String>,
         verification_code: Option<String>,
         authorization: Option<NodeAuthorization>,
+        certificate_pin: Option<String>,
     ) -> Result<Option<(Snapshot, Self)>, NodeOpenError> {
         use work_viewmodel::connection::{ConnectionOutcome, open_with_code, with_timeout};
 
         let runtime = Self::runtime()?;
         let pin = authorization
             .as_ref()
-            .and_then(|code| code.certificate_pin.as_deref());
+            .and_then(|code| code.certificate_pin.clone())
+            .or(certificate_pin);
         let (client, connection) =
-            runtime.block_on(work_host::node_client::connect(&origin, pin))?;
+            runtime.block_on(work_host::node_client::connect(&origin, pin.as_deref()))?;
         let client = WorkspaceClient::Remote(client);
         let using_authorization = authorization.is_some();
         let expected = authorization
@@ -566,6 +571,7 @@ impl Node {
                         client,
                         runtime,
                         _connection: Some(connection),
+                        certificate_pin: pin,
                     },
                 )))
             }
@@ -575,9 +581,13 @@ impl Node {
     pub(super) fn read_remote_health(&self) -> JoinHandle<bool> {
         let client = self.client.clone();
         self.runtime.spawn(async move {
-            tokio::time::timeout(std::time::Duration::from_secs(3), client.health())
-                .await
-                .is_ok_and(|health| health.is_ok_and(|health| health.ok))
+            tokio::time::timeout(Duration::from_secs(3), async {
+                let (health, auth) = tokio::join!(client.health(), client.auth());
+                health.is_ok_and(|health| health.ok)
+                    && auth.is_ok_and(|auth| !auth.required || auth.authenticated)
+            })
+            .await
+            .unwrap_or(false)
         })
     }
 

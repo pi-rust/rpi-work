@@ -10,9 +10,9 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Div, ElementId, FocusHandle,
-    FontWeight, IntoElement, MouseButton, Pixels, Point, Render, ScrollHandle, SharedString, Size,
-    Stateful, Task, Window, anchored, div, point, prelude::*, px, size,
+    AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity,
+    FocusHandle, FontWeight, IntoElement, MouseButton, Pixels, Point, Render, ScrollHandle,
+    SharedString, Size, Stateful, Task, Window, anchored, div, point, prelude::*, px, size,
 };
 use serde_json::{Value, json};
 use work_core::api::SessionActivity;
@@ -37,6 +37,18 @@ const TREE_STEP: f32 = 16.0;
 const PROJECT_SESSION_PREVIEW: usize = 5;
 const PROJECT_PREVIEW_GAP: Pixels = px(8.0);
 const PROJECT_PREVIEW_ROW_HEIGHT: Pixels = px(30.0);
+
+enum ProjectSessions<'a> {
+    Current(Option<usize>),
+    Inactive(&'a Entity<Shell>),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SessionRow<'a> {
+    pub(super) index: usize,
+    pub(super) session: &'a SessionItem,
+    pub(super) inactive: Option<&'a Entity<Shell>>,
+}
 
 pub(super) fn tree_inset(depth: usize) -> Pixels {
     px(TREE_INSET + TREE_STEP * depth as f32)
@@ -159,6 +171,7 @@ pub(super) struct Preferences {
     collapsed_nodes: BTreeSet<String>,
     pinned_projects: BTreeMap<String, BTreeSet<String>>,
     archived_projects: BTreeMap<String, BTreeSet<String>>,
+    pub(super) node_names: BTreeMap<String, String>,
     icons: icons::IconPreferences,
 }
 
@@ -175,6 +188,7 @@ impl Preferences {
                 .unwrap_or_default(),
             archived_projects: serde_json::from_value(value["archivedProjects"].clone())
                 .unwrap_or_default(),
+            node_names: serde_json::from_value(value["nodeNames"].clone()).unwrap_or_default(),
             icons: serde_json::from_value(value["icons"].clone()).unwrap_or_default(),
         }
     }
@@ -187,6 +201,7 @@ impl Preferences {
             "collapsedNodes": self.collapsed_nodes,
             "pinnedProjects": self.pinned_projects,
             "archivedProjects": self.archived_projects,
+            "nodeNames": self.node_names,
             "icons": self.icons,
         })
     }
@@ -342,12 +357,23 @@ impl Shell {
     }
 
     pub(super) fn navigation_node_label(&self) -> String {
-        if self.snapshot.node.is_empty() || self.snapshot.node == "rpi-work://local" {
+        self.navigation_label_for(self)
+    }
+
+    pub(super) fn navigation_label_for(&self, target: &Self) -> String {
+        if let Some(name) = self
+            .preferences
+            .navigation
+            .node_names
+            .get(&target.navigation_node_key())
+        {
+            name.clone()
+        } else if target.snapshot.node.is_empty() || target.snapshot.node == "rpi-work://local" {
             self.tr("此电脑", "This Computer").into()
-        } else if self.node.is_none() {
-            self.snapshot.mode.clone()
+        } else if target.node.is_none() {
+            target.snapshot.mode.clone()
         } else {
-            normalize_address(&self.snapshot.node, false)
+            normalize_address(&target.snapshot.node, false)
                 .unwrap_or_else(|_| self.tr("已连接节点", "Connected Node").into())
         }
     }
@@ -360,14 +386,19 @@ impl Shell {
             }
             None => frame.child(icon("workspace", size, self.palette.muted)),
             Some(node) if node.is_local() => frame.child(icon("laptop", size, self.palette.muted)),
-            Some(_) => remote_node_icon(size, self.palette.muted, self.collaboration.remote_online),
+            Some(_) => remote_node_icon(size, self.palette.muted, self.remote_online()),
         }
     }
 
     pub(super) fn navigation_node_status_tooltip(&self, label: &str) -> String {
         if self.node.as_ref().is_some_and(|node| !node.is_local()) {
-            let status = self.remote_health_label(self.collaboration.remote_online);
-            format!("{label} · {status}")
+            let status = self.remote_health_label(self.remote_online());
+            self.collaboration_address()
+                .filter(|address| address != label)
+                .map_or_else(
+                    || format!("{label} · {status}"),
+                    |address| format!("{label} · {address} · {status}"),
+                )
         } else {
             label.to_owned()
         }
@@ -390,6 +421,7 @@ impl Shell {
             && !self.project_form.open
             && self.project_form.removal.is_none()
             && !self.node_connection_dialog_open()
+            && !self.node_name_dialog_open()
             && !self.session_management.open()
             && self.question.is_none()
             && self.comment.is_none()
@@ -568,6 +600,25 @@ impl Shell {
             .children(children)
     }
 
+    fn sidebar_sessions<'a>(
+        &'a self,
+        target: &'a Self,
+    ) -> impl Iterator<Item = (usize, &'a SessionItem)> {
+        let node = target.navigation_node_key();
+        let navigation = &self.preferences.navigation;
+        let filter = self.session_filter.filter();
+        target
+            .snapshot
+            .sessions
+            .iter()
+            .enumerate()
+            .filter(move |(_, session)| {
+                session.visible()
+                    && !navigation.archived(&node, &session.project_id)
+                    && filter.matches(session.activity)
+            })
+    }
+
     fn navigation_rows(&self, window: &Window, cx: &Context<Self>) -> Vec<(ElementId, AnyElement)> {
         let workbench = Workbench::from_window(window, cx);
         let node_views = workbench
@@ -592,18 +643,24 @@ impl Shell {
             }
         }
         let filter = self.session_filter.filter();
-        let mut sessions: Vec<_> = self
-            .snapshot
-            .sessions
+        let mut shortcuts = Vec::new();
+        for view in node_views
             .iter()
-            .enumerate()
-            .filter(|(_, session)| {
-                session.visible()
-                    && !navigation.archived(&node, &session.project_id)
-                    && filter.matches(session.activity)
-            })
-            .collect();
-        sessions.sort_by_key(|(_, session)| Reverse(navigation.order.timestamp(session)));
+            .map(Some)
+            .chain(node_views.is_empty().then_some(None))
+        {
+            let inactive = view.filter(|view| view.entity_id() != cx.entity_id());
+            let target = inactive.map_or(self, |view| view.read(cx));
+            shortcuts.extend(
+                self.sidebar_sessions(target)
+                    .map(|(index, session)| SessionRow {
+                        index,
+                        session,
+                        inactive,
+                    }),
+            );
+        }
+        shortcuts.sort_by_key(|row| Reverse(navigation.order.timestamp(row.session)));
         let mut by_project = BTreeMap::<&str, Vec<_>>::new();
         if tree_open {
             by_project.extend(
@@ -614,9 +671,9 @@ impl Shell {
             );
         }
         if !by_project.is_empty() {
-            for &(index, session) in &sessions {
-                if let Some(group) = by_project.get_mut(session.project_id.as_str()) {
-                    group.push((index, session));
+            for row in shortcuts.iter().filter(|row| row.inactive.is_none()) {
+                if let Some(group) = by_project.get_mut(row.session.project_id.as_str()) {
+                    group.push((row.index, row.session));
                 }
             }
         }
@@ -633,9 +690,8 @@ impl Shell {
             .then_some(index)
         });
         let shortcut_selection = current.filter(|_| project_selection.is_none());
-        let (pinned, recent): (Vec<_>, Vec<_>) = sessions
-            .into_iter()
-            .partition(|(_, session)| session.pinned);
+        let (pinned, recent): (Vec<_>, Vec<_>) =
+            shortcuts.into_iter().partition(|row| row.session.pinned);
         let palette = self.palette;
         let mut rows = vec![(
             "projects-heading".into(),
@@ -715,6 +771,15 @@ impl Shell {
                                 .when(!available, |button| button.opacity(0.5).cursor_default()),
                             )
                         });
+                let row = row
+                    .when(
+                        self.node.as_ref().is_some_and(|node| !node.is_local())
+                            && !self.remote_online(),
+                        |row| row.child(self.sidebar_node_reconnect(cx.entity(), cx)),
+                    )
+                    .when(self.node.is_some(), |row| {
+                        row.child(self.sidebar_node_menu(cx.entity(), self, cx))
+                    });
                 rows.push(("node-heading".into(), row.into_any_element()));
             }
             if tree_open {
@@ -736,12 +801,41 @@ impl Shell {
                             index,
                             sessions,
                             depth + 1,
-                            project_selection,
+                            ProjectSessions::Current(project_selection),
                             cx,
                         );
                     }
                 }
             }
+        }
+        if navigation.layout != Layout::Nodes
+            && (navigation.layout == Layout::Merged || show_projects)
+            && self.node.is_some()
+        {
+            rows.insert(
+                1,
+                (
+                    "current-node-actions".into(),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .pl(tree_inset(1))
+                        .child(self.navigation_node_icon(13.0))
+                        .child(
+                            self.text(self.navigation_node_label(), 12.0, palette.text)
+                                .flex_1()
+                                .truncate(),
+                        )
+                        .when(
+                            self.node.as_ref().is_some_and(|node| !node.is_local())
+                                && !self.remote_online(),
+                            |row| row.child(self.sidebar_node_reconnect(cx.entity(), cx)),
+                        )
+                        .child(self.sidebar_node_menu(cx.entity(), self, cx))
+                        .into_any_element(),
+                ),
+            );
         }
         if multiple_nodes && (navigation.layout == Layout::Merged || !collapsed(Section::Projects))
         {
@@ -789,18 +883,23 @@ impl Shell {
                 }
             }
             if !collapsed(section) {
-                rows.extend(sessions.iter().map(|&(index, session)| {
+                rows.extend(sessions.iter().map(|&row| {
+                    let id = row.inactive.map_or_else(
+                        || ("session-row", row.index).into(),
+                        |view| {
+                            SharedString::from(format!(
+                                "session-row-{:?}-{}",
+                                view.entity_id(),
+                                row.index
+                            ))
+                            .into()
+                        },
+                    );
+                    let selected = row.inactive.is_none() && shortcut_selection == Some(row.index);
                     (
-                        ("session-row", index).into(),
-                        self.session_row(
-                            index,
-                            session,
-                            1,
-                            false,
-                            shortcut_selection == Some(index),
-                            cx,
-                        )
-                        .into_any_element(),
+                        id,
+                        self.session_row(row, 1, false, selected, cx)
+                            .into_any_element(),
                     )
                 }));
             }
@@ -819,7 +918,7 @@ impl Shell {
         let navigation = &self.preferences.navigation;
         let layout = navigation.layout;
         let palette = self.palette;
-        let label = target.navigation_node_label();
+        let label = self.navigation_label_for(target);
         let status = target.navigation_node_status_tooltip(&label);
         let mut projects: Vec<_> = target
             .snapshot
@@ -828,7 +927,7 @@ impl Shell {
             .collect();
         let grouped = layout == Layout::Nodes;
         let open = !navigation.collapsed_nodes.contains(&node);
-        if layout != Layout::Projects || projects.is_empty() {
+        {
             let mut button = self
                 .navigation_control(self.button("inactive-node", ""), true)
                 .flex_1()
@@ -926,27 +1025,59 @@ impl Shell {
                 );
             rows.push((
                 ("inactive-node", view.entity_id()).into(),
-                row.into_any_element(),
+                row.when(
+                    target.node.as_ref().is_some_and(|node| !node.is_local())
+                        && !target.remote_online(),
+                    |row| row.child(self.sidebar_node_reconnect(view.clone(), cx)),
+                )
+                .when(target.node.is_some(), |row| {
+                    row.child(self.sidebar_node_menu(view.clone(), target, cx))
+                })
+                .into_any_element(),
             ));
         }
         if layout == Layout::Merged || (grouped && !open) {
             return;
         }
         projects.sort_by_key(|(_, project)| !navigation.pinned(&node, &project.id));
+        let filter = self.session_filter.filter();
+        let mut by_project = BTreeMap::<&str, Vec<_>>::new();
+        for (index, session) in target.snapshot.sessions.iter().enumerate() {
+            if target
+                .navigation
+                .open_projects
+                .contains(&session.project_id)
+                && session.visible()
+                && filter.matches(session.activity)
+            {
+                by_project
+                    .entry(&session.project_id)
+                    .or_default()
+                    .push((index, session));
+            }
+        }
+        let depth = if grouped { 2 } else { 1 };
         for (index, project) in projects {
             let row_id =
                 SharedString::from(format!("inactive-project-{:?}-{index}", view.entity_id()));
-            let view = view.clone();
-            let id = project.id.clone();
+            let opened = target.navigation.open_projects.contains(&project.id);
             let button = self
                 .navigation_control(self.button("inactive-project", ""), true)
-                .w_full()
+                .flex_1()
                 .min_w_0()
                 .h(px(30.0))
                 .justify_start()
                 .gap_1()
-                .pl(tree_inset(if grouped { 2 } else { 1 }))
-                .child(icon("chevron-right", 12.0, palette.muted))
+                .pl(tree_inset(depth))
+                .child(icon(
+                    if opened {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    12.0,
+                    palette.muted,
+                ))
                 .child(icon(target.project_icon(project), 14.0, palette.muted))
                 .child(
                     self.text(project.name.clone(), 13.0, palette.text)
@@ -961,28 +1092,63 @@ impl Shell {
                 .when(!grouped, |button| {
                     button.child(target.navigation_node_icon(12.0))
                 })
-                .on_click(cx.listener(move |_, _, window, cx| {
-                    let id = id.clone();
-                    Workbench::switch_to(view.clone(), window, cx, move |shell, window, cx| {
-                        let index = shell
-                            .snapshot
-                            .registered_projects()
-                            .find_map(|(index, project)| (project.id == id).then_some(index));
-                        if let Some(index) = index {
+                .on_click(cx.listener({
+                    let view = view.clone();
+                    let id = project.id.clone();
+                    move |shell, _, _, cx| {
+                        view.update(cx, |target, cx| {
+                            toggle(&mut target.navigation.open_projects, &id);
+                            cx.notify();
+                        });
+                        shell.project_menu = None;
+                        cx.notify();
+                    }
+                }));
+            let open_project = self
+                .navigation_tooltip(
+                    self.navigation_control(
+                        self.icon_button("open-inactive-project", "arrow-right", 24.0),
+                        true,
+                    ),
+                    self.tr("打开此项目", "Open This Project"),
+                )
+                .on_click(cx.listener({
+                    let view = view.clone();
+                    move |_, _, window, cx| {
+                        Workbench::switch_to(view.clone(), window, cx, move |shell, window, cx| {
+                            if shell.snapshot.projects[index].removed {
+                                return;
+                            }
                             if shell.project == Some(index) {
                                 shell.reveal_project_navigation(index);
                                 cx.notify();
                             } else {
                                 shell.open_project_welcome(index, window, cx);
                             }
-                        }
-                    });
+                        });
+                    }
                 }));
             rows.push((
                 row_id.into(),
-                self.navigation_tooltip(button, format!("{} · {status}", project.name))
+                div()
+                    .flex()
+                    .items_center()
+                    .child(self.navigation_tooltip(button, format!("{} · {status}", project.name)))
+                    .child(open_project)
                     .into_any_element(),
             ));
+            if opened {
+                let mut sessions = by_project.remove(project.id.as_str()).unwrap_or_default();
+                sessions.sort_by_key(|(_, session)| Reverse(navigation.order.timestamp(session)));
+                self.project_session_rows(
+                    rows,
+                    index,
+                    &sessions,
+                    depth + 1,
+                    ProjectSessions::Inactive(view),
+                    cx,
+                );
+            }
         }
     }
 
@@ -992,9 +1158,20 @@ impl Shell {
         project: usize,
         sessions: &[(usize, &SessionItem)],
         depth: usize,
-        selected: Option<usize>,
+        source: ProjectSessions<'_>,
         cx: &Context<Self>,
     ) {
+        let (target, view, selected) = match source {
+            ProjectSessions::Current(selected) => (self, None, selected),
+            ProjectSessions::Inactive(view) => (view.read(cx), Some(view), None),
+        };
+        let row_id = |kind: &'static str, index| -> ElementId {
+            if let Some(view) = view {
+                SharedString::from(format!("{kind}-{:?}-{index}", view.entity_id())).into()
+            } else {
+                (kind, index).into()
+            }
+        };
         if sessions.is_empty() {
             let label = if self.session_filter.filter() == super::session_filter::Filter::All {
                 self.tr("暂无会话", "No conversations yet")
@@ -1005,7 +1182,7 @@ impl Shell {
                 )
             };
             rows.push((
-                ("empty-project-sessions", project).into(),
+                row_id("empty-project-sessions", project),
                 self.text(label, 12.0, self.palette.muted)
                     .pl(tree_inset(depth + 1))
                     .py_1()
@@ -1014,18 +1191,93 @@ impl Shell {
             return;
         }
 
-        let id = &self.snapshot.projects[project].id;
-        let show_all = self.navigation.full_project_sessions.contains(id);
+        let id = &target.snapshot.projects[project].id;
+        let show_all = target.navigation.full_project_sessions.contains(id);
         let mut hidden = 0;
         for (position, &(index, session)) in sessions.iter().enumerate() {
             let visible = position < PROJECT_SESSION_PREVIEW || selected == Some(index);
             hidden += usize::from(!visible);
             if visible || show_all {
-                rows.push((
-                    ("project-session-row", index).into(),
-                    self.session_row(index, session, depth, true, selected == Some(index), cx)
-                        .into_any_element(),
-                ));
+                let row = if let Some(view) = view {
+                    let actions = self.inactive_session_actions(view.clone(), index, cx);
+                    let view = view.clone();
+                    let title = target.session_title(session);
+                    let palette = self.palette;
+                    let activity = target.live_session_activity(index).or(session.activity);
+                    let button = self.navigation_tooltip(
+                        self.navigation_control(self.button("inactive-project-session", ""), true)
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(30.0))
+                            .pl(tree_inset(depth + 1))
+                            .justify_start()
+                            .gap_1()
+                            .child(icon(target.session_icon(session), 13.0, palette.muted))
+                            .child(
+                                self.text(title.to_owned(), 13.0, palette.text)
+                                    .min_w_0()
+                                    .truncate(),
+                            )
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                Workbench::switch_to(
+                                    view.clone(),
+                                    window,
+                                    cx,
+                                    move |shell, window, cx| {
+                                        if shell
+                                            .snapshot
+                                            .sessions
+                                            .get(index)
+                                            .is_some_and(SessionItem::visible)
+                                        {
+                                            shell.select_session(index, cx);
+                                            shell.navigation.selected_in_project = true;
+                                            shell.focus_composer(window);
+                                        }
+                                    },
+                                );
+                            })),
+                        title.to_owned(),
+                    );
+                    div()
+                        .group(super::session_menu::INACTIVE_SESSION_GROUP)
+                        .flex()
+                        .items_center()
+                        .mb(px(4.0))
+                        .child(button)
+                        .when(activity == Some(SessionActivity::Running), |row| {
+                            row.child(
+                                self.text(self.tr("执行中", "Running"), 11.0, palette.muted)
+                                    .flex_none(),
+                            )
+                        })
+                        .when(activity == Some(SessionActivity::AwaitingApproval), |row| {
+                            row.child(
+                                self.text(
+                                    self.tr("待审批", "Approval Required"),
+                                    11.0,
+                                    palette.danger,
+                                )
+                                .flex_none(),
+                            )
+                        })
+                        .child(actions)
+                        .into_any_element()
+                } else {
+                    self.session_row(
+                        SessionRow {
+                            index,
+                            session,
+                            inactive: None,
+                        },
+                        depth,
+                        true,
+                        selected == Some(index),
+                        cx,
+                    )
+                    .into_any_element()
+                };
+                rows.push((row_id("project-session-row", index), row));
             }
         }
         if hidden > 0 {
@@ -1034,8 +1286,9 @@ impl Shell {
             } else {
                 format!("显示更多（{hidden}）")
             };
+            let target_view = view.cloned();
             rows.push((
-                ("project-sessions-more", project).into(),
+                row_id("project-sessions-more", project),
                 self.navigation_control(self.button(("show-more-sessions", project), ""), true)
                     .w_full()
                     .justify_start()
@@ -1052,9 +1305,16 @@ impl Shell {
                     ))
                     .child(self.text(label, 12.0, self.palette.muted))
                     .on_click(cx.listener(move |shell, _, _, cx| {
-                        let id = &shell.snapshot.projects[project].id;
-                        toggle(&mut shell.navigation.full_project_sessions, id);
-                        cx.notify();
+                        let toggle_preview = |shell: &mut Shell, cx: &mut Context<Shell>| {
+                            let id = &shell.snapshot.projects[project].id;
+                            toggle(&mut shell.navigation.full_project_sessions, id);
+                            cx.notify();
+                        };
+                        if let Some(view) = &target_view {
+                            view.update(cx, toggle_preview);
+                        } else {
+                            toggle_preview(shell, cx);
+                        }
                     }))
                     .into_any_element(),
             ));
@@ -1887,6 +2147,7 @@ mod tests {
             "collapsedNodes": ["node:desktop"],
             "pinnedProjects": {"node:desktop": ["work"]},
             "archivedProjects": {"node:remote": ["work"]},
+            "nodeNames": {"node:remote": "Build server"},
         });
         let navigation = Preferences::load(&stored);
         assert_eq!(navigation.layout, Layout::Projects);
@@ -1894,6 +2155,10 @@ mod tests {
         assert!(!navigation.pinned("node:remote", "work"));
         assert!(!navigation.archived("node:desktop", "work"));
         assert!(navigation.archived("node:remote", "work"));
+        assert_eq!(
+            navigation.node_names.get("node:remote").map(String::as_str),
+            Some("Build server")
+        );
         assert_eq!(navigation.value()["sessionOrder"], "updated");
         let mut legacy = navigation.value();
         legacy.as_object_mut().unwrap().remove("sessionOrder");

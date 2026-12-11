@@ -10,9 +10,10 @@ use std::{
 };
 
 use gpui::{
-    App, BackgroundExecutor, Bounds, Context, IntoElement, Pixels, Render, ScrollHandle, Task,
-    WeakEntity, Window, div, point, prelude::*, px,
+    App, AsyncApp, BackgroundExecutor, Bounds, Context, Div, IntoElement, Pixels, Point, Render,
+    ScrollHandle, Size, Task, WeakEntity, Window, div, point, prelude::*, px,
 };
+use gpui_component::scroll::{Scrollbar, ScrollbarHandle, ScrollbarShow};
 use serde_json::{Value, json};
 use work_viewmodel::conversation::markdown::MarkdownView;
 
@@ -168,6 +169,45 @@ struct Viewport {
     active_user: Option<String>,
     jumped_user: Option<String>,
     revision: u64,
+}
+
+#[derive(Clone)]
+struct ReadingScrollbar {
+    scroll: ScrollHandle,
+    viewport: Weak<RefCell<Viewport>>,
+    shell: WeakEntity<Shell>,
+    app: AsyncApp,
+}
+
+impl ScrollbarHandle for ReadingScrollbar {
+    fn offset(&self) -> Point<Pixels> {
+        self.scroll.offset()
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        if self.scroll.offset() == offset {
+            return;
+        }
+        self.scroll.set_offset(offset);
+        let viewport = self.viewport.clone();
+        let shell = self.shell.clone();
+        let scroll = self.scroll.clone();
+        // Track clicks also use this path. Refresh and check pagination outside input dispatch.
+        self.app
+            .spawn(async move |cx| {
+                let _ = shell.update(cx, |shell, cx| {
+                    if viewport.ptr_eq(&Rc::downgrade(&shell.reading.viewport)) {
+                        shell.load_earlier_near_top(scroll.offset().y, cx);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+    }
+
+    fn content_size(&self) -> Size<Pixels> {
+        self.scroll.max_offset() + self.scroll.bounds().size
+    }
 }
 
 #[derive(PartialEq)]
@@ -432,6 +472,22 @@ impl Reading {
 
     pub(super) fn later_content(&self) -> bool {
         self.viewport.borrow().later_content
+    }
+
+    pub(super) fn scrollbar(&self, scroll: &ScrollHandle, cx: &Context<Shell>) -> Div {
+        let handle = ReadingScrollbar {
+            scroll: scroll.clone(),
+            viewport: Rc::downgrade(&self.viewport),
+            shell: cx.weak_entity(),
+            app: cx.to_async(),
+        };
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right_0()
+            .w(px(16.0))
+            .child(Scrollbar::vertical(&handle).scrollbar_show(ScrollbarShow::Hover))
     }
 
     pub(super) fn scroll_to(&self, scroll: &ScrollHandle, offset: Pixels) {

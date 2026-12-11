@@ -51,6 +51,8 @@ mod message_attachments;
 mod message_queue;
 #[path = "navigation.rs"]
 mod navigation;
+#[path = "node_actions.rs"]
+mod node_actions;
 #[path = "node_connection.rs"]
 mod node_connection;
 #[path = "node_share.rs"]
@@ -454,6 +456,7 @@ pub struct Shell {
     changelog: Option<changelog::Dialog>,
     collaboration: collaboration::Panel,
     node_connection: node_connection::Form,
+    node_actions: node_actions::Panel,
     node_share: node_share::Share,
     resource_tab: Option<resource_settings::ResourceTab>,
     resource_inspect_focus: FocusHandle,
@@ -494,6 +497,8 @@ pub struct Shell {
     project_form: project_management::Form,
     project_menu: Option<navigation::ProjectMenu>,
     session_menu: Option<session_menu::Menu>,
+    session_shortcut: Option<(session_menu::Action, Instant)>,
+    approvals_focus: FocusHandle,
     welcome_project_picker: bool,
     question: Option<question::Question>,
     settled_question_focus: Option<(usize, FocusHandle)>,
@@ -626,6 +631,7 @@ impl Shell {
             changelog: None,
             collaboration: collaboration::Panel::default(),
             node_connection: node_connection::Form::new(cx),
+            node_actions: node_actions::Panel::default(),
             node_share: node_share::Share::new(cx),
             resource_tab: None,
             resource_inspect_focus: cx.focus_handle().tab_stop(true),
@@ -666,6 +672,8 @@ impl Shell {
             project_form: project_management::Form::default(),
             project_menu: None,
             session_menu: None,
+            session_shortcut: None,
+            approvals_focus: cx.focus_handle(),
             welcome_project_picker: false,
             question: None,
             settled_question_focus: None,
@@ -1005,6 +1013,14 @@ impl Shell {
                         }
                     }
                 }
+                if !detached_review
+                    && shell.session.is_some()
+                    && shell.navigation_revision == revision
+                    && let Some(error) = &shell.creation_error
+                {
+                    let message = error.message().to_owned();
+                    shell.show_workbench_notice(message, Duration::from_secs(6), cx);
+                }
                 cx.notify();
             });
         }));
@@ -1084,6 +1100,10 @@ impl Shell {
     }
 
     fn rebind_session(&mut self, cx: &mut Context<Self>) {
+        if self.session.is_none() {
+            self.request_remote_health();
+        }
+        self.session_shortcut = None;
         self.earlier_history.cancel_read();
         self.slash_catalog = composer_commands::SessionCatalog::default();
         self.btw = btw::Panel::default();
@@ -1144,6 +1164,7 @@ impl Shell {
                             match result {
                                 Ok(frame) => shell.apply_frame(index, frame, cx),
                                 Err(error) => {
+                                    shell.request_remote_health();
                                     shell.frame = None;
                                     shell.slash_catalog =
                                         composer_commands::SessionCatalog::default();
@@ -1232,6 +1253,20 @@ impl Shell {
     }
 
     fn apply_frame(&mut self, index: usize, frame: SessionFrame, cx: &mut Context<Self>) {
+        match frame.event.as_str() {
+            "" | "connection_online" if frame.projection.connection == ConnectionState::Online => {
+                self.observe_remote_health(true, self.remote_health_revision(), cx);
+            }
+            "connection_offline" | "connection_reconnecting" | "resync_required"
+                if self.frame.as_ref().is_none_or(|previous| {
+                    previous.projection.connection == ConnectionState::Online
+                }) =>
+            {
+                // A lost session stream can also mean that only its host exited.
+                self.request_remote_health();
+            }
+            _ => {}
+        }
         if frame.event == "agent_start" {
             self.dismissed_conversation_error = None;
         }
@@ -1387,6 +1422,9 @@ impl Shell {
             {
                 self.send_prompt(false, cx);
             }
+        }
+        if final_access {
+            self.complete_session_shortcut(cx);
         }
         if refresh_config {
             self.observe_config(cx);
@@ -1986,17 +2024,6 @@ impl Shell {
             )
             .children(self.plugin_group("plugin-sidebar-entries", UiSlot::SidebarEntries, cx))
             .child(self.sidebar_conversation_actions(cx))
-            .when(
-                self.node.is_some() && self.project.is_some() && self.session.is_some(),
-                |sidebar| {
-                    sidebar.when_some(self.creation_error.as_ref(), |sidebar, error| {
-                        sidebar.child(
-                            self.text(error.message().to_owned(), 12.0, palette.danger)
-                                .p_2(),
-                        )
-                    })
-                },
-            )
             .child(lists)
             .children(self.quick_session_feedback(cx))
             .when(self.startup.is_some(), |sidebar| {
@@ -2104,34 +2131,40 @@ impl Shell {
 
     fn session_row(
         &self,
-        index: usize,
-        session: &crate::data::SessionItem,
+        row: navigation::SessionRow<'_>,
         depth: usize,
         nested: bool,
         selected: bool,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
+        let navigation::SessionRow {
+            index,
+            session,
+            inactive,
+        } = row;
+        let target = inactive.map_or(self, |view| view.read(cx));
         let palette = self.palette;
         let title = self.session_title(session);
-        let activity = self.live_session_activity(index).or(session.activity);
+        let activity = target.live_session_activity(index).or(session.activity);
         let running = activity == Some(work_core::api::SessionActivity::Running);
         let status = match activity {
             Some(work_core::api::SessionActivity::AwaitingApproval) => {
                 Some((self.tr("待审批", "Approval Required"), palette.danger))
             }
-            _ => self.session_result_label(session),
+            _ => target.session_result_label(session),
         };
         let row_key = (index, nested);
-        let hovered = self.navigation.hovered_session_row == Some(row_key);
-        let menu_open = self
-            .session_menu
-            .as_ref()
-            .is_some_and(|menu| menu.matches_row(index, nested));
+        let hovered = inactive.is_none() && self.navigation.hovered_session_row == Some(row_key);
+        let menu_open = inactive.is_none()
+            && self
+                .session_menu
+                .as_ref()
+                .is_some_and(|menu| menu.matches_row(index, nested));
         let show_actions = hovered
             && self.session_menu.is_none()
             && self.node.is_some()
             && self.navigation_keyboard_enabled();
-        let project_name = self
+        let project_name = target
             .snapshot
             .projects
             .iter()
@@ -2157,7 +2190,7 @@ impl Shell {
             .pr(px(4.0))
             .gap_1()
             .justify_start()
-            .child(icon(self.session_icon(session), 13.0, palette.muted))
+            .child(icon(target.session_icon(session), 13.0, palette.muted))
             .child(
                 // Use a single line so GPUI 0.2.2 cannot reuse already-truncated
                 // text runs while measuring a different wrap width.
@@ -2178,16 +2211,38 @@ impl Shell {
                     )
                 },
             )
-            .on_click(
-                cx.listener(move |shell, event: &gpui::ClickEvent, window, cx| {
-                    let drawer = shell.overlay == Some(Overlay::Navigation);
-                    shell.select_session(index, cx);
-                    shell.navigation.selected_in_project = nested;
-                    if drawer || event.mouse_position().is_some() {
-                        shell.focus_composer(window);
+            .on_click(cx.listener({
+                let inactive = inactive.map(|view| (view.clone(), session.id.clone()));
+                move |shell, event: &gpui::ClickEvent, window, cx| {
+                    if let Some((view, id)) = &inactive {
+                        let id = id.clone();
+                        workbench::Workbench::switch_to(
+                            view.clone(),
+                            window,
+                            cx,
+                            move |shell, window, cx| {
+                                if shell
+                                    .snapshot
+                                    .sessions
+                                    .get(index)
+                                    .is_some_and(|session| session.id == id && session.visible())
+                                {
+                                    shell.select_session(index, cx);
+                                    shell.navigation.selected_in_project = nested;
+                                    shell.focus_composer(window);
+                                }
+                            },
+                        );
+                    } else {
+                        let drawer = shell.overlay == Some(Overlay::Navigation);
+                        shell.select_session(index, cx);
+                        shell.navigation.selected_in_project = nested;
+                        if drawer || event.mouse_position().is_some() {
+                            shell.focus_composer(window);
+                        }
                     }
-                }),
-            );
+                }
+            }));
         div()
             .id((
                 if nested {
@@ -2221,28 +2276,50 @@ impl Shell {
                         .bg(palette.text),
                 )
             })
-            .on_hover(cx.listener(move |shell, hovered: &bool, _, cx| {
-                let current = &mut shell.navigation.hovered_session_row;
-                if *hovered && *current != Some(row_key) {
-                    *current = Some(row_key);
-                    cx.notify();
-                } else if !*hovered && *current == Some(row_key) {
-                    *current = None;
-                    cx.notify();
-                }
-            }))
-            .on_mouse_down(
-                gpui::MouseButton::Right,
-                cx.listener(move |shell, event: &gpui::MouseDownEvent, window, cx| {
-                    shell.open_session_menu(index, nested, event.position, window, cx);
-                    cx.stop_propagation();
-                }),
-            )
+            .when(inactive.is_none(), |row| {
+                row.on_hover(cx.listener(move |shell, hovered: &bool, _, cx| {
+                    let current = &mut shell.navigation.hovered_session_row;
+                    if *hovered && *current != Some(row_key) {
+                        *current = Some(row_key);
+                        cx.notify();
+                    } else if !*hovered && *current == Some(row_key) {
+                        *current = None;
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |shell, event: &gpui::MouseDownEvent, window, cx| {
+                        shell.open_session_menu(index, nested, event.position, window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+            })
             .child(if self.session_menu.is_none() {
                 self.navigation_tooltip(button, tooltip)
             } else {
                 button
             })
+            .when(
+                !nested && target.node.as_ref().is_some_and(|node| !node.is_local()),
+                |row| {
+                    let label = self.navigation_label_for(target);
+                    row.child(
+                        self.navigation_tooltip(
+                            div()
+                                .id("session-node")
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .w(px(22.0))
+                                .h_full()
+                                .child(target.navigation_node_icon(13.0)),
+                            target.navigation_node_status_tooltip(&label),
+                        ),
+                    )
+                },
+            )
             .when(show_actions, |row| {
                 row.child(self.session_row_action(index, false, session.pinned, cx))
                     .child(self.session_row_action(index, true, session.pinned, cx))
@@ -2269,10 +2346,14 @@ impl Shell {
                                 },
                             ))
                         })
-                        .when(!running && session.pinned, |slot| {
+                        .when(!running && session.pinned && inactive.is_none(), |slot| {
                             slot.child(icon("pin", 12.0, palette.muted))
                         }),
                 )
+            })
+            .when_some(inactive, |row, view| {
+                row.group(session_menu::INACTIVE_SESSION_GROUP)
+                    .child(self.inactive_session_actions(view.clone(), index, cx))
             })
     }
 
@@ -3434,6 +3515,7 @@ impl Shell {
             history_rail.is_some(),
             cx.weak_entity(),
         );
+        let scrollbar = reading.scrollbar(scroll, cx);
         let reading_layout = self.transcript_search_layout(reading_layout, cx);
         let active_find_row = self.transcript_search.active_row();
         let has_messages = !rows.is_empty();
@@ -3860,6 +3942,7 @@ impl Shell {
                             .min_w_0()
                             .min_h_0()
                             .child(transcript)
+                            .when(has_messages, |column| column.child(scrollbar))
                             .children(self.earlier_history_status(cx)),
                     ),
             )
@@ -5972,7 +6055,8 @@ impl Render for Shell {
                         && !event.is_held
                         && !modifiers.modified()
                         && !shell.focused_input_is_marked(window)
-                        && (shell.dismiss_node_connection_dialog(window, cx)
+                        && (shell.close_node_name(window, cx)
+                            || shell.dismiss_node_connection_dialog(window, cx)
                             || shell.dismiss_project_removal(window)
                             || shell.close_project_node_list(window)
                             || shell.plugin_ui.dismiss_header_menu(window)
@@ -6199,6 +6283,9 @@ impl Render for Shell {
             )
             .when_some(self.project_removal_dialog(cx), |body, dialog| {
                 body.child(gpui::deferred(dialog).with_priority(100))
+            })
+            .when_some(self.node_name_dialog(cx), |body, dialog| {
+                body.child(gpui::deferred(dialog).with_priority(110))
             })
             .when_some(self.node_connection_dialog(cx), |body, dialog| {
                 body.child(gpui::deferred(dialog).with_priority(110))

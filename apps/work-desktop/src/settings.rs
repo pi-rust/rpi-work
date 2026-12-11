@@ -717,6 +717,13 @@ settings_fields! {
         terms: "设备别名 节点名称 附近节点 device alias hostname nearby",
         control: "edit-device-name",
     },
+    LocalSharing {
+        section: Collaboration,
+        labels: ("本机共享设置", "Local Sharing Settings"),
+        description: ("管理其他设备对本机的访问。", "Manage access to this computer from other devices."),
+        terms: "共享 节点访问 sharing access",
+        control: "refresh-local-sharing",
+    },
     NearbyDiscovery {
         section: Collaboration,
         labels: ("允许在局域网被发现", "Allow Discovery on Local Network"),
@@ -1422,6 +1429,22 @@ impl Shell {
         self.settings.browse = false;
         self.focus_settings_title(window);
         cx.notify();
+    }
+
+    pub(super) fn open_local_sharing_settings(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_collaboration_settings(window, cx);
+        self.select_settings_destination(
+            Destination {
+                section: Section::Collaboration,
+                field: Some(Field::LocalSharing),
+            },
+            window,
+            cx,
+        );
     }
 
     pub(crate) fn open_connection_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3419,7 +3442,7 @@ impl Shell {
         }
         if show_host_controls {
             rows.push(SettingsRow(
-                None,
+                Some(Field::LocalSharing),
                 self.local_sharing_settings(cx).into_any_element(),
             ));
             rows.push(

@@ -268,6 +268,21 @@ pub(super) fn validate(value: &Value) -> io::Result<()> {
                 )));
             }
         }
+        if navigation.get("nodeNames").is_some_and(|value| {
+            value.as_object().is_none_or(|names| {
+                names.values().any(|name| {
+                    name.as_str().is_none_or(|name| {
+                        name.trim().is_empty()
+                            || name.chars().count() > 50
+                            || name.chars().any(char::is_control)
+                    })
+                })
+            })
+        }) {
+            return Err(invalid(
+                "navigation.nodeNames 必须将节点映射到 1–50 个字符的名称。",
+            ));
+        }
     }
     Ok(())
 }

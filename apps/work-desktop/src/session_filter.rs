@@ -1,6 +1,6 @@
 //! Sidebar activity and unread results from the connected node.
 
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use gpui::{Context, Div, FocusHandle, Hsla, Stateful, Task, Window, div, prelude::*, px};
 use work_core::{SettlementOutcome, api::SessionActivity};
@@ -53,6 +53,7 @@ pub(super) struct Panel {
     menu_open: bool,
     refresh: Refresh,
     poll: Option<Task<()>>,
+    refresh_requested: Arc<tokio::sync::Notify>,
     observed: HashMap<String, CatalogEntry>,
     alert: Option<Alert>,
 }
@@ -115,7 +116,7 @@ struct Alert {
     _expiry: Task<()>,
 }
 
-struct ResultReplay {
+pub(super) struct ResultReplay {
     visit: u64,
     selected: bool,
     label: ResultLabel,
@@ -130,6 +131,7 @@ impl Panel {
             menu_open: false,
             refresh: Refresh::Ready,
             poll: None,
+            refresh_requested: Arc::default(),
             observed: HashMap::new(),
             alert: None,
         }
@@ -262,6 +264,10 @@ impl Shell {
         self.session_filter.filter = filter;
     }
 
+    pub(super) fn request_session_catalog_refresh(&self) {
+        self.session_filter.refresh_requested.notify_one();
+    }
+
     /// Start once when the shell acquires its node. Dropping the poll also aborts in-flight reads.
     pub(super) fn start_session_catalog(&mut self, cx: &mut Context<Self>) {
         self.session_filter.poll = None;
@@ -288,14 +294,22 @@ impl Shell {
             id: self.snapshot.node_id.clone(),
         };
         let background = cx.background_executor().clone();
+        let refresh = Arc::clone(&self.session_filter.refresh_requested);
         self.session_filter.poll = Some(cx.spawn(async move |this, cx| {
             loop {
-                let Ok(Some((revision, read, abort))) = this.update(cx, |shell, _| {
-                    let node = shell.node.as_ref().filter(|_| scope.matches(shell))?;
-                    let read = node.sessions();
-                    let abort = AbortRead(read.abort_handle());
-                    Some((shell.session_catalog_revision, read, abort))
-                }) else {
+                let Ok(Some((revision, health_revision, read, abort))) =
+                    this.update(cx, |shell, _| {
+                        let node = shell.node.as_ref().filter(|_| scope.matches(shell))?;
+                        let read = node.sessions();
+                        let abort = AbortRead(read.abort_handle());
+                        Some((
+                            shell.session_catalog_revision,
+                            shell.remote_health_revision(),
+                            read,
+                            abort,
+                        ))
+                    })
+                else {
                     break;
                 };
                 let listed = read.await;
@@ -304,13 +318,38 @@ impl Shell {
                     if !scope.matches(shell) {
                         return None;
                     }
+                    let listed = match listed {
+                        Ok(Ok(listed)) => {
+                            if !shell.remote_online() {
+                                shell.observe_remote_health(true, health_revision, cx);
+                            }
+                            listed
+                        }
+                        failure => {
+                            use work_client::ClientError;
+                            match failure {
+                                Ok(Err(ClientError::Http(error))) if error.is_connect() => {
+                                    shell.observe_remote_health(false, health_revision, cx);
+                                }
+                                Ok(Err(ClientError::Api { status, .. }))
+                                    if status.as_u16() == 401 =>
+                                {
+                                    shell.observe_remote_health(false, health_revision, cx);
+                                }
+                                _ if shell.session_filter.refresh != Refresh::Failed => {
+                                    shell.request_remote_health()
+                                }
+                                _ => {}
+                            }
+                            if shell.session_catalog_revision == revision {
+                                shell.set_session_catalog_refresh(Refresh::Failed, cx);
+                            }
+                            return Some(None);
+                        }
+                    };
                     if shell.session_catalog_revision != revision {
                         return Some(None);
                     }
-                    let Ok(Ok(listed)) = listed else {
-                        shell.set_session_catalog_refresh(Refresh::Failed, cx);
-                        return Some(None);
-                    };
                     shell.set_session_catalog_refresh(Refresh::Ready, cx);
                     let (requests, pending) = shell.apply_session_catalog(listed, cx);
                     Some(
@@ -352,7 +391,11 @@ impl Shell {
                         }
                     });
                 }
-                background.timer(POLL_INTERVAL).await;
+                futures_util::future::select(
+                    background.timer(POLL_INTERVAL),
+                    Box::pin(refresh.notified()),
+                )
+                .await;
             }
         }));
     }
@@ -364,7 +407,7 @@ impl Shell {
         }
     }
 
-    fn apply_session_catalog(
+    pub(super) fn apply_session_catalog(
         &mut self,
         listed: Vec<SessionItem>,
         cx: &mut Context<Self>,

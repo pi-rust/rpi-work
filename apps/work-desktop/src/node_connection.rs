@@ -5,7 +5,7 @@ mod credentials;
 
 use std::time::Duration;
 
-use gpui::{Context, Div, Entity, FocusHandle, Task, Window, div, prelude::*, px};
+use gpui::{Context, Div, Entity, FocusHandle, Task, WeakEntity, Window, div, prelude::*, px};
 use gpui_component::input::{Input, InputState};
 use work_viewmodel::connection::{NodeHistory, native_path, normalize_address, persist_native};
 
@@ -20,6 +20,13 @@ struct FilledCredential {
     revision: u64,
 }
 
+struct Reconnect {
+    view: WeakEntity<Shell>,
+    address: String,
+    identity: Option<String>,
+    certificate_pin: Option<String>,
+}
+
 struct Dialog {
     focus: FocusHandle,
     add_project: bool,
@@ -28,6 +35,7 @@ struct Dialog {
 pub(super) struct Form {
     pub(super) open: bool,
     dialog: Option<Dialog>,
+    reconnect: Option<Reconnect>,
     settings_focus: FocusHandle,
     pub(super) credential: SearchInput,
     pub(super) reveal_credential: bool,
@@ -50,6 +58,7 @@ impl Form {
         Self {
             open: false,
             dialog: None,
+            reconnect: None,
             settings_focus: cx.focus_handle(),
             credential: SearchInput::new(cx),
             reveal_credential: false,
@@ -181,6 +190,44 @@ impl Shell {
         self.node_connection.dialog = Some(Dialog { focus, add_project });
     }
 
+    pub(super) fn open_node_reconnect(
+        &mut self,
+        view: Entity<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = if view.entity_id() == cx.entity_id() {
+            &*self
+        } else {
+            view.read(cx)
+        };
+        let Some(node) = target.node.as_ref().filter(|node| !node.is_local()) else {
+            return;
+        };
+        let Some(address) = target.collaboration_address() else {
+            return;
+        };
+        let reconnect = Reconnect {
+            view: view.downgrade(),
+            address: address.clone(),
+            identity: target.snapshot.node_id.clone(),
+            certificate_pin: node.certificate_pin.clone(),
+        };
+        self.prepare_add_dialog(window);
+        self.start_node_connection(Some((address, reconnect.identity.clone())), window, cx);
+        let focus = cx.focus_handle();
+        self.node_connection.dialog = Some(Dialog {
+            focus: focus.clone(),
+            add_project: false,
+        });
+        self.node_connection.reconnect = Some(reconnect);
+        if self.node_client_ready() {
+            self.node_connection.credential.focus.focus(window);
+        } else {
+            focus.focus(window);
+        }
+    }
+
     pub(super) fn node_connection_dialog_open(&self) -> bool {
         self.node_connection.dialog.is_some()
     }
@@ -199,7 +246,9 @@ impl Shell {
 
     pub(super) fn node_connection_dialog(&self, cx: &mut Context<Self>) -> Option<Div> {
         let dialog = self.node_connection.dialog.as_ref()?;
-        let title = if dialog.add_project {
+        let title = if self.node_connection.reconnect.is_some() {
+            self.tr("重新连接节点", "Reconnect to Node")
+        } else if dialog.add_project {
             self.tr("连接项目节点", "Connect to Project Node")
         } else {
             self.tr("添加节点", "Add Node")
@@ -288,6 +337,7 @@ impl Shell {
     pub(super) fn reset_node_connection(&mut self) {
         self.node_connection.open = false;
         self.node_connection.dialog = None;
+        self.node_connection.reconnect = None;
         self.node_connection.reset_credential();
         self.node_connection.forgetting_credential = false;
         self.node_connection.target = None;
@@ -400,7 +450,9 @@ impl Shell {
         {
             return;
         }
-        let (address, mut expected) = if self.node_connection.authorization.is_some()
+        let (address, mut expected) = if let Some(reconnect) = &self.node_connection.reconnect {
+            (reconnect.address.clone(), reconnect.identity.clone())
+        } else if self.node_connection.authorization.is_some()
             && let Some(target) = self.node_connection.target.clone()
         {
             target
@@ -423,7 +475,8 @@ impl Shell {
                 }
             }
         };
-        if self.node_connection.authorization.is_none()
+        if self.node_connection.reconnect.is_none()
+            && self.node_connection.authorization.is_none()
             && self.is_current_node(&address, expected.as_deref())
         {
             self.finish_node_connection(None, "此节点已连接。".into(), window, cx);
@@ -491,6 +544,11 @@ impl Shell {
         };
         let retry_credential = credential.clone();
         let endpoint = address.clone();
+        let pin = self
+            .node_connection
+            .reconnect
+            .as_ref()
+            .and_then(|target| target.certificate_pin.clone());
         let executor = cx.background_executor().clone();
         let connect = executor.spawn(async move {
             Node::open(
@@ -499,6 +557,7 @@ impl Shell {
                 credential,
                 verification_code,
                 authorization,
+                pin,
             )
         });
         self.node_connection.pending = Some(cx.spawn_in(window, async move |this, cx| {
@@ -527,8 +586,39 @@ impl Shell {
                     shell.node_connection.pending = None;
                     match result {
                         Ok(Some((snapshot, node))) => {
+                            if let Some(reconnect) = &shell.node_connection.reconnect {
+                                let Some(target) = reconnect.view.upgrade().filter(|target| {
+                                    Workbench::from_window(window, cx).is_some_and(|workbench| {
+                                        workbench.read(cx).nodes().contains(target)
+                                    })
+                                }) else {
+                                    shell.node_connection.notice =
+                                        Some(notice("节点已从工作台移除。"));
+                                    cx.notify();
+                                    return;
+                                };
+                                if target.entity_id() == cx.entity_id() {
+                                    shell.install_reconnected_node(snapshot, node, cx);
+                                } else {
+                                    target.update(cx, |target, cx| {
+                                        target.install_reconnected_node(snapshot, node, cx)
+                                    });
+                                }
+                                shell.finish_node_connection(
+                                    None,
+                                    notice("节点已重新连接。"),
+                                    window,
+                                    cx,
+                                );
+                                return;
+                            }
                             let id = snapshot.node_id.clone();
                             if shell.is_current_node(&address, id.as_deref()) {
+                                if using_authorization
+                                    && shell.node.as_ref().is_some_and(|node| !node.is_local())
+                                {
+                                    shell.install_reconnected_node(snapshot, node, cx);
+                                }
                                 shell.finish_node_connection(
                                     None,
                                     notice("此节点已连接。"),
@@ -540,6 +630,17 @@ impl Shell {
                             if let Some(target) =
                                 find_open_node(&address, id.as_deref(), window, cx)
                             {
+                                if using_authorization
+                                    && target
+                                        .read(cx)
+                                        .node
+                                        .as_ref()
+                                        .is_some_and(|node| !node.is_local())
+                                {
+                                    target.update(cx, |target, cx| {
+                                        target.install_reconnected_node(snapshot, node, cx)
+                                    });
+                                }
                                 shell.finish_node_connection(
                                     Some(target),
                                     notice("此节点已连接。"),
@@ -613,6 +714,24 @@ impl Shell {
                 });
             });
         }));
+        cx.notify();
+    }
+
+    fn install_reconnected_node(
+        &mut self,
+        snapshot: crate::data::Snapshot,
+        node: Node,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_node_catalog_refresh();
+        self.node = Some(node);
+        if self.snapshot.node_id.is_some() && self.snapshot.node_id == snapshot.node_id {
+            self.snapshot.node = snapshot.node;
+        }
+        self.start_remote_health(cx);
+        self.start_session_catalog(cx);
+        self.rebind_session(cx);
+        self.refresh_node_catalog(cx);
         cx.notify();
     }
 
@@ -692,79 +811,82 @@ impl Shell {
                 } else {
                     self.tr("显示", "Show")
                 };
-                body.child(self.node_connection_field(
-                    self.tr("节点地址", "Node address"),
-                    self.search_input_element(cx),
-                ))
-                .child(
-                    self.node_connection_field(
-                        self.tr("节点密码", "Node password"),
-                        div()
-                            .flex()
-                            .items_center()
-                            .flex_1()
-                            .min_w_0()
-                            .child(self.node_credential_input(cx))
-                            .child(
-                                self.button("node-credential-visibility", visibility)
-                                    .tab_index(0)
-                                    .focus(|button| button.bg(palette.hover))
-                                    .on_click(cx.listener(|shell, _, _, cx| {
-                                        shell.node_connection.reveal_credential =
-                                            !shell.node_connection.reveal_credential;
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
-                )
-                .when_some(form.verification_code.as_ref(), |body, input| {
-                    body.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(self.text(
-                                self.tr("动态验证码", "Verification code"),
-                                14.0,
-                                palette.text,
-                            ))
-                            .child(Input::new(input)),
-                    )
-                })
-                .when(credentials::SUPPORTED, |body| {
-                    body.child(
-                        div().flex().child(
-                            self.button("node-credential-remember", "")
-                                .gap_2()
-                                .px_0()
-                                .tab_index(0)
-                                .focus(|button| button.bg(palette.hover))
+                let address = match &form.reconnect {
+                    Some(target) => self
+                        .text(target.address.clone(), 13.0, palette.muted)
+                        .into_any_element(),
+                    None => self.search_input_element(cx).into_any_element(),
+                };
+                body.child(self.node_connection_field(self.tr("节点地址", "Node address"), address))
+                    .child(
+                        self.node_connection_field(
+                            self.tr("节点密码", "Node password"),
+                            div()
+                                .flex()
+                                .items_center()
+                                .flex_1()
+                                .min_w_0()
+                                .child(self.node_credential_input(cx))
                                 .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .size(px(16.0))
-                                        .rounded(px(4.0))
-                                        .border_1()
-                                        .border_color(palette.strong_line)
-                                        .when(form.remember_credential, |check| {
-                                            check
-                                                .bg(palette.text)
-                                                .child(icon("check", 12.0, palette.bg))
-                                        }),
-                                )
-                                .child(self.text(
-                                    self.tr("记住密码", "Remember password"),
-                                    13.0,
-                                    palette.text,
-                                ))
-                                .on_click(cx.listener(|shell, _, window, cx| {
-                                    shell.toggle_remember_credential(window, cx);
-                                })),
+                                    self.button("node-credential-visibility", visibility)
+                                        .tab_index(0)
+                                        .focus(|button| button.bg(palette.hover))
+                                        .on_click(cx.listener(|shell, _, _, cx| {
+                                            shell.node_connection.reveal_credential =
+                                                !shell.node_connection.reveal_credential;
+                                            cx.notify();
+                                        })),
+                                ),
                         ),
                     )
-                })
+                    .when_some(form.verification_code.as_ref(), |body, input| {
+                        body.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(self.text(
+                                    self.tr("动态验证码", "Verification code"),
+                                    14.0,
+                                    palette.text,
+                                ))
+                                .child(Input::new(input)),
+                        )
+                    })
+                    .when(credentials::SUPPORTED, |body| {
+                        body.child(
+                            div().flex().child(
+                                self.button("node-credential-remember", "")
+                                    .gap_2()
+                                    .px_0()
+                                    .tab_index(0)
+                                    .focus(|button| button.bg(palette.hover))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .size(px(16.0))
+                                            .rounded(px(4.0))
+                                            .border_1()
+                                            .border_color(palette.strong_line)
+                                            .when(form.remember_credential, |check| {
+                                                check
+                                                    .bg(palette.text)
+                                                    .child(icon("check", 12.0, palette.bg))
+                                            }),
+                                    )
+                                    .child(self.text(
+                                        self.tr("记住密码", "Remember password"),
+                                        13.0,
+                                        palette.text,
+                                    ))
+                                    .on_click(cx.listener(|shell, _, window, cx| {
+                                        shell.toggle_remember_credential(window, cx);
+                                    })),
+                            ),
+                        )
+                    })
             })
             .when(busy, |body| {
                 let status = if form.scanning {

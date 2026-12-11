@@ -78,6 +78,56 @@ impl Workbench {
         }
     }
 
+    pub(super) fn disconnect(target: Entity<Shell>, window: &Window, cx: &mut App) {
+        window.defer(cx, move |window, cx| {
+            let Some(workbench) = Self::from_window(window, cx) else {
+                return;
+            };
+            if !target
+                .read(cx)
+                .node
+                .as_ref()
+                .is_some_and(|node| !node.is_local())
+            {
+                return;
+            }
+            target.update(cx, |shell, cx| {
+                let executor = cx.background_executor().clone();
+                shell.persist_drafts(&executor);
+                shell.save_reading_state(&executor);
+            });
+            if workbench.read(cx).active == target {
+                let nodes = workbench.read(cx).nodes();
+                let next = nodes
+                    .iter()
+                    .find(|view| {
+                        *view != &target && view.read(cx).snapshot.node == "rpi-work://local"
+                    })
+                    .or_else(|| nodes.iter().find(|view| *view != &target))
+                    .cloned();
+                if let Some(next) = next {
+                    Self::activate(&next, window, cx);
+                } else {
+                    let replacement = cx.new(|cx| {
+                        Shell::new(
+                            crate::data::Snapshot::disconnected(),
+                            None,
+                            window.appearance(),
+                            cx,
+                        )
+                    });
+                    crate::prepare_node_view(&replacement, window, cx, false);
+                    Self::replace(target, replacement, window, cx);
+                    return;
+                }
+            }
+            workbench.update(cx, |workbench, cx| {
+                workbench.nodes.retain(|view| *view != target);
+                App::notify(cx, workbench.active.entity_id());
+            });
+        });
+    }
+
     pub(crate) fn activate(target: &Entity<Shell>, window: &mut Window, cx: &mut App) -> bool {
         let Some(workbench) = Self::from_window(window, cx) else {
             return false;

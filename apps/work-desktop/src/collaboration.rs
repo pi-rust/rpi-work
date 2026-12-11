@@ -1,6 +1,6 @@
 //! The connected node and credential-free nearby discovery.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use gpui::{
     Animation, AnimationExt, App, ClipboardItem, Context, CursorStyle, Div, Entity, EntityId,
@@ -18,7 +18,8 @@ use work_host::setup::WebExtension;
 #[derive(Default)]
 pub(super) struct Panel {
     connections: Option<ConnectionList>,
-    pub(super) remote_online: bool,
+    remote_health: RemoteHealth,
+    health_requested: Arc<tokio::sync::Notify>,
     health_poll: Option<Task<()>>,
     discovery: Option<Task<()>>,
     relay_pending: Option<Task<()>>,
@@ -52,6 +53,22 @@ pub(super) struct Panel {
     enrollment_code: Option<Entity<InputState>>,
     login_code_task: Option<Task<()>>,
     enrollment_expiry: Option<Task<()>>,
+}
+
+#[derive(Default)]
+struct RemoteHealth {
+    online: bool,
+    revision: u64,
+}
+
+impl RemoteHealth {
+    fn observe(&mut self, online: bool, expected: u64) -> bool {
+        if self.revision != expected {
+            return false;
+        }
+        self.revision = self.revision.wrapping_add(1);
+        std::mem::replace(&mut self.online, online) != online
+    }
 }
 
 struct AuthenticatorSetup {
@@ -177,7 +194,7 @@ pub(super) fn other_nodes(window: &Window, current: Option<EntityId>, cx: &App) 
             Some(OpenNode {
                 view: view.clone(),
                 local,
-                online: shell.collaboration.remote_online,
+                online: shell.remote_online(),
                 address: shell.collaboration_address(),
                 identity: shell.collaboration_identity().map(str::to_owned),
             })
@@ -211,30 +228,82 @@ impl Shell {
         if self.node.as_ref().is_none_or(Node::is_local) {
             return;
         }
-        self.collaboration.remote_online = true;
+        self.collaboration.health_requested = Arc::default();
+        self.observe_remote_health(true, self.remote_health_revision(), cx);
         let background = cx.background_executor().clone();
+        let requested = Arc::clone(&self.collaboration.health_requested);
         self.collaboration.health_poll = Some(cx.spawn(async move |this, cx| {
             loop {
-                background.timer(Duration::from_secs(10)).await;
-                let Ok(Some(read)) = this.update(cx, |shell, _| {
-                    shell.node.as_ref().map(Node::read_remote_health)
+                let Ok(interval) = this.read_with(cx, |shell, _| {
+                    let seconds = match (shell.remote_online(), shell.frame.as_ref()) {
+                        (false, _) => 2,
+                        (true, Some(frame))
+                            if frame.projection.connection
+                                == work_core::ConnectionState::Online =>
+                        {
+                            10
+                        }
+                        (true, _) => 4,
+                    };
+                    Duration::from_secs(seconds)
+                }) else {
+                    break;
+                };
+                futures_util::future::select(
+                    background.timer(interval),
+                    Box::pin(requested.notified()),
+                )
+                .await;
+                let Ok(Some((read, revision))) = this.update(cx, |shell, _| {
+                    let node = shell.node.as_ref().filter(|node| !node.is_local())?;
+                    Some((node.read_remote_health(), shell.remote_health_revision()))
                 }) else {
                     break;
                 };
                 let abort = AbortRead(read.abort_handle());
                 let online = read.await.unwrap_or(false);
                 drop(abort);
-                let result = this.update(cx, |shell, cx| {
-                    if shell.collaboration.remote_online != online {
-                        shell.collaboration.remote_online = online;
-                        cx.notify();
-                    }
-                });
-                if result.is_err() {
+                if this
+                    .update(cx, |shell, cx| {
+                        shell.observe_remote_health(online, revision, cx)
+                    })
+                    .is_err()
+                {
                     break;
                 }
             }
         }));
+    }
+
+    pub(super) fn remote_online(&self) -> bool {
+        self.collaboration.remote_health.online
+    }
+
+    pub(super) fn remote_health_revision(&self) -> u64 {
+        self.collaboration.remote_health.revision
+    }
+
+    pub(super) fn observe_remote_health(
+        &mut self,
+        online: bool,
+        revision: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if self.node.as_ref().is_some_and(|node| !node.is_local())
+            && self.collaboration.remote_health.observe(online, revision)
+        {
+            if !online {
+                // Pull a probe forward if the watcher was sleeping at its online interval.
+                self.request_remote_health();
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn request_remote_health(&self) {
+        if self.node.as_ref().is_some_and(|node| !node.is_local()) {
+            self.collaboration.health_requested.notify_one();
+        }
     }
 
     pub(super) fn remote_health_label(&self, online: bool) -> &'static str {
@@ -2134,10 +2203,10 @@ impl Shell {
     fn current_node_card(&self, nodes: Vec<OpenNode>, cx: &Context<Self>) -> Div {
         let palette = self.palette;
         let local = self.node.as_ref().is_some_and(Node::is_local);
-        let title = match &self.node {
-            Some(_) if local => self.tr("这台电脑", "This Computer"),
-            Some(_) => self.tr("远程节点", "Remote Node"),
-            None => self.tr("未连接", "Disconnected"),
+        let title = if self.node.is_some() {
+            self.navigation_node_label()
+        } else {
+            self.tr("未连接", "Disconnected").into()
         };
         div()
             .flex()
@@ -2156,7 +2225,7 @@ impl Shell {
                     .gap_2()
                     .child(self.navigation_tooltip(
                         self.navigation_node_icon(18.0).id("current-node-status"),
-                        self.navigation_node_status_tooltip(title),
+                        self.navigation_node_status_tooltip(&title),
                     ))
                     .child(self.text(title, 14.0, palette.text)),
             )
@@ -2196,19 +2265,16 @@ impl Shell {
                                     )
                                     .into_any_element()
                                 })
-                                .child(div().flex_1().min_w_0().child(if node.local {
+                                .child(
                                     self.text(
-                                        self.tr("这台电脑", "This Computer"),
+                                        self.navigation_label_for(target.read(cx)),
                                         13.0,
                                         palette.text,
                                     )
-                                } else {
-                                    self.node_address(
-                                        node.address
-                                            .as_deref()
-                                            .unwrap_or(self.tr("远程节点", "Remote Node")),
-                                    )
-                                }))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate(),
+                                )
                                 .child(
                                     self.collaboration_button(
                                         ("switch-node", index),
@@ -2925,9 +2991,22 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::{
-        AuthenticatorField, AuthenticatorSetup, app_authorization_target, matches_node,
-        web_trusted_hosts,
+        AuthenticatorField, AuthenticatorSetup, RemoteHealth, app_authorization_target,
+        matches_node, web_trusted_hosts,
     };
+
+    #[test]
+    fn stale_health_probe_cannot_override_new_connection_evidence() {
+        let mut health = RemoteHealth::default();
+        assert!(health.observe(true, 0));
+        assert!(!health.observe(true, 1));
+        assert!(!health.observe(false, 1));
+        assert!(health.online);
+        assert!(health.observe(false, 2));
+        assert!(!health.observe(true, 2));
+        assert!(!health.online);
+        assert!(health.observe(true, 3));
+    }
 
     #[test]
     fn manual_authenticator_setup_accepts_standard_and_older_uris() {

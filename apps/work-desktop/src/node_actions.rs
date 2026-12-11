@@ -1,0 +1,387 @@
+//! Shortcuts for the nodes shown in the project sidebar.
+
+use gpui::{
+    ClipboardItem, Context, Corner, Div, Entity, FocusHandle, PromptButton, PromptLevel, Task,
+    Window, div, prelude::*,
+};
+use gpui_component::{
+    Sizable,
+    button::{Button, ButtonVariants},
+    input::{Input, InputEvent, InputState},
+    menu::{DropdownMenu, PopupMenuItem},
+};
+
+use super::{Shell, workbench::Workbench};
+use crate::data::{AbortRead, ProjectItem};
+
+#[derive(Default)]
+pub(super) struct Panel {
+    name: Option<NameDialog>,
+    refresh: Option<Task<()>>,
+    pub(super) project_revision: u64,
+}
+
+struct NameDialog {
+    key: String,
+    input: Entity<InputState>,
+    focus: FocusHandle,
+    error: bool,
+}
+
+impl Shell {
+    pub(super) fn sidebar_node_menu(
+        &self,
+        view: Entity<Self>,
+        target: &Self,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let local = target
+            .node
+            .as_ref()
+            .is_some_and(crate::data::Node::is_local);
+        let connected = target.node.is_some();
+        let owner = cx.weak_entity();
+        let settings = [
+            (
+                self.tr("节点信息", "Node Information"),
+                Self::open_collaboration_settings as super::workbench_search::Execute,
+            ),
+            (
+                self.tr("模型设置", "Model Settings"),
+                Self::open_provider_settings,
+            ),
+            (
+                self.tr("资源管理", "Manage Resources"),
+                Self::open_resource_catalog_settings,
+            ),
+        ];
+        let sharing = self.tr("本机共享设置", "Local Sharing Settings");
+        let refresh = self.tr("刷新项目与会话", "Refresh Projects and Conversations");
+        let copy = self.tr("复制节点地址", "Copy Node Address");
+        let rename = self.tr("编辑显示名称", "Edit Display Name");
+        let reconnect = self.tr("重新连接", "Reconnect");
+        let disconnect = self.tr("断开连接", "Disconnect");
+        Button::new(("node-actions", view.entity_id()))
+            .label("⋯")
+            .ghost()
+            .xsmall()
+            .compact()
+            .tooltip(self.tr("节点操作", "Node Actions"))
+            .tab_stop(self.navigation_keyboard_enabled())
+            .dropdown_menu_with_anchor(Corner::TopRight, move |mut menu, _, _| {
+                for (label, action) in settings.into_iter().chain(local.then_some((
+                    sharing,
+                    Self::open_local_sharing_settings as super::workbench_search::Execute,
+                ))) {
+                    let view = view.clone();
+                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        Workbench::switch_to(view.clone(), window, cx, action);
+                    }));
+                }
+                let target = view.clone();
+                menu = menu.separator().item(
+                    PopupMenuItem::new(refresh)
+                        .disabled(!connected)
+                        .on_click(move |_, _, cx| {
+                            target.update(cx, Self::refresh_node_catalog);
+                        }),
+                );
+                let target = view.clone();
+                menu =
+                    menu.item(PopupMenuItem::new(copy).disabled(!connected).on_click(
+                        move |_, _, cx| target.update(cx, Self::copy_sidebar_node_address),
+                    ));
+                let target = view.clone();
+                let source = owner.clone();
+                menu = menu.item(PopupMenuItem::new(rename).on_click(move |_, window, cx| {
+                    let key = target.read(cx).navigation_node_key();
+                    let _ = source.update(cx, |shell, cx| shell.edit_node_name(key, window, cx));
+                }));
+                if !local && connected {
+                    let target = view.clone();
+                    let source = owner.clone();
+                    menu = menu.item(PopupMenuItem::new(reconnect).on_click(
+                        move |_, window, cx| {
+                            let _ = source.update(cx, |shell, cx| {
+                                shell.open_node_reconnect(target.clone(), window, cx)
+                            });
+                        },
+                    ));
+                    let target = view.clone();
+                    let source = owner.clone();
+                    menu = menu.item(PopupMenuItem::new(disconnect).on_click(
+                        move |_, window, cx| {
+                            let _ = source.update(cx, |shell, cx| {
+                                shell.confirm_node_disconnect(target.clone(), window, cx)
+                            });
+                        },
+                    ));
+                }
+                menu
+            })
+    }
+
+    pub(super) fn sidebar_node_reconnect(
+        &self,
+        target: Entity<Self>,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        self.navigation_tooltip(
+            self.navigation_control(self.icon_button("node-reconnect", "refresh-cw", 24.0), true),
+            self.tr("重新连接", "Reconnect"),
+        )
+        .on_click(cx.listener(move |shell, _, window, cx| {
+            shell.open_node_reconnect(target.clone(), window, cx)
+        }))
+    }
+
+    fn copy_sidebar_node_address(&mut self, cx: &mut Context<Self>) {
+        let Some(node) = self.node.as_ref() else {
+            return;
+        };
+        if node.is_local() {
+            let read = node.local_sharing(None);
+            cx.spawn(async move |this, cx| {
+                let address = read.await.ok().and_then(|(sharing, error)| {
+                    (error.is_none() && sharing.listening && sharing.enabled)
+                        .then(|| {
+                            work_viewmodel::connection::normalize_address(&sharing.public_url, true)
+                                .ok()
+                        })
+                        .flatten()
+                });
+                let _ = this.update(cx, |shell, cx| shell.finish_copy_node_address(address, cx));
+            })
+            .detach();
+        } else {
+            self.finish_copy_node_address(self.collaboration_address(), cx);
+        }
+    }
+
+    fn finish_copy_node_address(&mut self, address: Option<String>, cx: &mut Context<Self>) {
+        let message = if let Some(address) = address {
+            cx.write_to_clipboard(ClipboardItem::new_string(address));
+            self.tr("已复制节点地址。", "Node address copied.")
+        } else {
+            self.tr(
+                "请先在工作协同中开启节点共享。",
+                "Enable node sharing in Collaboration first.",
+            )
+        };
+        self.show_workbench_notice(message, std::time::Duration::from_secs(4), cx);
+    }
+
+    fn confirm_node_disconnect(
+        &self,
+        target: Entity<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            self.tr("断开此节点？", "Disconnect This Node?"),
+            Some(self.tr(
+                "节点上运行的任务会继续。",
+                "Tasks on the node will continue running.",
+            )),
+            &[
+                PromptButton::ok(self.tr("断开连接", "Disconnect")),
+                PromptButton::cancel(self.tr("取消", "Cancel")),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |_, cx| {
+            if answer.await == Ok(0) {
+                let _ = cx.update(|window, cx| Workbench::disconnect(target, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn edit_node_name(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.prepare_add_dialog(window);
+        let previous = self
+            .preferences
+            .navigation
+            .node_names
+            .get(&key)
+            .cloned()
+            .unwrap_or_default();
+        let placeholder = self.tr(
+            "留空以恢复默认名称",
+            "Leave blank to restore the default name",
+        );
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        input.update(cx, |input, cx| {
+            input.set_value(previous, window, cx);
+            input.focus(window, cx);
+        });
+        cx.subscribe_in(&input, window, |shell, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { secondary: false }) {
+                shell.save_node_name(window, cx);
+            }
+        })
+        .detach();
+        self.node_actions.name = Some(NameDialog {
+            key,
+            input,
+            focus: cx.focus_handle(),
+            error: false,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn node_name_dialog_open(&self) -> bool {
+        self.node_actions.name.is_some()
+    }
+
+    pub(super) fn close_node_name(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.node_actions.name.take().is_none() {
+            return false;
+        }
+        self.focus_composer(window);
+        cx.notify();
+        true
+    }
+
+    fn save_node_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = &mut self.node_actions.name else {
+            return;
+        };
+        let value = dialog.input.read(cx).value();
+        let name = value.trim();
+        if name.chars().count() > 50 || name.chars().any(char::is_control) {
+            dialog.error = true;
+            cx.notify();
+            return;
+        }
+        if name.is_empty() {
+            self.preferences.navigation.node_names.remove(&dialog.key);
+        } else {
+            self.preferences
+                .navigation
+                .node_names
+                .insert(dialog.key.clone(), name.into());
+        }
+        self.save_device_preferences();
+        self.close_node_name(window, cx);
+    }
+
+    pub(super) fn node_name_dialog(&self, cx: &Context<Self>) -> Option<Div> {
+        let dialog = self.node_actions.name.as_ref()?;
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(Input::new(&dialog.input))
+            .when(dialog.error, |row| {
+                row.child(self.text(
+                    self.tr(
+                        "名称最多 50 字，且不能包含控制字符。",
+                        "Use up to 50 characters with no control characters.",
+                    ),
+                    12.0,
+                    self.palette.danger,
+                ))
+            })
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        self.dialog_button(
+                            "cancel-node-name",
+                            self.tr("取消", "Cancel"),
+                            true,
+                            false,
+                        )
+                        .tab_index(0)
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.close_node_name(window, cx);
+                        })),
+                    )
+                    .child(
+                        self.dialog_button("save-node-name", self.tr("保存", "Save"), true, true)
+                            .tab_index(0)
+                            .on_click(
+                                cx.listener(|shell, _, window, cx| {
+                                    shell.save_node_name(window, cx)
+                                }),
+                            ),
+                    ),
+            );
+        Some(self.add_dialog(
+            "node-name-dialog",
+            self.tr("编辑显示名称", "Edit Display Name"),
+            &dialog.focus,
+            content,
+        ))
+    }
+
+    pub(super) fn cancel_node_catalog_refresh(&mut self) {
+        self.node_actions.refresh = None;
+    }
+
+    pub(super) fn refresh_node_catalog(&mut self, cx: &mut Context<Self>) {
+        if self.node_actions.refresh.is_some() {
+            return;
+        }
+        let Some(node) = &self.node else { return };
+        let revision = self.node_actions.project_revision;
+        let read = node.read_install_projects(node.resource_client());
+        let abort = AbortRead(read.abort_handle());
+        self.node_actions.refresh = Some(cx.spawn(async move |this, cx| {
+            let result = read.await;
+            drop(abort);
+            let _ = this.update(cx, |shell, cx| {
+                shell.node_actions.refresh = None;
+                match result {
+                    Ok(Ok(projects)) if shell.node_actions.project_revision == revision => shell
+                        .merge_node_projects(
+                            projects.into_iter().map(ProjectItem::from).collect(),
+                            cx,
+                        ),
+                    Ok(Ok(_)) => shell.refresh_node_catalog(cx),
+                    _ => shell.show_workbench_notice(
+                        shell.tr("无法刷新节点项目。", "Could not refresh node projects."),
+                        std::time::Duration::from_secs(4),
+                        cx,
+                    ),
+                }
+                shell.request_session_catalog_refresh();
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(super) fn merge_node_projects(
+        &mut self,
+        projects: Vec<ProjectItem>,
+        cx: &mut Context<Self>,
+    ) {
+        let removed: Vec<_> = self
+            .snapshot
+            .registered_projects()
+            .filter(|(_, existing)| !projects.iter().any(|project| project.id == existing.id))
+            .map(|(index, project)| (index, project.id.clone()))
+            .collect();
+        let selected_changed = self
+            .project
+            .and_then(|index| self.snapshot.projects.get(index))
+            .is_some_and(|existing| {
+                projects
+                    .iter()
+                    .any(|project| project.id == existing.id && project.path != existing.path)
+            });
+        for project in projects {
+            self.upsert_project(project);
+        }
+        for (index, id) in removed {
+            self.apply_project_removal(index, &id, cx);
+        }
+        if selected_changed {
+            self.reset_project_files(cx);
+        }
+    }
+}

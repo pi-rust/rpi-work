@@ -1,11 +1,11 @@
-//! Search the current workspace catalog and open workbench actions.
+//! Search connected workspace catalogs and open workbench actions.
 
 use gpui::{
-    App, Context, FocusHandle, FontWeight, KeyBinding, MouseButton, ScrollHandle, Window, div,
-    point, prelude::*, px,
+    App, Context, EntityId, FocusHandle, FontWeight, KeyBinding, MouseButton, ScrollHandle, Window,
+    div, point, prelude::*, px,
 };
 
-use super::{Shell, project_files::Tab};
+use super::{Shell, project_files::Tab, workbench::Workbench};
 use crate::icons::icon;
 
 const SEARCH_CONTEXT: &str = "WorkrPiWorkbenchSearch";
@@ -31,13 +31,13 @@ impl Panel {
 
 #[derive(Clone, Copy)]
 enum Target {
-    Session(usize),
-    Project(usize),
+    Session(EntityId, usize),
+    Project(EntityId, usize),
     Command(&'static Command),
 }
 
 type Labels = (&'static str, &'static str);
-type Execute = fn(&mut Shell, &mut Window, &mut Context<Shell>);
+pub(super) type Execute = fn(&mut Shell, &mut Window, &mut Context<Shell>);
 
 pub(super) struct Command {
     pub(super) id: &'static str,
@@ -214,10 +214,10 @@ fn command_ids_and_shortcuts_are_unique() {
     }
 }
 
-struct ResultRow<'a> {
+struct ResultRow {
     target: Target,
-    title: &'a str,
-    detail: &'a str,
+    title: String,
+    detail: String,
     glyph: &'static str,
 }
 
@@ -273,7 +273,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn workbench_search_results(&self, window: &Window) -> Vec<ResultRow<'_>> {
+    fn workbench_search_results(&self, window: &Window, cx: &Context<Self>) -> Vec<ResultRow> {
         let text = self.search.buffer.text.trim();
         let query = text
             .strip_prefix('>')
@@ -287,51 +287,79 @@ impl Shell {
         };
         let mut results = Vec::new();
         if !text.starts_with('>') {
-            let mut sessions: Vec<_> = self
-                .snapshot
-                .sessions
-                .iter()
-                .enumerate()
-                .filter(|(_, session)| session.visible())
-                .collect();
-            sessions.sort_by_key(|(_, session)| std::cmp::Reverse(session.updated_at));
-            results.extend(sessions.into_iter().filter_map(|(index, session)| {
-                let project = self
+            let workbench = Workbench::from_window(window, cx);
+            let mut workspaces = vec![(cx.entity_id(), self)];
+            if let Some(workbench) = &workbench {
+                workspaces.extend(
+                    workbench
+                        .read(cx)
+                        .nodes()
+                        .iter()
+                        .filter(|view| view.entity_id() != cx.entity_id())
+                        .map(|view| (view.entity_id(), view.read(cx))),
+                );
+            }
+            let mut sessions = Vec::new();
+            let mut projects = Vec::new();
+            for (owner, workspace) in workspaces {
+                let node = self.navigation_label_for(workspace);
+                for (index, session) in workspace
                     .snapshot
-                    .projects
+                    .sessions
                     .iter()
-                    .find(|project| project.id == session.project_id);
-                let title = self.session_title(session);
-                let detail = project.map_or("", |project| project.name.as_str());
-                matches(title, detail).then_some(ResultRow {
-                    target: Target::Session(index),
-                    title,
-                    detail,
-                    glyph: "message-circle",
-                })
-            }));
-            results.extend(
-                self.snapshot
-                    .registered_projects()
-                    .filter(|(_, project)| matches(&project.name, ""))
-                    .map(|(index, project)| ResultRow {
-                        target: Target::Project(index),
-                        title: &project.name,
-                        detail: self.tr("项目", "Project"),
-                        glyph: "folder",
-                    }),
-            );
+                    .enumerate()
+                    .filter(|(_, session)| session.visible())
+                {
+                    let title = workspace.session_title(session);
+                    let detail = workspace
+                        .snapshot
+                        .projects
+                        .iter()
+                        .find(|project| project.id == session.project_id)
+                        .map_or_else(
+                            || node.clone(),
+                            |project| format!("{node} · {}", project.name),
+                        );
+                    if matches(title, &detail) {
+                        sessions.push((
+                            session.updated_at,
+                            ResultRow {
+                                target: Target::Session(owner, index),
+                                title: title.into(),
+                                detail,
+                                glyph: "message-circle",
+                            },
+                        ));
+                    }
+                }
+                projects.extend(
+                    workspace
+                        .snapshot
+                        .registered_projects()
+                        .filter(|(_, project)| matches(&project.name, &node))
+                        .map(|(index, project)| ResultRow {
+                            target: Target::Project(owner, index),
+                            title: project.name.clone(),
+                            detail: node.clone(),
+                            glyph: "folder",
+                        }),
+                );
+            }
+            sessions.sort_by_key(|(updated, _)| std::cmp::Reverse(*updated));
+            results.extend(sessions.into_iter().map(|(_, row)| row));
+            results.extend(projects);
         }
         results.extend(COMMANDS.iter().filter_map(|command| {
             let (glyph, aliases) = command.search?;
             let title = self.tr(command.label.0, command.label.1);
-            (command.available(self, window) && matches(title, self.tr(aliases.0, aliases.1)))
-                .then_some(ResultRow {
+            (command.available(self, window) && matches(title, self.tr(aliases.0, aliases.1))).then(
+                || ResultRow {
                     target: Target::Command(command),
-                    title,
-                    detail: self.tr("操作", "Action"),
+                    title: title.into(),
+                    detail: self.tr("操作", "Action").into(),
                     glyph,
-                })
+                },
+            )
         }));
         results
     }
@@ -371,7 +399,7 @@ impl Shell {
         } else if self.workbench_search.open
             && self.search.buffer.is_committed()
             && let Some(target) = self
-                .workbench_search_results(window)
+                .workbench_search_results(window, cx)
                 .first()
                 .map(|row| row.target)
         {
@@ -393,27 +421,55 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(target, Target::Session(index) if self.snapshot.sessions.get(index).is_none_or(|session| !session.visible()))
-        {
-            return;
-        }
         if matches!(target, Target::Command(command) if !command.available(self, window)) {
             return;
         }
         self.close_workbench_search(window, cx);
         window.prevent_default();
-        match target {
-            Target::Session(index) => {
-                self.dismiss_drawer(window);
-                if self.session != Some(index) {
-                    self.select_session(index, cx);
+        let owner = match target {
+            Target::Command(command) => {
+                (command.execute)(self, window, cx);
+                return;
+            }
+            Target::Session(owner, _) | Target::Project(owner, _) => owner,
+        };
+        let open = move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+            shell.dismiss_drawer(window);
+            match target {
+                Target::Session(_, index)
+                    if shell
+                        .snapshot
+                        .sessions
+                        .get(index)
+                        .is_some_and(crate::data::SessionItem::visible) =>
+                {
+                    if shell.session != Some(index) {
+                        shell.select_session(index, cx);
+                    }
                 }
+                Target::Project(_, index)
+                    if shell
+                        .snapshot
+                        .projects
+                        .get(index)
+                        .is_some_and(|project| !project.removed) =>
+                {
+                    shell.open_project_welcome(index, window, cx);
+                }
+                _ => {}
             }
-            Target::Project(index) => {
-                self.dismiss_drawer(window);
-                self.open_project_welcome(index, window, cx);
-            }
-            Target::Command(command) => (command.execute)(self, window, cx),
+        };
+        if owner == cx.entity_id() {
+            open(self, window, cx);
+        } else if let Some(workbench) = Workbench::from_window(window, cx)
+            && let Some(view) = workbench
+                .read(cx)
+                .nodes()
+                .iter()
+                .find(|view| view.entity_id() == owner)
+                .cloned()
+        {
+            Workbench::switch_to(view, window, cx, open);
         }
     }
 
@@ -444,7 +500,7 @@ impl Shell {
     ) -> impl IntoElement {
         let palette = self.palette;
         let mut result_focus = std::mem::take(&mut self.workbench_search.result_focus);
-        let results = self.workbench_search_results(window);
+        let results = self.workbench_search_results(window, cx);
         result_focus.resize_with(results.len(), || cx.focus_handle());
         let rows: Vec<_> = results
             .into_iter()
@@ -465,15 +521,15 @@ impl Shell {
                     .justify_start()
                     .child(icon(row.glyph, 15.0, palette.muted))
                     .child(
-                        self.text(row.title.to_owned(), 14.0, palette.text)
+                        self.text(row.title, 14.0, palette.text)
                             .flex_1()
                             .min_w_0()
                             .truncate(),
                     )
                     .when(!row.detail.is_empty(), |button| {
                         button.child(
-                            self.text(row.detail.to_owned(), 12.0, palette.muted)
-                                .max_w(px(120.0))
+                            self.text(row.detail, 12.0, palette.muted)
+                                .max_w(px(215.0))
                                 .truncate(),
                         )
                     })

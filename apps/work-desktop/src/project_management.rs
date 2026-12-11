@@ -542,12 +542,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn apply_project_registration(
-        &mut self,
-        project: Project,
-        follow: bool,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(super) fn upsert_project(&mut self, project: crate::data::ProjectItem) -> usize {
         let index = self
             .snapshot
             .projects
@@ -562,10 +557,21 @@ impl Shell {
                     }
                 }
             }
-            *item = project.into();
+            *item = project;
         } else {
-            self.snapshot.projects.push(project.into());
+            self.snapshot.projects.push(project);
         }
+        self.node_actions.project_revision = self.node_actions.project_revision.wrapping_add(1);
+        index
+    }
+
+    fn apply_project_registration(
+        &mut self,
+        project: Project,
+        follow: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let index = self.upsert_project(project.into());
         let follow = follow && self.project_registration_blocker().is_none();
         if follow {
             self.reveal_project_navigation(index);
@@ -689,7 +695,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn apply_project_removal(&mut self, index: usize, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn apply_project_removal(&mut self, index: usize, id: &str, cx: &mut Context<Self>) {
         if self
             .snapshot
             .projects
@@ -699,6 +705,7 @@ impl Shell {
             return;
         }
         self.snapshot.projects[index].removed = true;
+        self.node_actions.project_revision = self.node_actions.project_revision.wrapping_add(1);
         for session in &mut self.snapshot.sessions {
             if session.project_id == id {
                 session.project_removed = true;
@@ -886,6 +893,8 @@ impl Shell {
                             .find(|item| item.id == project.id)
                         {
                             item.name = project.name;
+                            shell.node_actions.project_revision =
+                                shell.node_actions.project_revision.wrapping_add(1);
                         }
                         shell.dismiss_project_form();
                         shell.project_form = Form::default();

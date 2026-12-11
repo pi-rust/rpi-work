@@ -531,6 +531,10 @@ impl Shell {
         }));
     }
 
+    pub(super) fn session_capabilities_pending(&self) -> bool {
+        self.session_management.reading_capabilities.is_some()
+    }
+
     pub(super) fn read_session_management_capabilities(&mut self, cx: &mut Context<Self>) {
         let panel = &mut self.session_management;
         if panel.capabilities.is_some() || panel.reading_capabilities.is_some() {
@@ -555,6 +559,7 @@ impl Shell {
                         panel.capability_error = Some(format!("读取节点操作能力失败：{error}"))
                     }
                 }
+                shell.complete_session_shortcut(cx);
                 cx.notify();
             });
         }));
