@@ -169,7 +169,9 @@ impl AssetSource for Icons {
             "clock" => r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>"#,
             "timer" => r#"<circle cx="12" cy="14" r="8"/><path d="M10 2h4m-2 5v7l3-2m3-5 2-2"/>"#,
             "gauge" => r#"<path d="M4.9 19a10 10 0 1 1 14.2 0ZM12 14l4-4"/>"#,
-            "smartphone" => r#"<rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/>"#,
+            "smartphone" => {
+                r#"<rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/>"#
+            }
             "arrow-right" => r#"<path d="M4 12h16m-7-7 7 7-7 7"/>"#,
             "arrow-up-right" => r#"<path d="M7 17 17 7M7 7h10v10"/>"#,
             "square" => r#"<rect x="5" y="5" width="14" height="14" rx="2"/>"#,
