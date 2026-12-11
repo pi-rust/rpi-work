@@ -1,9 +1,9 @@
 //! The node's default model and explicit reloading of saved provider settings.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{Context, Div, div, prelude::*, px};
-use work_core::api::{ProviderAction, ProviderCatalog};
+use work_core::api::{ProviderAction, ProviderCatalog, StoredCredential};
 
 use super::{ProviderSearch, Shell};
 
@@ -19,28 +19,41 @@ pub(super) enum ReloadStatus {
 }
 
 fn default_options(catalog: &ProviderCatalog) -> BTreeMap<(&str, &str), &str> {
-    let mut models: BTreeMap<_, _> = catalog
-        .available_models
-        .iter()
-        .map(|model| {
-            (
-                (model.provider.as_str(), model.id.as_str()),
-                model.id.as_str(),
-            )
-        })
-        .collect();
+    let mut models = BTreeMap::new();
+    let mut use_runtime_models = BTreeSet::new();
     for provider in &catalog.providers {
-        if let Some(definition) = &provider.definition {
-            for model in &definition.models {
-                let label = if model.name.trim().is_empty() {
-                    &model.id
-                } else {
-                    &model.name
-                };
-                models.insert((provider.id.as_str(), model.id.as_str()), label.as_str());
-            }
+        let saved_models = provider
+            .definition
+            .as_ref()
+            .map_or(&[][..], |definition| definition.models.as_slice());
+        if saved_models.is_empty()
+            && (provider.configured
+                || matches!(
+                    provider.stored_credential,
+                    StoredCredential::ApiKey | StoredCredential::OAuth
+                ))
+        {
+            use_runtime_models.insert(provider.id.as_str());
+        }
+        for model in saved_models {
+            let label = if model.name.trim().is_empty() {
+                &model.id
+            } else {
+                &model.name
+            };
+            models.insert((provider.id.as_str(), model.id.as_str()), label.as_str());
         }
     }
+    models.extend(
+        catalog
+            .available_models
+            .iter()
+            .filter(|model| use_runtime_models.contains(model.provider.as_str()))
+            .map(|model| {
+                let id = model.id.as_str();
+                ((model.provider.as_str(), id), id)
+            }),
+    );
     models
 }
 
@@ -165,11 +178,12 @@ impl Shell {
             .rounded(px(8.0))
             .child(self.provider_search(ProviderSearch::DefaultModel, cx))
             .when(matching.is_empty(), |list| {
-                list.child(self.text(
-                    self.tr("没有可选的模型。", "No matching models."),
-                    13.0,
-                    palette.muted,
-                ))
+                let message = if query.is_empty() {
+                    self.tr("没有已配置的模型。", "No configured models.")
+                } else {
+                    self.tr("没有匹配的模型。", "No matching models.")
+                };
+                list.child(self.text(message, 13.0, palette.muted))
             })
             .child(
                 div()
@@ -308,5 +322,73 @@ impl Shell {
             });
         }));
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use work_core::api::{
+        ProviderApi, ProviderDefinition, ProviderEntry, ProviderModel, ProviderModelRef,
+    };
+
+    #[test]
+    fn default_options_only_show_configured_models() {
+        let entry = |id: &str, configured, stored_credential| ProviderEntry {
+            id: id.into(),
+            definition: None,
+            configured,
+            config_key_present: false,
+            stored_credential,
+            diagnostic: None,
+        };
+        let mut local = entry("local", true, StoredCredential::None);
+        local.definition = Some(ProviderDefinition {
+            id: local.id.clone(),
+            name: "Local server".into(),
+            api: ProviderApi::OpenaiCompletions,
+            base_url: "http://localhost:11434/v1".into(),
+            models: vec![ProviderModel {
+                id: "saved-model".into(),
+                name: "Saved Model".into(),
+                reasoning: false,
+                context_window: None,
+                max_tokens: None,
+            }],
+        });
+        let catalog = ProviderCatalog {
+            revision: "test".into(),
+            providers: vec![
+                local,
+                entry("deepseek", false, StoredCredential::ApiKey),
+                entry("openai-codex", false, StoredCredential::OAuth),
+                entry("proxy", true, StoredCredential::None),
+            ],
+            defaults: None,
+            available_models: [
+                ("anthropic", "unconfigured"),
+                ("local", "saved-model"),
+                ("local", "unsaved-model"),
+                ("deepseek", "chat"),
+                ("openai-codex", "codex"),
+                ("proxy", "proxy-model"),
+            ]
+            .into_iter()
+            .map(|(provider, id)| ProviderModelRef {
+                provider: provider.into(),
+                id: id.into(),
+            })
+            .collect(),
+        };
+
+        assert_eq!(
+            default_options(&catalog),
+            BTreeMap::from([
+                (("deepseek", "chat"), "chat"),
+                (("local", "saved-model"), "Saved Model"),
+                (("openai-codex", "codex"), "codex"),
+                (("proxy", "proxy-model"), "proxy-model"),
+            ]),
+        );
     }
 }
