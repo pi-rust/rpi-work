@@ -5212,32 +5212,42 @@ impl Shell {
                         self.composer_metric(
                             id,
                             glyph,
+                            tokens(value),
                             format!("{scope} · {label} {} Token", grouped(value)),
                         )
                     }),
                 )
-                .child(self.composer_metric(
-                    "footer-cache-hit",
-                    "cache-read",
-                    format!(
-                        "{scope} · {hit} {}\n{} / {}",
-                        percent(metrics.cache_percent),
+                .child({
+                    let value = percent(metrics.cache_percent);
+                    let tooltip = format!(
+                        "{scope} · {hit} {value}\n{} / {}",
                         self.tr("缓存读取", "Cache reads"),
                         self.tr("含缓存的总输入", "Total input including cache")
-                    ),
-                ))
+                    );
+                    self.composer_metric("footer-cache-hit", "cache-read", value, tooltip)
+                })
             })
             .when(
                 self.session.is_some() && self.preferences.show_context,
                 |row| {
+                    let usage = context
+                        .percent
+                        .map_or_else(|| "—".into(), |value| format!("{value:.1}%"));
+                    let estimate = if context.estimated && context.tokens.is_some() {
+                        "≈"
+                    } else {
+                        ""
+                    };
+                    let sizes = format!(
+                        "{estimate}{} / {} ({usage})",
+                        tokens(context.tokens),
+                        tokens(context.window)
+                    );
                     let tooltip = format!(
-                        "{} {} / {} Token ({})",
+                        "{} {} / {} Token ({usage})",
                         self.current_context_label(&context),
                         grouped(context.tokens),
-                        grouped(context.window),
-                        context
-                            .percent
-                            .map_or_else(|| "—".into(), |value| format!("{value:.1}%"))
+                        grouped(context.window)
                     );
                     row.child(
                         self.navigation_tooltip(
@@ -5247,7 +5257,9 @@ impl Shell {
                                 .px(px(4.0))
                                 .tab_index(0)
                                 .focus(|button| button.bg(palette.hover))
+                                .gap_1()
                                 .child(icon("gauge", 13.0, palette.muted))
+                                .child(self.text(sizes, 11.0, palette.muted))
                                 .on_click(cx.listener(|shell, _, window, cx| {
                                     shell.open_session_context(window, cx)
                                 })),
@@ -5282,14 +5294,14 @@ impl Shell {
                 },
             )
             .when(self.session.is_some(), |row| {
-                let tooltip = self.turn_duration_metric().map_or_else(
-                    || {
-                        self.tr("暂无本轮计时记录", "No timing for this turn")
-                            .to_owned()
-                    },
-                    |(elapsed, detail)| format!("{detail} · {elapsed}"),
-                );
-                row.child(self.composer_metric("footer-turn-time", "timer", tooltip))
+                let (elapsed, detail) = self.turn_duration_metric().unwrap_or_else(|| {
+                    (
+                        "—".into(),
+                        self.tr("暂无本轮计时记录", "No timing for this turn"),
+                    )
+                });
+                let tooltip = format!("{detail} · {elapsed}");
+                row.child(self.composer_metric("footer-turn-time", "timer", elapsed, tooltip))
             })
             .child(
                 div()
@@ -5330,6 +5342,7 @@ impl Shell {
         &self,
         id: &'static str,
         glyph: &'static str,
+        value: String,
         tooltip: String,
     ) -> gpui::Stateful<Div> {
         self.navigation_tooltip(
@@ -5339,7 +5352,9 @@ impl Shell {
                 .flex()
                 .items_center()
                 .h(px(24.0))
-                .child(icon(glyph, 13.0, self.palette.muted)),
+                .gap_1()
+                .child(icon(glyph, 13.0, self.palette.muted))
+                .child(self.text(value, 11.0, self.palette.muted)),
             tooltip,
         )
     }
