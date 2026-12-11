@@ -450,7 +450,7 @@ jobs:
     if: >-
       ${{ !cancelled() && (needs.release.result == 'success' ||
           (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cdn_release_tag != '')) }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
     concurrency:
       group: rpi-work-release-cdn
@@ -469,6 +469,11 @@ jobs:
           RPI_RUSTFS_SECRET_KEY: ${{ secrets.RPI_RUSTFS_SECRET_KEY }}
           RPI_CDN_BASE_URL: ${{ secrets.RPI_CDN_BASE_URL || vars.RPI_CDN_BASE_URL || 'https://assets.bigfisharc.cn' }}
         run: |
+          # Use smaller, independently retried parts on slow cross-region links.
+          export AWS_CONFIG_FILE="$RUNNER_TEMP/workrpi-mirror-aws-config"
+          aws configure set default.s3.preferred_transfer_client classic
+          aws configure set default.s3.multipart_chunksize 5MB
+          aws configure set default.s3.max_concurrent_requests 2
           args=()
           if [[ "$GITHUB_REF_TYPE" == branch ]]; then
             args+=(--require-config)
