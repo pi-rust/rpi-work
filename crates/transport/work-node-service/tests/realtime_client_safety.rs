@@ -258,25 +258,7 @@ async fn serve(mut socket: WebSocket, peer: Arc<Peer>) {
             } => {
                 number += 1;
                 peer.reserved.lock().unwrap().push(kind);
-                let operation = OperationRef {
-                    owner_epoch: if matches!(peer.mode, Mode::WrongReceipt) {
-                        "changed-owner"
-                    } else {
-                        "expected-owner"
-                    }
-                    .into(),
-                    operation_id: format!("operation-{number}"),
-                };
-                if !frame(
-                    &mut socket,
-                    ServerFrame::Reserved {
-                        version: VERSION,
-                        request_id,
-                        operation,
-                    },
-                )
-                .await
-                {
+                if !frame(&mut socket, reserved_reply(peer.mode, request_id, number)).await {
                     break;
                 }
             }
@@ -316,6 +298,22 @@ async fn serve(mut socket: WebSocket, peer: Arc<Peer>) {
             }
             _ => break,
         }
+    }
+}
+
+fn reserved_reply(mode: Mode, request_id: String, number: usize) -> ServerFrame {
+    let owner_epoch = if matches!(mode, Mode::WrongReceipt) {
+        "changed-owner"
+    } else {
+        "expected-owner"
+    };
+    ServerFrame::Reserved {
+        version: VERSION,
+        request_id,
+        operation: OperationRef {
+            owner_epoch: owner_epoch.into(),
+            operation_id: format!("operation-{number}"),
+        },
     }
 }
 
