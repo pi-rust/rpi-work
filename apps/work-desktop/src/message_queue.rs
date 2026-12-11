@@ -1,16 +1,12 @@
 //! Follow-up delivery and queue controls for the bound session.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, Corner, Div, SharedString, Stateful, Window, div,
-    prelude::*, px,
-};
-use gpui_component::{
-    Icon, Sizable,
-    button::{Button, ButtonVariants},
-    menu::{DropdownMenu, PopupMenuItem},
+    Animation, AnimationExt, Context, Div, SharedString, Stateful, Window, div, prelude::*, px,
+    relative,
 };
 use rpi_extcore::prompt::PromptBlock;
 use serde_json::{Value, json};
@@ -28,8 +24,8 @@ use work_viewmodel::session_receipts::{
 
 use super::{
     DraftKey, Shell,
-    attachments::Attachment,
-    message_attachments,
+    attachments::{Attachment, project_attachment},
+    message_attachments::{self, ImageSwatch},
     session_action::{self, StopPlacement},
 };
 use crate::{
@@ -186,17 +182,15 @@ impl QueuedMessage {
         Some(Self { text, attachments })
     }
 
-    fn images(&self) -> impl Iterator<Item = (&str, &str)> {
+    fn images(&self) -> impl Iterator<Item = QueuePicture<'_>> {
         self.attachments
             .iter()
             .filter_map(|attachment| match &attachment.block {
-                PromptBlock::Image { mime_type, data }
-                    if message_attachments::image_format(mime_type).is_some()
-                        && !data.is_empty() =>
-                {
-                    Some((mime_type.as_str(), data.as_str()))
-                }
-                _ => None,
+                PromptBlock::Image { mime_type, data } => encoded_picture(mime_type, data),
+                PromptBlock::Text { text } => attachment
+                    .raster_project_bytes()
+                    .map(QueuePicture::Bytes)
+                    .or_else(|| staged_picture(text)),
             })
     }
 
@@ -297,21 +291,42 @@ fn queue_preview_line(text: &str) -> Option<&str> {
     text.lines().map(str::trim).find(|line| !line.is_empty())
 }
 
-fn queued_images(content: &Value) -> impl Iterator<Item = (&str, &str)> {
+#[derive(Debug, PartialEq)]
+enum QueuePicture<'a> {
+    Encoded(&'a str, &'a str),
+    Bytes(&'a Arc<[u8]>),
+    Staged(&'a str),
+}
+
+fn encoded_picture<'a>(mime: &'a str, data: &'a str) -> Option<QueuePicture<'a>> {
+    (!data.is_empty()
+        && (matches!(mime, "" | "application/octet-stream")
+            || message_attachments::image_format(mime).is_some()))
+    .then_some(QueuePicture::Encoded(mime, data))
+}
+
+fn staged_picture(text: &str) -> Option<QueuePicture<'_>> {
+    let (name, path) = project_attachment(text)?;
+    message_attachments::is_raster_filename(name).then_some(QueuePicture::Staged(path))
+}
+
+fn queued_images(content: &Value) -> impl Iterator<Item = QueuePicture<'_>> {
     content
         .as_array()
-        .into_iter()
-        .flatten()
+        .map_or(std::slice::from_ref(content), Vec::as_slice)
+        .iter()
         .filter_map(|block| {
-            if block["type"] != "image" {
+            if block["type"] == "text" {
+                return staged_picture(block["text"].as_str()?);
+            }
+            if !work_core::api::events::has_image_content(block) {
                 return None;
             }
             let mime = block["mimeType"]
                 .as_str()
-                .or_else(|| block["mediaType"].as_str())?;
-            let data = block["data"].as_str()?;
-            (message_attachments::image_format(mime).is_some() && !data.is_empty())
-                .then_some((mime, data))
+                .or_else(|| block["mediaType"].as_str())
+                .unwrap_or_default();
+            encoded_picture(mime, block["data"].as_str()?)
         })
 }
 
@@ -356,24 +371,25 @@ impl Panel {
             .find(|item| item.entry_id == id)
     }
 
-    fn entry_image(
-        &self,
+    fn entry_images<'a>(
+        &'a self,
         index: usize,
         entry: &QueueEntry,
-        ordinal: usize,
-    ) -> Option<(&str, &str)> {
+    ) -> Box<dyn Iterator<Item = QueuePicture<'a>> + 'a> {
         match entry {
-            QueueEntry::Node(id) => {
-                queued_images(node_item_content(self.node_item(id)?)?).nth(ordinal)
-            }
-            QueueEntry::Deferred(id) => self
-                .deferred
-                .get(&index)?
-                .iter()
-                .find(|entry| entry.id == *id)?
-                .message
-                .images()
-                .nth(ordinal),
+            QueueEntry::Node(id) => Box::new(
+                self.node_item(id)
+                    .and_then(node_item_content)
+                    .into_iter()
+                    .flat_map(queued_images),
+            ),
+            QueueEntry::Deferred(id) => Box::new(
+                self.deferred
+                    .get(&index)
+                    .and_then(|entries| entries.iter().find(|entry| entry.id == *id))
+                    .into_iter()
+                    .flat_map(|entry| entry.message.images()),
+            ),
         }
     }
 
@@ -1171,89 +1187,113 @@ impl Shell {
         if self.session != Some(index) {
             return;
         }
-        let Some((mime, data)) = self.queue.entry_image(index, &entry, ordinal) else {
+        let Some(image) = self.queue.entry_images(index, &entry).nth(ordinal) else {
             return;
         };
-        self.preview_encoded_image(
-            label,
-            mime.to_owned(),
-            data.to_owned(),
-            move |shell| {
-                shell.session == Some(index)
-                    && shell.queue.entry_image(index, &entry, ordinal).is_some()
-            },
-            window,
-            cx,
-        );
+        let still_present = move |shell: &Shell| {
+            shell.session == Some(index)
+                && shell
+                    .queue
+                    .entry_images(index, &entry)
+                    .nth(ordinal)
+                    .is_some()
+        };
+        match image {
+            QueuePicture::Encoded(mime, data) => self.preview_encoded_image(
+                label,
+                mime.to_owned(),
+                data.to_owned(),
+                still_present,
+                window,
+                cx,
+            ),
+            QueuePicture::Bytes(bytes) => {
+                let bytes = Arc::clone(bytes);
+                self.preview_raster_image(
+                    label,
+                    move || message_attachments::raster_bytes(&bytes),
+                    still_present,
+                    window,
+                    cx,
+                );
+            }
+            QueuePicture::Staged(path) => {
+                if let Some(root) = self.local_image_project() {
+                    let path = path.to_owned();
+                    self.preview_raster_image(
+                        label,
+                        move || message_attachments::staged_raster(&root, &path),
+                        still_present,
+                        window,
+                        cx,
+                    );
+                }
+            }
+        }
     }
 
-    fn queue_image_button(
+    fn queue_image_buttons(
         &self,
         index: usize,
         entry: QueueEntry,
-        count: usize,
         cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        let label = self.tr("预览图片", "Preview image");
+    ) -> Option<Div> {
+        let project = self.local_image_project();
         let keyboard = self.navigation_keyboard_enabled() && self.overlay.is_none();
-        match count {
-            0 => None,
-            1 => Some(
-                self.navigation_tooltip(
-                    self.navigation_control(
-                        self.icon_button("preview-queued-image", "image", 26.0),
+        let image_label = self.tr("图片", "Image");
+        let mut images = self
+            .queue
+            .entry_images(index, &entry)
+            .enumerate()
+            .filter_map(|(ordinal, image)| {
+                let picture = match image {
+                    QueuePicture::Encoded(mime, data) => {
+                        ImageSwatch::encoded(mime, data, self.palette)
+                    }
+                    QueuePicture::Bytes(bytes) => {
+                        ImageSwatch::bytes(Arc::clone(bytes), self.palette)
+                    }
+                    QueuePicture::Staged(path) => ImageSwatch::staged(
+                        project.as_ref()?.clone(),
+                        path.to_owned(),
+                        self.palette,
+                    ),
+                };
+                let entry = entry.clone();
+                let label = format!("{image_label} {}", ordinal + 1);
+                let button = self
+                    .navigation_control(
+                        self.button(("preview-queued-image", ordinal), ""),
                         keyboard,
                     )
-                    .on_click(cx.listener(move |shell, _, window, cx| {
-                        shell.preview_queued_image(
-                            index,
-                            entry.clone(),
-                            0,
-                            label.into(),
-                            window,
-                            cx,
-                        );
-                    })),
-                    label,
-                )
-                .into_any_element(),
-            ),
-            _ => {
-                let shell = cx.weak_entity();
-                let image = self.tr("图片", "Image");
+                    .size(px(28.0))
+                    .px_0()
+                    .child(picture);
                 Some(
-                    Button::new("preview-queued-images")
-                        .icon(Icon::empty().path("image"))
-                        .tooltip(self.tr("预览图片", "Preview images"))
-                        .tab_stop(keyboard)
-                        .ghost()
-                        .xsmall()
-                        .compact()
-                        .dropdown_menu_with_anchor(Corner::TopLeft, move |menu, _, _| {
-                            (0..count).fold(menu, |menu, ordinal| {
-                                let shell = shell.clone();
-                                let entry = entry.clone();
-                                let label = format!("{image} {}", ordinal + 1);
-                                menu.item(PopupMenuItem::new(label.clone()).on_click(
-                                    move |_, window, cx| {
-                                        let _ = shell.update(cx, |shell, cx| {
-                                            shell.preview_queued_image(
-                                                index,
-                                                entry.clone(),
-                                                ordinal,
-                                                label.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                    },
-                                ))
-                            })
-                        })
-                        .into_any_element(),
+                    self.navigation_tooltip(button, label.clone())
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            shell.preview_queued_image(
+                                index,
+                                entry.clone(),
+                                ordinal,
+                                label.clone(),
+                                window,
+                                cx,
+                            );
+                        })),
                 )
-            }
-        }
+            })
+            .peekable();
+        images.peek()?;
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .flex_wrap()
+                .max_w(relative(0.40))
+                .min_w(px(28.0))
+                .children(images),
+        )
     }
 
     fn deferred_queue_row(
@@ -1266,8 +1306,7 @@ impl Shell {
         let palette = self.palette;
         let id = entry.id;
         let target = QueueEntry::Deferred(id);
-        let preview =
-            self.queue_image_button(index, target.clone(), entry.message.images().count(), cx);
+        let preview = self.queue_image_buttons(index, target.clone(), cx);
         let show_attachment_icon = preview.is_none() && !entry.message.attachments.is_empty();
         let available = entry.stage != DeferredStage::Sending;
         let feedback = entry.send_feedback(
@@ -1555,12 +1594,9 @@ impl Shell {
                                         .pr_1()
                                         .rounded(px(6.0))
                                         .bg(palette.bg)
-                                        .children(self.queue_image_button(
+                                        .children(self.queue_image_buttons(
                                             index,
                                             entry.clone(),
-                                            node_item_content(item).map_or(0, |content| {
-                                                queued_images(content).count()
-                                            }),
                                             cx,
                                         ))
                                         .child(
@@ -1750,15 +1786,24 @@ mod tests {
 
     #[test]
     fn queued_preview_lists_only_supported_images_in_message_order() {
+        let staged = format!("rpi-attachments/{}/local.webp", "a".repeat(64));
         let content = json!([
             {"type": "text", "text": "Two screenshots"},
             {"type": "image", "mimeType": "image/png", "data": "first"},
             {"type": "image", "mimeType": "image/webp", "data": ""},
             {"type": "image", "mimeType": "image/svg+xml", "data": "unsupported"},
-            {"type": "image", "mediaType": "image/jpeg", "data": "second"},
+            {"type": "text", "text": format!("\n\n项目附件 · local.webp\n路径：{staged}")},
+            {"type": "file", "mediaType": "image/jpeg", "data": "second"},
         ]);
         let images: Vec<_> = queued_images(&content).collect();
-        assert_eq!(images, [("image/png", "first"), ("image/jpeg", "second")]);
+        assert_eq!(
+            images,
+            [
+                QueuePicture::Encoded("image/png", "first"),
+                QueuePicture::Staged(&staged),
+                QueuePicture::Encoded("image/jpeg", "second")
+            ]
+        );
     }
 
     #[test]
@@ -1796,7 +1841,7 @@ mod tests {
         assert_eq!(entry.stage, DeferredStage::Paused);
         assert_eq!(
             entry.message.images().next(),
-            Some(("image/png", "fixture"))
+            Some(QueuePicture::Encoded("image/png", "fixture"))
         );
         entry.stage = DeferredStage::Sending;
         panel.pause_deferred(0);

@@ -167,6 +167,17 @@ pub(super) fn show_read_preview(block: &ToolView) -> bool {
             || block.status == "unknown" && block.result_message.is_some())
 }
 
+pub(super) fn has_tool_images(block: &ToolView, history: &[Value]) -> bool {
+    if block.result_message.is_none() {
+        return message_attachments::live_tool_has_images(&block.output);
+    }
+    block.attachments.iter().any(|reference| {
+        reference
+            .get(history)
+            .is_some_and(work_core::api::events::has_image_content)
+    })
+}
+
 pub(super) fn write_content<'a>(
     block: &ToolView,
     history: &'a [Value],
@@ -514,8 +525,9 @@ mod tests {
     fn live_images_are_separate_from_the_caption() {
         let image = json!({"type":"image","data":"fixture","mimeType":"image/png"});
         let raw = json!([{"type":"text","text":"Caption"}, image]).to_string();
-        let block = tool("read", &raw);
+        let block = tool("browser.screenshot", &raw);
         let result = ToolResult::present(&block, &[], &block.arguments);
+        assert!(has_tool_images(&block, &[]));
         assert!(result.prefers_open());
         assert!(result.image_result);
         assert_eq!(result.live_images, [image]);

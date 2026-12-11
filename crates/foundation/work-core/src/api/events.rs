@@ -391,7 +391,15 @@ fn is_public_text_content(value: &Value) -> bool {
 }
 
 fn is_image_content(value: &Value) -> bool {
-    value.get("type").and_then(Value::as_str) == Some("image")
+    match value.get("type").and_then(Value::as_str) {
+        Some("image") => true,
+        Some("file" | "attachment") => value
+            .get("mimeType")
+            .and_then(Value::as_str)
+            .or_else(|| value.get("mediaType").and_then(Value::as_str))
+            .is_some_and(|mime| mime.starts_with("image/")),
+        _ => false,
+    }
 }
 
 // Inspect only content blocks, not arbitrary nested tool metadata/arguments.
@@ -449,11 +457,12 @@ fn display_text(value: &Value) -> String {
             if object.contains_key("thinking")
                 || matches!(
                     object.get("type").and_then(Value::as_str),
-                    Some("image" | "thinking" | "reasoning")
+                    Some("thinking" | "reasoning")
                 ) =>
         {
             String::new()
         }
+        Value::Object(_) if is_image_content(value) => String::new(),
         Value::Object(object) if object.contains_key("content") || object.contains_key("text") => {
             object
                 .get("content")

@@ -294,6 +294,19 @@ fn public_text_allowlist_and_image_tool_results_are_unchanged() {
     assert_eq!(tool_id, "t");
     assert_eq!(mode, OutputMode::Snapshot);
     assert_eq!(serde_json::from_str::<Value>(&content).unwrap(), result);
+
+    let result = json!({"content":[{"type":"file","data":"fixture","mediaType":"image/png"},{"type":"text","text":"caption"}]});
+    let EventKind::ToolFinished {
+        result: content, ..
+    } = normalize_event(
+        "tool_execution_end",
+        &json!({"toolCallId":"t","result":result}),
+    )
+    .unwrap()
+    else {
+        panic!("expected tool result")
+    };
+    assert_eq!(serde_json::from_str::<Value>(&content).unwrap(), result);
 }
 
 #[test]

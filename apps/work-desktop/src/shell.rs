@@ -4370,12 +4370,17 @@ impl Shell {
                 ActivityItem::Note { .. } => None,
             })
             .collect();
+        let history = self
+            .user_history
+            .context
+            .as_deref()
+            .map_or(&self.transcript_history, |page| &page.messages);
         let open = self.reading.is_open(
             self.session,
             key,
-            tools
-                .iter()
-                .any(|tool| tool_result::show_read_preview(tool)),
+            tools.iter().any(|tool| {
+                tool_result::show_read_preview(tool) || tool_result::has_tool_images(tool, history)
+            }),
         );
         let group_meter = if open {
             None

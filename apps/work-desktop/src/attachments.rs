@@ -18,7 +18,11 @@ use rpi_extcore::prompt::{self, PromptBlock, PromptContent};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{DraftKey, Shell, file_format::FileFormat};
+use super::{
+    DraftKey, Shell,
+    file_format::FileFormat,
+    message_attachments::{self, ImageSwatch},
+};
 use crate::icons::icon;
 
 const PROJECT_ATTACHMENTS: &str = "rpi-attachments";
@@ -53,6 +57,20 @@ impl Attachment {
 
     pub(crate) fn project_bytes(&self) -> usize {
         self.project_file.as_ref().map_or(0, |bytes| bytes.len())
+    }
+
+    pub(super) fn raster_project_bytes(&self) -> Option<&Arc<[u8]>> {
+        self.project_file
+            .as_ref()
+            .filter(|_| message_attachments::is_raster_filename(&self.name))
+    }
+
+    fn raster_project_path(&self) -> Option<&str> {
+        let PromptBlock::Text { text } = &self.block else {
+            return None;
+        };
+        let (name, path) = project_attachment(text)?;
+        message_attachments::is_raster_filename(name).then_some(path)
     }
 }
 
@@ -475,23 +493,35 @@ impl Shell {
         else {
             return;
         };
-        let PromptBlock::Image { mime_type, data } = &item.block else {
-            return;
+        let current = move |shell: &Shell| {
+            shell.draft_key() == key
+                && shell
+                    .drafts
+                    .get(&key)
+                    .is_some_and(|draft| draft.attachments.iter().any(|item| item.id == id))
         };
-        self.preview_encoded_image(
-            item.name.clone(),
-            mime_type.clone(),
-            data.clone(),
-            move |shell| {
-                shell.draft_key() == key
-                    && shell
-                        .drafts
-                        .get(&key)
-                        .is_some_and(|draft| draft.attachments.iter().any(|item| item.id == id))
-            },
-            window,
-            cx,
-        );
+        let name = item.name.clone();
+        if let PromptBlock::Image { mime_type, data } = &item.block {
+            self.preview_encoded_image(name, mime_type.clone(), data.clone(), current, window, cx);
+        } else if let Some(bytes) = item.raster_project_bytes().cloned() {
+            self.preview_raster_image(
+                name,
+                move || message_attachments::raster_bytes(&bytes),
+                current,
+                window,
+                cx,
+            );
+        } else if let Some(path) = item.raster_project_path().map(str::to_owned)
+            && let Some(root) = self.local_image_project()
+        {
+            self.preview_raster_image(
+                name,
+                move || message_attachments::staged_raster(&root, &path),
+                current,
+                window,
+                cx,
+            );
+        }
     }
 
     pub(super) fn attachment_chips(
@@ -514,8 +544,20 @@ impl Shell {
                 let id = item.id;
                 let key = self.draft_key();
                 let format = FileFormat::detect(&item.name, "");
-                let image = matches!(item.block, PromptBlock::Image { .. });
-                let shape = if image { "image" } else { format.icon() };
+                let picture = match &item.block {
+                    PromptBlock::Image { mime_type, data } => {
+                        Some(ImageSwatch::encoded(mime_type, data, palette))
+                    }
+                    _ => item
+                        .raster_project_bytes()
+                        .map(|bytes| ImageSwatch::bytes(bytes.clone(), palette))
+                        .or_else(|| {
+                            let path = item.raster_project_path()?;
+                            let root = self.local_image_project()?;
+                            Some(ImageSwatch::staged(root, path.to_owned(), palette))
+                        }),
+                };
+                let image = picture.is_some();
                 let accent = format.accent(palette).unwrap_or(palette.muted);
                 let label = div()
                     .id(("preview-draft-attachment", id))
@@ -527,7 +569,10 @@ impl Shell {
                     .pl_2()
                     .pr_1()
                     .rounded(px(5.0))
-                    .child(icon(shape, 13.0, accent).flex_none())
+                    .children(picture)
+                    .when(!image, |label| {
+                        label.child(icon(format.icon(), 13.0, accent).flex_none())
+                    })
                     .child(self.text(item.name.clone(), 12.0, palette.text).truncate());
                 let label = if image {
                     self.navigation_tooltip(

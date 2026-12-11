@@ -35,6 +35,8 @@ pub(super) use inspector::Panel as AttachmentPanel;
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_FILE_BYTES: usize = 24 * 1024 * 1024;
 const MAX_TEXT_PREVIEW: usize = 32 * 1024;
+const PREVIEW_IMAGE_SIDE: u32 = 1280;
+const SWATCH_IMAGE_SIDE: u32 = 96;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -290,15 +292,59 @@ fn decode(data: &str, limit: usize) -> Option<Vec<u8>> {
     (bytes.len() <= limit).then_some(bytes)
 }
 
-fn raster(encoded: &str, format: ImageFormat) -> Option<Arc<RenderImage>> {
+fn encoded_raster(encoded: &str, mime: &str) -> Option<Arc<RenderImage>> {
+    decode_image(encoded, preview_format(mime)?, PREVIEW_IMAGE_SIDE)
+}
+
+fn preview_format(mime: &str) -> Option<Option<ImageFormat>> {
+    match mime {
+        "" | "application/octet-stream" => Some(None),
+        mime => image_format(mime).map(Some),
+    }
+}
+
+fn decode_image(encoded: &str, format: Option<ImageFormat>, side: u32) -> Option<Arc<RenderImage>> {
     let bytes = decode(encoded, MAX_IMAGE_BYTES)?;
-    if image::guess_format(&bytes).ok()? != format {
+    let actual = image::guess_format(&bytes)
+        .ok()
+        .filter(|&format| supports_raster(format))?;
+    if format.is_some_and(|format| format != actual) {
         return None;
     }
-    preview_raster(&bytes, format)
+    scaled_raster(&bytes, actual, side)
+}
+
+pub(super) fn raster_bytes(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    scaled_raster_bytes(bytes, PREVIEW_IMAGE_SIDE)
+}
+
+fn scaled_raster_bytes(bytes: &[u8], side: u32) -> Option<Arc<RenderImage>> {
+    let format = image::guess_format(bytes)
+        .ok()
+        .filter(|&format| supports_raster(format))?;
+    scaled_raster(bytes, format, side)
+}
+
+fn supports_raster(format: ImageFormat) -> bool {
+    matches!(
+        format,
+        ImageFormat::Png
+            | ImageFormat::Jpeg
+            | ImageFormat::Gif
+            | ImageFormat::WebP
+            | ImageFormat::Bmp
+    )
+}
+
+pub(super) fn is_raster_filename(name: &str) -> bool {
+    ImageFormat::from_path(name).is_ok_and(supports_raster)
 }
 
 pub(super) fn preview_raster(bytes: &[u8], format: ImageFormat) -> Option<Arc<RenderImage>> {
+    scaled_raster(bytes, format, PREVIEW_IMAGE_SIDE)
+}
+
+fn scaled_raster(bytes: &[u8], format: ImageFormat, side: u32) -> Option<Arc<RenderImage>> {
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
@@ -313,9 +359,9 @@ pub(super) fn preview_raster(bytes: &[u8], format: ImageFormat) -> Option<Arc<Re
     let mut pixels = image::DynamicImage::from_decoder(decoder)
         .ok()?
         .into_rgba8();
-    if width > 1280 || height > 1280 {
+    if width > side || height > side {
         pixels = image::DynamicImage::ImageRgba8(pixels)
-            .thumbnail(1280, 1280)
+            .thumbnail(side, side)
             .into_rgba8();
     }
     for pixel in pixels.as_chunks_mut::<4>().0 {
@@ -324,18 +370,20 @@ pub(super) fn preview_raster(bytes: &[u8], format: ImageFormat) -> Option<Arc<Re
     Some(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
 }
 
-struct ImageLoad {
-    encoded: Arc<str>,
-    format: ImageFormat,
+struct ImageLoad<Source> {
+    source: Source,
     result: Option<Option<Arc<RenderImage>>>,
     _task: Task<()>,
 }
 
-impl ImageLoad {
-    fn new(encoded: &str, format: ImageFormat, cx: &mut Context<Self>) -> Self {
-        let encoded: Arc<str> = encoded.into();
-        let input = encoded.clone();
-        let decode = cx.background_spawn(async move { raster(&input, format) });
+impl<Source: Clone + Send + 'static> ImageLoad<Source> {
+    fn new(
+        source: Source,
+        load: impl FnOnce(Source) -> Option<Arc<RenderImage>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = source.clone();
+        let decode = cx.background_spawn(async move { load(input) });
         let task = cx.spawn(async move |this, cx| {
             let result = decode.await;
             let _ = this.update(cx, |state, cx| {
@@ -344,11 +392,126 @@ impl ImageLoad {
             });
         });
         Self {
-            encoded,
-            format,
+            source,
             result: None,
             _task: task,
         }
+    }
+}
+
+fn encoded_thumbnail(
+    window: &mut Window,
+    cx: &mut App,
+    encoded: &str,
+    mime: &str,
+    side: u32,
+) -> Option<Option<Arc<RenderImage>>> {
+    if encoded.is_empty() || encoded.len() > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
+        return Some(None);
+    }
+    let Some(format) = preview_format(mime) else {
+        return Some(None);
+    };
+    let load = |cx: &mut Context<ImageLoad<(Arc<str>, Option<ImageFormat>)>>| {
+        ImageLoad::new(
+            (Arc::<str>::from(encoded), format),
+            move |(encoded, format): (Arc<str>, _)| decode_image(&encoded, format, side),
+            cx,
+        )
+    };
+    let state = window.use_keyed_state("image-thumbnail", cx, |_, cx| load(cx));
+    // A streamed block can replace the image at the same location.
+    let (previous, previous_format) = &state.read(cx).source;
+    if *previous_format != format || previous.as_ref() != encoded {
+        state.update(cx, |state, cx| *state = load(cx));
+    }
+    state.read(cx).result.clone()
+}
+
+#[derive(IntoElement)]
+pub(super) struct ImageSwatch {
+    source: SwatchSource,
+    palette: Palette,
+}
+
+enum SwatchSource {
+    Encoded { mime: String, data: String },
+    Bytes(Arc<[u8]>),
+    Staged(Arc<Path>, String),
+}
+
+impl ImageSwatch {
+    pub(super) fn encoded(mime: &str, data: &str, palette: Palette) -> Self {
+        let data = (data.len() <= MAX_IMAGE_BYTES.div_ceil(3) * 4)
+            .then_some(data)
+            .unwrap_or_default();
+        Self {
+            source: SwatchSource::Encoded {
+                mime: mime.to_owned(),
+                data: data.to_owned(),
+            },
+            palette,
+        }
+    }
+
+    pub(super) fn bytes(bytes: Arc<[u8]>, palette: Palette) -> Self {
+        Self {
+            source: SwatchSource::Bytes(bytes),
+            palette,
+        }
+    }
+
+    pub(super) fn staged(root: Arc<Path>, path: String, palette: Palette) -> Self {
+        Self {
+            source: SwatchSource::Staged(root, path),
+            palette,
+        }
+    }
+}
+
+impl RenderOnce for ImageSwatch {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let image = match self.source {
+            SwatchSource::Encoded { mime, data } => {
+                encoded_thumbnail(window, cx, &data, &mime, SWATCH_IMAGE_SIDE)
+            }
+            SwatchSource::Bytes(bytes) => {
+                let load = |cx: &mut Context<ImageLoad<Arc<[u8]>>>| {
+                    ImageLoad::new(
+                        bytes.clone(),
+                        |bytes| scaled_raster_bytes(&bytes, SWATCH_IMAGE_SIDE),
+                        cx,
+                    )
+                };
+                let state = window.use_keyed_state("image-bytes", cx, |_, cx| load(cx));
+                if !Arc::ptr_eq(&state.read(cx).source, &bytes) {
+                    state.update(cx, |state, cx| *state = load(cx));
+                }
+                state.read(cx).result.clone()
+            }
+            SwatchSource::Staged(root, path) => {
+                staged_thumbnail(window, cx, (root, path), SWATCH_IMAGE_SIDE)
+            }
+        };
+        div()
+            .id("image-swatch")
+            .flex()
+            .flex_none()
+            .size(px(24.0))
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .rounded(px(4.0))
+            .bg(self.palette.subtle)
+            .child(image.flatten().map_or_else(
+                || icon("image", 13.0, self.palette.muted).into_any_element(),
+                |image| {
+                    img(image)
+                        .size_full()
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element()
+                },
+            ))
     }
 }
 
@@ -455,10 +618,25 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.preview_raster_image(
+            label,
+            move || encoded_raster(&data, &mime),
+            is_current,
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn preview_raster_image(
+        &mut self,
+        label: String,
+        load: impl FnOnce() -> Option<Arc<RenderImage>> + Send + 'static,
+        is_current: impl FnOnce(&Self) -> bool + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let id = self.show_attachment(label, OpenAttachment::Loading, window, cx);
-        let format = image_format(&mime);
-        let decode =
-            cx.background_spawn(async move { format.and_then(|format| raster(&data, format)) });
+        let decode = cx.background_spawn(async move { load() });
         cx.spawn(async move |this, cx| {
             let image = decode.await;
             let _ = this.update(cx, |shell, cx| {
@@ -568,17 +746,7 @@ where
 }
 
 fn preview_bytes(bytes: &[u8], path: Option<PathBuf>) -> PreviewContent {
-    if let Some(format) = image::guess_format(bytes).ok().filter(|format| {
-        matches!(
-            format,
-            ImageFormat::Png
-                | ImageFormat::Jpeg
-                | ImageFormat::Gif
-                | ImageFormat::WebP
-                | ImageFormat::Bmp
-        )
-    }) && let Some(image) = preview_raster(bytes, format)
-    {
+    if let Some(image) = raster_bytes(bytes) {
         return PreviewContent::Image(image);
     }
     if !bytes.contains(&0)
@@ -594,11 +762,7 @@ fn staged_preview(
     relative_path: &str,
     system: bool,
 ) -> std::io::Result<OpenAttachment> {
-    let root = root.canonicalize()?;
-    let path = root.join(relative_path);
-    if !path.starts_with(&root) || path.canonicalize()? != path || !path.is_file() {
-        return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
-    }
+    let path = staged_path(root, relative_path)?;
     if system {
         return Ok(OpenAttachment::System(path));
     }
@@ -612,6 +776,51 @@ fn staged_preview(
         preview_bytes(&bytes, Some(path))
     };
     Ok(OpenAttachment::Preview(content))
+}
+
+fn staged_path(root: &Path, relative_path: &str) -> std::io::Result<PathBuf> {
+    let root = root.canonicalize()?;
+    let path = root.join(relative_path);
+    if !path.starts_with(&root) || path.canonicalize()? != path || !path.is_file() {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    Ok(path)
+}
+
+pub(super) fn staged_raster(root: &Path, path: &str) -> Option<Arc<RenderImage>> {
+    scaled_staged_raster(root, path, PREVIEW_IMAGE_SIDE)
+}
+
+fn scaled_staged_raster(root: &Path, path: &str, side: u32) -> Option<Arc<RenderImage>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(staged_path(root, path).ok()?)
+        .ok()?
+        .take((MAX_FILE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() <= MAX_FILE_BYTES)
+        .then(|| scaled_raster_bytes(&bytes, side))
+        .flatten()
+}
+
+fn staged_thumbnail(
+    window: &mut Window,
+    cx: &mut App,
+    source: (Arc<Path>, String),
+    side: u32,
+) -> Option<Option<Arc<RenderImage>>> {
+    let load = |cx: &mut Context<ImageLoad<(Arc<Path>, String)>>| {
+        ImageLoad::new(
+            source.clone(),
+            move |(root, path): (Arc<Path>, String)| scaled_staged_raster(&root, &path, side),
+            cx,
+        )
+    };
+    let state = window.use_keyed_state("project-image-thumbnail", cx, |_, cx| load(cx));
+    if state.read(cx).source != source {
+        state.update(cx, |state, cx| *state = load(cx));
+    }
+    state.read(cx).result.clone()
 }
 
 fn encoded_preview(block: &Block, extension: Option<&str>) -> std::io::Result<OpenAttachment> {
@@ -659,7 +868,6 @@ struct BlockCard {
     palette: Palette,
     keyboard: bool,
     project: Option<Arc<Path>>,
-    inline_images: bool,
     inline_text: bool,
     max_width: f32,
     fallback_name: Option<SharedString>,
@@ -693,67 +901,35 @@ impl RenderOnce for BlockCard {
             .as_deref()
             .or(self.fallback_name.as_ref().map(SharedString::as_str))
             .unwrap_or_else(|| kind.label(""));
-        let palette = self.palette;
         if let Some((_, relative_path)) = project_file {
+            if kind == Kind::Image
+                && is_raster_filename(label)
+                && let Some(project) = &self.project
+            {
+                match staged_thumbnail(
+                    window,
+                    cx,
+                    (project.clone(), relative_path.to_owned()),
+                    PREVIEW_IMAGE_SIDE,
+                ) {
+                    None => return self.card(kind, label, "正在读取图片").into_any_element(),
+                    Some(Some(image)) => return self.image_card(label, &image).into_any_element(),
+                    Some(None) => {}
+                }
+            }
             return self
                 .project_card(kind, label, relative_path)
                 .into_any_element();
         }
-        if self.inline_images
-            && kind == Kind::Image
+        if kind == Kind::Image
             && let Some(encoded) = self.source.encoded()
-            && let Some(format) = image_format(mime)
-            && encoded.len() <= MAX_IMAGE_BYTES.div_ceil(3) * 4
         {
-            let state = window.use_keyed_state("image-thumbnail", cx, |_, cx| {
-                ImageLoad::new(encoded, format, cx)
-            });
-            // A streaming snapshot may replace a content block at the same position.
-            let previous = state.read(cx);
-            if previous.format != format || previous.encoded.as_ref() != encoded {
-                state.update(cx, |state, cx| *state = ImageLoad::new(encoded, format, cx));
-            }
-            let current = state.read(cx);
-            return match &current.result {
+            return match encoded_thumbnail(window, cx, encoded, mime, PREVIEW_IMAGE_SIDE) {
                 None => self.card(kind, label, "正在读取图片").into_any_element(),
                 Some(None) => self
                     .inline_file(kind, label, mime, window, cx)
                     .into_any_element(),
-                Some(Some(image)) => {
-                    let dimensions = image.size(0);
-                    let height: f32 = 180.0;
-                    let aspect = dimensions.width.0 as f32 / dimensions.height.0 as f32;
-                    let width = (height * aspect).min(self.max_width.min(360.0));
-                    let picture = img(image.clone())
-                        .w_full()
-                        .h(px(height.min(width / aspect)))
-                        .object_fit(ObjectFit::Contain);
-                    let title = label.to_owned();
-                    let image = image.clone();
-                    PreviewLink {
-                        button: div()
-                            .id("attachment-image")
-                            .w(px(width))
-                            .max_w_full()
-                            .rounded(px(8.0))
-                            .overflow_hidden()
-                            .cursor_pointer()
-                            .focus(|image| image.shadow_md())
-                            .child(picture),
-                        keyboard: self.keyboard,
-                        open: move |shell: &mut Shell,
-                                    window: &mut Window,
-                                    cx: &mut Context<Shell>| {
-                            shell.show_attachment(
-                                title.clone(),
-                                OpenAttachment::Preview(PreviewContent::Image(image.clone())),
-                                window,
-                                cx,
-                            );
-                        },
-                    }
-                    .into_any_element()
-                }
+                Some(Some(image)) => self.image_card(label, &image).into_any_element(),
             };
         }
         if (matches!(kind, Kind::File(_)) && self.source.text().is_some())
@@ -771,7 +947,7 @@ impl RenderOnce for BlockCard {
                 kind,
                 caption.as_deref().unwrap_or(label),
                 url,
-                palette,
+                self.palette,
                 self.keyboard,
                 false,
             )
@@ -783,6 +959,40 @@ impl RenderOnce for BlockCard {
 }
 
 impl BlockCard {
+    fn image_card(&self, label: &str, image: &Arc<RenderImage>) -> impl IntoElement {
+        let dimensions = image.size(0);
+        let max_height: f32 = 180.0;
+        let aspect = dimensions.width.0 as f32 / dimensions.height.0 as f32;
+        let width = (max_height * aspect).min(self.max_width.min(360.0));
+        let title = label.to_owned();
+        let image = image.clone();
+        PreviewLink {
+            button: div()
+                .id("attachment-image")
+                .w(px(width))
+                .max_w_full()
+                .rounded(px(8.0))
+                .overflow_hidden()
+                .cursor_pointer()
+                .focus(|image| image.shadow_md())
+                .child(
+                    img(image.clone())
+                        .w_full()
+                        .h(px(max_height.min(width / aspect)))
+                        .object_fit(ObjectFit::Contain),
+                ),
+            keyboard: self.keyboard,
+            open: move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                shell.show_attachment(
+                    title.clone(),
+                    OpenAttachment::Preview(PreviewContent::Image(image.clone())),
+                    window,
+                    cx,
+                );
+            },
+        }
+    }
+
     fn card(&self, kind: Kind, label: &str, status: &str) -> Div {
         card_frame(self.palette, false)
             .w(px(360.0))
@@ -1215,13 +1425,7 @@ pub(super) struct ToolImages {
 }
 
 pub(super) fn live_tool_images(output: &str) -> Option<ToolImages> {
-    if !output.trim_start().starts_with(['{', '[']) || !output.contains("\"image\"") {
-        return None;
-    }
-    let mut result: Value = serde_json::from_str(output).ok()?;
-    if !work_core::api::events::has_image_content(&result) {
-        return None;
-    }
+    let mut result = live_image_result(output)?;
     let content = if result.is_object() && result.get("type").is_none() {
         result.get_mut("content")?.take()
     } else {
@@ -1233,7 +1437,7 @@ pub(super) fn live_tool_images(output: &str) -> Option<ToolImages> {
     };
     let (blocks, text): (Vec<_>, Vec<_>) = content
         .into_iter()
-        .partition(|block| block["type"] == "image");
+        .partition(|block| block_kind(block) == Some(Kind::Image));
     let text = text
         .iter()
         .map(work_core::api::events::content_text)
@@ -1241,7 +1445,28 @@ pub(super) fn live_tool_images(output: &str) -> Option<ToolImages> {
     Some(ToolImages { text, blocks })
 }
 
+fn live_image_result(output: &str) -> Option<Value> {
+    if !output.trim_start().starts_with(['{', '['])
+        || !(output.contains("\"image\"") || output.contains("image/"))
+    {
+        return None;
+    }
+    let result = serde_json::from_str(output).ok()?;
+    work_core::api::events::has_image_content(&result).then_some(result)
+}
+
+pub(super) fn live_tool_has_images(output: &str) -> bool {
+    live_image_result(output).is_some()
+}
+
 impl Shell {
+    pub(super) fn local_image_project(&self) -> Option<Arc<Path>> {
+        self.node.as_ref().filter(|node| node.is_local())?;
+        self.project
+            .and_then(|index| self.snapshot.projects.get(index))
+            .map(|project| Arc::<Path>::from(Path::new(&project.path)))
+    }
+
     pub(super) fn attachment_cards(
         &self,
         history: &Arc<Vec<Value>>,
@@ -1282,18 +1507,9 @@ impl Shell {
         inline_read: bool,
     ) -> Div {
         let palette = self.palette;
-        let inline_images = tool.is_none() || inline_read;
         let (images, fallback_name, snapshot_label) = tool.unwrap_or_default();
         let keyboard = self.navigation_keyboard_enabled() && self.overlay.is_none();
-        let project = self
-            .node
-            .as_ref()
-            .filter(|node| node.is_local())
-            .and_then(|_| {
-                self.project
-                    .and_then(|index| self.snapshot.projects.get(index))
-                    .map(|project| Arc::<Path>::from(Path::new(&project.path)))
-            });
+        let project = self.local_image_project();
         div()
             .flex()
             .flex_col()
@@ -1323,7 +1539,6 @@ impl Shell {
                                 palette,
                                 keyboard,
                                 project: project.clone(),
-                                inline_images,
                                 inline_text: inline_read,
                                 max_width,
                                 fallback_name: fallback_name.clone(),
@@ -1357,6 +1572,15 @@ mod tests {
         }
         let metadata = json!({"content":"Caption", "details":image});
         assert!(live_tool_images(&metadata.to_string()).is_none());
+        assert!(!live_tool_has_images(&metadata.to_string()));
+        let file = json!({"type":"file", "mimeType":"image/png", "data":"image-bytes"});
+        let attachment =
+            json!({"type":"attachment", "mediaType":"image/jpeg", "data":"image-bytes"});
+        let result = json!({"content":[file, {"type":"text","text":"Caption"}, attachment]});
+        assert!(live_tool_has_images(&result.to_string()));
+        let preview = live_tool_images(&result.to_string()).unwrap();
+        assert_eq!(preview.text, "Caption");
+        assert_eq!(preview.blocks, [file, attachment]);
     }
 
     #[test]
@@ -1530,8 +1754,10 @@ mod tests {
             panic!("expected a bitmap preview for a staged attachment");
         };
         assert_eq!(image.as_bytes(0).unwrap()[..4], [20, 100, 240, 255]);
+        assert!(staged_raster(directory.path(), "sample.bmp").is_some());
+        assert!(staged_raster(directory.path(), "../sample.bmp").is_none());
         let format = image_format("image/bmp").unwrap();
-        assert!(raster(&STANDARD.encode(bytes), format).is_some());
+        assert!(decode_image(&STANDARD.encode(bytes), Some(format), PREVIEW_IMAGE_SIDE).is_some());
     }
 
     #[test]
@@ -1541,10 +1767,11 @@ mod tests {
             .write_to(&mut png, ImageFormat::Png)
             .unwrap();
         let encoded = STANDARD.encode(png.into_inner());
-        let preview = raster(&encoded, ImageFormat::Png).unwrap();
+        let preview = encoded_raster(&encoded, "image/png").unwrap();
+        assert!(encoded_raster(&encoded, "").is_some());
         assert_eq!(preview.as_bytes(0).unwrap()[..4], [20, 100, 240, 255]);
-        assert!(raster(&encoded, ImageFormat::Jpeg).is_none());
-        assert!(raster("data:image/png;base64,....", ImageFormat::Png).is_none());
+        assert!(encoded_raster(&encoded, "image/jpeg").is_none());
+        assert!(encoded_raster("data:image/png;base64,....", "image/png").is_none());
         assert!(decode("AAAA", 2).is_none());
     }
 }
