@@ -161,6 +161,12 @@ impl<'a> ShellOutput<'a> {
     }
 }
 
+pub(super) fn show_read_preview(block: &ToolView) -> bool {
+    tool_display::is_read(&block.name)
+        && (block.status == "completed"
+            || block.status == "unknown" && block.result_message.is_some())
+}
+
 pub(super) fn write_content<'a>(
     block: &ToolView,
     history: &'a [Value],
@@ -454,6 +460,25 @@ mod tests {
         );
         block.status = "failed";
         assert!(write_content(&block, &[], arguments).is_none());
+    }
+
+    #[test]
+    fn completed_reads_open_inline_including_empty_files() {
+        for output in [
+            "",
+            "source code",
+            r#"{"type":"image","mimeType":"image/png","data":"fixture"}"#,
+        ] {
+            assert!(show_read_preview(&tool("read", output)));
+        }
+        let mut read = tool("read", "partial response");
+        read.status = "running";
+        assert!(!show_read_preview(&read));
+        read.status = "unknown";
+        assert!(!show_read_preview(&read));
+        read.result_message = Some(0);
+        assert!(show_read_preview(&read));
+        assert!(!show_read_preview(&tool("write", "saved")));
     }
 
     #[test]

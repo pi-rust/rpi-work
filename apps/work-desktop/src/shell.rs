@@ -4357,7 +4357,6 @@ impl Shell {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let palette = self.palette;
-        let open = self.reading.is_open(self.session, key, false);
         let tools: Vec<_> = items
             .iter()
             .filter_map(|item| match item {
@@ -4365,6 +4364,13 @@ impl Shell {
                 ActivityItem::Note { .. } => None,
             })
             .collect();
+        let open = self.reading.is_open(
+            self.session,
+            key,
+            tools
+                .iter()
+                .any(|tool| tool_result::show_read_preview(tool)),
+        );
         let group_meter = if open {
             None
         } else {
@@ -4576,13 +4582,11 @@ impl Shell {
         });
         let has_snapshot_button = snapshot_button.is_some();
         let has_file_button = has_snapshot_button || project_file_button.is_some();
-        let read_excerpt = file
-            .as_ref()
-            .filter(|_| has_snapshot_button && !result.text.trim().is_empty());
+        let read_excerpt = file.as_ref().filter(|_| captured_text.is_some());
         let open = self.reading.is_open(
             self.session,
             key,
-            read_excerpt.is_none() && (group.is_none() || result.prefers_open()),
+            tool_result::show_read_preview(block) || group.is_none() || result.prefers_open(),
         );
         let timing = context
             .is_none()
@@ -4590,7 +4594,8 @@ impl Shell {
             .flatten();
         let running = *status == "running";
         let animate = matches!(timing, Some(tool_timing::ToolTiming::Running(_)));
-        let has_output = !result.text.trim().is_empty() || has_attachments;
+        let has_output =
+            !result.text.trim().is_empty() || has_attachments || read_excerpt.is_some();
         let elapsed = timing
             .and_then(|timing| timing.duration(Instant::now()))
             .map(session_context::format_run_duration);
@@ -4816,6 +4821,13 @@ impl Shell {
                             let (excerpt, note) =
                                 result.read_excerpt(block, history, arguments, first_line);
                             panel
+                                .when(excerpt.is_empty(), |panel| {
+                                    panel.child(code_panel().child(self.text(
+                                        self.tr("空文件", "Empty file"),
+                                        size,
+                                        palette.muted,
+                                    )))
+                                })
                                 .when(!excerpt.is_empty(), |panel| {
                                     panel.child(code_panel().child(self.tool_file_excerpt(
                                         "tool-read-excerpt",

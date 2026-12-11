@@ -78,21 +78,28 @@ impl Kind {
     }
 }
 
+fn block_mime(value: &Value) -> &str {
+    value["mimeType"]
+        .as_str()
+        .or_else(|| value["mediaType"].as_str())
+        .unwrap_or_default()
+}
+
 fn block_kind(value: &Value) -> Option<Kind> {
     match value.get("type")?.as_str()? {
         "image" => Some(Kind::Image),
         "video" => Some(Kind::Video),
         "audio" => Some(Kind::Audio),
-        "file" | "attachment" => Some(match value["mimeType"].as_str() {
-            Some(mime) if mime.starts_with("video/") => Kind::Video,
-            Some(mime) if mime.starts_with("audio/") => Kind::Audio,
-            Some(mime) if mime.starts_with("image/") => Kind::Image,
+        "file" | "attachment" => Some(match block_mime(value) {
+            mime if mime.starts_with("video/") => Kind::Video,
+            mime if mime.starts_with("audio/") => Kind::Audio,
+            mime if mime.starts_with("image/") => Kind::Image,
             _ => Kind::File(FileFormat::detect(
                 value["name"]
                     .as_str()
                     .or_else(|| value["filename"].as_str())
                     .unwrap_or_default(),
-                value["mimeType"].as_str().unwrap_or_default(),
+                block_mime(value),
             )),
         }),
         _ => None,
@@ -366,12 +373,17 @@ enum PreviewContent {
     File(Option<PathBuf>),
 }
 
+fn text_preview_excerpt(text: &str) -> (&str, bool) {
+    let end = text.floor_char_boundary(MAX_TEXT_PREVIEW.min(text.len()));
+    (&text[..end], end < text.len())
+}
+
 impl PreviewContent {
     fn text(text: &str) -> Self {
-        let end = text.floor_char_boundary(MAX_TEXT_PREVIEW.min(text.len()));
+        let (body, truncated) = text_preview_excerpt(text);
         Self::Text {
-            body: text[..end].to_owned(),
-            truncated: end < text.len(),
+            body: body.to_owned(),
+            truncated,
         }
     }
 }
@@ -633,9 +645,10 @@ struct BlockCard {
     palette: Palette,
     keyboard: bool,
     project: Option<Arc<Path>>,
-    tool_result: bool,
+    inline_images: bool,
+    inline_text: bool,
     max_width: f32,
-    image_name: Option<SharedString>,
+    fallback_name: Option<SharedString>,
     snapshot_label: Option<&'static str>,
 }
 
@@ -644,10 +657,7 @@ impl RenderOnce for BlockCard {
         let Some(value) = self.source.value() else {
             return div().into_any_element();
         };
-        let mime = value["mimeType"]
-            .as_str()
-            .or_else(|| value["mediaType"].as_str())
-            .unwrap_or_default();
+        let mime = block_mime(value);
         let project_file = project_file_block(value);
         let filename = project_file
             .or_else(|| legacy_text_file(value))
@@ -665,14 +675,9 @@ impl RenderOnce for BlockCard {
                 Kind::File(FileFormat::detect(filename, mime))
             }
         });
-        let image_name = self
-            .image_name
-            .as_ref()
-            .filter(|_| kind == Kind::Image)
-            .map(SharedString::as_str);
         let label = filename
             .as_deref()
-            .or(image_name)
+            .or(self.fallback_name.as_ref().map(SharedString::as_str))
             .unwrap_or_else(|| kind.label(""));
         let palette = self.palette;
         if let Some((_, relative_path)) = project_file {
@@ -680,7 +685,7 @@ impl RenderOnce for BlockCard {
                 .project_card(kind, label, relative_path)
                 .into_any_element();
         }
-        if !self.tool_result
+        if self.inline_images
             && kind == Kind::Image
             && let Some(encoded) = self.source.encoded()
             && let Some(format) = image_format(mime)
@@ -925,6 +930,35 @@ impl BlockCard {
                     .child(preview)
                     .child(save),
             )
+            .when_some(text.filter(|_| self.inline_text), |card, text| {
+                let (body, truncated) = text_preview_excerpt(text);
+                card.child(
+                    div()
+                        .id("inline-read-file")
+                        .min_w_0()
+                        .max_h(px(260.0))
+                        .overflow_scroll()
+                        .rounded(px(5.0))
+                        .border_1()
+                        .border_color(palette.line)
+                        .bg(palette.subtle)
+                        .px_2()
+                        .py_1()
+                        .font_family(super::rich_text::CODE_FONT)
+                        .text_size(px(12.0))
+                        .text_color(palette.text)
+                        .whitespace_nowrap()
+                        .child(if body.is_empty() { "空文件" } else { body }.to_owned()),
+                )
+                .when(truncated, |card| {
+                    card.child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(palette.muted)
+                            .child("仅显示文件开头"),
+                    )
+                })
+            })
             .when_some(file_status, |card, status| {
                 card.child(
                     div()
@@ -1187,7 +1221,7 @@ impl Shell {
         attachments: &[ContentRef],
         max_width: f32,
     ) -> Div {
-        self.attachment_card_list(history, attachments, max_width, None)
+        self.attachment_card_list(history, attachments, max_width, None, false)
     }
 
     pub(super) fn tool_attachment_cards(
@@ -1195,11 +1229,11 @@ impl Shell {
         history: &Arc<Vec<Value>>,
         attachments: &[ContentRef],
         live_images: Vec<Value>,
-        image_path: Option<&str>,
+        read_path: Option<&str>,
         snapshot_label: Option<&'static str>,
         max_width: f32,
     ) -> Div {
-        let fallback = image_path
+        let fallback = read_path
             .map(name)
             .filter(|name| !name.is_empty())
             .map(SharedString::from);
@@ -1208,6 +1242,7 @@ impl Shell {
             attachments,
             max_width,
             Some((live_images, fallback, snapshot_label)),
+            read_path.is_some(),
         )
     }
 
@@ -1217,10 +1252,11 @@ impl Shell {
         attachments: &[ContentRef],
         max_width: f32,
         tool: Option<(Vec<Value>, Option<SharedString>, Option<&'static str>)>,
+        inline_read: bool,
     ) -> Div {
         let palette = self.palette;
-        let tool_result = tool.is_some();
-        let (images, image_name, snapshot_label) = tool.unwrap_or_default();
+        let inline_images = tool.is_none() || inline_read;
+        let (images, fallback_name, snapshot_label) = tool.unwrap_or_default();
         let keyboard = self.navigation_keyboard_enabled() && self.overlay.is_none();
         let project = self
             .node
@@ -1260,9 +1296,10 @@ impl Shell {
                                 palette,
                                 keyboard,
                                 project: project.clone(),
-                                tool_result,
+                                inline_images,
+                                inline_text: inline_read,
                                 max_width,
-                                image_name: image_name.clone(),
+                                fallback_name: fallback_name.clone(),
                                 snapshot_label,
                             })
                     }),
