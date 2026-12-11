@@ -8,7 +8,7 @@ use super::{Shell, ToolOutput};
 use crate::shell::{
     icon,
     rich_text::CODE_FONT,
-    tool_files::{FileLocation, parse_grep_line},
+    tool_files::{FileButton, FileLocation, parse_grep_line},
 };
 
 struct Hit<'a> {
@@ -243,8 +243,7 @@ pub(super) fn render(shell: &Shell, output: ToolOutput<'_>, cx: &Context<Shell>)
                     path,
                     line: location.line,
                 },
-                None,
-                None,
+                FileButton::ProjectLocation,
                 cx,
             )
         });

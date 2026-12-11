@@ -4544,6 +4544,8 @@ impl Shell {
         block: &ToolView,
         cx: &Context<Self>,
     ) -> AnyElement {
+        use tool_files::FileButton;
+
         let palette = &self.palette;
         let size = self.preferences.activity_size();
         let ToolView {
@@ -4554,6 +4556,8 @@ impl Shell {
         } = block;
         let shell_tool = tool_display::is_shell(name);
         let read_tool = tool_display::is_read(name);
+        let edit_tool = tool_display::is_edit(name);
+        let compact_file = read_tool || edit_tool;
         let context = self.user_history.context.as_deref();
         let history = context.map_or(&self.transcript_history, |page| &page.messages);
         let arguments = block.display_arguments(history);
@@ -4563,30 +4567,31 @@ impl Shell {
         let file = tool_files::FileLocation::from_call(name, arguments);
         let has_attachments = result.image_result || !attachments.is_empty();
         let captured_text = read_tool.then(|| result.captured_text(block)).flatten();
-        let project_file_button = file.as_ref().and_then(|file| {
-            let current_file = self.tr("项目当前文件", "Current Project File");
-            let label = if captured_text.is_some() {
-                Some(current_file.to_owned())
-            } else if read_tool && has_attachments {
-                Some(format!("{current_file} · {}", file.label()))
-            } else {
-                None
-            };
-            self.tool_file_button("tool-file-link", file, None, label, cx)
-        });
-        let snapshot_button = file.as_ref().and_then(|file| {
-            let text = captured_text?;
-            let label = project_file_button.as_ref().map(|_| {
-                format!(
-                    "{} · {}",
-                    self.tr("读取快照", "Read Snapshot"),
-                    file.label()
+        let preview_button = file.as_ref().and_then(|file| {
+            if let Some(text) = captured_text {
+                self.tool_file_button(
+                    "tool-read-snapshot",
+                    file,
+                    FileButton::ReadSnapshot(text),
+                    cx,
                 )
-            });
-            self.tool_file_button("tool-read-snapshot", file, Some(text), label, cx)
+            } else {
+                let diff = result.diff.as_ref().filter(|_| edit_tool)?;
+                self.tool_file_button("tool-edit-diff", file, FileButton::EditDiff(diff), cx)
+            }
         });
-        let has_snapshot_button = snapshot_button.is_some();
-        let has_file_button = has_snapshot_button || project_file_button.is_some();
+        let project_file_button = file.as_ref().and_then(|file| {
+            let action = if preview_button.is_some() {
+                FileButton::ProjectIcon
+            } else if compact_file {
+                FileButton::ProjectFilename
+            } else {
+                FileButton::ProjectLocation
+            };
+            self.tool_file_button("tool-file-link", file, action, cx)
+        });
+        let has_preview_button = preview_button.is_some();
+        let has_file_button = has_preview_button || project_file_button.is_some();
         let read_excerpt = file.as_ref().filter(|_| captured_text.is_some());
         let open = self.reading.is_open(
             self.session,
@@ -5003,25 +5008,30 @@ impl Shell {
                                     })
                                     .child(label),
                             )
-                            .children(snapshot_button.map(|link| link.flex_1()))
+                            .children(preview_button.map(|link| link.flex_1()))
                             .children(project_file_button.map(|link| {
-                                if has_snapshot_button {
-                                    link.max_w(relative(0.46))
+                                if has_preview_button {
+                                    link.flex_none()
                                 } else {
                                     link.flex_1()
                                 }
                             }))
                             .when(!has_file_button && !target.is_empty(), |row| {
+                                let (label, tooltip) = match file.as_ref().filter(|_| compact_file)
+                                {
+                                    Some(file) => (file.filename().to_owned(), file.label()),
+                                    None => (target.clone(), target),
+                                };
                                 row.child(
                                     self.navigation_tooltip(
-                                        self.text(target.clone(), 12.0, palette.muted)
+                                        self.text(label, 12.0, palette.muted)
                                             .id("tool-target")
                                             .flex_1()
                                             .min_w_0()
                                             .font_family(rich_text::CODE_FONT)
                                             .line_clamp(1)
                                             .truncate(),
-                                        target,
+                                        tooltip,
                                     ),
                                 )
                             }),

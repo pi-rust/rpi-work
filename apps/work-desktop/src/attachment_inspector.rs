@@ -1,6 +1,10 @@
 //! Read-only previews owned by the workbench that opened the attachment.
 use super::{OpenAttachment, PreviewContent, PreviewFiles, Shell, action};
-use crate::shell::{Overlay, desktop_plugins, project_files::Tab};
+use crate::shell::{
+    Overlay, desktop_plugins,
+    project_files::Tab,
+    tool_files::{FileButton, FileLocation},
+};
 use gpui::{
     AnyElement, Context, Div, FocusHandle, ObjectFit, WeakFocusHandle, Window, div, img,
     prelude::*, px,
@@ -273,12 +277,11 @@ impl Shell {
                     };
                     body.child(note(message)).children(self.tool_file_button(
                         "turn-current-file",
-                        &crate::shell::tool_files::FileLocation {
+                        &FileLocation {
                             path: item.label.clone(),
                             line: None,
                         },
-                        None,
-                        None,
+                        FileButton::ProjectLocation,
                         cx,
                     ))
                 })

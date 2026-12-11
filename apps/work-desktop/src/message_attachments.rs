@@ -3,6 +3,7 @@
 use std::{
     io::{Cursor, Read, Write},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -23,6 +24,7 @@ use super::{
     Shell,
     attachments::{Attachment, project_attachment},
     file_format::FileFormat,
+    tool_preview::ToolDiff,
 };
 use crate::{icons::icon, theme::Palette};
 
@@ -362,7 +364,7 @@ impl Global for PreviewFiles {}
 
 enum PreviewContent {
     Changes {
-        diffs: Vec<super::tool_preview::ToolDiff>,
+        diffs: Vec<Arc<ToolDiff>>,
         incomplete: bool,
     },
     Image(Arc<RenderImage>),
@@ -400,15 +402,27 @@ impl Shell {
     pub(super) fn preview_turn_changes(
         &mut self,
         path: &str,
-        patches: &[std::rc::Rc<str>],
+        patches: &[Rc<str>],
         incomplete: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let diffs = patches
             .iter()
-            .filter_map(|p| super::tool_preview::ToolDiff::observed(p))
+            .filter_map(|p| ToolDiff::observed(p))
+            .map(Arc::new)
             .collect();
+        self.preview_diffs(path, diffs, incomplete, window, cx);
+    }
+
+    pub(super) fn preview_diffs(
+        &mut self,
+        path: &str,
+        diffs: Vec<Arc<ToolDiff>>,
+        incomplete: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.show_attachment(
             path.to_owned(),
             OpenAttachment::Preview(PreviewContent::Changes { diffs, incomplete }),
@@ -499,7 +513,7 @@ fn owner(window: &Window, cx: &App) -> Option<gpui::Entity<Shell>> {
     window
         .root::<gpui_component::Root>()
         .flatten()
-        .and_then(|root| crate::workbench(root.read(cx)))
+        .and_then(|root| crate::workbench(root.read(cx), cx))
 }
 
 #[derive(IntoElement)]

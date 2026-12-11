@@ -77,6 +77,10 @@ pub fn is_file_change(name: &str) -> bool {
     file_change_name(&normalized_name(name))
 }
 
+pub fn is_edit(name: &str) -> bool {
+    edit_name(&normalized_name(name))
+}
+
 pub fn is_write(name: &str) -> bool {
     write_name(&normalized_name(name))
 }

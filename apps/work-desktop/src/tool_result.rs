@@ -1,6 +1,6 @@
 //! Resolve the tool output shown by the conversation card.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
 use gpui::{Context, Div, div, prelude::*, px};
 use serde::Deserialize;
@@ -134,7 +134,7 @@ pub(super) struct ToolResult<'a> {
     pub(super) text: Cow<'a, str>,
     pub(super) live_images: Vec<Value>,
     pub(super) image_result: bool,
-    pub(super) diff: Option<ToolDiff>,
+    pub(super) diff: Option<Arc<ToolDiff>>,
     pub(super) shell: Option<ShellOutput<'a>>,
     renderer: Option<Renderer>,
 }
@@ -238,7 +238,9 @@ impl<'a> ToolResult<'a> {
             text,
             live_images,
             image_result,
-            diff: observed_diff.or_else(|| ToolDiff::requested(name, arguments)),
+            diff: observed_diff
+                .or_else(|| ToolDiff::requested(name, arguments))
+                .map(Arc::new),
             shell: details
                 .filter(|_| tool_display::is_shell(name))
                 .and_then(ShellOutput::from_details),
@@ -254,7 +256,7 @@ impl<'a> ToolResult<'a> {
         };
         if text.trim().is_empty() {
             self.diff
-                .as_ref()
+                .as_deref()
                 .and_then(ToolDiff::observed_source)
                 .unwrap_or(text)
         } else {
@@ -417,7 +419,7 @@ mod tests {
         let block = tool("edit", patch);
         let result = ToolResult::present(&block, &[], &block.arguments);
         assert!(result.prefers_open());
-        assert!(result.diff.as_ref().is_some_and(ToolDiff::is_observed));
+        assert!(result.diff.as_deref().is_some_and(ToolDiff::is_observed));
         assert!(result.text.is_empty());
         assert_eq!(result.raw_text(&block), patch);
 

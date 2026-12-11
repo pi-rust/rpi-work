@@ -1,10 +1,12 @@
 //! File locations presented by tool cards. Open project files through the node.
 
+use std::sync::Arc;
+
 use gpui::{Context, Div, Window, div, prelude::*, px};
 use serde_json::Value;
 use work_viewmodel::conversation::tool_display;
 
-use super::{Shell, message_attachments::PreviewLink};
+use super::{Shell, message_attachments::PreviewLink, tool_preview::ToolDiff};
 use crate::icons::icon;
 
 pub(super) struct FileLocation {
@@ -16,6 +18,15 @@ impl FileLocation {
     pub(super) fn label(&self) -> String {
         self.line
             .map_or_else(|| self.path.clone(), |line| format!("{}:{line}", self.path))
+    }
+
+    pub(super) fn filename(&self) -> &str {
+        self.path
+            .strip_prefix('@')
+            .unwrap_or(&self.path)
+            .rsplit(['/', '\\'])
+            .find(|part| !part.is_empty())
+            .unwrap_or(&self.path)
     }
 
     pub(super) fn from_arguments(value: &Value) -> Option<String> {
@@ -41,6 +52,14 @@ impl FileLocation {
             .flatten();
         Some(Self { path, line })
     }
+}
+
+pub(super) enum FileButton<'a> {
+    ProjectLocation,
+    ProjectFilename,
+    ProjectIcon,
+    ReadSnapshot(&'a str),
+    EditDiff(&'a Arc<ToolDiff>),
 }
 
 fn line_number(value: &Value) -> Option<u32> {
@@ -118,8 +137,7 @@ impl Shell {
         &self,
         id: impl Into<gpui::ElementId>,
         location: &FileLocation,
-        snapshot: Option<&str>,
-        label: Option<String>,
+        action: FileButton<'_>,
         cx: &Context<Self>,
     ) -> Option<Div> {
         let project = self
@@ -133,18 +151,16 @@ impl Shell {
                         .and_then(|index| self.snapshot.sessions.get(index))
                         .is_some_and(|session| session.project_id == project.id)
             });
-        let source = project.filter(|_| snapshot.is_none()).and_then(|project| {
-            project_path(&location.path, &project.path).map(|path| (project.id.clone(), path))
-        });
-        if source.is_none() && snapshot.is_none() {
-            return None;
-        }
-        let snapshot = snapshot.map(str::to_owned);
         let location_label = location.label();
-        let kind = if source.is_some() {
-            self.tr("打开项目当前文件", "Open Current Project File")
-        } else {
-            self.tr("查看读取快照", "View Read Snapshot")
+        let kind = match action {
+            FileButton::ReadSnapshot(_) => self.tr("查看读取快照", "View Read Snapshot"),
+            FileButton::EditDiff(_) => self.tr("查看编辑差异", "View Edit Diff"),
+            _ => self.tr("打开项目当前文件", "Open Current Project File"),
+        };
+        let label = match action {
+            FileButton::ProjectLocation => Some(location_label.as_str()),
+            FileButton::ProjectIcon => None,
+            _ => Some(location.filename()),
         };
         let tooltip = format!("{kind} · {location_label}");
         let session = self.session;
@@ -162,41 +178,68 @@ impl Shell {
                 .tab_index(0)
                 .tab_stop(keyboard)
                 .focus(|style| style.bg(palette.hover))
-                .child(
-                    self.text(
-                        label.unwrap_or_else(|| location_label.clone()),
-                        12.0,
-                        palette.info,
-                    )
-                    .font_family(super::rich_text::CODE_FONT)
-                    .min_w_0()
-                    .line_clamp(1)
-                    .truncate(),
-                )
-                .child(icon("arrow-up-right", 11.0, palette.info).flex_none()),
+                .children(label.map(|label| {
+                    self.text(label.to_owned(), 12.0, palette.info)
+                        .font_family(super::rich_text::CODE_FONT)
+                        .min_w_0()
+                        .line_clamp(1)
+                        .truncate()
+                }))
+                .when(matches!(action, FileButton::ProjectLocation), |button| {
+                    button.child(icon("arrow-up-right", 11.0, palette.info).flex_none())
+                })
+                .when(matches!(action, FileButton::ProjectIcon), |button| {
+                    button
+                        .w(px(24.0))
+                        .justify_center()
+                        .child(icon("folder", 14.0, palette.info).flex_none())
+                }),
             tooltip,
         );
         let wrapper = div().flex().min_w_0();
-        if let Some((project, path)) = source {
-            return Some(wrapper.child(button.on_click(cx.listener(
-                move |shell, _, window, cx| {
+        Some(match action {
+            FileButton::ReadSnapshot(text) => {
+                let text = text.to_owned();
+                wrapper.child(PreviewLink {
+                    button,
+                    keyboard,
+                    open: move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                        if shell.session == session {
+                            shell.preview_tool_text(&location_label, &text, window, cx);
+                        }
+                    },
+                })
+            }
+            FileButton::EditDiff(diff) => {
+                let diff = Arc::clone(diff);
+                wrapper.child(PreviewLink {
+                    button,
+                    keyboard,
+                    open: move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                        if shell.session == session {
+                            shell.preview_diffs(
+                                &location_label,
+                                vec![Arc::clone(&diff)],
+                                false,
+                                window,
+                                cx,
+                            );
+                        }
+                    },
+                })
+            }
+            _ => {
+                let project = project?;
+                let path = project_path(&location.path, &project.path)?;
+                let project = project.id.clone();
+                wrapper.child(button.on_click(cx.listener(move |shell, _, window, cx| {
                     cx.stop_propagation();
                     if shell.session == session {
                         shell.open_tool_source(&project, &path, line, window, cx);
                     }
-                },
-            ))));
-        }
-        let text = snapshot?;
-        Some(wrapper.child(PreviewLink {
-            button,
-            keyboard,
-            open: move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
-                if shell.session == session {
-                    shell.preview_tool_text(&location_label, &text, window, cx);
-                }
-            },
-        }))
+                })))
+            }
+        })
     }
 
     pub(super) fn grep_file_links(
@@ -220,7 +263,7 @@ impl Shell {
             .take(12)
             .enumerate()
             .filter_map(|(index, file)| {
-                self.tool_file_button(("grep-file", index), &file, None, None, cx)
+                self.tool_file_button(("grep-file", index), &file, FileButton::ProjectLocation, cx)
             })
             .collect();
         (!links.is_empty()).then(|| div().flex().flex_wrap().gap_1().children(links))
@@ -239,6 +282,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read.line, Some(17));
+        assert_eq!(read.filename(), "file  name.rs");
+        assert_eq!(read.label(), "src/file  name.rs:17");
+        let edit =
+            FileLocation::from_call("functions.edit", r#"{"path":"C:\\repo\\src\\main.rs"}"#)
+                .unwrap();
+        assert_eq!(edit.filename(), "main.rs");
+        assert_eq!(edit.line, None);
         assert_eq!(
             project_path(&read.path, "/work/repo").as_deref(),
             Some("src/file  name.rs")
