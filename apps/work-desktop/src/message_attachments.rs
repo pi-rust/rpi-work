@@ -1114,12 +1114,22 @@ fn link_card(
                 .on_click(move |_, window, cx| Shell::open_message_link(&url, window, cx)),
         );
     }
-    card_frame(palette, true).w(px(360.0)).child(
-        card_title(kind, label, Some(kind.label(label)), palette).child(
-            action("attachment-open", kind.open_label(), palette, keyboard)
-                .on_click(move |_, window, cx| Shell::open_message_link(&url, window, cx)),
-        ),
-    )
+    let card = card_frame(palette, true)
+        .id("attachment-open")
+        .w(px(360.0))
+        .cursor_pointer()
+        .tab_index(0)
+        .tab_stop(keyboard)
+        .focus(move |card| card.border_color(palette.info))
+        .hover(move |card| card.bg(palette.hover))
+        .on_click(move |_, window, cx| Shell::open_message_link(&url, window, cx))
+        .child(
+            card_title(kind, label, Some(kind.label(label)), palette)
+                .child(icon("arrow-up-right", 13.0, palette.info).flex_none()),
+        );
+    div()
+        .min_w_0()
+        .child(super::navigation::tooltip(card, kind.open_label(), palette))
 }
 
 /// Preserve ordinary links in prose and give standalone download links a card.
@@ -1159,10 +1169,13 @@ pub(super) fn markdown_link(children: &[Node], palette: Palette, keyboard: bool)
         .1;
     let filename = path.rsplit('/').next()?;
     let kind = attachment_link_kind(filename)?;
-    let label = match children.as_slice() {
-        [Node::Text { text }] if !text.trim().is_empty() => text,
-        _ => filename,
+    let [Node::Text { text: label }] = children.as_slice() else {
+        // Leave formatted labels to the inline renderer.
+        return None;
     };
+    if label.trim().is_empty() {
+        return None;
+    }
     Some(link_card(kind, label, url.clone(), palette, keyboard, true))
 }
 

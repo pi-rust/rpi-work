@@ -318,9 +318,11 @@ fn parse(source: &str, streaming: bool) -> MarkdownView {
     } else {
         source
     };
-    for (count, (event, range)) in Parser::new_ext(visible, options)
-        .into_offset_iter()
-        .enumerate()
+    // Entity decoding and escapes can split one visible URL into several text events.
+    for (count, (event, range)) in pulldown_cmark::TextMergeWithOffset::new(
+        Parser::new_ext(visible, options).into_offset_iter(),
+    )
+    .enumerate()
     {
         if count >= MAX_EVENTS {
             return fallback(source);
@@ -624,6 +626,16 @@ mod tests {
         ] {
             assert!(safe_href(href).is_none(), "{href}");
         }
+    }
+
+    #[test]
+    fn escaped_query_stays_in_one_visible_text_node() {
+        let output = present("地址：https://example.org/a_b?a=1&amp;b=2。");
+        assert_eq!(output.copy_text, "地址：https://example.org/a_b?a=1&b=2。");
+        let [Node::Element { children, .. }] = output.nodes.as_slice() else {
+            panic!("expected paragraph");
+        };
+        assert!(matches!(children.as_slice(), [Node::Text { text }] if text == &output.copy_text));
     }
 
     #[test]

@@ -1028,9 +1028,10 @@ impl Inline {
                 for child in children {
                     self.push(child, style, palette, false);
                 }
-                if let Some(url) = href
-                    && self.text.len() > start
-                {
+                if let Some(url) = href {
+                    if self.text[start..].trim().is_empty() {
+                        self.write(url, style);
+                    }
                     self.links.truncate(links);
                     self.links.push((start..self.text.len(), url.clone()));
                 }
@@ -1063,33 +1064,48 @@ impl Inline {
 
     fn write_links(&mut self, text: &str, style: InlineStyle, palette: Palette) {
         let mut end = 0;
-        let mut offset = 0;
-        for word in text.split_inclusive(|ch: char| {
-            ch.is_whitespace()
-                || matches!(
-                    ch,
-                    '。' | '，' | '！' | '？' | '；' | '）' | '】' | '」' | '”'
-                )
-        }) {
-            let trimmed =
-                word.trim_start_matches(['(', '[', '<', '（', '【', '「', '“', '"', '\'']);
-            let start = offset + word.len() - trimmed.len();
-            offset += word.len();
-            if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
+        let mut scanned = 0;
+        for (start, initial) in text.char_indices() {
+            if start < scanned || !matches!(initial, 'h' | 'H' | 'w' | 'W') {
                 continue;
             }
-            let address = trimmed.trim_end().trim_end_matches([
-                '.', ',', ';', '!', '?', ']', '>', '。', '，', '！', '？', '；', '）', '】', '」',
-                '”', '"', '\'',
-            ]);
-            let address = if address.ends_with(')')
-                && address.matches(')').count() > address.matches('(').count()
-            {
-                address.trim_end_matches(')')
-            } else {
-                address
+            if start > 0 && {
+                let previous = text.as_bytes()[start - 1];
+                previous.is_ascii_alphanumeric() || b"_@-./".contains(&previous)
+            } {
+                continue;
+            }
+            let rest = &text[start..];
+            let prefix = |value: &str| {
+                rest.get(..value.len())
+                    .is_some_and(|part| part.eq_ignore_ascii_case(value))
             };
-            let Some(url) = safe_href(address) else {
+            let www = prefix("www.");
+            if !www && !prefix("http://") && !prefix("https://") {
+                continue;
+            }
+            let length = rest
+                .find(|ch: char| ch.is_whitespace() || "<>\"。，“”！？；：）】」》、".contains(ch))
+                .unwrap_or(rest.len());
+            scanned = start + length;
+            let mut address = rest[..length].trim_end_matches(['.', ',', ';', ':', '!', '?', '\'']);
+            for (opening, closing) in [('(', ')'), ('[', ']')] {
+                if address.ends_with(closing) {
+                    let excess = address
+                        .matches(closing)
+                        .count()
+                        .saturating_sub(address.matches(opening).count());
+                    let suffix = address.len() - address.trim_end_matches(closing).len();
+                    address = &address[..address.len() - excess.min(suffix)];
+                }
+            }
+            let Some(url) = (if www {
+                (address.len() > "www.".len())
+                    .then(|| safe_href(&format!("https://{address}")))
+                    .flatten()
+            } else {
+                safe_href(address)
+            }) else {
                 continue;
             };
             self.write(&text[end..start], style);
@@ -1205,7 +1221,7 @@ mod tests {
 
     #[test]
     fn bare_web_addresses_keep_original_text_and_exclude_surrounding_punctuation() {
-        let text = "见 (https://example.org/a?q=1)，以及 http://example.net/. file:///path";
+        let text = "见：https://example.org/a_(b)，也可看(HTTPS://example.net/a_(b))。www.example.com；http://[::1] file:///path";
         let palette = Palette::from_theme(crate::theme::preset("codex").unwrap(), false, false);
         let mut inline = Inline::default();
         inline.write_links(text, InlineStyle::default(), palette);
@@ -1216,7 +1232,43 @@ mod tests {
                 .iter()
                 .map(|(range, _)| &text[range.clone()])
                 .collect::<Vec<_>>(),
-            ["https://example.org/a?q=1", "http://example.net/"]
+            [
+                "https://example.org/a_(b)",
+                "HTTPS://example.net/a_(b)",
+                "www.example.com",
+                "http://[::1]"
+            ]
+        );
+        assert_eq!(inline.links[2].1, "https://www.example.com/");
+    }
+
+    #[test]
+    fn keeps_full_query_and_named_links_in_message_prose() {
+        let view = markdown::present(
+            "地址：https://example.org/a_b?a=1&amp;b=2。 [**下载报告**][report] [](https://example.net)\n\n[report]: https://example.org/report.pdf",
+        );
+        let Node::Element { children, .. } = &view.nodes[0] else {
+            panic!("expected paragraph");
+        };
+        let palette = Palette::from_theme(crate::theme::preset("codex").unwrap(), false, false);
+        let mut inline = Inline::default();
+        for node in children {
+            inline.push(node, InlineStyle::default(), palette, true);
+        }
+        assert_eq!(
+            inline
+                .links
+                .iter()
+                .map(|(range, url)| (&inline.text[range.clone()], url.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "https://example.org/a_b?a=1&b=2",
+                    "https://example.org/a_b?a=1&b=2"
+                ),
+                ("下载报告", "https://example.org/report.pdf"),
+                ("https://example.net/", "https://example.net/"),
+            ]
         );
     }
 
