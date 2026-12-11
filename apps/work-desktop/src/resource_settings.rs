@@ -65,8 +65,7 @@ pub(super) struct Panel {
     install: install::Activity,
     configuration: configuration::Activity,
     expanded_configuration_projects: HashSet<ProjectTarget>,
-    configuration_form: Option<configuration::Form>,
-    project_defaults: Option<configuration::ProjectDefaults>,
+    editor: Option<configuration::Editor>,
     project_default_writes: HashMap<ProjectTarget, Task<()>>,
     portal: portal::Panel,
     portal_install: portal::Install,
@@ -143,16 +142,13 @@ impl Shell {
     fn resource_project_target(&self) -> Option<ProjectTarget> {
         self.node.as_ref()?;
         let panel = &self.resource_settings;
-        let project = if let Some(form) = &panel.configuration_form {
-            &form.project
-        } else if let Some(form) = &panel.project_defaults {
-            &form.target.project
-        } else {
-            &self.snapshot.projects.get(self.project?)?.id
-        };
+        let node = self.navigation_node_key();
+        if let Some(editor) = &panel.editor {
+            return (editor.target().node == node).then(|| editor.target().clone());
+        }
         Some(ProjectTarget {
-            node: self.navigation_node_key(),
-            project: project.clone(),
+            node,
+            project: self.snapshot.projects.get(self.project?)?.id.clone(),
         })
     }
 
@@ -354,8 +350,7 @@ impl Shell {
     pub(super) fn resource_catalog_form_open(&self) -> bool {
         self.resource_settings.install_form.is_some()
             || self.resource_settings.uninstall_return.is_some()
-            || self.resource_settings.configuration_form.is_some()
-            || self.resource_settings.project_defaults.is_some()
+            || self.resource_settings.editor.is_some()
             || self.resource_settings.portal.form.is_some()
             || self.plugin_review_open()
     }
@@ -366,9 +361,7 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        if let Some(form) = &self.resource_settings.project_defaults {
-            self.project_resource_form(form, cx)
-        } else if self.resource_settings.configuration_form.is_some() {
+        if self.resource_settings.editor.is_some() {
             self.resource_catalog_settings(width, window, cx)
         } else {
             self.resource_session_list(cx)
@@ -386,13 +379,12 @@ impl Shell {
             let (body, actions) = self.resource_install_form(form, cx);
             return (body, Some(actions));
         }
-        if let Some(form) = &self.resource_settings.configuration_form {
-            return (self.resource_configuration_form(form, cx), None);
-        }
-        if self.resource_settings.uninstall_return.is_some()
-            && let Some(form) = &self.resource_settings.project_defaults
-        {
-            return (self.project_resource_form(form, cx), None);
+        if let Some(editor) = &self.resource_settings.editor {
+            let body = match editor {
+                configuration::Editor::Project(form) => self.project_resource_form(form, cx),
+                configuration::Editor::Session(form) => self.resource_configuration_form(form, cx),
+            };
+            return (body, None);
         }
         if self.resource_settings.portal.form.is_some() {
             let (body, actions) = self.portal_install_form(cx);

@@ -8,7 +8,7 @@ use work_core::api::{
     NativeResourceReferences, NativeResourceUsage, NativeScope,
 };
 
-use super::{ManagementTarget, ResourceTab, Shell};
+use super::{ManagementTarget, ResourceTab, Shell, configuration::Editor};
 use crate::shell::InstallFeedback;
 
 const MAX_RESOURCE_OPERATIONS: usize = 16;
@@ -452,7 +452,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let fixed_project = self.resource_settings.configuration_form.is_some();
+        let fixed_project = matches!(self.resource_settings.editor, Some(Editor::Session(_)));
         let active_kind = if fixed_project {
             Some(NativeKind::Package)
         } else {
@@ -719,7 +719,7 @@ impl Shell {
         self.resource_settings
             .scroll
             .set_offset(point(px(0.0), px(0.0)));
-        if let Some(form) = &self.resource_settings.configuration_form {
+        if let Some(Editor::Session(form)) = &self.resource_settings.editor {
             form.focus_back(window);
         } else {
             self.resource_search.focus.focus(window);
@@ -750,7 +750,7 @@ impl Shell {
 
     fn can_install_resource(&self) -> bool {
         self.node.is_some()
-            && (self.resource_settings.configuration_form.is_none()
+            && (!matches!(self.resource_settings.editor, Some(Editor::Session(_)))
                 || matches!(self.resource_settings.catalog, Some(Ok(_))))
             && self.resource_install_capacity()
     }
@@ -1023,9 +1023,7 @@ impl Shell {
         if activity.notices.len() > MAX_RESOURCE_OPERATIONS {
             activity.notices.remove(0);
         }
-        if visible
-            && (self.resource_tab.is_some() || self.resource_settings.configuration_form.is_some())
-        {
+        if visible && (self.resource_tab.is_some() || self.resource_settings.editor.is_some()) {
             // The receipt snapshot can predate another finished write. Refresh the visible scope.
             self.resource_settings.pending = None;
             self.read_resource_catalog(cx);
@@ -1598,9 +1596,7 @@ impl Shell {
                             Some(id) => shell.open_session_resource_configuration(id, window, cx),
                             None => shell.open_project_resource_form(&project, window, cx),
                         }
-                        if shell.resource_settings.configuration_form.is_some()
-                            || shell.resource_settings.project_defaults.is_some()
-                        {
+                        if shell.resource_settings.editor.is_some() {
                             shell.resource_settings.uninstall_return =
                                 shell.resource_settings.install_form.take();
                             cx.notify();
