@@ -35,7 +35,11 @@ fn matches_plugin_query(query: &str, fields: &[&str]) -> bool {
 
 #[derive(Default)]
 pub(super) struct Page {
-    pub(super) official: bool,
+    pub(super) installed: bool,
+    portal_query: String,
+    portal_page: u32,
+    portal: Option<Result<catalog::PortalPage, String>>,
+    portal_read: Option<Task<()>>,
     index: Option<Result<Arc<OfficialIndex>, String>>,
     index_read: Option<Task<()>>,
     development_status: Option<Result<(), String>>,
@@ -49,8 +53,16 @@ pub(super) struct Page {
     notice: Option<Result<Vec<String>, String>>,
 }
 
+fn same_plugin(plugin: &catalog::PortalPlugin, entry: &catalog::Entry) -> bool {
+    canonical_plugin_id(&plugin.name) == canonical_plugin_id(&entry.id)
+}
+
+fn portal_download_key(plugin: &catalog::PortalPlugin) -> String {
+    format!("portal:{}/{}", plugin.name, plugin.version)
+}
+
 struct PluginDownload {
-    sha256: String,
+    key: String,
     cancel: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
@@ -242,12 +254,13 @@ impl Shell {
         if self.resource_settings.plugins.pending.is_some() {
             return;
         }
-        if self.resource_settings.plugins.official {
-            self.read_official_plugins(cx);
-        } else {
+        let page = &self.resource_settings.plugins;
+        if page.installed {
             self.read_plugin_registrations(true, cx);
-            self.read_official_plugins(cx);
+        } else {
+            self.read_plugin_portal(page.portal_page.max(1), page.portal_query.clone(), cx);
         }
+        self.read_official_plugins(cx);
     }
 
     pub(super) fn plugin_refresh_button(
@@ -256,19 +269,63 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let page = &self.resource_settings.plugins;
-        let enabled = page.pending.is_none() && page.index_read.is_none();
+        let enabled = page.pending.is_none() && (page.installed || page.portal_read.is_none());
         self.catalog_action_button("refresh-plugins", label, "refresh-cw", enabled)
             .when(enabled, |button| {
                 button.on_click(cx.listener(|shell, _, _, cx| shell.refresh_plugin_page(cx)))
             })
     }
 
-    pub(super) fn read_plugin_updates(&mut self, cx: &mut Context<Self>) {
-        if self.resource_settings.plugins.index.is_none()
-            && !self.desktop_plugins.archives.records().is_empty()
+    pub(super) fn open_plugin_catalog(&mut self, cx: &mut Context<Self>) {
+        let page = &self.resource_settings.plugins;
+        let needs_index = page.index.is_none()
+            && (!page.installed || !self.desktop_plugins.archives.records().is_empty());
+        let query_changed = page.portal_query != self.resource_search.buffer.text.trim();
+        if !page.installed
+            && (query_changed || (page.portal.is_none() && page.portal_read.is_none()))
         {
+            self.search_plugin_portal(cx);
+        }
+        if needs_index {
             self.read_official_plugins(cx);
         }
+    }
+
+    pub(super) fn search_plugin_portal(&mut self, cx: &mut Context<Self>) {
+        if !self.resource_settings.plugins.installed && self.resource_search.buffer.is_committed() {
+            self.read_plugin_portal(1, self.resource_search.buffer.text.trim().to_owned(), cx);
+        }
+    }
+
+    fn read_plugin_portal(&mut self, number: u32, query: String, cx: &mut Context<Self>) {
+        let lang = self.tr("zh", "en");
+        let network = self.download_network().clone();
+        let background = cx.background_executor().clone();
+        let page = &mut self.resource_settings.plugins;
+        page.portal_page = number;
+        page.portal_query.clone_from(&query);
+        page.portal = None;
+        page.portal_read = Some(cx.spawn(async move |this, cx| {
+            let result = background
+                .spawn(async move {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|error| error.to_string())?;
+                    runtime.block_on(async {
+                        let client = catalog::http_with_network(&network)?;
+                        catalog::desktop_portal_page(&client, &query, number, lang).await
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                let page = &mut shell.resource_settings.plugins;
+                page.portal_read = None;
+                page.portal = Some(result);
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     fn read_plugin_registrations(&mut self, manual: bool, cx: &mut Context<Self>) {
@@ -328,15 +385,18 @@ impl Shell {
 
     pub(super) fn select_plugin_source(&mut self, official: bool, cx: &mut Context<Self>) {
         let page = &mut self.resource_settings.plugins;
-        if page.pending.is_some() || page.official == official {
+        if page.pending.is_some() {
             return;
         }
-        page.official = official;
+        let installed = !official;
+        if page.installed == installed {
+            self.open_plugin_catalog(cx);
+            return;
+        }
+        page.installed = installed;
         page.preview = None;
         page.notice = None;
-        if official && page.index.is_none() {
-            self.read_official_plugins(cx);
-        }
+        self.open_plugin_catalog(cx);
         self.resource_settings
             .scroll
             .set_offset(point(px(0.0), px(0.0)));
@@ -643,16 +703,17 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_3()
-            .when(!page.official, |body| {
+            .when(page.installed, |body| {
                 body.child(
                     div()
                         .flex()
                         .items_center()
                         .gap_3()
                         .child(
-                            self.plugin_button(
+                            self.catalog_action_button(
                                 "import-plugin-tar",
                                 self.tr("导入插件 TAR", "Import Plugin TAR"),
+                                "arrow-up",
                                 !busy,
                             )
                             .on_click(cx.listener(|shell, _, _, cx| shell.pick_plugin(cx))),
@@ -715,10 +776,10 @@ impl Shell {
                 ),
                 Err(error) => body.child(self.text(error.clone(), 13.0, palette.danger)),
             })
-            .when(page.official, |body| {
+            .when(!page.installed, |body| {
                 body.child(self.official_plugin_list(cx))
             })
-            .when(!page.official, |body| {
+            .when(page.installed, |body| {
                 body.child(self.installed_plugin_list(cx))
             })
     }
@@ -796,27 +857,11 @@ impl Shell {
                     .as_ref()
                     .and_then(|index| index.as_ref().ok())
                     .and_then(|index| index.update_for(record));
-                let uninstall = {
-                    let record = record.clone();
-                    self.plugin_button(
-                        gpui::SharedString::from(format!("plugin-remove-{}", id)),
-                        self.tr("卸载", "Uninstall"),
-                        !busy,
-                    )
-                    .flex_none()
-                    .when(!busy, |button| {
-                        button.on_click(cx.listener(move |shell, _, window, cx| {
-                            shell.confirm_plugin_uninstall(record.clone(), window, cx);
-                        }))
-                    })
-                };
-                self.plugin_card(manifest, uninstall)
+                self.plugin_card(manifest, self.plugin_remove_button(record, cx))
                     .child(self.text(label, 13.0, palette.muted))
                     .when_some(update, |card, (position, entry)| {
-                        if let Some(job) = page
-                            .download
-                            .as_ref()
-                            .filter(|job| job.sha256 == entry.sha256)
+                        if let Some(job) =
+                            page.download.as_ref().filter(|job| job.key == entry.sha256)
                         {
                             return card.child(self.plugin_download_controls(job, cx));
                         }
@@ -885,11 +930,12 @@ impl Shell {
                                             .flex()
                                             .gap_2()
                                             .child(
-                                                self.plugin_button(
+                                                self.catalog_action_button(
                                                     gpui::SharedString::from(format!(
                                                         "setup-plugin-{id}"
                                                     )),
                                                     self.tr("配置插件", "Configure Plugin"),
+                                                    "settings",
                                                     !busy,
                                                 )
                                                 .on_click(cx.listener(
@@ -909,11 +955,12 @@ impl Shell {
                                                 )),
                                             )
                                             .child(
-                                                self.plugin_button(
+                                                self.catalog_action_button(
                                                     gpui::SharedString::from(format!(
                                                         "dismiss-plugin-{dismiss_id}"
                                                     )),
                                                     self.tr("关闭引导", "Dismiss Setup"),
+                                                    "x",
                                                     !busy,
                                                 )
                                                 .on_click(cx.listener(move |shell, _, _, cx| {
@@ -995,12 +1042,13 @@ impl Shell {
                             .gap_2()
                             .child({
                                 let record = record.clone();
-                                self.plugin_button(
+                                self.catalog_action_button(
                                     gpui::SharedString::from(format!(
                                         "plugin-export-{}",
                                         manifest.id
                                     )),
                                     self.tr("导出 TAR", "Export TAR"),
+                                    "arrow-down",
                                     !busy,
                                 )
                                 .on_click(cx.listener(
@@ -1010,12 +1058,13 @@ impl Shell {
                             .when(!record.inspector_grants.is_empty(), |row| {
                                 let record = record.clone();
                                 row.child(
-                                    self.plugin_button(
+                                    self.catalog_action_button(
                                         gpui::SharedString::from(format!(
                                             "plugin-revoke-{}",
                                             manifest.id
                                         )),
                                         self.tr("撤销面板授权", "Revoke Panel Grants"),
+                                        "x",
                                         !busy,
                                     )
                                     .on_click(cx.listener(
@@ -1026,7 +1075,7 @@ impl Shell {
                                 )
                             })
                             .child(
-                                self.plugin_button(
+                                self.catalog_action_button(
                                     gpui::SharedString::from(format!(
                                         "plugin-toggle-{}",
                                         manifest.id
@@ -1036,6 +1085,7 @@ impl Shell {
                                     } else {
                                         self.tr("启用", "Enable")
                                     },
+                                    if enabled { "square" } else { "play" },
                                     !busy && (enabled || compatible),
                                 )
                                 .on_click(cx.listener(
@@ -1069,59 +1119,83 @@ impl Shell {
         let page = &self.resource_settings.plugins;
         let palette = self.palette;
         let body = div().flex().flex_col().gap_3();
-        let Some(result) = &page.index else {
-            return body.when(page.index_read.is_some(), |body| {
-                body.child(self.install_feedback(
-                    "official-plugins-loading",
-                    self.tr("正在读取官方插件…", "Loading official plugins…"),
-                    InstallFeedback::Working,
-                ))
-            });
+        let index = page.index.as_ref().and_then(|result| result.as_ref().ok());
+        let portal = page.portal.as_ref().and_then(|result| result.as_ref().ok());
+        let query = page.portal_query.to_lowercase();
+        let portal_rows = portal.map_or(&[][..], |portal| portal.items.as_slice());
+        let downloading_portal = |plugin: &catalog::PortalPlugin| {
+            page.download
+                .as_ref()
+                .is_some_and(|job| job.key == portal_download_key(plugin))
         };
-        let index = match result {
-            Ok(index) => index,
-            Err(error) => return body.child(self.text(error.clone(), 13.0, palette.danger)),
-        };
-        let query = self.resource_search.buffer.text.trim().to_lowercase();
         let mut entries = index
-            .catalog
-            .plugins
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| matches_plugin_query(&query, &[&entry.id, &entry.version]))
-            .peekable();
-        let mut portal = index
-            .catalog
-            .portal_plugins
-            .iter()
-            .filter(|entry| {
-                matches_plugin_query(
-                    &query,
-                    &[&entry.name, &entry.name_zh, &entry.name_en, &entry.version],
-                )
+            .into_iter()
+            .flat_map(|index| {
+                index
+                    .catalog
+                    .plugins
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, entry)| {
+                        match portal_rows.iter().find(|plugin| same_plugin(plugin, entry)) {
+                            Some(plugin) => {
+                                plugin.version == entry.version && !downloading_portal(plugin)
+                            }
+                            None => {
+                                page.portal_page <= 1
+                                    && matches_plugin_query(&query, &[&entry.id, &entry.version])
+                            }
+                        }
+                    })
             })
             .peekable();
-        body.when(index.catalog.desktop_partial, |body| {
-            body.child(self.text(
-                self.tr(
-                    "部分来源暂时无法读取。刷新可重新加载插件目录。",
-                    "Some sources are unavailable. Refresh to reload the plugin catalog.",
-                ),
-                13.0,
-                palette.muted,
+        let mut portal_only = portal_rows
+            .iter()
+            .filter(|plugin| {
+                downloading_portal(plugin)
+                    || !index.is_some_and(|index| {
+                        index.catalog.plugins.iter().any(|entry| {
+                            same_plugin(plugin, entry) && plugin.version == entry.version
+                        })
+                    })
+            })
+            .peekable();
+        let empty = entries.peek().is_none() && portal_only.peek().is_none();
+        body.when(page.portal_read.is_some(), |body| {
+            body.child(self.install_feedback(
+                "official-plugins-loading",
+                self.tr("正在读取官方插件…", "Loading official plugins…"),
+                InstallFeedback::Working,
             ))
         })
+        .when_some(
+            page.portal
+                .as_ref()
+                .and_then(|result| result.as_ref().err()),
+            |body, error| body.child(self.text(error.clone(), 13.0, palette.danger)),
+        )
         .when(
-            entries.peek().is_none() && portal.peek().is_none(),
+            page.index.as_ref().is_some_and(Result::is_err)
+                || index.is_some_and(|index| index.catalog.desktop_partial),
             |body| {
-                let message = if query.is_empty() {
-                    self.tr("暂无官方插件。", "No official plugins available.")
-                } else {
-                    self.tr("没有匹配的官方插件。", "No official plugins match.")
-                };
-                body.child(self.text(message, 13.0, palette.muted))
+                body.child(self.text(
+                    self.tr(
+                        "部分发布索引暂时无法读取。",
+                        "Some release indexes are unavailable.",
+                    ),
+                    13.0,
+                    palette.muted,
+                ))
             },
         )
+        .when(empty && portal.is_some(), |body| {
+            let message = if query.is_empty() {
+                self.tr("暂无官方插件。", "No official plugins available.")
+            } else {
+                self.tr("没有匹配的官方插件。", "No official plugins match.")
+            };
+            body.child(self.text(message, 13.0, palette.muted))
+        })
         .children(entries.map(|(position, entry)| {
             let installed = self
                 .desktop_plugins
@@ -1132,7 +1206,9 @@ impl Shell {
                     canonical_plugin_id(&record.manifest.id) == canonical_plugin_id(&entry.id)
                 });
             let exact = installed.is_some_and(|record| record.sha256 == entry.sha256);
-            let update = installed.is_some_and(|record| index.is_update(record, entry));
+            let update = installed.is_some_and(|record| {
+                newer_resource_version(&entry.version, &record.manifest.version)
+            });
             let operation = page.installation(&entry.sha256);
             let progress = operation
                 .filter(|job| !exact || job.task.is_some())
@@ -1144,20 +1220,18 @@ impl Shell {
                         }),
                     )
                 });
-            let download = page
-                .download
-                .as_ref()
-                .filter(|job| job.sha256 == entry.sha256);
+            let download = page.download.as_ref().filter(|job| job.key == entry.sha256);
             let action = (!exact && operation.is_none() && download.is_none()).then(|| {
                 let can_open = page.pending.is_none();
+                let (label, shape) = if update {
+                    (self.tr("更新", "Update"), "arrow-up")
+                } else {
+                    (self.tr("安装", "Install"), "plus")
+                };
                 self.catalog_action_button(
                     ("preview-official-plugin", position),
-                    if update {
-                        self.tr("更新", "Update")
-                    } else {
-                        self.tr("安装", "Install")
-                    },
-                    if update { "arrow-up" } else { "plus" },
+                    label,
+                    shape,
                     can_open,
                 )
                 .when(can_open, |button| {
@@ -1170,41 +1244,163 @@ impl Shell {
                 &entry.id,
                 &entry.version,
                 installed.map(|record| record.manifest.version.as_str()),
-                progress.or(action).map(IntoElement::into_any_element),
+                Some(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_2()
+                        .children(progress.or(action))
+                        .children(installed.map(|record| self.plugin_remove_button(record, cx)))
+                        .into_any_element(),
+                ),
             )
             .when_some(download, |card, job| {
                 card.child(self.plugin_download_controls(job, cx))
             })
         }))
-        .children(portal.map(|entry| {
-            let title = if self.tr("zh", "en") == "zh" {
-                &entry.name_zh
-            } else {
-                &entry.name_en
-            };
-            let title = if title.is_empty() { &entry.name } else { title };
-            let action = entry.page.clone().map(|url| {
-                self.catalog_action_button(
-                    gpui::SharedString::from(format!("official-plugin-page/{}", entry.name)),
-                    self.tr("查看官网", "View on Website"),
-                    "external-link",
-                    true,
+        .children(portal_only.map(|entry| self.portal_plugin_card(entry, cx)))
+        .when_some(portal, |body, portal| {
+            let number = portal.page();
+            let pages = portal.pages();
+            body.when(number > 1 || pages > 1, |body| {
+                body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .when(number > 1, |bar| {
+                            bar.child(self.plugin_portal_page_button(
+                                "plugin-portal-prev",
+                                self.tr("上一页", "Previous"),
+                                "chevron-left",
+                                number - 1,
+                                cx,
+                            ))
+                        })
+                        .child(self.text(format!("{number} / {pages}"), 13.0, palette.muted))
+                        .when((number as usize) < pages && number < 10_000, |bar| {
+                            bar.child(self.plugin_portal_page_button(
+                                "plugin-portal-next",
+                                self.tr("下一页", "Next"),
+                                "chevron-right",
+                                number + 1,
+                                cx,
+                            ))
+                        }),
                 )
-                .on_click(move |_, _, cx| cx.open_url(url.as_str()))
-                .into_any_element()
+            })
+        })
+    }
+
+    fn plugin_portal_page_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        direction: &'static str,
+        page: u32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.catalog_action_button(id, label, direction, true)
+            .on_click(cx.listener(move |shell, _, _, cx| {
+                let query = shell.resource_settings.plugins.portal_query.clone();
+                shell
+                    .resource_settings
+                    .scroll
+                    .set_offset(point(px(0.0), px(0.0)));
+                shell.read_plugin_portal(page, query, cx);
+            }))
+    }
+
+    fn portal_plugin_card(&self, entry: &catalog::PortalPlugin, cx: &mut Context<Self>) -> Div {
+        let page = &self.resource_settings.plugins;
+        let title = if self.tr("zh", "en") == "zh" {
+            &entry.name_zh
+        } else {
+            &entry.name_en
+        };
+        let title = if title.is_empty() { &entry.name } else { title };
+        let download = page
+            .download
+            .as_ref()
+            .filter(|job| job.key == portal_download_key(entry));
+        let installed = self
+            .desktop_plugins
+            .archives
+            .records()
+            .iter()
+            .find(|record| {
+                canonical_plugin_id(&record.manifest.id) == canonical_plugin_id(&entry.name)
             });
-            self.catalog_card(title, &entry.version, None, action)
-                .child(self.text(
-                    self.tr("安装说明见官网", "Installation instructions on the website"),
-                    12.0,
-                    palette.muted,
-                ))
-        }))
+        let can_open = page.pending.is_none();
+        let update = installed
+            .is_some_and(|record| newer_resource_version(&entry.version, &record.manifest.version));
+        let actions = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .when(
+                download.is_none() && (installed.is_none() || update),
+                |actions| {
+                    let entry = entry.clone();
+                    let id =
+                        gpui::SharedString::from(format!("plugin-verify-release/{}", entry.name));
+                    let (label, shape) = if update {
+                        (self.tr("更新", "Update"), "arrow-up")
+                    } else {
+                        (self.tr("检查安装包", "Check Install Package"), "search")
+                    };
+                    let button = self.catalog_action_button(id, label, shape, can_open);
+                    actions.child(button.when(can_open, |button| {
+                        button.on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.preview_portal_plugin(entry.clone(), cx);
+                        }))
+                    }))
+                },
+            )
+            .children(installed.map(|record| self.plugin_remove_button(record, cx)))
+            .when_some(entry.page.clone(), |actions, url| {
+                actions.child(
+                    self.catalog_action_button(
+                        gpui::SharedString::from(format!("official-plugin-page/{}", entry.name)),
+                        self.tr("查看官网", "View on Website"),
+                        "arrow-up-right",
+                        true,
+                    )
+                    .on_click(move |_, _, cx| cx.open_url(url.as_str())),
+                )
+            });
+        self.catalog_card(
+            title,
+            &entry.version,
+            installed.map(|r| r.manifest.version.as_str()),
+            Some(actions.into_any_element()),
+        )
+        .when_some(download, |card, job| {
+            card.child(self.plugin_download_controls(job, cx))
+        })
+    }
+
+    fn plugin_remove_button(&self, record: &Record, cx: &mut Context<Self>) -> Stateful<Div> {
+        let enabled =
+            self.resource_settings.plugins.pending.is_none() && !self.plugin_install_pending();
+        let record = record.clone();
+        self.catalog_action_button(
+            gpui::SharedString::from(format!("remove-catalog-plugin/{}", record.manifest.id)),
+            self.tr("卸载", "Uninstall"),
+            "trash",
+            enabled,
+        )
+        .when(enabled, |button| {
+            button.on_click(cx.listener(move |shell, _, window, cx| {
+                shell.confirm_plugin_uninstall(record.clone(), window, cx);
+            }))
+        })
     }
 
     fn preview_official_plugin(&mut self, position: usize, cx: &mut Context<Self>) {
-        let network = self.download_network().clone();
-        let page = &mut self.resource_settings.plugins;
+        let page = &self.resource_settings.plugins;
         let Some(Ok(index)) = &page.index else { return };
         let Some(entry) = index.catalog.plugins.get(position) else {
             return;
@@ -1215,15 +1411,52 @@ impl Shell {
             self.show_plugin_preview(preview, offset, cx);
             return;
         }
+        let index = index.clone();
+        self.download_plugin_preview(
+            entry.sha256.clone(),
+            move |network| async move { index.preview(position, &network).await },
+            cx,
+        );
+    }
+
+    fn preview_portal_plugin(&mut self, entry: catalog::PortalPlugin, cx: &mut Context<Self>) {
+        self.download_plugin_preview(
+            portal_download_key(&entry),
+            move |network| async move {
+                let client = catalog::http_with_network(&network)?;
+                let (url, archive, bytes) =
+                    catalog::desktop_portal_archive(&client, &entry, HOST_VERSION, &network)
+                        .await?;
+                Ok(Arc::new(Preview {
+                    archive,
+                    bytes,
+                    source: Some(url.to_string()),
+                }))
+            },
+            cx,
+        );
+    }
+
+    fn download_plugin_preview<F, Download>(
+        &mut self,
+        key: String,
+        preview: Download,
+        cx: &mut Context<Self>,
+    ) where
+        F: Future<Output = Result<Arc<Preview>, String>>,
+        Download: FnOnce(NetworkSettings) -> F + Send + 'static,
+    {
+        let network = self.download_network().clone();
+        let offset = self.resource_settings.scroll.offset();
+        let page = &mut self.resource_settings.plugins;
         if page.pending.is_some() {
             return;
         }
         let (cancel, cancelled) = tokio::sync::oneshot::channel();
         page.download = Some(PluginDownload {
-            sha256: entry.sha256.clone(),
+            key,
             cancel: Some(cancel),
         });
-        let index = index.clone();
         page.preview = None;
         page.notice = None;
         let background = cx.background_executor().clone();
@@ -1238,7 +1471,7 @@ impl Shell {
                         tokio::select! {
                             biased;
                             _ = cancelled => Ok(None),
-                            result = index.preview(position, &network) => result.map(Some),
+                            result = preview(network) => result.map(Some),
                         }
                     })
                 })
@@ -1278,13 +1511,14 @@ impl Shell {
             .gap_2()
             .child(self.text(title.to_owned(), 13.0, self.palette.text))
             .child(
-                self.plugin_button(
+                self.catalog_action_button(
                     visibility_id,
                     if hidden {
                         self.tr("显示", "Show")
                     } else {
                         self.tr("隐藏", "Hide")
                     },
+                    if hidden { "eye" } else { "x" },
                     true,
                 )
                 .on_click(cx.listener({
@@ -1304,9 +1538,9 @@ impl Shell {
                 self.palette.muted,
             ))
             .children(
-                [(-1_i32, "−"), (1_i32, "+")]
+                [(-1_i32, "chevron-up"), (1_i32, "chevron-down")]
                     .into_iter()
-                    .map(|(delta, label)| {
+                    .map(|(delta, shape)| {
                         let (plugin, contribution) = (plugin.to_owned(), contribution.to_owned());
                         let id = gpui::SharedString::from(format!(
                             "plugin-order/{plugin}/{contribution}/{delta}"
@@ -1316,7 +1550,7 @@ impl Shell {
                         } else {
                             self.tr("增加排序值", "Increase order")
                         };
-                        self.navigation_tooltip(self.plugin_button(id, label, true), title)
+                        self.catalog_action_button(id, title, shape, true)
                             .on_click(cx.listener(move |shell, _, _, cx| {
                                 let (plugin, contribution) = (plugin.clone(), contribution.clone());
                                 shell.save_plugin_preference(
@@ -1473,7 +1707,7 @@ impl Shell {
 
     fn plugin_download_controls(&self, job: &PluginDownload, cx: &mut Context<Self>) -> Div {
         let cancelling = job.cancel.is_none();
-        let digest = job.sha256.clone();
+        let key = job.key.clone();
         div()
             .flex()
             .flex_wrap()
@@ -1491,9 +1725,10 @@ impl Shell {
             ))
             .when(!cancelling, |row| {
                 row.child(
-                    self.plugin_button(
+                    self.catalog_action_button(
                         "cancel-plugin-download",
                         self.tr("取消下载", "Cancel Download"),
+                        "x",
                         true,
                     )
                     .on_click(cx.listener(move |shell, _, _, cx| {
@@ -1502,7 +1737,7 @@ impl Shell {
                             .plugins
                             .download
                             .as_mut()
-                            .filter(|job| job.sha256 == digest)
+                            .filter(|job| job.key == key)
                             .and_then(|job| job.cancel.take())
                         {
                             let _ = cancel.send(());
@@ -1556,7 +1791,7 @@ impl Shell {
         };
         let back = if installed {
             self.tr("完成", "Done")
-        } else if working || stage.is_some() || page.official {
+        } else if working || stage.is_some() || !page.installed {
             self.tr("返回列表", "Back to list")
         } else {
             self.tr("取消", "Cancel")
@@ -1873,33 +2108,66 @@ impl Shell {
                 serde_json::json!({"resources":self.desktop_plugins.archives.records().iter().map(|r|serde_json::json!({"id":r.manifest.id,"name":r.manifest.name,"version":r.manifest.version,"enabled":r.enabled})).collect::<Vec<_>>()}),
             );
         }
-        self.select_plugin_source(true, cx);
         if action == "resources.refresh" {
+            self.select_plugin_source(true, cx);
             self.refresh_plugin_page(cx);
             return Ok(serde_json::json!({"status":"refresh_requested"}));
         }
-        let page = &self.resource_settings.plugins;
-        let Some(index) = &page.index else {
-            return Ok(serde_json::json!({"status":"loading","retry":true}));
-        };
-        let index = index.as_ref().map_err(Clone::clone)?;
-        let entries = &index.catalog.plugins;
-        if action == "resources.search" {
-            let q = name.unwrap_or_default().to_lowercase();
-            return Ok(
-                serde_json::json!({"resources":entries.iter().filter(|e|e.id.to_lowercase().contains(&q)).map(|e|serde_json::json!({"id":e.id,"version":e.version})).collect::<Vec<_>>()}),
-            );
+        let term = name.unwrap_or_default().trim();
+        if action == "resources.install" && term.is_empty() {
+            return Err("Missing plugin id".into());
         }
-        let name = name.ok_or("Missing plugin id")?;
-        let i = entries
-            .iter()
-            .position(|e| e.id == name)
-            .ok_or("Unknown official plugin id")?;
+        if self.resource_search.buffer.text.trim() != term {
+            self.resource_search.clear();
+            self.resource_search.buffer.replace(None, term);
+        }
+        self.select_plugin_source(true, cx);
+        let page = &self.resource_settings.plugins;
+        let index = page.index.as_ref().and_then(|index| index.as_ref().ok());
+        let mut verified = index.into_iter().flat_map(|index| &index.catalog.plugins);
+        let portal = page.portal.as_ref().and_then(|result| result.as_ref().ok());
+        let mut portal_entries = portal.into_iter().flat_map(|portal| &portal.items);
+        if action == "resources.search" {
+            let query = term.to_lowercase();
+            let mut seen = std::collections::HashSet::new();
+            let resources: Vec<_> = portal_entries
+                .map(|entry| (entry.name.as_str(), entry.version.as_str()))
+                .chain(
+                    verified
+                        .filter(|entry| matches_plugin_query(&query, &[&entry.id, &entry.version]))
+                        .map(|entry| (entry.id.as_str(), entry.version.as_str())),
+                )
+                .filter(|(id, _)| seen.insert(canonical_plugin_id(id)))
+                .map(|(id, version)| serde_json::json!({"id":id,"version":version}))
+                .collect();
+            let loading =
+                page.portal_read.is_some() || (resources.is_empty() && page.index_read.is_some());
+            if resources.is_empty()
+                && !loading
+                && let Some(Err(error)) = &page.portal
+            {
+                return Err(error.clone());
+            }
+            return Ok(serde_json::json!({"resources":resources,"loading":loading}));
+        }
         if page.pending.is_some() {
             return Err("Another plugin operation is running".into());
         }
-        self.preview_official_plugin(i, cx);
-        Ok(serde_json::json!({"status":"preparing_trust_preview","id":name}))
+        let wanted = canonical_plugin_id(term);
+        let portal_entry = portal_entries.find(|entry| canonical_plugin_id(&entry.name) == wanted);
+        if let Some(position) = verified.position(|entry| {
+            canonical_plugin_id(&entry.id) == wanted
+                && portal_entry.is_none_or(|plugin| plugin.version == entry.version)
+        }) {
+            self.preview_official_plugin(position, cx);
+        } else if let Some(entry) = portal_entry.cloned() {
+            self.preview_portal_plugin(entry, cx);
+        } else if page.portal_read.is_some() || page.index_read.is_some() {
+            return Ok(serde_json::json!({"status":"loading","retry":true}));
+        } else {
+            return Err("Unknown official plugin id".into());
+        }
+        Ok(serde_json::json!({"status":"preparing_trust_preview","id":term}))
     }
 
     pub(in crate::shell) fn desktop_archive_preview(

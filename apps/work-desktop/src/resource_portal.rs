@@ -235,8 +235,11 @@ impl Shell {
     }
 
     pub(crate) fn search_portal(&mut self, cx: &mut Context<Self>) {
-        if self.resource_tab == Some(ResourceTab::Plugins)
-            || !self.portal_open()
+        if self.resource_tab == Some(ResourceTab::Plugins) {
+            self.search_plugin_portal(cx);
+            return;
+        }
+        if !self.portal_open()
             || self.resource_settings.portal.form.is_some()
             || !self.resource_search.buffer.is_committed()
         {
@@ -346,11 +349,23 @@ impl Shell {
                     .items_center()
                     .gap_2()
                     .when(page > 1, |bar| {
-                        bar.child(self.portal_page_button("portal-prev", "上一页", page - 1, cx))
+                        bar.child(self.portal_page_button(
+                            "portal-prev",
+                            "上一页",
+                            "chevron-left",
+                            page - 1,
+                            cx,
+                        ))
                     })
                     .child(self.text(format!("第 {page} / {pages} 页"), 13.0, palette.muted))
                     .when(u64::from(page) < pages && page < 10_000, |bar| {
-                        bar.child(self.portal_page_button("portal-next", "下一页", page + 1, cx))
+                        bar.child(self.portal_page_button(
+                            "portal-next",
+                            "下一页",
+                            "chevron-right",
+                            page + 1,
+                            cx,
+                        ))
                     }),
             )
         })
@@ -360,11 +375,11 @@ impl Shell {
         &self,
         id: &'static str,
         label: &'static str,
+        direction: &'static str,
         page: u32,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        self.button(id, label)
-            .tab_index(0)
+        self.catalog_action_button(id, label, direction, true)
             .on_click(cx.listener(move |shell, _, _, cx| {
                 let text = shell.resource_settings.portal.query.q.clone();
                 shell
@@ -694,18 +709,23 @@ impl Shell {
         cx.notify();
     }
 
-    fn portal_installed(&self, entry: &PortalPackage, kind: NativeKind) -> Option<&NativeResource> {
+    fn portal_installed(
+        &self,
+        entry: &PortalPackage,
+        kind: NativeKind,
+        scope: Option<NativeScope>,
+    ) -> Option<&NativeResource> {
         let Some(Ok(catalog)) = &self.resource_settings.catalog else {
             return None;
         };
-        installed_offer(catalog, entry, kind, None)
+        installed_offer(catalog, entry, kind, scope)
     }
 
     fn portal_row(&self, entry: &PortalPackage, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let description = portal_description(entry, self.tr("zh", "en") == "zh");
         let install_kind = self.resource_tab.and_then(ResourceTab::kind);
-        let installed = install_kind.and_then(|kind| self.portal_installed(entry, kind));
+        let installed = install_kind.and_then(|kind| self.portal_installed(entry, kind, None));
         let available = entry.build_mode == "prebuilt"
             && self.resource_tab.and_then(ResourceTab::portal_kind) == Some(entry.kind.as_str());
         let can_install = self.portal_install_ready();
@@ -730,22 +750,18 @@ impl Shell {
             install.result(entry).map(|(_, feedback, _)| *feedback)
         };
         let action = (available && feedback != Some(InstallFeedback::Working)).then(|| {
+            let id = gpui::SharedString::from(format!("portal-install-{}", entry.name));
             let (label, shape) = if update.is_some() {
                 (self.tr("更新", "Update"), "arrow-up")
             } else if installed.is_some() {
-                (self.tr("安装位置", "Locations"), "chevron-right")
+                (self.tr("安装位置", "Locations"), "layers")
             } else {
                 (self.tr("安装", "Install"), "plus")
             };
+            let button = self.catalog_action_button(id, label, shape, can_install);
             let reviewed = entry.clone();
             let update = update.cloned();
-            self.catalog_action_button(
-                gpui::SharedString::from(format!("portal-install-{}", entry.name)),
-                label,
-                shape,
-                can_install,
-            )
-            .when(can_install, |button| {
+            button.when(can_install, |button| {
                 button.on_click(cx.listener(move |shell, _, window, cx| {
                     if let Some(update) = &update {
                         shell.review_portal_update(reviewed.clone(), update, window, cx);
@@ -767,17 +783,26 @@ impl Shell {
             }))
         });
         let cancel = active.and_then(|job| self.portal_cancel_button(job, cx));
-        let actions = (action.is_some() || progress.is_some() || cancel.is_some()).then(|| {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap_1()
-                .children(progress)
-                .children(cancel)
-                .children(action)
-                .into_any_element()
-        });
+        let remove: Vec<_> = [NativeScope::Project, NativeScope::Global]
+            .into_iter()
+            .filter(|_| install_kind == Some(NativeKind::Extension) && active.is_none())
+            .filter_map(|scope| self.portal_installed(entry, NativeKind::Extension, Some(scope)))
+            .filter_map(|resource| self.resource_remove_button(resource, cx))
+            .collect();
+        let actions =
+            (action.is_some() || progress.is_some() || cancel.is_some() || !remove.is_empty())
+                .then(|| {
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_1()
+                        .children(progress)
+                        .children(cancel)
+                        .children(action)
+                        .children(remove)
+                        .into_any_element()
+                });
         self.catalog_card(
             &entry.name,
             &entry.version,
@@ -1505,18 +1530,18 @@ impl Shell {
         }
         let id = job.id.clone();
         Some(
-            self.dialog_button(
+            self.catalog_action_button(
                 gpui::SharedString::from(format!("cancel-download-{id}")),
                 if job.cancelling {
                     self.tr("正在取消…", "Cancelling…")
                 } else {
                     self.tr("取消下载", "Cancel Download")
                 },
+                "x",
                 !job.cancelling,
-                false,
             )
             .when(!job.cancelling, |button| {
-                button.tab_index(0).on_click(
+                button.on_click(
                     cx.listener(move |shell, _, _, cx| shell.stop_portal_download(&id, cx)),
                 )
             }),
