@@ -158,11 +158,7 @@ impl Shell {
     pub(super) fn turn_duration_metric(&self) -> Option<(String, &'static str)> {
         if let Some(running) = self.run_timing.running_duration() {
             return Some((
-                if self.run_timing.joined_in_progress {
-                    format!("≥{}", format_run_duration(running))
-                } else {
-                    format_run_duration(running)
-                },
+                format_run_duration(running),
                 if self.run_timing.joined_in_progress {
                     self.tr(
                         "本轮耗时（从桌面看到任务运行起）",

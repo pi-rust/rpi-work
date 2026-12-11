@@ -27,7 +27,7 @@ impl ToolTiming {
 pub(super) fn format_elapsed(duration: Duration) -> String {
     let seconds = duration.as_secs();
     match seconds {
-        0 => "<1 s".into(),
+        0 => format!("0.{} s", duration.subsec_millis() / 100),
         1..60 => format!("{seconds} s"),
         _ => format!("{}:{:02}", seconds / 60, seconds % 60),
     }
@@ -213,10 +213,12 @@ mod tests {
     use work_core::{RunProjection, SettlementOutcome};
 
     #[test]
-    fn elapsed_label_changes_only_at_whole_seconds() {
+    fn elapsed_label_shows_tenths_below_one_second_and_whole_seconds_afterward() {
         for (millis, expected) in [
-            (0, "<1 s"),
-            (999, "<1 s"),
+            (0, "0.0 s"),
+            (99, "0.0 s"),
+            (100, "0.1 s"),
+            (999, "0.9 s"),
             (1_000, "1 s"),
             (1_999, "1 s"),
             (59_999, "59 s"),
