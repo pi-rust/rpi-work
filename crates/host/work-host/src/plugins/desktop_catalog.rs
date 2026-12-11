@@ -116,17 +116,29 @@ pub async fn desktop_index_with_network(
         return Ok((publisher, catalog));
     }
     let fallback = work_downloads::bundled_url(RELEASES)?;
-    let release_api = network.url(RELEASES)?.unwrap_or_else(|| fallback.clone());
+    let release_api = network.url(RELEASES).ok().flatten();
+    discover_desktop_index(client, github, &cdn, release_api.as_ref(), &fallback).await
+}
+
+async fn discover_desktop_index(
+    client: &Client,
+    github: Url,
+    cdn: &[Url],
+    release_api: Option<&Url>,
+    fallback: &Url,
+) -> Result<(Url, Catalog), String> {
     let discover_releases = async {
-        let (entries, complete) = release_indexes(client, &github, &cdn, &release_api).await;
-        if entries.is_empty() && !complete && release_api != fallback {
-            release_indexes(client, &github, &cdn, &fallback).await
-        } else {
-            (entries, complete)
+        if let Some(api) = release_api.filter(|api| *api != fallback) {
+            let (entries, complete) = release_indexes(client, &github, cdn, api).await;
+            if complete || !entries.is_empty() {
+                return (entries, complete);
+            }
         }
+        release_indexes(client, &github, cdn, fallback).await
     };
+    // The latest index and the portal can omit independently tagged releases.
     let (legacy, (releases, complete)) = tokio::join!(
-        fetch_preferred_index(client, cdn.clone(), github.clone()),
+        fetch_preferred_index(client, cdn.iter().cloned(), github.clone()),
         discover_releases,
     );
     let partial = legacy.is_err() || !complete;
@@ -430,7 +442,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn paginates_releases_and_keeps_verified_plugins_when_one_index_fails() {
+    async fn merges_independent_releases_even_with_a_valid_latest_index() {
         use serde_json::json;
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -453,6 +465,9 @@ mod tests {
                 let path = line.split_whitespace().nth(1).unwrap();
                 log.lock().unwrap().push(path.to_owned());
                 let body = match path {
+                    "/releases/latest/download/plugin-index.json" => {
+                        json!({"schemaVersion":1,"releaseTag":"v1.0.0","plugins":[{"id":"alpha","version":"1.0.0","size":512,"sha256":"a".repeat(64)}]})
+                    }
                     "/api?per_page=100&page=1" => json!((0..100).map(|n| release(format!("alpha-v1.0.{n}"))).collect::<Vec<_>>()),
                     "/api?per_page=100&page=2" => json!([release("beta-v2.0.0".into()), release("broken-v1.0.0".into())]),
                     "/releases/download/alpha-v1.0.99/plugin-index.json" |
@@ -467,12 +482,16 @@ mod tests {
             }
         });
         let client = Client::builder().no_proxy().build().unwrap();
-        let (entries, complete) = release_indexes(&client, &github, &[], &api).await;
+        let (url, catalog) = discover_desktop_index(&client, github.clone(), &[], None, &api)
+            .await
+            .unwrap();
         server.abort();
-        assert!(!complete);
-        assert_eq!(requests.lock().unwrap().len(), 5);
+        assert_eq!(url, github);
+        assert!(catalog.desktop_partial);
+        assert_eq!(requests.lock().unwrap().len(), 6);
         assert_eq!(
-            entries
+            catalog
+                .plugins
                 .iter()
                 .map(|e| (&*e.id, &*e.version))
                 .collect::<Vec<_>>(),
