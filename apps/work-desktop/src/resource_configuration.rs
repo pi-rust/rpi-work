@@ -13,7 +13,7 @@ use work_client::{ClientError, LocalError};
 use work_core::api::{
     NativeApply, NativeCatalog, NativeKind, NativeOperationStatus, NativeProjectResources,
     NativeReadiness, NativeReference, NativeResource, NativeScope, NativeSelection,
-    NativeSessionResources, NativeTools,
+    NativeSessionResources,
 };
 use work_viewmodel::resources::catalog::display_name;
 
@@ -148,14 +148,7 @@ fn applied_request(state: &NativeSessionResources, request: &NativeApply) -> boo
 }
 
 fn empty_selection() -> NativeSelection {
-    NativeSelection {
-        main_package: String::new(),
-        package_instructions: Vec::new(),
-        skills: Vec::new(),
-        extensions: Vec::new(),
-        tools: NativeTools::Default {},
-        supplementary_instructions: String::new(),
-    }
+    NativeSelection::empty()
 }
 
 const RESOURCE_KINDS: [NativeKind; 3] = [
@@ -219,7 +212,8 @@ fn resource_operation_id() -> String {
 
 fn confirmed_project_selection(state: &NativeProjectResources, request: &NativeApply) -> bool {
     request.expected_revision.checked_add(1) == Some(state.revision)
-        && state.selection.as_ref() == Some(&request.target)
+        && state.selection.as_ref()
+            == Some(&request.target).filter(|target| **target != NativeSelection::empty())
 }
 
 fn project_defaults_unsupported(error: &ClientError) -> bool {
@@ -412,7 +406,6 @@ impl Shell {
         form: &'a ProjectDefaults,
     ) -> Option<&'a NativeProjectResources> {
         let saved = form.saved.as_ref()?;
-        let catalog = self.configuration_catalog()?;
         if form.pending.is_some()
             || self.resource_project_target().as_ref() != Some(&form.target)
             || self
@@ -421,7 +414,11 @@ impl Shell {
                 .contains_key(&form.target)
             || self.resource_install_in_progress()
             || saved.selection.as_ref() == Some(&form.draft)
-            || !selection_available(catalog, &form.draft)
+            || (form.draft == NativeSelection::empty() && saved.selection.is_none())
+            || (form.draft != NativeSelection::empty()
+                && !self
+                    .configuration_catalog()
+                    .is_some_and(|catalog| selection_available(catalog, &form.draft)))
         {
             return None;
         }
@@ -489,7 +486,10 @@ impl Shell {
         }
         let conflict = error.is_some_and(project_defaults_conflict)
             || observed.is_some_and(|state| state.revision != request.expected_revision);
-        let message = if confirmed {
+        let message = if confirmed && request.target == NativeSelection::empty() {
+            self.tr("已清除项目默认配置。", "Project defaults cleared.")
+                .to_owned()
+        } else if confirmed {
             self.tr(
                 "项目资源配置已保存。",
                 "Project resource configuration saved.",
@@ -595,7 +595,7 @@ impl Shell {
                 },
             ))
         });
-        let (Some(saved), Some(catalog)) = (&form.saved, self.configuration_catalog()) else {
+        let Some(saved) = &form.saved else {
             return body.child(self.text(
                 self.tr(
                     "无法读取项目配置或节点目录。",
@@ -606,24 +606,64 @@ impl Shell {
             ));
         };
         let can_save = self.project_resource_choice(form).is_some();
+        let clearing = form.draft == NativeSelection::empty() && saved.selection.is_some();
         body.when_some(saved.diagnostic.as_ref(), |body, error| {
             body.child(self.text(error.clone(), 13.0, palette.danger))
         })
-        .child(self.configuration_kind_tabs(form.kind, cx))
-        .child(self.configuration_choices(catalog, form.kind, &form.draft, cx))
+        .when_some(self.configuration_catalog(), |body, catalog| {
+            body.child(self.configuration_kind_tabs(form.kind, cx))
+                .child(self.configuration_choices(catalog, form.kind, &form.draft, cx))
+        })
+        .when(clearing, |body| {
+            body.child(self.text(
+                self.tr(
+                    "保存后，新建会话将使用节点默认资源。",
+                    "After saving, new conversations will use the node defaults.",
+                ),
+                13.0,
+                palette.muted,
+            ))
+        })
         .child(
-            div().flex().justify_end().child(
-                self.resource_confirm_button(
-                    "save-project-resources",
-                    self.tr("保存项目配置", "Save Project Resources"),
-                    can_save,
+            div()
+                .flex()
+                .flex_wrap()
+                .justify_end()
+                .gap_2()
+                .when(
+                    saved.selection.is_some() && !clearing && !self.resource_install_in_progress(),
+                    |actions| {
+                        actions.child(
+                            self.configuration_button(
+                                "clear-project-resources",
+                                self.tr("清除项目默认配置", "Clear Project Defaults"),
+                            )
+                            .on_click(cx.listener(
+                                |shell, _, _, cx| {
+                                    if let Some(form) =
+                                        &mut shell.resource_settings.project_defaults
+                                    {
+                                        form.draft = NativeSelection::empty();
+                                        form.notice = None;
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                        )
+                    },
                 )
-                .when(can_save, |button| {
-                    button.on_click(cx.listener(|shell, _, window, cx| {
-                        shell.save_project_resources(window, cx);
-                    }))
-                }),
-            ),
+                .child(
+                    self.resource_confirm_button(
+                        "save-project-resources",
+                        self.tr("保存项目配置", "Save Project Resources"),
+                        can_save,
+                    )
+                    .when(can_save, |button| {
+                        button.on_click(cx.listener(|shell, _, window, cx| {
+                            shell.save_project_resources(window, cx);
+                        }))
+                    }),
+                ),
         )
     }
 
@@ -1751,6 +1791,7 @@ impl Shell {
 mod tests {
     use super::*;
     use serde_json::json;
+    use work_core::api::NativeTools;
 
     #[test]
     fn project_refresh_keeps_edits_until_the_node_revision_changes() {

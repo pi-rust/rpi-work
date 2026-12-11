@@ -37,6 +37,22 @@ pub struct NativeSelection {
     #[serde(default)]
     pub supplementary_instructions: String,
 }
+
+impl NativeSelection {
+    /// Empty target for clearing project defaults via `NativeApply`.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            main_package: String::new(),
+            package_instructions: Vec::new(),
+            skills: Vec::new(),
+            extensions: Vec::new(),
+            tools: NativeTools::Default {},
+            supplementary_instructions: String::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NativeApply {
