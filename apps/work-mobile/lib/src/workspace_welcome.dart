@@ -68,6 +68,7 @@ class WorkspaceWelcome extends StatelessWidget {
       ),
     ];
     return Wrap(
+      alignment: WrapAlignment.center,
       spacing: 6,
       children: [
         for (final (icon, label, prompt) in suggestions)
@@ -205,14 +206,13 @@ class WorkspaceWelcome extends StatelessWidget {
                   if (!compact)
                     Expanded(
                       child: Align(
-                        alignment: AlignmentDirectional.centerStart,
+                        alignment: const Alignment(0, -0.25),
                         child: SingleChildScrollView(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 8,
                             vertical: 12,
                           ),
                           child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Image.asset(
                                 'assets/rpi-gear.png',
@@ -227,6 +227,7 @@ class WorkspaceWelcome extends StatelessWidget {
                                   '今天想做点什么？',
                                   'What would you like to do today?',
                                 ),
+                                textAlign: TextAlign.center,
                                 style: theme.textTheme.headlineSmall?.copyWith(
                                   fontWeight: FontWeight.w600,
                                 ),

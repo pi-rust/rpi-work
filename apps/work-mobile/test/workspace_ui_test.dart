@@ -45,14 +45,18 @@ void main() {
     final logo = tester.getRect(
       find.image(const AssetImage('assets/rpi-gear.png')),
     );
-    expect(logo.left, closeTo(heading.left, 1));
+    expect(heading.center.dx, closeTo(390 / 2, 1));
+    expect(logo.center.dx, closeTo(heading.center.dx, 1));
     expect(logo.bottom, lessThan(heading.top));
     final shortcuts = ['了解项目', '审阅变更', '检查测试']
         .map(
           (label) => tester.getRect(find.widgetWithText(OutlinedButton, label)),
         )
         .toList();
-    expect(shortcuts.first.left, closeTo(heading.left, 1));
+    final rowCenter = (shortcuts.first.left + shortcuts.last.right) / 2;
+    expect(rowCenter, closeTo(heading.center.dx, 1));
+    final groupCenter = (logo.top + shortcuts.last.bottom) / 2;
+    expect(groupCenter, inExclusiveRange(820 * 0.35, 820 * 0.48));
     expect(shortcuts.first.top, greaterThan(heading.bottom));
     for (var i = 1; i < shortcuts.length; i++) {
       expect(shortcuts[i].top, closeTo(shortcuts.first.top, 1));
