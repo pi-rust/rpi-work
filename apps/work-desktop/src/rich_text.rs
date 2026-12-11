@@ -45,7 +45,6 @@ impl Shell {
         &self,
         key: &str,
         view: &MarkdownView,
-        progress: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let code_outlet = |language: &str, index, code| {
@@ -71,7 +70,7 @@ impl Shell {
         self.render_markdown_with_code(
             key,
             view,
-            MarkdownStyle::reply(progress),
+            MarkdownStyle::Body,
             self.navigation_keyboard_enabled() && self.overlay.is_none(),
             LinkTarget::Inspector,
             Some(&code_outlet),

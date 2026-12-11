@@ -1964,10 +1964,26 @@ impl CompactionDetails {
 pub(super) enum ThinkingBoundary {
     Started(String),
     Finished(String),
+    MessageFinished,
 }
 
 impl ThinkingBoundary {
-    pub(super) fn from_update(data: &Value) -> Option<Self> {
+    pub(super) fn from_event(event: &str, data: &Value) -> Option<Self> {
+        match event {
+            "message_update" => Self::from_update(data),
+            "message_end" => {
+                let message = &data["message"];
+                (message["role"]
+                    .as_str()
+                    .or_else(|| message["kind"].as_str())
+                    == Some("assistant"))
+                .then_some(Self::MessageFinished)
+            }
+            _ => None,
+        }
+    }
+
+    fn from_update(data: &Value) -> Option<Self> {
         let kind = work_core::api::events::message_update_kind(data)?;
         if !matches!(kind, "thinking_start" | "thinking_end") {
             return None;
@@ -2123,9 +2139,7 @@ async fn watch_session(
             refresh_session_access(|| bounded("读取会话能力", client.session_access(id)))
         });
         let mut frame = SessionFrame::capture(&connection, access.current.as_ref(), kind);
-        if frame.event == "message_update" {
-            frame.thinking_boundary = ThinkingBoundary::from_update(&event.wire.data);
-        }
+        frame.thinking_boundary = ThinkingBoundary::from_event(&frame.event, &event.wire.data);
         if frame.event == "compaction_progress" {
             frame.compaction_active =
                 work_core::api::events::main_compaction_progress(&event.wire.data);

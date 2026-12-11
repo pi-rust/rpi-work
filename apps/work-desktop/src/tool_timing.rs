@@ -24,6 +24,15 @@ impl ToolTiming {
     }
 }
 
+pub(super) fn format_elapsed(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    match seconds {
+        0 => "<1 s".into(),
+        1..60 => format!("{seconds} s"),
+        _ => format!("{}:{:02}", seconds / 60, seconds % 60),
+    }
+}
+
 #[derive(Default)]
 struct Timeline {
     running: HashMap<String, Option<Instant>>,
@@ -44,6 +53,14 @@ impl Timeline {
         if let Some(start) = self.running.remove(id).flatten() {
             self.finished.insert(id.to_owned(), (start, end));
         }
+    }
+
+    fn finish_all(&mut self, end: Instant) {
+        self.finished.extend(
+            self.running
+                .drain()
+                .filter_map(|(id, start)| Some((id, (start?, end)))),
+        );
     }
 
     fn interval(&self, id: &str, running_until: Option<Instant>) -> Option<(Instant, Instant)> {
@@ -74,6 +91,7 @@ impl ToolTimings {
         match &frame.thinking_boundary {
             Some(ThinkingBoundary::Started(key)) => self.thinking.start(key, frame.observed_at),
             Some(ThinkingBoundary::Finished(key)) => self.thinking.finish(key, frame.observed_at),
+            Some(ThinkingBoundary::MessageFinished) => self.thinking.finish_all(frame.observed_at),
             None => (),
         }
         match (frame.event.as_str(), &frame.tool_call_id) {
@@ -90,7 +108,10 @@ impl ToolTimings {
                     }
                 }
             }
-            ("tool_execution_start", Some(id)) => self.tools.start(id, frame.observed_at),
+            ("tool_execution_start", Some(id)) => {
+                self.thinking.finish_all(frame.observed_at);
+                self.tools.start(id, frame.observed_at);
+            }
             ("tool_execution_end", Some(id)) => self.tools.finish(id, frame.observed_at),
             _ => {}
         }
@@ -140,6 +161,10 @@ impl ToolTimings {
         !self.tools.running.is_empty()
     }
 
+    pub(super) fn is_thinking(&self, key: &str) -> bool {
+        self.thinking.running.contains_key(key)
+    }
+
     pub(super) fn refresh_elapsed(&mut self, run_is_timed: bool, cx: &Context<Shell>) {
         let mut active = self
             .tools
@@ -186,6 +211,21 @@ fn group_span<T: Ord>(mut intervals: impl Iterator<Item = Option<(T, T)>>) -> Op
 mod tests {
     use super::*;
     use work_core::{RunProjection, SettlementOutcome};
+
+    #[test]
+    fn elapsed_label_changes_only_at_whole_seconds() {
+        for (millis, expected) in [
+            (0, "<1 s"),
+            (999, "<1 s"),
+            (1_000, "1 s"),
+            (1_999, "1 s"),
+            (59_999, "59 s"),
+            (60_000, "1:00"),
+            (61_999, "1:01"),
+        ] {
+            assert_eq!(format_elapsed(Duration::from_millis(millis)), expected);
+        }
+    }
 
     fn frame(now: Instant) -> SessionFrame {
         let mut projection = RunProjection::new("session");
@@ -342,9 +382,12 @@ mod tests {
             panic!("expected one reasoning group");
         };
         let boundary = |event| {
-            ThinkingBoundary::from_update(&serde_json::json!({
-                "messageId": entry, "assistantMessageEvent": { "type": event, "contentIndex": 0 }
-            }))
+            ThinkingBoundary::from_event(
+                "message_update",
+                &serde_json::json!({
+                    "messageId": entry, "assistantMessageEvent": { "type": event, "contentIndex": 0 }
+                }),
+            )
         };
         frame.thinking_boundary = boundary("thinking_start");
         timings.observe(&frame);
@@ -368,6 +411,46 @@ mod tests {
             ToolTimings::default().group_duration(&items, &[], false, now),
             None
         );
+    }
+
+    #[test]
+    fn message_end_or_tool_start_freezes_reasoning_without_a_thinking_end() {
+        use serde_json::json;
+
+        let start = Instant::now();
+        let end = start + Duration::from_secs(2);
+        let now = end + Duration::from_secs(5);
+        let key = concat!("fixture", "-thinking-0");
+        let blocks = [MessageBlock::Thinking {
+            id: key.into(),
+            text: "fixture".into(),
+        }];
+        let groups = activity_groups(&[], &blocks);
+        for event in ["message_end", "tool_execution_start"] {
+            let mut timings = ToolTimings::default();
+            let mut frame = frame(start);
+            frame.thinking_boundary = Some(ThinkingBoundary::Started(key.into()));
+            timings.observe(&frame);
+            assert!(timings.is_thinking(key));
+
+            frame.thinking_boundary =
+                ThinkingBoundary::from_event(event, &json!({"message": {"kind": "assistant"}}));
+            observe(&mut timings, &mut frame, event, "command", end);
+            assert!(!timings.is_thinking(key));
+            assert_eq!(
+                timings.group_duration(&groups[0], &[], true, now),
+                Some(Duration::from_secs(2))
+            );
+            if event == "tool_execution_start" {
+                assert_eq!(timings.get("command"), Some(ToolTiming::Running(Some(end))));
+            }
+
+            frame.observed_at = now;
+            frame.event = "message_update".into();
+            frame.thinking_boundary = Some(ThinkingBoundary::Started("next-thinking-0".into()));
+            timings.observe(&frame);
+            assert!(timings.is_thinking("next-thinking-0"));
+        }
     }
 
     #[test]

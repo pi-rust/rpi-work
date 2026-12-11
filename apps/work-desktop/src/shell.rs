@@ -400,26 +400,6 @@ impl Row {
         matches!(self, Self::Activity { items, .. } if items.iter().all(|item| matches!(item, ActivityItem::Note { .. })))
     }
 
-    fn is_reasoning_for(&self, reply_key: &str) -> bool {
-        let Self::Activity { items, .. } = self else {
-            return false;
-        };
-        let owner = reply_key
-            .strip_prefix("text/")
-            .and_then(|key| key.rsplit_once("-text-"))
-            .filter(|(_, part)| part.parse::<usize>().is_ok())
-            .map(|(owner, _)| owner);
-        items.iter().all(|item| match item {
-            ActivityItem::Note { key, .. } => {
-                key.strip_suffix("/thinking") == Some(reply_key)
-                    || key.rsplit_once("-thinking-").is_some_and(|(id, part)| {
-                        Some(id) == owner && part.parse::<usize>().is_ok()
-                    })
-            }
-            ActivityItem::Tool { .. } => false,
-        })
-    }
-
     fn has_tools(&self) -> bool {
         matches!(self, Self::Activity { items, .. } if items.iter().any(|item| matches!(item, ActivityItem::Tool { .. })))
     }
@@ -3451,7 +3431,11 @@ impl Shell {
             (!browsing).then(|| self.reply_progress()).flatten()
         };
         let grouped_activity = !self.preferences.expand_tool_activity
-            && matches!(rows.last(), Some(Row::Activity { .. }));
+            && matches!(rows.last(), Some(Row::Activity { items, .. })
+            if items.last().is_some_and(|item| match item {
+                ActivityItem::Note { key, .. } => self.tool_timings.is_thinking(key),
+                ActivityItem::Tool { .. } => true,
+            }));
         let inline_progress =
             progress_label.filter(|_| !compacting && !self.preferences.expand_tool_activity);
         let running_tool_visible = self.tool_timings.any_running()
@@ -3568,7 +3552,7 @@ impl Shell {
                             },
                         )
                         .when(!view.nodes.is_empty(), |row| {
-                            row.child(self.rich_answer(key, view, progress && !classic, cx))
+                            row.child(self.rich_answer(key, view, cx))
                         })
                         .when(!attachments.is_empty(), |row| {
                             row.child(self.attachment_cards(history, attachments, message_width))
@@ -4242,6 +4226,10 @@ impl Shell {
                     } else {
                         format!("activity/{key}")
                     };
+                    let progress = progress.filter(|_| {
+                        matches!(section.last(), Some(ActivityItem::Note { key, .. })
+                            if self.tool_timings.is_thinking(key))
+                    });
                     group.child(self.reasoning_section(&key, section, progress, elapsed, cx))
                 }
                 ActivityItem::Tool { .. } if expanded => {
@@ -4306,7 +4294,13 @@ impl Shell {
                     .when_some(progress, |button, label| {
                         button.child(self.activity_progress_dot(label))
                     })
-                    .children(self.activity_duration(duration.filter(|_| !open))),
+                    .children(
+                        self.activity_duration(
+                            duration
+                                .filter(|_| !open)
+                                .map(session_context::format_run_duration),
+                        ),
+                    ),
             )
             .when(open, |group| {
                 group.child(
@@ -4329,8 +4323,8 @@ impl Shell {
             })
     }
 
-    fn activity_duration(&self, duration: Option<Duration>) -> Option<gpui::Stateful<Div>> {
-        let duration = duration?;
+    fn activity_duration(&self, elapsed: Option<String>) -> Option<gpui::Stateful<Div>> {
+        let elapsed = elapsed?;
         Some(
             self.navigation_tooltip(
                 div()
@@ -4340,9 +4334,7 @@ impl Shell {
                     .items_center()
                     .gap_1()
                     .child(icon("clock", 13.0, self.palette.muted))
-                    .child(
-                        self.live_activity_detail(session_context::format_run_duration(duration)),
-                    ),
+                    .child(self.live_activity_detail(elapsed)),
                 self.tr("本组耗时", "Group elapsed time"),
             ),
         )
@@ -4499,7 +4491,7 @@ impl Shell {
                             button.child(self.activity_progress_dot(label))
                         },
                     )
-                    .children(self.activity_duration(duration))
+                    .children(self.activity_duration(duration.map(tool_timing::format_elapsed)))
                     .child(
                         icon(
                             if open {
@@ -4521,6 +4513,7 @@ impl Shell {
                         .flex()
                         .flex_col()
                         .gap(px(5.0))
+                        .pl_4()
                         .children(items.iter().filter_map(|item| match item {
                             ActivityItem::Tool {
                                 key: tool_key,
@@ -4598,7 +4591,7 @@ impl Shell {
             !result.text.trim().is_empty() || has_attachments || read_excerpt.is_some();
         let elapsed = timing
             .and_then(|timing| timing.duration(Instant::now()))
-            .map(session_context::format_run_duration);
+            .map(tool_timing::format_elapsed);
         let empty_result = !running && matches!(*status, "completed" | "failed") && !has_output;
         let has_raw_arguments = !matches!(arguments.trim(), "" | "{}");
         let tool_key = name.strip_prefix("functions.").unwrap_or(name);
@@ -6432,14 +6425,6 @@ fn present_rows(
             detail: run.settlement_error.clone().unwrap_or_default(),
         });
     }
-    for index in 1..rows.len().saturating_sub(1) {
-        if rows[index].is_short_reply()
-            && rows[index - 1].is_reasoning_for(rows[index].key())
-            && rows[index + 1].has_tools()
-        {
-            rows.swap(index - 1, index);
-        }
-    }
     let stopped = projection
         .is_some_and(|run| run.phase == RunPhase::Settled(SettlementOutcome::Interrupted))
         && !pending.submitting
@@ -6773,7 +6758,7 @@ mod activity_tests {
     }
 
     #[test]
-    fn tool_progress_precedes_its_reasoning_in_live_and_saved_transcripts() {
+    fn reasoning_stays_before_reply_and_tools_during_live_history_reconciliation() {
         let mut order = TranscriptOrder::default();
         let blocks = [
             MessageBlock::Thinking {
@@ -6792,6 +6777,15 @@ mod activity_tests {
                 status: work_core::ToolStatus::Running,
             },
         ];
+        let before_tool = present_rows(
+            &mut order,
+            "fixture",
+            &[],
+            &blocks[..2],
+            None,
+            Default::default(),
+            &[],
+        );
         let live = present_rows(
             &mut order,
             "fixture",
@@ -6799,7 +6793,7 @@ mod activity_tests {
             &blocks,
             None,
             Default::default(),
-            &[],
+            &before_tool,
         );
         let history = [
             json!({"entryId":"work","role":"assistant","content":[
@@ -6822,12 +6816,11 @@ mod activity_tests {
             &live,
         );
         assert_eq!(saved.len(), 4);
-        for rows in [&live[..], &saved[..3]] {
-            assert!(
-                matches!(rows, [Row::Assistant { source, .. }, reasoning, tools]
-                if source == "I'll check the startup path." && reasoning.is_reasoning_only() && tools.has_tools())
-            );
+        for rows in [&before_tool[..], &live[..2], &saved[..2]] {
+            assert!(matches!(rows, [reasoning, Row::Assistant { source, .. }]
+                if reasoning.is_reasoning_only() && source == "I'll check the startup path."));
         }
+        assert!(live[2].has_tools());
         let [
             _,
             _,
