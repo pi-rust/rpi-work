@@ -99,7 +99,7 @@ def download_readback(url, readback, size):
     # Retry one range without restarting a slow intercontinental archive transfer.
     chunk_size = 1024 * 1024
     curl = ["curl", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
-            "--proto-redir", "=https", "--retry", "3", "--retry-all-errors", "--connect-timeout", "10",
+            "--proto-redir", "=https", "--retry", "8", "--retry-max-time", "600", "--retry-all-errors", "--connect-timeout", "10",
             "--max-time", "900", "--speed-limit", "1024", "--speed-time", "60"]
     if size <= chunk_size:
         subprocess.run([*curl, "--output", str(readback), url], check=True)
@@ -125,29 +125,35 @@ def download_readback(url, readback, size):
         part.unlink(missing_ok=True)
 
 
-def publish(path, key, expected, cache, storage, env, base, readback, bucket):
+def upload(path, key, expected, cache, storage, env, readback, bucket):
     destination = ["--bucket", bucket, "--key", key]
     exists = False
     if cache == IMMUTABLE:
-        result = subprocess.run([*storage, "head-object", *destination], env=env, capture_output=True, text=True)
+        result = subprocess.run([*storage, "s3api", "head-object", *destination], env=env, capture_output=True, text=True)
         if result.returncode == 0:
             existing = json.loads(result.stdout)
             if existing.get("ContentLength") != path.stat().st_size or existing.get("Metadata", {}).get("sha256") != expected:
                 # Recover interrupted mirrors even when RustFS did not retain
                 # the digest metadata. Verify the origin object before reusing it.
-                subprocess.run([*storage, "get-object", *destination, str(readback)],
+                subprocess.run([*storage, "s3api", "get-object", *destination, str(readback)],
                                env=env, check=True, stdout=subprocess.DEVNULL)
                 if readback.stat().st_size != path.stat().st_size or sha256(readback) != expected:
                     raise ValueError(f"Published CDN object differs from the release: {key}")
             exists = True
         elif not re.search(r"NoSuchKey|\(404\)|status code: 404", result.stderr, re.IGNORECASE):
             raise RuntimeError(f"Unable to inspect RustFS object: {key}")
-    if not exists:
-        subprocess.run([
-            *storage, "put-object", *destination, "--body", str(path),
-            "--content-type", content_type(path.name), "--cache-control", cache,
-            "--metadata", f"sha256={expected}",
-        ], env=env, check=True, stdout=subprocess.DEVNULL)
+    if exists:
+        return
+    # The high-level transfer manager retries individual parts of large archives.
+    subprocess.run([
+        *storage, "s3", "cp", str(path), f"s3://{bucket}/{key}", "--only-show-errors",
+        "--content-type", content_type(path.name), "--cache-control", cache,
+        "--metadata", f"sha256={expected}",
+    ], env=env, check=True)
+    print(f"Uploaded RustFS object: {key}", flush=True)
+
+
+def verify_public(path, key, expected, cache, base, readback):
     url = f"{base}/{key}"
     if cache == LATEST:
         # A previous latest response may still be cached at the CDN edge.
@@ -172,8 +178,8 @@ def mirror(repo, tag, base, require_config):
     endpoint = validate_url(settings["RPI_RUSTFS_ENDPOINT"], ("http", "https"), "RPI_RUSTFS_ENDPOINT")
     env = dict(os.environ, AWS_ACCESS_KEY_ID=settings["RPI_RUSTFS_ACCESS_KEY"],
                AWS_SECRET_ACCESS_KEY=settings["RPI_RUSTFS_SECRET_KEY"], AWS_EC2_METADATA_DISABLED="true",
-               AWS_PAGER="")
-    storage = ["aws", "--endpoint-url", endpoint, "--region", "us-east-1", "--cli-read-timeout", "300", "s3api"]
+               AWS_PAGER="", AWS_RETRY_MODE="standard", AWS_MAX_ATTEMPTS="8")
+    storage = ["aws", "--endpoint-url", endpoint, "--region", "us-east-1", "--cli-read-timeout", "300"]
     bucket = settings["RPI_RUSTFS_BUCKET"]
     metadata = release_metadata(repo, tag)
     assets = metadata["assets"]
@@ -187,27 +193,38 @@ def mirror(repo, tag, base, require_config):
         readback = root / "readback"
         readback.mkdir()
 
-        def mirror_asset(item):
-            name, expected = item
+        def upload_asset(name):
+            key = f"{PREFIX}/download/{tag}/{name}"
+            upload(files / name, key, digests[name], IMMUTABLE, storage, env, readback / name, bucket)
+
+        def verify_asset(name):
+            key = f"{PREFIX}/download/{tag}/{name}"
             local_copy = readback / name
-            publish(files / name, f"{PREFIX}/download/{tag}/{name}", expected, IMMUTABLE,
-                    storage, env, base, local_copy, bucket)
+            verify_public(files / name, key, digests[name], IMMUTABLE, base, local_copy)
             local_copy.unlink()
 
-        # Each asset has its own readback file. Advance the latest pointer only
-        # when the CDN has returned matching bytes for every asset.
+        # Stage every immutable object first, even if public readback is slow.
+        with ThreadPoolExecutor(max_workers=3) as workers:
+            list(workers.map(upload_asset, digests))
         with ThreadPoolExecutor(max_workers=6) as workers:
-            for _ in workers.map(mirror_asset, digests.items()):
-                pass
-        readback = root / "latest-readback"
+            list(workers.map(verify_asset, digests))
         if run_json("gh", "api", f"repos/{repo}/releases/latest")["tag_name"] != tag:
             print(f"Mirrored {tag}. Keeping the current CDN latest entry.")
             return
-        publish(files / APK, f"{PREFIX}/latest/download/{APK}", digests[APK], LATEST,
-                storage, env, base, readback, bucket)
+        local_copy = root / "latest-readback"
+        apk_key = f"{PREFIX}/latest/download/{APK}"
+        subprocess.run([
+            *storage, "s3api", "copy-object", "--bucket", bucket, "--key", apk_key,
+            "--copy-source", f"{bucket}/{PREFIX}/download/{tag}/{APK}", "--metadata-directive", "REPLACE",
+            "--content-type", content_type(APK), "--cache-control", LATEST, "--metadata", f"sha256={digests[APK]}",
+        ], env=env, check=True, stdout=subprocess.DEVNULL)
+        verify_public(files / APK, apk_key, digests[APK], LATEST, base, local_copy)
         latest = root / "latest.json"
         latest.write_text(json.dumps(metadata, ensure_ascii=False) + "\n", encoding="utf-8")
-        publish(latest, f"{PREFIX}/latest.json", sha256(latest), LATEST, storage, env, base, readback, bucket)
+        key = f"{PREFIX}/latest.json"
+        expected = sha256(latest)
+        upload(latest, key, expected, LATEST, storage, env, local_copy, bucket)
+        verify_public(latest, key, expected, LATEST, base, local_copy)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a", encoding="utf-8") as stream:
             stream.write(f"- [CDN update metadata]({base}/{PREFIX}/latest.json)\n")

@@ -451,7 +451,7 @@ jobs:
       ${{ !cancelled() && (needs.release.result == 'success' ||
           (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cdn_release_tag != '')) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 180
     concurrency:
       group: rpi-work-release-cdn
       queue: max
