@@ -46,6 +46,8 @@ pub struct Sharing {
     pub public_url: String,
     /// Advertised HTTPS origin of the dedicated App listener.
     pub app_url: String,
+    /// SHA-256 fingerprint shown locally for manual App sign-in.
+    pub app_cert_sha256: Option<String>,
     pub address_hint: String,
     pub password: String,
     /// Actual bound HTTP origin (including the OS-selected port), not a QR suggestion.
@@ -118,6 +120,13 @@ impl OwnedSharing {
 
     fn snapshot(&self) -> Sharing {
         let mut info = self.info.clone();
+        if info.enabled && !info.app_url.is_empty() {
+            info.app_cert_sha256 = self
+                .mobile_issuer
+                .as_ref()
+                .ok()
+                .map(|issuer| issuer.cert_sha256.clone());
+        }
         if let Some(supervisor) = &self.attached_web {
             let (access, port) = supervisor.snapshot();
             info.web = access;

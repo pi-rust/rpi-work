@@ -31,6 +31,7 @@ class WorkNode {
     this.origin,
     this.nodeId, {
     String? certificatePin,
+    this.usesPairing = false,
     EasyTierProfile? easyTier,
   }) : _certificatePin = certificatePin,
        _cookieName = _nodeCookieName(nodeId, paired: certificatePin != null) {
@@ -44,8 +45,8 @@ class WorkNode {
   EasyTierLink? _relay;
   String? _certificatePin;
   final String _cookieName;
-  bool get _requiresSecureCookie => _certificatePin != null;
-  bool get usesPairing => _requiresSecureCookie;
+  final bool usesPairing;
+  bool get usesAppTls => _certificatePin != null;
   Cookie? _cookie;
   DateTime? _cookieExpiresAt;
   final _sockets = <WebSocket>{};
@@ -65,13 +66,31 @@ class WorkNode {
     _confirmed = false;
   }
 
-  RecentNode get recentNode => RecentNode._(origin, nodeId, _certificatePin);
+  RecentNode get recentNode =>
+      RecentNode._(origin, nodeId, _certificatePin, usesPairing);
+
+  Future<WorkNode> signInAgain(
+    String username,
+    String secret, {
+    String? verificationCode,
+    String? certificatePin,
+    bool Function()? isCurrent,
+  }) => login(
+    '$origin',
+    username,
+    secret,
+    expectedNodeId: nodeId,
+    verificationCode: verificationCode,
+    certificatePin: certificatePin ?? _certificatePin,
+    isCurrent: isCurrent,
+  );
 
   void renewFrom(WorkNode authorized) {
     if (_closed ||
         origin != authorized.origin ||
         nodeId != authorized.nodeId ||
-        _requiresSecureCookie != authorized._requiresSecureCookie) {
+        usesAppTls != authorized.usesAppTls ||
+        usesPairing != authorized.usesPairing) {
       throw const NodeException('The address belongs to a different node.');
     }
     final easyTier = authorized._relay?.profile;
@@ -137,9 +156,10 @@ class WorkNode {
   }
 
   static Future<({String nodeId, String? deviceName})> _probe(
-    Uri origin,
-  ) async {
-    final node = WorkNode._(origin, '');
+    Uri origin, {
+    String? certificatePin,
+  }) async {
+    final node = WorkNode._(origin, '', certificatePin: certificatePin);
     try {
       return await node._readPublicIdentity();
     } finally {
@@ -181,6 +201,7 @@ class WorkNode {
       code.origin,
       code.nodeId,
       certificatePin: code._certSha256,
+      usesPairing: true,
     );
     try {
       void checkCode() {
@@ -230,6 +251,7 @@ class WorkNode {
     bool Function()? isCurrent,
     String? expectedNodeId,
     String? verificationCode,
+    String? certificatePin,
   }) async {
     if (username.trim() != sharedUsername) {
       throw const NodeException('共享登录的用户名为 work。');
@@ -241,14 +263,22 @@ class WorkNode {
     } on FormatException {
       throw const NodeException('请输入完整的 HTTPS 节点地址。');
     }
-    final nodeId = (await _probe(origin)).nodeId;
+    if (certificatePin != null && !_secretPattern.hasMatch(certificatePin)) {
+      throw const NodeCertificateException(
+        'The node certificate could not be verified.',
+      );
+    }
+    final nodeId = (await _probe(
+      origin,
+      certificatePin: certificatePin,
+    )).nodeId;
     if (expectedNodeId != null && nodeId != expectedNodeId) {
       throw const NodeException('The address belongs to a different node.');
     }
     if (isCurrent?.call() == false) {
       throw const NodeException('登录已取消。');
     }
-    final node = WorkNode._(origin, nodeId);
+    final node = WorkNode._(origin, nodeId, certificatePin: certificatePin);
     try {
       await node._authorize(
         ['auth'],
@@ -789,8 +819,8 @@ class WorkNode {
         outcomeUnknown: mutation && sent,
       );
     } on HandshakeException {
-      throw NodeException(
-        _requiresSecureCookie
+      throw NodeCertificateException(
+        usesPairing
             ? 'The node certificate could not be verified. Scan a new code on the computer.'
             : 'The node certificate could not be verified.',
         outcomeUnknown: mutation && sent,
@@ -809,7 +839,7 @@ class WorkNode {
       if (cookie.name == _cookieName &&
           (cookie.domain == null || cookie.domain == origin.host) &&
           cookie.path == '/' &&
-          (!_requiresSecureCookie || cookie.secure) &&
+          (!usesAppTls || cookie.secure) &&
           (cookie.maxAge == null || cookie.maxAge! > 0) &&
           _secretPattern.hasMatch(cookie.value)) {
         final age = cookie.maxAge;

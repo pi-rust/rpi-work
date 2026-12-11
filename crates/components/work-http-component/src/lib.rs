@@ -96,6 +96,8 @@ pub struct Snapshot {
     pub warning: String,
     pub public_url: String,
     pub app_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_cert_sha256: Option<String>,
     pub address: String,
     pub can_configure: bool,
     #[serde(default)]

@@ -194,14 +194,18 @@ class _WorkHomeState extends State<WorkHome> {
     String username,
     String password,
     String? verificationCode,
-    bool Function() isCurrent,
-  ) async {
+    bool Function() isCurrent, {
+    String? expectedNodeId,
+    String? certificatePin,
+  }) async {
     final node = await WorkNode.login(
       address,
       username,
       password,
       verificationCode: verificationCode,
       isCurrent: isCurrent,
+      expectedNodeId: expectedNodeId,
+      certificatePin: certificatePin,
     );
     _acceptNode(node, isCurrent);
   }
@@ -214,7 +218,8 @@ class _WorkHomeState extends State<WorkHome> {
     final previous = _node;
     if (previous != null &&
         previous.recentNode.key == node.recentNode.key &&
-        previous.usesPairing == node.usesPairing) {
+        previous.usesPairing == node.usesPairing &&
+        previous.usesAppTls == node.usesAppTls) {
       _acceptRenewal(previous, node, isCurrent);
       return;
     }
@@ -310,18 +315,27 @@ class _WorkHomeState extends State<WorkHome> {
       avoidKeyboard: true,
       builder: (_) => NodeLoginForm(
         address: node.origin,
-        login: (address, username, secret, verificationCode, isCurrent) async {
-          bool current() => mounted && identical(_node, node) && isCurrent();
-          final authorized = await WorkNode.login(
-            address,
-            username,
-            secret,
-            verificationCode: verificationCode,
-            isCurrent: current,
-            expectedNodeId: node.nodeId,
-          );
-          _acceptRenewal(node, authorized, current);
-        },
+        login:
+            (
+              address,
+              username,
+              secret,
+              verificationCode,
+              isCurrent, {
+              expectedNodeId,
+              certificatePin,
+            }) async {
+              bool current() =>
+                  mounted && identical(_node, node) && isCurrent();
+              final authorized = await node.signInAgain(
+                username,
+                secret,
+                verificationCode: verificationCode,
+                isCurrent: current,
+                certificatePin: certificatePin,
+              );
+              _acceptNode(authorized, current);
+            },
       ),
     );
   }

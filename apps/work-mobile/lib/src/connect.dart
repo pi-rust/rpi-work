@@ -254,24 +254,68 @@ class _ConnectScreenState extends State<ConnectScreen>
     }
   }
 
-  Future<void> _manualLogin(NodeLogin login) async {
+  Future<void> _manualLogin(NodeLogin login, {NearbyNode? nearby}) async {
     _reset();
     final attempt = _attempt;
+    final target = nearby?.deviceName ?? nearby?.origin.authority;
     var connected = false;
-    await showWorkPanel<void>(
+    final scan = await showWorkPanel<bool>(
       context,
-      title: '用户名和密码登录',
-      englishTitle: 'Sign in with username and password',
+      title: target == null ? '用户名和密码登录' : '登录 $target',
+      englishTitle: target == null
+          ? 'Sign in with username and password'
+          : 'Sign in to $target',
       avoidKeyboard: true,
-      builder: (_) => NodeLoginForm(
-        login: (address, username, secret, verificationCode, isCurrent) async {
-          bool current() => mounted && attempt == _attempt && isCurrent();
-          await login(address, username, secret, verificationCode, current);
-          connected = current();
-        },
+      builder: (panelContext) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          NodeLoginForm(
+            initialAddress: nearby?.origin.replace(
+              scheme: 'https',
+              port: 13033,
+            ),
+            expectedNodeId: nearby?.nodeId,
+            login:
+                (
+                  address,
+                  username,
+                  secret,
+                  verificationCode,
+                  isCurrent, {
+                  expectedNodeId,
+                  certificatePin,
+                }) async {
+                  bool current() =>
+                      mounted && attempt == _attempt && isCurrent();
+                  await login(
+                    address,
+                    username,
+                    secret,
+                    verificationCode,
+                    current,
+                    expectedNodeId: expectedNodeId,
+                    certificatePin: certificatePin,
+                  );
+                  connected = current();
+                },
+          ),
+          if (nearby != null) ...[
+            const SizedBox(height: 8),
+            TextButton.icon(
+              onPressed: () => Navigator.of(panelContext).pop(true),
+              icon: const Icon(LucideIcons300.scanLine),
+              label: Text(context.tr('改用扫码授权', 'Use QR authorization')),
+            ),
+          ],
+        ],
       ),
     );
-    if (connected && mounted && attempt == _attempt) widget.onConnected?.call();
+    if (!mounted || attempt != _attempt) return;
+    if (connected) {
+      widget.onConnected?.call();
+    } else if (scan == true && nearby != null) {
+      await _openNearbyQr(nearby);
+    }
   }
 
   Future<void> _authorize() async {
@@ -310,7 +354,14 @@ class _ConnectScreenState extends State<ConnectScreen>
     }
   }
 
-  Future<void> _openNearby(NearbyNode node) async {
+  Future<void> _openNearby(NearbyNode node) {
+    if (widget.login case final login?) {
+      return _manualLogin(login, nearby: node);
+    }
+    return _openNearbyQr(node);
+  }
+
+  Future<void> _openNearbyQr(NearbyNode node) async {
     _reset();
     final connected = await Navigator.of(context).push<bool>(
       MaterialPageRoute(

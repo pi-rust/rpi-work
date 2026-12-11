@@ -13,14 +13,24 @@ typedef NodeLogin = Future<void> Function(
   String username,
   String secret,
   String? verificationCode,
-  bool Function() isCurrent,
-);
+  bool Function() isCurrent, {
+  String? expectedNodeId,
+  String? certificatePin,
+});
 
 class NodeLoginForm extends StatefulWidget {
-  const NodeLoginForm({super.key, required this.login, this.address});
+  const NodeLoginForm({
+    super.key,
+    required this.login,
+    this.address,
+    this.initialAddress,
+    this.expectedNodeId,
+  });
 
   final NodeLogin login;
   final Uri? address;
+  final Uri? initialAddress;
+  final String? expectedNodeId;
 
   @override
   State<NodeLoginForm> createState() => _NodeLoginFormState();
@@ -28,12 +38,19 @@ class NodeLoginForm extends StatefulWidget {
 
 class _NodeLoginFormState extends State<NodeLoginForm> {
   final _form = GlobalKey<FormState>();
-  late final _address = TextEditingController(text: widget.address?.toString());
+  late final _address = TextEditingController(
+    text: (widget.address ?? widget.initialAddress)?.toString(),
+  );
   final _username = TextEditingController(text: WorkNode.sharedUsername);
   final _secret = TextEditingController();
   final _verificationCode = TextEditingController();
+  final _fingerprint = TextEditingController();
   final _codeFocus = FocusNode();
   bool _codeRequired = false;
+  bool _fingerprintRequired = false;
+
+  static String _normalizeFingerprint(String value) =>
+      value.replaceAll(RegExp(r'[:\s]'), '').toLowerCase();
   bool _busy = false;
   bool _visible = false;
   NodeException? _error;
@@ -44,6 +61,7 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
     _username.dispose();
     _secret.dispose();
     _verificationCode.dispose();
+    _fingerprint.dispose();
     _codeFocus.dispose();
     super.dispose();
   }
@@ -66,6 +84,10 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
         _secret.text,
         _codeRequired ? _verificationCode.text : null,
         isCurrent,
+        expectedNodeId: widget.expectedNodeId,
+        certificatePin: _fingerprintRequired
+            ? _normalizeFingerprint(_fingerprint.text)
+            : null,
       );
       if (isCurrent()) {
         TextInput.finishAutofillContext();
@@ -75,6 +97,11 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
       if (isCurrent()) {
         setState(() {
           _error = error;
+          if (error is NodeCertificateException) {
+            _fingerprintRequired = true;
+            _codeRequired = false;
+            _verificationCode.clear();
+          }
           if (error.status == 428) {
             _codeRequired = true;
             _verificationCode.clear();
@@ -112,10 +139,12 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
             autofillHints: null,
             readOnly: widget.address != null,
             onChanged: (_) {
-              if (_codeRequired) {
+              if (_codeRequired || _fingerprintRequired || _error != null) {
                 setState(() {
                   _codeRequired = false;
+                  _fingerprintRequired = false;
                   _verificationCode.clear();
+                  _fingerprint.clear();
                   _error = null;
                 });
               }
@@ -160,10 +189,12 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
             obscureText: !_visible,
             enableSuggestions: false,
             autocorrect: false,
-            textInputAction: _codeRequired
+            textInputAction: _codeRequired || _fingerprintRequired
                 ? TextInputAction.next
                 : TextInputAction.done,
-            onFieldSubmitted: _codeRequired ? null : (_) => _submit(),
+            onFieldSubmitted: _codeRequired || _fingerprintRequired
+                ? null
+                : (_) => _submit(),
             decoration: InputDecoration(
               labelText: context.tr('共享密码', 'Shared password'),
               suffixIcon: IconButton(
@@ -182,6 +213,35 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
                 ? null
                 : context.tr('请输入共享密码。', 'Enter the shared password.'),
           ),
+          if (_fingerprintRequired) ...[
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _fingerprint,
+              autocorrect: false,
+              enableSuggestions: false,
+              enabled: !_busy,
+              textInputAction: _codeRequired
+                  ? TextInputAction.next
+                  : TextInputAction.done,
+              onFieldSubmitted: _codeRequired ? null : (_) => _submit(),
+              decoration: InputDecoration(
+                labelText: context.tr('证书指纹', 'Certificate fingerprint'),
+                helperText: context.tr(
+                  '从电脑的「工作协同 → 允许 WorkrPi 连接 → 高级设置」复制 App 登录证书指纹。',
+                  'Copy the App sign-in fingerprint from Work Collaboration → Allow WorkrPi Connections → Advanced Settings on the computer.',
+                ),
+                helperMaxLines: 4,
+              ),
+              validator: (value) =>
+                  RegExp(r'^[0-9a-f]{64}$')
+                      .hasMatch(_normalizeFingerprint(value ?? ''))
+                  ? null
+                  : context.tr(
+                      '请输入完整的 SHA-256 指纹。',
+                      'Enter the full SHA-256 fingerprint.',
+                    ),
+            ),
+          ],
           if (_codeRequired) ...[
             const SizedBox(height: 12),
             TextFormField(

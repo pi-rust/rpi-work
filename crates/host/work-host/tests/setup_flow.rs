@@ -480,6 +480,7 @@ async fn check_app_tls(executable: std::path::PathBuf, port_conflict: bool) {
     let info = sharing().await;
     assert!(info.listening && info.web.listening);
     assert_eq!(info.public_url, "http://legacy.example/");
+    assert!(info.app_cert_sha256.is_none());
     assert!(issue_mobile_authorization(APP_URL).is_err());
     work_node_host::http::set_discovery_enabled(false).unwrap();
     work_node_host::http::set_shared(true).unwrap();
@@ -488,6 +489,7 @@ async fn check_app_tls(executable: std::path::PathBuf, port_conflict: bool) {
     let mut entrances = vec![remote.clone()];
     if port_conflict {
         assert_eq!(info.app_url, "");
+        assert!(sharing().await.app_cert_sha256.is_none());
         let error = issue_mobile_authorization(APP_URL).err().unwrap();
         assert!(error.contains("App TLS"), "{error}");
     } else {
@@ -497,6 +499,10 @@ async fn check_app_tls(executable: std::path::PathBuf, port_conflict: bool) {
         let grant = issue_mobile_authorization("HTTPS://App.Example:443").unwrap();
         assert_eq!(grant.node_id, info.node_id);
         assert_eq!(grant.cert_sha256.len(), 64);
+        assert_eq!(
+            sharing().await.app_cert_sha256.as_deref(),
+            Some(grant.cert_sha256.as_str())
+        );
         if let Some(control) = std::env::var_os("RPI_NODE_EASYTIER_CONTROL_DIR") {
             assert!(
                 std::path::PathBuf::from(control)

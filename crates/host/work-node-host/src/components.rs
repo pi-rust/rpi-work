@@ -13,6 +13,7 @@ impl work_http_component::RemoteAccessOwner for RemoteAccess {
             warning: s.warning,
             public_url: s.public_url,
             app_url: s.app_url,
+            app_cert_sha256: s.app_cert_sha256,
             address: s.address,
             can_configure: false,
             address_hint: s.address_hint,

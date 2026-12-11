@@ -25,6 +25,7 @@ impl work_http_component::RemoteAccessOwner for SharingOwner {
             warning: String::new(),
             public_url: self.address.clone(),
             app_url: self.address.clone(),
+            app_cert_sha256: None,
             address: self.address.clone(),
             can_configure: false,
             address_hint: String::new(),

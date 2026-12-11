@@ -14,6 +14,10 @@ class NodeException implements Exception {
   String toString() => message;
 }
 
+class NodeCertificateException extends NodeException {
+  const NodeCertificateException(super.message, {super.outcomeUnknown});
+}
+
 class WorkspaceCatalog {
   const WorkspaceCatalog({required this.projects, required this.sessions});
 

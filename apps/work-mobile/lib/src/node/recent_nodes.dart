@@ -1,7 +1,7 @@
 part of 'work_node.dart';
 
 class RecentNode {
-  const RecentNode._(this.origin, this.nodeId, this._pin);
+  const RecentNode._(this.origin, this.nodeId, this._pin, this._usesPairing);
 
   factory RecentNode._fromJson(Json json) {
     final id = _string(json['nodeId']);
@@ -10,16 +10,27 @@ class RecentNode {
     if (pin != null && !_secretPattern.hasMatch(pin)) {
       throw const FormatException();
     }
-    return RecentNode._(_normalizeNodeOrigin(_string(json['origin'])), id, pin);
+    return RecentNode._(
+      _normalizeNodeOrigin(_string(json['origin'])),
+      id,
+      pin,
+      pin != null && json['passwordLogin'] != true,
+    );
   }
 
   final Uri origin;
   final String nodeId;
   final String? _pin;
+  final bool _usesPairing;
 
   String get key => sha256.convert(utf8.encode('$origin\n$nodeId')).toString();
 
-  Json toJson() => {'origin': '$origin', 'nodeId': nodeId, 'pin': ?_pin};
+  Json toJson() => {
+    'origin': '$origin',
+    'nodeId': nodeId,
+    'pin': ?_pin,
+    if (_pin != null && !_usesPairing) 'passwordLogin': true,
+  };
 }
 
 class RecentNodes {
@@ -100,6 +111,7 @@ class RecentNodes {
       entry.origin,
       entry.nodeId,
       certificatePin: entry._pin,
+      usesPairing: entry._usesPairing,
     ).._recent = this;
     node._restoreCredential = _restore(node);
     return node;

@@ -527,6 +527,65 @@ void main() {
     },
   );
 
+  test('pinned login checks identity and persists the login method', () async {
+    final fixture = await _Fixture.start(verificationCode: '043218');
+    final folder = await Directory.systemTemp.createTemp(
+      'workrpi-pinned-login.',
+    );
+    addTearDown(() => folder.delete(recursive: true));
+    FlutterSecureStorage.setMockInitialValues({});
+    final recent = RecentNodes(directory: () async => folder);
+
+    Future<WorkNode> login({
+      String? pin,
+      String nodeId = _nodeId,
+      String? code,
+    }) => WorkNode.login(
+      '${fixture.tls.address}',
+      'work',
+      'fixture',
+      certificatePin: pin ?? fixture.tls.certSha256,
+      expectedNodeId: nodeId,
+      verificationCode: code,
+    );
+
+    await expectLater(
+      login(pin: '0' * 64),
+      throwsA(isA<NodeCertificateException>()),
+    );
+    expect(fixture.requests, isEmpty);
+    await expectLater(
+      login(nodeId: 'other-node'),
+      throwsA(isA<NodeException>()),
+    );
+    expect(fixture.requests.single.method, 'GET');
+    expect(fixture.requests.single.path, '/api/v1/health');
+    expect(fixture.requests.single.body, isEmpty);
+    await expectLater(
+      login(),
+      throwsA(
+        isA<NodeException>().having((error) => error.status, 'status', 428),
+      ),
+    );
+    final node = await login(code: '043218');
+    addTearDown(node.close);
+    expect(node.usesPairing, isFalse);
+    expect(node.usesAppTls, isTrue);
+    await recent.remember(node);
+    final restored = recent.open((await recent.load()).single);
+    addTearDown(restored.close);
+    await restored.checkConnection();
+    expect(restored.usesPairing, isFalse);
+    final signedInAgain = await restored.signInAgain(
+      'work',
+      'fixture',
+      verificationCode: '043218',
+    );
+    addTearDown(signedInAgain.close);
+    restored.renewFrom(signedInAgain);
+    expect(restored.usesAppTls, isTrue);
+  });
+
   test(
     'rejects a mismatched health response before sending any credentials',
     () async {
@@ -719,6 +778,7 @@ class _Fixture {
     this.redirectPath,
     this.onSubscribe,
     this.reply,
+    this.verificationCode,
   );
 
   static Future<_Fixture> start({
@@ -728,6 +788,7 @@ class _Fixture {
     String? redirectPath,
     void Function(WebSocket, Json)? onSubscribe,
     FutureOr<Json?> Function(Uri, String)? reply,
+    String? verificationCode,
   }) async {
     final tls = await NodeTls.start();
     final server = tls.server;
@@ -739,6 +800,7 @@ class _Fixture {
       redirectPath,
       onSubscribe,
       reply,
+      verificationCode,
     );
     server.listen(fixture.handle);
     addTearDown(() async {
@@ -758,6 +820,7 @@ class _Fixture {
   final String? redirectPath;
   final void Function(WebSocket, Json)? onSubscribe;
   final FutureOr<Json?> Function(Uri, String)? reply;
+  final String? verificationCode;
   final requests =
       <
         ({
@@ -850,7 +913,16 @@ class _Fixture {
       }, onDone: () => socketClosed.complete());
       return;
     }
-    if (path == '/api/v1/auth/qr/redeem') {
+    final signingIn = path == '/api/v1/auth' && request.method == 'POST';
+    if (signingIn &&
+        verificationCode != null &&
+        (jsonDecode(requests.last.body) as Json)['verificationCode'] !=
+            verificationCode) {
+      response.statusCode = HttpStatus.preconditionRequired;
+      await response.close();
+      return;
+    }
+    if (signingIn || path == '/api/v1/auth/qr/redeem') {
       response.headers.add(
         HttpHeaders.setCookieHeader,
         '$_cookie; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=600',

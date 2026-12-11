@@ -22,6 +22,8 @@ struct SharingView {
     #[serde(default)]
     app_url: String,
     #[serde(default)]
+    app_cert_sha256: Option<String>,
+    #[serde(default)]
     address_hint: String,
     #[serde(default)]
     address: String,
@@ -76,6 +78,7 @@ pub async fn sharing() -> Sharing {
         warning: snapshot.warning,
         public_url: snapshot.public_url,
         app_url: snapshot.app_url,
+        app_cert_sha256: snapshot.app_cert_sha256,
         address_hint: snapshot.address_hint,
         address: snapshot.address,
         node_id: snapshot.node_id,

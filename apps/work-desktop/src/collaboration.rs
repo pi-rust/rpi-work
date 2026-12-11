@@ -1865,6 +1865,9 @@ impl Shell {
                 || changed
                 || self.login_code_change().is_some());
         let can_issue = !busy && panel.login_code_task.is_none();
+        let app_login = panel.local.as_ref().and_then(|sharing| {
+            Some((sharing.app_url.as_str(), sharing.app_cert_sha256.as_deref()?))
+        });
         div()
             .flex()
             .flex_col()
@@ -1889,6 +1892,28 @@ impl Shell {
                             .child(self.search_input_element(cx)),
                     ),
             )
+            .when_some(app_login, |body, (address, fingerprint)| {
+                let grouped = fingerprint.as_bytes().chunks(8)
+                    .filter_map(|group| std::str::from_utf8(group).ok())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let copied = panel.copied.as_deref() == Some(fingerprint);
+                let fingerprint = fingerprint.to_owned();
+                body.child(div().flex().flex_col().gap_1()
+                    .child(self.text(self.tr("App 登录 HTTPS 地址", "App Sign-in HTTPS Address"), 13.0, palette.text))
+                    .child(self.copyable_node_address("copy-app-login-address", address, cx))
+                    .child(self.text(self.tr("App 登录证书指纹", "App Sign-in Certificate Fingerprint"), 13.0, palette.text))
+                    .child(self.text(grouped, 12.0, palette.muted))
+                    .child(self.collaboration_button("copy-app-login-fingerprint", if copied {
+                        self.tr("已复制", "Copied")
+                    } else {
+                        self.tr("复制证书指纹", "Copy Certificate Fingerprint")
+                    }).on_click(cx.listener(move |shell, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(fingerprint.clone()));
+                        shell.collaboration.copied = Some(fingerprint.clone());
+                        cx.notify();
+                    }))))
+            })
             .when_some(panel.login_code_required, |body, required| {
                 body.child(div().flex().flex_col().gap_2()
                     .child(div().flex().items_center().justify_between().gap_2()
