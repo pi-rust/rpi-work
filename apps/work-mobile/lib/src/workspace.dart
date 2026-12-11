@@ -866,6 +866,36 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       project.id: project.name,
   };
 
+  Widget _sessionLocation(SessionSummary session, String? projectName) {
+    final project =
+        projectName ??
+        (session.projectId == null
+            ? context.tr('未归属目录', 'Unassigned')
+            : context.tr('未知项目', 'Unknown project'));
+    final theme = Theme.of(context);
+    final style = theme.textTheme.labelSmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    Widget label(String text) =>
+        Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: style);
+
+    final node = widget.node?.origin.authority;
+    if (node == null) return label(project);
+    return LayoutBuilder(
+      builder: (context, constraints) => Row(
+        spacing: 4,
+        children: [
+          ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: constraints.maxWidth / 2),
+            child: label(project),
+          ),
+          ExcludeSemantics(child: label('·')),
+          Flexible(child: label(node)),
+        ],
+      ),
+    );
+  }
+
   Widget _switcherAction(
     SessionSummary session,
     String? projectName,
@@ -876,7 +906,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       key: ValueKey('$keyPrefix-${session.id}'),
       icon: session.pinned ? LucideIcons300.pin : LucideIcons300.messageSquare,
       label: session.title,
-      description: projectName,
+      descriptionWidget: _sessionLocation(session, projectName),
       indicators: _sessionIndicators(session),
       selected: session.id == _selected?.id,
       onPressed: onPressed,
@@ -1397,6 +1427,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   ),
                 ),
               ),
+              IconButton(
+                tooltip: context.tr('添加节点', 'Add node'),
+                onPressed: () {
+                  closeDrawer?.call();
+                  _showConnections();
+                },
+                icon: const Icon(LucideIcons300.plug, size: 19),
+              ),
               if (compact) ...[
                 IconButton(
                   tooltip: context.tr('新建会话', 'New session'),
@@ -1745,11 +1783,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         ? session.title
         : '$projectName · ${session.title}';
     final indicators = _sessionIndicators(session, compact: compact);
-    final details = [
-      if (compact && !inDirectory) ?projectName,
-      if (!compact && !inDirectory && _projectId == null) ?projectName,
-      if (!compact) ?_previews[session.id],
-    ];
+    final preview = compact ? null : _previews[session.id];
     final colors = theme.colorScheme;
     final supportingStyle = theme.textTheme.bodySmall?.copyWith(
       color: colors.onSurfaceVariant,
@@ -1878,24 +1912,26 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                               ),
                             ),
                             if ((!compact && indicators.isNotEmpty) ||
-                                details.isNotEmpty)
+                                !inDirectory)
                               Row(
+                                spacing: 4,
                                 children: [
                                   if (!compact) ...indicators,
-                                  if (!compact &&
-                                      indicators.isNotEmpty &&
-                                      details.isNotEmpty)
-                                    const SizedBox(width: 4),
-                                  if (details.isNotEmpty)
+                                  if (!inDirectory)
                                     Expanded(
-                                      child: Text(
-                                        details.join(' · '),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: supportingStyle,
+                                      child: _sessionLocation(
+                                        session,
+                                        projectName,
                                       ),
                                     ),
                                 ],
+                              ),
+                            if (preview != null)
+                              Text(
+                                preview,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: supportingStyle,
                               ),
                           ],
                         ),

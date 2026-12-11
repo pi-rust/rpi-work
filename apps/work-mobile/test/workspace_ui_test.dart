@@ -21,7 +21,7 @@ import 'package:work_mobile/src/workspace.dart';
 import 'support/empty_recent_nodes.dart';
 
 void main() {
-  testWidgets('starts in the workspace and opens connections only on input', (
+  testWidgets('opens connections from the sidebar or welcome input', (
     tester,
   ) async {
     _setViewport(tester, const Size(390, 820));
@@ -71,8 +71,15 @@ void main() {
     await _openDrawer(tester);
     expect(_drawerText('最近会话'), findsOneWidget);
     expect(_drawerText('项目'), findsOneWidget);
-    await tester.tap(find.byTooltip('关闭会话侧栏'));
+    await tester.tap(find.byTooltip('添加节点'));
     await tester.pumpAndSettle();
+    expect(_drawer, findsNothing);
+    expect(find.text('附近节点'), findsOneWidget);
+    expect(find.text('打开相机'), findsOneWidget);
+    expect(find.text('用户名和密码登录'), findsOneWidget);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(_drawer, findsNothing);
     expect(find.text('附近节点'), findsNothing);
     final composer = find.byKey(const ValueKey('welcome-composer'));
     expect(tester.widget<TextField>(composer).readOnly, isTrue);
@@ -275,11 +282,14 @@ void main() {
       await _openDrawer(tester);
       final expired = _drawerText('登录已失效');
       await _waitForWidget(tester, expired.hitTestable());
+      final address = Uri.parse(origin).authority;
+      final nodeHeading = find.descendant(
+        of: find.widgetWithText(TextButton, address),
+        matching: _drawerText(address),
+      );
       expect(
         tester.getTopLeft(expired).dy,
-        greaterThan(
-          tester.getBottomLeft(_drawerText('workstation.example:13031')).dy,
-        ),
+        greaterThan(tester.getBottomLeft(nodeHeading).dy),
       );
       expect(_drawerText('Cached work'), findsOneWidget);
       expect(find.text('附近节点'), findsNothing);
@@ -1275,7 +1285,7 @@ void main() {
     expect(find.byType(SnackBar), findsNothing);
   });
 
-  testWidgets('session rows show local time and the last opened preview', (
+  testWidgets('session rows show location, local time, and the last preview', (
     tester,
   ) async {
     final now = DateTime.now();
@@ -1304,12 +1314,27 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('返回'));
     await tester.pumpAndSettle();
-    expect(find.text('Alpha · 整理发布说明'), findsOneWidget);
+    final release = find.byKey(const ValueKey('a'));
+    final title = find.descendant(of: release, matching: find.text('Release'));
+    for (final label in ['Alpha', node.origin.authority]) {
+      final metadata = find.descendant(of: release, matching: find.text(label));
+      final text = tester.widget<Text>(metadata);
+      expect(text.maxLines, 1);
+      expect(
+        text.style!.fontSize,
+        lessThan(tester.widget<Text>(title).style!.fontSize!),
+      );
+      expect(
+        tester.getTopLeft(metadata).dy,
+        greaterThan(tester.getTopLeft(title).dy),
+      );
+    }
+    expect(
+      find.descendant(of: release, matching: find.text('整理发布说明')),
+      findsOneWidget,
+    );
     final row = find
-        .ancestor(
-          of: find.byKey(const ValueKey('a')),
-          matching: find.byType(Semantics),
-        )
+        .ancestor(of: release, matching: find.byType(Semantics))
         .first;
     expect(tester.widget<Semantics>(row).properties.selected, isTrue);
   });
@@ -1452,6 +1477,15 @@ void main() {
         final second = find.byKey(const ValueKey('switch-b'));
         expect(second, findsOneWidget);
         expect(find.widgetWithText(TextButton, 'Second work'), findsOneWidget);
+        for (final (row, project) in [(first, 'Alpha'), (second, 'Beta')]) {
+          for (final label in [project, node.origin.authority]) {
+            final metadata = find.descendant(
+              of: row,
+              matching: find.text(label),
+            );
+            expect(tester.widget<Text>(metadata).maxLines, 1);
+          }
+        }
         expect(
           tester.getSemantics(
             find.descendant(
@@ -1531,6 +1565,16 @@ void main() {
       for (final label in labels) tester.getTopLeft(_drawerText(label)).dy,
     ];
     expect(offsets, orderedEquals([...offsets]..sort()));
+    final pinned = find.descendant(
+      of: _drawer,
+      matching: find.byKey(const ValueKey('pinned')),
+    );
+    for (final label in ['Alpha', node.origin.authority]) {
+      expect(
+        find.descendant(of: pinned, matching: find.text(label)),
+        findsOneWidget,
+      );
+    }
     expect(
       find.descendant(of: _drawer, matching: _statusIcon('启动中')),
       findsOneWidget,

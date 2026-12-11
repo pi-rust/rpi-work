@@ -331,6 +331,7 @@ class WorkPanelAction extends StatelessWidget {
     required this.icon,
     required this.label,
     this.description,
+    this.descriptionWidget,
     this.indicators = const [],
     this.selected = false,
     required this.onPressed,
@@ -339,6 +340,7 @@ class WorkPanelAction extends StatelessWidget {
   final IconData icon;
   final String label;
   final String? description;
+  final Widget? descriptionWidget;
   final List<Widget> indicators;
   final bool selected;
   final VoidCallback? onPressed;
@@ -369,7 +371,10 @@ class WorkPanelAction extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(label, maxLines: 2, overflow: TextOverflow.ellipsis),
-                      if (description case final detail? when detail.isNotEmpty)
+                      if (descriptionWidget case final content?)
+                        content
+                      else if (description case final detail?
+                          when detail.isNotEmpty)
                         Text(
                           detail,
                           maxLines: 2,
