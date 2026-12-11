@@ -443,6 +443,13 @@ impl Panel {
         self.deferred.contains_key(&index)
     }
 
+    pub(super) fn blocks_composer_send(&self, index: usize) -> bool {
+        self.deferred
+            .get(&index)
+            .and_then(VecDeque::front)
+            .is_some_and(|entry| entry.stage != DeferredStage::Paused)
+    }
+
     pub(super) fn pause_deferred(&mut self, index: usize) {
         if let Some(entry) = self
             .deferred
@@ -483,6 +490,14 @@ impl Panel {
 
     pub(super) fn operation_pending(&self, index: usize) -> bool {
         self.requests.contains_key(&index)
+    }
+
+    pub(super) fn resuming(&self, index: usize) -> bool {
+        self.requests.get(&index).is_some_and(|request| {
+            matches!(request.action, Action::Resume { .. })
+                && matches!(request.stage, Stage::Sending | Stage::Running)
+                && !request.settled
+        })
     }
 
     fn recalling_to_send(&self, index: usize, id: &str) -> bool {
@@ -604,16 +619,17 @@ impl Panel {
 
     pub(super) fn notice(&self, index: usize) -> Option<&str> {
         if let Some(request) = self.requests.get(&index) {
-            return Some(if request.checking {
-                "正在核对队列操作回执…"
-            } else {
-                match request.stage {
-                    Stage::Sending => "正在等待节点确认队列操作…",
-                    Stage::Unknown(Some(_)) => "队列操作结果未知，请核对回执。",
-                    Stage::Unknown(None) => "队列操作结果未知，尚无可核对的回执。",
-                    Stage::Running => "节点已受理恢复请求，等待运行结算…",
+            if request.checking {
+                return Some("正在核对队列操作回执…");
+            }
+            return match request.stage {
+                Stage::Sending if !matches!(request.action, Action::Resume { .. }) => {
+                    Some("正在等待节点确认队列操作…")
                 }
-            });
+                Stage::Unknown(Some(_)) => Some("队列操作结果未知，请核对回执。"),
+                Stage::Unknown(None) => Some("队列操作结果未知，尚无可核对的回执。"),
+                Stage::Sending | Stage::Running => None,
+            };
         }
         self.notices.get(&index).map(String::as_str)
     }
@@ -895,14 +911,26 @@ impl Shell {
         self.start_queue_operation(index, Action::Cancel { entry, purpose }, payload, cx);
     }
 
-    fn resume_queue(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.session != Some(index)
-            || self.queue.requests.contains_key(&index)
-            || self.queue.skipped_resume.contains(&index)
-            || self.session_controls().resume_pending != Some(true)
-        {
+    pub(super) fn can_resume_from_composer(&self, controls: &SessionControls) -> bool {
+        let key = self.draft_key();
+        controls.resume_pending == Some(true)
+            && self.session.is_some_and(|index| {
+                !self.queue.operation_pending(index) && !self.queue.skipped_resume.contains(&index)
+            })
+            && !self.selecting_attachments.contains(&key)
+            && self
+                .drafts
+                .get(&key)
+                .is_none_or(|draft| !draft.has_content() && draft.input.is_committed())
+    }
+
+    pub(super) fn resume_from_composer(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self
+            .session
+            .filter(|_| self.can_resume_from_composer(&self.session_controls()))
+        else {
             return;
-        }
+        };
         let action = Action::Resume {
             after: self
                 .frame
@@ -1340,28 +1368,6 @@ impl Shell {
             )
     }
 
-    pub(super) fn resume_run_button(
-        &self,
-        controls: &SessionControls,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui::Stateful<Div>> {
-        let index = self.session?;
-        let enabled = controls.resume_pending?;
-        if self.queue.skipped_resume.contains(&index) {
-            return None;
-        }
-        let hover = self.palette.hover;
-        Some(
-            self.button("resume-run", self.tr("继续运行", "Resume Run"))
-                .when(enabled, |button| {
-                    button
-                        .tab_index(0)
-                        .focus(move |button| button.bg(hover))
-                        .on_click(cx.listener(move |shell, _, _, cx| shell.resume_queue(index, cx)))
-                }),
-        )
-    }
-
     pub(super) fn queue_panel(&self, controls: &SessionControls, cx: &mut Context<Self>) -> Div {
         let panel = div().flex().flex_col();
         let Some(index) = self.session else {
@@ -1671,6 +1677,28 @@ mod tests {
         assert!(panel.shows_panel(0));
         panel.take_deferred(0, 0);
         assert!(!panel.shows_panel(0));
+    }
+
+    #[test]
+    fn a_paused_follow_up_does_not_block_sending_a_new_draft() {
+        let mut panel = Panel::default();
+        panel.push_deferred(
+            0,
+            QueuedMessage {
+                text: "later".into(),
+                attachments: vec![],
+            },
+            "later".into(),
+            false,
+            DeferredStage::Waiting,
+        );
+        assert!(panel.blocks_composer_send(0));
+        panel.pause_deferred(0);
+        assert!(panel.has_deferred(0));
+        assert!(!panel.blocks_composer_send(0));
+        let entry = panel.deferred[&0][0].id;
+        assert!(panel.prioritize(0, entry));
+        assert!(panel.blocks_composer_send(0));
     }
 
     #[test]
@@ -2017,6 +2045,8 @@ mod tests {
         frame.projection.phase = RunPhase::Settled(SettlementOutcome::Interrupted);
         panel.observe(0, &frame);
         assert!(!panel.requests[&0].settled);
+        assert!(panel.resuming(0));
+        assert!(!panel.shows_panel(0));
         frame.event = "agent_start".into();
         frame.projection.phase = RunPhase::Accepted;
         panel.observe(0, &frame);
@@ -2024,6 +2054,7 @@ mod tests {
         frame.projection.phase = RunPhase::Settled(SettlementOutcome::Completed);
         panel.observe(0, &frame);
         assert!(panel.requests[&0].settled);
+        assert!(!panel.resuming(0));
     }
 
     #[test]
@@ -2058,7 +2089,8 @@ mod tests {
         frame.projection.cursor = Some(12);
         frame.projection.phase = RunPhase::Settled(SettlementOutcome::Interrupted);
         panel.observe(0, &frame);
-        assert!(panel.operation_pending(0));
+        assert!(panel.resuming(0));
+        assert!(!panel.shows_panel(0));
         frame.projection.cursor = Some(13);
         panel.observe(0, &frame);
         assert!(panel.operation_pending(0));
