@@ -9,6 +9,9 @@ pub struct ProjectGit {
     pub staged: usize,
     pub commits: Vec<GitCommit>,
     pub index_tree: Option<String>,
+    /// A combined operation committed locally but could not confirm the push.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub push_failed: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -33,6 +36,18 @@ pub enum ProjectGitAction {
     Commit {
         message: String,
         index_tree: String,
+    },
+    Push {
+        branch: String,
+        upstream: String,
+        commit: String,
+    },
+    CommitAndPush {
+        message: String,
+        index_tree: String,
+        branch: String,
+        upstream: String,
+        parent: String,
     },
     SetFileStaged {
         path: String,

@@ -259,6 +259,127 @@ async fn pulls_only_current_upstream_and_refuses_divergence_with_rebase_configur
     assert!(!fixture.root.join(".git/MERGE_HEAD").exists());
 }
 
+async fn push_fixture() -> (Fixture, PathBuf) {
+    let fixture = Fixture::new().await;
+    fixture
+        .git(&["commit", "--allow-empty", "-m", "Initial"])
+        .await;
+    let remote = fixture.directory.path().join("remote.git");
+    fixture
+        .git(&[
+            "init",
+            "--bare",
+            "--initial-branch=upstream",
+            remote.to_str().unwrap(),
+        ])
+        .await;
+    fixture
+        .git(&["remote", "add", "origin", remote.to_str().unwrap()])
+        .await;
+    fixture
+        .git(&["push", "--set-upstream", "origin", "main:upstream"])
+        .await;
+    fs::write(fixture.root.join("file.txt"), "staged content\n").unwrap();
+    fixture.git(&["add", "file.txt"]).await;
+    fs::write(fixture.root.join("file.txt"), "working copy\n").unwrap();
+    (fixture, remote)
+}
+
+fn commit_and_push(state: &ProjectGit) -> ProjectGitAction {
+    ProjectGitAction::CommitAndPush {
+        message: "Update file".into(),
+        index_tree: state.index_tree.clone().unwrap(),
+        branch: state.branch.clone().unwrap(),
+        upstream: state.upstream.clone().unwrap(),
+        parent: state.commits[0].id.clone(),
+    }
+}
+
+#[tokio::test]
+async fn commit_and_push_uses_the_staged_tree_and_observed_upstream_only() {
+    let (fixture, remote) = push_fixture().await;
+    fixture
+        .git(&["tag", "-a", "local-tag", "-m", "Local tag"])
+        .await;
+    fixture.git(&["config", "push.followTags", "true"]).await;
+    fixture
+        .git(&["config", "remote.origin.mirror", "true"])
+        .await;
+    let state = fixture.state().await;
+    let ready = fixture.action(commit_and_push(&state)).await.unwrap();
+    assert!(!ready.push_failed);
+    assert_eq!(ready.staged, 0);
+    assert_eq!(ready.commits[0].subject, "Update file");
+    assert_eq!(
+        fixture.git(&["show", "HEAD:file.txt"]).await,
+        "staged content"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("file.txt")).unwrap(),
+        "working copy\n"
+    );
+    assert_eq!(
+        text_line(
+            &git(&remote, &["rev-parse", "refs/heads/upstream"])
+                .await
+                .unwrap()
+        ),
+        ready.commits[0].id,
+    );
+    assert_eq!(
+        text_line(
+            &git(&remote, &["for-each-ref", "--format=%(refname)"])
+                .await
+                .unwrap()
+        ),
+        "refs/heads/upstream"
+    );
+}
+
+#[tokio::test]
+async fn stale_parent_is_rejected_and_failed_push_can_be_retried_without_a_second_commit() {
+    let (fixture, remote) = push_fixture().await;
+    let stale = fixture.state().await;
+    fixture
+        .git(&[
+            "commit",
+            "--only",
+            "--allow-empty",
+            "-m",
+            "Concurrent commit",
+        ])
+        .await;
+    assert!(fixture.action(commit_and_push(&stale)).await.is_err());
+    let state = fixture.state().await;
+    assert_eq!(state.staged, 1);
+    assert_eq!(state.commits[0].subject, "Concurrent commit");
+    let moved = fixture.directory.path().join("temporarily unavailable.git");
+    fs::rename(&remote, &moved).unwrap();
+    let result = fixture.action(commit_and_push(&state)).await.unwrap();
+    assert!(result.push_failed);
+    assert_eq!(result.staged, 0);
+    assert_eq!(result.commits[0].subject, "Update file");
+    fs::rename(&moved, &remote).unwrap();
+    let pushed = fixture
+        .action(ProjectGitAction::Push {
+            branch: result.branch.clone().unwrap(),
+            upstream: result.upstream.clone().unwrap(),
+            commit: result.commits[0].id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(!pushed.push_failed);
+    assert_eq!(pushed.commits, result.commits);
+    assert_eq!(
+        text_line(
+            &git(&remote, &["rev-parse", "refs/heads/upstream"])
+                .await
+                .unwrap()
+        ),
+        result.commits[0].id
+    );
+}
+
 #[tokio::test]
 async fn staging_one_literal_path_preserves_other_index_entries_and_worktree() {
     let fixture = Fixture::new().await;

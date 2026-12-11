@@ -16,11 +16,12 @@ impl Shell {
             .border_b_1()
             .border_color(self.palette.line)
             .child(
-                self.navigation_control(
-                    self.button("git-open", self.tr("Git 快捷操作", "Git Actions")),
-                    self.project_keyboard_enabled(),
+                self.git_icon_button(
+                    "git-open",
+                    "git-branch",
+                    self.tr("Git 快捷操作", "Git Actions"),
+                    true,
                 )
-                .child(icon("git-branch", 14.0, self.palette.muted))
                 .on_click(cx.listener(|shell, _, _, cx| {
                     shell.show_project_tab(Tab::Git, cx);
                     cx.notify();
@@ -81,6 +82,22 @@ impl Shell {
         .when(!enabled, |button| button.opacity(0.55).cursor_default())
     }
 
+    fn git_icon_button(
+        &self,
+        id: &'static str,
+        glyph: &'static str,
+        tooltip: impl Into<gpui::SharedString>,
+        enabled: bool,
+    ) -> Stateful<Div> {
+        let button = self
+            .navigation_control(
+                self.icon_button(id, glyph, 28.0),
+                enabled && self.project_keyboard_enabled(),
+            )
+            .when(!enabled, |button| button.opacity(0.55).cursor_default());
+        self.navigation_tooltip(button, tooltip)
+    }
+
     fn git_panel_header(&self, cx: &mut Context<Self>) -> Div {
         let can_refresh = !self.git_plugin.busy;
         div()
@@ -89,32 +106,38 @@ impl Shell {
             .justify_between()
             .gap_2()
             .child(
-                self.text(
-                    self.tr("Git 快捷操作", "Git Actions"),
-                    15.0,
-                    self.palette.text,
-                )
-                .font_weight(FontWeight::MEDIUM),
+                self.text("Git", 15.0, self.palette.text)
+                    .font_weight(FontWeight::MEDIUM),
             )
             .child(
                 div()
                     .flex()
                     .gap_1()
                     .child(
-                        self.git_button("git-back", self.tr("返回变更", "Back to Changes"), true)
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.show_project_tab(Tab::Changes, cx);
-                                shell.inspector_focus.focus(window);
-                                cx.notify();
-                            })),
+                        self.git_icon_button(
+                            "git-back",
+                            "chevron-left",
+                            self.tr("返回变更", "Back to Changes"),
+                            true,
+                        )
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.show_project_tab(Tab::Changes, cx);
+                            shell.inspector_focus.focus(window);
+                            cx.notify();
+                        })),
                     )
                     .child(
-                        self.git_button("git-refresh", self.tr("刷新", "Refresh"), can_refresh)
-                            .when(can_refresh, |button| {
-                                button.on_click(cx.listener(|shell, _, _, cx| {
-                                    shell.request_git(Request::Refresh, cx);
-                                }))
-                            }),
+                        self.git_icon_button(
+                            "git-refresh",
+                            "refresh-cw",
+                            self.tr("刷新 Git 状态", "Refresh Git Status"),
+                            can_refresh,
+                        )
+                        .when(can_refresh, |button| {
+                            button.on_click(cx.listener(|shell, _, _, cx| {
+                                shell.request_git(Request::Refresh, cx);
+                            }))
+                        }),
                     ),
             )
     }
@@ -137,42 +160,81 @@ impl Shell {
     }
 
     fn git_action_buttons(&self, state: &ProjectGit, cx: &mut Context<Self>) -> Div {
-        let available = !self.git_plugin.busy && self.git_plugin.form.is_none();
+        let plugin = &self.git_plugin;
+        let available = !plugin.busy && plugin.form.is_none();
         let can_pull = available && state.upstream.is_some();
-        let can_commit = available && self.git_plugin.can_commit();
+        let can_push = available && plugin.push_target().is_some();
+        let can_commit = available && plugin.can_commit();
+        let no_upstream = self.tr("当前分支未配置上游", "This branch has no upstream");
         let pull_hint = if state.upstream.is_some() {
             self.tr("仅快进拉取当前分支", "Fast-forward the current branch")
         } else {
-            self.tr("当前分支未配置上游", "This branch has no upstream")
+            no_upstream
         };
-        let pull = self
-            .git_button("git-pull", self.tr("拉取", "Pull"), can_pull)
-            .when(can_pull, |button| {
-                button.on_click(cx.listener(|shell, _, _, cx| {
-                    shell.request_git(Request::Mutate(ProjectGitAction::Pull), cx);
-                }))
-            });
-        let branch = self
-            .git_button("git-branch", self.tr("新建分支", "New Branch"), available)
-            .when(available, |button| {
-                button.on_click(cx.listener(|shell, _, window, cx| {
-                    shell.edit_git_form(Form::Branch, window, cx);
-                }))
-            });
-        let commit = self
-            .git_button("git-commit", self.tr("提交", "Commit"), can_commit)
-            .when(can_commit, |button| {
-                button.on_click(cx.listener(|shell, _, window, cx| {
-                    shell.edit_git_form(Form::Commit, window, cx);
-                }))
-            });
+        let push_hint = state.upstream.as_ref().map_or_else(
+            || no_upstream.to_owned(),
+            |upstream| format!("{} · {upstream}", self.tr("推送", "Push")),
+        );
+        let (commit_hint, draft_hint) = if plugin.can_commit() {
+            (
+                self.tr("填写提交说明", "Write a commit message"),
+                self.tr(
+                    "用 AI 根据暂存差异生成提交说明",
+                    "Draft a commit message from the staged diff with AI",
+                ),
+            )
+        } else {
+            let label = self.tr("请先暂存改动", "Stage changes first");
+            (label, label)
+        };
         div()
             .flex()
             .flex_wrap()
-            .gap_2()
-            .child(self.navigation_tooltip(pull, pull_hint))
-            .child(branch)
-            .child(commit)
+            .gap_1()
+            .child(
+                self.git_icon_button("git-pull", "arrow-down", pull_hint, can_pull)
+                    .when(can_pull, |button| {
+                        button.on_click(cx.listener(|shell, _, _, cx| {
+                            shell.request_git(Request::Mutate(ProjectGitAction::Pull), cx);
+                        }))
+                    }),
+            )
+            .child(
+                self.git_icon_button("git-push", "arrow-up", push_hint, can_push)
+                    .when(can_push, |button| {
+                        button.on_click(cx.listener(|shell, _, _, cx| shell.push_git_branch(cx)))
+                    }),
+            )
+            .child(
+                self.git_icon_button(
+                    "git-branch",
+                    "git-branch",
+                    self.tr("新建分支", "New Branch"),
+                    available,
+                )
+                .when(available, |button| {
+                    button.on_click(cx.listener(|shell, _, window, cx| {
+                        shell.edit_git_form(Form::Branch, window, cx);
+                    }))
+                }),
+            )
+            .child(
+                self.git_icon_button("git-commit", "compose", commit_hint, can_commit)
+                    .when(can_commit, |button| {
+                        button.on_click(cx.listener(|shell, _, window, cx| {
+                            shell.edit_git_form(Form::Commit, window, cx);
+                        }))
+                    }),
+            )
+            .child(
+                self.git_icon_button("git-quick-draft", "sparkles", draft_hint, can_commit)
+                    .when(can_commit, |button| {
+                        button.on_click(cx.listener(|shell, _, window, cx| {
+                            shell.edit_git_form(Form::Commit, window, cx);
+                            shell.draft_git_commit(cx);
+                        }))
+                    }),
+            )
     }
 
     fn git_action_form(&self, form: Form, cx: &mut Context<Self>) -> Div {
@@ -183,6 +245,8 @@ impl Shell {
         let can_submit = !plugin.busy
             && plugin.input.buffer.can_send()
             && (!editing_commit || plugin.can_commit());
+        let push_target = plugin.push_target();
+        let can_submit_push = can_submit && push_target.is_some();
         let (label, confirm) = match form {
             Form::Commit => (
                 self.tr("提交说明", "Commit Message"),
@@ -199,11 +263,15 @@ impl Shell {
             .gap_2()
             .when(editing_commit, |row| {
                 row.child(
-                    self.git_button("git-draft", self.tr("AI 拟写", "Draft with AI"), can_draft)
-                        .when(can_draft, |button| {
-                            button
-                                .on_click(cx.listener(|shell, _, _, cx| shell.draft_git_commit(cx)))
-                        }),
+                    self.git_icon_button(
+                        "git-draft",
+                        "sparkles",
+                        self.tr("重新生成提交说明", "Regenerate commit message"),
+                        can_draft,
+                    )
+                    .when(can_draft, |button| {
+                        button.on_click(cx.listener(|shell, _, _, cx| shell.draft_git_commit(cx)))
+                    }),
                 )
             })
             .child(
@@ -212,8 +280,33 @@ impl Shell {
                         button.on_click(cx.listener(|shell, _, _, cx| shell.submit_git_form(cx)))
                     }),
             )
+            .when(editing_commit, |row| {
+                row.child(
+                    self.navigation_tooltip(
+                        self.git_button(
+                            "git-commit-push",
+                            self.tr("提交并推送", "Commit and Push"),
+                            can_submit_push,
+                        )
+                        .when(can_submit_push, |button| {
+                            button.on_click(cx.listener(|shell, _, _, cx| {
+                                shell.submit_git_form_with_push(true, cx);
+                            }))
+                        }),
+                        push_target.map_or_else(
+                            || {
+                                self.tr("当前分支未配置上游", "This branch has no upstream")
+                                    .to_owned()
+                            },
+                            |(_, upstream)| {
+                                format!("{} · {upstream}", self.tr("提交并推送", "Commit and Push"))
+                            },
+                        ),
+                    ),
+                )
+            })
             .child(
-                self.git_button("git-cancel", self.tr("取消", "Cancel"), !plugin.busy)
+                self.git_icon_button("git-cancel", "x", self.tr("取消", "Cancel"), !plugin.busy)
                     .when(!plugin.busy, |button| {
                         button.on_click(cx.listener(|shell, _, window, cx| {
                             shell.cancel_git_form(window, cx);
@@ -250,6 +343,12 @@ impl Shell {
                     palette.muted,
                 ))
             })
+            .when_some(
+                push_target.filter(|_| editing_commit),
+                |form, (branch, upstream)| {
+                    form.child(self.text(format!("{branch} → {upstream}"), 11.0, palette.muted))
+                },
+            )
             .child(buttons)
     }
 
