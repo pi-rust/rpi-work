@@ -359,7 +359,8 @@ impl Shell {
                         .map_err(|error| error.to_string())?;
                     runtime.block_on(async {
                         let client = catalog::http_with_network(&network)?;
-                        let (url, catalog) = catalog::desktop_index(&client).await?;
+                        let (url, catalog) =
+                            catalog::desktop_index_with_network(&client, &network).await?;
                         Ok(Arc::new(OfficialIndex { url, catalog }))
                     })
                 })

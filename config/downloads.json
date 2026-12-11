@@ -12,7 +12,20 @@
   "RPI_WORK_PACKAGES_PORTAL_URL": null,
   "RPI_CDN_BASE_URL": "https://assets.bigfisharc.cn",
   "RPI_WORK_PROVIDER_CDN_URL": "https://assets.bigfisharc.cn",
+  "RPI_WORK_PLUGIN_RELEASES_API_URL": "https://api.github.com/repos/pi-rust/rpi-plugins/releases",
+  "RPI_WORK_NPM_REGISTRY_URL": null,
   "RPI_WORK_PLUGIN_INDEX_URL": "https://github.com/pi-rust/rpi-plugins/releases/latest/download/plugin-index.json",
   "RPI_WORK_PLUGIN_CDN_INDEX_URL": "https://assets.bigfisharc.cn/rpi-plugins/releases/latest/download/plugin-index.json",
-  "RPI_WORK_PACKAGE_RELEASES_URL": "https://github.com"
+  "RPI_WORK_PACKAGE_RELEASES_URL": "https://github.com",
+  "RPI_WORK_PROJECT_PAGE_URL": "https://github.com/pi-rust/rpi-work",
+  "RPI_WORK_HOST_PAGE_URL": "https://github.com/bigfish1913/pi-rust",
+  "RPI_WORK_EXTENSIONS_PAGE_URL": "https://github.com/pi-rust/rpi-extension",
+  "RPI_WORK_RELEASE_PAGE_URL": "https://github.com/pi-rust/rpi-work/releases",
+  "RPI_WORK_DONATION_URL": "https://rpi.laofu.online/support.html",
+  "RPI_WORK_ACP_GUIDE_URL": "https://github.com/pi-rust/rpi-work/blob/main/docs/guides/acp-backends.md",
+  "RPI_WORK_NODEJS_PAGE_URL": "https://nodejs.org/en/download",
+  "RPI_WORK_OPENCODE_PAGE_URL": "https://opencode.ai/docs/#install",
+  "RPI_WORK_GOAL_GUIDE_URL": "https://github.com/pi-rust/rpi-extension/tree/main/packages/rpi-goal",
+  "RPI_WORK_CHAT_GUIDE_URL": "https://github.com/pi-rust/rpi-extension/tree/main/packages/rpi-im-message",
+  "RPI_WORK_MCP_GUIDE_URL": "https://github.com/pi-rust/rpi-extension/tree/rpi-mcp-adapter-v0.2.17/packages/rpi-mcp-adapter"
 }

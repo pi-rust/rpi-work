@@ -867,7 +867,7 @@ async fn install_extension(
         command.creation_flags(CREATE_NO_WINDOW);
         async move { command.output().await }
     };
-    let cdn = work_downloads::optional_url("RPI_CDN_BASE_URL")?;
+    let cdn = network.url("RPI_CDN_BASE_URL")?;
     let output = if let Some(cdn) = cdn {
         match tokio::time::timeout(Duration::from_secs(55), install(Some(cdn.as_str()))).await {
             Ok(result) => Ok(result),

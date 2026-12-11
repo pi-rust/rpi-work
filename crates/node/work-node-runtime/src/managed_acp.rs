@@ -189,6 +189,8 @@ pub enum InstallError {
     Timeout,
     #[error("npm installation failed ({0})")]
     Npm(std::process::ExitStatus),
+    #[error("Invalid npm source: {0}")]
+    Registry(String),
     #[error("ACP initialization failed: {0}")]
     Handshake(String),
     #[error("{0}")]
@@ -217,40 +219,8 @@ pub async fn install(settings: &Path, id: &str) -> Result<(), InstallError> {
         return Ok(());
     }
     let (node, npm) = node_and_npm().await.ok_or(InstallError::Node)?;
-    let staging = tempfile::Builder::new()
-        .prefix("install-")
-        .tempdir_in(&root)?;
-    let status = tokio::time::timeout(
-        Duration::from_secs(600),
-        rpi_extcore::process::background_command(&node)
-            .arg(npm)
-            .args([
-                "install",
-                "--no-save",
-                "--no-audit",
-                "--no-fund",
-                "--engine-strict",
-                "--fetch-retries=1",
-                "--prefix",
-            ])
-            .arg(staging.path())
-            .args(package.dependencies)
-            .current_dir(staging.path())
-            .env(
-                "PATH",
-                with_path(node.parent().map(Path::to_path_buf)).ok_or(InstallError::Node)?,
-            )
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .status(),
-    )
-    .await
-    .map_err(|_| InstallError::Timeout)??;
-    if !status.success() {
-        return Err(InstallError::Npm(status));
-    }
+    let staging =
+        install_npm_dependencies(settings, &root, &node, &npm, package.dependencies).await?;
     let installed = Installed {
         directory: staging
             .path()
@@ -285,6 +255,75 @@ pub async fn install(settings: &Path, id: &str) -> Result<(), InstallError> {
         .map_err(|error| error.error)?;
     let _ = staging.keep();
     Ok(())
+}
+
+async fn install_npm_dependencies(
+    settings: &Path,
+    root: &Path,
+    node: &Path,
+    npm: &Path,
+    dependencies: &[&str],
+) -> Result<tempfile::TempDir, InstallError> {
+    let network = work_downloads::NetworkSettings::read_desktop(settings);
+    let configured = network
+        .url("RPI_WORK_NPM_REGISTRY_URL")
+        .map_err(InstallError::Registry)?;
+    let mut registries = Vec::new();
+    if let Some(url) = configured {
+        registries.push(url.to_string());
+    }
+    registries.push("https://registry.npmmirror.com/".to_owned());
+    registries.push("https://registry.npmjs.org/".to_owned());
+    let mut installed_stage = None;
+    let mut failure = InstallError::Timeout;
+    for (index, registry) in registries.iter().enumerate() {
+        if registries[..index].contains(registry) {
+            continue;
+        }
+        let staging = tempfile::Builder::new()
+            .prefix("install-")
+            .tempdir_in(root)?;
+        let attempt = tokio::time::timeout(
+            Duration::from_secs(300),
+            rpi_extcore::process::background_command(node)
+                .arg(npm)
+                .args([
+                    "install",
+                    "--no-save",
+                    "--no-audit",
+                    "--no-fund",
+                    "--engine-strict",
+                    "--fetch-retries=1",
+                    "--registry",
+                ])
+                .arg(registry)
+                .arg("--prefix")
+                .arg(staging.path())
+                .args(dependencies)
+                .current_dir(staging.path())
+                .envs(network.command_env())
+                .env(
+                    "PATH",
+                    with_path(node.parent().map(Path::to_path_buf)).ok_or(InstallError::Node)?,
+                )
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .status(),
+        )
+        .await;
+        match attempt {
+            Ok(Ok(status)) if status.success() => {
+                installed_stage = Some(staging);
+                break;
+            }
+            Ok(Ok(status)) => failure = InstallError::Npm(status),
+            Ok(Err(error)) => return Err(error.into()),
+            Err(_) => failure = InstallError::Timeout,
+        }
+    }
+    installed_stage.ok_or(failure)
 }
 
 #[cfg(test)]

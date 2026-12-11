@@ -1,4 +1,4 @@
-use std::{fs::File, io::Read, path::Path};
+use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 
 use serde_json::Value;
 
@@ -8,6 +8,10 @@ pub const OFFICIAL_ASSET_CDN: &str = "https://assets.bigfisharc.cn";
 
 /// The release namespace differs between WorkrPi and the native resource mirrors.
 pub fn official_cdn_asset(url: &Url) -> Option<Url> {
+    cdn_asset(url, Url::parse(OFFICIAL_ASSET_CDN).ok()?)
+}
+
+fn cdn_asset(url: &Url, base: Url) -> Option<Url> {
     if url.origin() != Url::parse("https://github.com").ok()?.origin()
         || !url.username().is_empty()
         || url.password().is_some()
@@ -28,7 +32,6 @@ pub fn official_cdn_asset(url: &Url) -> Option<Url> {
     }) {
         return None;
     }
-    let base = Url::parse(OFFICIAL_ASSET_CDN).ok()?;
     let path: &[&str] = match (*owner, *repo) {
         ("bigfish1913", "pi-rust") => &["rpi", "releases", tag, asset],
         ("pi-rust", "rpi-work" | "rpi-plugins") => &[repo, "releases", "download", tag, asset],
@@ -61,6 +64,7 @@ impl NetworkSettings {
             proxy: None,
             cdn: None,
             github_prefix: None,
+            urls: BTreeMap::new(),
         }
     }
 
@@ -78,18 +82,35 @@ impl NetworkSettings {
             None => Ok(fallback),
         };
         let cdn = address("cdn", "")?;
-        Self::parse(
+        let mut settings = Self::parse(
             address("proxy", "")?,
             cdn,
             address("githubPrefix", DEFAULT_GITHUB_PREFIX)?,
         )
-        .map_err(|field| match field {
-            NetworkField::Proxy => "updateNetwork.proxy 必须是有效的代理地址。".into(),
-            NetworkField::Cdn => "updateNetwork.cdn 必须是有效的 HTTPS 下载根地址。".into(),
-            NetworkField::GitHubPrefix => {
-                "updateNetwork.githubPrefix 必须是有效的 HTTPS 加速地址。".into()
+        .map_err(|field| -> String {
+            match field {
+                NetworkField::Proxy => "updateNetwork.proxy 必须是有效的代理地址。".into(),
+                NetworkField::Cdn => "updateNetwork.cdn 必须是有效的 HTTPS 下载根地址。".into(),
+                NetworkField::GitHubPrefix => {
+                    "updateNetwork.githubPrefix 必须是有效的 HTTPS 加速地址。".into()
+                }
+                NetworkField::Source(_) => unreachable!("base network fields only"),
             }
-        })
+        })?;
+        if let Some(urls) = object.get("urls") {
+            for (key, value) in urls
+                .as_object()
+                .ok_or("updateNetwork.urls 必须是 JSON 对象。")?
+            {
+                settings.set_url(
+                    key,
+                    value
+                        .as_str()
+                        .ok_or_else(|| format!("{key} 必须是字符串。"))?,
+                )?;
+            }
+        }
+        Ok(settings)
     }
 
     pub fn read_desktop(path: &Path) -> Self {
@@ -117,6 +138,7 @@ pub struct NetworkSettings {
     proxy: Option<Url>,
     cdn: Option<Url>,
     github_prefix: Option<Url>,
+    urls: BTreeMap<String, Url>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +146,7 @@ pub enum NetworkField {
     Proxy,
     Cdn,
     GitHubPrefix,
+    Source(&'static str),
 }
 
 impl NetworkSettings {
@@ -131,6 +154,7 @@ impl NetworkSettings {
         let proxy = proxy.trim();
         let cdn = cdn.trim();
         Ok(Self {
+            urls: BTreeMap::new(),
             proxy: if proxy.is_empty() {
                 None
             } else {
@@ -155,6 +179,43 @@ impl NetworkSettings {
         })
     }
 
+    /// An empty field restores the process or bundled default.
+    pub fn set_url(&mut self, key: &str, value: &str) -> Result<(), String> {
+        if !crate::defaults().contains_key(key) || !key.ends_with("_URL") {
+            return Err(format!("Unknown download URL {key}"));
+        }
+        let value = value.trim();
+        if value.is_empty() {
+            self.urls.remove(key);
+        } else {
+            self.urls.insert(key.to_owned(), parse_url(key, value)?);
+        }
+        Ok(())
+    }
+
+    pub fn urls(&self) -> &BTreeMap<String, Url> {
+        &self.urls
+    }
+
+    pub fn url_override(&self, key: &str) -> Option<&Url> {
+        self.urls.get(key)
+    }
+
+    /// Settings take precedence over runtime, build and bundled values.
+    pub fn url(&self, key: &str) -> Result<Option<Url>, String> {
+        match self.url_override(key) {
+            Some(url) => Ok(Some(url.clone())),
+            None => crate::optional_url(key),
+        }
+    }
+
+    pub fn cdn_asset(&self, url: &Url) -> Option<Url> {
+        self.url("RPI_CDN_BASE_URL")
+            .ok()
+            .flatten()
+            .and_then(|base| cdn_asset(url, base))
+    }
+
     pub fn proxy(&self) -> Option<&str> {
         self.proxy.as_ref().map(Url::as_str)
     }
@@ -170,11 +231,13 @@ impl NetworkSettings {
     /// Verified downloads can try the official CDN before the configured
     /// GitHub accelerator, then use the original publisher URL.
     pub fn release_mirrors(&self, url: &Url) -> impl Iterator<Item = Url> {
-        let cdn = official_cdn_asset(url);
-        let accelerator = self
-            .mirror_asset(url)
-            .filter(|candidate| cdn.as_ref() != Some(candidate));
-        cdn.into_iter().chain(accelerator)
+        let configured = self.cdn_asset(url);
+        let domestic =
+            official_cdn_asset(url).filter(|candidate| configured.as_ref() != Some(candidate));
+        let accelerator = self.mirror_asset(url).filter(|candidate| {
+            configured.as_ref() != Some(candidate) && domestic.as_ref() != Some(candidate)
+        });
+        configured.into_iter().chain(domestic).chain(accelerator)
     }
 
     /// Only public GitHub release assets use the accelerator. Metadata and
@@ -278,6 +341,40 @@ mod tests {
             direct.command_env().collect::<Vec<_>>(),
             [("RPI_GITHUB_DOWNLOAD_PREFIX", "")]
         );
+    }
+
+    #[test]
+    fn download_sources_preserve_explicit_addresses_and_restore_defaults() {
+        let configured = json!({"urls": {
+            "RPI_CDN_BASE_URL": "https://domestic.test/public",
+            "RPI_WORK_UPDATE_METADATA_URL": "https://custom.test/latest.json",
+        }});
+        let mut network = NetworkSettings::from_json(Some(&configured)).unwrap();
+        let metadata = "RPI_WORK_UPDATE_METADATA_URL";
+        assert_eq!(
+            network.url(metadata).unwrap().unwrap().as_str(),
+            "https://custom.test/latest.json"
+        );
+        let asset =
+            Url::parse("https://github.com/pi-rust/rpi-work/releases/download/v1/WorkrPi.zip")
+                .unwrap();
+        let mirrors = network.release_mirrors(&asset).collect::<Vec<_>>();
+        assert_eq!(
+            mirrors[0].as_str(),
+            "https://domestic.test/public/rpi-work/releases/download/v1/WorkrPi.zip"
+        );
+        assert!(
+            network
+                .set_url(metadata, "https://user@invalid.test")
+                .is_err()
+        );
+        assert!(
+            network
+                .set_url("UNKNOWN_URL", "https://invalid.test")
+                .is_err()
+        );
+        network.set_url(metadata, "").unwrap();
+        assert!(network.url_override(metadata).is_none());
     }
 
     #[test]

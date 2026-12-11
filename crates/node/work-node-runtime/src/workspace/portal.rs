@@ -11,9 +11,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{io::Read, process::Stdio, time::Duration};
-use work_downloads::{
-    NetworkSettings, Url, append_path, official_cdn_asset, optional_url, required_url,
-};
+use work_downloads::{NetworkSettings, Url, append_path, official_cdn_asset, optional_url};
 use work_node_api::api::{
     NativeKind, NativeManagement, NativeReceipt, NativeResource, NativeScope, PortalApi,
     PortalCatalog, PortalDownloadCancel, PortalInstall, PortalInstallReceipt, PortalOrigin,
@@ -130,36 +128,75 @@ fn client(network: Option<&NetworkSettings>) -> Result<reqwest::Client, Workspac
         .build()
         .map_err(|_| unavailable("portal HTTP client unavailable"))
 }
-fn endpoint(kind: &str, name: Option<&str>) -> Result<Url, WorkspaceError> {
+async fn fetch_portal<T: DeserializeOwned>(
+    kind: &str,
+    name: Option<&str>,
+    filters: &[(&str, String)],
+    network: Option<&NetworkSettings>,
+) -> Result<T, WorkspaceError> {
     let setting = match kind {
         "skill" => Some("RPI_WORK_SKILLS_PORTAL_URL"),
         "extension" => Some("RPI_WORK_EXTENSIONS_PORTAL_URL"),
         "package" => Some("RPI_WORK_PACKAGES_PORTAL_URL"),
         _ => None,
     };
-    let configured = setting
-        .map(optional_url)
-        .transpose()
-        .map_err(|error| invalid(&error))?
-        .flatten();
-    let base = configured
-        .map_or_else(|| required_url("RPI_PORTAL_URL"), Ok)
-        .map_err(|error| invalid(&error))?;
-    Ok(match name {
-        Some(name) => append_path(base, &["api", "packages", name]),
-        None => append_path(base, &["api", "packages"]),
-    })
+    let resolve = |key| {
+        network
+            .map_or_else(|| optional_url(key), |network| network.url(key))
+            .map_err(|error| invalid(&error))
+    };
+    let configured = setting.map(resolve).transpose()?.flatten();
+    let general = resolve("RPI_PORTAL_URL")?;
+    let bundled = work_downloads::bundled_url("RPI_PORTAL_URL").map_err(|error| invalid(&error))?;
+    let client = client(network)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut failure = unavailable("portal unavailable");
+    let specific = network
+        .and_then(|settings| settings.url_override(setting?))
+        .cloned();
+    let common = network
+        .and_then(|settings| settings.url_override("RPI_PORTAL_URL"))
+        .cloned();
+    for base in specific
+        .into_iter()
+        .chain(common)
+        .chain(configured)
+        .chain(general)
+        .chain([bundled])
+    {
+        if !seen.insert(base.clone()) {
+            continue;
+        }
+        let endpoint = match name {
+            Some(name) => append_path(base, &["api", "packages", name]),
+            None => append_path(base, &["api", "packages"]),
+        };
+        match fetch(client.get(endpoint).query(filters)).await {
+            Ok(value) => return Ok(value),
+            Err(error) => failure = error,
+        }
+    }
+    Err(failure)
 }
 
-fn extension_cdn(request: &PortalInstall) -> Result<Option<Url>, WorkspaceError> {
-    let override_url = optional_url("RPI_CDN_BASE_URL").map_err(|error| invalid(&error))?;
-    if std::env::var_os("RPI_CDN_BASE_URL").is_none()
-        && PROVIDER_PACKAGES.contains(&request.name.as_str())
-        && request.repository == PROVIDERS_REPO
-    {
-        return optional_url("RPI_WORK_PROVIDER_CDN_URL").map_err(|error| invalid(&error));
+fn extension_cdn(
+    request: &PortalInstall,
+    network: Option<&NetworkSettings>,
+) -> Result<Option<Url>, WorkspaceError> {
+    let url = |key| network.map_or_else(|| optional_url(key), |network| network.url(key));
+    if PROVIDER_PACKAGES.contains(&request.name.as_str()) && request.repository == PROVIDERS_REPO {
+        if let Some(provider) =
+            network.and_then(|settings| settings.url_override("RPI_WORK_PROVIDER_CDN_URL"))
+        {
+            return Ok(Some(provider.clone()));
+        }
+        if network.is_none_or(|settings| settings.url_override("RPI_CDN_BASE_URL").is_none())
+            && std::env::var_os("RPI_CDN_BASE_URL").is_none()
+        {
+            return url("RPI_WORK_PROVIDER_CDN_URL").map_err(|error| invalid(&error));
+        }
     }
-    Ok(override_url)
+    url("RPI_CDN_BASE_URL").map_err(|error| invalid(&error))
 }
 
 async fn fetch<T: DeserializeOwned>(request: reqwest::RequestBuilder) -> Result<T, WorkspaceError> {
@@ -634,12 +671,8 @@ impl LocalWorkspace {
     ) -> Result<PortalCatalog, WorkspaceError> {
         let filters = catalog_query(&query)?;
         let network = NetworkSettings::for_node();
-        let catalog: PortalCatalog = fetch(
-            client(network.as_ref())?
-                .get(endpoint(&query.kind, None)?)
-                .query(&filters),
-        )
-        .await?;
+        let catalog: PortalCatalog =
+            fetch_portal(&query.kind, None, &filters, network.as_ref()).await?;
         if catalog.items.len() > query.per_page as usize || catalog.meta.page != query.page {
             return Err(unavailable("portal returned invalid pagination"));
         }
@@ -801,7 +834,7 @@ impl LocalWorkspace {
             .await
             .map_err(|_| LocalError::Shutdown)?;
         let package: PortalPackage =
-            fetch(client(network)?.get(endpoint(catalog, Some(&request.name))?)).await?;
+            fetch_portal(catalog, Some(&request.name), &[], network).await?;
         if package.name != request.name
             || package.version != request.version
             || package.repository != request.repository
@@ -862,7 +895,7 @@ impl LocalWorkspace {
         };
         let network = NetworkSettings::for_node();
         let package: PortalPackage =
-            fetch(client(network.as_ref())?.get(endpoint("extension", Some(PROVIDER))?)).await?;
+            fetch_portal("extension", Some(PROVIDER), &[], network.as_ref()).await?;
         if package.name != PROVIDER
             || package.repository != PROVIDERS_REPO
             || package.kind != "extension"
@@ -918,36 +951,52 @@ impl LocalWorkspace {
         network: Option<&NetworkSettings>,
         download: Option<&Lease<'_>>,
     ) -> Result<Option<(tempfile::TempDir, PathBuf, Value)>, WorkspaceError> {
-        let (manifest, cdn) = match request.kind {
-            Some(NativeKind::Package | NativeKind::Skill) => {
-                let base = required_url("RPI_WORK_PACKAGE_RELEASES_URL")
-                    .map_err(|error| invalid(&error))?;
-                (Some(package_manifest_url(base, request)), None)
+        if matches!(request.kind, Some(NativeKind::Package | NativeKind::Skill)) {
+            let key = "RPI_WORK_PACKAGE_RELEASES_URL";
+            let publisher = work_downloads::bundled_url(key).map_err(|error| invalid(&error))?;
+            let primary = network
+                .map_or_else(|| optional_url(key), |network| network.url(key))
+                .map_err(|error| invalid(&error))?
+                .ok_or_else(|| invalid("Missing package publisher"))?;
+            let fallback = package_manifest_url(publisher.clone(), request);
+            let cdn = network.map_or_else(
+                || official_cdn_asset(&fallback),
+                |network| network.cdn_asset(&fallback),
+            );
+            let configured = (primary != publisher
+                || network.is_some_and(|settings| settings.url_override(key).is_some()))
+            .then(|| package_manifest_url(primary, request));
+            let domestic =
+                official_cdn_asset(&fallback).filter(|candidate| cdn.as_ref() != Some(candidate));
+            for candidate in configured.into_iter().chain(cdn).chain(domestic) {
+                if let Ok(Ok(result)) = tokio::time::timeout(
+                    Duration::from_secs(40),
+                    self.acquire_portal_from(request, network, Some(candidate), None, download),
+                )
+                .await
+                {
+                    return Ok(result);
+                }
             }
-            _ => (None, extension_cdn(request)?),
-        };
-        if let Some(mirror) = manifest.as_ref().and_then(official_cdn_asset)
-            && let Ok(Ok(acquisition)) = tokio::time::timeout(
-                Duration::from_secs(30),
-                self.acquire_portal_from(request, network, Some(mirror), None, download),
-            )
-            .await
-        {
-            return Ok(acquisition);
+            return self
+                .acquire_portal_from(request, network, Some(fallback), None, download)
+                .await;
         }
-        if let Some(cdn) = cdn {
-            // Older hosts allow a single CDN request to outlive our whole
-            // acquisition budget. Restart a stalled download in a fresh stage.
-            if let Ok(result) = tokio::time::timeout(
+        let cdn = extension_cdn(request, network)?;
+        let domestic =
+            work_downloads::bundled_url("RPI_CDN_BASE_URL").map_err(|error| invalid(&error))?;
+        let fallback = (cdn.as_ref() != Some(&domestic)).then_some(domestic);
+        for mirror in cdn.into_iter().chain(fallback) {
+            if let Ok(Ok(result)) = tokio::time::timeout(
                 Duration::from_secs(55),
-                self.acquire_portal_from(request, network, None, Some(cdn), download),
+                self.acquire_portal_from(request, network, None, Some(mirror), download),
             )
             .await
             {
-                return result;
+                return Ok(result);
             }
         }
-        self.acquire_portal_from(request, network, manifest, None, download)
+        self.acquire_portal_from(request, network, None, None, download)
             .await
     }
 

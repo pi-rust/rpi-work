@@ -6,14 +6,15 @@ use futures_util::{StreamExt, stream};
 use reqwest::Client;
 use semver::Version;
 use serde::Deserialize;
-use work_downloads::{Url, append_path, required_url};
+use work_downloads::{Url, append_path};
 use work_plugin_api::{canonical_plugin_id, is_plugin_id};
 
 use super::{
-    Catalog, Entry, MAX_INDEX_BYTES, archive_url, download, fetch_preferred_index, source,
+    Catalog, Entry, MAX_INDEX_BYTES, archive_url, cdn_indexes, download, fetch_preferred_index,
+    source,
 };
 
-const RELEASES: &str = "https://api.github.com/repos/pi-rust/rpi-plugins/releases";
+const RELEASES: &str = "RPI_WORK_PLUGIN_RELEASES_API_URL";
 const OFFICIAL_REPOSITORY: &str = "https://github.com/pi-rust/rpi-plugins";
 const PAGE_SIZE: usize = 48;
 
@@ -87,16 +88,57 @@ pub fn is_official_source(value: &str) -> bool {
 }
 
 pub async fn desktop_index(client: &Client) -> Result<(Url, Catalog), String> {
-    let cdn = source(Some("cdn"), None).ok();
-    let github = source(Some("github"), None)?;
-    let release_api = Url::parse(RELEASES).map_err(|error| error.to_string())?;
-    let (legacy, releases, portal) = tokio::join!(
-        fetch_preferred_index(client, cdn, github.clone()),
-        release_indexes(client, &github, &release_api),
-        tokio::time::timeout(Duration::from_secs(12), portal_plugins(client)),
+    desktop_index_with_network(client, &work_downloads::NetworkSettings::default()).await
+}
+
+pub async fn desktop_index_with_network(
+    client: &Client,
+    network: &work_downloads::NetworkSettings,
+) -> Result<(Url, Catalog), String> {
+    let github = work_downloads::bundled_url("RPI_WORK_PLUGIN_INDEX_URL")?;
+    let publisher = network
+        .url("RPI_WORK_PLUGIN_INDEX_URL")?
+        .unwrap_or_else(|| github.clone());
+    let cdn = cdn_indexes(network)?;
+    if (publisher != github || network.url_override("RPI_WORK_PLUGIN_INDEX_URL").is_some())
+        && let Ok(catalog) = Catalog::fetch(client, &publisher).await
+    {
+        return Ok((publisher, catalog));
+    }
+    let (legacy, portal) = tokio::join!(
+        fetch_preferred_index(client, cdn.clone(), github.clone()),
+        tokio::time::timeout(Duration::from_secs(12), portal_plugins(client, network)),
     );
-    let (releases, complete) = releases;
     let portal = portal.ok().and_then(Result::ok);
+    let complete_locally =
+        legacy
+            .as_ref()
+            .ok()
+            .zip(portal.as_ref())
+            .is_some_and(|((_, index), entries)| {
+                !entries.is_empty()
+                    && entries.iter().all(|plugin| {
+                        index.plugins.iter().any(|entry| {
+                            canonical_plugin_id(&entry.id) == canonical_plugin_id(&plugin.name)
+                                && Version::parse(&entry.version).ok()
+                                    >= Version::parse(&plugin.version).ok()
+                        })
+                    })
+            });
+    let (releases, complete) = if complete_locally && network.url_override(RELEASES).is_none() {
+        (Vec::new(), true)
+    } else {
+        let release_api = network
+            .url(RELEASES)?
+            .ok_or("Missing plugin releases API")?;
+        let (releases, complete) = release_indexes(client, &github, &cdn, &release_api).await;
+        let fallback = work_downloads::bundled_url(RELEASES)?;
+        if releases.is_empty() && !complete && fallback != release_api {
+            release_indexes(client, &github, &cdn, &fallback).await
+        } else {
+            (releases, complete)
+        }
+    };
     let partial = legacy.is_err() || !complete || portal.is_none();
     let (url, mut catalog) = match legacy {
         Ok(value) => value,
@@ -117,7 +159,12 @@ pub async fn desktop_index(client: &Client) -> Result<(Url, Catalog), String> {
     Ok((url, catalog))
 }
 
-async fn release_indexes(client: &Client, github: &Url, api: &Url) -> (Vec<Entry>, bool) {
+async fn release_indexes(
+    client: &Client,
+    github: &Url,
+    cdn: &[Url],
+    api: &Url,
+) -> (Vec<Entry>, bool) {
     let mut found = BTreeMap::new();
     let collect = async {
         let mut complete = true;
@@ -147,7 +194,7 @@ async fn release_indexes(client: &Client, github: &Url, api: &Url) -> (Vec<Entry
                     versions.sort_unstable_by(|lhs, rhs| rhs.cmp(lhs));
                     let mut complete = true;
                     for (version, tag) in versions {
-                        if let Some(entry) = release_entry(client, github, &tag).await {
+                        if let Some(entry) = release_entry(client, github, cdn, &tag).await {
                             return (id, Some((version, entry)), complete);
                         }
                         complete = false;
@@ -178,22 +225,44 @@ async fn release_indexes(client: &Client, github: &Url, api: &Url) -> (Vec<Entry
     )
 }
 
-async fn release_entry(client: &Client, github: &Url, tag: &str) -> Option<Entry> {
+async fn release_entry(client: &Client, github: &Url, cdn: &[Url], tag: &str) -> Option<Entry> {
     let index = archive_url(github, Some(tag), "plugin-index.json").ok()?;
-    let mut catalog = Catalog::fetch(client, &index).await.ok()?;
-    if catalog.release_tag.as_deref() != Some(tag) || catalog.plugins.len() != 1 {
-        return None;
+    let mirrors = cdn
+        .iter()
+        .filter_map(|base| archive_url(base, Some(tag), "plugin-index.json").ok());
+    for url in mirrors.chain([index]) {
+        let Ok(mut catalog) = Catalog::fetch(client, &url).await else {
+            continue;
+        };
+        if catalog.release_tag.as_deref() != Some(tag) || catalog.plugins.len() != 1 {
+            continue;
+        }
+        let mut entry = catalog.plugins.pop()?;
+        if tag == format!("{}-v{}", entry.id, entry.version) {
+            entry.desktop_release_tag = Some(tag.to_owned());
+            return Some(entry);
+        }
     }
-    let mut entry = catalog.plugins.pop()?;
-    if tag != format!("{}-v{}", entry.id, entry.version) {
-        return None;
-    }
-    entry.desktop_release_tag = Some(tag.to_owned());
-    Some(entry)
+    None
 }
 
-async fn portal_plugins(client: &Client) -> Result<Vec<PortalPlugin>, String> {
-    let root = required_url("RPI_PORTAL_URL")?;
+async fn portal_plugins(
+    client: &Client,
+    network: &work_downloads::NetworkSettings,
+) -> Result<Vec<PortalPlugin>, String> {
+    let root = network
+        .url("RPI_PORTAL_URL")?
+        .ok_or("Missing resource directory")?;
+    let bundled = work_downloads::bundled_url("RPI_PORTAL_URL")?;
+    if root != bundled
+        && let Ok(plugins) = portal_plugins_from(client, root).await
+    {
+        return Ok(plugins);
+    }
+    portal_plugins_from(client, bundled).await
+}
+
+async fn portal_plugins_from(client: &Client, root: Url) -> Result<Vec<PortalPlugin>, String> {
     let endpoint = append_path(root.clone(), &["api", "packages"]);
     let mut plugins = Vec::new();
     for number in 1..=512_usize.div_ceil(PAGE_SIZE) {
@@ -362,7 +431,7 @@ mod tests {
             }
         });
         let client = Client::builder().no_proxy().build().unwrap();
-        let (entries, complete) = release_indexes(&client, &github, &api).await;
+        let (entries, complete) = release_indexes(&client, &github, &[], &api).await;
         server.abort();
         assert!(!complete);
         assert_eq!(requests.lock().unwrap().len(), 5);

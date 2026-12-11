@@ -2101,7 +2101,7 @@ impl Shell {
         let description = div().flex().flex_col().gap_2().child(
             self.collaboration_heading(self.tr("下载 WorkrPi App", "Download the WorkrPi App")),
         );
-        let Ok(url) = work_update::app_download_url() else {
+        let Ok(url) = work_update::desktop_app_download_url(self.download_network()) else {
             return card.child(description.child(self.text(
                 self.tr(
                     "App 下载地址配置无效。",

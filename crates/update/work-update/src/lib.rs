@@ -12,6 +12,41 @@ pub fn release_page() -> Result<Url, String> {
     required_url("RPI_WORK_UPDATE_RELEASES_URL")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub fn desktop_app_download_url(network: &work_downloads::NetworkSettings) -> Result<Url, String> {
+    if let Some(url) = network.url("RPI_WORK_APP_DOWNLOAD_URL")? {
+        return Ok(url);
+    }
+    let releases = "RPI_WORK_UPDATE_RELEASES_URL";
+    let publisher = work_downloads::bundled_url(releases)?;
+    let configured = network.url(releases)?.filter(|url| url != &publisher);
+    let base = network
+        .url_override(releases)
+        .cloned()
+        .or_else(|| network.cdn().and_then(|url| Url::parse(url).ok()))
+        .or(configured);
+    if let Some(base) = base {
+        return Ok(append_path(
+            base,
+            &["latest", "download", "WorkrPi-android-arm64.apk"],
+        ));
+    }
+    if let Some(base) = network.url("RPI_CDN_BASE_URL")? {
+        // The CDN keeps the original public alias across APK filename changes.
+        return Ok(append_path(
+            base,
+            &[
+                "rpi-work",
+                "releases",
+                "latest",
+                "download",
+                "rpi-work-android-arm64.apk",
+            ],
+        ));
+    }
+    app_download_url()
+}
+
 pub fn app_download_url() -> Result<Url, String> {
     match optional_url("RPI_WORK_APP_DOWNLOAD_URL")? {
         Some(url) => Ok(url),
@@ -193,12 +228,20 @@ async fn latest_metadata(
         Some(base) => append_path(base.clone(), &["latest.json"]),
         None => required_url("RPI_WORK_UPDATE_METADATA_URL")?,
     };
+    read_release_metadata(client, url, mirror.is_none()).await
+}
+
+async fn read_release_metadata(
+    client: &reqwest::Client,
+    url: Url,
+    allow_missing: bool,
+) -> Result<Option<serde_json::Value>, String> {
     let response = client
         .get(url)
         .send()
         .await
         .map_err(|e| format!("无法连接更新服务：{e}"))?;
-    if mirror.is_none() && response.status() == reqwest::StatusCode::NOT_FOUND {
+    if allow_missing && response.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
     }
     serde_json::from_slice(&bounded(response, MAX_MANIFEST).await?)

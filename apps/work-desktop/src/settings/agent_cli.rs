@@ -15,10 +15,6 @@ const LOCAL_AGENTS: &[(&str, &str)] = &[
     ("pi", "Pi"),
 ];
 
-const ACP_GUIDE: &str = "https://github.com/pi-rust/rpi-work/blob/main/docs/guides/acp-backends.md";
-const NODE_DOWNLOAD: &str = "https://nodejs.org/en/download";
-const OPENCODE_INSTALL: &str = "https://opencode.ai/docs/#install";
-
 fn agent_install_command(agent: &str) -> Option<&'static str> {
     match agent {
         "claude" => Some("npm install -g @agentclientprotocol/claude-agent-acp"),
@@ -527,20 +523,20 @@ impl Shell {
                             )
                             .child(
                                 self.setting_choice("agent-node-download", "Node.js", false)
-                                    .on_click(|_, _, cx| cx.open_url(NODE_DOWNLOAD)),
+                                    .on_click(self.configured_link_action("RPI_WORK_NODEJS_PAGE_URL")),
                             )
                     })
                     .when(command.is_none(), |actions| {
                         actions.child(
                             self.setting_choice("agent-node-download", "Node.js", false)
-                                .on_click(|_, _, cx| cx.open_url(NODE_DOWNLOAD)),
+                                .on_click(self.configured_link_action("RPI_WORK_NODEJS_PAGE_URL")),
                         ).child(
                             self.setting_choice(
                                 "agent-opencode-install",
                                 self.tr("OpenCode 官方安装说明", "Official OpenCode install guide"),
                                 false,
                             )
-                            .on_click(|_, _, cx| cx.open_url(OPENCODE_INSTALL)),
+                            .on_click(self.configured_link_action("RPI_WORK_OPENCODE_PAGE_URL")),
                         )
                     })
                     .child(
@@ -549,7 +545,7 @@ impl Shell {
                             self.tr("平台配置说明", "Platform instructions"),
                             false,
                         )
-                        .on_click(|_, _, cx| cx.open_url(ACP_GUIDE)),
+                        .on_click(self.configured_link_action("RPI_WORK_ACP_GUIDE_URL")),
                     ),
             )
     }

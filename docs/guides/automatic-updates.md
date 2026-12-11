@@ -14,17 +14,19 @@
 
 ## 更新源配置
 
-在桌面「设置 → 下载网络」选择 GitHub 加速源。默认使用 `gh-proxy.org`，也可选 `gh-proxy.com`、直连或自定义 HTTPS 加速地址。自定义服务需要支持在 HTTPS 地址后拼接完整的 GitHub Release 文件 URL。下载加速适用于 WorkrPi、`rpi` 宿主和本机资源库。官方桌面、Android 和 `rpi` 安装包会先试 `assets.bigfisharc.cn`。CDN 不可用或文件校验不通过时，按 GitHub 下载路线重试，再回退到原始发布地址。Android 默认使用 `gh-proxy.org`，并使用同一下载地址下的 APK 与 SHA-256 文件进行校验。桌面「下载网络」中的本机设置适用于桌面侧的下载。
+桌面「设置 → 下载网络 → 下载与资源地址」可分别设置应用更新元数据和发布目录、APK 下载链接、rpi 宿主元数据和发布目录、资源目录、三类资源目录覆盖、资源发布源、扩展镜像、桌面插件索引及发布 API、Agent 安装 npm 源。留空使用默认值。Android 在「应用更新 → 更新地址」保存本机的版本元数据、发布目录、CDN 根地址和 GitHub 加速地址。桌面帮助、项目和下载页链接也在同一组设置中。
 
-代理支持 HTTP、HTTPS、SOCKS5 和 SOCKS5H。保存后，本机新发起的资源安装会通过配置的代理访问资源目录、发布清单和归档。GitHub 加速用于发布归档，安装器会依据发布清单校验归档。选择「直连」会跳过 GitHub 加速，已配置的代理继续生效。扩展、技能包和 Agent Package 的 GitHub 加速需要宿主支持 `RPI_GITHUB_DOWNLOAD_PREFIX`。安装到远程节点时，使用目标节点的网络设置。
+默认先请求 `assets.bigfisharc.cn` 上的 WorkrPi 更新元数据、签名清单与归档，失败后用 GitHub。文件下载可经 `gh-proxy.org` 加速后再访问 GitHub；加速地址可改成 `gh-proxy.com` 或自定义 HTTPS 地址。桌面上的「直连」跳过 GitHub 加速。托管 rpi 的版本元数据也会先尝试 CDN，国内目录缺少 `latest.json` 时由 GitHub 提供版本和摘要。Agent 下载先试配置的 npm 源，再试 `registry.npmmirror.com` 和 `registry.npmjs.org`。
 
-原先保存的桌面更新 CDN 仍优先用于桌面应用更新，可在「下载网络」清除。部署者也可在桌面启动环境中设置以下值，或将它们作为同名构建变量传给 Cargo 或 Flutter。GitHub Actions 也读取同名仓库变量。
+资源目录默认由 `rpi.bigfisharc.cn` 提供，归档优先尝试国内镜像。桌面插件会用发布 API 补齐国内索引缺少的插件。桌面代理支持 HTTP、HTTPS、SOCKS5 和 SOCKS5H。对于远程节点，资源目录和原生资源安装读取目标节点的设置，桌面应用和 Android 的软件更新使用各自的设置。
+
+桌面把逐项覆盖保存在 `settings.json` 的 `updateNetwork.urls` 下，以 `config/downloads.json` 中的 URL 键为字段名。显式保存的地址优先于进程环境和构建变量。本机 `rpi-work` CLI 的插件命令也读取桌面设置，命令行 `--source` 和插件已保存的自定义来源仍优先。无头部署可通过环境变量指定源。
 
 ```env
 RPI_WORK_UPDATE_METADATA_URL=https://assets.bigfisharc.cn/rpi-work/releases/latest.json
 RPI_WORK_UPDATE_RELEASES_URL=https://assets.bigfisharc.cn/rpi-work/releases
 ```
 
-`latest.json` 采用 GitHub Release JSON 结构。下载根地址下按 `download/v<版本>/<文件>` 提供签名清单、桌面包和 APK。桌面的 App 下载二维码使用部署者配置的下载根地址下的 `latest/download/WorkrPi-android-arm64.apk`，也可通过 `RPI_WORK_APP_DOWNLOAD_URL` 单独指定。 [CDN 发布流程](ci-builds.md#rustfs-cdn-镜像)
+CDN 版本文件位于 `download/v<版本>/<文件>`，APK 下载二维码使用发布目录下的 `latest/download/`，官方 CDN 同时维护新旧两种 APK 文件名的下载别名。 [CDN 发布流程](ci-builds.md#rustfs-cdn-镜像)
 
-发布、签名和 CI 步骤见[构建与发布指南](ci-builds.md)。[旧版 Dioxus 更新记录](https://github.com/pi-rust/rpi-work/tree/8c57933a73c5313ddca618ff1a93eec6fc34d695/docs/guides/automatic-updates.md)保留旧安装包的行为与迁移背景。
+发布、签名和 CI 步骤见 [构建与发布指南](ci-builds.md)。

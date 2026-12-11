@@ -8,7 +8,6 @@ use serde_json::{Map, Value, json};
 use super::{Shell, session_storage};
 
 pub(super) const PACKAGE: &str = "rpi-im-message";
-const GUIDE: &str = "https://github.com/pi-rust/rpi-extension/tree/main/packages/rpi-im-message";
 
 type Object = Map<String, Value>;
 
@@ -464,7 +463,7 @@ impl Shell {
                     })
                     .child(
                         self.setting_choice("chat-guide", "接入说明", false)
-                            .on_click(|_, _, cx| cx.open_url(GUIDE)),
+                            .on_click(self.configured_link_action("RPI_WORK_CHAT_GUIDE_URL")),
                     )
                     .child(
                         self.setting_choice("chat-refresh", "刷新状态", false)

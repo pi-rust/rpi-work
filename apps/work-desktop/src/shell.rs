@@ -185,7 +185,6 @@ const MIN_NAVIGATION_WIDTH: f32 = 220.0;
 const WORKBENCH_RAIL_WIDTH: f32 = 42.0;
 const MIN_DOCKED_CHAT_WIDTH: f32 = 600.0;
 const MIN_INSPECTOR_WIDTH: f32 = 320.0;
-const DONATION_URL: &str = "https://rpi.laofu.online/support.html";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NavigationLayout {

@@ -9,7 +9,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use work_downloads::{NetworkSettings, Url, append_path, required_url};
+use work_downloads::{NetworkSettings, Url, append_path};
 const MAX_METADATA: usize = 512 * 1024;
 const MAX_CHECKSUM: usize = 4096;
 const MAX_ARCHIVE: u64 = 256 * 1024 * 1024;
@@ -81,27 +81,75 @@ async fn release_metadata(
     }
 
     let client = http_client(network)?;
-    let response = client
-        .get(required_url("RPI_WORK_RUNTIME_METADATA_URL")?)
-        .timeout(std::time::Duration::from_secs(20))
-        .send()
-        .await
-        .map_err(|error| RuntimeInstallError::http("无法连接 GitHub", error))?
-        .error_for_status()
-        .map_err(|error| RuntimeInstallError::http("GitHub 发布信息读取失败", error))?;
-    let bytes = read_bounded(response, MAX_METADATA).await?;
-    let metadata: GitHubRelease = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("GitHub 发布信息格式无效：{error}"))?;
+    let primary = network
+        .url("RPI_WORK_RUNTIME_METADATA_URL")?
+        .ok_or("缺少 rpi 宿主版本地址")?;
+    let fallback = work_downloads::bundled_url("RPI_WORK_RUNTIME_METADATA_URL")?;
+    let mut failure = "无法读取 rpi 宿主版本".into();
+    let base = network
+        .url("RPI_WORK_RUNTIME_RELEASES_URL")?
+        .ok_or("缺少 rpi 宿主发布目录")?;
+    let cdn = network
+        .url("RPI_CDN_BASE_URL")?
+        .map(|base| append_path(base, &["rpi", "releases", "latest.json"]));
+    let domestic = append_path(
+        work_downloads::bundled_url("RPI_CDN_BASE_URL")?,
+        &["rpi", "releases", "latest.json"],
+    );
+    let mut seen = std::collections::HashSet::new();
+    let configured = network
+        .url_override("RPI_WORK_RUNTIME_METADATA_URL")
+        .is_some()
+        || primary != fallback;
+    for url in configured
+        .then_some(primary)
+        .into_iter()
+        .chain(cdn)
+        .chain([domestic, fallback])
+    {
+        if !seen.insert(url.clone()) {
+            continue;
+        }
+        let attempt = async {
+            let response = client
+                .get(url)
+                .timeout(std::time::Duration::from_secs(20))
+                .send()
+                .await
+                .map_err(|error| RuntimeInstallError::http("无法连接 rpi 宿主发布源", error))?
+                .error_for_status()
+                .map_err(|error| RuntimeInstallError::http("rpi 宿主发布信息读取失败", error))?;
+            let bytes = read_bounded(response, MAX_METADATA).await?;
+            let metadata: GitHubRelease = serde_json::from_slice(&bytes).map_err(|error| {
+                RuntimeInstallError::from(format!("rpi 宿主发布信息格式无效：{error}"))
+            })?;
+            runtime_release(&metadata, &base, target, extension)
+        }
+        .await;
+        match attempt {
+            Ok(value) => return Ok(value),
+            Err(error) => failure = error,
+        }
+    }
+    Err(failure)
+}
+
+fn runtime_release(
+    metadata: &GitHubRelease,
+    base: &Url,
+    target: &str,
+    extension: &str,
+) -> Result<RuntimeRelease, RuntimeInstallError> {
     if metadata.draft || metadata.prerelease {
-        return Err("GitHub 没有可用的稳定 rpi 版本".into());
+        return Err("发布源没有可用的稳定 rpi 版本".into());
     }
     let version = metadata
         .tag_name
         .strip_prefix('v')
-        .ok_or("GitHub rpi 版本标签无效")?;
-    let version = semver::Version::parse(version).map_err(|_| "GitHub rpi 版本号无效")?;
+        .ok_or("rpi 版本标签无效")?;
+    let version = semver::Version::parse(version).map_err(|_| "rpi 版本号无效")?;
     if !version.pre.is_empty() || !version.build.is_empty() {
-        return Err("GitHub rpi 版本不是稳定版本".into());
+        return Err("rpi 版本不是稳定版本".into());
     }
     let version = version.to_string();
     let archive_name = format!("rpi-v{version}-{target}.{extension}");
@@ -110,12 +158,12 @@ async fn release_metadata(
         .assets
         .iter()
         .find(|asset| asset.name == archive_name)
-        .ok_or("GitHub 发布缺少当前平台的 rpi 下载包")?;
+        .ok_or("发布源缺少当前平台的 rpi 下载包")?;
     let checksum = metadata
         .assets
         .iter()
         .find(|asset| asset.name == checksum_name)
-        .ok_or("GitHub 发布缺少 rpi 校验文件")?;
+        .ok_or("发布源缺少 rpi 校验文件")?;
     if archive.size == 0 || archive.size > MAX_ARCHIVE {
         return Err("rpi 下载包大小无效或超过限制".into());
     }
@@ -124,9 +172,8 @@ async fn release_metadata(
         .as_deref()
         .and_then(|digest| digest.strip_prefix("sha256:"))
         .filter(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .ok_or("GitHub rpi 下载包缺少 SHA-256 摘要")?
+        .ok_or("rpi 下载包缺少 SHA-256 摘要")?
         .to_ascii_lowercase();
-    let base = required_url("RPI_WORK_RUNTIME_RELEASES_URL")?;
     let asset_url =
         |name: &str| append_path(base.clone(), &["download", &metadata.tag_name, name]).into();
     Ok(RuntimeRelease {
@@ -327,29 +374,48 @@ async fn prepare_archive(
         .map_err(|error| error.to_string())?;
     let archive = staging.path().join(&release.archive_name);
     let url = Url::parse(&release.archive_url).map_err(|error| error.to_string())?;
-    let candidate = staging.path().join("mirror.part");
-    let mut verified_mirror = false;
-    for mirror in network.release_mirrors(&url) {
-        if download_archive(client.get(mirror), &release, &candidate, &mut progress)
-            .await
-            .is_ok()
-        {
-            verified_mirror = true;
-            break;
+    let official = work_downloads::bundled_url("RPI_WORK_RUNTIME_RELEASES_URL")?;
+    let tag = format!("v{}", release.version);
+    let official_archive =
+        append_path(official.clone(), &["download", &tag, &release.archive_name]);
+    let urls = |primary: Url, fallback: Url| {
+        if primary.scheme() != "https" {
+            return vec![primary];
         }
-        let _ = fs::remove_file(&candidate);
-    }
-    let archive = if verified_mirror {
-        candidate
-    } else {
-        download_archive(client.get(url), &release, &archive, &mut progress).await?;
-        archive
+        let mut candidates = Vec::new();
+        if primary != fallback {
+            candidates.push(primary);
+        }
+        candidates.extend(network.release_mirrors(&fallback));
+        candidates.push(fallback);
+        candidates
     };
+    let mut last_error = "没有可用的 rpi 宿主下载地址".into();
+    let mut verified = false;
+    for candidate in urls(url, official_archive) {
+        match download_archive(client.get(candidate), &release, &archive, &mut progress).await {
+            Ok(()) => {
+                verified = true;
+                break;
+            }
+            Err(error) => last_error = error,
+        }
+        let _ = fs::remove_file(&archive);
+    }
+    if !verified {
+        return Err(last_error);
+    }
     let checksum_url = Url::parse(&release.checksum_url).map_err(|error| error.to_string())?;
+    let checksum_name = format!("{}.sha256", release.archive_name);
+    let official_checksum = append_path(official, &["download", &tag, &checksum_name]);
+    let candidates = urls(checksum_url.clone(), official_checksum);
+    let (publisher, mirrors) = candidates
+        .split_last()
+        .expect("publisher is always included");
     verify_release_checksum(
         &client,
-        network.release_mirrors(&checksum_url),
-        &checksum_url,
+        mirrors.iter().cloned(),
+        publisher,
         &release.archive_sha256,
     )
     .await?;

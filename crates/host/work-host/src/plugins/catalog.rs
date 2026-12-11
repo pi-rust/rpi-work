@@ -3,36 +3,77 @@ use std::{collections::HashSet, time::Duration};
 use reqwest::{Client, redirect::Policy};
 use semver::Version;
 use serde::Deserialize;
-use work_downloads::{NetworkSettings, Url, append_path, parse_url, required_url};
+use work_downloads::{NetworkSettings, Url, append_path, parse_url};
 use work_plugin_api::{Archive, MAX_ARCHIVE_BYTES, is_digest, is_plugin_id};
 
 #[path = "desktop_catalog.rs"]
 mod desktop;
-pub use desktop::{desktop_index, is_official_source};
+pub use desktop::{desktop_index, desktop_index_with_network, is_official_source};
 
 const INDEX_URL: &str = "RPI_WORK_PLUGIN_INDEX_URL";
 const CDN_INDEX_URL: &str = "RPI_WORK_PLUGIN_CDN_INDEX_URL";
 const MAX_INDEX_BYTES: usize = 256 * 1024;
 
 pub fn source(selected: Option<&str>, saved: Option<&str>) -> Result<Url, String> {
+    source_with_network(selected, saved, &NetworkSettings::direct())
+}
+
+pub fn source_with_network(
+    selected: Option<&str>,
+    saved: Option<&str>,
+    network: &NetworkSettings,
+) -> Result<Url, String> {
+    let configured = |key| {
+        network
+            .url(key)?
+            .ok_or_else(|| format!("Missing download setting {key}"))
+    };
     match selected.or(saved) {
-        None => required_url(INDEX_URL),
-        Some("cdn") => required_url(CDN_INDEX_URL),
+        None => configured(INDEX_URL),
+        Some("cdn") => {
+            cdn_index(network)?.ok_or_else(|| format!("Missing download setting {CDN_INDEX_URL}"))
+        }
         Some("github") => work_downloads::bundled_url(INDEX_URL),
         Some(url) => parse_url(INDEX_URL, url),
     }
 }
 
+fn cdn_index(network: &NetworkSettings) -> Result<Option<Url>, String> {
+    if network.url_override(CDN_INDEX_URL).is_some() || std::env::var_os(CDN_INDEX_URL).is_some() {
+        return network.url(CDN_INDEX_URL);
+    }
+    Ok(network.url("RPI_CDN_BASE_URL")?.map(|base| {
+        append_path(
+            base,
+            &[
+                "rpi-plugins",
+                "releases",
+                "latest",
+                "download",
+                "plugin-index.json",
+            ],
+        )
+    }))
+}
+
+fn cdn_indexes(network: &NetworkSettings) -> Result<Vec<Url>, String> {
+    let primary = cdn_index(network)?;
+    let bundled = work_downloads::bundled_url(CDN_INDEX_URL)?;
+    let fallback = (primary.as_ref() != Some(&bundled)).then_some(bundled);
+    Ok(primary.into_iter().chain(fallback).collect())
+}
+
 async fn fetch_preferred_index(
     client: &Client,
-    cdn: Option<Url>,
+    mirrors: impl IntoIterator<Item = Url>,
     github: Url,
 ) -> Result<(Url, Catalog), String> {
-    if let Some(url) = cdn
-        && let Ok(Ok(catalog)) =
+    for url in mirrors {
+        if let Ok(Ok(catalog)) =
             tokio::time::timeout(Duration::from_secs(12), Catalog::fetch(client, &url)).await
-    {
-        return Ok((url, catalog));
+        {
+            return Ok((url, catalog));
+        }
     }
     let catalog = Catalog::fetch(client, &github).await?;
     Ok((github, catalog))
@@ -150,15 +191,23 @@ impl Catalog {
             .desktop_release_tag
             .as_deref()
             .or(self.release_tag.as_deref());
-        if let Ok(cdn) = source(Some("cdn"), None)
-            && (tag.is_some() || &cdn == index)
-            && let Ok(url) = archive_url(&cdn, tag, &file)
-            && let Ok(bytes) = download(client, url, entry.size, &file).await
-            && let Ok(archive) = verify_archive(&bytes, entry, &file, host_version)
-        {
-            return Ok((archive, bytes));
-        }
         let github = source(Some("github"), None)?;
+        if let Some(configured) = network.url(INDEX_URL)?.filter(|url| url != &github)
+            && let Ok(result) = self
+                .archive_with_network(client, &configured, entry, host_version, network)
+                .await
+        {
+            return Ok(result);
+        }
+        for cdn in cdn_indexes(network)? {
+            if (tag.is_some() || &cdn == index)
+                && let Ok(url) = archive_url(&cdn, tag, &file)
+                && let Ok(bytes) = download(client, url, entry.size, &file).await
+                && let Ok(archive) = verify_archive(&bytes, entry, &file, host_version)
+            {
+                return Ok((archive, bytes));
+            }
+        }
         self.archive_with_network(client, &github, entry, host_version, network)
             .await
     }

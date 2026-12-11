@@ -129,8 +129,6 @@ pub(super) fn matches_extension_name(resource: &NativeResource, name: &str) -> b
 pub(super) const GOAL_PACKAGE: &str = "rpi-goal";
 pub(super) const WEB_PACKAGE: &str = "rpi-web";
 pub(super) const GOAL_INSTALL: &str = "rpi install rpi-goal";
-pub(super) const GOAL_GUIDE: &str =
-    "https://github.com/pi-rust/rpi-extension/tree/main/packages/rpi-goal";
 
 #[cfg(test)]
 mod tests {

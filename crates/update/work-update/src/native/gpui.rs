@@ -2,7 +2,7 @@
 
 use super::{cache_dir, copy_limited, fetch_archive, safe_path, sha256, verify_download};
 use crate::{
-    Manifest, Release, Url, desktop_manifest_name, http_client_builder, latest_metadata,
+    Manifest, Release, Url, desktop_manifest_name, http_client_builder, read_release_metadata,
     release_asset, release_page, signed_manifest,
 };
 use fs2::FileExt;
@@ -150,52 +150,110 @@ fn client(network: &NetworkSettings) -> Result<reqwest::Client, String> {
         .map_err(|error| error.to_string())
 }
 
-fn release_base(network: &NetworkSettings) -> Result<Url, String> {
-    match network.cdn() {
-        Some(cdn) => Url::parse(cdn).map_err(|error| error.to_string()),
-        None => release_page(),
-    }
-}
-
-pub async fn check(current: &str, network: &NetworkSettings) -> Result<Option<Release>, String> {
-    let client = client(network)?;
-    let mirror = network
+fn update_sources(network: &NetworkSettings) -> Result<(Vec<Url>, Vec<Url>), String> {
+    use work_downloads::append_path;
+    let publisher = release_page()?;
+    let legacy = network
         .cdn()
         .map(Url::parse)
         .transpose()
         .map_err(|error| error.to_string())?;
-    let Some(metadata) = latest_metadata(&client, mirror.as_ref()).await? else {
-        return Ok(None);
-    };
-    let manifest_name = desktop_manifest_name(&metadata)
-        .filter(|_| metadata["draft"] != true && metadata["prerelease"] != true);
-    let Some(manifest_name) = manifest_name else {
-        return if mirror.is_some() {
-            Err("CDN 未提供可用的桌面稳定版更新清单".into())
-        } else {
-            Ok(None)
-        };
-    };
-    let version = metadata["tag_name"]
-        .as_str()
-        .and_then(|tag| tag.strip_prefix('v'))
-        .ok_or("发布标签无效")?;
-    let parsed = Version::parse(version).map_err(|_| "发布版本号无效")?;
-    if !parsed.pre.is_empty() || !parsed.build.is_empty() {
-        return Err("只支持稳定通道".into());
+    let configured_metadata = network
+        .url("RPI_WORK_UPDATE_METADATA_URL")?
+        .ok_or("缺少应用更新元数据地址")?;
+    let configured_releases = network
+        .url("RPI_WORK_UPDATE_RELEASES_URL")?
+        .ok_or("缺少应用发布目录")?;
+    let default_metadata = work_downloads::bundled_url("RPI_WORK_UPDATE_METADATA_URL")?;
+    let official = network
+        .url("RPI_CDN_BASE_URL")?
+        .map(|base| append_path(base, &["rpi-work", "releases"]));
+    let mut metadata = Vec::new();
+    let mut releases = Vec::new();
+    if network
+        .url_override("RPI_WORK_UPDATE_METADATA_URL")
+        .is_some()
+        || configured_metadata != default_metadata
+    {
+        metadata.push(configured_metadata.clone());
     }
-    if parsed <= Version::parse(current).map_err(|_| "当前版本无效")? {
-        return Ok(None);
+    let default_releases = work_downloads::bundled_url("RPI_WORK_UPDATE_RELEASES_URL")?;
+    let explicit_releases = network.url_override("RPI_WORK_UPDATE_RELEASES_URL");
+    releases.extend(explicit_releases.cloned());
+    if let Some(legacy) = legacy {
+        metadata.push(append_path(legacy.clone(), &["latest.json"]));
+        releases.push(legacy);
     }
-    let manifest = signed_manifest(
-        &client,
-        release_base(network)?,
-        version,
-        manifest_name,
-        Some(network),
-    )
-    .await?;
-    select(manifest, current, crate::target())
+    if explicit_releases.is_none() && configured_releases != default_releases {
+        releases.push(configured_releases.clone());
+    }
+    let domestic = append_path(
+        work_downloads::bundled_url("RPI_CDN_BASE_URL")?,
+        &["rpi-work", "releases"],
+    );
+    for base in official.into_iter().chain([domestic]) {
+        metadata.push(append_path(base.clone(), &["latest.json"]));
+        releases.push(base);
+    }
+    metadata.extend([configured_metadata, default_metadata]);
+    releases.extend([
+        configured_releases,
+        publisher,
+        work_downloads::bundled_url("RPI_WORK_UPDATE_RELEASES_URL")?,
+    ]);
+    stable_unique(&mut metadata);
+    stable_unique(&mut releases);
+    Ok((metadata, releases))
+}
+
+fn stable_unique(urls: &mut Vec<Url>) {
+    let mut seen = std::collections::HashSet::new();
+    urls.retain(|url| seen.insert(url.clone()));
+}
+
+pub async fn check(current: &str, network: &NetworkSettings) -> Result<Option<Release>, String> {
+    let client = client(network)?;
+    let (metadata_sources, releases) = update_sources(network)?;
+    let current_version = Version::parse(current).map_err(|_| "当前版本无效")?;
+    let mut error = "未找到可用的桌面稳定版更新清单".to_owned();
+    for source in metadata_sources {
+        let attempt = async {
+            let metadata = read_release_metadata(&client, source, false)
+                .await?
+                .ok_or("发布信息缺失")?;
+            let name = desktop_manifest_name(&metadata)
+                .filter(|_| metadata["draft"] != true && metadata["prerelease"] != true)
+                .ok_or("未找到可用的桌面稳定版更新清单")?;
+            let version = metadata["tag_name"]
+                .as_str()
+                .and_then(|tag| tag.strip_prefix('v'))
+                .ok_or("发布标签无效")?;
+            let parsed = Version::parse(version).map_err(|_| "发布版本号无效")?;
+            if !parsed.pre.is_empty() || !parsed.build.is_empty() {
+                return Err("只支持稳定通道".into());
+            }
+            if parsed <= current_version {
+                return Ok(None);
+            }
+            let mut failure = "未找到有效的签名更新清单".to_owned();
+            for base in &releases {
+                match signed_manifest(&client, base.clone(), version, name, Some(network))
+                    .await
+                    .and_then(|manifest| select(manifest, current, crate::target()))
+                {
+                    Ok(found) => return Ok(found),
+                    Err(error) => failure = error,
+                }
+            }
+            Err(failure)
+        }
+        .await;
+        match attempt {
+            Ok(result) => return Ok(result),
+            Err(reason) => error = reason,
+        }
+    }
+    Err(error)
 }
 
 pub async fn download(
@@ -213,26 +271,27 @@ pub async fn download(
         .prefix("download-")
         .tempdir_in(&root)
         .map_err(|error| error.to_string())?;
-    let url = release_asset(
-        release_base(network)?,
-        &release.manifest.version,
-        &release.artifact.name,
-    );
+    let (_, releases) = update_sources(network)?;
+    let mut candidates = Vec::new();
+    for base in releases {
+        let url = release_asset(base, &release.manifest.version, &release.artifact.name);
+        if url.host_str() == Some("github.com") {
+            candidates.extend(network.mirror_asset(&url));
+        }
+        candidates.push(url);
+    }
+    stable_unique(&mut candidates);
     let client = client(network)?;
     let package = download.path().join("package");
-    for mirror in network.release_mirrors(&url) {
-        let partial = download.path().join("mirror.part");
-        if fetch_archive(client.get(mirror), &release, &partial, &mut progress)
-            .await
-            .is_ok()
-        {
-            fs::rename(partial, package).map_err(|error| error.to_string())?;
-            return Ok(Prepared { download, release });
+    let mut failure = "没有可用的更新下载地址".to_owned();
+    for url in candidates {
+        match fetch_archive(client.get(url), &release, &package, &mut progress).await {
+            Ok(()) => return Ok(Prepared { download, release }),
+            Err(error) => failure = error,
         }
-        let _ = fs::remove_file(partial);
+        let _ = fs::remove_file(&package);
     }
-    fetch_archive(client.get(url), &release, &package, progress).await?;
-    Ok(Prepared { download, release })
+    Err(failure)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -651,13 +710,54 @@ mod tests {
         assert!(settings.proxy().is_none());
         assert_eq!(
             release_asset(
-                release_base(&settings).unwrap(),
+                update_sources(&settings)
+                    .unwrap()
+                    .1
+                    .into_iter()
+                    .next()
+                    .unwrap(),
                 "1.2.3",
                 crate::DESKTOP_MANIFEST
             )
             .as_str(),
             "https://cdn.example.test/releases/download/v1.2.3/workrpi-update.json"
         );
+    }
+
+    #[test]
+    fn explicit_update_urls_precede_domestic_and_publisher_fallbacks() {
+        let mut network = NetworkSettings::default();
+        network
+            .set_url("RPI_CDN_BASE_URL", "https://domestic.test/root")
+            .unwrap();
+        network
+            .set_url(
+                "RPI_WORK_UPDATE_METADATA_URL",
+                "https://custom.test/releases/latest.json",
+            )
+            .unwrap();
+        network
+            .set_url(
+                "RPI_WORK_UPDATE_RELEASES_URL",
+                "https://custom.test/releases",
+            )
+            .unwrap();
+        let (metadata, archives) = update_sources(&network).unwrap();
+        assert_eq!(
+            metadata[0].as_str(),
+            "https://custom.test/releases/latest.json"
+        );
+        assert_eq!(
+            metadata[1].as_str(),
+            "https://domestic.test/root/rpi-work/releases/latest.json"
+        );
+        assert_eq!(archives[0].as_str(), "https://custom.test/releases");
+        assert_eq!(
+            archives[1].as_str(),
+            "https://domestic.test/root/rpi-work/releases"
+        );
+        assert_eq!(metadata.last().unwrap().host_str(), Some("api.github.com"));
+        assert_eq!(archives.last().unwrap().host_str(), Some("github.com"));
     }
 
     #[cfg(any(windows, target_os = "linux"))]

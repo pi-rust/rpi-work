@@ -19,7 +19,6 @@ use super::{
 
 const PACKAGE: &str = "rpi-mcp-adapter";
 const INSTALL: &str = "rpi install rpi-mcp-adapter";
-const GUIDE: &str = "https://github.com/pi-rust/rpi-extension/tree/rpi-mcp-adapter-v0.2.17/packages/rpi-mcp-adapter";
 
 #[derive(Default)]
 pub(super) struct Panel {
@@ -287,7 +286,7 @@ impl Shell {
                 .when(!installed, |row| row.child(self.setting_choice("mcp-copy-install", self.tr("复制安装命令", "Copy Install Command"), false)
                     .on_click(|_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(INSTALL.into())))))
                 .child(self.setting_choice("mcp-guide", self.tr("使用文档", "Documentation"), false)
-                    .on_click(|_, _, cx| cx.open_url(GUIDE)))
+                    .on_click(self.configured_link_action("RPI_WORK_MCP_GUIDE_URL")))
                 .child(self.setting_choice("mcp-refresh", self.tr("刷新", "Refresh"), false)
                     .on_click(cx.listener(|shell, _, _, cx| {
                         shell.read_resource_catalog(cx);

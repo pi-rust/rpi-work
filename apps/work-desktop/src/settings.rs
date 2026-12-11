@@ -14,6 +14,7 @@ mod theme_files;
 mod tool_controls;
 #[path = "settings/version_controls.rs"]
 mod version_controls;
+pub(super) use version_controls::network_fields;
 
 use std::{io, path::PathBuf, time::Duration};
 
@@ -55,27 +56,32 @@ const ABOUT_LINKS: [(&str, &str, &str, &str); 5] = [
         "work-repo",
         "WorkrPi 仓库",
         "WorkrPi Repository",
-        "https://github.com/pi-rust/rpi-work",
+        "RPI_WORK_PROJECT_PAGE_URL",
     ),
     (
         "host-repo",
         "RPI 宿主",
         "RPI Host",
-        "https://github.com/bigfish1913/pi-rust",
+        "RPI_WORK_HOST_PAGE_URL",
     ),
     (
         "extensions-repo",
         "RPI 扩展",
         "RPI Extensions",
-        "https://github.com/pi-rust/rpi-extension",
+        "RPI_WORK_EXTENSIONS_PAGE_URL",
     ),
     (
         "release-page",
         "发布页",
         "Releases",
-        "https://github.com/pi-rust/rpi-work/releases",
+        "RPI_WORK_RELEASE_PAGE_URL",
     ),
-    ("open-donation-page", "捐赠", "Donate", super::DONATION_URL),
+    (
+        "open-donation-page",
+        "捐赠",
+        "Donate",
+        "RPI_WORK_DONATION_URL",
+    ),
 ];
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -319,6 +325,7 @@ impl Preferences {
                 "proxy": self.update_network.proxy().unwrap_or_default(),
                 "cdn": self.update_network.cdn().unwrap_or_default(),
                 "githubPrefix": self.update_network.github_prefix().unwrap_or_default(),
+                "urls": self.update_network.urls().iter().map(|(key, url)| (key, url.as_str())).collect::<std::collections::BTreeMap<_, _>>(),
             },
             "detachedReview": self.detached_review,
             "notifyFinish": self.notify_finish,
@@ -1167,6 +1174,26 @@ impl Shell {
 
     pub(crate) fn automatic_updates(&self) -> bool {
         self.preferences.automatic_updates
+    }
+
+    pub(super) fn configured_link(&self, key: &str) -> Option<String> {
+        self.download_network()
+            .url(key)
+            .ok()
+            .flatten()
+            .map(|url| url.into())
+    }
+
+    pub(super) fn configured_link_action(
+        &self,
+        key: &str,
+    ) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
+        let url = self.configured_link(key);
+        move |_, _, cx| {
+            if let Some(url) = &url {
+                cx.open_url(url);
+            }
+        }
     }
 
     pub(super) fn download_network(&self) -> &NetworkSettings {
@@ -2037,13 +2064,24 @@ impl Shell {
                 self.text(self.tr("项目链接", "Project links"), 14.0, palette.text)
                     .font_weight(FontWeight::MEDIUM),
             )
-            .child(div().flex().flex_wrap().gap_2().children(ABOUT_LINKS.map(
-                |(id, chinese, english, url)| {
-                    self.setting_choice(id, self.tr(chinese, english), false)
-                        .child(icon("arrow-up-right", 13.0, palette.muted))
-                        .on_click(move |_, _, cx| cx.open_url(url))
-                },
-            )))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(
+                        ABOUT_LINKS
+                            .into_iter()
+                            .filter_map(|(id, chinese, english, key)| {
+                                let url = self.configured_link(key)?;
+                                Some(
+                                    self.setting_choice(id, self.tr(chinese, english), false)
+                                        .child(icon("arrow-up-right", 13.0, palette.muted))
+                                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                                )
+                            }),
+                    ),
+            )
     }
 
     fn active_settings_modal_focus(&self) -> Option<&FocusHandle> {
@@ -3059,9 +3097,7 @@ impl Shell {
                             self.tr("打开下载页", "Open Downloads"),
                             false,
                         )
-                        .on_click(|_, _, cx| {
-                            cx.open_url("https://github.com/pi-rust/rpi-work/releases/latest");
-                        }),
+                        .on_click(self.configured_link_action("RPI_WORK_RELEASE_PAGE_URL")),
                     )
                 })
                 .when(update.enabled, |actions| {
@@ -3447,7 +3483,7 @@ impl Shell {
                             },
                             false,
                         )
-                        .on_click(|_, _, cx| cx.open_url(feature_entries::GOAL_GUIDE)),
+                        .on_click(self.configured_link_action("RPI_WORK_GOAL_GUIDE_URL")),
                     ),
             )
     }

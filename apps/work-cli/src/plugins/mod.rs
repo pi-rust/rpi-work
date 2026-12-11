@@ -6,11 +6,13 @@ use std::{
 
 use reqwest::Client;
 use semver::Version;
-use work_downloads::Url;
+use work_downloads::{NetworkSettings, Url};
 use work_host::plugins::{Record, Store};
 use work_plugin_api::{Archive, canonical_plugin_id, is_plugin_id, kind_name};
 
 use work_host::plugins::catalog::{self, Catalog};
+
+type PluginIndexes = HashMap<Option<Url>, Result<(Url, Catalog), String>>;
 
 const HOST_VERSION: &str = env!("RPI_WORK_DESKTOP_VERSION");
 
@@ -56,6 +58,25 @@ impl Command {
     }
 }
 
+fn download_network() -> NetworkSettings {
+    work_host::desktop_settings_path()
+        .as_deref()
+        .map_or_else(NetworkSettings::default, NetworkSettings::read_desktop)
+}
+
+async fn plugin_index(
+    client: &Client,
+    source: Option<&str>,
+    network: &NetworkSettings,
+) -> Result<(Url, Catalog), String> {
+    if let Some(source) = source {
+        let url = catalog::source_with_network(Some(source), None, network)?;
+        let index = Catalog::fetch(client, &url).await?;
+        return Ok((url, index));
+    }
+    catalog::desktop_index_with_network(client, network).await
+}
+
 pub(crate) async fn run(command: Command) -> Result<(), String> {
     match command {
         Command::Install(input, _, grants) if local_archive(&input) => {
@@ -71,11 +92,19 @@ pub(crate) async fn run(command: Command) -> Result<(), String> {
             if !is_plugin_id(&id) {
                 return Err("Expected a plugin ID or a local TAR path".into());
             }
-            let client = catalog::http()?;
-            let url = catalog::source(selected.as_deref(), None)?;
-            let catalog = Catalog::fetch(&client, &url).await?;
+            let network = download_network();
+            let client = catalog::http_with_network(&network)?;
+            let (url, catalog) = plugin_index(&client, selected.as_deref(), &network).await?;
             let entry = lookup(&catalog.plugins, &id, |entry| &entry.id)?;
-            let (archive, bytes) = catalog.archive(&client, &url, entry, HOST_VERSION).await?;
+            let (archive, bytes) = if selected.is_some() {
+                catalog
+                    .archive_with_network(&client, &url, entry, HOST_VERSION, &network)
+                    .await?
+            } else {
+                catalog
+                    .desktop_archive(&client, &url, entry, HOST_VERSION, &network)
+                    .await?
+            };
             let mut installer = Installer {
                 grants,
                 ..Installer::default()
@@ -116,8 +145,13 @@ pub(crate) async fn run(command: Command) -> Result<(), String> {
             Ok(())
         }
         Command::Search(query, source) => {
-            let url = catalog::source(source.as_deref(), None)?;
-            let catalog = Catalog::fetch(&catalog::http()?, &url).await?;
+            let network = download_network();
+            let (_, catalog) = plugin_index(
+                &catalog::http_with_network(&network)?,
+                source.as_deref(),
+                &network,
+            )
+            .await?;
             let query = query.unwrap_or_default().to_ascii_lowercase();
             for entry in catalog
                 .plugins
@@ -175,7 +209,8 @@ async fn update(
         }
         None => store.records(),
     };
-    let client = catalog::http()?;
+    let network = download_network();
+    let client = catalog::http_with_network(&network)?;
     let mut catalogs = HashMap::new();
     let mut installer = Installer {
         grants,
@@ -187,7 +222,15 @@ async fn update(
             println!("Skipped {} (local TAR)", record.manifest.id);
             continue;
         }
-        let result = update_one(&client, &mut catalogs, &mut installer, record, selected).await;
+        let result = update_one(
+            &client,
+            &mut catalogs,
+            &mut installer,
+            record,
+            selected,
+            &network,
+        )
+        .await;
         if let Err(error) = result {
             if id.is_some() {
                 return installer.finish(Err(error));
@@ -206,15 +249,30 @@ async fn update(
 
 async fn update_one(
     client: &Client,
-    catalogs: &mut HashMap<Url, Result<Catalog, String>>,
+    catalogs: &mut PluginIndexes,
     installer: &mut Installer,
     record: &Record,
     source: Option<&str>,
+    network: &NetworkSettings,
 ) -> Result<(), String> {
-    let url = catalog::source(source, record.source.as_deref())?;
-    let catalog = match catalogs.entry(url.clone()) {
+    let selected = source.or_else(|| {
+        record
+            .source
+            .as_deref()
+            .filter(|url| !catalog::is_official_source(url))
+    });
+    let selected = selected
+        .map(|value| catalog::source_with_network(Some(value), None, network))
+        .transpose()?;
+    let (url, catalog) = match catalogs.entry(selected.clone()) {
         Entry::Occupied(cached) => cached.into_mut(),
-        Entry::Vacant(slot) => slot.insert(Catalog::fetch(client, &url).await),
+        Entry::Vacant(slot) => slot.insert(if let Some(url) = &selected {
+            Catalog::fetch(client, url)
+                .await
+                .map(|index| (url.clone(), index))
+        } else {
+            catalog::desktop_index_with_network(client, network).await
+        }),
     }
     .as_ref()
     .map_err(Clone::clone)?;
@@ -237,7 +295,15 @@ async fn update_one(
             Ok(())
         }
         Ordering::Equal | Ordering::Greater => {
-            let (archive, bytes) = catalog.archive(client, &url, entry, HOST_VERSION).await?;
+            let (archive, bytes) = if selected.is_some() {
+                catalog
+                    .archive_with_network(client, url, entry, HOST_VERSION, network)
+                    .await?
+            } else {
+                catalog
+                    .desktop_archive(client, url, entry, HOST_VERSION, network)
+                    .await?
+            };
             installer
                 .install(archive, bytes, Some(url.to_string()), Some(record))
                 .await
