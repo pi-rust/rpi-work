@@ -1,6 +1,6 @@
 # ACP 执行后端与会话绑定
 
-在 WorkrPi 桌面端打开「设置 → 常规 → 默认执行后端」，可以选择所连节点公布的 RPI、Claude、Codex、OpenCode 或 Pi。初始值是 RPI，选择后保存在本机桌面设置中。执行后端决定由哪个 Agent 运行对话。ACP 会话的模型和推理选项来自该 Agent 公布的 `configOptions`。
+在 WorkrPi 桌面端打开「设置 → 扩展功能入口 → 默认执行后端」，可以选择所连节点公布的 RPI、Claude、Codex、OpenCode 或 Pi。初始值是 RPI，选择后保存在本机桌面设置中。执行后端决定由哪个 Agent 运行对话。ACP 会话的模型和推理选项来自该 Agent 公布的 `configOptions`。
 
 ## 会话切换规则
 
@@ -13,7 +13,20 @@
 
 ## 安装与启动配置
 
-沿用节点宿主上的各 CLI 登录与 provider 配置，不在客户端输入或保存它们的访问密钥。以下版本来自此前本机验证，不代表当前安装状态或推荐最新版：
+连接本机工作台后，点击不可用 Agent 行末的「一键安装」。WorkrPi 使用 Node.js 22.19 或更新版本自带的 npm，将 Agent 安装到桌面配置目录的 `agents/` 下。ACP 初始化通过后会自动重新检测，手动设置的路径和环境变量仍然优先。各 Agent 的登录和模型配置可在启动后按提示完成。 [下载 Node.js](https://nodejs.org/en/download)
+
+连接远程节点时，点击 Agent 行末尾的「安装指引」或问号，在远端执行安装。手动安装也可用于本机。
+
+| 后端 | 安装 | WorkrPi 查找的入口 |
+| --- | --- | --- |
+| Claude | `npm install -g @agentclientprotocol/claude-agent-acp` | `claude-agent-acp` |
+| Codex | `npm install -g @agentclientprotocol/codex-acp` | `codex-acp` |
+| OpenCode | [官方安装说明](https://opencode.ai/docs/#install) | `opencode`，WorkrPi 自动传入 `acp` |
+| Pi | `npm install -g @earendil-works/pi-coding-agent pi-acp` | `pi-acp`，还需要在节点 PATH 中找到 `pi` |
+
+手动安装完成后点击「重新检测 Agent」。macOS 和 Linux 上，可用 `command -v` 查询表中启动程序的绝对路径。如果终端能找到程序而本机节点找不到，点击该行的文件夹按钮并选择启动程序。通过 `/usr/bin/env node` 启动的入口也需要节点进程能找到 `node`。更改 PATH 后，从更新后的环境重启 WorkrPi 或节点服务。若 macOS 的 PATH 只在终端里生效，可以在该终端运行 `/Applications/WorkrPi.app/Contents/MacOS/WorkrPi`，应用装在其他位置时使用实际路径。Windows 的 npm 适配器按下方的 PowerShell 方式配置。
+
+各 Agent 沿用节点宿主上的 CLI 登录与模型供应商配置。发现启动程序后，新建对话即可验证连接。此前本机验证使用过以下版本。
 
 | 后端 | 启动入口 | 本机测试版本 |
 | --- | --- | --- |
@@ -31,24 +44,28 @@
 | OpenCode | `RPI_WORK_OPENCODE_ACP_BIN` | `RPI_WORK_OPENCODE_ACP_ARGS` |
 | Pi | `RPI_WORK_PI_ACP_BIN` | `RPI_WORK_PI_ACP_ARGS` |
 
-程序须为绝对路径，或可在节点宿主的绝对 PATH 目录中解析的单个名称。Windows 仅直接启动 `.exe`，不把 npm 的 `.cmd`、`.ps1` 或无扩展名 shell wrapper 当成本机可执行文件。Node 分发可明确使用 `node.exe` 加入口文件；例如在仓库根目录的 PowerShell 中：
+程序须为绝对路径，或可在节点宿主的绝对 PATH 目录中解析的单个名称。
+
+### Windows
+
+OpenCode 可按官方说明安装后选择原生 `opencode.exe`。WorkrPi 在 Windows 上直接启动 `.exe`。使用 npm 安装 Claude、Codex 或 Pi 后，在 PowerShell 里为已安装的后端设置 `node.exe` 和实际入口文件。
 
 ```powershell
-# 可选：仅安装到本仓库的临时工具目录，不全局安装。
-npm install --prefix target/acp-tools --no-save --package-lock=false `
-  @agentclientprotocol/claude-agent-acp@0.99.1 `
-  @agentclientprotocol/codex-acp@2.5.0
-
 $node = (Get-Command node.exe -ErrorAction Stop).Source
-$adapters = (Resolve-Path target/acp-tools/node_modules/@agentclientprotocol).Path
+$packages = npm root -g
+
 $env:RPI_WORK_CLAUDE_ACP_BIN = $node
-$env:RPI_WORK_CLAUDE_ACP_ARGS = ConvertTo-Json -InputObject @("$adapters/claude-agent-acp/dist/index.js") -Compress
+$env:RPI_WORK_CLAUDE_ACP_ARGS = ConvertTo-Json -InputObject @((Join-Path $packages '@agentclientprotocol/claude-agent-acp/dist/index.js')) -Compress
+
 $env:RPI_WORK_CODEX_ACP_BIN = $node
-$env:RPI_WORK_CODEX_ACP_ARGS = ConvertTo-Json -InputObject @("$adapters/codex-acp/dist/index.js") -Compress
-# 然后在同一个环境中启动桌面应用；已有进程不会自动继承这些变量。
+$env:RPI_WORK_CODEX_ACP_ARGS = ConvertTo-Json -InputObject @((Join-Path $packages '@agentclientprotocol/codex-acp/dist/index.js')) -Compress
+
+$env:RPI_WORK_PI_ACP_BIN = $node
+$env:RPI_WORK_PI_ACP_ARGS = ConvertTo-Json -InputObject @((Join-Path $packages 'pi-acp/dist/index.js')) -Compress
+$env:Path = "$(npm prefix -g);$env:Path"
 ```
 
-`target/acp-tools` 用于本地测试。正式使用时，将程序安装到稳定位置并更新路径。启动参数无效或程序缺失时，菜单将该后端标为不可用。
+从同一 PowerShell 启动 WorkrPi 或节点，让进程继承这些设置。本机设置已选过启动程序时，先恢复该行的自动检测，让程序变量生效。若由系统服务启动节点，则在服务的运行环境中设置变量后重启服务。
 
 ## 持久化、权限与运行状态
 

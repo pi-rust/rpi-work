@@ -8,6 +8,8 @@
 pub mod desktop;
 pub mod local;
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+pub mod managed_acp;
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
 pub mod provider_probe;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod runtime;

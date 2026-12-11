@@ -77,13 +77,26 @@ pub struct AcpClient {
 }
 
 impl AcpClient {
-    #[allow(clippy::too_many_lines)]
     pub async fn spawn(
         executable: impl AsRef<Path>,
         args: &[String],
         cwd: impl Into<PathBuf>,
     ) -> Result<Self, RuntimeError> {
-        let mut child = protocol_command(executable.as_ref(), cwd.into())
+        Self::spawn_with_path(executable, args, cwd, None).await
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(crate) async fn spawn_with_path(
+        executable: impl AsRef<Path>,
+        args: &[String],
+        cwd: impl Into<PathBuf>,
+        path: Option<&std::ffi::OsStr>,
+    ) -> Result<Self, RuntimeError> {
+        let mut command = protocol_command(executable.as_ref(), cwd.into());
+        if let Some(path) = path {
+            command.env("PATH", path);
+        }
+        let mut child = command
             .args(args)
             .spawn()
             .map_err(|error| RuntimeError::Process(error.to_string()))?;

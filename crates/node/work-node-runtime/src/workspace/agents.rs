@@ -27,6 +27,7 @@ struct Profile {
     option: AgentBackendOption,
     executable: Option<PathBuf>,
     args: Vec<String>,
+    path: Option<std::ffi::OsString>,
 }
 
 struct BackendSpec {
@@ -136,10 +137,8 @@ fn read_desktop_settings(path: &Path) -> Option<DesktopSettings> {
     serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).ok()
 }
 
-fn desktop_settings() -> DesktopSettings {
-    std::env::var_os(work_downloads::DESKTOP_SETTINGS_ENV)
-        .and_then(|path| read_desktop_settings(Path::new(&path)))
-        .unwrap_or_default()
+fn desktop_settings_path() -> Option<PathBuf> {
+    std::env::var_os(work_downloads::DESKTOP_SETTINGS_ENV).map(PathBuf::from)
 }
 
 fn profile(id: &str) -> Result<Profile, WorkspaceError> {
@@ -147,15 +146,41 @@ fn profile(id: &str) -> Result<Profile, WorkspaceError> {
         .iter()
         .find(|spec| spec.id == id)
         .ok_or_else(|| unsupported("unknown agent backend", id))?;
-    let settings = desktop_settings();
+    let path = desktop_settings_path();
+    let settings = path
+        .as_deref()
+        .and_then(read_desktop_settings)
+        .unwrap_or_default();
     Ok(resolve_profile(
         spec,
         settings.agent_cli_paths.get(id).map(String::as_str),
+        path.as_deref(),
     ))
 }
 
-fn resolve_profile(spec: &BackendSpec, configured: Option<&str>) -> Profile {
+fn resolve_profile(
+    spec: &BackendSpec,
+    configured: Option<&str>,
+    settings: Option<&Path>,
+) -> Profile {
     let prefix = format!("RPI_WORK_{}_ACP", spec.id.to_ascii_uppercase());
+    if configured.is_none()
+        && std::env::var_os(format!("{prefix}_BIN")).is_none()
+        && std::env::var_os(format!("{prefix}_ARGS")).is_none()
+        && let Some(launch) = settings.and_then(|path| crate::managed_acp::launch(path, spec.id))
+    {
+        return Profile {
+            option: AgentBackendOption {
+                id: spec.id.into(),
+                name: spec.name.into(),
+                available: true,
+                reason: None,
+            },
+            executable: Some(launch.executable),
+            args: launch.args,
+            path: Some(launch.path),
+        };
+    }
     let program = configured.map_or_else(
         || std::env::var(format!("{prefix}_BIN")).unwrap_or_else(|_| spec.program.into()),
         str::to_owned,
@@ -195,6 +220,7 @@ fn resolve_profile(spec: &BackendSpec, configured: Option<&str>) -> Profile {
         },
         executable,
         args,
+        path: None,
     }
 }
 
@@ -648,7 +674,11 @@ impl Manager {
         })
     }
     pub(super) fn backends() -> Vec<AgentBackendOption> {
-        let settings = desktop_settings();
+        let path = desktop_settings_path();
+        let settings = path
+            .as_deref()
+            .and_then(read_desktop_settings)
+            .unwrap_or_default();
         std::iter::once(AgentBackendOption {
             id: "rpi".into(),
             name: "RPI".into(),
@@ -659,6 +689,7 @@ impl Manager {
             resolve_profile(
                 spec,
                 settings.agent_cli_paths.get(spec.id).map(String::as_str),
+                path.as_deref(),
             )
             .option
         }))
@@ -901,9 +932,14 @@ async fn spawn_client(record: &Record) -> Result<AcpClient, WorkspaceError> {
                 .unwrap_or_else(|| "Agent unavailable".into()),
         ))
     })?;
-    AcpClient::spawn(executable, &profile.args, &record.cwd)
-        .await
-        .map_err(WorkspaceError::from)
+    AcpClient::spawn_with_path(
+        executable,
+        &profile.args,
+        &record.cwd,
+        profile.path.as_deref(),
+    )
+    .await
+    .map_err(WorkspaceError::from)
 }
 
 async fn restore_session(
@@ -1516,14 +1552,18 @@ mod tests {
         let settings = read_desktop_settings(&settings_path).unwrap();
         let resolved = |id| {
             let spec = ACP_BACKENDS.iter().find(|spec| spec.id == id).unwrap();
-            resolve_profile(spec, settings.agent_cli_paths.get(id).map(String::as_str))
+            resolve_profile(
+                spec,
+                settings.agent_cli_paths.get(id).map(String::as_str),
+                None,
+            )
         };
         assert_eq!(resolved("claude").executable, Some(claude));
         assert_eq!(resolved("codex").executable, Some(codex));
         assert!(!resolved("opencode").option.available);
         assert_eq!(
             resolved("pi").option,
-            resolve_profile(&ACP_BACKENDS[3], None).option
+            resolve_profile(&ACP_BACKENDS[3], None, None).option
         );
     }
 

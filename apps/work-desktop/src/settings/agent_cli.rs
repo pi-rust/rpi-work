@@ -1,10 +1,11 @@
 //! Local paths for the executables launched by the node.
 
 use crate::icons::icon;
-use gpui::{Context, Div, FontWeight, PathPromptOptions, div, prelude::*, px};
+use gpui::{ClipboardItem, Context, Div, FontWeight, PathPromptOptions, div, prelude::*, px};
 
-use super::{Field, SaveStatus, SettingsRow, Shell, Updates};
+use super::{Field, InstallFeedback, SaveStatus, SettingsRow, Shell, Updates};
 use crate::updates::HostPathStatus;
+use work_host::managed_acp::{self, InstallError};
 
 const LOCAL_AGENTS: &[(&str, &str)] = &[
     ("rpi", "RPI"),
@@ -14,7 +15,69 @@ const LOCAL_AGENTS: &[(&str, &str)] = &[
     ("pi", "Pi"),
 ];
 
+const ACP_GUIDE: &str = "https://github.com/pi-rust/rpi-work/blob/main/docs/guides/acp-backends.md";
+const NODE_DOWNLOAD: &str = "https://nodejs.org/en/download";
+const OPENCODE_INSTALL: &str = "https://opencode.ai/docs/#install";
+
+fn agent_install_command(agent: &str) -> Option<&'static str> {
+    match agent {
+        "claude" => Some("npm install -g @agentclientprotocol/claude-agent-acp"),
+        "codex" => Some("npm install -g @agentclientprotocol/codex-acp"),
+        "pi" => Some("npm install -g @earendil-works/pi-coding-agent pi-acp"),
+        _ => None,
+    }
+}
+
+pub(super) enum InstallStatus {
+    Running,
+    Installed,
+    Failed(String),
+}
+
 impl Shell {
+    fn install_agent(&mut self, agent: &'static str, cx: &mut Context<Self>) {
+        if matches!(
+            self.settings.agent_install,
+            Some((_, InstallStatus::Running))
+        ) {
+            return;
+        }
+        let Some(node) = self.node.as_ref().filter(|node| node.is_local()) else {
+            return;
+        };
+        self.settings.agent_install = Some((agent, InstallStatus::Running));
+        self.settings.agent_install_guide = Some(agent);
+        let task = node.provider_request_runtime().spawn(async move {
+            let settings = work_host::desktop_settings_path().ok_or(InstallError::Settings)?;
+            managed_acp::install(&settings, agent).await
+        });
+        cx.spawn(async move |shell, cx| {
+            let result = task.await;
+            let _ = shell.update(cx, |shell, cx| {
+                let status = match result {
+                    Ok(Ok(())) => InstallStatus::Installed,
+                    Ok(Err(InstallError::Node)) => InstallStatus::Failed(
+                        shell
+                            .tr(
+                                "请先安装 Node.js 22.19 或更新版本（含 npm），然后重试。",
+                                "Install Node.js 22.19 or newer with npm, then retry.",
+                            )
+                            .into(),
+                    ),
+                    Ok(Err(error)) => InstallStatus::Failed(error.to_string()),
+                    Err(error) => InstallStatus::Failed(error.to_string()),
+                };
+                if matches!(status, InstallStatus::Installed) {
+                    shell.read_agent_backends(cx);
+                }
+                shell.settings.agent_install = Some((agent, status));
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn choose_agent_cli(&mut self, agent: &'static str, cx: &mut Context<Self>) {
         if self.settings.choosing_agent_cli.is_some() {
             return;
@@ -231,14 +294,66 @@ impl Shell {
                 .border_t_1()
                 .border_color(palette.line)
                 .child(identity);
-            if let Some(&(agent, _)) = LOCAL_AGENTS.iter().find(|&&(agent, _)| agent == id) {
+            let local_agent = LOCAL_AGENTS
+                .iter()
+                .find_map(|&(agent, _)| (agent == id).then_some(agent));
+            if let Some(agent) = local_agent {
                 let can_choose = self.settings.choosing_agent_cli.is_none()
                     && (agent != "rpi" || update.can_choose_host_path());
                 row = row.child(self.agent_path_control(index, agent, path, can_choose, cx));
             } else {
                 row = row.child(self.text("—", 12.0, palette.muted));
             }
-            list = list.child(row);
+            let mut instructions = None;
+            if let Some(agent) = local_agent.filter(|&agent| agent != "rpi") {
+                let expanded = self.settings.agent_install_guide == Some(agent);
+                instructions = expanded.then(|| self.agent_install_instructions(agent));
+                let can_install = observed
+                    && !available
+                    && self.node.as_ref().is_some_and(|node| node.is_local());
+                let idle = !matches!(
+                    self.settings.agent_install,
+                    Some((_, InstallStatus::Running))
+                );
+                if can_install {
+                    let label = if narrow {
+                        self.tr("安装", "Install")
+                    } else {
+                        self.tr("一键安装", "Install")
+                    };
+                    row = row.child(
+                        self.setting_choice(("install-agent", index), label, false)
+                            .flex_none()
+                            .px_2()
+                            .tab_stop(idle)
+                            .when(!idle, |button| button.opacity(0.6).cursor_default())
+                            .when(idle, |button| {
+                                button.on_click(cx.listener(move |shell, _, _, cx| {
+                                    shell.install_agent(agent, cx)
+                                }))
+                            }),
+                    );
+                }
+                let label = if !narrow && !available && !can_install {
+                    self.tr("安装指引", "Install guide")
+                } else {
+                    ""
+                };
+                let button = self
+                    .setting_choice(("agent-install-guide", index), label, expanded)
+                    .flex_none()
+                    .px_2()
+                    .child(icon("circle-help", 15.0, palette.muted))
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.settings.agent_install_guide =
+                            (shell.settings.agent_install_guide != Some(agent)).then_some(agent);
+                        cx.notify();
+                    }));
+                row = row.child(
+                    self.navigation_tooltip(button, self.tr("安装与配置", "Install and configure")),
+                );
+            }
+            list = list.child(row).children(instructions);
         }
         let notice = if loading {
             Some(self.tr("正在读取节点后端…", "Loading node backends…"))
@@ -279,6 +394,23 @@ impl Shell {
                 .flex_col()
                 .gap_1()
                 .child(list)
+                .when(self.node.is_some() && !loading, |panel| {
+                    panel.child(
+                        div().child(
+                            self.setting_choice(
+                                "recheck-agent-backends",
+                                self.tr("重新检测 Agent", "Recheck Agents"),
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                |shell, _, _, cx| {
+                                    shell.read_agent_backends(cx);
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                    )
+                })
                 .when(
                     self.node.as_ref().is_some_and(|node| !node.is_local()),
                     |panel| {
@@ -302,6 +434,124 @@ impl Shell {
                     panel.child(self.text(error.clone(), 12.0, palette.danger))
                 }),
         )
+    }
+
+    fn agent_install_instructions(&self, agent: &str) -> Div {
+        let palette = self.palette;
+        let remote = self.node.as_ref().is_some_and(|node| !node.is_local());
+        let location = if remote {
+            self.tr(
+                "请在当前远程节点上安装。",
+                "Install on the connected remote node.",
+            )
+        } else {
+            self.tr(
+                "如需手动安装，请使用本机终端。",
+                "To install manually, use a terminal on this computer.",
+            )
+        };
+        let feedback = self.settings.agent_install.as_ref().filter(|(id, _)| *id == agent).map(|(_, status)| match status {
+            InstallStatus::Running => (self.tr("正在下载并验证 Agent…", "Downloading and verifying Agent…").to_owned(), InstallFeedback::Working),
+            InstallStatus::Installed => (self.tr("安装完成，ACP 握手已通过。手动配置的路径优先。", "Installed and verified via ACP. Explicitly configured paths take precedence.").to_owned(), InstallFeedback::Success),
+            InstallStatus::Failed(error) => (format!("{} {error}", self.tr("安装失败", "Installation failed")), InstallFeedback::Failed),
+        });
+        let command = agent_install_command(agent);
+        let executable = match agent {
+            "claude" => "claude-agent-acp",
+            "codex" => "codex-acp",
+            "pi" => "pi-acp",
+            _ => "opencode",
+        };
+        let configure = if remote {
+            self.tr(
+                "把启动程序加入远程节点进程的 PATH，或按平台说明指定路径。重启节点以加载环境变量，再重新检测。",
+                "Add the executable to the remote node's PATH or set its path using the platform instructions. Restart the node to load environment changes, then recheck.",
+            )
+        } else {
+            self.tr(
+                "手动安装后点击「重新检测 Agent」。找不到时，用上方文件夹按钮选择启动程序。若更改了 PATH，请重启 WorkrPi。",
+                "After a manual install, click Recheck Agents. If detection fails, use the folder button above to select the executable. Restart WorkrPi after changing PATH.",
+            )
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .bg(palette.subtle)
+            .when_some(feedback, |panel, (message, status)| {
+                panel.child(self.install_feedback("agent-install-feedback", message, status))
+            })
+            .child(self.text(location, 12.0, palette.text))
+            .when_some(command, |panel, command| {
+                panel
+                    .child(self.text(
+                        self.tr("需要 Node.js 22.19 或更新版本。", "Requires Node.js 22.19 or newer."),
+                        12.0,
+                        palette.muted,
+                    ))
+                    .child(self.text(command, 12.0, palette.text))
+            })
+            .child(self.text(
+                format!("{} {executable}", self.tr("启动程序", "Executable")),
+                12.0,
+                palette.text,
+            ))
+            .child(self.text(configure, 12.0, palette.muted))
+            .when(command.is_some(), |panel| {
+                panel.child(self.text(
+                    self.tr(
+                        "Windows 的 npm 适配器需要按平台说明配置 node.exe 和入口文件。",
+                        "On Windows, see the platform instructions to configure node.exe and the adapter entry point.",
+                    ),
+                    12.0,
+                    palette.muted,
+                ))
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .when_some(command, |actions, command| {
+                        actions
+                            .child(
+                                self.setting_choice(
+                                    "agent-copy-install",
+                                    self.tr("复制安装命令", "Copy install command"),
+                                    false,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(command.into()));
+                                }),
+                            )
+                            .child(
+                                self.setting_choice("agent-node-download", "Node.js", false)
+                                    .on_click(|_, _, cx| cx.open_url(NODE_DOWNLOAD)),
+                            )
+                    })
+                    .when(command.is_none(), |actions| {
+                        actions.child(
+                            self.setting_choice("agent-node-download", "Node.js", false)
+                                .on_click(|_, _, cx| cx.open_url(NODE_DOWNLOAD)),
+                        ).child(
+                            self.setting_choice(
+                                "agent-opencode-install",
+                                self.tr("OpenCode 官方安装说明", "Official OpenCode install guide"),
+                                false,
+                            )
+                            .on_click(|_, _, cx| cx.open_url(OPENCODE_INSTALL)),
+                        )
+                    })
+                    .child(
+                        self.setting_choice(
+                            "agent-platform-guide",
+                            self.tr("平台配置说明", "Platform instructions"),
+                            false,
+                        )
+                        .on_click(|_, _, cx| cx.open_url(ACP_GUIDE)),
+                    ),
+            )
     }
 
     fn agent_path_control(
