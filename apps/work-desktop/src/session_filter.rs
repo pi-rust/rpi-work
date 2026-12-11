@@ -118,7 +118,7 @@ struct Alert {
 
 pub(super) struct ResultReplay {
     visit: u64,
-    selected: bool,
+    visible: bool,
     label: ResultLabel,
     through: u64,
 }
@@ -386,7 +386,7 @@ impl Shell {
                             entry.run.cursor = probe.through;
                             entry.retry = None;
                             if confirmed == Some(true) && entry.visits == probe.visit {
-                                shell.record_session_result(&id, probe.label, probe.selected, cx);
+                                shell.record_session_result(&id, probe.label, probe.visible, cx);
                             }
                         }
                     });
@@ -457,6 +457,7 @@ impl Shell {
                 session.activity
             };
             let selected = self.session == Some(index);
+            let visible = selected && self.window_active;
             let incoming = &session.catalog_run;
             let entry = self.session_filter.observed.entry(id.clone()).or_default();
             if !selected
@@ -469,13 +470,13 @@ impl Shell {
                 entry.activity = activity;
             }
             match entry.observe(incoming, archived) {
-                Observation::Result(label) => settled.push((id, label, selected)),
+                Observation::Result(label) => settled.push((id, label, visible)),
                 Observation::Replay(label, settlement) => {
                     pending.insert(
                         id.clone(),
                         ResultReplay {
                             visit: entry.visits,
-                            selected,
+                            visible,
                             label,
                             through: incoming.cursor,
                         },
@@ -514,8 +515,8 @@ impl Shell {
         if changed {
             cx.notify();
         }
-        for (id, label, selected) in settled {
-            self.record_session_result(&id, label, selected, cx);
+        for (id, label, visible) in settled {
+            self.record_session_result(&id, label, visible, cx);
         }
         for id in approvals {
             self.show_session_alert(id, ResultLabel::AwaitingApproval, cx);
@@ -527,7 +528,7 @@ impl Shell {
         &mut self,
         id: &str,
         label: ResultLabel,
-        was_selected: bool,
+        was_visible: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(index) = self
@@ -538,7 +539,7 @@ impl Shell {
         else {
             return;
         };
-        if was_selected || self.session == Some(index) {
+        if was_visible || (self.window_active && self.session == Some(index)) {
             return;
         }
         if let Some(entry) = self.session_filter.observed.get_mut(id) {
@@ -601,9 +602,7 @@ impl Shell {
             return;
         };
         if let Some(entry) = self.session_filter.observed.get_mut(&session.id) {
-            entry.unread = None;
-            entry.marked_unread = false;
-            entry.visits = entry.visits.wrapping_add(1);
+            entry.mark_read();
         }
         if self
             .session_filter
@@ -620,6 +619,23 @@ impl Shell {
             .observed
             .get(&session.id)
             .is_some_and(|entry| entry.marked_unread || entry.unread.is_some())
+    }
+
+    pub(super) fn session_shows_unread_dot(&self, session: &SessionItem) -> bool {
+        self.session_filter
+            .observed
+            .get(&session.id)
+            .is_some_and(CatalogEntry::shows_unread_dot)
+    }
+
+    pub(super) fn session_unread_dot(&self) -> Stateful<Div> {
+        div()
+            .id("session-unread-dot")
+            .flex_none()
+            .size(px(6.0))
+            .mx_2()
+            .rounded_full()
+            .bg(self.palette.info)
     }
 
     pub(super) fn toggle_session_unread(&mut self, index: usize) {
@@ -640,8 +656,8 @@ impl Shell {
         session: &SessionItem,
     ) -> Option<(&'static str, Hsla)> {
         let entry = self.session_filter.observed.get(&session.id)?;
-        if entry.marked_unread {
-            return Some(("未读", self.palette.text));
+        if entry.shows_unread_dot() {
+            return None;
         }
         let label = entry.unread?;
         let color = match label {
@@ -723,6 +739,16 @@ enum Observation {
 }
 
 impl CatalogEntry {
+    fn shows_unread_dot(&self) -> bool {
+        self.marked_unread || self.unread == Some(ResultLabel::Completed)
+    }
+
+    fn mark_read(&mut self) {
+        self.unread = None;
+        self.marked_unread = false;
+        self.visits = self.visits.wrapping_add(1);
+    }
+
     fn observe(&mut self, incoming: &CatalogRun, archived: bool) -> Observation {
         if incoming.cursor < self.run.cursor {
             // A cold host has no live cursor. Rebase while retaining the last known settlement.
@@ -808,6 +834,24 @@ mod tests {
         assert!(merge_catalog_metadata(&mut current, restored));
         assert!(!current.pinned);
         assert!(current.visible());
+    }
+
+    #[test]
+    fn completed_unread_indicator_clears_when_visited() {
+        let mut entry = CatalogEntry {
+            unread: Some(ResultLabel::Completed),
+            ..CatalogEntry::default()
+        };
+        assert!(entry.shows_unread_dot());
+        entry.mark_read();
+        assert!(!entry.shows_unread_dot());
+        assert_eq!(entry.visits, 1);
+        entry.unread = Some(ResultLabel::Failed);
+        assert!(!entry.shows_unread_dot());
+        entry.marked_unread = true;
+        assert!(entry.shows_unread_dot());
+        entry.mark_read();
+        assert!(!entry.shows_unread_dot());
     }
 
     #[test]

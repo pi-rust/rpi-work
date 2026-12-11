@@ -443,9 +443,7 @@ impl Shell {
                         .get(index)
                         .is_some_and(crate::data::SessionItem::visible) =>
                 {
-                    if shell.session != Some(index) {
-                        shell.select_session(index, cx);
-                    }
+                    shell.select_session(index, cx);
                 }
                 Target::Project(_, index)
                     if shell

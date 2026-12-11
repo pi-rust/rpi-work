@@ -1203,6 +1203,7 @@ impl Shell {
                     let view = view.clone();
                     let title = target.session_title(session);
                     let palette = self.palette;
+                    let unread = target.session_shows_unread_dot(session);
                     let activity = target.live_session_activity(index).or(session.activity);
                     let button = self.navigation_tooltip(
                         self.navigation_control(self.button("inactive-project-session", ""), true)
@@ -1215,6 +1216,11 @@ impl Shell {
                             .child(icon(target.session_icon(session), 13.0, palette.muted))
                             .child(
                                 self.text(title.to_owned(), 13.0, palette.text)
+                                    .font_weight(if unread {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
                                     .min_w_0()
                                     .truncate(),
                             )
@@ -1237,7 +1243,11 @@ impl Shell {
                                     },
                                 );
                             })),
-                        title.to_owned(),
+                        if unread {
+                            format!("{title}{}", self.tr(" · 未读", " · Unread"))
+                        } else {
+                            title.to_owned()
+                        },
                     );
                     div()
                         .group(super::session_menu::INACTIVE_SESSION_GROUP)
@@ -1262,6 +1272,7 @@ impl Shell {
                             )
                         })
                         .child(actions)
+                        .when(unread, |row| row.child(self.session_unread_dot()))
                         .into_any_element()
                 } else {
                     self.session_row(

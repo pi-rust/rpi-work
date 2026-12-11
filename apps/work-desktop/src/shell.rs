@@ -1274,15 +1274,17 @@ impl Shell {
         self.tool_timings.observe(&frame);
         self.tool_timings
             .refresh_elapsed(self.run_timing.running_duration().is_some(), cx);
-        if self.preferences.notify_finish
-            && frame.event == "agent_settled"
+        if frame.event == "agent_settled"
             && !self
                 .frame
                 .as_ref()
                 .is_some_and(|previous| matches!(previous.projection.phase, RunPhase::Settled(_)))
             && let RunPhase::Settled(outcome) = &frame.projection.phase
         {
-            self.show_finish_notice(outcome, cx);
+            self.request_session_catalog_refresh();
+            if self.window_active && self.preferences.notify_finish {
+                self.show_finish_notice(outcome, cx);
+            }
         }
         if frame.projection.connection != ConnectionState::Online {
             self.session_fork.invalidate_follow();
@@ -2145,6 +2147,7 @@ impl Shell {
         let target = inactive.map_or(self, |view| view.read(cx));
         let palette = self.palette;
         let title = self.session_title(session);
+        let unread = target.session_shows_unread_dot(session);
         let activity = target.live_session_activity(index).or(session.activity);
         let running = activity == Some(work_core::api::SessionActivity::Running);
         let status = match activity {
@@ -2177,6 +2180,9 @@ impl Shell {
         if running {
             tooltip.push_str(self.tr(" · 执行中", " · Running"));
         }
+        if unread {
+            tooltip.push_str(self.tr(" · 未读", " · Unread"));
+        }
         let button = self
             .navigation_control(
                 self.button_frame((if nested { "project-session" } else { "session" }, index)),
@@ -2195,6 +2201,11 @@ impl Shell {
                 // Use a single line so GPUI 0.2.2 cannot reuse already-truncated
                 // text runs while measuring a different wrap width.
                 self.text(title.to_owned(), 13.0, palette.text)
+                    .font_weight(if unread {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
                     .min_w_0()
                     .line_clamp(1)
                     .truncate(),
@@ -2328,33 +2339,39 @@ impl Shell {
                 row.when_some(status, |row, (label, color)| {
                     row.child(self.text(label, 11.0, color).flex_none())
                 })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w(px(24.0))
-                        .flex_none()
-                        .when(running, |slot| {
-                            slot.child(icon("spinner", 13.0, palette.muted).with_animation(
-                                "session-spinner",
-                                Animation::new(Duration::from_millis(900)).repeat(),
-                                |ring, progress| {
-                                    ring.with_transformation(gpui::Transformation::rotate(
-                                        gpui::radians(progress * std::f32::consts::TAU),
+                .when(
+                    !unread || running || (session.pinned && inactive.is_none()),
+                    |row| {
+                        row.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .w(px(24.0))
+                                .flex_none()
+                                .when(running, |slot| {
+                                    slot.child(icon("spinner", 13.0, palette.muted).with_animation(
+                                        "session-spinner",
+                                        Animation::new(Duration::from_millis(900)).repeat(),
+                                        |ring, progress| {
+                                            ring.with_transformation(gpui::Transformation::rotate(
+                                                gpui::radians(progress * std::f32::consts::TAU),
+                                            ))
+                                        },
                                     ))
-                                },
-                            ))
-                        })
-                        .when(!running && session.pinned && inactive.is_none(), |slot| {
-                            slot.child(icon("pin", 12.0, palette.muted))
-                        }),
+                                })
+                                .when(!running && session.pinned && inactive.is_none(), |slot| {
+                                    slot.child(icon("pin", 12.0, palette.muted))
+                                }),
+                        )
+                    },
                 )
             })
             .when_some(inactive, |row, view| {
                 row.group(session_menu::INACTIVE_SESSION_GROUP)
                     .child(self.inactive_session_actions(view.clone(), index, cx))
             })
+            .when(unread, |row| row.child(self.session_unread_dot()))
     }
 
     fn session_row_action(
