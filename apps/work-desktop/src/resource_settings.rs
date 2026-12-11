@@ -711,10 +711,10 @@ impl Shell {
 
     fn resource_more_actions(&self, kind: NativeKind, cx: &mut Context<Self>) -> Div {
         let expanded = self.resource_settings.more_actions;
-        let chevron = if expanded {
-            "chevron-down"
+        let label = if expanded {
+            self.tr("收起更多操作", "Hide more actions")
         } else {
-            "chevron-right"
+            self.tr("更多操作", "More actions")
         };
         div()
             .flex()
@@ -723,11 +723,7 @@ impl Shell {
             .gap_2()
             .mt_2()
             .child(
-                self.button("resource-more-actions", "更多操作")
-                    .gap_1()
-                    .tab_index(0)
-                    .focus(|button| button.bg(self.palette.hover))
-                    .child(icon(chevron, 12.0, self.palette.muted))
+                self.catalog_action_button("resource-more-actions", label, "ellipsis", true)
                     .on_click(cx.listener(|shell, _, _, cx| {
                         shell.resource_settings.more_actions =
                             !shell.resource_settings.more_actions;
@@ -1094,6 +1090,7 @@ impl Shell {
         &self,
         id: &'static str,
         label: &str,
+        direction: &'static str,
         page: usize,
         query: String,
         cx: &Context<Self>,

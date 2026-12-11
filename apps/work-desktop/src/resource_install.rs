@@ -1063,7 +1063,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         self.can_install_resource().then(|| {
-            self.resource_action_button("install-resource", install_label(kind))
+            self.catalog_action_button("install-resource", install_label(kind), "plus", true)
                 .on_click(cx.listener(move |shell, _, window, cx| {
                     shell.begin_resource_install(kind, window, cx)
                 }))

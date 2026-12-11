@@ -1349,7 +1349,7 @@ impl Shell {
                     let (label, shape) = if update {
                         (self.tr("更新", "Update"), "arrow-up")
                     } else {
-                        (self.tr("检查安装包", "Check Install Package"), "search")
+                        (self.tr("安装", "Install"), "plus")
                     };
                     let button = self.catalog_action_button(id, label, shape, can_open);
                     actions.child(button.when(can_open, |button| {

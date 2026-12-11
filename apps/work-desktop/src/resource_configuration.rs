@@ -294,9 +294,11 @@ impl Shell {
     ) -> Option<Stateful<Div>> {
         self.resource_project_target()?;
         Some(
-            self.resource_action_button(
+            self.catalog_action_button(
                 "project-resource-configuration",
                 self.tr("资源配置", "Resource Configuration"),
+                "settings",
+                true,
             )
             .on_click(cx.listener(|shell, _, window, cx| {
                 if shell.resource_search.buffer.is_committed() {
