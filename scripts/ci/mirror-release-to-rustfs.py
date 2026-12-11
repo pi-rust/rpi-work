@@ -95,6 +95,36 @@ def content_type(name):
     return "application/octet-stream"
 
 
+def download_readback(url, readback, size):
+    # Retry one range without restarting a slow intercontinental archive transfer.
+    chunk_size = 1024 * 1024
+    curl = ["curl", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
+            "--proto-redir", "=https", "--retry", "3", "--retry-all-errors", "--connect-timeout", "10",
+            "--max-time", "900", "--speed-limit", "1024", "--speed-time", "60"]
+    if size <= chunk_size:
+        subprocess.run([*curl, "--output", str(readback), url], check=True)
+        return
+    part = readback.with_name(readback.name + ".part")
+    try:
+        with readback.open("wb") as target:
+            for start in range(0, size, chunk_size):
+                end = min(start + chunk_size, size) - 1
+                status = subprocess.check_output([
+                    *curl, "--range", f"{start}-{end}", "--output", str(part), "--write-out", "%{http_code}", url,
+                ], text=True)
+                # A CDN may ignore Range and return the complete archive.
+                if status == "200" and part.stat().st_size == size:
+                    break
+                if status != "206" or part.stat().st_size != end - start + 1:
+                    raise ValueError(f"Incomplete CDN range {start}-{end} for {readback.name}")
+                target.write(part.read_bytes())
+            else:
+                return
+        part.replace(readback)
+    finally:
+        part.unlink(missing_ok=True)
+
+
 def publish(path, key, expected, cache, storage, env, base, readback, bucket):
     destination = ["--bucket", bucket, "--key", key]
     exists = False
@@ -122,12 +152,7 @@ def publish(path, key, expected, cache, storage, env, base, readback, bucket):
     if cache == LATEST:
         # A previous latest response may still be cached at the CDN edge.
         url += f"?sha256={expected}"
-    subprocess.run([
-        "curl", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
-        "--proto-redir", "=https", "--retry", "2", "--retry-all-errors", "--connect-timeout", "10",
-        "--max-time", "900", "--speed-limit", "1024", "--speed-time", "60",
-        "--output", str(readback), url,
-    ], check=True)
+    download_readback(url, readback, path.stat().st_size)
     if sha256(readback) != expected:
         raise ValueError(f"Public CDN checksum mismatch: {key}")
     print(f"Verified public CDN object: {key}", flush=True)
@@ -148,7 +173,7 @@ def mirror(repo, tag, base, require_config):
     env = dict(os.environ, AWS_ACCESS_KEY_ID=settings["RPI_RUSTFS_ACCESS_KEY"],
                AWS_SECRET_ACCESS_KEY=settings["RPI_RUSTFS_SECRET_KEY"], AWS_EC2_METADATA_DISABLED="true",
                AWS_PAGER="")
-    storage = ["aws", "--endpoint-url", endpoint, "--region", "us-east-1", "s3api"]
+    storage = ["aws", "--endpoint-url", endpoint, "--region", "us-east-1", "--cli-read-timeout", "300", "s3api"]
     bucket = settings["RPI_RUSTFS_BUCKET"]
     metadata = release_metadata(repo, tag)
     assets = metadata["assets"]
