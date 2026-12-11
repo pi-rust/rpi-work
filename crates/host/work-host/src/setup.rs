@@ -830,6 +830,13 @@ pub async fn prepare_node_client(path: &Path, network: &NetworkSettings) -> Resu
 }
 
 /// Install the global Web extension using the active runtime's verified installer.
+///
+/// # Errors
+/// Returns an error if installation fails or the active runtime cannot load a
+/// Web extension with desktop attachment support.
+///
+/// # Errors
+/// Returns an error if installation fails or the active runtime cannot load a compatible Web extension.
 pub async fn install_web_extension(path: &Path, network: &NetworkSettings) -> Result<(), String> {
     install_extension(path, network, "rpi-web").await?;
     match check_web_extension(path).await? {
