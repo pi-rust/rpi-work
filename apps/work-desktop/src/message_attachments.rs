@@ -37,7 +37,8 @@ const MAX_FILE_BYTES: usize = 24 * 1024 * 1024;
 const MAX_TEXT_PREVIEW: usize = 32 * 1024;
 const PREVIEW_IMAGE_SIDE: u32 = 1280;
 const SWATCH_IMAGE_SIDE: u32 = 96;
-const ATTACHMENT_TILE_WIDTH: f32 = 208.0;
+const FILE_TILE_WIDTH: f32 = 176.0;
+const IMAGE_TILE_WIDTH: f32 = 208.0;
 const IMAGE_TILE_HEIGHT: f32 = 120.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -966,7 +967,7 @@ impl BlockCard {
         let max_height: f32 = 180.0;
         let aspect = dimensions.width.0 as f32 / dimensions.height.0 as f32;
         let (width, height) = if self.tiled {
-            (ATTACHMENT_TILE_WIDTH.min(self.max_width), IMAGE_TILE_HEIGHT)
+            (IMAGE_TILE_WIDTH.min(self.max_width), IMAGE_TILE_HEIGHT)
         } else {
             let width = (max_height * aspect).min(self.max_width.min(360.0));
             (width, max_height.min(width / aspect))
@@ -1218,7 +1219,7 @@ fn has_extension(path: &Path, extension: &str) -> bool {
 
 fn file_tile(palette: Palette) -> Div {
     div()
-        .w(px(ATTACHMENT_TILE_WIDTH))
+        .w(px(FILE_TILE_WIDTH))
         .max_w_full()
         .min_w_0()
         .flex()
@@ -1236,13 +1237,13 @@ fn card_title(kind: Kind, label: &str, subtitle: Option<&str>, palette: Palette)
         .flex()
         .items_center()
         .min_w_0()
-        .gap(px(8.0))
-        .px(px(10.0))
-        .py(px(7.0))
+        .gap(px(7.0))
+        .px(px(7.0))
+        .py(px(6.0))
         .child(
             div()
                 .flex_none()
-                .size(px(36.0))
+                .size(px(32.0))
                 .rounded(px(6.0))
                 .bg(accent.map_or(palette.hover, |accent| {
                     palette.subtle.blend(accent.opacity(0.14))
@@ -1250,7 +1251,7 @@ fn card_title(kind: Kind, label: &str, subtitle: Option<&str>, palette: Palette)
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon(kind.icon(), 22.0, accent.unwrap_or(palette.text))),
+                .child(icon(kind.icon(), 18.0, accent.unwrap_or(palette.text))),
         )
         .child(
             div()
@@ -1261,7 +1262,7 @@ fn card_title(kind: Kind, label: &str, subtitle: Option<&str>, palette: Palette)
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(13.0))
+                        .text_size(px(12.0))
                         .text_color(palette.text)
                         .font_weight(FontWeight::MEDIUM)
                         .child(label.to_owned()),
@@ -1316,7 +1317,6 @@ fn file_open_button(
             .id(id)
             .flex_1()
             .min_w_0()
-            .min_h(px(50.0))
             .cursor_pointer()
             .tab_index(0)
             .tab_stop(keyboard)
