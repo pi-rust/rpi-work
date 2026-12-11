@@ -17,7 +17,7 @@ pub fn app_download_url() -> Result<Url, String> {
         Some(url) => Ok(url),
         None => Ok(append_path(
             release_page()?,
-            &["latest", "download", "rpi-work-android-arm64.apk"],
+            &["latest", "download", "WorkrPi-android-arm64.apk"],
         )),
     }
 }

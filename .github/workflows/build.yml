@@ -292,8 +292,8 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         with:
-          name: rpi-work-android-arm64
-          path: target/ci-dist/rpi-work-android-arm64*.apk*
+          name: WorkrPi-android-arm64
+          path: target/ci-dist/WorkrPi-android-arm64*.apk*
           if-no-files-found: error
           retention-days: ${{ github.ref_type == 'tag' && 3 || 14 }}
           compression-level: 0
@@ -351,10 +351,6 @@ jobs:
         with:
           pattern: WorkrPi-*
           path: target/release-assets
-      - uses: actions/download-artifact@v7
-        with:
-          name: rpi-work-android-arm64
-          path: target/release-assets/rpi-work-android-arm64
       - name: Verify packages and sign the GPUI update manifest
         shell: bash
         env:

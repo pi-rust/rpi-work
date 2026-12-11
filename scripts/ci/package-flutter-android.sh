@@ -14,11 +14,11 @@ if [[ "$GITHUB_REF_TYPE" == tag ]]; then
   printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
   unset ANDROID_KEYSTORE_BASE64
   alias=rpi-work
-  apk=rpi-work-android-arm64.apk
+  apk=WorkrPi-android-arm64.apk
 else
   export ANDROID_KEYSTORE_PASSWORD=android
   alias=androiddebugkey
-  apk=rpi-work-android-arm64-dev.apk
+  apk=WorkrPi-android-arm64-dev.apk
   keytool -genkeypair -keystore "$keystore" -storetype PKCS12 \
     -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$alias" \
     -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Android Debug'

@@ -14,9 +14,9 @@ from urllib.parse import urlsplit
 
 
 CREDENTIALS = ("RPI_RUSTFS_ENDPOINT", "RPI_RUSTFS_BUCKET", "RPI_RUSTFS_ACCESS_KEY", "RPI_RUSTFS_SECRET_KEY")
-APK = "rpi-work-android-arm64.apk"
+APK = "WorkrPi-android-arm64.apk"
+LEGACY_APK = "rpi-work-android-arm64.apk"
 DESKTOP_MANIFESTS = ("workrpi-update.json", "gpui-update.json")
-REQUIRED_ASSETS = {APK, f"{APK}.sha256"}
 PREFIX = "rpi-work/releases"
 IMMUTABLE = "public,max-age=31536000,immutable"
 LATEST = "public,max-age=60,s-maxage=60,must-revalidate"
@@ -48,6 +48,14 @@ def desktop_manifest_name(assets):
     raise ValueError("Release is missing the desktop update manifest")
 
 
+def android_apk_name(assets):
+    # Historical releases can be mirrored under their originally published name.
+    names = [name for name in assets if name.endswith(".apk")]
+    if len(names) != 1 or names[0] not in (APK, LEGACY_APK) or f"{names[0]}.sha256" not in assets:
+        raise ValueError("Expected one Android APK and its checksum")
+    return names[0]
+
+
 def release_metadata(repo, tag):
     release = run_json("gh", "api", f"repos/{repo}/releases/tags/{tag}")
     if release["tag_name"] != tag or release["draft"] or release["prerelease"]:
@@ -60,8 +68,7 @@ def release_metadata(repo, tag):
                 or not re.fullmatch(r"sha256:[a-f0-9]{64}", asset.get("digest") or "")):
             raise ValueError("Release has an invalid or unverified asset")
         assets[name] = {key: asset[key] for key in ("name", "size", "state", "digest")}
-    if not REQUIRED_ASSETS <= assets.keys():
-        raise ValueError("Release is missing the Android APK or checksum")
+    android_apk_name(assets)
     desktop_manifest_name(assets)
     metadata = {key: release[key] for key in ("tag_name", "draft", "prerelease", "body")}
     metadata["assets"] = list(assets.values())
@@ -77,7 +84,7 @@ def check_assets(metadata, directory):
     manifest = json.loads((directory / desktop_manifest_name(assets)).read_bytes())
     if manifest["schema"] != 1 or f"v{manifest['version']}" != metadata["tag_name"] or not manifest["artifacts"]:
         raise ValueError("Desktop update manifest does not describe this release")
-    archives = [APK, *(name for name in assets if name.startswith(("WorkrPi-", "rpi-work-cli-"))
+    archives = [android_apk_name(assets), *(name for name in assets if name.startswith(("WorkrPi-", "rpi-work-cli-"))
                        and name.endswith((".zip", ".tar.gz")))]
     if "WorkrPi.zip" in assets or "WorkrPi.zip.sha256" in assets:
         if "WorkrPi.zip" not in assets:
@@ -223,13 +230,14 @@ def mirror(repo, tag, base, require_config):
             print(f"Mirrored {tag}. Keeping the current CDN latest entry.")
             return
         local_copy = root / "latest-readback"
-        apk_key = f"{PREFIX}/latest/download/{APK}"
+        name = android_apk_name(digests)
+        apk_key = f"{PREFIX}/latest/download/{name}"
         subprocess.run([
             *storage, "s3api", "copy-object", "--bucket", bucket, "--key", apk_key,
-            "--copy-source", f"{bucket}/{PREFIX}/download/{tag}/{APK}", "--metadata-directive", "REPLACE",
-            "--content-type", content_type(APK), "--cache-control", LATEST, "--metadata", f"sha256={digests[APK]}",
+            "--copy-source", f"{bucket}/{PREFIX}/download/{tag}/{name}", "--metadata-directive", "REPLACE",
+            "--content-type", content_type(name), "--cache-control", LATEST, "--metadata", f"sha256={digests[name]}",
         ], env=env, check=True, stdout=subprocess.DEVNULL)
-        verify_public(files / APK, apk_key, digests[APK], LATEST, base, local_copy)
+        verify_public(files / name, apk_key, digests[name], LATEST, base, local_copy)
         latest = root / "latest.json"
         latest.write_text(json.dumps(metadata, ensure_ascii=False) + "\n", encoding="utf-8")
         key = f"{PREFIX}/latest.json"

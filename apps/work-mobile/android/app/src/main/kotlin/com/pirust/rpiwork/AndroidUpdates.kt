@@ -298,7 +298,7 @@ internal class AndroidUpdates(private val activity: MainActivity) {
 
     private companion object {
         val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "rpi-work-update") }
-        const val APK = "rpi-work-android-arm64.apk"
+        const val APK = "WorkrPi-android-arm64.apk"
         const val MAX_APK = 128L * 1024 * 1024
         val VERSION = Regex("(0|[1-9][0-9]{0,3})\\.(0|[1-9][0-9]?)\\.(0|[1-9][0-9]?)")
         val CHECKSUM = Regex("([a-fA-F0-9]{64})[ \\t]+\\*?${Regex.escape(APK)}")

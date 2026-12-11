@@ -56,7 +56,7 @@ def create(root: Path, tag: str, notes: str, key_pem: str, output: Path) -> dict
     for target, (platform, desktop_ext, cli_ext) in PLATFORMS.items():
         artifacts[target] = collect(root, output, f"WorkrPi-{platform}.{desktop_ext}")
         collect(root, output, f"rpi-work-cli-{platform}.{cli_ext}")
-    collect(root, output, "rpi-work-android-arm64.apk")
+    collect(root, output, "WorkrPi-android-arm64.apk")
     manifest = {"schema": 1, "version": version, "notes": notes, "artifacts": artifacts}
     manifest_name = "workrpi-update.json"
     document = output / manifest_name

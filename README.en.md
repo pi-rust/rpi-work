@@ -12,7 +12,7 @@
 
 Download the `WorkrPi-<platform>-<architecture>` desktop archive for your operating system and CPU architecture. After extracting it, open `WorkrPi.app` on macOS, run `WorkrPi.exe` on Windows, or run `WorkrPi` on Linux.
 
-The Android ARM64 app is published separately as `rpi-work-android-arm64.apk`.
+The Android ARM64 app is published separately as `WorkrPi-android-arm64.apk`.
 
 ## Run WorkrPi desktop from source
 
