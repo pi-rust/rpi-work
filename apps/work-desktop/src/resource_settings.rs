@@ -613,41 +613,29 @@ impl Shell {
         enabled: bool,
     ) -> gpui::Stateful<Div> {
         let palette = self.palette;
-        let color = if enabled && shape == "plus" {
-            palette.info
-        } else if enabled {
-            palette.text
-        } else {
-            palette.muted
+        let color = match (enabled, shape) {
+            (true, "trash") => palette.danger,
+            (true, "plus" | "arrow-up") => palette.info,
+            (true, _) => palette.text,
+            (false, _) => palette.muted,
         };
-        self.button_frame(id)
-            .h(px(32.0))
-            .px(px(9.0))
-            .gap_1()
+        let button = self
+            .button_frame(id)
+            .size(px(32.0))
+            .px_0()
             .rounded_full()
             .border_1()
-            .border_color(if shape == "plus" && enabled {
-                color.opacity(0.35)
-            } else {
-                palette.line
-            })
-            .bg(if shape == "plus" && enabled {
-                color.opacity(0.07)
-            } else {
-                palette.bg
-            })
+            .border_color(palette.line)
+            .bg(palette.bg)
             .when(enabled, |button| {
                 button
                     .tab_index(0)
-                    .focus(|button| button.border_color(palette.info))
+                    .focus(|button| button.border_color(color))
                     .hover(|button| button.bg(palette.hover).border_color(palette.strong_line))
             })
             .when(!enabled, |button| button.cursor_default())
-            .child(icon(shape, 13.0, color))
-            .child(
-                self.text(label.to_owned(), 12.0, color)
-                    .font_weight(FontWeight::MEDIUM),
-            )
+            .child(icon(shape, 15.0, color));
+        self.navigation_tooltip(button, label.to_owned())
     }
 
     fn resource_update_label(&self, updating: bool, count: usize) -> String {
@@ -723,10 +711,10 @@ impl Shell {
 
     fn resource_more_actions(&self, kind: NativeKind, cx: &mut Context<Self>) -> Div {
         let expanded = self.resource_settings.more_actions;
-        let chevron = if expanded {
-            "chevron-down"
+        let label = if expanded {
+            self.tr("收起更多操作", "Hide more actions")
         } else {
-            "chevron-right"
+            self.tr("更多操作", "More actions")
         };
         div()
             .flex()
@@ -735,11 +723,7 @@ impl Shell {
             .gap_2()
             .mt_2()
             .child(
-                self.button("resource-more-actions", "更多操作")
-                    .gap_1()
-                    .tab_index(0)
-                    .focus(|button| button.bg(self.palette.hover))
-                    .child(icon(chevron, 12.0, self.palette.muted))
+                self.catalog_action_button("resource-more-actions", label, "ellipsis", true)
                     .on_click(cx.listener(|shell, _, _, cx| {
                         shell.resource_settings.more_actions =
                             !shell.resource_settings.more_actions;
@@ -809,7 +793,7 @@ impl Shell {
         let palette = self.palette;
         let plugins = tab == ResourceTab::Plugins;
         let online = if plugins {
-            self.resource_settings.plugins.official
+            !self.resource_settings.plugins.installed
         } else {
             self.portal_open()
         };
@@ -827,7 +811,7 @@ impl Shell {
                             shell.resource_tab = Some(entry);
                             shell.switch_portal_tab(shell.portal_open(), window, cx);
                             if entry == ResourceTab::Plugins {
-                                shell.read_plugin_updates(cx);
+                                shell.open_plugin_catalog(cx);
                             }
                         }
                     }))
@@ -880,18 +864,23 @@ impl Shell {
                 palette.line
             })
             .rounded(px(7.0))
-            .child(icon("search", 14.0, palette.muted))
+            .when(!online, |search| {
+                search.child(icon("search", 14.0, palette.muted))
+            })
             .child(self.resource_search_input(cx))
-            .when(!plugins && online, |search| {
+            .when(online, |search| {
                 search.child(
-                    self.button("search-resources", self.tr("搜索", "Search"))
-                        .h(px(26.0))
-                        .tab_index(0)
-                        .focus(|button| button.bg(palette.hover))
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.resource_search.focus.focus(window);
-                            shell.search_portal(cx);
-                        })),
+                    self.catalog_action_button(
+                        "search-resources",
+                        self.tr("搜索", "Search"),
+                        "search",
+                        true,
+                    )
+                    .size(px(26.0))
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        shell.resource_search.focus.focus(window);
+                        shell.search_portal(cx);
+                    })),
                 )
             });
         let stacked = width < 960.0;
@@ -1072,6 +1061,7 @@ impl Shell {
                 bar.child(self.installed_page_button(
                     "installed-prev",
                     "上一页",
+                    "chevron-left",
                     page - 1,
                     query.clone(),
                     cx,
@@ -1082,6 +1072,7 @@ impl Shell {
                 bar.child(self.installed_page_button(
                     "installed-next",
                     "下一页",
+                    "chevron-right",
                     page + 1,
                     query,
                     cx,
@@ -1099,12 +1090,12 @@ impl Shell {
         &self,
         id: &'static str,
         label: &str,
+        direction: &'static str,
         page: usize,
         query: String,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
-        self.button(id, label)
-            .tab_index(0)
+        self.catalog_action_button(id, label, direction, true)
             .on_click(cx.listener(move |shell, _, _, cx| {
                 shell.resource_settings.installed_page = (query.clone(), page);
                 shell.clear_resource_detail();
@@ -1121,6 +1112,7 @@ impl Shell {
         let palette = self.palette;
         let reference = resource.reference.clone();
         let remove = self.resource_remove_button(resource, cx);
+        let update = self.resource_update_button(resource, cx);
         let select = self
             .button("select-installed-resource", "")
             .h_auto()
@@ -1191,6 +1183,7 @@ impl Shell {
             .items_center()
             .gap_2()
             .child(select.flex_1().min_w_0())
+            .children(update)
             .children(remove)
     }
 
@@ -1392,24 +1385,25 @@ impl Shell {
                         }),
                 |body| {
                     body.child(
-                        self.button("inspect-native-resource", "从节点检查")
-                            .h(px(44.0))
-                            .when(self.resource_tab.is_some(), |button| {
-                                button.track_focus(&self.resource_inspect_focus)
-                            })
-                            .bg(palette.bg)
-                            .border_1()
-                            .border_color(palette.line)
-                            .tab_index(0)
-                            .focus(|button| button.border_color(palette.text))
-                            .when(pending, |button| button.opacity(0.6))
-                            .on_click(cx.listener(move |shell, _, _, cx| {
-                                shell.inspect_resource(reference.clone(), cx);
-                            })),
+                        self.catalog_action_button(
+                            "inspect-native-resource",
+                            self.tr("从节点检查", "Inspect on Node"),
+                            "search",
+                            true,
+                        )
+                        .when(self.resource_tab.is_some(), |button| {
+                            button.track_focus(&self.resource_inspect_focus)
+                        })
+                        .when(pending, |button| button.opacity(0.6))
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.inspect_resource(reference.clone(), cx);
+                        })),
                     )
                 },
             )
-            .children(self.resource_update_button(resource, cx))
+            .when(show_remove, |detail| {
+                detail.children(self.resource_update_button(resource, cx))
+            })
             .children(self.resource_change_buttons(resource, show_remove, cx))
             .children(match inspection {
                 Inspection::Ready => None,

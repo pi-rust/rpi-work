@@ -1308,7 +1308,9 @@ impl LocalWorkspace {
         service: &Service,
         project: &str,
     ) -> Result<Option<ResourceSelection>, WorkspaceError> {
-        if let Some(intent) = self.read_project_resource_intent(project)? {
+        if let Some(intent) = self.read_project_resource_intent(project)?
+            && intent.target != NativeSelection::empty()
+        {
             return self
                 .resolve_selection(service, intent.target)
                 .await
@@ -1341,6 +1343,9 @@ impl LocalWorkspace {
         root: &Path,
     ) -> Option<work_node_api::api::PackageAppearance> {
         let intent = self.read_project_resource_intent(project).ok()??;
+        if intent.target == NativeSelection::empty() {
+            return None;
+        }
         if let Some(package) = intent.main_package {
             let root = self.selected_package_root(root, &package);
             return Some(super::navigation::package_appearance(
@@ -1360,8 +1365,12 @@ impl LocalWorkspace {
         let _lease = self.inner.lifecycle.read().await;
         let service = self.project_service(project)?;
         let intent = self.read_project_resource_intent(project)?;
-        let diagnostic = if let Some(value) = intent.as_ref() {
-            self.resolve_selection(&service, value.target.clone())
+        let revision = intent.as_ref().map_or(0, |value| value.revision);
+        let selection = intent
+            .map(|value| value.target)
+            .filter(|target| *target != NativeSelection::empty());
+        let diagnostic = if let Some(target) = &selection {
+            self.resolve_selection(&service, target.clone())
                 .await
                 .err()
                 .map(|error| error.to_string())
@@ -1369,8 +1378,8 @@ impl LocalWorkspace {
             None
         };
         Ok(NativeProjectResources {
-            revision: intent.as_ref().map_or(0, |value| value.revision),
-            selection: intent.map(|value| value.target),
+            revision,
+            selection,
             diagnostic,
         })
     }
@@ -1381,23 +1390,42 @@ impl LocalWorkspace {
     ) -> Result<NativeOperation, WorkspaceError> {
         let _lease = self.inner.lifecycle.read().await;
         let service = self.project_service(project)?;
-        // Resolve before changing the project binding so an invalid/deleted resource
-        // cannot become the default for future sessions.
-        let target = self
-            .resolve_selection(&service, request.target.clone())
-            .await?;
-        let catalog = self.catalog_for(&service).await?;
+        // Clearing retains the revision and operation identity without resolving the
+        // old selection, which may contain resources missing from the catalog.
+        let (main_package, target, package_appearance) =
+            if request.target == NativeSelection::empty() {
+                (
+                    None,
+                    NativeDesired {
+                        main_package: None,
+                        package_instructions: Vec::new(),
+                        skills: Vec::new(),
+                        extensions: Vec::new(),
+                        tools: NativeTools::Default {},
+                        supplementary_instructions: Some(String::new()),
+                    },
+                    None,
+                )
+            } else {
+                let target = self
+                    .resolve_selection(&service, request.target.clone())
+                    .await?;
+                let catalog = self.catalog_for(&service).await?;
+                let desired = self.project_selection(&catalog, &target);
+                let appearance = selected_package_appearance(&catalog, &request.target);
+                (target.main_package, desired, appearance)
+            };
         let result_revision = commit_project_resource_intent(
             &self.project_resource_path(project),
             &request,
-            target.main_package.clone(),
+            main_package,
         )?;
         Ok(NativeOperation {
-            package_appearance: selected_package_appearance(&catalog, &request.target),
+            package_appearance,
             retry: None,
             operation_id: request.operation_id,
             expected_revision: request.expected_revision,
-            target: self.project_selection(&catalog, &target),
+            target,
             supersedes_operation_id: request.supersedes_operation_id,
             status: NativeOperationStatus::Applied,
             result_revision: Some(result_revision),
@@ -1415,8 +1443,10 @@ impl LocalWorkspace {
         let selection = match request.selection {
             Some(target) => self.resolve_selection(&service, target).await?,
             None => match self.read_project_resource_intent(project)? {
-                Some(intent) => self.resolve_selection(&service, intent.target).await?,
-                None => self.shipped_selection(&service, request.developer).await?,
+                Some(intent) if intent.target != NativeSelection::empty() => {
+                    self.resolve_selection(&service, intent.target).await?
+                }
+                _ => self.shipped_selection(&service, request.developer).await?,
             },
         };
         let request = service::CreateSessionRequest {

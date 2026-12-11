@@ -1,4 +1,4 @@
-//! Desktop discovery combines the public portal with verified release indexes.
+//! Desktop portal browsing and verified release discovery.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -16,7 +16,7 @@ use super::{
 
 const RELEASES: &str = "RPI_WORK_PLUGIN_RELEASES_API_URL";
 const OFFICIAL_REPOSITORY: &str = "https://github.com/pi-rust/rpi-plugins";
-const PAGE_SIZE: usize = 48;
+const PAGE_SIZE: usize = 24;
 
 #[derive(Deserialize)]
 struct Release {
@@ -48,7 +48,7 @@ impl Release {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PortalPlugin {
     pub name: String,
@@ -67,17 +67,27 @@ pub struct PortalPlugin {
 }
 
 #[derive(Deserialize)]
-struct PortalPage {
-    items: Vec<PortalPlugin>,
+pub struct PortalPage {
+    pub items: Vec<PortalPlugin>,
     meta: PageMeta,
 }
 
 #[derive(Deserialize)]
 struct PageMeta {
     total: usize,
-    page: usize,
+    page: u32,
     #[serde(alias = "perPage")]
     per_page: usize,
+}
+
+impl PortalPage {
+    pub fn page(&self) -> u32 {
+        self.meta.page
+    }
+
+    pub fn pages(&self) -> usize {
+        self.meta.total.div_ceil(PAGE_SIZE)
+    }
 }
 
 #[must_use]
@@ -105,56 +115,27 @@ pub async fn desktop_index_with_network(
     {
         return Ok((publisher, catalog));
     }
-    let (legacy, portal) = tokio::join!(
-        fetch_preferred_index(client, cdn.clone(), github.clone()),
-        tokio::time::timeout(Duration::from_secs(12), portal_plugins(client, network)),
-    );
-    let portal = portal.ok().and_then(Result::ok);
-    let complete_locally =
-        legacy
-            .as_ref()
-            .ok()
-            .zip(portal.as_ref())
-            .is_some_and(|((_, index), entries)| {
-                !entries.is_empty()
-                    && entries.iter().all(|plugin| {
-                        index.plugins.iter().any(|entry| {
-                            canonical_plugin_id(&entry.id) == canonical_plugin_id(&plugin.name)
-                                && Version::parse(&entry.version).ok()
-                                    >= Version::parse(&plugin.version).ok()
-                        })
-                    })
-            });
-    let (releases, complete) = if complete_locally && network.url_override(RELEASES).is_none() {
-        (Vec::new(), true)
-    } else {
-        let release_api = network
-            .url(RELEASES)?
-            .ok_or("Missing plugin releases API")?;
-        let (releases, complete) = release_indexes(client, &github, &cdn, &release_api).await;
-        let fallback = work_downloads::bundled_url(RELEASES)?;
-        if releases.is_empty() && !complete && fallback != release_api {
+    let fallback = work_downloads::bundled_url(RELEASES)?;
+    let release_api = network.url(RELEASES)?.unwrap_or_else(|| fallback.clone());
+    let discover_releases = async {
+        let (entries, complete) = release_indexes(client, &github, &cdn, &release_api).await;
+        if entries.is_empty() && !complete && release_api != fallback {
             release_indexes(client, &github, &cdn, &fallback).await
         } else {
-            (releases, complete)
+            (entries, complete)
         }
     };
-    let partial = legacy.is_err() || !complete || portal.is_none();
+    let (legacy, (releases, complete)) = tokio::join!(
+        fetch_preferred_index(client, cdn.clone(), github.clone()),
+        discover_releases,
+    );
+    let partial = legacy.is_err() || !complete;
     let (url, mut catalog) = match legacy {
         Ok(value) => value,
-        Err(error) if releases.is_empty() && portal.is_none() => return Err(error),
-        Err(_) => (
-            github,
-            Catalog {
-                schema_version: 1,
-                release_tag: None,
-                plugins: Vec::new(),
-                portal_plugins: Vec::new(),
-                desktop_partial: false,
-            },
-        ),
+        Err(error) if releases.is_empty() => return Err(error),
+        Err(_) => (github, empty_catalog()),
     };
-    merge_entries(&mut catalog, releases, portal.unwrap_or_default());
+    merge_entries(&mut catalog, releases);
     catalog.desktop_partial = partial;
     Ok((url, catalog))
 }
@@ -246,62 +227,116 @@ async fn release_entry(client: &Client, github: &Url, cdn: &[Url], tag: &str) ->
     None
 }
 
-async fn portal_plugins(
+pub async fn desktop_portal_page(
     client: &Client,
+    query: &str,
+    page: u32,
+    lang: &str,
     network: &work_downloads::NetworkSettings,
-) -> Result<Vec<PortalPlugin>, String> {
+) -> Result<PortalPage, String> {
+    let bundled = work_downloads::bundled_url("RPI_PORTAL_URL")?;
     let root = network
         .url("RPI_PORTAL_URL")?
-        .ok_or("Missing resource directory")?;
-    let bundled = work_downloads::bundled_url("RPI_PORTAL_URL")?;
-    if root != bundled
-        && let Ok(plugins) = portal_plugins_from(client, root).await
-    {
-        return Ok(plugins);
-    }
-    portal_plugins_from(client, bundled).await
-}
-
-async fn portal_plugins_from(client: &Client, root: Url) -> Result<Vec<PortalPlugin>, String> {
-    let endpoint = append_path(root.clone(), &["api", "packages"]);
-    let mut plugins = Vec::new();
-    for number in 1..=512_usize.div_ceil(PAGE_SIZE) {
-        let mut url = endpoint.clone();
-        url.query_pairs_mut()
-            .append_pair("type", "plugin")
-            .append_pair("perPage", &PAGE_SIZE.to_string())
-            .append_pair("page", &number.to_string());
-        let bytes = download(client, url, MAX_INDEX_BYTES, "official plugin portal").await?;
-        let page: PortalPage =
-            serde_json::from_slice(&bytes).map_err(|_| "Invalid plugin portal page")?;
-        if page.meta.page != number
-            || page.meta.per_page != PAGE_SIZE
-            || page.items.len() > PAGE_SIZE
+        .unwrap_or_else(|| bundled.clone());
+    tokio::time::timeout(Duration::from_secs(12), async {
+        if root != bundled
+            && let Ok(Ok(result)) = tokio::time::timeout(
+                Duration::from_secs(6),
+                portal_page(client, root, query, page, lang),
+            )
+            .await
         {
-            return Err("Invalid plugin portal pagination".into());
+            return Ok(result);
         }
-        plugins.extend(page.items.into_iter().filter_map(|mut plugin| {
-            if !plugin.official
-                || plugin.kind != "plugin"
-                || plugin.repository.trim_end_matches('/') != OFFICIAL_REPOSITORY
-                || !is_plugin_id(&plugin.name)
-                || Version::parse(&plugin.version).is_err()
-            {
-                return None;
-            }
-            let mut page = append_path(root.clone(), &["plugin.html"]);
-            page.query_pairs_mut().append_pair("name", &plugin.name);
-            plugin.page = Some(page);
-            Some(plugin)
-        }));
-        if number * PAGE_SIZE >= page.meta.total {
-            break;
-        }
-    }
-    Ok(plugins)
+        portal_page(client, bundled, query, page, lang).await
+    })
+    .await
+    .map_err(|_| "The official plugin catalog timed out")?
 }
 
-fn merge_entries(catalog: &mut Catalog, releases: Vec<Entry>, portal: Vec<PortalPlugin>) {
+async fn portal_page(
+    client: &Client,
+    root: Url,
+    query: &str,
+    number: u32,
+    lang: &str,
+) -> Result<PortalPage, String> {
+    let mut url = append_path(root.clone(), &["api", "packages"]);
+    url.query_pairs_mut()
+        .append_pair("type", "plugin")
+        .append_pair("perPage", &PAGE_SIZE.to_string())
+        .append_pair("page", &number.to_string())
+        .append_pair("sort", "name")
+        .append_pair("lang", lang)
+        .append_pair("q", query);
+    let bytes = download(client, url, MAX_INDEX_BYTES, "official plugin portal").await?;
+    parse_portal_page(&bytes, root, number)
+}
+
+fn parse_portal_page(bytes: &[u8], root: Url, number: u32) -> Result<PortalPage, String> {
+    let mut result: PortalPage =
+        serde_json::from_slice(bytes).map_err(|_| "Invalid plugin portal page")?;
+    if result.meta.page != number
+        || result.meta.per_page != PAGE_SIZE
+        || result.items.len() > PAGE_SIZE
+    {
+        return Err("Invalid plugin portal pagination".into());
+    }
+    result.items.retain_mut(|plugin| {
+        if !plugin.official
+            || plugin.kind != "plugin"
+            || plugin.repository.trim_end_matches('/') != OFFICIAL_REPOSITORY
+            || !is_plugin_id(&plugin.name)
+            || !super::stable_version(&plugin.version)
+        {
+            return false;
+        }
+        let mut page = append_path(root.clone(), &["plugin.html"]);
+        page.query_pairs_mut().append_pair("name", &plugin.name);
+        plugin.page = Some(page);
+        true
+    });
+    Ok(result)
+}
+
+pub async fn desktop_portal_archive(
+    client: &Client,
+    plugin: &PortalPlugin,
+    host_version: &str,
+    network: &work_downloads::NetworkSettings,
+) -> Result<(Url, work_plugin_api::Archive, Vec<u8>), String> {
+    let github = source(Some("github"), None)?;
+    let tag = format!("{}-v{}", canonical_plugin_id(&plugin.name), plugin.version);
+    let cdn = cdn_indexes(network)?;
+    let entry = tokio::time::timeout(Duration::from_secs(12), async {
+        if let Ok(Some(entry)) = tokio::time::timeout(
+            Duration::from_secs(4),
+            release_entry(client, &github, &cdn, &tag),
+        ).await {
+            return Some(entry);
+        }
+        release_entry(client, &github, &[], &tag).await
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or("Could not verify an installation package for this plugin version. See the official plugin page.")?;
+    let (archive, bytes) = empty_catalog()
+        .desktop_archive(client, &github, &entry, host_version, network)
+        .await?;
+    Ok((github, archive, bytes))
+}
+
+fn empty_catalog() -> Catalog {
+    Catalog {
+        schema_version: 1,
+        release_tag: None,
+        plugins: Vec::new(),
+        desktop_partial: false,
+    }
+}
+
+fn merge_entries(catalog: &mut Catalog, releases: Vec<Entry>) {
     let mut indexed = BTreeMap::<String, Entry>::new();
     for entry in std::mem::take(&mut catalog.plugins)
         .into_iter()
@@ -314,15 +349,7 @@ fn merge_entries(catalog: &mut Catalog, releases: Vec<Entry>, portal: Vec<Portal
             indexed.insert(key, entry);
         }
     }
-    let mut portal_only = BTreeMap::new();
-    for plugin in portal {
-        let key = canonical_plugin_id(&plugin.name).to_owned();
-        if !indexed.contains_key(&key) {
-            portal_only.entry(key).or_insert(plugin);
-        }
-    }
     catalog.plugins = indexed.into_values().collect();
-    catalog.portal_plugins = portal_only.into_values().collect();
 }
 
 #[cfg(test)]
@@ -340,28 +367,19 @@ mod tests {
     }
 
     #[test]
-    fn combines_stable_releases_and_portal_rows_without_duplicate_install_buttons() {
+    fn combines_stable_releases_without_duplicate_install_entries() {
         let mut catalog = Catalog {
             schema_version: 1,
             release_tag: Some("v0.1.1".into()),
             plugins: vec![entry("pi-rust.review-workbench", "0.1.1", None)],
-            portal_plugins: Vec::new(),
             desktop_partial: false,
         };
-        let portal = ["agent-group-chat", "job-scheduler", "review-workbench"].map(|name| {
-            serde_json::from_value(serde_json::json!({
-                "name": name, "version": "0.3.0", "type": "plugin",
-                "repository": OFFICIAL_REPOSITORY, "official": true
-            }))
-            .unwrap()
-        });
         merge_entries(
             &mut catalog,
             vec![
                 entry("agent-group-chat", "0.3.2", Some("agent-group-chat-v0.3.2")),
                 entry("agent-group-chat", "0.3.1", Some("agent-group-chat-v0.3.1")),
             ],
-            portal.into(),
         );
         let ids: Vec<_> = catalog
             .plugins
@@ -375,8 +393,6 @@ mod tests {
                 ("pi-rust.review-workbench", "0.1.1")
             ]
         );
-        assert_eq!(catalog.portal_plugins.len(), 1);
-        assert_eq!(catalog.portal_plugins[0].name, "job-scheduler");
         let root = Url::parse(
             "https://github.com/pi-rust/rpi-plugins/releases/latest/download/plugin-index.json",
         )
@@ -391,6 +407,26 @@ mod tests {
             .path(),
             "/pi-rust/rpi-plugins/releases/download/agent-group-chat-v0.3.2/agent-group-chat-0.3.2.tar"
         );
+    }
+
+    #[test]
+    fn portal_page_preserves_server_pagination_and_only_keeps_official_plugins() {
+        let root = Url::parse("https://example.com").unwrap();
+        let page = serde_json::json!({
+            "items": [
+                {"name":"job-scheduler","version":"1.0.0","type":"plugin","repository": OFFICIAL_REPOSITORY,"official":true},
+                {"name":"other","version":"1.0.0","type":"plugin","repository": "https://github.com/example/plugins","official":true}
+            ],
+            "meta": {"page":2,"per_page":24,"total":52}
+        }).to_string();
+        let result = parse_portal_page(page.as_bytes(), root.clone(), 2).unwrap();
+        assert_eq!((result.page(), result.pages()), (2, 3));
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(
+            result.items[0].page.as_ref().unwrap().as_str(),
+            "https://example.com/plugin.html?name=job-scheduler"
+        );
+        assert!(parse_portal_page(page.as_bytes(), root, 1).is_err());
     }
 
     #[tokio::test]

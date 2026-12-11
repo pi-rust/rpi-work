@@ -648,13 +648,20 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         self.can_change_resource(resource, Action::Remove).then(|| {
+            let label = match resource.scope {
+                NativeScope::Project => self.tr("卸载（当前项目）", "Uninstall (Current Project)"),
+                NativeScope::Global => self.tr("卸载（节点全局）", "Uninstall (Node Global)"),
+            };
             let resource = resource.clone();
-            self.resource_action_button("remove-installed-resource", self.tr("卸载", "Uninstall"))
-                .h(px(34.0))
-                .flex_none()
-                .on_click(cx.listener(move |shell, _, window, cx| {
-                    shell.begin_resource_change(resource.clone(), Action::Remove, window, cx);
-                }))
+            self.catalog_action_button(
+                gpui::SharedString::from(format!("remove-catalog-resource/{}", resource.reference)),
+                label,
+                "trash",
+                true,
+            )
+            .on_click(cx.listener(move |shell, _, window, cx| {
+                shell.begin_resource_change(resource.clone(), Action::Remove, window, cx);
+            }))
         })
     }
 
@@ -682,9 +689,15 @@ impl Shell {
                 .flex_wrap()
                 .gap_2()
                 .children(actions.map(|action| {
-                    let label = action.label(resource.kind);
+                    let (label, shape) = match action {
+                        Action::Copy => (self.tr("复制到", "Copy To"), "copy"),
+                        Action::Update => (self.tr("更新", "Update"), "arrow-up"),
+                        Action::Reinstall => (self.tr("重装", "Reinstall"), "refresh-cw"),
+                        Action::Remove => (self.tr("卸载", "Uninstall"), "trash"),
+                        Action::Install => (self.tr("安装", "Install"), "plus"),
+                    };
                     let resource = resource.clone();
-                    self.resource_action_button(label, label)
+                    self.catalog_action_button(label, label, shape, true)
                         .on_click(cx.listener(move |shell, _, window, cx| {
                             shell.begin_resource_change(resource.clone(), action, window, cx);
                         }))
@@ -1050,7 +1063,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         self.can_install_resource().then(|| {
-            self.resource_action_button("install-resource", install_label(kind))
+            self.catalog_action_button("install-resource", install_label(kind), "plus", true)
                 .on_click(cx.listener(move |shell, _, window, cx| {
                     shell.begin_resource_install(kind, window, cx)
                 }))

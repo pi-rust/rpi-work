@@ -8,7 +8,10 @@ use work_plugin_api::{Archive, MAX_ARCHIVE_BYTES, is_digest, is_plugin_id};
 
 #[path = "desktop_catalog.rs"]
 mod desktop;
-pub use desktop::{desktop_index, desktop_index_with_network, is_official_source};
+pub use desktop::{
+    PortalPage, PortalPlugin, desktop_index, desktop_index_with_network, desktop_portal_archive,
+    desktop_portal_page, is_official_source,
+};
 
 const INDEX_URL: &str = "RPI_WORK_PLUGIN_INDEX_URL";
 const CDN_INDEX_URL: &str = "RPI_WORK_PLUGIN_CDN_INDEX_URL";
@@ -114,8 +117,6 @@ pub struct Catalog {
     // Published GitHub and CDN indexes pin downloads to a release tag.
     release_tag: Option<String>,
     pub plugins: Vec<Entry>,
-    #[serde(skip)]
-    pub portal_plugins: Vec<desktop::PortalPlugin>,
     #[serde(skip)]
     pub desktop_partial: bool,
 }

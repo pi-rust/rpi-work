@@ -144,6 +144,64 @@ fn concurrent_project_resource_writes_compete_for_one_revision() {
     );
 }
 
+#[tokio::test]
+async fn clearing_stale_project_defaults_preserves_revision() {
+    use super::{
+        LocalWorkspace, NativeApply, NativeOperationStatus, NativeSelection,
+        commit_project_resource_intent,
+    };
+
+    let root = tempdir();
+    let workspace = LocalWorkspace::new("unused".into(), root.path().join("node")).unwrap();
+    let project = workspace
+        .create_project("Project", Some(root.path().to_str().unwrap()), false)
+        .await
+        .unwrap();
+    let stale = NativeApply {
+        expected_revision: 0,
+        operation_id: "stale".into(),
+        target: NativeSelection {
+            main_package: "missing-package".into(),
+            skills: vec!["missing-skill".into()],
+            ..NativeSelection::empty()
+        },
+        supersedes_operation_id: None,
+    };
+    commit_project_resource_intent(&workspace.project_resource_path(&project.id), &stale, None)
+        .unwrap();
+    let clear = NativeApply {
+        expected_revision: 1,
+        operation_id: "clear".into(),
+        target: NativeSelection::empty(),
+        supersedes_operation_id: None,
+    };
+    for _ in 0..2 {
+        let operation = workspace
+            .native_apply_project(&project.id, clear.clone())
+            .await
+            .unwrap();
+        assert_eq!(operation.status, NativeOperationStatus::Applied);
+        assert_eq!(operation.result_revision, Some(2));
+    }
+    let state = workspace
+        .native_project_resources(&project.id)
+        .await
+        .unwrap();
+    assert_eq!(state.revision, 2);
+    assert!(state.selection.is_none());
+    assert!(state.diagnostic.is_none());
+    let outdated = NativeApply {
+        operation_id: "outdated".into(),
+        ..clear
+    };
+    assert!(
+        workspace
+            .native_apply_project(&project.id, outdated)
+            .await
+            .is_err()
+    );
+}
+
 #[test]
 fn global_mutations_protect_other_projects_and_offline_session_intents() {
     use super::{
