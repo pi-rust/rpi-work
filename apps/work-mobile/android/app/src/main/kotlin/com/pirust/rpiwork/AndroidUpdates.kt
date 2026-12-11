@@ -21,18 +21,18 @@ import java.util.concurrent.Executors
 
 /** The install source is independent of the connected Work node. */
 internal class AndroidUpdates(private val activity: MainActivity) {
-    private data class Release(val version: String, val bytes: Long, val url: URI)
+    private data class Release(val version: String, val bytes: Long, val name: String)
 
-    private val latest by lazy { configuredUrl(BuildConfig.RPI_WORK_UPDATE_METADATA_URL) }
-    private val releases by lazy { configuredUrl(BuildConfig.RPI_WORK_UPDATE_RELEASES_URL) }
-    private val cdn by lazy { configuredUrl(BuildConfig.RPI_CDN_BASE_URL) }
-    private val accelerator by lazy {
-        BuildConfig.RPI_GITHUB_DOWNLOAD_PREFIX.takeIf { it.isNotBlank() }?.let(::configuredUrl)
-    }
-    private val assetHosts by lazy {
-        BuildConfig.RPI_WORK_ANDROID_ASSET_REDIRECT_HOSTS.split(',')
-            .map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet() + releases.host.lowercase()
-    }
+    private val defaults = mapOf(
+        "metadata" to BuildConfig.RPI_WORK_UPDATE_METADATA_URL,
+        "releases" to BuildConfig.RPI_WORK_UPDATE_RELEASES_URL,
+        "cdn" to BuildConfig.RPI_CDN_BASE_URL,
+        "accelerator" to BuildConfig.RPI_GITHUB_DOWNLOAD_PREFIX,
+    )
+    private fun sourceOverride(key: String) = preferences.getString("source.$key", null).orEmpty()
+    private fun source(key: String) = sourceOverride(key).ifEmpty { defaults.getValue(key) }
+    private val assetHosts = BuildConfig.RPI_WORK_ANDROID_ASSET_REDIRECT_HOSTS.split(',')
+        .map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
 
     private val manager = activity.packageManager
     private val preferences = activity.getSharedPreferences("android-updates", 0)
@@ -48,6 +48,7 @@ internal class AndroidUpdates(private val activity: MainActivity) {
                     "automatic" to preferences.getBoolean("automatic", false),
                     "version" to installedPackage().versionName.orEmpty(),
                     "supported" to Build.SUPPORTED_ABIS.contains("arm64-v8a"),
+                    "sources" to defaults.keys.associateWith(::sourceOverride),
                 )
             }
             "setAutomatic" -> {
@@ -58,6 +59,19 @@ internal class AndroidUpdates(private val activity: MainActivity) {
                     preferences.edit().putBoolean("automatic", enabled).apply()
                     result.success(null)
                 }
+            }
+            "setSources" -> run(result) {
+                val values = call.arguments as? Map<*, *> ?: throw UpdateError("更新来源配置无效。")
+                val editor = preferences.edit()
+                for (key in defaults.keys) {
+                    val text = (values[key] as? String)?.trim() ?: throw UpdateError("更新来源配置无效。")
+                    if (text.isEmpty()) editor.remove("source.$key")
+                    else editor.putString("source.$key", configuredUrl(text).toASCIIString())
+                }
+                if (!editor.commit()) throw IOException()
+                release = null
+                prepared = null
+                null
             }
             "check" -> run(result) { check() }
             "download" -> run(result) {
@@ -98,22 +112,37 @@ internal class AndroidUpdates(private val activity: MainActivity) {
         if (!Build.SUPPORTED_ABIS.contains("arm64-v8a")) {
             throw UpdateError("正式更新包仅支持 ARM64 设备。")
         }
-        val metadata = JSONObject(readText(latest, 2 * 1024 * 1024))
-        val tag = metadata.optString("tag_name")
-        val version = tag.removePrefix("v")
-        val rank = versionRank(version)
-        if (tag == version || rank == null || metadata.optBoolean("draft") || metadata.optBoolean("prerelease")) {
-            throw UpdateError("无法识别更新源上的正式版本。")
-        }
+        val publisher = configuredUrl(defaults.getValue("metadata"))
+        val cdn = configuredUrl(source("cdn"))
+        val sources = (listOfNotNull(sourceOverride("metadata").takeIf { it.isNotEmpty() }?.let(::configuredUrl)) +
+            androidUpdateMetadataSources(publisher, cdn) + defaultAndroidMetadataPublisher).distinct()
         val current = versionRank(installedPackage().versionName.orEmpty())
-        val assets = metadata.getJSONArray("assets")
-        val published = (0 until assets.length()).map { assets.getJSONObject(it) }
-            .filter { it.optString("state") == "uploaded" }
-        val size = published.singleOrNull { it.optString("name") == APK }?.optLong("size") ?: 0
-        val hasChecksum = published.count { it.optString("name") == "$APK.sha256" } == 1
-        val candidate = if ((current == null || rank > current) && size in 1..MAX_APK && hasChecksum) {
-            Release(version, size, URI("${releases.toASCIIString().trimEnd('/')}/download/v$version/$APK"))
-        } else null
+        val (version, rank, candidate) = tryAndroidUpdateSources(sources) { endpoint ->
+            try {
+                val metadata = JSONObject(readText(endpoint, 2 * 1024 * 1024, metadata = true))
+                val tag = metadata.optString("tag_name")
+                val version = tag.removePrefix("v")
+                val rank = versionRank(version)
+                if (tag == version || rank == null || metadata.optBoolean("draft") || metadata.optBoolean("prerelease")) {
+                    throw UpdateError("无法识别更新源上的正式版本。")
+                }
+                val assets = metadata.getJSONArray("assets")
+                val published = (0 until assets.length()).map { assets.getJSONObject(it) }
+                    .filter { it.optString("state") == "uploaded" }
+                val installedAsset = published.singleOrNull { it.optString("name") in APK_NAMES }
+                val name = installedAsset?.optString("name").orEmpty()
+                val size = installedAsset?.optLong("size") ?: 0
+                val candidate = if (size in 1..MAX_APK && published.count { it.optString("name") == "$name.sha256" } == 1) {
+                    Release(version, size, name).takeIf { current == null || rank > current }
+                } else {
+                    if (endpoint != sources.last()) throw UpdateError("更新来源配置无效。")
+                    null
+                }
+                Triple(version, rank, candidate)
+            } catch (error: org.json.JSONException) {
+                throw IOException("Invalid release metadata", error)
+            }
+        }
         if (candidate != release) prepared = null
         release = candidate
         return when {
@@ -126,13 +155,19 @@ internal class AndroidUpdates(private val activity: MainActivity) {
     private fun download() {
         val selected = release ?: throw UpdateError("请先检查更新。")
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException()
-        val target = File(directory, "v${selected.version}-$APK")
+        val target = File(directory, "v${selected.version}-${selected.name}")
         val expiry = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
         directory.listFiles()?.filter { it != target && it.lastModified() < expiry }?.forEach { it.delete() }
         prepared = null
         val partial = File.createTempFile("download-", ".apk", directory)
         try {
-            val verified = tryAndroidUpdateSources(androidUpdateSources(selected.url, cdn, accelerator)) { source ->
+            val cdn = configuredUrl(source("cdn"))
+            val accelerator = source("accelerator").takeIf { it.isNotBlank() }?.let(::configuredUrl)
+            fun asset(base: URI) = URI("${base.toASCIIString().trimEnd('/')}/download/v${selected.version}/${selected.name}")
+            val primary = configuredUrl(source("releases"))
+            val fallback = androidUpdateSources(asset(defaultAndroidReleaseBase), cdn, accelerator)
+            val candidates = (listOfNotNull(asset(primary).takeIf { sourceOverride("releases").isNotEmpty() || primary != defaultAndroidReleaseBase }) + fallback).distinct()
+            val verified = tryAndroidUpdateSources(candidates) { source ->
                 verifiedPackage(source, selected, target, partial)
             }
             if (verified != target && !verified.renameTo(target)) throw IOException()
@@ -144,7 +179,7 @@ internal class AndroidUpdates(private val activity: MainActivity) {
 
     private fun verifiedPackage(source: URI, selected: Release, cached: File, partial: File): File {
         val line = readText(URI("$source.sha256"), 1024).trim()
-        val expected = CHECKSUM.matchEntire(line)?.groupValues?.get(1)?.lowercase()
+        val expected = Regex("([a-fA-F0-9]{64})[ \\t]+\\*?${Regex.escape(selected.name)}").matchEntire(line)?.groupValues?.get(1)?.lowercase()
             ?: throw UpdateError("发布文件缺少有效的 SHA-256 校验值。")
         if (cached.isFile && cached.length() == selected.bytes &&
             cached.inputStream().use { digest(it, selected.bytes) } == expected) {
@@ -212,7 +247,7 @@ internal class AndroidUpdates(private val activity: MainActivity) {
         info.signingInfo?.apkContentsSigners
     } else info.signatures).orEmpty().map { it.toCharsString() }.toSet()
 
-    private fun readText(uri: URI, limit: Int): String = fetch(uri) { input ->
+    private fun readText(uri: URI, limit: Int, metadata: Boolean = false): String = fetch(uri, metadata) { input ->
         val bytes = input.readNBytesCompat(limit + 1)
         if (bytes.size > limit) throw IOException()
         bytes.toString(Charsets.UTF_8)
@@ -261,9 +296,8 @@ internal class AndroidUpdates(private val activity: MainActivity) {
         return uri
     }
 
-    private fun <T> fetch(source: URI, read: (InputStream) -> T): T {
-        val metadata = source == latest
-        val hosts = if (metadata) setOf(latest.host.lowercase()) else assetHosts + source.host.lowercase()
+    private fun <T> fetch(source: URI, metadata: Boolean = false, read: (InputStream) -> T): T {
+        val hosts = if (metadata) setOf(source.host.lowercase()) else assetHosts + source.host.lowercase()
         var uri = source
         repeat(5) {
             val host = uri.host?.lowercase()
@@ -298,10 +332,9 @@ internal class AndroidUpdates(private val activity: MainActivity) {
 
     private companion object {
         val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "rpi-work-update") }
-        const val APK = "WorkrPi-android-arm64.apk"
+        val APK_NAMES = setOf("WorkrPi-android-arm64.apk", "rpi-work-android-arm64.apk")
         const val MAX_APK = 128L * 1024 * 1024
         val VERSION = Regex("(0|[1-9][0-9]{0,3})\\.(0|[1-9][0-9]?)\\.(0|[1-9][0-9]?)")
-        val CHECKSUM = Regex("([a-fA-F0-9]{64})[ \\t]+\\*?${Regex.escape(APK)}")
         fun versionRank(value: String): Int? = VERSION.matchEntire(value)?.destructured?.let { (major, minor, patch) ->
             major.toInt() * 10000 + minor.toInt() * 100 + patch.toInt()
         }

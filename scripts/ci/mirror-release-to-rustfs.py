@@ -231,13 +231,14 @@ def mirror(repo, tag, base, require_config):
             return
         local_copy = root / "latest-readback"
         name = android_apk_name(digests)
-        apk_key = f"{PREFIX}/latest/download/{name}"
-        subprocess.run([
-            *storage, "s3api", "copy-object", "--bucket", bucket, "--key", apk_key,
-            "--copy-source", f"{bucket}/{PREFIX}/download/{tag}/{name}", "--metadata-directive", "REPLACE",
-            "--content-type", content_type(name), "--cache-control", LATEST, "--metadata", f"sha256={digests[name]}",
-        ], env=env, check=True, stdout=subprocess.DEVNULL)
-        verify_public(files / name, apk_key, digests[name], LATEST, base, local_copy)
+        for alias in (APK, LEGACY_APK):
+            apk_key = f"{PREFIX}/latest/download/{alias}"
+            subprocess.run([
+                *storage, "s3api", "copy-object", "--bucket", bucket, "--key", apk_key,
+                "--copy-source", f"{bucket}/{PREFIX}/download/{tag}/{name}", "--metadata-directive", "REPLACE",
+                "--content-type", content_type(name), "--cache-control", LATEST, "--metadata", f"sha256={digests[name]}",
+            ], env=env, check=True, stdout=subprocess.DEVNULL)
+            verify_public(files / name, apk_key, digests[name], LATEST, base, local_copy)
         latest = root / "latest.json"
         latest.write_text(json.dumps(metadata, ensure_ascii=False) + "\n", encoding="utf-8")
         key = f"{PREFIX}/latest.json"

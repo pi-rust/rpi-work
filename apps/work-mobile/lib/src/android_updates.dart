@@ -32,6 +32,13 @@ class AndroidUpdates extends ChangeNotifier with WidgetsBindingObserver {
   bool _saving = false;
   bool? _supported;
   bool _automatic = false;
+  final Map<String, String> _sources = {};
+  static const _sourceLabels = {
+    'metadata': ('版本元数据', 'Release metadata'),
+    'releases': ('发布目录', 'Release directory'),
+    'cdn': ('国内镜像根地址', 'Domestic mirror base'),
+    'accelerator': ('GitHub 加速地址', 'GitHub accelerator'),
+  };
   String? _installed;
   String? _version;
   (String, String)? _feedback;
@@ -82,6 +89,13 @@ class AndroidUpdates extends ChangeNotifier with WidgetsBindingObserver {
       _supported = settings?['supported'] == true;
       _installed = settings?['version'] as String?;
       _automatic = settings?['automatic'] == true;
+      final sources = settings?['sources'];
+      if (sources is Map) {
+        for (final key in _sourceLabels.keys) {
+          final value = sources[key];
+          if (value is String) _sources[key] = value;
+        }
+      }
     } on PlatformException catch (error) {
       _feedback = _updateFeedback(error, (
         '无法读取更新设置，请重试。',
@@ -212,6 +226,68 @@ class AndroidUpdates extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _editSources(BuildContext context) async {
+    final draft = Map<String, String>.of(_sources);
+    final values = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(context.tr('更新地址', 'Update URLs')),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final entry in _sourceLabels.entries)
+                TextFormField(
+                  initialValue: draft[entry.key],
+                  keyboardType: TextInputType.url,
+                  autocorrect: false,
+                  decoration: InputDecoration(
+                    labelText: context.tr(entry.value.$1, entry.value.$2),
+                    hintText: context.tr(
+                      '留空使用默认地址',
+                      'Leave blank for the default',
+                    ),
+                  ),
+                  onChanged: (value) => draft[entry.key] = value,
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(context.tr('取消', 'Cancel')),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, {
+              for (final key in _sourceLabels.keys) key: draft[key]?.trim() ?? '',
+            }),
+            child: Text(context.tr('保存', 'Save')),
+          ),
+        ],
+      ),
+    );
+    if (values == null || _busy || _disposed) return;
+    _saving = true;
+    _feedback = null;
+    _refresh();
+    try {
+      await _channel.invokeMethod<void>('setSources', values);
+      _sources.addAll(values);
+      _phase = _UpdatePhase.idle;
+      _lastCheck = null;
+      _version = null;
+    } on PlatformException catch (error) {
+      _feedback = _updateFeedback(error, (
+        '无法保存更新地址。',
+        'Could not save update URLs.',
+      ));
+    } finally {
+      _saving = false;
+      _refresh();
+    }
+  }
+
   Future<void> showPanel(BuildContext context) {
     if (_supported == null) unawaited(_initialize());
     return showWorkPanel<void>(
@@ -244,6 +320,12 @@ class AndroidUpdates extends ChangeNotifier with WidgetsBindingObserver {
           ),
           value: _automatic,
           onChanged: _busy ? null : _setAutomatic,
+        ),
+      if (_supported == true)
+        ListTile(
+          title: Text(context.tr('更新地址', 'Update URLs')),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: _busy ? null : () => _editSources(context),
         ),
       if (_busy) const LinearProgressIndicator(),
       Padding(
