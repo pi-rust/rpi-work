@@ -117,6 +117,7 @@ fn native_attachments_keep_order_and_tool_ownership_without_serializing_payloads
         json!({"role":"assistant","entryId":"a","content":[
             {"type":"text","text":"before"},
             {"type":"video","data":"video-payload"},
+            {"type":"image","data":"inline-image-payload"},
             {"type":"toolCall","id":"call","name":"render"},
             {"type":"file","data":"file-payload"},
             {"type":"text","text":"after"},
@@ -141,7 +142,9 @@ fn native_attachments_keep_order_and_tool_ownership_without_serializing_payloads
         },
         Part::Message { text: before, .. },
         Part::Message {
-            attachments: video, ..
+            key: attachment_key,
+            attachments,
+            ..
         },
         Part::Activity { items, .. },
         Part::Message {
@@ -160,14 +163,17 @@ fn native_attachments_keep_order_and_tool_ownership_without_serializing_payloads
         panic!("expected one tool")
     };
     assert_eq!(block.result_message, Some(2));
-    for (refs, data) in [
-        (user, "user-payload"),
-        (video, "video-payload"),
-        (file, "file-payload"),
-        (&block.attachments, "tool-payload"),
+    assert_eq!(attachment_key, "text/a-text-1");
+    for (refs, payloads) in [
+        (user, &["user-payload"][..]),
+        (attachments, &["video-payload", "inline-image-payload"][..]),
+        (file, &["file-payload"][..]),
+        (&block.attachments, &["tool-payload"][..]),
     ] {
-        assert_eq!(refs.len(), 1);
-        assert_eq!(refs[0].get(&history).unwrap()["data"], data);
+        assert_eq!(refs.len(), payloads.len());
+        for (reference, payload) in refs.iter().zip(payloads.iter().copied()) {
+            assert_eq!(reference.get(&history).unwrap()["data"], payload);
+        }
     }
     assert_eq!(
         (before.as_str(), after.as_str(), rating_entry_id.as_deref()),

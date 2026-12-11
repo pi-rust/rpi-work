@@ -185,9 +185,6 @@ impl Shell {
                         .line_clamp(1)
                         .truncate()
                 }))
-                .when(matches!(action, FileButton::ProjectLocation), |button| {
-                    button.child(icon("arrow-up-right", 11.0, palette.info).flex_none())
-                })
                 .when(matches!(action, FileButton::ProjectIcon), |button| {
                     button
                         .w(px(24.0))

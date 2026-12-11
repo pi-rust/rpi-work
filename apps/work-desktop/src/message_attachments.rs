@@ -37,6 +37,8 @@ const MAX_FILE_BYTES: usize = 24 * 1024 * 1024;
 const MAX_TEXT_PREVIEW: usize = 32 * 1024;
 const PREVIEW_IMAGE_SIDE: u32 = 1280;
 const SWATCH_IMAGE_SIDE: u32 = 96;
+const ATTACHMENT_TILE_WIDTH: f32 = 208.0;
+const IMAGE_TILE_HEIGHT: f32 = 120.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -869,6 +871,7 @@ struct BlockCard {
     keyboard: bool,
     project: Option<Arc<Path>>,
     inline_text: bool,
+    tiled: bool,
     max_width: f32,
     fallback_name: Option<SharedString>,
     snapshot_label: Option<&'static str>,
@@ -949,7 +952,6 @@ impl RenderOnce for BlockCard {
                 url,
                 self.palette,
                 self.keyboard,
-                false,
             )
             .into_any_element();
         }
@@ -963,24 +965,35 @@ impl BlockCard {
         let dimensions = image.size(0);
         let max_height: f32 = 180.0;
         let aspect = dimensions.width.0 as f32 / dimensions.height.0 as f32;
-        let width = (max_height * aspect).min(self.max_width.min(360.0));
+        let (width, height) = if self.tiled {
+            (ATTACHMENT_TILE_WIDTH.min(self.max_width), IMAGE_TILE_HEIGHT)
+        } else {
+            let width = (max_height * aspect).min(self.max_width.min(360.0));
+            (width, max_height.min(width / aspect))
+        };
         let title = label.to_owned();
         let image = image.clone();
+        let palette = self.palette;
         PreviewLink {
-            button: div()
-                .id("attachment-image")
-                .w(px(width))
-                .max_w_full()
-                .rounded(px(8.0))
-                .overflow_hidden()
-                .cursor_pointer()
-                .focus(|image| image.shadow_md())
-                .child(
-                    img(image.clone())
-                        .w_full()
-                        .h(px(max_height.min(width / aspect)))
-                        .object_fit(ObjectFit::Contain),
-                ),
+            button: super::navigation::tooltip(
+                div()
+                    .id("attachment-image")
+                    .w(px(width))
+                    .max_w_full()
+                    .rounded(px(8.0))
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .focus(|image| image.shadow_md())
+                    .when(self.tiled, |tile| tile.bg(palette.subtle))
+                    .child(
+                        img(image.clone())
+                            .w_full()
+                            .h(px(height))
+                            .object_fit(ObjectFit::Contain),
+                    ),
+                label.to_owned(),
+                palette,
+            ),
             keyboard: self.keyboard,
             open: move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
                 shell.show_attachment(
@@ -994,9 +1007,7 @@ impl BlockCard {
     }
 
     fn card(&self, kind: Kind, label: &str, status: &str) -> Div {
-        card_frame(self.palette, false)
-            .w(px(360.0))
-            .child(card_title(kind, label, Some(status), self.palette))
+        file_tile(self.palette).child(card_title(kind, label, Some(status), self.palette))
     }
 
     fn project_card(&self, kind: Kind, label: &str, relative_path: &str) -> Div {
@@ -1007,7 +1018,7 @@ impl BlockCard {
         let relative_path = relative_path.to_owned();
         let system = system_preview_extension(label, "", kind).is_some();
         let title = label.to_owned();
-        div().min_w_0().child(PreviewLink {
+        file_tile(palette).child(PreviewLink {
             button: file_open_button("project-attachment", kind, label, palette, self.keyboard),
             keyboard: self.keyboard,
             open: move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
@@ -1141,19 +1152,32 @@ impl BlockCard {
                 })
                 .into_any_element()
         };
-        div()
-            .min_w_0()
-            .flex()
-            .flex_col()
+        let tile = file_tile(palette)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .min_w_0()
-                    .gap_2()
+                    .pr_1()
                     .child(preview)
                     .child(save),
             )
+            .when_some(file_status, |card, status| {
+                card.child(
+                    div()
+                        .px(px(10.0))
+                        .pb(px(8.0))
+                        .text_size(px(11.0))
+                        .text_color(palette.muted)
+                        .child(status),
+                )
+            });
+        div()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(tile)
             .when_some(text.filter(|_| self.inline_text), |card, text| {
                 let (body, truncated) = text_preview_excerpt(text);
                 card.child(
@@ -1183,16 +1207,6 @@ impl BlockCard {
                     )
                 })
             })
-            .when_some(file_status, |card, status| {
-                card.child(
-                    div()
-                        .px(px(10.0))
-                        .pb(px(8.0))
-                        .text_size(px(11.0))
-                        .text_color(palette.muted)
-                        .child(status),
-                )
-            })
     }
 }
 
@@ -1202,19 +1216,18 @@ fn has_extension(path: &Path, extension: &str) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
 }
 
-fn card_frame(palette: Palette, framed: bool) -> Div {
+fn file_tile(palette: Palette) -> Div {
     div()
+        .w(px(ATTACHMENT_TILE_WIDTH))
         .max_w_full()
         .min_w_0()
         .flex()
         .flex_col()
-        .when(framed, |card| {
-            card.border_1()
-                .border_color(palette.line)
-                .bg(palette.subtle)
-                .rounded(px(10.0))
-                .overflow_hidden()
-        })
+        .border_1()
+        .border_color(palette.line)
+        .bg(palette.subtle)
+        .rounded(px(8.0))
+        .overflow_hidden()
 }
 
 fn card_title(kind: Kind, label: &str, subtitle: Option<&str>, palette: Palette) -> Div {
@@ -1229,7 +1242,7 @@ fn card_title(kind: Kind, label: &str, subtitle: Option<&str>, palette: Palette)
         .child(
             div()
                 .flex_none()
-                .size(px(28.0))
+                .size(px(36.0))
                 .rounded(px(6.0))
                 .bg(accent.map_or(palette.hover, |accent| {
                     palette.subtle.blend(accent.opacity(0.14))
@@ -1237,7 +1250,7 @@ fn card_title(kind: Kind, label: &str, subtitle: Option<&str>, palette: Palette)
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon(kind.icon(), 15.0, accent.unwrap_or(palette.text))),
+                .child(icon(kind.icon(), 22.0, accent.unwrap_or(palette.text))),
         )
         .child(
             div()
@@ -1298,62 +1311,28 @@ fn file_open_button(
     palette: Palette,
     keyboard: bool,
 ) -> gpui::Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .min_w_0()
-        .items_center()
-        .gap_1()
-        .rounded(px(5.0))
-        .px(px(6.0))
-        .h(px(29.0))
-        .cursor_pointer()
-        .tab_index(0)
-        .tab_stop(keyboard)
-        .focus(move |file| file.bg(palette.hover))
-        .hover(move |file| file.bg(palette.hover))
-        .child(icon(kind.icon(), 14.0, palette.muted).flex_none())
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(px(13.0))
-                .text_color(palette.info)
-                .child(label.to_owned()),
-        )
-        .child(icon("arrow-up-right", 11.0, palette.info).flex_none())
+    super::navigation::tooltip(
+        div()
+            .id(id)
+            .flex_1()
+            .min_w_0()
+            .min_h(px(50.0))
+            .cursor_pointer()
+            .tab_index(0)
+            .tab_stop(keyboard)
+            .focus(move |file| file.bg(palette.hover))
+            .hover(move |file| file.bg(palette.hover))
+            .child(card_title(kind, label, None, palette)),
+        format!("{} · {label}", kind.open_label()),
+        palette,
+    )
 }
 
-fn link_card(
-    kind: Kind,
-    label: &str,
-    url: String,
-    palette: Palette,
-    keyboard: bool,
-    framed: bool,
-) -> Div {
-    if !framed {
-        return div().min_w_0().child(
-            file_open_button("attachment-open", kind, label, palette, keyboard)
-                .on_click(move |_, window, cx| Shell::open_message_link(&url, window, cx)),
-        );
-    }
-    let card = card_frame(palette, true)
-        .id("attachment-open")
-        .w(px(360.0))
-        .cursor_pointer()
-        .tab_index(0)
-        .tab_stop(keyboard)
-        .focus(move |card| card.border_color(palette.info))
-        .hover(move |card| card.bg(palette.hover))
-        .on_click(move |_, window, cx| Shell::open_message_link(&url, window, cx))
-        .child(
-            card_title(kind, label, Some(kind.label(label)), palette)
-                .child(icon("arrow-up-right", 13.0, palette.info).flex_none()),
-        );
-    div()
-        .min_w_0()
-        .child(super::navigation::tooltip(card, kind.open_label(), palette))
+fn link_card(kind: Kind, label: &str, url: String, palette: Palette, keyboard: bool) -> Div {
+    file_tile(palette).child(
+        file_open_button("attachment-open", kind, label, palette, keyboard)
+            .on_click(move |_, window, cx| Shell::open_message_link(&url, window, cx)),
+    )
 }
 
 /// Preserve ordinary links in prose and give standalone download links a card.
@@ -1372,7 +1351,6 @@ pub(super) fn markdown_link(children: &[Node], palette: Palette, keyboard: bool)
             url.clone(),
             palette,
             keyboard,
-            true,
         ));
     }
     let [
@@ -1400,7 +1378,7 @@ pub(super) fn markdown_link(children: &[Node], palette: Palette, keyboard: bool)
     if label.trim().is_empty() {
         return None;
     }
-    Some(link_card(kind, label, url.clone(), palette, keyboard, true))
+    Some(link_card(kind, label, url.clone(), palette, keyboard))
 }
 
 fn attachment_link_kind(filename: &str) -> Option<Kind> {
@@ -1508,11 +1486,13 @@ impl Shell {
     ) -> Div {
         let palette = self.palette;
         let (images, fallback_name, snapshot_label) = tool.unwrap_or_default();
+        let tiled = attachments.len() + images.len() > 1;
         let keyboard = self.navigation_keyboard_enabled() && self.overlay.is_none();
         let project = self.local_image_project();
         div()
             .flex()
-            .flex_col()
+            .flex_wrap()
+            .items_start()
             .gap(px(8.0))
             .min_w_0()
             .max_w(px(max_width))
@@ -1530,16 +1510,24 @@ impl Shell {
                     )
                     .enumerate()
                     .map(|(index, source)| {
+                        let inline_text = inline_read
+                            && source
+                                .value()
+                                .and_then(block_kind)
+                                .is_some_and(|kind| matches!(kind, Kind::File(_)))
+                            && source.text().is_some();
                         div()
                             .id(("attachment", index))
                             .max_w_full()
                             .min_w_0()
+                            .when(inline_text, |card| card.w_full())
                             .child(BlockCard {
                                 source,
                                 palette,
                                 keyboard,
                                 project: project.clone(),
-                                inline_text: inline_read,
+                                inline_text,
+                                tiled,
                                 max_width,
                                 fallback_name: fallback_name.clone(),
                                 snapshot_label,

@@ -531,7 +531,13 @@ impl Builder<'_> {
             }
             return;
         }
-        for (part, value) in content.as_array().into_iter().flatten().enumerate() {
+        let mut blocks = content
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .peekable();
+        while let Some((part, value)) = blocks.next() {
             match value.get("type").and_then(Value::as_str) {
                 Some("toolCall" | "tool_call" | "tool_use") => {
                     let Some(call) = value
@@ -607,20 +613,40 @@ impl Builder<'_> {
                 _ => {
                     let identity = format!("text/{id}-text-{part}");
                     let reading_key = durable.then(|| identity.clone());
-                    let attachments = if self.attachment.is_some_and(|claim| claim(value, role)) {
-                        vec![ContentRef {
+                    if let Some(claim) = self.attachment.filter(|claim| claim(value, role)) {
+                        let mut attachments = vec![ContentRef {
                             message: index,
                             block: Some(part),
-                        }]
+                        }];
+                        while let Some((part, _)) = blocks.next_if(|(_, value)| {
+                            !matches!(
+                                value["type"].as_str(),
+                                Some("toolCall" | "tool_call" | "tool_use" | "thinking")
+                            ) && claim(value, role)
+                        }) {
+                            attachments.push(ContentRef {
+                                message: index,
+                                block: Some(part),
+                            });
+                        }
+                        self.text(
+                            identity,
+                            reading_key,
+                            fork_entry,
+                            role,
+                            String::new(),
+                            attachments,
+                        );
                     } else {
-                        Vec::new()
-                    };
-                    let text = if attachments.is_empty() {
-                        content_text(value)
-                    } else {
-                        String::new()
-                    };
-                    self.text(identity, reading_key, fork_entry, role, text, attachments);
+                        self.text(
+                            identity,
+                            reading_key,
+                            fork_entry,
+                            role,
+                            content_text(value),
+                            Vec::new(),
+                        );
+                    }
                 }
             }
         }

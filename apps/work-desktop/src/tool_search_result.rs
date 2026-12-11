@@ -6,7 +6,6 @@ use work_viewmodel::conversation::markdown::safe_href;
 
 use super::{Shell, ToolOutput};
 use crate::shell::{
-    icon,
     rich_text::CODE_FONT,
     tool_files::{FileButton, FileLocation, parse_grep_line},
 };
@@ -268,7 +267,6 @@ pub(super) fn render(shell: &Shell, output: ToolOutput<'_>, cx: &Context<Shell>)
                         .line_clamp(1)
                         .truncate(),
                 )
-                .child(icon("arrow-up-right", 12.0, palette.info))
                 .into_any_element()
         } else {
             div()
