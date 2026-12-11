@@ -15,7 +15,8 @@ from urllib.parse import urlsplit
 
 CREDENTIALS = ("RPI_RUSTFS_ENDPOINT", "RPI_RUSTFS_BUCKET", "RPI_RUSTFS_ACCESS_KEY", "RPI_RUSTFS_SECRET_KEY")
 APK = "rpi-work-android-arm64.apk"
-REQUIRED_ASSETS = {"gpui-update.json", "gpui-update.json.sig", APK, f"{APK}.sha256"}
+DESKTOP_MANIFESTS = ("workrpi-update.json", "gpui-update.json")
+REQUIRED_ASSETS = {APK, f"{APK}.sha256"}
 PREFIX = "rpi-work/releases"
 IMMUTABLE = "public,max-age=31536000,immutable"
 LATEST = "public,max-age=60,s-maxage=60,must-revalidate"
@@ -38,6 +39,15 @@ def run_json(*command):
     return json.loads(subprocess.check_output(command))
 
 
+def desktop_manifest_name(assets):
+    for name in DESKTOP_MANIFESTS:
+        if name in assets:
+            if f"{name}.sig" not in assets:
+                raise ValueError(f"Release is missing the signature for {name}")
+            return name
+    raise ValueError("Release is missing the desktop update manifest")
+
+
 def release_metadata(repo, tag):
     release = run_json("gh", "api", f"repos/{repo}/releases/tags/{tag}")
     if release["tag_name"] != tag or release["draft"] or release["prerelease"]:
@@ -51,7 +61,8 @@ def release_metadata(repo, tag):
             raise ValueError("Release has an invalid or unverified asset")
         assets[name] = {key: asset[key] for key in ("name", "size", "state", "digest")}
     if not REQUIRED_ASSETS <= assets.keys():
-        raise ValueError("Release is missing the desktop update manifest or Android APK/checksum")
+        raise ValueError("Release is missing the Android APK or checksum")
+    desktop_manifest_name(assets)
     metadata = {key: release[key] for key in ("tag_name", "draft", "prerelease", "body")}
     metadata["assets"] = list(assets.values())
     return metadata
@@ -63,7 +74,7 @@ def check_assets(metadata, directory):
         path = directory / name
         if path.stat().st_size != asset["size"] or f"sha256:{sha256(path)}" != asset["digest"]:
             raise ValueError(f"GitHub Release asset does not match its published digest: {name}")
-    manifest = json.loads((directory / "gpui-update.json").read_bytes())
+    manifest = json.loads((directory / desktop_manifest_name(assets)).read_bytes())
     if manifest["schema"] != 1 or f"v{manifest['version']}" != metadata["tag_name"] or not manifest["artifacts"]:
         raise ValueError("Desktop update manifest does not describe this release")
     archives = [APK, *(name for name in assets if name.startswith(("WorkrPi-", "rpi-work-cli-"))

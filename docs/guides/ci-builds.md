@@ -11,13 +11,13 @@
 | Windows x64 | `x86_64-pc-windows-msvc` | `windows-2022` | `WorkrPi-windows-x64` |
 | Windows ARM64 | `aarch64-pc-windows-msvc` | `windows-11-arm` | `WorkrPi-windows-arm64` |
 
-GitHub Release 提供上表所列的六个单平台桌面包。包名与制品名一致，macOS 和 Windows 使用 `.zip`，Linux 使用 `.tar.gz`。macOS 解包后打开 `WorkrPi.app`，Windows 运行 `WorkrPi.exe`，Linux 运行 `WorkrPi`。应用自动更新使用 `rpi-work-*` 兼容包和签名清单。CLI 压缩包沿用 `rpi-work-cli-*`，解压后运行 `rpi-work`。
+每个平台和架构发布一个 `WorkrPi-<平台>-<架构>` 桌面包，供手动安装和自动更新共用。macOS 和 Windows 使用 `.zip`，Linux 使用 `.tar.gz`。macOS 解包后打开 `WorkrPi.app`，Windows 运行 `WorkrPi.exe`，Linux 运行 `WorkrPi`。CLI 单独发布 `rpi-work-cli-*`，解压后运行 `rpi-work`。 [旧版升级说明](automatic-updates.md#桌面端)
 
-运行页面的 **Artifacts** 也提供对应平台的 `WorkrPi-<平台>-<架构>` 桌面包，保留 14 天并附带 SHA-256 校验文件。打包步骤解包核对可执行文件架构、应用名称和图标。 [GitHub Actions](https://github.com/pi-rust/rpi-work/actions/workflows/build.yml) · [本机编译说明](../../apps/work-desktop/README.md#构建与平台)
+普通分支推送和 PR 执行测试、构建与桌面打包验证。需要下载安装包验收时，在 **GPUI desktop and Rust checks** 手动点击 **Run workflow**，成品在运行页面的 **Artifacts** 保留 14 天。标签构建的临时产物保留 3 天，正式下载统一从 Release 获取。 [GitHub Actions](https://github.com/pi-rust/rpi-work/actions/workflows/build.yml) · [本机编译说明](../../apps/work-desktop/README.md#构建与平台)
 
 ## Flutter Android APK
 
-`Flutter Android / arm64` 使用 Flutter 3.50.1、JDK 21、Android SDK 36 和 NDK 28.2.13676358 构建 ARM64 APK。分支、PR 和手动运行可从 **Artifacts → rpi-work-android-arm64** 下载临时签名的 `rpi-work-android-arm64-dev.apk`。版本标签使用仓库现有的 `ANDROID_KEYSTORE_BASE64` 和 `ANDROID_KEYSTORE_PASSWORD` 签名，并校验签名、应用 ID 和 ABI。安装过临时签名版的设备需要先卸载临时版，才能安装固定签名的正式 APK。
+`Flutter Android / arm64` 使用 Flutter 3.50.1、JDK 21、Android SDK 36 和 NDK 28.2.13676358 构建 ARM64 APK。手动运行分支构建后，可从 **Artifacts → rpi-work-android-arm64** 下载临时签名的 `rpi-work-android-arm64-dev.apk`。版本标签使用仓库现有的 `ANDROID_KEYSTORE_BASE64` 和 `ANDROID_KEYSTORE_PASSWORD` 签名，并校验签名、应用 ID 和 ABI。安装过临时签名版的设备需要先卸载临时版，才能安装固定签名的正式 APK。
 
 Android 客户端可在配对页右上角或「工作台设置 → 应用更新」手动检查。开启「自动更新」后，应用在启动和前台使用期间检查并下载新版。默认读取此仓库的最新正式 Release，也可在构建时选择 CDN。更新要求同时发布 `rpi-work-android-arm64.apk` 和对应的 `.sha256`。客户端会校验 SHA-256、包名、版本和签名，最终由用户在 Android 系统安装界面确认。
 
@@ -29,7 +29,7 @@ Android 客户端可在配对页右上角或「工作台设置 → 应用更新�
 
 1. 更新 `apps/work-desktop/Cargo.toml`、同目录的 `Cargo.lock` 和发布说明。 [发布说明](../../apps/work-desktop/RELEASE.md)
 2. 在提交上创建并推送匹配的 `v<版本>` 标签。Android 构建从标签读取版本名，并按 `major × 1000000 + minor × 10000 + patch × 100 + 1` 生成递增的基础版本号，其中次版本和修订版本各支持两位数字。Flutter 为 ARM64 APK 追加固定的 `2000` 偏移。
-3. 六个桌面平台、Flutter Android 和共享 Rust 检查通过后，发布任务复验 SHA-256，再将单平台桌面包、自动更新附件、CLI 压缩包、`rpi-work-android-arm64.apk` 和校验文件上传到草稿 Release。附件核对通过后公开发布。APK 可在 Release 的 **Assets** 下直接下载。 [GitHub Releases](https://github.com/pi-rust/rpi-work/releases/latest)
+3. 六个桌面平台、Flutter Android 和共享 Rust 检查通过后，发布任务复验 SHA-256，再上传 6 个桌面包、6 个 CLI 包和 1 个 Android APK，各附一个校验文件，再加上 `workrpi-update.json` 和 `workrpi-update.json.sig`，共 28 个附件。附件核对通过后公开发布。APK 可在 Release 的 **Assets** 下直接下载。 [GitHub Releases](https://github.com/pi-rust/rpi-work/releases/latest)
 
 ## RustFS CDN 镜像
 

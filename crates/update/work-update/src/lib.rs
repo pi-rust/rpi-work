@@ -211,7 +211,7 @@ pub async fn check(current: &str) -> Result<Option<Release>, String> {
     let Some(metadata) = latest_metadata(&client, None).await? else {
         return Ok(None);
     };
-    if has_asset(&metadata, GPUI_MANIFEST) && !has_asset(&metadata, "update.json") {
+    if desktop_manifest_name(&metadata).is_some() && !has_asset(&metadata, "update.json") {
         return Ok(None);
     }
     let tag = metadata["tag_name"].as_str().ok_or("发布信息缺少版本")?;
@@ -253,7 +253,14 @@ pub async fn check(current: &str) -> Result<Option<Release>, String> {
     }
 }
 
-const GPUI_MANIFEST: &str = "gpui-update.json";
+const DESKTOP_MANIFEST: &str = "workrpi-update.json";
+const LEGACY_DESKTOP_MANIFEST: &str = "gpui-update.json";
+
+fn desktop_manifest_name(metadata: &serde_json::Value) -> Option<&'static str> {
+    [DESKTOP_MANIFEST, LEGACY_DESKTOP_MANIFEST]
+        .into_iter()
+        .find(|name| has_asset(metadata, name))
+}
 
 fn has_asset(metadata: &serde_json::Value, name: &str) -> bool {
     metadata["assets"].as_array().is_some_and(|assets| {
@@ -323,6 +330,21 @@ pub mod native;
 mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
+
+    #[test]
+    fn finds_desktop_manifest_in_current_and_historical_release_metadata() {
+        let metadata = |names: &[&str]| serde_json::json!({"assets": names.iter().map(|name| serde_json::json!({"name": name})).collect::<Vec<_>>()});
+        assert_eq!(
+            desktop_manifest_name(&metadata(&[LEGACY_DESKTOP_MANIFEST])),
+            Some(LEGACY_DESKTOP_MANIFEST)
+        );
+        assert_eq!(
+            desktop_manifest_name(&metadata(&[LEGACY_DESKTOP_MANIFEST, DESKTOP_MANIFEST])),
+            Some(DESKTOP_MANIFEST)
+        );
+        assert_eq!(desktop_manifest_name(&metadata(&["update.json"])), None);
+    }
+
     fn signed() -> (Vec<u8>, String, String) {
         let key = SigningKey::from_bytes(&[42; 32]);
         let manifest = serde_json::json!({"schema":1,"version":"0.2.0","notes":"test","artifacts":{

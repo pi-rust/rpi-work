@@ -2,7 +2,7 @@
 
 use super::{cache_dir, copy_limited, fetch_archive, safe_path, sha256, verify_download};
 use crate::{
-    GPUI_MANIFEST, Manifest, Release, Url, has_asset, http_client_builder, latest_metadata,
+    Manifest, Release, Url, desktop_manifest_name, http_client_builder, latest_metadata,
     release_asset, release_page, signed_manifest,
 };
 use fs2::FileExt;
@@ -64,7 +64,7 @@ struct InstallPlan {
     arguments: Vec<String>,
 }
 
-fn expected_package(target: &str) -> Option<&'static str> {
+fn legacy_package(target: &str) -> Option<&'static str> {
     Some(match target {
         "x86_64-pc-windows-msvc" => "rpi-work-windows-x64.zip",
         "aarch64-pc-windows-msvc" => "rpi-work-windows-arm64.zip",
@@ -76,12 +76,20 @@ fn expected_package(target: &str) -> Option<&'static str> {
     })
 }
 
-fn branded_mac_package(target: &str) -> Option<&'static str> {
-    match target {
-        "x86_64-apple-darwin" => Some("WorkrPi-macos-x64.zip"),
-        "aarch64-apple-darwin" => Some("WorkrPi-macos-arm64.zip"),
-        _ => None,
-    }
+fn standard_package(target: &str) -> Option<&'static str> {
+    Some(match target {
+        "x86_64-pc-windows-msvc" => "WorkrPi-windows-x64.zip",
+        "aarch64-pc-windows-msvc" => "WorkrPi-windows-arm64.zip",
+        "x86_64-apple-darwin" => "WorkrPi-macos-x64.zip",
+        "aarch64-apple-darwin" => "WorkrPi-macos-arm64.zip",
+        "x86_64-unknown-linux-gnu" => "WorkrPi-linux-x64.tar.gz",
+        "aarch64-unknown-linux-gnu" => "WorkrPi-linux-arm64.tar.gz",
+        _ => return None,
+    })
+}
+
+fn valid_package(target: &str, name: &str) -> bool {
+    [standard_package(target), legacy_package(target)].contains(&Some(name))
 }
 
 fn mac_bundle_files(binary: &'static str) -> impl Iterator<Item = &'static str> {
@@ -104,26 +112,27 @@ fn select(manifest: Manifest, current: &str, target: &str) -> Result<Option<Rele
     {
         return Ok(None);
     }
-    let (key, expected) = if let Some(name) = branded_mac_package(target)
-        && manifest
-            .artifacts
-            .contains_key(&format!("{target}-workrpi"))
-    {
-        (format!("{target}-workrpi"), name)
+    let standard = standard_package(target).ok_or("当前平台不支持自动更新")?;
+    let branded_mac = target
+        .ends_with("-apple-darwin")
+        .then(|| manifest.artifacts.get(&format!("{target}-workrpi")))
+        .flatten();
+    let artifact = if let Some(artifact) = branded_mac {
+        if artifact.name != standard {
+            return Err("更新包与当前平台不匹配".into());
+        }
+        artifact
     } else {
-        (
-            target.to_owned(),
-            expected_package(target).ok_or("当前平台不支持自动更新")?,
-        )
-    };
-    let artifact = manifest
-        .artifacts
-        .get(&key)
-        .cloned()
-        .ok_or("签名清单缺少当前平台的更新包")?;
-    if artifact.name != expected {
-        return Err("更新包与当前平台不匹配".into());
+        let artifact = manifest
+            .artifacts
+            .get(target)
+            .ok_or("签名清单缺少当前平台的更新包")?;
+        if !valid_package(target, &artifact.name) {
+            return Err("更新包与当前平台不匹配".into());
+        }
+        artifact
     }
+    .clone();
     Ok(Some(Release {
         manifest,
         target: target.into(),
@@ -158,16 +167,15 @@ pub async fn check(current: &str, network: &NetworkSettings) -> Result<Option<Re
     let Some(metadata) = latest_metadata(&client, mirror.as_ref()).await? else {
         return Ok(None);
     };
-    if !has_asset(&metadata, GPUI_MANIFEST)
-        || metadata["draft"] == true
-        || metadata["prerelease"] == true
-    {
+    let manifest_name = desktop_manifest_name(&metadata)
+        .filter(|_| metadata["draft"] != true && metadata["prerelease"] != true);
+    let Some(manifest_name) = manifest_name else {
         return if mirror.is_some() {
             Err("CDN 未提供可用的桌面稳定版更新清单".into())
         } else {
             Ok(None)
         };
-    }
+    };
     let version = metadata["tag_name"]
         .as_str()
         .and_then(|tag| tag.strip_prefix('v'))
@@ -183,7 +191,7 @@ pub async fn check(current: &str, network: &NetworkSettings) -> Result<Option<Re
         &client,
         release_base(network)?,
         version,
-        GPUI_MANIFEST,
+        manifest_name,
         Some(network),
     )
     .await?;
@@ -195,12 +203,7 @@ pub async fn download(
     network: &NetworkSettings,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<Prepared, String> {
-    if release.target != crate::target()
-        || ![
-            expected_package(&release.target),
-            branded_mac_package(&release.target),
-        ]
-        .contains(&Some(release.artifact.name.as_str()))
+    if release.target != crate::target() || !valid_package(&release.target, &release.artifact.name)
     {
         return Err("更新包与当前平台不匹配".into());
     }
@@ -378,16 +381,19 @@ pub fn start_install(prepared: &Prepared, arguments: Vec<String>) -> Result<(), 
 fn extract(archive: &Path, staging: &Path, target: &str) -> Result<PathBuf, String> {
     let mac = target.ends_with("apple-darwin");
     let linux = target.ends_with("unknown-linux-gnu");
+    let staged_binary = if linux { "work-gpui" } else { "work-gpui.exe" };
     let source = fs::File::open(archive).map_err(|error| error.to_string())?;
     if linux {
         let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(source));
         for entry in tar.entries().map_err(|error| error.to_string())? {
             let mut entry = entry.map_err(|error| error.to_string())?;
             let path = entry.path().map_err(|error| error.to_string())?;
-            if path.as_ref() != Path::new("work-gpui") || !entry.header().entry_type().is_file() {
+            if (path.as_ref() != Path::new(staged_binary) && path.as_ref() != Path::new("WorkrPi"))
+                || !entry.header().entry_type().is_file()
+            {
                 return Err("Linux 更新包包含非预期文件".into());
             }
-            copy_limited(&mut entry, &staging.join("work-gpui"))?;
+            copy_limited(&mut entry, &staging.join(staged_binary))?;
         }
     } else {
         let mut zip = zip::ZipArchive::new(source).map_err(|error| error.to_string())?;
@@ -412,12 +418,16 @@ fn extract(archive: &Path, staging: &Path, target: &str) -> Result<PathBuf, Stri
                         })
                     })
             } else {
-                path == Path::new("work-gpui.exe")
+                path == Path::new(staged_binary) || path == Path::new("WorkrPi.exe")
             };
             if !expected {
                 return Err("更新包包含非预期文件".into());
             }
-            let file = staging.join(path);
+            let file = if mac {
+                staging.join(path)
+            } else {
+                staging.join(staged_binary)
+            };
             fs::create_dir_all(file.parent().ok_or("更新文件路径无效")?)
                 .map_err(|error| error.to_string())?;
             copy_limited(&mut entry, &file)?;
@@ -428,7 +438,7 @@ fn extract(archive: &Path, staging: &Path, target: &str) -> Result<PathBuf, Stri
         let complete = mac_bundle_files(binary).all(|file| bundle.join(file).is_file());
         (bundle, complete)
     } else {
-        let staged = staging.join(if linux { "work-gpui" } else { "work-gpui.exe" });
+        let staged = staging.join(staged_binary);
         let complete = staged.is_file();
         (staged, complete)
     };
@@ -643,10 +653,10 @@ mod tests {
             release_asset(
                 release_base(&settings).unwrap(),
                 "1.2.3",
-                "gpui-update.json"
+                crate::DESKTOP_MANIFEST
             )
             .as_str(),
-            "https://cdn.example.test/releases/download/v1.2.3/gpui-update.json"
+            "https://cdn.example.test/releases/download/v1.2.3/workrpi-update.json"
         );
     }
 
@@ -745,6 +755,57 @@ mod tests {
         );
     }
 
+    #[test]
+    fn selects_standard_windows_and_linux_packages() {
+        for (target, name, wrong) in [
+            (
+                "x86_64-pc-windows-msvc",
+                "WorkrPi-windows-x64.zip",
+                "WorkrPi-windows-arm64.zip",
+            ),
+            (
+                "aarch64-pc-windows-msvc",
+                "WorkrPi-windows-arm64.zip",
+                "WorkrPi-windows-x64.zip",
+            ),
+            (
+                "x86_64-unknown-linux-gnu",
+                "WorkrPi-linux-x64.tar.gz",
+                "WorkrPi-linux-arm64.tar.gz",
+            ),
+            (
+                "aarch64-unknown-linux-gnu",
+                "WorkrPi-linux-arm64.tar.gz",
+                "WorkrPi-linux-x64.tar.gz",
+            ),
+        ] {
+            let mut manifest = Manifest {
+                schema: 1,
+                version: "1.2.3".into(),
+                notes: String::new(),
+                artifacts: [(
+                    target.into(),
+                    Artifact {
+                        name: name.into(),
+                        size: 128,
+                        sha256: "a".repeat(64),
+                    },
+                )]
+                .into(),
+            };
+            assert_eq!(
+                select(manifest.clone(), "1.2.2", target)
+                    .unwrap()
+                    .unwrap()
+                    .artifact
+                    .name,
+                name
+            );
+            manifest.artifacts.get_mut(target).unwrap().name = wrong.into();
+            assert!(select(manifest, "1.2.2", target).is_err());
+        }
+    }
+
     fn zip_fixture(path: &Path, files: &[&str]) {
         let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
         for file in files {
@@ -759,13 +820,18 @@ mod tests {
     fn extracts_all_three_release_layouts_and_rejects_incomplete_bundles() {
         let root = tempfile::tempdir().unwrap();
         let archive = root.path().join("fixture");
-        let windows = root.path().join("windows");
+        for name in ["work-gpui.exe", "WorkrPi.exe"] {
+            let windows = tempfile::tempdir_in(root.path()).unwrap();
+            zip_fixture(&archive, &[name]);
+            assert_eq!(
+                extract(&archive, windows.path(), "aarch64-pc-windows-msvc").unwrap(),
+                windows.path().join("work-gpui.exe")
+            );
+        }
+        let windows = root.path().join("mixed-windows");
         fs::create_dir(&windows).unwrap();
-        zip_fixture(&archive, &["work-gpui.exe"]);
-        assert_eq!(
-            extract(&archive, &windows, "aarch64-pc-windows-msvc").unwrap(),
-            windows.join("work-gpui.exe")
-        );
+        zip_fixture(&archive, &["work-gpui.exe", "WorkrPi.exe"]);
+        assert!(extract(&archive, &windows, "aarch64-pc-windows-msvc").is_err());
 
         let files: Vec<_> = mac_bundle_files(MAC_BINARY)
             .map(|file| format!("{MAC_APP}/{file}"))
@@ -810,24 +876,25 @@ mod tests {
         zip_fixture(&archive, &["../work-gpui.exe"]);
         assert!(extract(&archive, &windows, "x86_64-pc-windows-msvc").is_err());
 
-        let bytes = b"fixture";
-        let gzip = flate2::write::GzEncoder::new(
-            fs::File::create(&archive).unwrap(),
-            flate2::Compression::fast(),
-        );
-        let mut tar = tar::Builder::new(gzip);
-        let mut header = tar::Header::new_gnu();
-        header.set_mode(0o755);
-        header.set_size(bytes.len() as u64);
-        tar.append_data(&mut header, "work-gpui", bytes.as_slice())
-            .unwrap();
-        tar.into_inner().unwrap().finish().unwrap();
-        let linux = root.path().join("linux");
-        fs::create_dir(&linux).unwrap();
-        assert_eq!(
-            extract(&archive, &linux, "x86_64-unknown-linux-gnu").unwrap(),
-            linux.join("work-gpui")
-        );
+        for name in ["work-gpui", "WorkrPi"] {
+            let bytes = b"fixture";
+            let gzip = flate2::write::GzEncoder::new(
+                fs::File::create(&archive).unwrap(),
+                flate2::Compression::fast(),
+            );
+            let mut tar = tar::Builder::new(gzip);
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(0o755);
+            header.set_size(bytes.len() as u64);
+            tar.append_data(&mut header, name, bytes.as_slice())
+                .unwrap();
+            tar.into_inner().unwrap().finish().unwrap();
+            let linux = tempfile::tempdir_in(root.path()).unwrap();
+            assert_eq!(
+                extract(&archive, linux.path(), "x86_64-unknown-linux-gnu").unwrap(),
+                linux.path().join("work-gpui")
+            );
+        }
     }
 
     #[test]

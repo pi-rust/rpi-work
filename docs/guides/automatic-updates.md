@@ -4,7 +4,9 @@
 
 ## 桌面端
 
-桌面客户端从配置的更新源读取 `gpui-update.json` 和 `gpui-update.json.sig`，用内置公钥验证 Ed25519 签名，再按系统和架构下载更新包并校验 SHA-256。原地更新沿用当前安装的应用包或可执行文件名称。手动安装时下载与系统和架构匹配的 `WorkrPi-<平台>-<架构>` 桌面包，解压后打开应用。
+桌面客户端从配置的更新源读取 `workrpi-update.json` 和 `workrpi-update.json.sig`，用内置公钥验证 Ed25519 签名，再按系统和架构下载 `WorkrPi-<平台>-<架构>` 桌面包并校验 SHA-256。手动安装使用同一份桌面包。原地更新沿用当前安装的应用包或可执行文件名称。新版客户端也能读取历史发布的签名清单。
+
+切换清单名后，macOS、Windows 和 Linux 上的 `v0.1.56` 及更早版本都需要手动更新一次。退出旧程序，下载对应的桌面包，解压并打开。新版会继续读取已有设置和会话，并支持后续自动更新。 [下载桌面包](https://github.com/pi-rust/rpi-work/releases/latest)
 
 ## Flutter Android
 

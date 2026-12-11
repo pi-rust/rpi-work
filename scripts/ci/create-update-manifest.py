@@ -11,16 +11,34 @@ import subprocess
 import tempfile
 import tomllib
 
-GPUI_ARTIFACTS = {
-    "x86_64-pc-windows-msvc": "rpi-work-windows-x64.zip",
-    "aarch64-pc-windows-msvc": "rpi-work-windows-arm64.zip",
-    "x86_64-apple-darwin": "rpi-work-macos-x64.zip",
-    "aarch64-apple-darwin": "rpi-work-macos-arm64.zip",
-    "x86_64-apple-darwin-workrpi": "WorkrPi-macos-x64.zip",
-    "aarch64-apple-darwin-workrpi": "WorkrPi-macos-arm64.zip",
-    "x86_64-unknown-linux-gnu": "rpi-work-linux-x64.tar.gz",
-    "aarch64-unknown-linux-gnu": "rpi-work-linux-arm64.tar.gz",
+PLATFORMS = {
+    "x86_64-pc-windows-msvc": ("windows-x64", "zip", "zip"),
+    "aarch64-pc-windows-msvc": ("windows-arm64", "zip", "zip"),
+    # The macOS updater in v0.1.56 already reads the branded keys.
+    "x86_64-apple-darwin-workrpi": ("macos-x64", "zip", "tar.gz"),
+    "aarch64-apple-darwin-workrpi": ("macos-arm64", "zip", "tar.gz"),
+    "x86_64-unknown-linux-gnu": ("linux-x64", "tar.gz", "tar.gz"),
+    "aarch64-unknown-linux-gnu": ("linux-arm64", "tar.gz", "tar.gz"),
 }
+
+
+def collect(root: Path, output: Path, name: str) -> dict:
+    matches = list(root.rglob(name))
+    if len(matches) != 1:
+        raise ValueError(f"Expected exactly one {name}, found {len(matches)}")
+    source = matches[0]
+    size = source.stat().st_size
+    if not 0 < size <= 256 * 1024 * 1024:
+        raise ValueError(f"Invalid package size: {name}")
+    with source.open("rb") as package:
+        digest = hashlib.file_digest(package, "sha256").hexdigest()
+    checksum = source.with_name(name + ".sha256")
+    verified = f"{digest}  {name}\n".encode("ascii")
+    if checksum.read_bytes() not in (verified, verified[:-1], verified.replace(b"\n", b"\r\n")):
+        raise ValueError(f"Checksum mismatch: {name}")
+    shutil.copyfile(source, output / name)
+    (output / checksum.name).write_bytes(verified)
+    return {"name": name, "size": size, "sha256": digest}
 
 
 def create(root: Path, tag: str, notes: str, key_pem: str, output: Path) -> dict:
@@ -32,25 +50,15 @@ def create(root: Path, tag: str, notes: str, key_pem: str, output: Path) -> dict
         raise ValueError("GPUI updates require a stable version")
 
     output.mkdir(parents=True, exist_ok=True)
+    if any(output.iterdir()):
+        raise ValueError("Release upload directory must be empty")
     artifacts = {}
-    for target, name in GPUI_ARTIFACTS.items():
-        matches = list(root.rglob(name))
-        if len(matches) != 1:
-            raise ValueError(f"Expected exactly one {name}, found {len(matches)}")
-        source = matches[0]
-        size = source.stat().st_size
-        if not 0 < size <= 256 * 1024 * 1024:
-            raise ValueError(f"Invalid package size: {name}")
-        with source.open("rb") as package:
-            digest = hashlib.file_digest(package, "sha256").hexdigest()
-        checksum = source.with_name(name + ".sha256").read_text()
-        if checksum.rstrip("\n") != f"{digest}  {name}":
-            raise ValueError(f"Checksum mismatch: {name}")
-        artifacts[target] = {"name": name, "size": size, "sha256": digest}
-        shutil.copyfile(source, output / name)
-        (output / (name + ".sha256")).write_text(f"{digest}  {name}\n", encoding="ascii")
+    for target, (platform, desktop_ext, cli_ext) in PLATFORMS.items():
+        artifacts[target] = collect(root, output, f"WorkrPi-{platform}.{desktop_ext}")
+        collect(root, output, f"rpi-work-cli-{platform}.{cli_ext}")
+    collect(root, output, "rpi-work-android-arm64.apk")
     manifest = {"schema": 1, "version": version, "notes": notes, "artifacts": artifacts}
-    manifest_name = "gpui-update.json"
+    manifest_name = "workrpi-update.json"
     document = output / manifest_name
     encoded = (json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode()
     if len(encoded) > 256 * 1024:

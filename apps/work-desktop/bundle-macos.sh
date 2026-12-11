@@ -2,18 +2,14 @@
 set -euo pipefail
 
 usage() {
-    printf 'Usage: bash %s /path/to/work-desktop ["/path/to/WorkrPi.app" [--legacy-update]]\n' "$0" >&2
+    printf 'Usage: bash %s /path/to/work-desktop ["/path/to/WorkrPi.app"]\n' "$0" >&2
     exit 2
 }
 
-[[ $# -ge 1 && $# -le 3 && $(uname -s) == Darwin ]] || usage
+[[ $# -ge 1 && $# -le 2 && $(uname -s) == Darwin ]] || usage
 binary=$1
 output=${2-'dist/WorkrPi.app'}
-case ${3-} in
-    '') executable=WorkrPi ;;
-    --legacy-update) executable=work-gpui ;;
-    *) usage ;;
-esac
+executable=WorkrPi
 [[ -f "$binary" && -x "$binary" && "$output" == *.app ]] || usage
 if [[ -e "$output" || -L "$output" ]]; then
     printf 'Destination already exists: %s\n' "$output" >&2
