@@ -29,7 +29,7 @@ pub(super) struct DocumentId {
 pub(super) type Documents = HashMap<DocumentId, Document>;
 
 pub(super) struct Document {
-    input: Entity<InputState>,
+    pub(super) input: Entity<InputState>,
     _subscription: Subscription,
     sequence: u64,
     language: &'static str,
@@ -52,6 +52,8 @@ struct SourceMenu {
 
 struct Outline {
     entries: Option<Vec<symbols::Symbol>>,
+    query: Entity<InputState>,
+    _query_events: Subscription,
     _load: Task<()>,
 }
 
@@ -196,6 +198,7 @@ impl Shell {
         cx.on_next_frame(window, move |shell, window, cx| {
             if shell.files.sequence != sequence
                 || !(shell.desktop_inspector_open()
+                    || shell.inspector_fullscreen
                     || shell.overlay == Some(super::Overlay::Inspector))
             {
                 return;
@@ -337,7 +340,16 @@ impl Shell {
         cx.notify();
     }
 
-    fn toggle_source_outline(&mut self, id: &DocumentId, cx: &mut Context<Self>) {
+    fn toggle_source_outline(
+        &mut self,
+        id: &DocumentId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let placeholder = self.tr(
+            "按名称查找函数或变量",
+            "Find functions or variables by name",
+        );
         let Some(document) = self.files.documents.get_mut(id) else {
             return;
         };
@@ -348,8 +360,13 @@ impl Shell {
             let work = cx
                 .background_executor()
                 .spawn(async move { symbols::definitions(language, &text) });
+            let query = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+            let query_events = cx.subscribe(&query, |_, _, _: &InputEvent, cx| cx.notify());
+            query.update(cx, |input, cx| input.focus(window, cx));
             document.outline = Some(Outline {
                 entries: None,
+                query,
+                _query_events: query_events,
                 _load: cx.spawn(async move |this, cx| {
                     let entries = work.await;
                     let _ = this.update(cx, |shell, cx| {
@@ -457,10 +474,10 @@ impl Shell {
                                 .when(document.outline.is_some(), |button| {
                                     button.bg(palette.hover)
                                 })
-                                .on_click(cx.listener(move |shell, _, _, cx| {
-                                    shell.toggle_source_outline(&outline_id, cx)
+                                .on_click(cx.listener(move |shell, _, window, cx| {
+                                    shell.toggle_source_outline(&outline_id, window, cx)
                                 })),
-                            self.tr("跳转到函数", "Jump to Function"),
+                            self.tr("查找函数和变量", "Find Functions and Variables"),
                         ),
                     )
                 })
@@ -785,6 +802,38 @@ impl Shell {
                                     // so only the WorkrPi menu opens over this editor.
                                     cx.stop_propagation();
                                     shell.open_source_context_menu(event.position, window, cx);
+                                } else if event.button == MouseButton::Left
+                                    && event.click_count >= 2
+                                    && !event.modifiers.modified()
+                                    && shell.project_keyboard_enabled()
+                                    && let Some((document, _)) = shell.active_document()
+                                {
+                                    let input = document.input.clone();
+                                    let select_all = event.click_count >= 3;
+                                    window.defer(cx, move |window, cx| {
+                                        if !input.focus_handle(cx).is_focused(window) {
+                                            return;
+                                        }
+                                        if select_all {
+                                            window.dispatch_action(
+                                                Box::new(gpui_component::input::SelectAll),
+                                                cx,
+                                            );
+                                        } else {
+                                            input.update(cx, |input, cx| {
+                                                let line = input.cursor_position().line;
+                                                input.set_cursor_position(
+                                                    Position::new(line, 0),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                            window.dispatch_action(
+                                                Box::new(gpui_component::input::SelectToEndOfLine),
+                                                cx,
+                                            );
+                                        }
+                                    });
                                 }
                             },
                         ))
@@ -812,57 +861,85 @@ impl Shell {
         cx: &Context<Self>,
     ) -> AnyElement {
         let Some(entries) = &outline.entries else {
-            return self.project_note(self.tr("正在查找函数…", "Finding functions…"), false);
+            return self.project_note(self.tr("正在查找符号…", "Finding symbols…"), false);
         };
         if entries.is_empty() {
             return self.project_note(
                 self.tr(
-                    "当前文件没有函数定义。",
-                    "No function definitions in this file.",
+                    "当前文件没有可导航的符号。",
+                    "No navigable symbols in this file.",
                 ),
                 false,
             );
         }
         let palette = self.palette;
+        let query = outline.query.read(cx).value().trim().to_lowercase();
         div()
-            .id("sidebar-code-outline")
+            .flex()
+            .flex_col()
             .flex_none()
-            .max_h(px(158.0))
-            .overflow_y_scroll()
-            .border_b_1()
-            .border_color(palette.line)
-            .bg(palette.subtle)
-            .children(entries.iter().enumerate().map(|(index, symbol)| {
-                let input = document.input.clone();
-                let id = id.clone();
-                let position = symbol.position;
-                self.button(("source-symbol", index), "")
-                    .w_full()
-                    .h(px(25.0))
-                    .px_2()
-                    .gap_2()
-                    .justify_start()
-                    .child(
-                        self.text(symbol.name.clone(), 12.0, palette.text)
-                            .min_w_0()
-                            .truncate(),
-                    )
-                    .child(
-                        self.text((position.line + 1).to_string(), 11.0, palette.muted)
-                            .flex_none(),
-                    )
-                    .tab_index(0)
-                    .tab_stop(self.project_keyboard_enabled())
-                    .on_click(cx.listener(move |shell, _, window, cx| {
-                        if let Some(document) = shell.files.documents.get_mut(&id) {
-                            document.outline = None;
-                        }
-                        input.update(cx, |input, cx| {
-                            input.set_cursor_position(position, window, cx)
-                        });
-                        cx.notify();
-                    }))
-            }))
+            .child(Input::new(&outline.query))
+            .child(
+                div()
+                    .id("sidebar-code-outline")
+                    .flex_none()
+                    .max_h(px(158.0))
+                    .overflow_y_scroll()
+                    .border_b_1()
+                    .border_color(palette.line)
+                    .bg(palette.subtle)
+                    .children(
+                        entries
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, symbol)| {
+                                query.is_empty() || symbol.name.to_lowercase().contains(&query)
+                            })
+                            .map(|(index, symbol)| {
+                                let input = document.input.clone();
+                                let id = id.clone();
+                                let position = symbol.position;
+                                self.button(("source-symbol", index), "")
+                                    .w_full()
+                                    .h(px(25.0))
+                                    .px_2()
+                                    .gap_2()
+                                    .justify_start()
+                                    .child(
+                                        self.text(symbol.name.clone(), 12.0, palette.text)
+                                            .min_w_0()
+                                            .truncate(),
+                                    )
+                                    .child(
+                                        self.text(
+                                            format!(
+                                                "{} · {}",
+                                                if symbol.variable {
+                                                    self.tr("变量", "Variable")
+                                                } else {
+                                                    self.tr("函数", "Function")
+                                                },
+                                                position.line + 1
+                                            ),
+                                            11.0,
+                                            palette.muted,
+                                        )
+                                        .flex_none(),
+                                    )
+                                    .tab_index(0)
+                                    .tab_stop(self.project_keyboard_enabled())
+                                    .on_click(cx.listener(move |shell, _, window, cx| {
+                                        if let Some(document) = shell.files.documents.get_mut(&id) {
+                                            document.outline = None;
+                                        }
+                                        input.update(cx, |input, cx| {
+                                            input.set_cursor_position(position, window, cx)
+                                        });
+                                        cx.notify();
+                                    }))
+                            }),
+                    ),
+            )
             .into_any_element()
     }
 

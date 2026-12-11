@@ -189,6 +189,7 @@ pub(super) struct Preferences {
     pub(super) expand_tool_activity: bool,
     pub(super) code_numbers: bool,
     pub(super) show_context: bool,
+    pub(super) follow_source_in_tree: bool,
     automatic_updates: bool,
     show_update_notices: bool,
     update_network: NetworkSettings,
@@ -216,6 +217,7 @@ impl Default for Preferences {
             expand_tool_activity: false,
             code_numbers: true,
             show_context: true,
+            follow_source_in_tree: true,
             automatic_updates: true,
             show_update_notices: true,
             update_network: NetworkSettings::default(),
@@ -270,6 +272,9 @@ impl Preferences {
             code_numbers: value["codeNumbers"]
                 .as_bool()
                 .unwrap_or(default.code_numbers),
+            follow_source_in_tree: value["followSourceInTree"]
+                .as_bool()
+                .unwrap_or(default.follow_source_in_tree),
             show_context: value["showContext"]
                 .as_bool()
                 .unwrap_or(default.show_context),
@@ -307,6 +312,7 @@ impl Preferences {
             "expandToolActivity": self.expand_tool_activity,
             "codeNumbers": self.code_numbers,
             "showContext": self.show_context,
+            "followSourceInTree": self.follow_source_in_tree,
             "automaticUpdates": self.automatic_updates,
             "showUpdateNotices": self.show_update_notices,
             "updateNetwork": {

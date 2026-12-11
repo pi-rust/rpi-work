@@ -3039,6 +3039,8 @@ impl Shell {
                             .items_center()
                             .gap(px(2.0))
                             .children(self.plugin_inspector_menu(cx))
+                            .children(self.browser_copy_control(cx))
+                            .children(self.browser_console_control(cx))
                             .child(
                                 self.navigation_tooltip(
                                     self.icon_button(
@@ -3050,10 +3052,21 @@ impl Shell {
                                         },
                                         26.0,
                                     ),
-                                    if self.inspector_fullscreen {
-                                        self.tr("退出右侧栏全屏查看", "Exit Full Screen Sidebar")
-                                    } else {
-                                        self.tr("全屏查看右侧栏", "View Sidebar Full Screen")
+                                    match (
+                                        self.selected_browser_tab().is_some(),
+                                        self.inspector_fullscreen,
+                                    ) {
+                                        (true, true) => {
+                                            self.tr("退出网页全屏", "Exit Webpage Full Screen")
+                                        }
+                                        (true, false) => {
+                                            self.tr("网页全屏", "View Webpage Full Screen")
+                                        }
+                                        (false, true) => self
+                                            .tr("退出右侧栏全屏查看", "Exit Full Screen Sidebar"),
+                                        (false, false) => {
+                                            self.tr("全屏查看右侧栏", "View Sidebar Full Screen")
+                                        }
                                     },
                                 )
                                 .tab_index(0)
@@ -5178,7 +5191,6 @@ impl Shell {
                 self.tr("最近一次有用量的请求", "Last request reporting usage"),
             ),
         };
-        let context_label = self.tr("上下文", "Context");
         let save_error = self.tr("无法保存本机草稿。", "Could not save the local draft.");
         let status = status.or_else(|| draft_save_failed.then_some((save_error, save_error)));
         div()
@@ -5193,23 +5205,24 @@ impl Shell {
             .when(self.session.is_some(), |row| {
                 row.children(
                     [
-                        ("footer-input", input, metrics.input),
-                        ("footer-output", output, metrics.output),
+                        ("footer-input", "arrow-up", input, metrics.input),
+                        ("footer-output", "arrow-down", output, metrics.output),
                     ]
                     .into_iter()
-                    .map(|(id, label, value)| {
+                    .map(|(id, glyph, label, value)| {
                         self.composer_metric(
                             id,
-                            format!("{label} {}", tokens(value)),
+                            glyph,
                             format!("{scope} · {label} {} Token", grouped(value)),
                         )
                     }),
                 )
                 .child(self.composer_metric(
                     "footer-cache-hit",
-                    format!("{hit} {}", percent(metrics.cache_percent)),
+                    "cache-read",
                     format!(
-                        "{scope} · {} / {}",
+                        "{scope} · {hit} {}\n{} / {}",
+                        percent(metrics.cache_percent),
                         self.tr("缓存读取", "Cache reads"),
                         self.tr("含缓存的总输入", "Total input including cache")
                     ),
@@ -5218,24 +5231,14 @@ impl Shell {
             .when(
                 self.session.is_some() && self.preferences.show_context,
                 |row| {
-                    let estimate = if context.estimated && context.tokens.is_some() {
-                        "≈"
-                    } else {
-                        ""
-                    };
-                    let sizes = format!(
-                        "{context_label} {estimate}{} / {} ({})",
-                        tokens(context.tokens),
-                        tokens(context.window),
-                        context
-                            .percent
-                            .map_or_else(|| "—".into(), |p| format!("{p:.1}%"))
-                    );
                     let tooltip = format!(
-                        "{} {} / {} Token",
+                        "{} {} / {} Token ({})",
                         self.current_context_label(&context),
                         grouped(context.tokens),
-                        grouped(context.window)
+                        grouped(context.window),
+                        context
+                            .percent
+                            .map_or_else(|| "—".into(), |value| format!("{value:.1}%"))
                     );
                     row.child(
                         self.navigation_tooltip(
@@ -5245,7 +5248,7 @@ impl Shell {
                                 .px(px(4.0))
                                 .tab_index(0)
                                 .focus(|button| button.bg(palette.hover))
-                                .child(self.text(sizes, 11.0, palette.muted))
+                                .child(icon("gauge", 13.0, palette.muted))
                                 .on_click(cx.listener(|shell, _, window, cx| {
                                     shell.open_session_context(window, cx)
                                 })),
@@ -5270,7 +5273,7 @@ impl Shell {
                                     self.navigation_keyboard_enabled() && self.overlay.is_none(),
                                 )
                                 .focus(|button| button.bg(palette.hover))
-                                .child(self.text(context_label, 11.0, palette.muted))
+                                .child(icon("gauge", 13.0, palette.muted))
                                 .on_click(cx.listener(|shell, _, window, cx| {
                                     shell.open_session_context(window, cx)
                                 })),
@@ -5280,18 +5283,14 @@ impl Shell {
                 },
             )
             .when(self.session.is_some(), |row| {
-                let label = self.tr("本轮耗时", "Turn time");
-                let (elapsed, detail) = self.turn_duration_metric().unwrap_or_else(|| {
-                    (
-                        "—".into(),
-                        self.tr("暂无本轮计时记录", "No timing for this turn"),
-                    )
-                });
-                row.child(self.composer_metric(
-                    "footer-turn-time",
-                    format!("{label} {elapsed}"),
-                    detail,
-                ))
+                let tooltip = self.turn_duration_metric().map_or_else(
+                    || {
+                        self.tr("暂无本轮计时记录", "No timing for this turn")
+                            .to_owned()
+                    },
+                    |(elapsed, detail)| format!("{detail} · {elapsed}"),
+                );
+                row.child(self.composer_metric("footer-turn-time", "timer", tooltip))
             })
             .child(
                 div()
@@ -5331,8 +5330,8 @@ impl Shell {
     fn composer_metric(
         &self,
         id: &'static str,
-        value: String,
-        label: impl Into<SharedString>,
+        glyph: &'static str,
+        tooltip: String,
     ) -> gpui::Stateful<Div> {
         self.navigation_tooltip(
             div()
@@ -5341,8 +5340,8 @@ impl Shell {
                 .flex()
                 .items_center()
                 .h(px(24.0))
-                .child(self.text(value, 11.0, self.palette.muted)),
-            label,
+                .child(icon(glyph, 13.0, self.palette.muted)),
+            tooltip,
         )
     }
 

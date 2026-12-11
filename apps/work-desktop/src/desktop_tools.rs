@@ -64,6 +64,7 @@ actions! {
     Annotate => ("browser.annotate", "enabled, id?", "开启或取消当前网页的元素批注，开启后等待用户点选", "Start or cancel element annotation in the current page"),
     Viewport => ("browser.viewport", "mode, id?", "调整网页视口：fit 自适应，mobile 最大 390 像素", "Switch between fit-to-window and mobile viewport widths"),
     External => ("browser.open_external", "id?", "在系统默认浏览器打开标签当前的 HTTP(S) 地址", "Open the tab's HTTP or HTTPS address in the system browser"),
+    ConsoleErrors => ("browser.console_errors", "id?", "读取当前可见网页的控制台错误和未处理异常", "Read console errors and unhandled exceptions from the visible webpage"),
     Screenshot => ("browser.screenshot", "id?", "截取当前可见网页，返回图片和像素宽高", "Capture the visible page and return its image and dimensions"),
     Click => ("browser.click", "x, y, id?", "点击当前可见网页，坐标以网页截图左上角为原点", "Click the visible page at screenshot coordinates"),
     Scroll => ("browser.scroll", "dy, dx?, id?", "按像素滚动当前网页，正数向下或向右", "Scroll the visible page by a pixel offset"),
@@ -146,6 +147,7 @@ impl Action {
                         | Self::Viewport
                         | Self::External
                         | Self::Screenshot
+                        | Self::ConsoleErrors
                         | Self::Click
                         | Self::Scroll
                 ) =>
@@ -261,6 +263,7 @@ impl Shell {
         let args = &request.arguments;
         let interaction = match action {
             Action::Screenshot => Some(super::browser::Interaction::Screenshot),
+            Action::ConsoleErrors => Some(super::browser::Interaction::ConsoleErrors),
             Action::Click => Some(super::browser::Interaction::Click {
                 x: args["x"].as_u64().unwrap() as u32,
                 y: args["y"].as_u64().unwrap() as u32,
@@ -272,11 +275,11 @@ impl Shell {
             _ => None,
         };
         if let Some(interaction) = interaction {
-            match self
-                .target_browser(args)
-                .and_then(|id| self.browser_interaction(id, interaction, window))
-            {
-                Ok(pending) => {
+            match self.target_browser(args).and_then(|id| {
+                self.browser_interaction(id, interaction, window)
+                    .map(|pending| (id, pending))
+            }) {
+                Ok((id, pending)) => {
                     let revision = self.navigation_revision;
                     let timeout = cx
                         .background_executor()
@@ -293,16 +296,20 @@ impl Shell {
                     });
                     cx.spawn(async move |this, cx| {
                         let mut result = job.await;
-                        if action == Action::Screenshot
+                        if matches!(action, Action::Screenshot | Action::ConsoleErrors)
                             && result.is_ok()
                             && !this
                                 .read_with(cx, |shell, _| {
                                     shell.navigation_revision == revision
+                                        && (action != Action::ConsoleErrors
+                                            || shell.selected_browser_tab() == Some(id))
                                         && shell.validated_request(&request).is_ok()
                                 })
                                 .unwrap_or(false)
                         {
-                            result = Err("The calling session changed during capture".into());
+                            result =
+                                Err("The calling session or browser tab changed during capture"
+                                    .into());
                         }
                         cx.background_spawn(async move { response.send(result) })
                             .await;
@@ -514,7 +521,7 @@ impl Shell {
                 json!({"status":"opened","id":ids.last()})
             }
             Tabs => json!({"tabs":self.browser_ids(),"active":self.files.tab.browser_id()}),
-            Screenshot | Click | Scroll => {
+            Screenshot | ConsoleErrors | Click | Scroll => {
                 unreachable!("browser readback is dispatched asynchronously")
             }
             #[cfg(target_os = "macos")]
@@ -698,6 +705,8 @@ mod tests {
         assert!(Action::Viewport.validate(&json!({"mode":"mobile"})).is_ok());
         assert!(Action::Viewport.validate(&json!({"mode":"wide"})).is_err());
         assert!(Action::Screenshot.validate(&json!({"id":0})).is_err());
+        assert!(Action::ConsoleErrors.validate(&json!({"id":1})).is_ok());
+        assert!(Action::ConsoleErrors.validate(&json!({"id":0})).is_err());
         assert!(Action::Click.validate(&json!({"x":0,"y":0})).is_ok());
         assert!(Action::Click.validate(&json!({"x":-1,"y":0})).is_err());
         assert!(

@@ -19,7 +19,7 @@ use super::{Contents, Route, Shell, Tab};
 pub(super) struct Scope {
     origin: String,
     node: Option<String>,
-    project: String,
+    pub(super) project: String,
 }
 
 pub(super) struct Search {
@@ -167,8 +167,25 @@ impl Shell {
         });
     }
 
+    fn recent_search_files(&self, search: &Search) -> &[String] {
+        self.files
+            .source_tabs
+            .get(&search.scope.project)
+            .map_or(&[], |tabs| tabs.recent.as_slice())
+    }
+
     fn select_first_project_hit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(query) = self.current_search_query(cx) else {
+            if let Some(search) = self
+                .files
+                .search
+                .as_ref()
+                .filter(|search| search.mode == ProjectSearchMode::FileName)
+                && let Some(path) = self.recent_search_files(search).first().cloned()
+            {
+                let project = search.scope.project.clone();
+                self.open_tool_source(&project, &path, None, window, cx);
+            }
             return;
         };
         if !matches!(&self.files.route, Some(Route::Search(current)) if *current == query) {
@@ -205,6 +222,37 @@ impl Shell {
         let current_query = self.current_search_query(cx);
         let mut results = div().flex().flex_col().gap_1();
         match (current_query, self.files.result.as_ref()) {
+            (None, _)
+                if search.mode == ProjectSearchMode::FileName
+                    && !self.recent_search_files(search).is_empty() =>
+            {
+                results = results.child(self.text(
+                    self.tr("最近打开", "Recently Opened"),
+                    12.0,
+                    self.palette.muted,
+                ));
+                for (index, path) in self.recent_search_files(search).iter().enumerate() {
+                    let project = search.scope.project.clone();
+                    let path = path.clone();
+                    results = results.child(
+                        self.navigation_control(
+                            self.button(("recent-source", index), ""),
+                            self.project_keyboard_enabled(),
+                        )
+                        .justify_start()
+                        .child(
+                            self.text(path.clone(), 12.0, self.palette.text)
+                                .min_w_0()
+                                .truncate(),
+                        )
+                        .on_click(cx.listener(
+                            move |shell, _, window, cx| {
+                                shell.open_tool_source(&project, &path, None, window, cx);
+                            },
+                        )),
+                    );
+                }
+            }
             (None, _) => {
                 results = results.child(self.project_note(
                     self.tr("输入搜索词查看结果。", "Type a query to see results."),

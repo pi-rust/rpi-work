@@ -13,13 +13,17 @@ macro_rules! grammars {
             matches!(language, $($name)|*)
         }
 
-        fn config(language: &str) -> Option<&'static TagsConfiguration> {
+        fn configs(language: &str) -> [Option<&'static TagsConfiguration>; 2] {
             match language {
                 $($name => {
-                    static CONFIG: std::sync::OnceLock<Option<TagsConfiguration>> = std::sync::OnceLock::new();
-                    CONFIG.get_or_init(|| TagsConfiguration::new($grammar.into(), $query, "").ok()).as_ref()
+                    static FUNCTIONS: std::sync::OnceLock<Option<TagsConfiguration>> = std::sync::OnceLock::new();
+                    static VARIABLES: std::sync::OnceLock<Option<TagsConfiguration>> = std::sync::OnceLock::new();
+                    [
+                        FUNCTIONS.get_or_init(|| TagsConfiguration::new($grammar.into(), $query, "").ok()).as_ref(),
+                        VARIABLES.get_or_init(|| TagsConfiguration::new($grammar.into(), variables(language), "").ok()).as_ref(),
+                    ]
                 }),*
-                _ => None,
+                _ => [None, None],
             }
         }
     };
@@ -57,40 +61,91 @@ grammars! {
     "elixir" => (tree_sitter_elixir::LANGUAGE, tree_sitter_elixir::TAGS_QUERY),
 }
 
+fn variables(language: &str) -> &'static str {
+    match language {
+        "rust" => {
+            "
+            (let_declaration pattern: (identifier) @name) @definition.variable
+            (let_declaration pattern: (tuple_pattern (identifier) @name)) @definition.variable
+            (const_item name: (identifier) @name) @definition.variable
+            (static_item name: (identifier) @name) @definition.variable"
+        }
+        "javascript" | "typescript" | "tsx" | "java" | "csharp" => {
+            "(variable_declarator name: (identifier) @name) @definition.variable"
+        }
+        "python" => {
+            "
+            (assignment left: (identifier) @name) @definition.variable
+            (named_expression name: (identifier) @name) @definition.variable"
+        }
+        "go" => {
+            "
+            (var_spec name: (identifier) @name) @definition.variable
+            (const_spec name: (identifier) @name) @definition.variable
+            (short_var_declaration left: (expression_list (identifier) @name)) @definition.variable"
+        }
+        "c" | "cpp" => {
+            "
+            (declaration declarator: (identifier) @name) @definition.variable
+            (init_declarator declarator: (identifier) @name) @definition.variable
+            (pointer_declarator declarator: (identifier) @name) @definition.variable
+            (array_declarator declarator: (identifier) @name) @definition.variable"
+        }
+        "swift" => {
+            "(property_declaration name: (pattern (simple_identifier) @name)) @definition.variable"
+        }
+        "ruby" => {
+            "(assignment left: [(identifier) (instance_variable) (class_variable) (constant)] @name) @definition.variable"
+        }
+        "elixir" => {
+            r#"(binary_operator left: (identifier) @name operator: "=") @definition.variable"#
+        }
+        _ => "",
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Symbol {
     pub name: String,
     pub position: Position,
+    pub variable: bool,
 }
 
 pub(super) fn definitions(language: &str, text: &str) -> Vec<Symbol> {
-    let Some(config) = config(language) else {
-        return Vec::new();
-    };
+    let mut symbols = Vec::new();
     let mut context = TagsContext::new();
-    let Ok((tags, _)) = context.generate_tags(config, text.as_bytes(), None) else {
-        return Vec::new();
-    };
-    let mut symbols = tags
-        .flatten()
-        .filter(|tag| {
-            tag.is_definition
-                && matches!(
-                    config.syntax_type_name(tag.syntax_type_id),
-                    "function" | "method" | "constructor"
-                )
-        })
-        .filter_map(|tag| {
+    // Tags keeps one capture per name range. Independent queries keep upstream
+    // reference captures from masking declarations in the variable query.
+    for config in configs(language).into_iter().flatten() {
+        let Ok((tags, _)) = context.generate_tags(config, text.as_bytes(), None) else {
+            continue;
+        };
+        symbols.extend(tags.flatten().filter_map(|tag| {
+            if !tag.is_definition {
+                return None;
+            }
+            let variable = match config.syntax_type_name(tag.syntax_type_id) {
+                "function" | "method" | "constructor" => false,
+                "variable" | "constant" | "property" => true,
+                _ => return None,
+            };
             let name_start = tag.name_range.start;
-            let line_start = name_start - tag.span.start.column;
+            let line_start = name_start.checked_sub(tag.span.start.column)?;
             let character = text.get(line_start..name_start)?.chars().count();
             Some(Symbol {
+                variable,
                 name: text.get(tag.name_range)?.to_owned(),
                 position: Position::new(tag.span.start.row as u32, character as u32),
             })
-        })
-        .collect::<Vec<_>>();
-    symbols.sort_by_key(|symbol| (symbol.position.line, symbol.position.character));
+        }));
+    }
+    symbols.sort_by_key(|symbol| {
+        (
+            symbol.position.line,
+            symbol.position.character,
+            symbol.variable,
+        )
+    });
     symbols.dedup_by(|a, b| a.position == b.position);
     symbols
 }
@@ -171,6 +226,32 @@ mod tests {
                     ("run", 6, 2)
                 ],
                 "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn declarations_include_variables_by_language() {
+        for (language, source) in [
+            ("rust", "fn main() { let actual = 1; }"),
+            ("javascript", "const actual = 1;"),
+            ("typescript", "let actual: number = 1;"),
+            ("python", "actual = 1"),
+            ("go", "package x\nvar actual = 1"),
+            ("java", "class X { int actual = 1; }"),
+            ("c", "int actual = 1;"),
+            ("cpp", "int actual = 1;"),
+            ("csharp", "class X { int actual = 1; }"),
+            ("swift", "let actual = 1"),
+            ("ruby", "actual = 1"),
+            ("elixir", "actual = 1"),
+        ] {
+            let entries = definitions(language, source);
+            assert!(
+                entries
+                    .iter()
+                    .any(|item| item.variable && item.name == "actual"),
+                "{language}: {entries:?}"
             );
         }
     }

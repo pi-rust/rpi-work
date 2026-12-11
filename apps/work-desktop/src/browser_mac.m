@@ -207,8 +207,26 @@ static NSString *annotationScript(NSNumber *token) {
     [self.more.menu addItem:NSMenuItem.separatorItem];
     self.externalItem = [self menuItem:@"在默认浏览器中打开" action:@selector(openPageExternally:)];
     [self.toolbar addSubview:self.more];
+    [self.page addObserver:self forKeyPath:@"title" options:0 context:NULL];
+    [self.page addObserver:self forKeyPath:@"URL" options:0 context:NULL];
     [self updateButtons];
     return self;
+}
+
+- (void)notifyPageChanged {
+    if (self.selectionCallback) self.selectionCallback(self.selectionContext, 0, NULL);
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
+                        change:(NSDictionary<NSKeyValueChangeKey, id> *)change context:(void *)context {
+    if (object != self.page) {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+        return;
+    }
+    if ([keyPath isEqualToString:@"URL"] && !self.page.hidden && !self.address.currentEditor) {
+        self.address.stringValue = self.page.URL.absoluteString ?: @"";
+    }
+    [self notifyPageChanged];
 }
 
 - (NSMenuItem *)menuItem:(NSString *)title action:(SEL)action {
@@ -451,6 +469,7 @@ static NSString *annotationScript(NSNumber *token) {
     self.status.hidden = NO;
     self.status.stringValue = error.code == NSURLErrorCancelled ? @"网页导航已取消。" : @"无法加载网页，请检查地址或网络连接。";
     [self updateButtons];
+    [self notifyPageChanged];
 }
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)page {
@@ -481,8 +500,11 @@ static NSString *annotationScript(NSNumber *token) {
 }
 @end
 
-void *work_browser_create(const void *context, WorkAnnotationSelected callback) {
+void *work_browser_create(const void *context, WorkAnnotationSelected callback, const char *consoleScript) {
     WorkBrowser *browser = [[WorkBrowser alloc] initWithFrame:NSZeroRect];
+    WKUserScript *script = [[WKUserScript alloc] initWithSource:[NSString stringWithUTF8String:consoleScript]
+        injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES];
+    [browser.page.configuration.userContentController addUserScript:script];
     browser.selectionContext = context;
     browser.selectionCallback = callback;
     return (__bridge_retained void *)browser;
@@ -554,6 +576,18 @@ bool work_browser_open_external(void *raw) {
     return [(__bridge WorkBrowser *)raw openCurrentPage];
 }
 
+size_t work_browser_metadata(void *raw, bool title, uint8_t *buffer, size_t capacity) {
+    WorkBrowser *browser = (__bridge WorkBrowser *)raw;
+    NSString *value = title ? (browser.retryURL ? nil : browser.page.title)
+                            : previewURL(browser.page.URL.absoluteString ?: @"").absoluteString;
+    if (!value.length) return 0;
+    if (title && value.length > 512) value = [value substringToIndex:512];
+    NSData *bytes = [value dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:title];
+    if (!bytes.length || bytes.length > capacity) return 0;
+    [bytes getBytes:buffer length:bytes.length];
+    return bytes.length;
+}
+
 bool work_browser_page_size(void *raw, uint32_t *width, uint32_t *height) {
     WorkBrowser *browser = (__bridge WorkBrowser *)raw;
     if (!browser.window || browser.hidden || browser.page.hidden || !browser.hasLoadedPage) return false;
@@ -594,6 +628,15 @@ void work_browser_gesture(void *raw, const char *script, void *context, WorkBrow
         }];
 }
 
+void work_browser_console(void *raw, const char *script, void *context, WorkBrowserCompletion done) {
+    WorkBrowser *browser = (__bridge WorkBrowser *)raw;
+    [browser.page evaluateJavaScript:[NSString stringWithUTF8String:script] completionHandler:^(id result, NSError *error) {
+        NSData *data = !error && [result isKindOfClass:NSString.class] ? [result dataUsingEncoding:NSUTF8StringEncoding] : nil;
+        if (data.length > 256 * 1024) data = nil;
+        done(context, data != nil, data.bytes, data.length);
+    }];
+}
+
 void work_browser_restore_focus(void *raw) {
     [(__bridge WorkBrowser *)raw restoreFocus];
 }
@@ -605,6 +648,8 @@ void work_browser_hide(void *raw) {
 void work_browser_destroy(void *raw) {
     WorkBrowser *browser = (__bridge_transfer WorkBrowser *)raw;
     browser.selectionCallback = NULL;
+    [browser.page removeObserver:browser forKeyPath:@"title"];
+    [browser.page removeObserver:browser forKeyPath:@"URL"];
     [browser hideAndRestoreFocus];
     [browser.page.configuration.userContentController removeScriptMessageHandlerForName:@"workAnnotation" contentWorld:annotationWorld()];
     browser.page.navigationDelegate = nil;

@@ -1,6 +1,11 @@
 //! Workbench webpage tabs backed by system web views.
 
-use gpui::{AnyElement, App, Context, Window, prelude::*, px};
+use gpui::{
+    AnyElement, App, ClipboardItem, Context, DismissEvent, Div, Subscription, Task, Window,
+    prelude::*, px,
+};
+use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
+use std::collections::HashSet;
 use work_viewmodel::conversation::markdown::safe_href;
 
 use super::{Shell, project_files::Tab};
@@ -20,12 +25,50 @@ pub(in crate::shell) use system::build_embedded_child;
 mod interaction;
 pub(super) use interaction::{Interaction, Pending};
 
+const CONSOLE_SCRIPT: &str = include_str!("browser_console.js");
+const READ_CONSOLE: &str = "window.__workrpiReadConsoleErrors?.() ?? null";
+
+fn page_title(title: &str, url: Option<&str>) -> Option<String> {
+    let title: String = title
+        .split_whitespace()
+        .flat_map(|word| word.chars().chain(std::iter::once(' ')))
+        .filter(|character| !character.is_control())
+        .take(160)
+        .collect();
+    if !title.trim().is_empty() {
+        return Some(title.trim_end().to_owned());
+    }
+    let url = reqwest::Url::parse(url?).ok()?;
+    Some(url.host_str()?.to_owned())
+}
+
 #[derive(Default)]
 pub(super) struct Tabs {
     next_id: u64,
     items: Vec<(u64, Surface)>,
+    pinned: HashSet<u64>,
+    closed: Vec<Option<String>>,
+    tab_menu: Option<Subscription>,
+    console: Option<ConsolePanel>,
     #[cfg(target_os = "linux")]
     gtk_events: Option<gpui::Task<()>>,
+}
+
+struct ConsolePanel {
+    id: u64,
+    url: Option<String>,
+    request: Option<Task<()>>,
+    result: Option<Result<Vec<String>, String>>,
+}
+
+#[derive(Clone, Copy)]
+enum BrowserTabAction {
+    Pin(u64),
+    Reopen,
+    Close(u64),
+    Others(u64),
+    Right(u64),
+    All,
 }
 
 impl Tabs {
@@ -75,15 +118,22 @@ impl Shell {
 
     pub(super) fn browser_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
+        let menu_shell = cx.entity().downgrade();
         gpui::div()
             .flex()
             .flex_none()
             .items_center()
             .gap_1()
-            .children(self.browser.items.iter().map(|(id, _)| {
+            .children(self.browser.items.iter().map(|(id, surface)| {
                 let id = *id;
                 let tab = Tab::Browser(id);
+                let title = page_title(&surface.title(), surface.current_url().as_deref())
+                    .unwrap_or_else(|| self.tr("新网页", "New Webpage").to_owned());
+                let shell = cx.entity().downgrade();
+                let keyboard = self.project_keyboard_enabled();
+                let pinned = self.browser.pinned.contains(&id);
                 gpui::div()
+                    .id(("browser-tab-menu", id))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -92,38 +142,56 @@ impl Shell {
                         row.bg(palette.subtle)
                     })
                     .child(
-                        self.navigation_control(
-                            self.button(("browser-tab", id), ""),
-                            self.project_keyboard_enabled(),
-                        )
-                        .gap(px(5.0))
-                        .child(icon("globe", 13.0, palette.muted))
-                        .child(self.text(
-                            format!("{} {id}", self.tr("网页", "Webpage")),
-                            12.0,
-                            palette.text,
-                        ))
-                        .on_click(
-                            cx.listener(move |shell, _, _, cx| shell.show_project_tab(tab, cx)),
-                        ),
+                        self.navigation_control(self.button(("browser-tab", id), ""), keyboard)
+                            .gap(px(5.0))
+                            .child(
+                                icon(if pinned { "pin" } else { "globe" }, 13.0, palette.muted)
+                                    .flex_none(),
+                            )
+                            .child(
+                                self.text(title.clone(), 12.0, palette.text)
+                                    .max_w(px(150.0))
+                                    .truncate(),
+                            )
+                            .when(self.browser.tab_menu.is_none(), |button| {
+                                self.navigation_tooltip(button, title.clone())
+                            })
+                            .on_click(
+                                cx.listener(move |shell, _, _, cx| shell.show_project_tab(tab, cx)),
+                            ),
                     )
                     .child(
-                        self.navigation_tooltip(
-                            self.navigation_control(
-                                self.button(("close-browser-tab", id), "")
-                                    .w(px(24.0))
-                                    .px_0()
-                                    .child(icon("x", 14.0, palette.muted)),
-                                self.project_keyboard_enabled(),
-                            ),
-                            format!("{} {id}", self.tr("关闭网页", "Close Webpage")),
+                        self.navigation_control(
+                            self.button(("close-browser-tab", id), "")
+                                .w(px(24.0))
+                                .px_0()
+                                .child(icon("x", 14.0, palette.muted)),
+                            keyboard,
                         )
+                        .when(self.browser.tab_menu.is_none(), |button| {
+                            self.navigation_tooltip(
+                                button,
+                                format!("{} · {title}", self.tr("关闭网页", "Close Webpage")),
+                            )
+                        })
                         .on_click(cx.listener(
                             move |shell, _, window, cx| {
                                 shell.close_browser_tab(id, window, cx);
                             },
                         )),
                     )
+                    .context_menu(move |menu, _, cx| {
+                        let Some(shell) = shell.upgrade().filter(|_| keyboard) else {
+                            return menu;
+                        };
+                        let menu =
+                            shell
+                                .read(cx)
+                                .browser_tab_menu(menu, Some(id), shell.downgrade());
+                        let view = cx.entity();
+                        shell.update(cx, |shell, cx| shell.watch_browser_tab_menu(&view, cx));
+                        menu
+                    })
             }))
             .child(
                 self.navigation_tooltip(
@@ -135,8 +203,417 @@ impl Shell {
                 )
                 .on_click(cx.listener(|shell, _, window, cx| {
                     shell.add_browser_tab(None, window, cx);
-                })),
+                }))
+                .context_menu(move |menu, _, cx| {
+                    let Some(shell) = menu_shell.upgrade().filter(|shell| {
+                        shell.read(cx).project_keyboard_enabled()
+                            && !shell.read(cx).browser.closed.is_empty()
+                    }) else {
+                        return menu;
+                    };
+                    let menu = shell
+                        .read(cx)
+                        .browser_tab_menu(menu, None, shell.downgrade());
+                    let view = cx.entity();
+                    shell.update(cx, |shell, cx| shell.watch_browser_tab_menu(&view, cx));
+                    menu
+                }),
             )
+    }
+
+    fn watch_browser_tab_menu(&mut self, menu: &gpui::Entity<PopupMenu>, cx: &mut Context<Self>) {
+        self.browser.tab_menu = Some(cx.subscribe(menu, |shell, _, _: &DismissEvent, cx| {
+            shell.browser.tab_menu = None;
+            cx.notify();
+        }));
+        cx.notify();
+    }
+
+    fn browser_tab_menu(
+        &self,
+        mut menu: PopupMenu,
+        id: Option<u64>,
+        shell: gpui::WeakEntity<Self>,
+    ) -> PopupMenu {
+        let mut actions = Vec::new();
+        if let Some(id) = id {
+            let pinned = self.browser.pinned.contains(&id);
+            actions.extend([
+                (
+                    BrowserTabAction::Pin(id),
+                    if pinned {
+                        self.tr("取消固定", "Unpin Tab")
+                    } else {
+                        self.tr("固定标签", "Pin Tab")
+                    },
+                    true,
+                ),
+                (
+                    BrowserTabAction::Close(id),
+                    self.tr("关闭当前", "Close Tab"),
+                    true,
+                ),
+                (
+                    BrowserTabAction::Others(id),
+                    self.tr("关闭其他", "Close Other Tabs"),
+                    !self
+                        .browser_bulk_targets(BrowserTabAction::Others(id))
+                        .is_empty(),
+                ),
+                (
+                    BrowserTabAction::Right(id),
+                    self.tr("关闭右侧", "Close Tabs to the Right"),
+                    !self
+                        .browser_bulk_targets(BrowserTabAction::Right(id))
+                        .is_empty(),
+                ),
+                (
+                    BrowserTabAction::All,
+                    self.tr("关闭全部", "Close All Tabs"),
+                    !self.browser_bulk_targets(BrowserTabAction::All).is_empty(),
+                ),
+            ]);
+        }
+        actions.push((
+            BrowserTabAction::Reopen,
+            self.tr("重新打开已关闭的网页", "Reopen Closed Webpage"),
+            !self.browser.closed.is_empty(),
+        ));
+        for (action, label, enabled) in actions {
+            let shell = shell.clone();
+            menu = menu.item(PopupMenuItem::new(label).disabled(!enabled).on_click(
+                move |_, window, cx| {
+                    let shell = shell.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = shell.update(cx, |shell, cx| {
+                            shell.run_browser_tab_action(action, window, cx)
+                        });
+                    });
+                },
+            ));
+        }
+        menu
+    }
+
+    fn browser_bulk_targets(&self, action: BrowserTabAction) -> Vec<u64> {
+        let right = match action {
+            BrowserTabAction::Right(anchor) => self
+                .browser
+                .items
+                .iter()
+                .position(|(id, _)| *id == anchor)
+                .map(|index| index + 1)
+                .unwrap_or(self.browser.items.len()),
+            _ => 0,
+        };
+        self.browser
+            .items
+            .iter()
+            .skip(right)
+            .filter_map(|(id, _)| {
+                (!self.browser.pinned.contains(id)
+                    && !matches!(action, BrowserTabAction::Others(anchor) if anchor == *id))
+                .then_some(*id)
+            })
+            .collect()
+    }
+
+    fn run_browser_tab_action(
+        &mut self,
+        action: BrowserTabAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            BrowserTabAction::Pin(id) => {
+                if self.browser.items.iter().any(|(key, _)| *key == id)
+                    && !self.browser.pinned.remove(&id)
+                {
+                    self.browser.pinned.insert(id);
+                }
+                cx.notify();
+            }
+            BrowserTabAction::Reopen => {
+                if let Some(url) = self.browser.closed.pop() {
+                    self.add_browser_tab(url, window, cx);
+                }
+            }
+            BrowserTabAction::Close(id) => {
+                self.close_browser_tab(id, window, cx);
+            }
+            _ => {
+                for id in self.browser_bulk_targets(action) {
+                    self.close_browser_tab(id, window, cx);
+                }
+            }
+        }
+    }
+
+    pub(super) fn browser_console_control(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<gpui::Stateful<Div>> {
+        let id = self.selected_browser_tab()?;
+        #[cfg(not(target_os = "macos"))]
+        if !system::can_embed() {
+            return None;
+        }
+        let open = self
+            .browser
+            .console
+            .as_ref()
+            .is_some_and(|panel| panel.id == id);
+        Some(
+            self.navigation_tooltip(
+                self.navigation_control(
+                    self.icon_button("browser-console", "terminal-square", 26.0),
+                    self.project_keyboard_enabled(),
+                )
+                .when(open, |button| button.bg(self.palette.subtle)),
+                self.tr("控制台错误", "Console Errors"),
+            )
+            .on_click(cx.listener(move |shell, _, window, cx| {
+                if open {
+                    shell.browser.console = None;
+                    cx.notify();
+                } else {
+                    shell.refresh_browser_console(id, window, cx);
+                }
+            })),
+        )
+    }
+
+    fn refresh_browser_console(&mut self, id: u64, window: &Window, cx: &mut Context<Self>) {
+        let mut panel = ConsolePanel {
+            id,
+            url: self.tool_surface(id).ok().and_then(Surface::current_url),
+            request: None,
+            result: None,
+        };
+        match self.browser_interaction(id, Interaction::ConsoleErrors, window) {
+            Err(error) => panel.result = Some(Err(error)),
+            Ok(pending) => {
+                let timeout = cx
+                    .background_executor()
+                    .timer(desktop_tools_protocol::TIMEOUT);
+                panel.request = Some(cx.spawn(async move |this, cx| {
+                    let result =
+                        match futures_util::future::select(Box::pin(pending.finish()), timeout)
+                            .await
+                        {
+                            futures_util::future::Either::Left((result, _)) => result,
+                            futures_util::future::Either::Right(_) => {
+                                Err("Browser operation timed out".into())
+                            }
+                        };
+                    let result = result.map(|value| {
+                        value["errors"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|entry| {
+                                Some(format!(
+                                    "{} · {}",
+                                    entry["kind"].as_str()?,
+                                    entry["message"].as_str()?
+                                ))
+                            })
+                            .collect()
+                    });
+                    let _ = this.update(cx, |shell, cx| {
+                        if let Some(panel) = shell
+                            .browser
+                            .console
+                            .as_mut()
+                            .filter(|panel| panel.id == id)
+                        {
+                            panel.request = None;
+                            panel.result = Some(result);
+                            cx.notify();
+                        }
+                    });
+                }));
+            }
+        }
+        self.browser.console = Some(panel);
+        cx.notify();
+    }
+
+    fn browser_console_panel(&self, id: u64, cx: &Context<Self>) -> Option<Div> {
+        let panel = self
+            .browser
+            .console
+            .as_ref()
+            .filter(|panel| panel.id == id)?;
+        let palette = self.palette;
+        let changed = self.tool_surface(id).ok().and_then(Surface::current_url) != panel.url;
+        let entries = panel
+            .result
+            .as_ref()
+            .filter(|_| !changed)
+            .and_then(|result| result.as_ref().ok());
+        let status = match &panel.result {
+            _ if changed => Some(self.tr(
+                "网页地址已变化，请刷新错误列表。",
+                "The page address changed. Refresh to read its errors.",
+            )),
+            None => Some(self.tr("正在读取控制台…", "Reading console…")),
+            Some(Err(error)) => Some(error.as_str()),
+            Some(Ok(entries)) if entries.is_empty() => Some(self.tr(
+                "当前页面没有记录到错误。",
+                "No recorded errors on this page.",
+            )),
+            _ => None,
+        };
+        let revision = self.navigation_revision;
+        Some(
+            gpui::div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .max_h(px(190.0))
+                .border_t_1()
+                .border_color(palette.line)
+                .child(
+                    gpui::div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .child(
+                            self.text(self.tr("控制台错误", "Console Errors"), 12.0, palette.text)
+                                .flex_1(),
+                        )
+                        .child(
+                            self.navigation_tooltip(
+                                self.icon_button("refresh-browser-console", "refresh-cw", 24.0),
+                                self.tr("刷新", "Refresh"),
+                            )
+                            .on_click(cx.listener(
+                                move |shell, _, window, cx| {
+                                    shell.refresh_browser_console(id, window, cx)
+                                },
+                            )),
+                        )
+                        .when_some(
+                            entries.filter(|entries| !entries.is_empty()),
+                            |bar, entries| {
+                                let text = entries.join("\n");
+                                bar.child(
+                                    self.button(
+                                        "copy-all-browser-errors",
+                                        self.tr("复制全部", "Copy All"),
+                                    )
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                text.clone(),
+                                            ))
+                                        },
+                                    ),
+                                )
+                            },
+                        )
+                        .child(
+                            self.navigation_tooltip(
+                                self.icon_button("close-browser-console", "x", 24.0),
+                                self.tr("关闭", "Close"),
+                            )
+                            .on_click(cx.listener(
+                                |shell, _, _, cx| {
+                                    shell.browser.console = None;
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                )
+                .when_some(status, |body, status| {
+                    body.child(
+                        self.text(status.to_owned(), 12.0, palette.muted)
+                            .px_2()
+                            .py_1(),
+                    )
+                })
+                .when_some(entries, |body, entries| {
+                    body.child(
+                        gpui::div()
+                            .id("browser-console-entries")
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .children(entries.iter().enumerate().map(|(index, text)| {
+                                let copy = text.clone();
+                                let draft = text.clone();
+                                gpui::div()
+                                    .flex()
+                                    .gap_2()
+                                    .items_start()
+                                    .px_2()
+                                    .py_1()
+                                    .border_t_1()
+                                    .border_color(palette.line)
+                                    .child(
+                                        self.text(text.clone(), 11.0, palette.text)
+                                            .flex_1()
+                                            .min_w_0()
+                                            .whitespace_normal(),
+                                    )
+                                    .child(
+                                        self.navigation_tooltip(
+                                            self.button(("copy-browser-error", index), "")
+                                                .child(icon("copy", 13.0, palette.muted)),
+                                            self.tr("复制此错误", "Copy Error"),
+                                        )
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    copy.clone(),
+                                                ))
+                                            },
+                                        ),
+                                    )
+                                    .when(self.session.is_some() && self.project.is_some(), |row| {
+                                        row.child(
+                                            self.navigation_tooltip(
+                                                self.button(("draft-browser-error", index), "")
+                                                    .child(icon("plus", 13.0, palette.muted)),
+                                                self.tr("添加到会话草稿", "Add to Draft"),
+                                            )
+                                            .on_click(
+                                                cx.listener(move |shell, _, _, cx| {
+                                                    if shell.navigation_revision == revision
+                                                        && shell.selected_browser_tab() == Some(id)
+                                                        && shell.append_plugin_draft(&draft, cx)
+                                                    {
+                                                        cx.notify();
+                                                    }
+                                                }),
+                                            ),
+                                        )
+                                    })
+                            })),
+                    )
+                }),
+        )
+    }
+
+    pub(super) fn browser_copy_control(&self, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
+        let id = self.selected_browser_tab()?;
+        self.tool_surface(id).ok()?.current_url()?;
+        Some(
+            self.navigation_tooltip(
+                self.navigation_control(
+                    self.icon_button("copy-browser-link", "copy", 26.0),
+                    self.project_keyboard_enabled(),
+                ),
+                self.tr("复制当前网页链接", "Copy Current Page Link"),
+            )
+            .on_click(cx.listener(move |shell, _, _, cx| {
+                if let Some(url) = shell.tool_surface(id).ok().and_then(Surface::current_url) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(url));
+                }
+            })),
+        )
     }
 
     pub(super) fn close_browser_tab(
@@ -149,6 +626,19 @@ impl Shell {
             return false;
         };
         let (_, surface) = self.browser.items.remove(index);
+        self.browser.pinned.remove(&id);
+        self.browser.closed.push(surface.current_url());
+        if self.browser.closed.len() > 30 {
+            self.browser.closed.remove(0);
+        }
+        if self
+            .browser
+            .console
+            .as_ref()
+            .is_some_and(|panel| panel.id == id)
+        {
+            self.browser.console = None;
+        }
         window.defer(cx, move |_, _| drop(surface));
         if self.files.tab == Tab::Browser(id) {
             let next = self
@@ -222,7 +712,7 @@ impl Shell {
             self.desktop_inspector_open()
         };
         if self.selected_browser_tab() != Some(id)
-            || !visible
+            || !(visible || self.inspector_fullscreen)
             || self.immersive
             || !self.browser_surface_available()
         {
@@ -330,7 +820,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (sender, mut selection) = tokio::sync::mpsc::channel(4);
+        let (sender, mut events) = tokio::sync::mpsc::channel(8);
         let Some(surface) = mac::Surface::new(sender) else {
             if let Some(url) = url {
                 cx.open_url(&url);
@@ -346,9 +836,13 @@ impl Shell {
         self.browser.items.push((id, surface));
         self.show_project_tab(Tab::Browser(id), cx);
         cx.spawn_in(window, async move |this, cx| {
-            while let Some(selected) = selection.recv().await {
+            while let Some(event) = events.recv().await {
                 let _ = cx.update(|window, cx| {
                     let _ = this.update(cx, |shell, cx| {
+                        let Some(selected) = event else {
+                            cx.notify();
+                            return;
+                        };
                         let visible = if shell
                             .inspector_uses_drawer(f32::from(window.viewport_size().width))
                         {
@@ -356,7 +850,7 @@ impl Shell {
                         } else {
                             shell.desktop_inspector_open()
                         };
-                        if visible
+                        if (visible || shell.inspector_fullscreen)
                             && !shell.immersive
                             && !shell.search_input_open()
                             && !shell.session_context.open
@@ -392,9 +886,16 @@ impl Shell {
                 shell.navigate_browser(id, cx);
             }
         });
+        let (changed, mut events) = tokio::sync::mpsc::channel(1);
         self.browser
             .items
-            .push((id, Surface::new(address.clone(), address_events)));
+            .push((id, Surface::new(address.clone(), address_events, changed)));
+        cx.spawn(async move |this, cx| {
+            while events.recv().await.is_some() {
+                let _ = this.update(cx, |_, cx| cx.notify());
+            }
+        })
+        .detach();
         self.show_project_tab(Tab::Browser(id), cx);
         if let Some(url) = url {
             self.reveal_inspector(window);
@@ -456,6 +957,7 @@ impl Shell {
 
     pub(super) fn browser_surface_available(&self) -> bool {
         self.project_keyboard_enabled()
+            && self.browser.tab_menu.is_none()
             && !self.composer_config.menu_open()
             && !self.plugin_ui.inspector_menu
             && !self.plugin_ui.view_menu
@@ -463,8 +965,6 @@ impl Shell {
     }
 
     pub(super) fn browser_contents(&self, id: u64, cx: &Context<Self>) -> AnyElement {
-        #[cfg(target_os = "macos")]
-        let _ = cx;
         if !self.browser_surface_available() {
             return gpui::div().flex_1().into_any_element();
         }
@@ -472,11 +972,9 @@ impl Shell {
             return gpui::div().into_any_element();
         };
         #[cfg(not(target_os = "macos"))]
-        {
-            self.system_browser_contents(id, surface, cx)
-        }
+        let page = self.system_browser_contents(id, surface, cx);
         #[cfg(target_os = "macos")]
-        {
+        let page = {
             let dark = self.dark;
             let scope = self.navigation_revision;
             let annotatable = self.frame.is_some() && self.session.is_some();
@@ -494,7 +992,16 @@ impl Shell {
             .min_h(px(0.0))
             .w_full()
             .into_any_element()
-        }
+        };
+        gpui::div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(page)
+            .children(self.browser_console_panel(id, cx))
+            .into_any_element()
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -660,7 +1167,20 @@ mod mac {
         fn work_browser_create(
             context: *const c_void,
             callback: unsafe extern "C" fn(*const c_void, u64, *const c_char),
+            console_script: *const c_char,
         ) -> *mut c_void;
+        fn work_browser_metadata(
+            view: *mut c_void,
+            title: bool,
+            buffer: *mut u8,
+            capacity: usize,
+        ) -> usize;
+        fn work_browser_console(
+            view: *mut c_void,
+            script: *const c_char,
+            context: *mut c_void,
+            done: Completion,
+        );
         fn work_browser_mount(
             view: *mut c_void,
             parent: *mut c_void,
@@ -698,13 +1218,17 @@ mod mac {
 
     unsafe extern "C" fn selected(context: *const c_void, scope: u64, location: *const c_char) {
         // SAFETY: WorkBrowser borrows the boxed sender until destroy, and the string for this call only.
-        let sender = unsafe { &*context.cast::<Sender<Selection>>() };
+        let sender = unsafe { &*context.cast::<Sender<Option<Selection>>>() };
+        if location.is_null() {
+            let _ = sender.try_send(None);
+            return;
+        }
         let location = unsafe { CStr::from_ptr(location) };
         if let Ok(location) = location.to_str() {
-            let _ = sender.try_send(Selection {
+            let _ = sender.try_send(Some(Selection {
                 scope,
                 location: location.to_owned(),
-            });
+            }));
         }
     }
 
@@ -733,16 +1257,21 @@ mod mac {
 
     struct View {
         native: NonNull<c_void>,
-        _sender: Box<Sender<Selection>>,
+        _sender: Box<Sender<Option<Selection>>>,
     }
 
     impl Surface {
-        pub(super) fn new(sender: Sender<Selection>) -> Option<Self> {
+        pub(super) fn new(sender: Sender<Option<Selection>>) -> Option<Self> {
             let sender = Box::new(sender);
+            let script = CString::new(super::CONSOLE_SCRIPT).ok()?;
             // SAFETY: GPUI invokes the click handler on the AppKit main thread. The allocation
             // stays live until View::drop clears the native callback.
             let native = NonNull::new(unsafe {
-                work_browser_create(std::ptr::from_ref(&*sender).cast(), selected)
+                work_browser_create(
+                    std::ptr::from_ref(&*sender).cast(),
+                    selected,
+                    script.as_ptr(),
+                )
             })?;
             Some(Self(Rc::new(View {
                 native,
@@ -800,6 +1329,43 @@ mod mac {
             unsafe { work_browser_page_size(self.0.native.as_ptr(), &mut w, &mut h) }
                 .then_some((w, h))
         }
+        fn metadata(&self, title: bool, buffer: &mut [u8]) -> usize {
+            // The live AppKit view copies UTF-8 bytes into this buffer on the main thread.
+            unsafe {
+                work_browser_metadata(
+                    self.0.native.as_ptr(),
+                    title,
+                    buffer.as_mut_ptr(),
+                    buffer.len(),
+                )
+            }
+        }
+
+        pub(super) fn title(&self) -> String {
+            let mut buffer = [0; 2048];
+            let len = self.metadata(true, &mut buffer);
+            String::from_utf8_lossy(&buffer[..len]).into_owned()
+        }
+
+        pub(super) fn current_url(&self) -> Option<String> {
+            let mut buffer = [0; 8192];
+            let len = self.metadata(false, &mut buffer);
+            super::safe_href(std::str::from_utf8(&buffer[..len]).ok()?)
+        }
+
+        pub(super) fn console(&self, tx: super::interaction::Sender) -> Result<(), String> {
+            let script = CString::new(super::READ_CONSOLE).map_err(|_| "Invalid console reader")?;
+            unsafe {
+                work_browser_console(
+                    self.0.native.as_ptr(),
+                    script.as_ptr(),
+                    Box::into_raw(Box::new(tx)).cast(),
+                    completed,
+                )
+            };
+            Ok(())
+        }
+
         pub(super) fn screenshot(&self, tx: super::interaction::Sender) -> Result<(), String> {
             unsafe {
                 work_browser_snapshot(

@@ -1,6 +1,6 @@
 //! Project directory, source editors and change views.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
@@ -219,6 +219,9 @@ impl Drop for Pending {
 struct SourceTabs {
     paths: Vec<String>,
     active: Option<String>,
+    pinned: HashSet<String>,
+    closed: Vec<(String, Option<u32>)>,
+    recent: Vec<String>,
     scroll: ScrollHandle,
     revealed: Rc<Cell<Option<(usize, Pixels)>>>,
 }
@@ -249,7 +252,10 @@ impl SourceTabs {
                         CloseSourceTabs::Right => index > anchor,
                         CloseSourceTabs::All => true,
                     };
-                    close.then_some(path)
+                    (close
+                        && (matches!(action, CloseSourceTabs::Current)
+                            || !self.pinned.contains(path)))
+                    .then_some(path)
                 }),
         )
     }
@@ -265,6 +271,7 @@ impl SourceTabs {
             })
         });
         self.paths.retain(|path| !paths.contains(path.as_str()));
+        self.pinned.retain(|path| !paths.contains(path.as_str()));
         self.revealed.set(None);
         if let Some(index) = active_index {
             self.active = self.paths.get(index).or_else(|| self.paths.last()).cloned();
@@ -316,6 +323,8 @@ pub(super) struct Panel {
     review_check: Option<Pending>,
     review_error: Option<String>,
     diff_scroll: ScrollHandle,
+    diff_hunk: Option<usize>,
+    diff_hunk_offsets: Rc<RefCell<Vec<Pixels>>>,
 }
 
 impl Panel {
@@ -521,12 +530,19 @@ impl Shell {
         else {
             return;
         };
-        let tabs = self
-            .files
-            .source_tabs
-            .entry(project.id.clone())
-            .or_default();
+        let project = project.id.clone();
+        let tabs = self.files.source_tabs.entry(project.clone()).or_default();
         tabs.revealed.set(None);
+        tabs.recent.retain(|item| item != path);
+        tabs.recent.insert(0, path.to_owned());
+        tabs.recent.truncate(30);
+        if !tabs.paths.iter().any(|open| open == path) {
+            tabs.paths.push(path.to_owned());
+        }
+        tabs.active = Some(path.to_owned());
+        if self.preferences.follow_source_in_tree {
+            self.reveal_source_tree_path(&project, path, cx);
+        }
         if matches!(&self.files.route, Some(Route::Source(open)) if open == path) {
             if matches!(self.files.result, Some(Err(_))) {
                 self.retry_project_read(cx);
@@ -535,10 +551,6 @@ impl Shell {
             }
             return;
         }
-        if !tabs.paths.iter().any(|open| open == path) {
-            tabs.paths.push(path.to_owned());
-        }
-        tabs.active = Some(path.to_owned());
         self.read_project(Some(Route::Source(path.to_owned())), cx);
     }
 
@@ -565,6 +577,24 @@ impl Shell {
         }
         self.desktop_save_document(&id, cx)
     }
+    fn reopen_source_tab(&mut self, project: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .project
+            .and_then(|index| self.snapshot.projects.get(index))
+            .is_none_or(|current| current.id != project)
+        {
+            return;
+        }
+        if let Some((path, line)) = self
+            .files
+            .source_tabs
+            .get_mut(project)
+            .and_then(|tabs| tabs.closed.pop())
+        {
+            self.open_tool_source(project, &path, line, window, cx);
+        }
+    }
+
     fn close_source_tabs(
         &mut self,
         target: &DocumentId,
@@ -606,6 +636,16 @@ impl Shell {
             let paths = documents.iter().map(|id| id.path.as_str()).collect();
             let active_closed = tabs.remove(&paths);
             for id in &documents {
+                let line = shell
+                    .files
+                    .documents
+                    .get(id)
+                    .map(|document| document.input.read(cx).cursor_position().line + 1);
+                tabs.closed.retain(|(path, _)| path != &id.path);
+                tabs.closed.push((id.path.clone(), line));
+                if tabs.closed.len() > 30 {
+                    tabs.closed.remove(0);
+                }
                 shell.files.documents.remove(id);
                 shell.files.show_source.remove(id);
             }
@@ -642,6 +682,8 @@ impl Shell {
         self.files.source_line = None;
         self.files.change_target = None;
         self.files.diff_scroll = ScrollHandle::new();
+        self.files.diff_hunk = None;
+        self.files.diff_hunk_offsets = Rc::default();
         self.files.route = route.clone();
         self.prune_source_documents();
         self.files.sequence += 1;
@@ -882,31 +924,31 @@ impl Shell {
                             path: path.clone(),
                         };
                         let dirty = self.source_tab_dirty(&close);
+                        let pinned = tabs.pinned.contains(path);
+                        let can_reopen = !tabs.closed.is_empty();
                         let menu_target = close.clone();
                         let shell = cx.entity().downgrade();
                         let viewport = tabs.scroll.clone();
                         let actions = [
-                            (
-                                CloseSourceTabs::Current,
-                                self.tr("关闭当前", "Close Tab"),
-                                true,
-                            ),
+                            (CloseSourceTabs::Current, self.tr("关闭当前", "Close Tab")),
                             (
                                 CloseSourceTabs::Others,
                                 self.tr("关闭其他", "Close Other Tabs"),
-                                tabs.paths.len() > 1,
                             ),
                             (
                                 CloseSourceTabs::Right,
                                 self.tr("关闭右侧", "Close Tabs to the Right"),
-                                index + 1 < tabs.paths.len(),
                             ),
+                            (CloseSourceTabs::All, self.tr("关闭全部", "Close All Tabs")),
+                        ]
+                        .map(|(action, label)| {
                             (
-                                CloseSourceTabs::All,
-                                self.tr("关闭全部", "Close All Tabs"),
-                                true,
-                            ),
-                        ];
+                                action,
+                                label,
+                                tabs.close_targets(path, action)
+                                    .is_some_and(|mut targets| targets.next().is_some()),
+                            )
+                        });
                         let row = div()
                             .flex()
                             .flex_none()
@@ -979,56 +1021,107 @@ impl Shell {
                             );
                         let copy_path = self.tr("复制相对路径", "Copy Relative Path");
                         let locate = self.tr("在文件树中定位", "Reveal in File Tree");
-                        let row = row.context_menu(move |menu, window, _| {
-                            if !keyboard || !viewport.bounds().contains(&window.mouse_position()) {
-                                return menu;
-                            }
-                            let path = menu_target.path.clone();
-                            let target = menu_target.clone();
-                            let locate_shell = shell.clone();
-                            let menu = menu
-                                .item(PopupMenuItem::new(locate).on_click(move |_, window, cx| {
-                                    let shell = locate_shell.clone();
-                                    let target = target.clone();
-                                    window.defer(cx, move |window, cx| {
-                                        let _ = shell.update(cx, |shell, cx| {
-                                            shell.locate_source_in_tree(
-                                                &target.project,
-                                                &target.path,
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                    });
-                                }))
-                                .item(PopupMenuItem::new(copy_path).on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-                                }))
-                                .separator();
-                            actions
-                                .into_iter()
-                                .fold(menu, |menu, (action, label, enabled)| {
-                                    let shell = shell.clone();
-                                    let target = menu_target.clone();
-                                    menu.item(
-                                        PopupMenuItem::new(label).disabled(!enabled).on_click(
-                                            move |_, window, cx| {
-                                                window.defer(cx, {
-                                                    let shell = shell.clone();
-                                                    let target = target.clone();
-                                                    move |window, cx| {
-                                                        let _ = shell.update(cx, |shell, cx| {
-                                                            shell.close_source_tabs(
-                                                                &target, action, window, cx,
-                                                            );
-                                                        });
+                        let pin = self.tr("固定标签", "Pin Tab");
+                        let unpin = self.tr("取消固定", "Unpin Tab");
+                        let reopen = self.tr("重新打开已关闭的文件", "Reopen Closed File");
+                        let row = row
+                            .when(pinned, |row| row.child(icon("pin", 12.0, palette.muted)))
+                            .context_menu(move |menu, window, _| {
+                                if !keyboard
+                                    || !viewport.bounds().contains(&window.mouse_position())
+                                {
+                                    return menu;
+                                }
+                                let path = menu_target.path.clone();
+                                let target = menu_target.clone();
+                                let locate_shell = shell.clone();
+                                let pin_shell = shell.clone();
+                                let pin_target = target.clone();
+                                let reopen_shell = shell.clone();
+                                let reopen_project = target.project.clone();
+                                let menu = menu
+                                    .item(
+                                        PopupMenuItem::new(if pinned { unpin } else { pin })
+                                            .on_click(move |_, _, cx| {
+                                                let _ = pin_shell.update(cx, |shell, cx| {
+                                                    if let Some(tabs) = shell
+                                                        .files
+                                                        .source_tabs
+                                                        .get_mut(&pin_target.project)
+                                                        && tabs.paths.contains(&pin_target.path)
+                                                    {
+                                                        if !tabs.pinned.remove(&pin_target.path) {
+                                                            tabs.pinned
+                                                                .insert(pin_target.path.clone());
+                                                        }
+                                                        cx.notify();
                                                     }
+                                                });
+                                            }),
+                                    )
+                                    .item(
+                                        PopupMenuItem::new(reopen).disabled(!can_reopen).on_click(
+                                            move |_, window, cx| {
+                                                let shell = reopen_shell.clone();
+                                                let project = reopen_project.clone();
+                                                window.defer(cx, move |window, cx| {
+                                                    let _ = shell.update(cx, |shell, cx| {
+                                                        shell
+                                                            .reopen_source_tab(&project, window, cx)
+                                                    });
                                                 });
                                             },
                                         ),
                                     )
-                                })
-                        });
+                                    .item(PopupMenuItem::new(locate).on_click(
+                                        move |_, window, cx| {
+                                            let shell = locate_shell.clone();
+                                            let target = target.clone();
+                                            window.defer(cx, move |window, cx| {
+                                                let _ = shell.update(cx, |shell, cx| {
+                                                    shell.locate_source_in_tree(
+                                                        &target.project,
+                                                        &target.path,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            });
+                                        },
+                                    ))
+                                    .item(PopupMenuItem::new(copy_path).on_click(
+                                        move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                path.clone(),
+                                            ));
+                                        },
+                                    ))
+                                    .separator();
+                                actions
+                                    .into_iter()
+                                    .fold(menu, |menu, (action, label, enabled)| {
+                                        let shell = shell.clone();
+                                        let target = menu_target.clone();
+                                        menu.item(
+                                            PopupMenuItem::new(label).disabled(!enabled).on_click(
+                                                move |_, window, cx| {
+                                                    window.defer(cx, {
+                                                        let shell = shell.clone();
+                                                        let target = target.clone();
+                                                        move |window, cx| {
+                                                            let _ =
+                                                                shell.update(cx, |shell, cx| {
+                                                                    shell.close_source_tabs(
+                                                                        &target, action, window, cx,
+                                                                    );
+                                                                });
+                                                        }
+                                                    });
+                                                },
+                                            ),
+                                        )
+                                    })
+                            });
                         div()
                             .id(SharedString::from(format!("source-menu:{path}")))
                             .flex_none()
@@ -1490,6 +1583,31 @@ impl Shell {
                     .any(|file| file.path == diff.path && !file.unstaged)
             });
         let row_scroll = scroll.clone();
+        let hunk_rows: Vec<_> = view
+            .rows
+            .iter()
+            .filter(|row| {
+                !(view.structured
+                    && row.line.kind == "meta"
+                    && !row
+                        .line
+                        .tokens
+                        .first()
+                        .is_some_and(|token| token.text.starts_with("@@")))
+            })
+            .enumerate()
+            .filter_map(|(index, row)| {
+                (view.structured
+                    && row
+                        .line
+                        .tokens
+                        .first()
+                        .is_some_and(|token| token.text.starts_with("@@")))
+                .then_some(index)
+            })
+            .collect();
+        let count = hunk_rows.len();
+        let offsets = self.files.diff_hunk_offsets.clone();
         let rows = view.rows.iter().enumerate().filter_map(|(index, row)| {
             let first = row.line.tokens.first().map_or("", |token| token.text);
             if view.structured && row.line.kind == "meta" && !first.starts_with("@@") {
@@ -1703,7 +1821,7 @@ impl Shell {
                 ),
             )
         });
-        div()
+        let body = div()
             .id("diff-scroll")
             .flex()
             .flex_col()
@@ -1715,7 +1833,15 @@ impl Shell {
             .border_color(palette.line)
             .child(
                 div()
-                    .on_children_prepainted(move |_, window, cx| {
+                    .on_children_prepainted(move |bounds, window, cx| {
+                        if let Some(first) = bounds.first() {
+                            *offsets.borrow_mut() = hunk_rows
+                                .iter()
+                                .filter_map(|&index| {
+                                    bounds.get(index).map(|row| row.top() - first.top())
+                                })
+                                .collect();
+                        }
                         if scroll.bounds().size.width != viewport_width
                             || -scroll.offset().x != pinned_x
                         {
@@ -1730,7 +1856,79 @@ impl Shell {
                     .text_size(px(11.0))
                     .whitespace_nowrap()
                     .children(rows),
-            )
+            );
+        let active = self.files.diff_hunk;
+        div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .when(count > 0, |panel| {
+                panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .children(
+                            [
+                                (false, "arrow-up", self.tr("上一处差异", "Previous Change")),
+                                (true, "arrow-down", self.tr("下一处差异", "Next Change")),
+                            ]
+                            .map(|(next, glyph, label)| {
+                                self.navigation_tooltip(
+                                    self.navigation_control(
+                                        self.icon_button(
+                                            if next {
+                                                "next-diff-hunk"
+                                            } else {
+                                                "previous-diff-hunk"
+                                            },
+                                            glyph,
+                                            24.0,
+                                        ),
+                                        self.project_keyboard_enabled(),
+                                    ),
+                                    label,
+                                )
+                                .on_click(cx.listener(
+                                    move |shell, _, _, cx| {
+                                        let offsets = shell.files.diff_hunk_offsets.borrow();
+                                        let len = offsets.len();
+                                        if len == 0 {
+                                            return;
+                                        }
+                                        let index = match (shell.files.diff_hunk, next) {
+                                            (Some(index), true) => (index + 1) % len,
+                                            (Some(index), false) => (index + len - 1) % len,
+                                            (None, true) => 0,
+                                            (None, false) => len - 1,
+                                        };
+                                        let scroll = &shell.files.diff_scroll;
+                                        scroll.set_offset(gpui::point(
+                                            scroll.offset().x,
+                                            -offsets[index].min(scroll.max_offset().height),
+                                        ));
+                                        shell.files.diff_hunk = Some(index);
+                                        cx.notify();
+                                    },
+                                ))
+                            }),
+                        )
+                        .child(self.text(
+                            format!(
+                                "{} / {count}",
+                                active.map_or_else(
+                                    || "—".to_owned(),
+                                    |index| (index + 1).to_string()
+                                )
+                            ),
+                            11.0,
+                            palette.muted,
+                        )),
+                )
+            })
+            .child(body)
             .into_any_element()
     }
 

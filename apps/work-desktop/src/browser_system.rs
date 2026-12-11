@@ -16,6 +16,8 @@ use wry::{
 pub(super) struct Surface {
     pub(super) address: Entity<InputState>,
     state: Rc<RefCell<State>>,
+    title: Rc<RefCell<String>>,
+    changed: tokio::sync::mpsc::Sender<()>,
     _address_events: Rc<Subscription>,
 }
 
@@ -36,10 +38,16 @@ struct NativeView {
 }
 
 impl Surface {
-    pub(super) fn new(address: Entity<InputState>, address_events: Subscription) -> Self {
+    pub(super) fn new(
+        address: Entity<InputState>,
+        address_events: Subscription,
+        changed: tokio::sync::mpsc::Sender<()>,
+    ) -> Self {
         Self {
             address,
             state: Rc::default(),
+            title: Rc::default(),
+            changed,
             _address_events: Rc::new(address_events),
         }
     }
@@ -72,6 +80,32 @@ impl Surface {
 
     pub(super) fn mobile(&self) -> bool {
         self.state.borrow().mobile
+    }
+
+    pub(super) fn title(&self) -> String {
+        self.title.borrow().clone()
+    }
+
+    pub(super) fn current_url(&self) -> Option<String> {
+        self.external_url(None)
+    }
+
+    pub(super) fn console(&self, tx: super::interaction::Sender) -> Result<(), String> {
+        let state = self.state.borrow();
+        let view = &state.native.as_ref().ok_or("Webpage is not loaded")?.view;
+        let tx = std::sync::Mutex::new(Some(tx));
+        view.evaluate_script_with_callback(super::READ_CONSOLE, move |value| {
+            let Some(tx) = tx.lock().ok().and_then(|mut sender| sender.take()) else {
+                return;
+            };
+            let result = (value.len() <= 512 * 1024)
+                .then(|| serde_json::from_str::<String>(&value).ok())
+                .flatten()
+                .map(String::into_bytes)
+                .ok_or_else(|| "The webpage console is unavailable".to_owned());
+            let _ = tx.send(result);
+        })
+        .map_err(|error| error.to_string())
     }
 
     pub(super) fn external_url(&self, address_field: Option<&str>) -> Option<String> {
@@ -126,6 +160,7 @@ impl Surface {
 
     pub(super) fn navigate(&self, url: String) {
         let mut state = self.state.borrow_mut();
+        self.title.borrow_mut().clear();
         state.url = Some(url);
         state.loaded = None;
         state.notice = None;
@@ -194,7 +229,13 @@ impl Surface {
                 window.refresh();
             }
         } else if navigate {
-            match create(window, &url, bounds) {
+            match create(
+                window,
+                &url,
+                bounds,
+                self.title.clone(),
+                self.changed.clone(),
+            ) {
                 Ok(view) => {
                     state.native = Some(NativeView {
                         view,
@@ -310,12 +351,27 @@ fn hide(state: &mut State) {
     }
 }
 
-fn create(window: &mut Window, url: &str, bounds: Rect) -> Result<WebView, String> {
+fn create(
+    window: &mut Window,
+    url: &str,
+    bounds: Rect,
+    title: Rc<RefCell<String>>,
+    changed: tokio::sync::mpsc::Sender<()>,
+) -> Result<WebView, String> {
+    let loaded = changed.clone();
     let builder = WebViewBuilder::new()
         .with_bounds(bounds)
         .with_incognito(true)
         .with_focused(false)
         .with_url(url)
+        .with_initialization_script(super::CONSOLE_SCRIPT)
+        .with_document_title_changed_handler(move |value| {
+            *title.borrow_mut() = value.chars().take(512).collect();
+            let _ = changed.try_send(());
+        })
+        .with_on_page_load_handler(move |_, _| {
+            let _ = loaded.try_send(());
+        })
         .with_navigation_handler(|url| safe_href(&url).is_some())
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_download_started_handler(|_, _| false);

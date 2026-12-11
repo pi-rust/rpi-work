@@ -1215,7 +1215,11 @@ impl Shell {
         cx.notify();
     }
 
-    fn append_plugin_draft(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+    pub(in crate::shell) fn append_plugin_draft(
+        &mut self,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.project.is_none() || self.composer_is_marked() {
             return false;
         }

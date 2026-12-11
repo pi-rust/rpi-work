@@ -214,6 +214,15 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.open_tool_source(project, path, None, window, cx);
+        self.reveal_source_tree_path(project, path, cx);
+    }
+
+    pub(super) fn reveal_source_tree_path(
+        &mut self,
+        project: &str,
+        path: &str,
+        cx: &mut Context<Self>,
+    ) {
         if self.files.tree.project.as_deref() != Some(project) {
             return;
         }
@@ -492,6 +501,49 @@ impl Shell {
                 });
             }),
         );
+        if path.is_empty() {
+            let follow = self.preferences.follow_source_in_tree;
+            let state_shell = shell.clone();
+            menu = menu.item(
+                PopupMenuItem::new(if follow {
+                    self.tr("关闭跟随当前文件", "Stop Following Active File")
+                } else {
+                    self.tr("跟随当前文件", "Follow Active File")
+                })
+                .on_click(move |_, _, cx| {
+                    let _ = state_shell.update(cx, |shell, cx| {
+                        shell.preferences.follow_source_in_tree = !follow;
+                        shell.save_device_preferences();
+                        if !follow && let Some(id) = shell.active_document_id() {
+                            shell.reveal_source_tree_path(&id.project, &id.path, cx);
+                        }
+                        cx.notify();
+                    });
+                }),
+            );
+            if let Some(scope) = self.project_lookup_scope() {
+                let project = scope.project.clone();
+                let can_reopen = self
+                    .files
+                    .source_tabs
+                    .get(&project)
+                    .is_some_and(|tabs| !tabs.closed.is_empty());
+                let reopen_shell = shell.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(self.tr("重新打开已关闭的文件", "Reopen Closed File"))
+                        .disabled(!can_reopen)
+                        .on_click(move |_, window, cx| {
+                            let shell = reopen_shell.clone();
+                            let project = project.clone();
+                            window.defer(cx, move |window, cx| {
+                                let _ = shell.update(cx, |shell, cx| {
+                                    shell.reopen_source_tab(&project, window, cx)
+                                });
+                            });
+                        }),
+                );
+            }
+        }
         self.tree_operation_menu(menu, path, true, shell, cx)
     }
 

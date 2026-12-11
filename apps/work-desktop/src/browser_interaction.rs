@@ -1,6 +1,7 @@
 //! Browser coordinates are logical pixels in the visible page, excluding workbench chrome.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use desktop_tools_protocol::Reply;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::oneshot;
 
@@ -8,6 +9,7 @@ pub(super) type Sender = oneshot::Sender<Result<Vec<u8>, String>>;
 
 pub(in crate::shell) enum Interaction {
     Screenshot,
+    ConsoleErrors,
     Click { x: u32, y: u32 },
     Scroll { dx: i32, dy: i32 },
 }
@@ -34,6 +36,7 @@ impl Pending {
         }
         let (tx, bytes) = oneshot::channel();
         let args = match action {
+            Interaction::ConsoleErrors => None,
             Interaction::Screenshot => {
                 if u64::from(width) * u64::from(height) > 8_000_000 {
                     return Err("Reduce the browser viewport before taking a screenshot".into());
@@ -48,7 +51,9 @@ impl Pending {
             }
             Interaction::Scroll { dx, dy } => Some(json!({"kind":"scroll","dx":dx,"dy":dy})),
         };
-        if let Some(args) = args {
+        if matches!(action, Interaction::ConsoleErrors) {
+            surface.console(tx)?;
+        } else if let Some(args) = args {
             let script = format!("{}({args})", include_str!("browser_gesture.js").trim());
             surface.gesture(&script, tx)?;
         } else {
@@ -70,6 +75,7 @@ impl Pending {
             .map_err(|_| "Browser tab closed during the operation")??;
         let id = self.id;
         match self.action {
+            Interaction::ConsoleErrors => console_reply(id, &data),
             Interaction::Screenshot => {
                 let (w, h) = (self.width, self.height);
                 let jpeg = viewport_jpeg(data, w, h)?;
@@ -80,6 +86,41 @@ impl Pending {
             Interaction::Scroll { .. } => Ok(json!({"status":"scroll_dispatched","id":id})),
         }
     }
+}
+
+#[derive(Deserialize, Serialize)]
+struct ConsoleErrors {
+    errors: Vec<ConsoleError>,
+    dropped: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ConsoleError {
+    kind: ErrorKind,
+    message: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ErrorKind {
+    #[serde(rename = "console.error")]
+    ConsoleError,
+    Exception,
+    Resource,
+    #[serde(rename = "unhandledrejection")]
+    UnhandledRejection,
+}
+
+fn console_reply(id: u64, data: &[u8]) -> Reply {
+    if data.len() > 256 * 1024 {
+        return Err("Browser console response is too large".into());
+    }
+    let result: ConsoleErrors = serde_json::from_slice(data)
+        .map_err(|_| "The webpage console returned an invalid response")?;
+    if result.errors.len() > 40 || result.errors.iter().any(|entry| entry.message.len() > 4000) {
+        return Err("Browser console exceeded its capture limits".into());
+    }
+    Ok(json!({"id": id, "errors": result.errors, "dropped": result.dropped}))
 }
 
 // Native backends normally supply an already encoded JPEG of the right size.
