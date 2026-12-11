@@ -115,6 +115,8 @@ mod turn_changes;
 mod turn_timing;
 #[path = "user_history.rs"]
 mod user_history;
+#[path = "workbench.rs"]
+pub(crate) mod workbench;
 #[path = "search.rs"]
 mod workbench_search;
 

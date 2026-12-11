@@ -1,4 +1,4 @@
-//! The settings form opens a workbench with a fresh authenticated transport.
+//! Authenticate and attach a node to the current workbench.
 
 #[path = "node_connection/credentials.rs"]
 mod credentials;
@@ -9,7 +9,7 @@ use gpui::{Context, Div, Entity, FocusHandle, Task, Window, div, prelude::*, px}
 use gpui_component::input::{Input, InputState};
 use work_viewmodel::connection::{NodeHistory, native_path, normalize_address, persist_native};
 
-use super::{Shell, collaboration::find_open_node, editor::SearchInput};
+use super::{Shell, collaboration::find_open_node, editor::SearchInput, workbench::Workbench};
 use crate::{
     data::{Node, NodeAuthorization, NodeOpenError},
     icons::icon,
@@ -97,7 +97,7 @@ impl Shell {
         let history = NodeHistory::default();
         self.node_connection.notice = Some(if persist_native(&history) {
             self.node_connection.history = history;
-            "已清除最近连接。正在使用的窗口仍可继续工作。".into()
+            "已清除最近连接。已连接的节点仍可继续使用。".into()
         } else {
             "无法清除最近连接。".into()
         });
@@ -423,19 +423,10 @@ impl Shell {
                 }
             }
         };
-        if self.is_current_node(&address, expected.as_deref()) {
-            if self
-                .node_connection
-                .dialog
-                .as_ref()
-                .is_some_and(|dialog| dialog.add_project)
-            {
-                self.cancel_node_connection(window, cx);
-                self.select_project_node(None, window, cx);
-            } else {
-                self.node_connection.notice = Some("此节点已在当前窗口打开。".into());
-            }
-            cx.notify();
+        if self.node_connection.authorization.is_none()
+            && self.is_current_node(&address, expected.as_deref())
+        {
+            self.finish_node_connection(None, "此节点已连接。".into(), window, cx);
             return;
         }
         let form = &mut self.node_connection;
@@ -537,60 +528,47 @@ impl Shell {
                     match result {
                         Ok(Some((snapshot, node))) => {
                             let id = snapshot.node_id.clone();
-                            let add_project = shell
-                                .node_connection
-                                .dialog
-                                .as_ref()
-                                .is_some_and(|dialog| dialog.add_project);
                             if shell.is_current_node(&address, id.as_deref()) {
-                                shell.cancel_node_connection(window, cx);
-                                if add_project {
-                                    shell.select_project_node(None, window, cx);
-                                } else {
-                                    shell.node_connection.notice =
-                                        Some(notice("此节点已在当前窗口打开。"));
-                                }
+                                shell.finish_node_connection(
+                                    None,
+                                    notice("此节点已连接。"),
+                                    window,
+                                    cx,
+                                );
                                 return;
                             }
-                            let existing = find_open_node(&address, id.as_deref(), window, cx);
-                            let (target, message) = if let Some(handle) = existing {
-                                (Ok(handle), "已切换到此节点的工作台窗口。")
-                            } else {
-                                match crate::open_workbench(snapshot, Some(node), cx) {
-                                    Ok(handle) if using_pinned_authorization => {
-                                        (Ok(handle), "已在新窗口打开节点。")
-                                    }
-                                    Ok(handle) => {
-                                        let mut history = read_history();
-                                        history.remember_with_identity(&address, id.as_deref());
-                                        let saved = persist_native(&history);
-                                        shell.node_connection.history = history;
-                                        (
-                                            Ok(handle),
-                                            if saved {
-                                                "已在新窗口打开节点。"
-                                            } else {
-                                                "已打开节点，最近连接保存失败。"
-                                            },
-                                        )
-                                    }
-                                    Err(error) => (Err(error), "无法打开新工作台窗口。"),
-                                }
-                            };
-                            match target {
-                                Ok(handle) if add_project => {
-                                    shell.cancel_node_connection(window, cx);
-                                    window.activate_window();
-                                    shell.select_project_node(Some(handle), window, cx);
-                                }
-                                Ok(handle) => {
-                                    let _ =
-                                        handle.update(cx, |_, window, _| window.activate_window());
-                                    shell.cancel_node_connection(window, cx);
-                                    shell.node_connection.notice = Some(notice(message));
-                                }
-                                Err(_) => shell.node_connection.notice = Some(notice(message)),
+                            if let Some(target) =
+                                find_open_node(&address, id.as_deref(), window, cx)
+                            {
+                                shell.finish_node_connection(
+                                    Some(target),
+                                    notice("此节点已连接。"),
+                                    window,
+                                    cx,
+                                );
+                                return;
                             }
+                            let Some(workbench) = Workbench::from_window(window, cx) else {
+                                shell.node_connection.notice =
+                                    Some(notice("无法将节点添加到工作台。"));
+                                cx.notify();
+                                return;
+                            };
+                            let target = cx.new(|cx| {
+                                Shell::new(snapshot, Some(node), window.appearance(), cx)
+                            });
+                            crate::prepare_node_view(&target, window, cx, false);
+                            workbench.update(cx, |workbench, cx| workbench.add(target.clone(), cx));
+                            let mut message = "节点已连接，可在左侧项目列表中打开。";
+                            if !using_pinned_authorization {
+                                let mut history = read_history();
+                                history.remember_with_identity(&address, id.as_deref());
+                                if !persist_native(&history) {
+                                    message = "节点已连接，最近连接保存失败。";
+                                }
+                                shell.node_connection.history = history;
+                            }
+                            shell.finish_node_connection(Some(target), notice(message), window, cx);
                         }
                         Ok(None) => {
                             shell.node_connection.credential_required = true;
@@ -635,6 +613,29 @@ impl Shell {
                 });
             });
         }));
+        cx.notify();
+    }
+
+    fn finish_node_connection(
+        &mut self,
+        target: Option<Entity<Shell>>,
+        message: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let add_project = self
+            .node_connection
+            .dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.add_project);
+        self.cancel_node_connection(window, cx);
+        if add_project {
+            self.select_project_node(target.as_ref().map(Entity::downgrade), window, cx);
+        } else if self.settings.open {
+            self.node_connection.notice = Some(message);
+        } else {
+            self.show_workbench_notice(message, Duration::from_secs(4), cx);
+        }
         cx.notify();
     }
 

@@ -1,14 +1,15 @@
 //! Register existing directories on a workspace node.
 
 use gpui::{
-    App, Context, Div, FocusHandle, KeyBinding, PathPromptOptions, Task, Window, WindowHandle, div,
+    App, Context, Div, FocusHandle, KeyBinding, PathPromptOptions, Task, WeakEntity, Window, div,
     prelude::*, px,
 };
-use gpui_component::Root;
 use work_client::{ClientError, Project, ProjectFolders, WorkspaceClient};
 use work_viewmodel::config_requests::bounded;
 
-use super::{Overlay, Shell, collaboration::other_nodes, editor::Buffer, rejected};
+use super::{
+    Overlay, Shell, collaboration::other_nodes, editor::Buffer, rejected, workbench::Workbench,
+};
 
 const PROJECT_FORM_CONTEXT: &str = "WorkrPiProjectForm";
 gpui::actions!(workbench, [NextProjectControl, PreviousProjectControl]);
@@ -101,7 +102,7 @@ pub(super) struct Form {
     pub(super) open: bool,
     pub(super) removal: Option<Removal>,
     node_selector: Option<NodeSelector>,
-    target: Option<WindowHandle<Root>>,
+    target: Option<WeakEntity<Shell>>,
     field: Field,
     rename: Option<String>,
     name: Buffer,
@@ -294,8 +295,8 @@ impl Shell {
     }
 
     fn project_target_shell<'a>(&'a self, cx: &'a App) -> Option<&'a Self> {
-        match self.project_form.target {
-            Some(handle) => Some(crate::workbench(handle.read(cx).ok()?)?.read(cx)),
+        match &self.project_form.target {
+            Some(target) => Some(target.upgrade()?.read(cx)),
             None => Some(self),
         }
     }
@@ -428,7 +429,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn submit_project_form(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn submit_project_form(&mut self, window: &Window, cx: &mut Context<Self>) {
         let invalid_fields = self.tr("请填写名称（最多 50 字）和已有目录路径（最多 300 字）。", "Enter a name (up to 50 characters) and an existing folder path (up to 300 characters).");
         let form = &self.project_form;
         if !form.open || form.registering || form.browsing.is_some() {
@@ -450,7 +451,8 @@ impl Shell {
             cx.notify();
             return;
         };
-        let target_window = form.target;
+        let target_view = form.target.clone();
+        let window = window.window_handle();
         let target = self
             .project_target_shell(cx)
             .filter(|target| !target.local_node_unavailable())
@@ -481,17 +483,22 @@ impl Shell {
                         let follow = shell.project_form.follow_registration;
                         shell.dismiss_project_form();
                         shell.project_form = Form::default();
-                        if let Some(handle) = target_window {
-                            let _ = handle.update(cx, |root, window, cx| {
-                                if let Some(view) = crate::workbench(root) {
-                                    view.update(cx, |target, cx| {
-                                        let follow = follow
-                                            && target.navigation_revision == navigation
-                                            && target.navigation_keyboard_enabled();
-                                        if target.apply_project_registration(project, follow, cx) {
-                                            window.activate_window();
-                                        }
-                                    });
+                        if let Some(target_view) = target_view {
+                            let source = cx.entity_id();
+                            let _ = window.update(cx, |_, window, cx| {
+                                let Some(view) = target_view.upgrade() else {
+                                    return;
+                                };
+                                let source_visible = Workbench::shows(source, window, cx);
+                                let selected = view.update(cx, |target, cx| {
+                                    let follow = follow
+                                        && source_visible
+                                        && target.navigation_revision == navigation
+                                        && target.navigation_keyboard_enabled();
+                                    target.apply_project_registration(project, follow, cx)
+                                });
+                                if selected {
+                                    Workbench::switch_to(view, window, cx, |_, _, _| {});
                                 }
                             });
                         } else {
@@ -937,7 +944,7 @@ impl Shell {
         true
     }
 
-    fn set_project_node(&mut self, target: Option<WindowHandle<Root>>) {
+    fn set_project_node(&mut self, target: Option<WeakEntity<Shell>>) {
         let form = &mut self.project_form;
         if form.target != target {
             form.target = target;
@@ -949,7 +956,7 @@ impl Shell {
 
     pub(super) fn select_project_node(
         &mut self,
-        target: Option<WindowHandle<Root>>,
+        target: Option<WeakEntity<Shell>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1048,7 +1055,7 @@ impl Shell {
         use crate::icons::icon;
 
         let palette = self.palette;
-        let windows = other_nodes(window, cx);
+        let nodes = other_nodes(window, Some(cx.entity_id()), cx);
         let row = |id, label: String, selected| {
             self.button(id, "")
                 .w_full()
@@ -1080,20 +1087,20 @@ impl Shell {
                 shell.select_project_node(None, window, cx);
             }))
         });
-        let connected = windows.iter().enumerate().filter_map(|(index, node)| {
-            let handle = node.window;
-            let target = crate::workbench(handle.read(cx).ok()?)?.read(cx);
+        let connected = nodes.iter().enumerate().filter_map(|(index, node)| {
+            let target = node.view.read(cx);
             if target.local_node_unavailable() {
                 return None;
             }
+            let view = node.view.downgrade();
             Some(
                 row(
                     ("project-node-open", index).into(),
                     target.navigation_node_label(),
-                    self.project_form.target == Some(handle),
+                    self.project_form.target.as_ref() == Some(&view),
                 )
                 .on_click(cx.listener(move |shell, _, window, cx| {
-                    shell.select_project_node(Some(handle), window, cx);
+                    shell.select_project_node(Some(view.clone()), window, cx);
                 })),
             )
         });
@@ -1105,7 +1112,7 @@ impl Shell {
             .enumerate()
             .filter_map(|(index, address)| {
                 if self.is_current_node(address, None)
-                    || windows
+                    || nodes
                         .iter()
                         .any(|node| node.address.as_ref() == Some(address))
                 {
@@ -1457,8 +1464,8 @@ impl Shell {
                                 let enabled = available && !form.registering && form.browsing.is_none();
                                 self.dialog_button("submit-add-project", label, enabled, true)
                                     .when(enabled, |button| {
-                                        button.on_click(cx.listener(|shell, _, _, cx| {
-                                            shell.submit_project_form(cx)
+                                        button.on_click(cx.listener(|shell, _, window, cx| {
+                                            shell.submit_project_form(window, cx)
                                         }))
                                     })
                             }),

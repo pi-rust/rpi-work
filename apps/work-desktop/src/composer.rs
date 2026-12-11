@@ -905,7 +905,7 @@ impl Shell {
         }
         if field == InputField::Composer && self.project_form.open && key == "enter" {
             if !event.is_held {
-                self.submit_project_form(cx);
+                self.submit_project_form(window, cx);
             }
             cx.stop_propagation();
             return;

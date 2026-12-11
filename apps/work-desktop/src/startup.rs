@@ -8,7 +8,7 @@ use gpui::{
 };
 use work_host::setup::{DesktopSetup, Phase, RuntimeExecutable, Selection, Status};
 
-use super::{InstallFeedback, Shell, editor::Buffer, icon};
+use super::{InstallFeedback, Shell, editor::Buffer, icon, workbench::Workbench};
 use crate::data::{Node, Snapshot};
 
 pub(crate) fn open(cx: &mut App) -> gpui::Result<()> {
@@ -28,7 +28,7 @@ pub(crate) fn open(cx: &mut App) -> gpui::Result<()> {
             shell.show_startup_changelog(window, cx);
             shell.start_runtime(setup, window, cx);
         });
-        cx.new(|cx| gpui_component::Root::new(view, window, cx))
+        cx.new(|cx| Workbench::root(view, window, cx))
     })?;
     Ok(())
 }
@@ -257,15 +257,20 @@ impl Shell {
         cx.spawn_in(window, async move |this, cx| {
             let result = read.await;
             let _ = cx.update(|window, cx| match result {
-                Ok((snapshot, node)) => Self::finish_runtime(
-                    snapshot,
-                    node,
-                    owner,
-                    installed,
-                    collaboration_open,
-                    window,
-                    cx,
-                ),
+                Ok((snapshot, node)) => {
+                    if let Some(previous) = this.upgrade() {
+                        Self::finish_runtime(
+                            previous,
+                            snapshot,
+                            node,
+                            owner,
+                            installed,
+                            collaboration_open,
+                            window,
+                            cx,
+                        );
+                    }
+                }
                 Err(error) => {
                     let _ = this.update(cx, |shell, cx| {
                         if let Some(setup) = &mut shell.startup {
@@ -283,6 +288,7 @@ impl Shell {
     }
 
     fn finish_runtime(
+        previous: gpui::Entity<Shell>,
         snapshot: Snapshot,
         node: Node,
         owner: Arc<DesktopSetup>,
@@ -292,16 +298,16 @@ impl Shell {
         cx: &mut App,
     ) {
         let view = cx.new(|cx| Shell::new(snapshot, Some(node), window.appearance(), cx));
-        window.replace_root(cx, |window, cx| {
-            gpui_component::Root::new(view.clone(), window, cx)
-        });
-        crate::prepare_workbench(&view, window, cx, true);
+        crate::prepare_node_view(&view, window, cx, true);
+        Workbench::replace(previous, view.clone(), window, cx);
+        let active = Workbench::from_window(window, cx)
+            .is_some_and(|workbench| workbench.read(cx).active() == view);
         view.update(cx, |shell, cx| {
             shell.monitor_local_runtime(owner, window, cx);
             if let Some(message) = installed {
                 shell.show_workbench_notice(message, Duration::from_secs(6), cx);
             }
-            if collaboration_open {
+            if active && collaboration_open {
                 shell.open_collaboration_settings(window, cx);
             }
         });

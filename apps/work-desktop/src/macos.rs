@@ -3,6 +3,8 @@ use std::{cell::OnceCell, ffi::c_void, time::Duration};
 use gpui::{App, AsyncApp, KeyBinding, Menu, MenuItem, Window, actions};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+use crate::shell::workbench::Workbench;
+
 const DOCK_ICON: &[u8] = include_bytes!("../../../assets/branding/rpi-macos-256.png");
 const MENU_ICON: &[u8] = include_bytes!("../../../assets/branding/rpi-256.png");
 
@@ -88,31 +90,29 @@ extern "C" fn open_background_mode() {
     APP.with(|app| {
         let Some(app) = app.get() else { return };
         let _ = app.update(|cx| {
-            let mut workbenches = cx.windows().into_iter().filter_map(|window| {
+            let target = cx.windows().into_iter().find_map(|window| {
                 let handle = window.downcast::<gpui_component::Root>()?;
-                let view = crate::workbench(handle.read(cx).ok()?)?;
-                Some((window, view.read(cx).is_local_workbench()))
+                let workbench = Workbench::from_root(handle.read(cx).ok()?)?;
+                Some((window, workbench))
             });
-            let first = workbenches.next();
-            let target = first
-                .filter(|(_, local)| *local)
-                .or_else(|| workbenches.find(|(_, local)| *local))
-                .or(first);
-            if let Some((target, _)) = target {
-                let _ = target.update(cx, |root, window, cx| {
-                    let Some(root) = root.downcast::<gpui_component::Root>().ok() else {
-                        return;
-                    };
-                    let Some(view) = crate::workbench(root.read(cx)) else {
-                        return;
-                    };
+            if let Some((target, workbench)) = target {
+                let workbench = workbench.read(cx);
+                let view = workbench
+                    .nodes()
+                    .iter()
+                    .find(|view| view.read(cx).is_local_workbench())
+                    .cloned()
+                    .unwrap_or_else(|| workbench.active());
+                let _ = target.update(cx, |_, window, cx| {
                     if let Ok(handle) = HasWindowHandle::window_handle(window)
                         && let RawWindowHandle::AppKit(host) = handle.as_raw()
                     {
                         // SAFETY: The status menu dispatches on the AppKit main thread.
                         unsafe { work_mac_show_window(host.ns_view.as_ptr()) };
                     }
-                    view.update(cx, |shell, cx| shell.show_background_mode(window, cx));
+                    if Workbench::activate(&view, window, cx) {
+                        view.update(cx, |shell, cx| shell.show_background_mode(window, cx));
+                    }
                 });
             }
         });

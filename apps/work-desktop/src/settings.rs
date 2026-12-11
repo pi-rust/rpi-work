@@ -1248,6 +1248,12 @@ impl Shell {
         matches!(self.settings.save_status, SaveStatus::Failed)
     }
 
+    pub(super) fn reload_device_preferences(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = &self.settings.file.path {
+            self.reload_settings_file(SettingsFile::read(path), cx);
+        }
+    }
+
     fn reload_settings_file(
         &mut self,
         read: std::io::Result<Option<Vec<u8>>>,

@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use work_core::api::SessionActivity;
 use work_viewmodel::connection::normalize_address;
 
-use super::{Overlay, Shell};
+use super::{Overlay, Shell, workbench::Workbench};
 use crate::{
     data::SessionItem,
     icons::{icon, remote_node_icon},
@@ -322,11 +322,11 @@ impl Render for Tooltip {
 
 impl Shell {
     pub(super) fn navigation_node_key(&self) -> String {
+        if self.snapshot.node.is_empty() || self.snapshot.node == "rpi-work://local" {
+            return "local".into();
+        }
         if self.node.is_none() {
             return "fixture".into();
-        }
-        if self.snapshot.node == "rpi-work://local" {
-            return "local".into();
         }
         if let Some(id) = &self.snapshot.node_id {
             return format!("node:{id}");
@@ -342,10 +342,10 @@ impl Shell {
     }
 
     pub(super) fn navigation_node_label(&self) -> String {
-        if self.node.is_none() {
-            self.snapshot.mode.clone()
-        } else if self.snapshot.node == "rpi-work://local" {
+        if self.snapshot.node.is_empty() || self.snapshot.node == "rpi-work://local" {
             self.tr("此电脑", "This Computer").into()
+        } else if self.node.is_none() {
+            self.snapshot.mode.clone()
         } else {
             normalize_address(&self.snapshot.node, false)
                 .unwrap_or_else(|_| self.tr("已连接节点", "Connected Node").into())
@@ -355,6 +355,9 @@ impl Shell {
     pub(super) fn navigation_node_icon(&self, size: f32) -> Div {
         let frame = div().size(px(size)).flex_none();
         match &self.node {
+            None if self.snapshot.node.is_empty() => {
+                frame.child(icon("laptop", size, self.palette.muted))
+            }
             None => frame.child(icon("workspace", size, self.palette.muted)),
             Some(node) if node.is_local() => frame.child(icon("laptop", size, self.palette.muted)),
             Some(_) => remote_node_icon(size, self.palette.muted, self.collaboration.remote_online),
@@ -468,7 +471,7 @@ impl Shell {
         self.navigation.last_focus = current_focus.clone();
         let scroll = self.navigation.scroll.clone();
         let revealed = self.navigation.revealed.clone();
-        let rows = self.navigation_rows(cx);
+        let rows = self.navigation_rows(window, cx);
         let selected_project =
             self.project
                 .filter(|_| self.session.is_none())
@@ -565,7 +568,12 @@ impl Shell {
             .children(children)
     }
 
-    fn navigation_rows(&self, cx: &Context<Self>) -> Vec<(ElementId, AnyElement)> {
+    fn navigation_rows(&self, window: &Window, cx: &Context<Self>) -> Vec<(ElementId, AnyElement)> {
+        let workbench = Workbench::from_window(window, cx);
+        let node_views = workbench
+            .as_ref()
+            .map_or(&[][..], |view| view.read(cx).nodes());
+        let multiple_nodes = node_views.len() > 1;
         let node = self.navigation_node_key();
         let navigation = &self.preferences.navigation;
         let collapsed = |section: Section| navigation.collapsed_sections.contains(section.key());
@@ -635,7 +643,9 @@ impl Shell {
                 .into_any_element(),
         )];
         if show_projects {
-            if navigation.layout == Layout::Nodes && (self.node.is_some() || !projects.is_empty()) {
+            if navigation.layout == Layout::Nodes
+                && (multiple_nodes || self.node.is_some() || !projects.is_empty())
+            {
                 let label = self.navigation_node_label();
                 let button = self
                     .navigation_tooltip(
@@ -667,7 +677,10 @@ impl Shell {
                             .child(
                                 self.text(projects.len().to_string(), 11.0, palette.muted)
                                     .flex_none(),
-                            ),
+                            )
+                            .when(multiple_nodes, |button| {
+                                button.child(icon("check", 12.0, palette.muted).flex_none())
+                            }),
                         self.navigation_node_status_tooltip(&label),
                     )
                     .on_click(cx.listener(|shell, _, _, cx| {
@@ -730,6 +743,18 @@ impl Shell {
                 }
             }
         }
+        if multiple_nodes && (navigation.layout == Layout::Merged || !collapsed(Section::Projects))
+        {
+            let current_rows = rows.split_off(1);
+            let mut current_rows = Some(current_rows);
+            for view in node_views {
+                if view.entity_id() == cx.entity_id() {
+                    rows.extend(current_rows.take().unwrap_or_default());
+                } else {
+                    self.inactive_node_rows(&mut rows, view, cx);
+                }
+            }
+        }
         for (section, sessions) in [(Section::Pinned, &pinned), (Section::Recent, &recent)] {
             if matches!(section, Section::Pinned) && sessions.is_empty() {
                 continue;
@@ -781,6 +806,184 @@ impl Shell {
             }
         }
         rows
+    }
+
+    fn inactive_node_rows(
+        &self,
+        rows: &mut Vec<(ElementId, AnyElement)>,
+        view: &gpui::Entity<Shell>,
+        cx: &Context<Self>,
+    ) {
+        let target = view.read(cx);
+        let node = target.navigation_node_key();
+        let navigation = &self.preferences.navigation;
+        let layout = navigation.layout;
+        let palette = self.palette;
+        let label = target.navigation_node_label();
+        let status = target.navigation_node_status_tooltip(&label);
+        let mut projects: Vec<_> = target
+            .snapshot
+            .registered_projects()
+            .filter(|(_, project)| !navigation.archived(&node, &project.id))
+            .collect();
+        let grouped = layout == Layout::Nodes;
+        let open = !navigation.collapsed_nodes.contains(&node);
+        if layout != Layout::Projects || projects.is_empty() {
+            let mut button = self
+                .navigation_control(self.button("inactive-node", ""), true)
+                .flex_1()
+                .min_w_0()
+                .justify_start()
+                .gap_1()
+                .pl(tree_inset(1));
+            if grouped {
+                button = button.child(
+                    icon(
+                        if open {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        },
+                        12.0,
+                        palette.muted,
+                    )
+                    .flex_none(),
+                );
+            }
+            let button = self
+                .navigation_tooltip(
+                    button
+                        .child(target.navigation_node_icon(13.0))
+                        .child(
+                            self.text(label, 12.0, palette.text)
+                                .flex_1()
+                                .min_w_0()
+                                .truncate(),
+                        )
+                        .when(grouped, |button| {
+                            button.child(self.text(projects.len().to_string(), 11.0, palette.muted))
+                        }),
+                    status.clone(),
+                )
+                .on_click(cx.listener({
+                    let view = view.clone();
+                    let node = node.clone();
+                    move |shell, _, window, cx| {
+                        if grouped {
+                            toggle(&mut shell.preferences.navigation.collapsed_nodes, &node);
+                            shell.project_menu = None;
+                            shell.close_session_filter_menu();
+                            shell.save_device_preferences();
+                            cx.notify();
+                        } else {
+                            Workbench::switch_to(view.clone(), window, cx, |_, _, _| {});
+                        }
+                    }
+                }));
+            let row = div()
+                .flex()
+                .items_center()
+                .child(button)
+                .when(grouped, |row| {
+                    let view = view.clone();
+                    row.child(
+                        self.navigation_tooltip(
+                            self.navigation_control(
+                                self.icon_button("switch-inactive-node", "arrow-right", 28.0),
+                                true,
+                            ),
+                            self.tr("切换到此节点", "Switch to This Node"),
+                        )
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            Workbench::switch_to(view.clone(), window, cx, |_, _, _| {});
+                        })),
+                    )
+                })
+                .when(
+                    target.node.is_some() && !target.local_node_unavailable(),
+                    |row| {
+                        let view = view.clone();
+                        row.child(
+                            self.navigation_tooltip(
+                                self.navigation_control(
+                                    self.icon_button("inactive-node-add-project", "plus", 28.0),
+                                    true,
+                                ),
+                                self.tr("在此节点添加项目", "Add Project to This Node"),
+                            )
+                            .on_click(cx.listener(
+                                move |_, _, window, cx| {
+                                    Workbench::switch_to(
+                                        view.clone(),
+                                        window,
+                                        cx,
+                                        Shell::open_project_form_on_current_node,
+                                    );
+                                },
+                            )),
+                        )
+                    },
+                );
+            rows.push((
+                ("inactive-node", view.entity_id()).into(),
+                row.into_any_element(),
+            ));
+        }
+        if layout == Layout::Merged || (grouped && !open) {
+            return;
+        }
+        projects.sort_by_key(|(_, project)| !navigation.pinned(&node, &project.id));
+        for (index, project) in projects {
+            let row_id =
+                SharedString::from(format!("inactive-project-{:?}-{index}", view.entity_id()));
+            let view = view.clone();
+            let id = project.id.clone();
+            let button = self
+                .navigation_control(self.button("inactive-project", ""), true)
+                .w_full()
+                .min_w_0()
+                .h(px(30.0))
+                .justify_start()
+                .gap_1()
+                .pl(tree_inset(if grouped { 2 } else { 1 }))
+                .child(icon("chevron-right", 12.0, palette.muted))
+                .child(icon(target.project_icon(project), 14.0, palette.muted))
+                .child(
+                    self.text(project.name.clone(), 13.0, palette.text)
+                        .font_weight(FontWeight::MEDIUM)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                )
+                .when(navigation.pinned(&node, &project.id), |button| {
+                    button.child(icon("pin", 12.0, palette.muted))
+                })
+                .when(!grouped, |button| {
+                    button.child(target.navigation_node_icon(12.0))
+                })
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    let id = id.clone();
+                    Workbench::switch_to(view.clone(), window, cx, move |shell, window, cx| {
+                        let index = shell
+                            .snapshot
+                            .registered_projects()
+                            .find_map(|(index, project)| (project.id == id).then_some(index));
+                        if let Some(index) = index {
+                            if shell.project == Some(index) {
+                                shell.reveal_project_navigation(index);
+                                cx.notify();
+                            } else {
+                                shell.open_project_welcome(index, window, cx);
+                            }
+                        }
+                    });
+                }));
+            rows.push((
+                row_id.into(),
+                self.navigation_tooltip(button, format!("{} · {status}", project.name))
+                    .into_any_element(),
+            ));
+        }
     }
 
     fn project_session_rows(

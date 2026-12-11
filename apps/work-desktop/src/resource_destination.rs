@@ -4,6 +4,7 @@ use work_client::{Project, WorkspaceClient};
 use work_core::api::{NativeCatalog, NativeScope};
 
 use super::Shell;
+use crate::shell::workbench::Workbench;
 
 pub(super) struct Destination {
     nodes: Vec<NodeChoice>,
@@ -163,20 +164,14 @@ impl Shell {
             return;
         };
         let mut nodes = vec![current];
-        for handle in cx.windows().into_iter().filter(|_| !same_node) {
-            if handle == window.window_handle() {
-                continue;
-            }
-            let Some(choice) = handle
-                .downcast::<gpui_component::Root>()
-                .and_then(|handle| handle.read(cx).ok())
-                .and_then(crate::workbench)
-                .and_then(|view| node_choice(view.read(cx)))
-            else {
-                continue;
-            };
-            if !nodes.iter().any(|node| node.key == choice.key) {
-                nodes.push(choice);
+        if !same_node && let Some(workbench) = Workbench::from_window(window, cx) {
+            for view in workbench.read(cx).nodes() {
+                if view.entity_id() != cx.entity_id()
+                    && let Some(choice) = node_choice(view.read(cx))
+                    && !nodes.iter().any(|node| node.key == choice.key)
+                {
+                    nodes.push(choice);
+                }
             }
         }
         if !same_node

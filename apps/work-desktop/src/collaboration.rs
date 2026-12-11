@@ -3,14 +3,14 @@
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, App, ClipboardItem, Context, CursorStyle, Div, Entity, FocusHandle,
-    Focusable, FontWeight, SharedString, Stateful, Task, Window, WindowHandle, div, prelude::*, px,
+    Animation, AnimationExt, App, ClipboardItem, Context, CursorStyle, Div, Entity, EntityId,
+    FocusHandle, Focusable, FontWeight, SharedString, Stateful, Task, Window, div, prelude::*, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use work_host::node_client::{self, DiscoveredNode};
 use work_viewmodel::connection::normalize_address;
 
-use super::{Shell, node_share::Qr};
+use super::{Shell, node_share::Qr, workbench::Workbench};
 use crate::data::{AbortRead, Node};
 use crate::icons::{icon, remote_node_icon};
 use work_host::setup::WebExtension;
@@ -113,7 +113,7 @@ enum Modal {
 }
 
 pub(super) struct OpenNode {
-    pub(super) window: WindowHandle<gpui_component::Root>,
+    pub(super) view: Entity<Shell>,
     pub(super) local: bool,
     online: bool,
     pub(super) address: Option<String>,
@@ -161,18 +161,21 @@ fn app_authorization_target(sharing: &work_host::http::Sharing) -> Option<(Strin
     .then_some((address, node_id))
 }
 
-pub(super) fn other_nodes(window: &Window, cx: &App) -> Vec<OpenNode> {
-    let mut nodes = cx
-        .windows()
-        .into_iter()
-        .filter(|handle| *handle != window.window_handle())
-        .filter_map(|handle| {
-            let window = handle.downcast::<gpui_component::Root>()?;
-            let view = crate::workbench(window.read(cx).ok()?)?;
+pub(super) fn other_nodes(window: &Window, current: Option<EntityId>, cx: &App) -> Vec<OpenNode> {
+    let Some(workbench) = Workbench::from_window(window, cx) else {
+        return Vec::new();
+    };
+    let workbench = workbench.read(cx);
+    let current = current.unwrap_or_else(|| workbench.active().entity_id());
+    let mut nodes = workbench
+        .nodes()
+        .iter()
+        .filter(|view| view.entity_id() != current)
+        .filter_map(|view| {
             let shell = view.read(cx);
             let local = shell.node.as_ref()?.is_local();
             Some(OpenNode {
-                window,
+                view: view.clone(),
                 local,
                 online: shell.collaboration.remote_online,
                 address: shell.collaboration_address(),
@@ -188,9 +191,9 @@ pub(super) fn find_open_node(
     address: &str,
     identity: Option<&str>,
     window: &Window,
-    cx: &App,
-) -> Option<WindowHandle<gpui_component::Root>> {
-    other_nodes(window, cx)
+    cx: &Context<Shell>,
+) -> Option<Entity<Shell>> {
+    other_nodes(window, Some(cx.entity_id()), cx)
         .into_iter()
         .find(|node| {
             matches_node(
@@ -200,7 +203,7 @@ pub(super) fn find_open_node(
                 node.identity.as_deref(),
             )
         })
-        .map(|node| node.window)
+        .map(|node| node.view)
 }
 
 impl Shell {
@@ -225,22 +228,6 @@ impl Shell {
                     if shell.collaboration.remote_online != online {
                         shell.collaboration.remote_online = online;
                         cx.notify();
-                        cx.defer(|cx| {
-                            for handle in cx
-                                .windows()
-                                .into_iter()
-                                .filter_map(|handle| handle.downcast::<gpui_component::Root>())
-                            {
-                                if handle
-                                    .read(cx)
-                                    .ok()
-                                    .and_then(crate::workbench)
-                                    .is_some_and(|view| view.read(cx).settings.open)
-                                {
-                                    let _ = handle.update(cx, |_, window, _| window.refresh());
-                                }
-                            }
-                        });
                     }
                 });
                 if result.is_err() {
@@ -2080,11 +2067,11 @@ impl Shell {
         if let Some(setup) = self.local_node_setup_card(cx) {
             return Some(setup);
         }
-        let windows = other_nodes(window, cx);
+        let nodes = other_nodes(window, Some(cx.entity_id()), cx);
         (self.local_node_unavailable()
             || !self.node.as_ref().is_some_and(Node::is_local)
-            || !windows.is_empty())
-        .then(|| self.current_node_card(windows, cx))
+            || !nodes.is_empty())
+        .then(|| self.current_node_card(nodes, cx))
     }
 
     pub(super) fn app_download(&self, cx: &Context<Self>) -> Div {
@@ -2144,7 +2131,7 @@ impl Shell {
         })
     }
 
-    fn current_node_card(&self, windows: Vec<OpenNode>, cx: &Context<Self>) -> Div {
+    fn current_node_card(&self, nodes: Vec<OpenNode>, cx: &Context<Self>) -> Div {
         let palette = self.palette;
         let local = self.node.as_ref().is_some_and(Node::is_local);
         let title = match &self.node {
@@ -2179,7 +2166,7 @@ impl Shell {
                     body.child(self.copyable_node_address("copy-current", &address, cx))
                 })
             })
-            .when(!windows.is_empty(), |body| {
+            .when(!nodes.is_empty(), |body| {
                 body.child(
                     div()
                         .flex()
@@ -2189,10 +2176,9 @@ impl Shell {
                         .pt_2()
                         .border_t_1()
                         .border_color(palette.line)
-                        .child(self.text(self.tr("其他窗口", "Other Windows"), 12.0, palette.muted))
-                        .children(windows.into_iter().enumerate().map(|(index, node)| {
-                            let target = node.window;
-                            let handle: gpui::AnyWindowHandle = target.into();
+                        .child(self.text(self.tr("其他节点", "Other Nodes"), 12.0, palette.muted))
+                        .children(nodes.into_iter().enumerate().map(|(index, node)| {
+                            let target = node.view;
                             div()
                                 .flex()
                                 .items_center()
@@ -2225,19 +2211,18 @@ impl Shell {
                                 }))
                                 .child(
                                     self.collaboration_button(
-                                        SharedString::from(format!(
-                                            "switch-node-{:?}",
-                                            handle.window_id()
-                                        )),
-                                        self.tr("切换窗口", "Switch Window"),
+                                        ("switch-node", index),
+                                        self.tr("切换节点", "Switch Node"),
                                     )
                                     .on_click(cx.listener(
-                                        move |_, _, window, cx| {
-                                            window.defer(cx, move |_, cx| {
-                                                let _ = target.update(cx, |_, window, _| {
-                                                    window.activate_window()
-                                                });
-                                            });
+                                        move |shell, _, window, cx| {
+                                            shell.close_settings(window, cx);
+                                            Workbench::switch_to(
+                                                target.clone(),
+                                                window,
+                                                cx,
+                                                |_, _, _| {},
+                                            );
                                         },
                                     )),
                                 )

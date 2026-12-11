@@ -24,7 +24,7 @@ use gpui::{
     App, AppContext as _, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point,
     px, size,
 };
-use shell::Shell;
+use shell::{Shell, workbench::Workbench};
 
 const PRODUCT_NAME: &str = "WorkrPi";
 
@@ -146,12 +146,13 @@ fn open_workbench(
         if connected {
             view.update(cx, |shell, cx| shell.show_startup_changelog(window, cx));
         }
-        cx.new(|cx| gpui_component::Root::new(view, window, cx))
+        cx.new(|cx| Workbench::root(view, window, cx))
     })
 }
 
-fn workbench(root: &gpui_component::Root) -> Option<gpui::Entity<Shell>> {
-    root.view().clone().downcast::<Shell>().ok()
+fn workbench(root: &gpui_component::Root, cx: &App) -> Option<gpui::Entity<Shell>> {
+    let workbench = Workbench::from_root(root)?;
+    Some(workbench.read(cx).active())
 }
 
 fn window_options(cx: &App) -> WindowOptions {
@@ -191,10 +192,23 @@ fn prepare_workbench(
     windows_tray::install(window);
     #[cfg(target_os = "linux")]
     window.set_app_id("com.pirust.rpiwork");
-    let workbench = view.downgrade();
+    prepare_node_view(view, window, cx, ready);
+    view.update(cx, |shell, _| {
+        shell.update_window_activity(window);
+        shell.focus_composer(window);
+    });
+}
+
+fn prepare_node_view(
+    view: &gpui::Entity<Shell>,
+    window: &mut gpui::Window,
+    cx: &mut App,
+    ready: bool,
+) {
+    let weak = view.downgrade();
     window
         .observe_window_appearance(move |_, cx| {
-            let _ = workbench.update(cx, |_, cx| cx.notify());
+            let _ = weak.update(cx, |_, cx| cx.notify());
         })
         .detach();
     view.update(cx, |shell, cx| {
@@ -205,8 +219,10 @@ fn prepare_workbench(
         if ready {
             updates::Updates::start(shell.automatic_updates(), cx);
         }
-        shell.update_window_activity(window);
         cx.observe_window_activation(window, |shell, window, cx| {
+            if !Workbench::shows(cx.entity_id(), window, cx) {
+                return;
+            }
             shell.update_window_activity(window);
             cx.notify();
             if window.is_window_active() {
@@ -217,7 +233,6 @@ fn prepare_workbench(
             }
         })
         .detach();
-        shell.focus_composer(window);
     });
 }
 

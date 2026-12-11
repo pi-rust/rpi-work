@@ -1,0 +1,147 @@
+//! One desktop window with a separate workspace state for each connected node.
+
+use gpui::{App, Context, Entity, EntityId, Render, Window, prelude::*};
+use gpui_component::Root;
+
+use super::Shell;
+
+pub(crate) struct Workbench {
+    active: Entity<Shell>,
+    nodes: Vec<Entity<Shell>>,
+}
+
+impl Workbench {
+    pub(crate) fn root(view: Entity<Shell>, window: &mut Window, cx: &mut Context<Root>) -> Root {
+        let workbench = cx.new(|cx| {
+            let mut workbench = Self {
+                active: view.clone(),
+                nodes: Vec::new(),
+            };
+            workbench.add(view, cx);
+            workbench
+        });
+        Root::new(workbench, window, cx)
+    }
+
+    pub(crate) fn from_window(window: &Window, cx: &App) -> Option<Entity<Self>> {
+        let root = window.root::<Root>().flatten()?;
+        Self::from_root(root.read(cx))
+    }
+
+    pub(crate) fn from_root(root: &Root) -> Option<Entity<Self>> {
+        root.view().clone().downcast().ok()
+    }
+
+    pub(crate) fn active(&self) -> Entity<Shell> {
+        self.active.clone()
+    }
+
+    pub(crate) fn nodes(&self) -> &[Entity<Shell>] {
+        &self.nodes
+    }
+
+    pub(crate) fn shows(id: EntityId, window: &Window, cx: &App) -> bool {
+        Self::from_window(window, cx)
+            .is_some_and(|workbench| workbench.read(cx).active.entity_id() == id)
+    }
+
+    pub(super) fn add(&mut self, node: Entity<Shell>, cx: &mut Context<Self>) {
+        cx.observe(&node, |workbench, updated, cx| {
+            if updated != workbench.active && workbench.nodes.contains(&updated) {
+                App::notify(cx, workbench.active.entity_id());
+            }
+        })
+        .detach();
+        self.nodes.push(node);
+        App::notify(cx, self.active.entity_id());
+    }
+
+    pub(super) fn replace(
+        previous: Entity<Shell>,
+        replacement: Entity<Shell>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(workbench) = Self::from_window(window, cx) else {
+            return;
+        };
+        let was_active = workbench.update(cx, |workbench, cx| {
+            let Some(index) = workbench.nodes.iter().position(|node| *node == previous) else {
+                return false;
+            };
+            workbench.add(replacement.clone(), cx);
+            workbench.nodes.swap_remove(index);
+            workbench.active == previous
+        });
+        if was_active {
+            Self::activate(&replacement, window, cx);
+        }
+    }
+
+    pub(crate) fn activate(target: &Entity<Shell>, window: &mut Window, cx: &mut App) -> bool {
+        let Some(workbench) = Self::from_window(window, cx) else {
+            return false;
+        };
+        let current = workbench.read(cx).active();
+        if &current == target {
+            return true;
+        }
+        if !workbench.read(cx).nodes.contains(target) {
+            return false;
+        }
+        current.update(cx, |shell, cx| shell.deactivate_node_view(window, cx));
+        workbench.update(cx, |workbench, cx| {
+            workbench.active = target.clone();
+            cx.notify();
+        });
+        target.update(cx, |shell, cx| shell.activate_node_view(window, cx));
+        true
+    }
+
+    pub(super) fn switch_to(
+        target: Entity<Shell>,
+        window: &Window,
+        cx: &mut App,
+        after_switch: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
+    ) {
+        window.defer(cx, move |window, cx| {
+            if Self::activate(&target, window, cx) {
+                target.update(cx, |shell, cx| after_switch(shell, window, cx));
+            }
+        });
+    }
+}
+
+impl Render for Workbench {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.active.clone()
+    }
+}
+
+impl Shell {
+    fn deactivate_node_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window_active = false;
+        if let Some(draft) = self.drafts.get_mut(&self.draft_key()) {
+            draft.input.finish_composition();
+        }
+        self.input_dragging = false;
+        self.navigation.reopen();
+        self.project_menu = None;
+        self.session_menu = None;
+        self.close_session_filter_menu();
+        self.browser.hide_inactive(None, window, cx);
+        #[cfg(target_os = "macos")]
+        self.attachment_panel.hide_native();
+        self.suspend_plugin_inspector();
+        cx.notify();
+    }
+
+    fn activate_node_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.update_window_activity(window);
+        self.reload_device_preferences(cx);
+        self.collaboration_activated(cx);
+        self.refresh_plugin_registrations(cx);
+        self.focus_composer(window);
+        cx.notify();
+    }
+}

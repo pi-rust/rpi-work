@@ -802,7 +802,7 @@ impl Shell {
         let shell = window
             .root::<gpui_component::Root>()
             .flatten()
-            .and_then(|root| crate::workbench(root.read(cx)));
+            .and_then(|root| crate::workbench(root.read(cx), cx));
         if let Some(shell) = shell {
             shell.update(cx, |shell, cx| {
                 shell.add_browser_tab(Some(url), window, cx);

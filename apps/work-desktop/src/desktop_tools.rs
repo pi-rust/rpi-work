@@ -1,5 +1,8 @@
 //! Dispatch the embedded extension through the owning workbench and its normal UI actions.
-use super::{Shell, mcp_config, project_files::Tab, tool_files, workbench_search as search};
+use super::{
+    Shell, mcp_config, project_files::Tab, tool_files, workbench::Workbench,
+    workbench_search as search,
+};
 use desktop_tools_protocol::{DIRECTORY, Reply, Request};
 use gpui::{Context, Window, prelude::*};
 use notify::{EventKind, RecursiveMode, Watcher as _};
@@ -253,6 +256,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !Workbench::shows(cx.entity_id(), window, cx) {
+            response.send(Err("Open the calling node in the workbench first".into()));
+            return;
+        }
         let (session, action) = match self.validated_request(&request) {
             Ok(target) => target,
             Err(error) => {
@@ -281,6 +288,7 @@ impl Shell {
             }) {
                 Ok((id, pending)) => {
                     let revision = self.navigation_revision;
+                    let owner = cx.entity_id();
                     let timeout = cx
                         .background_executor()
                         .timer(desktop_tools_protocol::TIMEOUT);
@@ -294,16 +302,20 @@ impl Shell {
                             }
                         }
                     });
-                    cx.spawn(async move |this, cx| {
+                    cx.spawn_in(window, async move |this, cx| {
                         let mut result = job.await;
                         if matches!(action, Action::Screenshot | Action::ConsoleErrors)
                             && result.is_ok()
-                            && !this
-                                .read_with(cx, |shell, _| {
-                                    shell.navigation_revision == revision
-                                        && (action != Action::ConsoleErrors
-                                            || shell.selected_browser_tab() == Some(id))
-                                        && shell.validated_request(&request).is_ok()
+                            && !cx
+                                .update(|window, cx| {
+                                    Workbench::shows(owner, window, cx)
+                                        && this.upgrade().is_some_and(|view| {
+                                            let shell = view.read(cx);
+                                            shell.navigation_revision == revision
+                                                && (action != Action::ConsoleErrors
+                                                    || shell.selected_browser_tab() == Some(id))
+                                                && shell.validated_request(&request).is_ok()
+                                        })
                                 })
                                 .unwrap_or(false)
                         {

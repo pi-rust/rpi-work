@@ -511,11 +511,8 @@ impl Shell {
             Some((id, address, node.resource_client()))
         };
         nodes.extend(remote_node(self));
-        for open in crate::shell::collaboration::other_nodes(window, cx) {
-            let Some(shell) = open.window.read(cx).ok().and_then(crate::workbench) else {
-                continue;
-            };
-            if let Some(remote) = remote_node(shell.read(cx))
+        for node in crate::shell::collaboration::other_nodes(window, None, cx) {
+            if let Some(remote) = remote_node(node.view.read(cx))
                 && !nodes
                     .iter()
                     .any(|(id, address, _)| id == &remote.0 || address == &remote.1)
