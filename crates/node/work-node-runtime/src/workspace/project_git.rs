@@ -26,8 +26,10 @@ impl LocalWorkspace {
     ) -> Result<ProjectGit, WorkspaceError> {
         let root = self.project_root(project_id)?;
         let repo = Repository::open(&root).await?;
-        repo.apply(action).await?;
-        repo.state().await
+        let push_failed = repo.apply(action).await?;
+        let mut state = repo.state().await?;
+        state.push_failed = push_failed;
+        Ok(state)
     }
 }
 

@@ -13,7 +13,7 @@ use super::command::{
 use super::index::{IndexLock, Snapshot};
 use super::{LocalError, WorkspaceError, git_error};
 
-const PULL_TIMEOUT: Duration = Duration::from_secs(60);
+const SYNC_TIMEOUT: Duration = Duration::from_secs(60);
 const PATCH_LIMIT: usize = 128 * 1024;
 const COMMIT_LIMIT: &str = "--max-count=50";
 const ACTIVE_OPERATIONS: [&str; 6] = [
@@ -108,6 +108,7 @@ impl<'a> Repository<'a> {
             staged,
             commits,
             index_tree,
+            push_failed: false,
         })
     }
 
@@ -208,7 +209,8 @@ impl<'a> Repository<'a> {
         Ok(commits)
     }
 
-    pub(super) async fn apply(&self, action: ProjectGitAction) -> Result<(), WorkspaceError> {
+    /// Returns whether a combined operation committed locally and needs a push retry.
+    pub(super) async fn apply(&self, action: ProjectGitAction) -> Result<bool, WorkspaceError> {
         self.require_idle().await?;
         match action {
             ProjectGitAction::Pull => self.pull().await?,
@@ -217,7 +219,33 @@ impl<'a> Repository<'a> {
                 message,
                 index_tree,
             } => {
-                self.commit(&message, &index_tree).await?;
+                self.commit(&message, &index_tree, None).await?;
+            }
+            ProjectGitAction::Push {
+                branch,
+                upstream,
+                commit,
+            } => {
+                let (reference, upstream) = self.push_target(&branch, &upstream).await?;
+                if self.head().await?.as_deref() != Some(commit.as_str()) {
+                    return Err(git_error(
+                        "The local commit has changed. Refresh Git state before pushing",
+                    ));
+                }
+                self.push(&reference, &upstream, &commit).await?;
+            }
+            ProjectGitAction::CommitAndPush {
+                message,
+                index_tree,
+                branch,
+                upstream,
+                parent,
+            } => {
+                let (reference, upstream) = self.push_target(&branch, &upstream).await?;
+                let commit = self
+                    .commit(&message, &index_tree, Some((&reference, &parent)))
+                    .await?;
+                return Ok(self.push(&reference, &upstream, &commit).await.is_err());
             }
             ProjectGitAction::SetFileStaged {
                 path,
@@ -228,7 +256,7 @@ impl<'a> Repository<'a> {
                     .await?;
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     async fn set_file_staged(
@@ -352,7 +380,7 @@ impl<'a> Repository<'a> {
                     &upstream.remote,
                     &upstream.remote_ref,
                 ]),
-                PULL_TIMEOUT,
+                SYNC_TIMEOUT,
                 OUTPUT_LIMIT,
             )
             .await?,
@@ -360,7 +388,78 @@ impl<'a> Repository<'a> {
         Ok(())
     }
 
-    async fn commit(&self, message: &str, expected_tree: &str) -> Result<(), WorkspaceError> {
+    async fn push_target(
+        &self,
+        branch: &str,
+        expected_upstream: &str,
+    ) -> Result<(String, Upstream), WorkspaceError> {
+        let reference = format!("refs/heads/{branch}");
+        if self.symbolic_head().await?.as_deref() != Some(reference.as_str()) {
+            return Err(git_error(
+                "The current Git branch has changed. Refresh Git state",
+            ));
+        }
+        let upstream = self
+            .upstream(&reference)
+            .await?
+            .filter(|upstream| {
+                upstream.name == expected_upstream
+                    && !upstream.remote.is_empty()
+                    && upstream.remote_ref.starts_with("refs/heads/")
+            })
+            .ok_or_else(|| {
+                git_error("The configured Git upstream has changed or is unavailable")
+            })?;
+        Ok((reference, upstream))
+    }
+
+    async fn push(
+        &self,
+        reference: &str,
+        upstream: &Upstream,
+        commit: &str,
+    ) -> Result<(), WorkspaceError> {
+        if self.symbolic_head().await?.as_deref() != Some(reference)
+            || self.upstream(reference).await?.as_ref() != Some(upstream)
+        {
+            return Err(git_error(
+                "The Git branch or upstream changed before pushing",
+            ));
+        }
+        // Pin the object and destination even if HEAD changes while Git connects.
+        let refspec = format!("{commit}:{}", upstream.remote_ref);
+        let disable_mirror = format!("remote.{}.mirror=false", upstream.remote);
+        let output = run(
+            git_command(self.root).args([
+                "-c",
+                &disable_mirror,
+                "push",
+                "--no-force",
+                "--no-follow-tags",
+                "--recurse-submodules=no",
+                "--",
+                &upstream.remote,
+                &refspec,
+            ]),
+            SYNC_TIMEOUT,
+            OUTPUT_LIMIT,
+        )
+        .await?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(git_error(
+                "Git push was rejected or the remote is unavailable. Check the remote, credentials, and upstream history",
+            ))
+        }
+    }
+
+    async fn commit(
+        &self,
+        message: &str,
+        expected_tree: &str,
+        expected: Option<(&str, &str)>,
+    ) -> Result<String, WorkspaceError> {
         let message = message.trim();
         if message.is_empty() || message.len() > 16 * 1024 || message.contains('\0') {
             return Err(git_error("Enter a Git commit message of at most 16 KiB"));
@@ -369,6 +468,14 @@ impl<'a> Repository<'a> {
         let _lock = IndexLock::acquire(&self.index)?;
         self.require_idle().await?;
         let head = self.head().await?;
+        if let Some((reference, parent)) = expected
+            && (self.symbolic_head().await?.as_deref() != Some(reference)
+                || head.as_deref() != Some(parent))
+        {
+            return Err(git_error(
+                "The branch or local commit changed. Refresh Git state before committing",
+            ));
+        }
         let snapshot = Snapshot::copy(self)?;
         if snapshot.tree().await? != expected_tree {
             return Err(git_error(
@@ -416,16 +523,17 @@ impl<'a> Repository<'a> {
                 "update-ref",
                 "-m",
                 "commit from RPI Work",
-                "HEAD",
+                expected.map_or("HEAD", |(reference, _)| reference),
                 &commit,
                 previous,
             ],
         )
         .await?;
-        Ok(())
+        Ok(commit)
     }
 }
 
+#[derive(PartialEq, Eq)]
 struct Upstream {
     name: String,
     remote: String,

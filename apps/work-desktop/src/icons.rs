@@ -147,6 +147,9 @@ impl AssetSource for Icons {
             }
             "message-circle" => r#"<path d="M7.9 20a9 9 0 1 0-3.9-3.9L2 22Z"/>"#,
             "search" => r#"<circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>"#,
+            "sparkles" => {
+                r#"<path d="M10 4l1.8 5.2L17 11l-5.2 1.8L10 18l-1.8-5.2L3 11l5.2-1.8L10 4Zm9 0v4m-2-2h4m-2 10v4m-2-2h4"/>"#
+            }
             "refresh-cw" => r#"<path d="M20 7v5h-5M20 12a8 8 0 1 0-2.3 5.7"/>"#,
             "save" => {
                 r#"<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12l4 4v12a2 2 0 0 1-2 2Z"/><path d="M7 3v5h9M7 21v-8h10v8"/>"#

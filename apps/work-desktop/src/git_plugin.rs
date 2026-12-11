@@ -95,6 +95,12 @@ impl Plugin {
             .as_ref()
             .is_some_and(|state| state.staged > 0 && state.index_tree.is_some())
     }
+
+    fn push_target(&self) -> Option<(&str, &str)> {
+        let state = self.state.as_ref()?;
+        state.commits.first()?;
+        state.branch.as_deref().zip(state.upstream.as_deref())
+    }
 }
 
 impl Shell {
@@ -142,6 +148,12 @@ impl Shell {
             Request::Mutate(ProjectGitAction::Commit { .. }) => {
                 Some(self.tr("已提交暂存改动", "Staged changes committed"))
             }
+            Request::Mutate(ProjectGitAction::Push { .. }) => {
+                Some(self.tr("已推送到上游", "Pushed to upstream"))
+            }
+            Request::Mutate(ProjectGitAction::CommitAndPush { .. }) => {
+                Some(self.tr("已提交并推送到上游", "Committed and pushed to upstream"))
+            }
             Request::Refresh | Request::Draft(_) => None,
         };
         let editor_revision = self.git_plugin.input.buffer.revision;
@@ -165,14 +177,22 @@ impl Shell {
                     cx.notify();
                     return;
                 }
+                let push_failed = shell.tr(
+                    "本地提交已创建，推送未确认。检查远端、凭据或分支状态后，可单独重试推送。",
+                    "The local commit was created, but the push could not be confirmed. Check the remote, credentials, or branch, then retry Push.",
+                );
                 let plugin = &mut shell.git_plugin;
                 match result {
                     Ok(Response::State(state)) => {
                         if result_notice.is_some() {
                             plugin.close_form();
                         }
+                        if state.push_failed {
+                            plugin.error = Some(push_failed.into());
+                        } else {
+                            plugin.notice = result_notice;
+                        }
                         plugin.state = Some(state);
-                        plugin.notice = result_notice;
                     }
                     Ok(Response::Draft { draft, state }) => {
                         plugin.state = Some(state);
@@ -217,13 +237,17 @@ impl Shell {
     }
 
     pub(super) fn submit_git_form(&mut self, cx: &mut Context<Self>) {
+        self.submit_git_form_with_push(false, cx);
+    }
+
+    fn submit_git_form_with_push(&mut self, push: bool, cx: &mut Context<Self>) {
         let plugin = &self.git_plugin;
         if plugin.busy || !plugin.input.buffer.can_send() {
             return;
         }
         let text = plugin.input.buffer.text.trim().to_owned();
         let action = match plugin.form {
-            Some(Form::Branch) => ProjectGitAction::Branch { name: text },
+            Some(Form::Branch) if !push => ProjectGitAction::Branch { name: text },
             Some(Form::Commit) if plugin.can_commit() => {
                 let Some(tree) = plugin
                     .state
@@ -239,14 +263,56 @@ impl Shell {
                     cx.notify();
                     return;
                 }
-                ProjectGitAction::Commit {
-                    message: text,
-                    index_tree: tree,
+                if push {
+                    let Some((branch, upstream)) = plugin.push_target() else {
+                        return;
+                    };
+                    let Some(parent) = plugin
+                        .state
+                        .as_ref()
+                        .and_then(|state| state.commits.first())
+                    else {
+                        return;
+                    };
+                    ProjectGitAction::CommitAndPush {
+                        message: text,
+                        index_tree: tree,
+                        branch: branch.into(),
+                        upstream: upstream.into(),
+                        parent: parent.id.clone(),
+                    }
+                } else {
+                    ProjectGitAction::Commit {
+                        message: text,
+                        index_tree: tree,
+                    }
                 }
             }
             _ => return,
         };
         self.request_git(Request::Mutate(action), cx);
+    }
+
+    fn push_git_branch(&mut self, cx: &mut Context<Self>) {
+        let plugin = &self.git_plugin;
+        let Some((branch, upstream)) = plugin.push_target() else {
+            return;
+        };
+        let Some(commit) = plugin
+            .state
+            .as_ref()
+            .and_then(|state| state.commits.first())
+        else {
+            return;
+        };
+        self.request_git(
+            Request::Mutate(ProjectGitAction::Push {
+                branch: branch.into(),
+                upstream: upstream.into(),
+                commit: commit.id.clone(),
+            }),
+            cx,
+        );
     }
 
     fn draft_git_commit(&mut self, cx: &mut Context<Self>) {
