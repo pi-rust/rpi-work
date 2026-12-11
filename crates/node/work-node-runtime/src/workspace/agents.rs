@@ -156,9 +156,10 @@ fn profile(id: &str) -> Result<Profile, WorkspaceError> {
 
 fn resolve_profile(spec: &BackendSpec, configured: Option<&str>) -> Profile {
     let prefix = format!("RPI_WORK_{}_ACP", spec.id.to_ascii_uppercase());
-    let program = configured.map(str::to_owned).unwrap_or_else(|| {
-        std::env::var(format!("{prefix}_BIN")).unwrap_or_else(|_| spec.program.into())
-    });
+    let program = configured.map_or_else(
+        || std::env::var(format!("{prefix}_BIN")).unwrap_or_else(|_| spec.program.into()),
+        str::to_owned,
+    );
     let parsed = match std::env::var(format!("{prefix}_ARGS")) {
         Ok(value) => serde_json::from_str::<Vec<String>>(&value),
         Err(_) => Ok(spec.args.iter().map(|arg| (*arg).to_owned()).collect()),

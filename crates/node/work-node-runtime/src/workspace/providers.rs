@@ -586,6 +586,14 @@ fn lock_provider_files(store: &Store) -> Result<WorkspaceFileLock, WorkspaceErro
     Ok(WorkspaceFileLock(lock))
 }
 
+fn snapshot_at_revision(store: &Store, revision: &str) -> Result<Snapshot, WorkspaceError> {
+    let current = snapshot(store)?;
+    if current.revision != revision {
+        return Err(conflict("provider catalog changed; refresh before editing"));
+    }
+    Ok(current)
+}
+
 fn mutate(store: &Store, request: &ProviderMutation) -> Result<ProviderReceipt, WorkspaceError> {
     check_action(&request.action)?;
     if request.expected_revision.len() != 64 {
@@ -593,15 +601,9 @@ fn mutate(store: &Store, request: &ProviderMutation) -> Result<ProviderReceipt, 
             "provider revision required; refresh before editing",
         ));
     }
-    let initial = snapshot(store)?;
-    if initial.revision != request.expected_revision {
-        return Err(conflict("provider catalog changed; refresh before editing"));
-    }
+    snapshot_at_revision(store, &request.expected_revision)?;
     let _lock = lock_provider_files(store)?;
-    let before = snapshot(store)?;
-    if before.revision != request.expected_revision {
-        return Err(conflict("provider catalog changed; refresh before editing"));
-    }
+    let before = snapshot_at_revision(store, &request.expected_revision)?;
     let mut models = before.models.clone();
     let mut auth = before.auth.clone();
     let (name, value) = match &request.action {

@@ -1557,12 +1557,7 @@ impl LocalWorkspace {
             root,
         };
         if ordered {
-            let advertised = host.ready()["promptContent"].clone();
-            let profile = if rpi_extcore::prompt::PromptProfile::from_ready(&advertised).is_ok() {
-                advertised
-            } else {
-                access::native_prompt_profile()
-            };
+            let profile = access::host_prompt_profile(&host.ready()["promptContent"]);
             access::validate_prompt_content(&payload, &profile)?;
             let payload = if self
                 .expand_skill_command(&host, &service, &mut command)

@@ -22,6 +22,15 @@ pub(super) fn native_prompt_profile() -> Value {
     })
 }
 
+// Older native hosts do not echo promptContent in their ready frame.
+pub(super) fn host_prompt_profile(advertised: &Value) -> Value {
+    if rpi_extcore::prompt::PromptProfile::from_ready(advertised).is_ok() {
+        advertised.clone()
+    } else {
+        native_prompt_profile()
+    }
+}
+
 impl LocalWorkspace {
     /// Observe the live command intersection, never a configuration-only subset.
     pub async fn session_access(&self, id: &str) -> Result<SessionAccess, WorkspaceError> {
@@ -58,16 +67,7 @@ impl LocalWorkspace {
             // extcore snapshot_with_options always supports a bounded snapshot;
             // older hosts may handle get_messages without advertising it.
             snapshot_limit: true,
-            prompt_content: {
-                let profile = host.ready()["promptContent"].clone();
-                if rpi_extcore::prompt::PromptProfile::from_ready(&profile).is_ok() {
-                    Some(profile)
-                } else {
-                    // The desktop-owned native adapter is the capability boundary;
-                    // older local rpi processes did not echo promptContent in ready.
-                    Some(native_prompt_profile())
-                }
-            },
+            prompt_content: Some(host_prompt_profile(&host.ready()["promptContent"])),
             supported_commands,
         })
     }
