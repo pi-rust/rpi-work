@@ -160,7 +160,11 @@ pub(crate) async fn update(
             } => {
                 bounded(
                     "配置模型",
-                    client.set_model_with_provider(id, model, provider),
+                    client.command_data::<serde_json::Value>(
+                        id,
+                        "set_model",
+                        serde_json::json!({"modelId": model, "provider": provider, "rememberDefault": true}),
+                    ),
                 )
                 .await
             }
@@ -212,7 +216,6 @@ pub(crate) struct Panel {
     cached_choices: [Option<Choices>; 2],
     pub(super) open_after_bind: Option<ConfigField>,
     observation: Option<Task<()>>,
-    observation_revision: u64,
     menu: Option<Menu>,
     catalog: Option<Task<()>>,
     updates: HashMap<usize, Update>,
@@ -278,11 +281,6 @@ impl Panel {
         self.menu = None;
         self.observed = None;
         self.observation = None;
-        self.observation_revision += 1;
-    }
-
-    pub(super) fn observation_revision(&self) -> u64 {
-        self.observation_revision
     }
 
     pub(super) fn observing(&self) -> bool {
@@ -366,19 +364,7 @@ impl Shell {
             return;
         }
         let choice = slot.take().expect("pending slot");
-        if matches!(choice, Choice::Model { .. }) && choice.matches(&observed.runtime) {
-            self.apply_pending_config(cx);
-            return;
-        }
         self.submit_config(choice, None, cx);
-    }
-
-    pub(super) fn cached_config_choices(&self, field: ConfigField) -> Option<&Choices> {
-        self.composer_config.cached_choices[field_index(field)].as_ref()
-    }
-
-    pub(super) fn remember_config_choices(&mut self, field: ConfigField, choices: &Choices) {
-        self.composer_config.cached_choices[field_index(field)] = Some(choices.clone());
     }
 
     pub(super) fn config_observation_target(&self) -> Option<(&crate::data::Node, &str)> {
@@ -396,10 +382,6 @@ impl Shell {
             && frame.projection.connection == work_core::ConnectionState::Online
             && !writing)
             .then_some((node, frame.session_id.as_str()))
-    }
-
-    pub(super) fn can_refresh_config(&self) -> bool {
-        !self.composer_config.observing() && self.config_observation_target().is_some()
     }
 
     pub(super) fn observe_config(&mut self, cx: &mut Context<Self>) {
@@ -504,14 +486,9 @@ impl Shell {
         }
         let panel = &mut self.composer_config;
         panel.close_menu();
-        let unchanged = field == ConfigField::Model
-            && panel
-                .observed
-                .as_ref()
-                .is_some_and(|observed| choice.matches(&observed.runtime));
         let update = panel.updates.entry(index).or_default();
         update.notice = None;
-        update.pending_choices[field_index(field)] = (!unchanged).then_some(choice);
+        update.pending_choices[field_index(field)] = Some(choice);
         self.send_deferred_prompt(cx);
         cx.notify();
     }
@@ -563,7 +540,11 @@ impl Shell {
                 update.task = None;
                 update.recovery = None;
                 match result {
-                    ResultState::Verified => (),
+                    ResultState::Verified => {
+                        if field == ConfigField::Model {
+                            shell.refresh_open_provider_catalog(cx);
+                        }
+                    }
                     ResultState::Rejected(message) => {
                         update.pending_choices = Default::default();
                         update.notice = Some(format!("配置被拒绝：{message}"));
@@ -791,6 +772,20 @@ impl Shell {
             .border_color(palette.line)
             .shadow_md()
             .p(px(5.0))
+            .when(is_model_menu, |menu| {
+                menu.child(
+                    self.text(
+                        self.tr(
+                            "切换后也会更新新会话的默认模型。",
+                            "The selected model also becomes the default for new conversations.",
+                        ),
+                        12.0,
+                        palette.muted,
+                    )
+                    .px_2()
+                    .py_1(),
+                )
+            })
             .when_some(empty, |menu, text| {
                 menu.child(self.text(text.to_owned(), 12.0, palette.muted).p_2())
             })

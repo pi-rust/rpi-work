@@ -65,6 +65,15 @@ pub struct ProviderCatalog {
     /// Absent on older nodes or when native settings cannot be read safely.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defaults: Option<ProviderDefaults>,
+    /// Runtime models available in addition to saved provider definitions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_models: Vec<ProviderModelRef>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ProviderModelRef {
+    pub provider: String,
+    pub id: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

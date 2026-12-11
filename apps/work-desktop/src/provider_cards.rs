@@ -5,8 +5,7 @@ use gpui::{
     prelude::*, px,
 };
 use work_core::api::{
-    CredentialLocation, ProviderAction, ProviderApi, ProviderDefaults, ProviderEntry,
-    ProviderModel, StoredCredential,
+    CredentialLocation, ProviderApi, ProviderEntry, ProviderModel, StoredCredential,
 };
 
 use super::{CredentialChange, Panel, Shell, quick_setup};
@@ -55,6 +54,7 @@ pub(in crate::shell) enum ProviderSearch {
     Models,
     Directory,
     Discovery,
+    DefaultModel,
 }
 
 impl ProviderSearch {
@@ -66,6 +66,7 @@ impl ProviderSearch {
             ),
             Self::Directory => shell.tr("搜索供应商", "Search providers"),
             Self::Discovery => shell.tr("搜索模型 ID", "Search model IDs"),
+            Self::DefaultModel => shell.tr("搜索模型或服务商", "Search models or providers"),
         }
     }
 }
@@ -92,7 +93,7 @@ impl Panel {
         } else if self.editing() {
             &[ProviderSearch::Discovery]
         } else {
-            &[ProviderSearch::Models]
+            &[ProviderSearch::DefaultModel, ProviderSearch::Models]
         };
         fields.iter().copied().find(|field| {
             self.search_input(*field)
@@ -638,32 +639,6 @@ impl Shell {
             )
     }
 
-    pub(super) fn provider_defaults(&self, defaults: &ProviderDefaults) -> Div {
-        let model = match (&defaults.provider, &defaults.model) {
-            (Some(provider), Some(model)) => format!("{provider} · {model}"),
-            (_, Some(model)) => model.clone(),
-            _ => self.tr("自动", "Auto").to_owned(),
-        };
-        div()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                self.text(
-                    self.tr("全局默认模型", "Global default model"),
-                    13.0,
-                    self.palette.muted,
-                )
-                .flex_none(),
-            )
-            .child(
-                self.text(model, 14.0, self.palette.text)
-                    .min_w_0()
-                    .truncate(),
-            )
-    }
-
     pub(super) fn provider_models(
         &self,
         provider: &ProviderEntry,
@@ -693,7 +668,6 @@ impl Shell {
             .as_ref()
             .and_then(|c| c.as_ref().ok())
             .and_then(|c| c.defaults.as_ref());
-        let writable = self.provider_settings.writable_catalog().is_some();
         let default_model = defaults
             .filter(|d| d.provider.as_deref() == Some(&provider.id))
             .and_then(|d| d.model.as_deref());
@@ -758,43 +732,6 @@ impl Shell {
                             _ => self.tr("本会话", "This session"),
                         };
                         row.child(self.text(status, 11.0, palette.muted).flex_none())
-                    })
-                    .when_some(defaults, |row, _| {
-                        if is_default {
-                            return row;
-                        }
-                        let provider_id = provider.id.clone();
-                        let model_id = model.id.clone();
-                        row.child(
-                            self.setting_choice(
-                                SharedString::from(format!("default-model-{provider_id}-{index}")),
-                                self.tr("设为默认", "Set as default"),
-                                false,
-                            )
-                            .h(px(28.0))
-                            .px_2()
-                            .when(writable, |button| {
-                                button.on_click(cx.listener(move |shell, _, window, cx| {
-                                    let id = provider_id.clone();
-                                    let model = model_id.clone();
-                                    shell.write_provider_settings(
-                                        ProviderAction::SetDefaultModel {
-                                            id: id.clone(),
-                                            model: model.clone(),
-                                        },
-                                        move |catalog| {
-                                            catalog.defaults.as_ref().is_some_and(|d| {
-                                                d.provider.as_ref() == Some(&id)
-                                                    && d.model.as_ref() == Some(&model)
-                                            })
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                }))
-                            })
-                            .when(!writable, |button| button.opacity(0.55).tab_stop(false)),
-                        )
                     })
                     .child(
                         self.provider_icon_action(

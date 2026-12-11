@@ -15,8 +15,8 @@ use std::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use work_node_api::api::{
     CredentialLocation, NativeReleaseBlock, NativeReleaseReport, ProviderAction, ProviderCatalog,
-    ProviderDefaults, ProviderDefinition, ProviderEntry, ProviderMutation, ProviderReceipt,
-    StoredCredential,
+    ProviderDefaults, ProviderDefinition, ProviderEntry, ProviderModelRef, ProviderMutation,
+    ProviderReceipt, StoredCredential,
 };
 
 mod probe;
@@ -408,6 +408,7 @@ fn catalog(s: &Snapshot) -> ProviderCatalog {
         revision: s.revision.clone(),
         defaults: s.defaults.clone(),
         providers,
+        available_models: Vec::new(),
     }
 }
 fn merge_definition(old: Option<&Value>, d: &ProviderDefinition) -> Value {
@@ -594,7 +595,40 @@ fn snapshot_at_revision(store: &Store, revision: &str) -> Result<Snapshot, Works
     Ok(current)
 }
 
-fn mutate(store: &Store, request: &ProviderMutation) -> Result<ProviderReceipt, WorkspaceError> {
+fn save_default_model(
+    store: &Store,
+    provider: &str,
+    model: &str,
+    revision: Option<&str>,
+) -> Result<(), WorkspaceError> {
+    if !id_ok(provider) || model.is_empty() || !text_ok(model, 200) {
+        return Err(invalid("invalid provider or model"));
+    }
+    let root = store.root()?;
+    let name = "settings.json";
+    let before = read(root, name)?;
+    let mut settings = document(before.as_deref())?;
+    if settings["defaultProvider"] == provider && settings["defaultModel"] == model {
+        return Ok(());
+    }
+    settings["defaultProvider"] = json!(provider);
+    settings["defaultModel"] = json!(model);
+    write_document(root, name, &settings, || {
+        if read(root, name)? != before {
+            return Err(conflict("native settings changed while saving"));
+        }
+        if let Some(revision) = revision {
+            snapshot_at_revision(store, revision)?;
+        }
+        Ok(())
+    })
+}
+
+fn mutate(
+    store: &Store,
+    request: &ProviderMutation,
+    available: &[ProviderModelRef],
+) -> Result<ProviderReceipt, WorkspaceError> {
     check_action(&request.action)?;
     if request.expected_revision.len() != 64 {
         return Err(invalid(
@@ -608,23 +642,15 @@ fn mutate(store: &Store, request: &ProviderMutation) -> Result<ProviderReceipt, 
     let mut auth = before.auth.clone();
     let (name, value) = match &request.action {
         ProviderAction::SetDefaultModel { id, model } => {
-            let root = store.root()?;
-            let bytes = read(root, "settings.json")?;
-            let mut settings = document(bytes.as_deref())?;
             let saved = project_definition(id, &before.models["providers"][id]);
-            if !saved.is_some_and(|def| def.models.iter().any(|m| m.id == *model)) {
-                return Err(invalid("select a model from the saved provider definition"));
+            if !saved.is_some_and(|def| def.models.iter().any(|m| m.id == *model))
+                && !available
+                    .iter()
+                    .any(|entry| entry.provider == *id && entry.id == *model)
+            {
+                return Err(invalid("select a model from the node's available models"));
             }
-            settings["defaultProvider"] = json!(id);
-            settings["defaultModel"] = json!(model);
-            write_document(root, "settings.json", &settings, || {
-                if read(root, "settings.json")? != bytes
-                    || snapshot(store)?.revision != before.revision
-                {
-                    return Err(conflict("native configuration changed while saving"));
-                }
-                Ok(())
-            })?;
+            save_default_model(store, id, model, Some(&before.revision))?;
             return Ok(ProviderReceipt {
                 catalog: catalog(&snapshot(store)?),
                 requires_restart: false,
@@ -697,6 +723,14 @@ fn discovery_unavailable() -> WorkspaceError {
 }
 
 fn model_provider_ids(output: &str) -> Option<Vec<String>> {
+    let ids: BTreeSet<_> = model_table(output)?
+        .into_iter()
+        .map(|model| model.provider)
+        .collect();
+    (ids.len() <= MAX_PROVIDERS).then(|| ids.into_iter().collect())
+}
+
+fn model_table(output: &str) -> Option<Vec<ProviderModelRef>> {
     let output = output.trim();
     if output.starts_with("No models available.") {
         return Some(Vec::new());
@@ -707,19 +741,26 @@ fn model_provider_ids(output: &str) -> Option<Vec<String>> {
     ]) {
         return None;
     }
-    let mut ids = BTreeSet::new();
+    let mut models = BTreeSet::new();
     for line in lines {
-        let (id, model) = line.split_once("  ")?;
-        let id = id.trim();
-        if !id_ok(id) || model.trim().is_empty() {
+        let (provider, rest) = line.split_once("  ")?;
+        let mut id = rest.trim();
+        // The last four columns contain single words. A model ID can contain spaces.
+        for _ in 0..4 {
+            id = id.rsplit_once(char::is_whitespace)?.0.trim_end();
+        }
+        if !id_ok(provider) || id.is_empty() || !text_ok(id, 200) {
             return None;
         }
-        ids.insert(id.to_owned());
-        if ids.len() > MAX_PROVIDERS {
+        models.insert(ProviderModelRef {
+            provider: provider.to_owned(),
+            id: id.to_owned(),
+        });
+        if models.len() > 8192 {
             return None;
         }
     }
-    Some(ids.into_iter().collect())
+    Some(models.into_iter().collect())
 }
 
 fn extension_provider_ids(output: &str) -> Option<Vec<String>> {
@@ -841,7 +882,8 @@ impl LocalWorkspace {
         .map_err(|_| storage())?
     }
     pub async fn provider_catalog(&self) -> Result<ProviderCatalog, WorkspaceError> {
-        self.provider_io(|s| snapshot(s).map(|v| catalog(&v)))
+        let mut catalog = self
+            .provider_io(|s| snapshot(s).map(|v| catalog(&v)))
             .await
             .map_err(|error| match error {
                 WorkspaceError::Local(LocalError::Service {
@@ -852,13 +894,50 @@ impl LocalWorkspace {
                 )
                 .into(),
                 error => error,
-            })
+            })?;
+        if catalog.defaults.is_some() {
+            catalog.available_models = self.list_default_model_options().await;
+        }
+        Ok(catalog)
     }
+
+    async fn list_default_model_options(&self) -> Vec<ProviderModelRef> {
+        let Ok(_permit) = self.inner.resource_workers.try_acquire() else {
+            return Vec::new();
+        };
+        let Ok(agent_dir) = self.inner.providers.root() else {
+            return Vec::new();
+        };
+        self.provider_discovery_output(agent_dir, &["--list-models"], None)
+            .await
+            .as_deref()
+            .and_then(model_table)
+            .unwrap_or_default()
+    }
+
+    pub(super) async fn remember_default_model(
+        &self,
+        provider: String,
+        model: String,
+    ) -> Result<(), WorkspaceError> {
+        self.provider_io(move |store| {
+            let _lock = lock_provider_files(store)?;
+            save_default_model(store, &provider, &model, None)
+        })
+        .await
+    }
+
     pub async fn provider_mutate(
         &self,
         request: ProviderMutation,
     ) -> Result<ProviderReceipt, WorkspaceError> {
-        self.provider_io(move |s| mutate(s, &request)).await
+        let available = if matches!(request.action, ProviderAction::SetDefaultModel { .. }) {
+            self.list_default_model_options().await
+        } else {
+            Vec::new()
+        };
+        self.provider_io(move |s| mutate(s, &request, &available))
+            .await
     }
     pub async fn provider_release_hosts(&self) -> Result<NativeReleaseReport, WorkspaceError> {
         let _lease = self.inner.lifecycle.read().await;

@@ -2395,6 +2395,7 @@ mod tests {
             needs_refresh: true,
             catalog: Some(Ok(ProviderCatalog {
                 defaults: None,
+                available_models: Vec::new(),
                 revision: "latest".into(),
                 providers: vec![ProviderEntry {
                     id: original.id.clone(),

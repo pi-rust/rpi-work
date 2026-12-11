@@ -1,6 +1,10 @@
 use super::*;
 use work_node_api::api::{ProviderApi, ProviderModel};
 
+fn mutate(store: &Store, request: &ProviderMutation) -> Result<ProviderReceipt, WorkspaceError> {
+    super::mutate(store, request, &[])
+}
+
 #[test]
 fn model_provider_table_reports_each_runtime_provider_once() {
     let output = "provider    model       context  max-out  thinking  images\r\n\
@@ -17,6 +21,31 @@ fn model_provider_table_reports_each_runtime_provider_once() {
         model_provider_ids(&output.replace("custom-api", "bad/id")),
         None
     );
+}
+
+#[test]
+fn settings_can_select_a_builtin_model_without_a_saved_definition() {
+    let temp = tempdir();
+    let store = store(temp.path());
+    let provider = "built-in";
+    let model = "shared/model";
+    let request = ProviderMutation {
+        expected_revision: snapshot(&store).unwrap().revision,
+        action: ProviderAction::SetDefaultModel {
+            id: provider.into(),
+            model: model.into(),
+        },
+    };
+    assert!(mutate(&store, &request).is_err());
+    let options = model_table(
+        "provider  model         context  max-out  thinking  images\n\
+                              built-in  shared/model  32K      8K       no        no\n",
+    )
+    .unwrap();
+    let saved = super::mutate(&store, &request, &options).unwrap();
+    let defaults = saved.catalog.defaults.unwrap();
+    assert_eq!(defaults.provider.as_deref(), Some(provider));
+    assert_eq!(defaults.model.as_deref(), Some(model));
 }
 
 fn store(root: &Path) -> Store {

@@ -1386,6 +1386,10 @@ impl Shell {
         self.show_node_connection(None, window, cx);
     }
 
+    pub(super) fn model_settings_open(&self) -> bool {
+        self.settings.open && self.settings.section == Section::Configuration
+    }
+
     pub(super) fn open_provider_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.section = Section::Configuration;
         self.settings

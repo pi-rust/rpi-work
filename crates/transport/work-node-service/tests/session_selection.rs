@@ -104,6 +104,83 @@ async fn native_model_and_thinking_survive_host_and_node_restarts() {
     reopened.shutdown().await;
 }
 
+#[test]
+fn model_defaults_use_an_isolated_agent_directory() {
+    let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let worker = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "global_model_selection_worker", "--nocapture"])
+        .env("WORK_TEST_MODEL_DEFAULT_ROOT", root.path())
+        .env("RPI_CODING_AGENT_DIR", root.path().join("agent"))
+        .output()
+        .unwrap();
+    assert!(
+        worker.status.success(),
+        "worker failed: {}\n{}",
+        String::from_utf8_lossy(&worker.stdout),
+        String::from_utf8_lossy(&worker.stderr)
+    );
+}
+
+#[tokio::test]
+async fn global_model_selection_worker() {
+    let Some(root) = std::env::var_os("WORK_TEST_MODEL_DEFAULT_ROOT").map(PathBuf::from) else {
+        return;
+    };
+    let agent = root.join("agent");
+    std::fs::create_dir(&agent).unwrap();
+    let settings = agent.join("settings.json");
+    std::fs::write(
+        &settings,
+        br#"{"defaultProvider":"provider-a","defaultModel":"shared-model","theme":"dark"}"#,
+    )
+    .unwrap();
+    let data = root.join("node");
+    let owner = LocalWorkspace::with_session_dir(
+        env!("CARGO_BIN_EXE_work-server-rpc-fixture").into(),
+        data.clone(),
+        Some(root.join("sessions")),
+    )
+    .unwrap();
+    let project = owner
+        .create_project("Default model", None, false)
+        .await
+        .unwrap();
+    let first = legacy_fixture::seed_legacy(
+        &data,
+        &project.id,
+        "session-selection-fixture-default-first",
+    );
+    let second = legacy_fixture::seed_legacy(
+        &data,
+        &project.id,
+        "session-selection-fixture-default-second",
+    );
+    let fresh = legacy_fixture::seed_legacy(
+        &data,
+        &project.id,
+        "session-selection-fixture-default-fresh",
+    );
+    assert_selection(&owner, &second, "provider-a", "low").await;
+    owner
+        .command_data::<Value>(
+            &first,
+            "set_model",
+            json!({"modelId":"shared-model","provider":"provider-b","rememberDefault":true}),
+        )
+        .await
+        .unwrap();
+    assert_selection(&owner, &first, "provider-b", "low").await;
+    assert_selection(&owner, &second, "provider-a", "low").await;
+    assert_selection(&owner, &fresh, "provider-b", "low").await;
+    assert!(owner.command_data::<Value>(&first, "set_model", json!({"modelId":"shared-model","provider":"missing-provider","rememberDefault":true})).await.is_err());
+    let saved: Value = serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
+    assert_eq!(
+        saved,
+        json!({"defaultProvider":"provider-b","defaultModel":"shared-model","theme":"dark"})
+    );
+    owner.shutdown().await;
+}
+
 async fn assert_selection(owner: &LocalWorkspace, session: &str, provider: &str, thinking: &str) {
     let actual = owner.runtime_state(session).await.unwrap();
     assert_eq!(actual.model_id.as_deref(), Some("shared-model"));

@@ -1521,7 +1521,7 @@ impl LocalWorkspace {
         }
         let mut command: rpi_extcore::protocol::ApiCommand =
             local(serde_json::from_value(payload.clone()).map_err(LocalError::from))?;
-        let remember_thinking = command.kind == "set_thinking_level"
+        let remember_default = session_selection::changes_selection(&command.kind)
             && command.payload.remove("rememberDefault") == Some(Value::Bool(true));
         if !command_allowlist::allowed_commands().any(|allowed| allowed == command.kind) {
             return Err(WorkspaceError::Local(LocalError::Unsupported(command.kind)));
@@ -1606,7 +1606,7 @@ impl LocalWorkspace {
                     session_id,
                     &host,
                     command,
-                    remember_thinking,
+                    remember_default,
                     selection,
                 )
                 .await?

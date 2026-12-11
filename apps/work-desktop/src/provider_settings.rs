@@ -38,7 +38,7 @@ pub(super) struct Panel {
     add_step: Option<ProviderAddStep>,
     extension_install: quick_setup::ExtensionInstall,
     definition_inputs: Option<[super::editor::SearchInput; DefinitionField::COUNT]>,
-    searches: [Option<super::editor::SearchInput>; 3],
+    searches: [Option<super::editor::SearchInput>; 4],
     visible_models: BTreeMap<String, usize>,
     expanded_providers: BTreeSet<String>,
     return_to_management: Option<String>,
@@ -47,7 +47,7 @@ pub(super) struct Panel {
     pub(super) reveal_focus: Rc<Cell<bool>>,
     modal_scroll: gpui::ScrollHandle,
     pub(super) modal_focus: Option<FocusHandle>,
-    switching: switching::Switch,
+    default_model_open: bool,
     reload_status: Option<switching::ReloadStatus>,
     unconfirmed_definition: Option<Box<definition::Draft>>,
     notice: Option<Notice>,
@@ -141,7 +141,8 @@ impl Panel {
         self.searches[ProviderSearch::Discovery as usize] = None;
         self.return_to_management = None;
         self.discard_confirmation = false;
-        self.switching = switching::Switch::default();
+        self.default_model_open = false;
+        self.searches[ProviderSearch::DefaultModel as usize] = None;
         if matches!(self.notice, Some(Notice::InvalidKey)) {
             self.notice = None;
         }
@@ -185,6 +186,12 @@ impl Panel {
 }
 
 impl Shell {
+    pub(super) fn refresh_open_provider_catalog(&mut self, cx: &mut Context<Self>) {
+        if self.model_settings_open() {
+            self.read_provider_catalog(cx);
+        }
+    }
+
     pub(super) fn read_provider_catalog(&mut self, cx: &mut Context<Self>) {
         if self.provider_settings.pending.is_some() || self.provider_settings.editing() {
             return;
@@ -653,15 +660,7 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_3()
-            .child(self.provider_session_settings(cx))
-            .when_some(
-                panel
-                    .catalog
-                    .as_ref()
-                    .and_then(|c| c.as_ref().ok())
-                    .and_then(|c| c.defaults.as_ref()),
-                |body, defaults| body.child(self.provider_defaults(defaults)),
-            )
+            .child(self.global_default_model_settings(cx))
             .child(
                 div()
                     .flex()
@@ -687,34 +686,41 @@ impl Shell {
                                     cx.listener(|shell, _, _, cx| shell.read_provider_catalog(cx)),
                                 )
                             });
-                        heading.child(div().flex().items_center().gap_2().child(refresh).when(
-                            panel.writable_catalog().is_some(),
-                            |bar| {
-                                bar.child(
-                                    self.dialog_button(
-                                        "add-model-provider",
-                                        self.tr("添加供应商", "Add provider"),
-                                        true,
-                                        true,
+                        heading.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(self.provider_reload_button(cx))
+                                .child(refresh)
+                                .when(panel.writable_catalog().is_some(), |bar| {
+                                    bar.child(
+                                        self.dialog_button(
+                                            "add-model-provider",
+                                            self.tr("添加供应商", "Add provider"),
+                                            true,
+                                            true,
+                                        )
+                                        .tab_index(0)
+                                        .h(px(32.0))
+                                        .px_3()
+                                        .on_click(
+                                            cx.listener(|shell, _, window, cx| {
+                                                shell.open_provider_directory(window, cx)
+                                            }),
+                                        ),
                                     )
-                                    .tab_index(0)
-                                    .h(px(32.0))
-                                    .px_3()
-                                    .on_click(cx.listener(
-                                        |shell, _, window, cx| {
-                                            shell.open_provider_directory(window, cx)
-                                        },
-                                    )),
-                                )
-                            },
-                        ))
+                                }),
+                        )
                     }),
-            );
+            )
+            .children(self.provider_reload_notice());
         let body = body.when_some(panel.notice, |body, notice| {
             let message = match notice {
                 Notice::Saved {
                     requires_restart: true,
-                } => self.tr("更改已保存并回读确认。在会话模型选项中重载节点空闲会话宿主后，运行时才会读取新配置；保存不会切换本会话模型。", "Changes saved and confirmed. Reload idle node session hosts in the session model options to read the new settings at runtime. Saving does not switch this session’s model."),
+                } => self.tr("更改已保存并回读确认。点击「重载空闲宿主」，让空闲会话在下次使用时读取配置。", "Changes saved and confirmed. Use Reload Idle Hosts to read the saved provider settings the next time an idle session is used."),
                 Notice::Saved {
                     requires_restart: false,
                 } => self.tr("已回读确认保存状态。", "Save confirmed."),

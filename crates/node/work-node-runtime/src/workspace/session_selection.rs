@@ -42,7 +42,7 @@ struct SavedSelection {
     thinking: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Model {
     provider: String,
     id: String,
@@ -216,9 +216,20 @@ impl LocalWorkspace {
             )
             .await
             {
-                save(&selection_path(service, id), Selection::Model(model))
-                    .map(|()| selection.restore_error = None)
-                    .map_err(WorkspaceError::from)
+                match save(
+                    &selection_path(service, id),
+                    Selection::Model(model.clone()),
+                ) {
+                    Ok(()) => {
+                        selection.restore_error = None;
+                        if remember_default {
+                            self.remember_default_model(model.provider, model.id).await
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    Err(error) => Err(error.into()),
+                }
             } else {
                 let message = "The host did not confirm the requested provider and model";
                 selection.restore_error = Some(message);
