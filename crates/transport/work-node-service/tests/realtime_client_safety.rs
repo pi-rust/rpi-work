@@ -268,31 +268,7 @@ async fn serve(mut socket: WebSocket, peer: Arc<Peer>) {
                 payload,
                 ..
             } => {
-                peer.executes.fetch_add(1, Ordering::Relaxed);
-                peer.payloads.lock().unwrap().push(payload.clone());
-                if matches!(peer.mode, Mode::CloseExecute) {
-                    break;
-                }
-                let value = match peer.mode {
-                    Mode::NegativeAck => host_response(false),
-                    Mode::InvalidResult => json!({"unrelated":"not-an-ack"}),
-                    Mode::Echo => payload,
-                    _ => host_response(true),
-                };
-                let status = OperationStatus::KnownResult {
-                    outcome: OperationOutcome::Succeeded { value },
-                };
-                if !frame(
-                    &mut socket,
-                    ServerFrame::Status {
-                        version: VERSION,
-                        request_id,
-                        operation,
-                        status,
-                    },
-                )
-                .await
-                {
+                if !execute_reply(&mut socket, &peer, request_id, operation, payload).await {
                     break;
                 }
             }
@@ -315,6 +291,36 @@ fn reserved_reply(mode: Mode, request_id: String, number: usize) -> ServerFrame 
             operation_id: format!("operation-{number}"),
         },
     }
+}
+
+async fn execute_reply(
+    socket: &mut WebSocket,
+    peer: &Peer,
+    request_id: String,
+    operation: OperationRef,
+    payload: Value,
+) -> bool {
+    peer.executes.fetch_add(1, Ordering::Relaxed);
+    peer.payloads.lock().unwrap().push(payload.clone());
+    let value = match peer.mode {
+        Mode::CloseExecute => return false,
+        Mode::NegativeAck => host_response(false),
+        Mode::InvalidResult => json!({"unrelated":"not-an-ack"}),
+        Mode::Echo => payload,
+        _ => host_response(true),
+    };
+    frame(
+        socket,
+        ServerFrame::Status {
+            version: VERSION,
+            request_id,
+            operation,
+            status: OperationStatus::KnownResult {
+                outcome: OperationOutcome::Succeeded { value },
+            },
+        },
+    )
+    .await
 }
 
 fn history_page_reply(request_id: String, payload: &Value) -> ServerFrame {
