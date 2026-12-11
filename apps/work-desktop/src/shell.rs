@@ -5188,20 +5188,20 @@ impl Shell {
             .when(self.session.is_some(), |row| {
                 row.children(
                     [
-                        ("arrow-up", input, metrics.input),
-                        ("arrow-down", output, metrics.output),
+                        ("footer-input", input, metrics.input),
+                        ("footer-output", output, metrics.output),
                     ]
                     .into_iter()
-                    .map(|(shape, label, value)| {
+                    .map(|(id, label, value)| {
                         self.composer_metric(
-                            shape,
+                            id,
                             format!("{label} {}", tokens(value)),
                             format!("{scope} · {label} {} Token", grouped(value)),
                         )
                     }),
                 )
                 .child(self.composer_metric(
-                    "cache-read",
+                    "footer-cache-hit",
                     format!("{hit} {}", percent(metrics.cache_percent)),
                     format!(
                         "{scope} · {} / {}",
@@ -5238,10 +5238,8 @@ impl Shell {
                                 .h(px(24.0))
                                 .flex_none()
                                 .px(px(4.0))
-                                .gap_1()
                                 .tab_index(0)
                                 .focus(|button| button.bg(palette.hover))
-                                .child(icon("gauge", 13.0, palette.muted))
                                 .child(self.text(sizes, 11.0, palette.muted))
                                 .on_click(cx.listener(|shell, _, window, cx| {
                                     shell.open_session_context(window, cx)
@@ -5259,13 +5257,15 @@ impl Shell {
                     row.child(
                         self.navigation_tooltip(
                             self.button("open-compact-session-context", "")
-                                .size(px(24.0))
+                                .h(px(24.0))
+                                .flex_none()
+                                .px(px(4.0))
                                 .tab_index(0)
                                 .tab_stop(
                                     self.navigation_keyboard_enabled() && self.overlay.is_none(),
                                 )
                                 .focus(|button| button.bg(palette.hover))
-                                .child(icon("gauge", 14.0, palette.muted))
+                                .child(self.text(context_label, 11.0, palette.muted))
                                 .on_click(cx.listener(|shell, _, window, cx| {
                                     shell.open_session_context(window, cx)
                                 })),
@@ -5282,7 +5282,11 @@ impl Shell {
                         self.tr("暂无本轮计时记录", "No timing for this turn"),
                     )
                 });
-                row.child(self.composer_metric("timer", format!("{label} {elapsed}"), detail))
+                row.child(self.composer_metric(
+                    "footer-turn-time",
+                    format!("{label} {elapsed}"),
+                    detail,
+                ))
             })
             .child(
                 div()
@@ -5321,21 +5325,18 @@ impl Shell {
 
     fn composer_metric(
         &self,
-        shape: &'static str,
+        id: &'static str,
         value: String,
         label: impl Into<SharedString>,
     ) -> gpui::Stateful<Div> {
-        let color = self.palette.muted;
         self.navigation_tooltip(
             div()
-                .id(shape)
+                .id(id)
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap_1()
                 .h(px(24.0))
-                .child(icon(shape, 13.0, color))
-                .child(self.text(value, 11.0, color)),
+                .child(self.text(value, 11.0, self.palette.muted)),
             label,
         )
     }
