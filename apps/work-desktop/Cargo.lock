@@ -9769,6 +9769,7 @@ dependencies = [
  "web-sys",
  "work-component-api",
  "work-core",
+ "work-downloads",
  "work-node-runtime",
  "work-plugin-api",
 ]

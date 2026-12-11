@@ -68,7 +68,7 @@ GUI 的 HTTP 启动失败仍保留本机入口以修复配置。共享开关立�
 
 ## 数据与状态归属
 
-`<data>` 是平台数据目录或显式 `RPI_WORK_DATA_DIR`。节点锁定 `<data>/node.lock`，项目目录在 `rpc/projects.json`，各项目会话注册表在 `rpc/projects/<id>/sessions.json`；ACP 绑定及 checkpoint 在 `rpc/agent-sessions.json`。持久化 node ID、共享偏好、监听配置和组件目录也属于节点。
+`<data>` 默认是用户主目录下的 `.rpi/workrpi/data/node`，升级时继续使用已存在的旧平台数据目录。`RPI_WORK_HOME` 可指定统一根目录，显式 `RPI_WORK_DATA_DIR` 优先。节点锁定 `<data>/node.lock`，项目目录在 `rpc/projects.json`，各项目会话注册表在 `rpc/projects/<id>/sessions.json`；ACP 绑定及 checkpoint 在 `rpc/agent-sessions.json`。持久化 node ID、共享偏好、监听配置和组件目录也属于节点。
 
 原生 transcript、配置、revision 和恢复事实由 extcore/rpi 管理。Work 源码草稿及 provenance 在 `<project>/.rpi/work-authoring`；客户端主题、草稿、连接历史、UI 显示偏好是端侧状态。客户端缓存不成为第二份执行事实来源。
 

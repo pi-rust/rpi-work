@@ -101,9 +101,20 @@ cargo run --locked --manifest-path apps/work-desktop/Cargo.toml
 
 在「设置 → 常规」点击右侧的「高级编辑」，或在全局搜索执行 `> 编辑设置 JSON`，可在工作台内编辑本机设置文件。首次打开会生成带默认值的 JSON。点「保存」或按 `⌘S`（其他平台使用 `Ctrl+S`）后立即应用。格式无效或磁盘文件已有其他改动时，编辑器会提示并保留草稿。点击文件名右侧的「复制路径」可复制设置文件的完整路径。
 
-- macOS `~/Library/Application Support/rpi-work/settings.json`
-- Linux `$XDG_CONFIG_HOME/rpi-work/settings.json`，未设置时使用 `~/.config/rpi-work/settings.json`
-- Windows `%LOCALAPPDATA%\rpi-work\settings.json`
+### 本机存储目录
+
+macOS、Linux 和 Windows 新安装使用用户主目录下的 `.rpi/workrpi/`。Windows 的用户主目录是 `%USERPROFILE%`。
+
+| 子目录 | 内容 |
+| --- | --- |
+| `config/` | `settings.json`、连接记录、会话草稿、阅读位置、桌面插件及其配置 |
+| `data/node/` | 本机节点的项目和会话登记、资源副本、共享设置 |
+| `runtime/` | WorkrPi 管理的 rpi 宿主版本和宿主选择 |
+| `cache/updates/` | 桌面更新下载与辅助文件 |
+
+升级时会继续使用已存在的配置、节点数据和宿主目录。旧目录分别位于 macOS 的 `~/Library/Application Support/rpi-work/`、Windows 的 `%LOCALAPPDATA%\rpi-work\`、Linux 的 `$XDG_CONFIG_HOME/rpi-work/` 和 `$XDG_DATA_HOME/rpi-work/`。Linux 未设置 XDG 目录时会使用 `~/.config` 与 `~/.local/share`。更新下载使用新缓存目录。
+
+启动前可设置绝对路径 `RPI_WORK_HOME`，让桌面、CLI 和本机节点使用同一个存储根目录。`RPI_WORK_CONFIG_DIR` 与 `RPI_WORK_DATA_DIR` 可分别覆盖配置和节点数据，优先于 `RPI_WORK_HOME`。切换根目录需要在启动这些进程前使用同一配置，旧数据仍在原路径。项目附件、rpi 自己的数据以及系统浏览器缓存各自沿用原目录。
 
 文件采用标准 JSON。省略字段会使用默认值。`color` 可设为 `light`、`dark` 或 `system`，`theme` 可设为 `codex`、`paper`、`ocean`、`graphite`、`reddit` 或已导入的自定义主题 ID。导入的主题定义存于 `customThemes` 数组，每个元素对应主题文件中的 `theme` 对象。可在设置文件中直接修改配色，或将选中项切换后从数组中移除不再使用的主题。下面的示例使用深色海湾蓝、18 像素正文和按节点分组的项目列表。
 

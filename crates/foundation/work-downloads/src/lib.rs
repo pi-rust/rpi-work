@@ -5,6 +5,7 @@ pub use url::Url;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod network;
+pub mod storage;
 #[cfg(not(target_arch = "wasm32"))]
 pub use network::{
     DESKTOP_SETTINGS_ENV, GITHUB_PREFIX_PRESETS, NetworkField, NetworkSettings, OFFICIAL_ASSET_CDN,

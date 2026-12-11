@@ -409,8 +409,9 @@ selector; those environment choices remain explicit CLI alternatives.
 
 ### Local data and migration
 
-Let `<data>` be the existing platform `rpi-work/node` directory, or
-`RPI_WORK_DATA_DIR`. The same `<data>/node.lock` protects ownership. The native
+Let `<data>` be the resolved WorkrPi node directory. New installations use
+`~/.rpi/workrpi/data/node`, existing installations retain the platform `rpi-work/node` layout,
+and an explicit `RPI_WORK_DATA_DIR` takes priority. The same `<data>/node.lock` protects ownership. The native
 catalog is `<data>/rpc/projects.json`; each project registry is
 `<data>/rpc/projects/<id>/sessions.json`. The lazily created model/auth control
 context is separate from user projects under `<data>/rpc/control`.

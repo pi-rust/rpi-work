@@ -466,19 +466,8 @@ async fn download_archive(
 }
 
 pub fn install_dir() -> Result<PathBuf, String> {
-    let root = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
-    } else if cfg!(target_os = "macos") {
-        std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"))
-    } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
-            })
-    };
-    root.map(|root| root.join("rpi-work/runtime"))
-        .ok_or("无法定位 rpi 安装目录".into())
+    use work_downloads::storage::{Directory, directory};
+    directory(Directory::Runtime).ok_or_else(|| "无法定位 rpi 安装目录".into())
 }
 
 fn runtime_filename() -> &'static str {

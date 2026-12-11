@@ -19,17 +19,8 @@ pub struct Prepared {
 }
 
 pub fn cache_dir() -> Result<PathBuf, String> {
-    let root = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
-    } else if cfg!(target_os = "macos") {
-        std::env::var_os("HOME").map(|v| PathBuf::from(v).join("Library/Caches"))
-    } else {
-        std::env::var_os("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|v| PathBuf::from(v).join(".cache")))
-    }
-    .ok_or("无法定位本设备更新缓存")?;
-    Ok(root.join("rpi-work/updates"))
+    use work_downloads::storage::{Directory, directory};
+    directory(Directory::Updates).ok_or_else(|| "无法定位本设备更新缓存".into())
 }
 
 pub fn sha256(path: &Path) -> Result<String, String> {

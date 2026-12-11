@@ -8,10 +8,10 @@
 use crate::desktop::{RuntimeLookup, resolve_runtime};
 use fs2::FileExt;
 use std::{
-    ffi::OsString,
     fs::{File, OpenOptions},
     path::PathBuf,
 };
+use work_downloads::storage::{Directory, directory};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PrepareError {
@@ -73,17 +73,9 @@ impl LocalRuntime {
             RuntimeLookup::Found { path, .. } => path,
             failure => return Err(PrepareError::Runtime(failure)),
         };
-        let data = data_directory(|name| {
-            if name == "RPI_WORK_DATA_DIR" {
-                data_override
-                    .as_ref()
-                    .map(|p| p.as_os_str().to_owned())
-                    .or_else(|| std::env::var_os(name))
-            } else {
-                std::env::var_os(name)
-            }
-        })
-        .map_err(PrepareError::Message)?;
+        let data = data_override
+            .or_else(|| directory(Directory::Node))
+            .ok_or_else(|| PrepareError::Message("无法定位本机节点数据目录。".into()))?;
         Self::from_paths(rpi, data)
     }
 
@@ -108,26 +100,6 @@ impl LocalRuntime {
             .map_err(|_| PrepareError::Locked)?;
         Ok(Self { rpi, data, lock })
     }
-}
-
-// Preserve the desktop's existing home requirement, including with a data override.
-fn data_directory(
-    mut environment: impl FnMut(&str) -> Option<OsString>,
-) -> Result<PathBuf, String> {
-    let home = environment(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .map(PathBuf::from)
-        .ok_or("无法定位用户目录。")?;
-    if let Some(data) = environment("RPI_WORK_DATA_DIR") {
-        return Ok(data.into());
-    }
-    #[cfg(target_os = "windows")]
-    let root = environment("LOCALAPPDATA").map_or(home, PathBuf::from);
-    #[cfg(target_os = "macos")]
-    let root = home.join("Library/Application Support");
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let root =
-        environment("XDG_DATA_HOME").map_or_else(|| home.join(".local/share"), PathBuf::from);
-    Ok(root.join("rpi-work/node"))
 }
 
 #[cfg(test)]
@@ -205,43 +177,5 @@ mod tests {
         let restarted = LocalRuntime::from_paths(rpi, data).unwrap();
         drop(inherited);
         drop(restarted);
-    }
-
-    #[test]
-    fn data_resolution_matches_desktop_without_global_environment_changes() {
-        let temp = tempfile::tempdir().unwrap();
-        let home = temp.path().join("home");
-        let platform_root = temp.path().join("platform-data");
-        let custom = temp.path().join("custom");
-        let home_variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-        let resolve = |override_data: bool, platform_data: bool| {
-            data_directory(|name| match name {
-                name if name == home_variable => Some(home.clone().into_os_string()),
-                "RPI_WORK_DATA_DIR" if override_data => Some(custom.clone().into_os_string()),
-                "LOCALAPPDATA" | "XDG_DATA_HOME" if platform_data => {
-                    Some(platform_root.clone().into_os_string())
-                }
-                _ => None,
-            })
-            .unwrap()
-        };
-        #[cfg(target_os = "windows")]
-        let fallback = home.clone();
-        #[cfg(target_os = "macos")]
-        let fallback = home.join("Library/Application Support");
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        let fallback = home.join(".local/share");
-        assert_eq!(resolve(false, false), fallback.join("rpi-work/node"));
-        #[cfg(not(target_os = "macos"))]
-        assert_eq!(resolve(false, true), platform_root.join("rpi-work/node"));
-        #[cfg(target_os = "macos")]
-        assert_eq!(resolve(false, true), fallback.join("rpi-work/node"));
-        assert_eq!(resolve(true, true), custom);
-        assert_eq!(resolve(true, false), custom);
-        let error = data_directory(|name| {
-            (name == "RPI_WORK_DATA_DIR").then(|| custom.clone().into_os_string())
-        })
-        .unwrap_err();
-        assert_eq!(error, "无法定位用户目录。");
     }
 }

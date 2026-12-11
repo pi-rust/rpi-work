@@ -111,14 +111,19 @@ pub fn resolve_runtime(
             source: RuntimeSource::Homebrew,
         };
     }
-    if let Some(path) = find_runtime_in_work_bins(name) {
-        return RuntimeLookup::Found {
-            path,
-            source: RuntimeSource::Managed,
-        };
-    }
     searched.extend(homebrew_runtime_paths(name));
-    searched.push(work_runtime_path(name));
+    if let Some(root) =
+        work_downloads::storage::directory(work_downloads::storage::Directory::Runtime)
+    {
+        let candidate = root.join(&filename);
+        if candidate.is_file() {
+            return RuntimeLookup::Found {
+                path: candidate,
+                source: RuntimeSource::Managed,
+            };
+        }
+        searched.push(candidate);
+    }
     let local_bin = std::env::var_os("HOME")
         .as_deref()
         .and_then(|home| local_runtime_path(&filename, Path::new(home)));
@@ -167,32 +172,6 @@ fn find_runtime_in_homebrew(name: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-fn work_runtime_path(name: &str) -> PathBuf {
-    let filename = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-    if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_default()
-            .join("rpi-work/runtime")
-            .join(filename)
-    } else if cfg!(target_os = "macos") {
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default()
-            .join("Library/Application Support/rpi-work/runtime")
-            .join(filename)
-    } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
-            })
-            .unwrap_or_default()
-            .join("rpi-work/runtime")
-            .join(filename)
-    }
-}
-
 fn cargo_runtime_path(name: &str) -> Option<PathBuf> {
     let cargo_home = std::env::var_os("CARGO_HOME")
         .map(PathBuf::from)
@@ -205,24 +184,6 @@ fn cargo_runtime_path(name: &str) -> Option<PathBuf> {
             .join("bin")
             .join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
     )
-}
-
-/// Look in the per-user directory used by the optional GitHub runtime installer.
-fn find_runtime_in_work_bins(name: &str) -> Option<PathBuf> {
-    let root = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
-    } else if cfg!(target_os = "macos") {
-        std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"))
-    } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
-            })
-    }?;
-    let filename = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-    let candidate = root.join("rpi-work/runtime").join(filename);
-    candidate.is_file().then_some(candidate)
 }
 
 /// Finder launches can omit the user's shell PATH.

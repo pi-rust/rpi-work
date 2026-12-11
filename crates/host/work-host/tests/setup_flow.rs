@@ -20,6 +20,7 @@ fn child(mode: &str) {
         .env("LOCALAPPDATA", directory.path())
         .env("XDG_DATA_HOME", directory.path())
         .env("CARGO_HOME", directory.path().join("cargo"))
+        .env_remove("RPI_WORK_HOME")
         .env("RPI_WORK_RPI_BIN", directory.path().join("missing-rpi"))
         .env("RPI_WORK_DATA_DIR", directory.path().join("node"))
         .env("RPI_CODING_AGENT_DIR", directory.path().join("agent"))
