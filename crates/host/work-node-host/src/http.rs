@@ -107,6 +107,15 @@ struct OwnedSharing {
     pending_totp: Option<(Totp, Instant, bool)>,
 }
 impl OwnedSharing {
+    fn update_web_public_url(&mut self, configured: String) {
+        let restart_required =
+            self.web_control.is_some() && configured != self.startup_web_public_url;
+        if let Some(status) = self.info.web_public_url.as_mut() {
+            status.configured = configured;
+            status.restart_required = restart_required;
+        }
+    }
+
     fn snapshot(&self) -> Sharing {
         let mut info = self.info.clone();
         if let Some(supervisor) = &self.attached_web {
@@ -201,13 +210,7 @@ pub fn configure(request: Configure) -> Result<(), String> {
         }
     }
     if web_public_url_changed {
-        let configured = saved.web_public_url.unwrap_or_default();
-        let restart_required =
-            state.web_control.is_some() && configured != state.startup_web_public_url;
-        if let Some(status) = state.info.web_public_url.as_mut() {
-            status.configured = configured;
-            status.restart_required = restart_required;
-        }
+        state.update_web_public_url(saved.web_public_url.unwrap_or_default());
     }
     if web_trusted_hosts_changed {
         let trusted_hosts = &mut state.info.web_trusted_hosts;
