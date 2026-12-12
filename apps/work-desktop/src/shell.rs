@@ -3376,9 +3376,7 @@ impl Shell {
             );
         }
 
-        Some(
-            badge.child(self.reply_wait_indicator(label, frame.projection.phase != RunPhase::Text)),
-        )
+        Some(badge.child(self.reply_wait_indicator(label, true)))
     }
 
     fn empty_workbench(&self) -> bool {
