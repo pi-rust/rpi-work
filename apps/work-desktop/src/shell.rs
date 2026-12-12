@@ -2458,18 +2458,24 @@ impl Shell {
                 .unwrap_or(layout == NavigationLayout::Expanded)
     }
 
+    fn docked_navigation_width(&self, width: f32) -> f32 {
+        if self.docked_navigation_visible(width) {
+            self.navigation_width
+                .unwrap_or(NAVIGATION_WIDTH)
+                .clamp(MIN_NAVIGATION_WIDTH, navigation_width_limit(width, false))
+        } else {
+            0.0
+        }
+    }
+
     fn inspector_uses_drawer(&self, width: f32) -> bool {
         let rail = if width <= COMPACT_NAVIGATION_WIDTH || self.immersive {
             0.0
         } else {
             WORKBENCH_RAIL_WIDTH
         };
-        let navigation = if self.docked_navigation_visible(width) {
-            MIN_NAVIGATION_WIDTH
-        } else {
-            0.0
-        };
-        width - rail - navigation < MIN_DOCKED_CHAT_WIDTH + MIN_INSPECTOR_WIDTH
+        width - rail - self.docked_navigation_width(width)
+            < MIN_DOCKED_CHAT_WIDTH + MIN_INSPECTOR_WIDTH
     }
 
     fn sync_inspector_layout(&mut self, drawer: bool) {
@@ -6089,12 +6095,10 @@ impl Render for Shell {
         };
         let docked = inspector_open && !drawer && !self.immersive && !inspector_fullscreen;
         let navigation_limit = navigation_width_limit(width, docked);
-        let navigation = if !inspector_fullscreen && self.docked_navigation_visible(width) {
-            self.navigation_width
-                .unwrap_or(NAVIGATION_WIDTH)
-                .clamp(MIN_NAVIGATION_WIDTH, navigation_limit)
-        } else {
+        let navigation = if inspector_fullscreen {
             0.0
+        } else {
+            self.docked_navigation_width(width)
         };
         let remaining = width - rail - navigation;
         self.restore_session_management_focus(window, cx);
