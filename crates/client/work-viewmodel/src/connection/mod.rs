@@ -46,6 +46,15 @@ pub struct NodeHistory {
 
 impl NodeHistory {
     pub fn restore(value: &Value) -> Self {
+        Self::restore_with_limit(value, 8)
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    pub fn restore_desktop(value: &Value) -> Self {
+        Self::restore_with_limit(value, usize::MAX)
+    }
+
+    fn restore_with_limit(value: &Value, limit: usize) -> Self {
         if value["version"].as_u64() != Some(1) {
             return Self::default();
         }
@@ -67,7 +76,7 @@ impl NodeHistory {
                     history.recent.push(address);
                 }
             }
-            if history.recent.len() == 8 {
+            if history.recent.len() == limit {
                 break;
             }
         }
@@ -95,6 +104,19 @@ impl NodeHistory {
 
     /// Record a successful connection and collapse known aliases of the same node.
     pub fn select_with_identity(&mut self, address: &str, node_id: Option<&str>) {
+        self.select_with_limit(address, node_id, 8);
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    pub fn remember_desktop(&mut self, address: &str, node_id: Option<&str>) {
+        self.select_with_limit(address, node_id, usize::MAX);
+    }
+
+    pub fn identity(&self, address: &str) -> Option<&str> {
+        self.node_ids.get(address).map(String::as_str)
+    }
+
+    fn select_with_limit(&mut self, address: &str, node_id: Option<&str>, limit: usize) {
         let Some(address) = selection_address(address, true) else {
             return;
         };
@@ -120,7 +142,7 @@ impl NodeHistory {
             }
             self.recent.retain(|item| item != &address);
             self.recent.insert(0, address.clone());
-            self.recent.truncate(8);
+            self.recent.truncate(limit);
             self.node_ids
                 .retain(|known_address, _| self.recent.iter().any(|item| item == known_address));
         }
@@ -804,6 +826,32 @@ mod tests {
         let restored = NodeHistory::restore(&history.value());
         assert_eq!(restored.selected, history.selected);
         assert_eq!(restored.recent, history.recent);
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    #[test]
+    fn desktop_history_restores_older_nodes_and_collapses_aliases() {
+        let mut history = NodeHistory::restore_desktop(&json!({
+            "version": 1,
+            "recent": ["https://old.test"]
+        }));
+        history.remember_desktop("https://old.test", Some("original"));
+        for number in 0..10 {
+            history.remember_desktop(&format!("https://node-{number}.test"), None);
+        }
+        let mut restored = NodeHistory::restore_desktop(&history.value());
+        assert_eq!(restored.recent.len(), 11);
+        assert_eq!(restored.identity("https://old.test"), Some("original"));
+        restored.remember_desktop("https://new.test", Some("original"));
+        assert_eq!(restored.recent.len(), 11);
+        assert_eq!(restored.recent[0], "https://new.test");
+        assert!(
+            !restored
+                .recent
+                .iter()
+                .any(|address| address == "https://old.test")
+        );
+        assert_eq!(NodeHistory::restore(&restored.value()).recent.len(), 8);
     }
 
     #[test]

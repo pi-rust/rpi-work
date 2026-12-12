@@ -73,7 +73,7 @@ impl Form {
             pending: None,
             scanning: false,
             notice: None,
-            history: NodeHistory::default(),
+            history: read_history(),
         }
     }
 
@@ -93,7 +93,7 @@ fn read_history() -> NodeHistory {
         .and_then(|path| std::fs::read(path).ok())
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .as_ref()
-        .map(NodeHistory::restore)
+        .map(NodeHistory::restore_desktop)
         .unwrap_or_default()
 }
 
@@ -111,6 +111,35 @@ impl Shell {
             "无法清除最近连接。".into()
         });
         cx.notify();
+    }
+
+    pub(super) fn connect_known_node(
+        &mut self,
+        address: String,
+        identity: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.node.as_ref().is_some_and(|node| !node.is_local())
+            && self.is_current_node(&address, identity.as_deref())
+            && !self.remote_online()
+        {
+            self.open_node_reconnect(cx.entity(), window, cx);
+        } else if let Some(target) = find_open_node(&address, identity.as_deref(), window, cx)
+            && !target.read(cx).remote_online()
+            && target.read(cx).collaboration_address().as_deref() == Some(&address)
+        {
+            self.open_node_reconnect(target, window, cx);
+        } else {
+            self.show_node_connection(Some((address, identity)), window, cx);
+            if !self.settings.open {
+                self.node_connection.dialog = Some(Dialog {
+                    focus: cx.focus_handle(),
+                    add_project: false,
+                });
+            }
+            self.submit_node_connection_inner(true, window, cx);
+        }
     }
 
     pub(super) fn show_node_connection(
@@ -221,11 +250,8 @@ impl Shell {
             add_project: false,
         });
         self.node_connection.reconnect = Some(reconnect);
-        if self.node_client_ready() {
-            self.node_connection.credential.focus.focus(window);
-        } else {
-            focus.focus(window);
-        }
+        focus.focus(window);
+        self.submit_node_connection_inner(true, window, cx);
     }
 
     pub(super) fn node_connection_dialog_open(&self) -> bool {
@@ -442,8 +468,17 @@ impl Shell {
     }
 
     pub(super) fn submit_node_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit_node_connection_inner(false, window, cx);
+    }
+
+    fn submit_node_connection_inner(
+        &mut self,
+        quick_connect: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.node_connection.open
-            || !self.node_client_ready()
+            || (!quick_connect && !self.node_client_ready())
             || self.node_connection.pending.is_some()
             || !self.search.buffer.is_committed()
             || !self.node_connection.credential.buffer.is_committed()
@@ -478,6 +513,7 @@ impl Shell {
         if self.node_connection.reconnect.is_none()
             && self.node_connection.authorization.is_none()
             && self.is_current_node(&address, expected.as_deref())
+            && (self.remote_online() || self.node.as_ref().is_some_and(Node::is_local))
         {
             self.finish_node_connection(None, "此节点已连接。".into(), window, cx);
             return;
@@ -496,24 +532,27 @@ impl Shell {
             return;
         }
         let authorization = form.authorization.take();
-        let saved_pin = form
+        let saved_identity = form
             .filled_credential
-            .as_ref()
+            .take()
             .filter(|filled| filled.revision == form.credential.buffer.revision)
-            .map(|filled| filled.node_id.clone());
+            .map(|filled| filled.node_id);
         let credential = std::mem::take(&mut form.credential.buffer.text);
         form.credential.buffer.clear_after_send();
         form.credential_lookup = None;
         form.reveal_credential = false;
-        let from_saved = saved_pin.is_some() && !credential.is_empty();
-        if from_saved {
-            if expected.is_some() && expected != saved_pin {
+        if let Some(identity) = saved_identity.as_ref() {
+            if expected
+                .as_ref()
+                .is_some_and(|expected| expected != identity)
+            {
                 form.notice = Some("节点身份与已保存的密码不匹配，请重新输入密码。".into());
+                form.credential_required = true;
                 form.credential.focus.focus(window);
                 cx.notify();
                 return;
             }
-            expected = saved_pin;
+            expected = Some(identity.clone());
         }
         if authorization.is_none()
             && self.node_connection.credential_required
@@ -532,17 +571,15 @@ impl Shell {
             .as_ref()
             .map_or(&self.node_connection.settings_focus, |dialog| &dialog.focus)
             .focus(window);
-        let authenticating = credential.is_some();
         let using_authorization = authorization.is_some();
         let using_pinned_authorization = authorization
             .as_ref()
             .is_some_and(|code| code.certificate_pin.is_some());
-        let save_credential = if self.node_connection.remember_credential {
-            credential.clone()
-        } else {
-            None
-        };
-        let retry_credential = credential.clone();
+        let remember_credential = self.node_connection.remember_credential;
+        let lookup_credential = credentials::SUPPORTED
+            && !using_authorization
+            && credential.is_none()
+            && !self.node_connection.credential_required;
         let endpoint = address.clone();
         let pin = self
             .node_connection
@@ -551,21 +588,37 @@ impl Shell {
             .and_then(|target| target.certificate_pin.clone());
         let executor = cx.background_executor().clone();
         let connect = executor.spawn(async move {
-            Node::open(
+            let mut credential = credential;
+            let mut saved_identity = saved_identity;
+            if lookup_credential
+                && let Some(saved) = credentials::read(&endpoint)
+                && expected.as_ref().is_none_or(|id| id == &saved.node_id)
+            {
+                expected = Some(saved.node_id.clone());
+                saved_identity = Some(saved.node_id);
+                credential = Some(saved.value);
+            }
+            let result = Node::open(
                 endpoint,
                 expected,
-                credential,
+                credential.clone(),
                 verification_code,
                 authorization,
                 pin,
-            )
+            );
+            (result, credential, saved_identity)
         });
         self.node_connection.pending = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = connect.await;
+            let (result, credential, saved_identity) = connect.await;
+            let authenticating = credential.is_some();
+            let from_saved = saved_identity.is_some();
             let mut storage_notice = None;
-            if let (Ok(Some((snapshot, _))), Some(value)) = (&result, save_credential) {
+            if remember_credential
+                && let (Ok(Some((snapshot, _))), Some(value)) = (&result, credential.as_ref())
+            {
                 if let Some(node_id) = snapshot.node_id.clone() {
                     let endpoint = address.clone();
+                    let value = value.clone();
                     if executor
                         .spawn(async move { credentials::save(&endpoint, &node_id, &value) })
                         .await
@@ -614,7 +667,7 @@ impl Shell {
                             }
                             let id = snapshot.node_id.clone();
                             if shell.is_current_node(&address, id.as_deref()) {
-                                if using_authorization
+                                if (using_authorization || !shell.remote_online())
                                     && shell.node.as_ref().is_some_and(|node| !node.is_local())
                                 {
                                     shell.install_reconnected_node(snapshot, node, cx);
@@ -630,12 +683,9 @@ impl Shell {
                             if let Some(target) =
                                 find_open_node(&address, id.as_deref(), window, cx)
                             {
-                                if using_authorization
-                                    && target
-                                        .read(cx)
-                                        .node
-                                        .as_ref()
-                                        .is_some_and(|node| !node.is_local())
+                                let existing = target.read(cx);
+                                if (using_authorization || !existing.remote_online())
+                                    && existing.node.as_ref().is_some_and(|node| !node.is_local())
                                 {
                                     target.update(cx, |target, cx| {
                                         target.install_reconnected_node(snapshot, node, cx)
@@ -663,7 +713,7 @@ impl Shell {
                             let mut message = "节点已连接，可在左侧项目列表中打开。";
                             if !using_pinned_authorization {
                                 let mut history = read_history();
-                                history.remember_with_identity(&address, id.as_deref());
+                                history.remember_desktop(&address, id.as_deref());
                                 if !persist_native(&history) {
                                     message = "节点已连接，最近连接保存失败。";
                                 }
@@ -675,16 +725,19 @@ impl Shell {
                             shell.node_connection.credential_required = true;
                             shell.node_connection.notice = Some("请输入此节点的密码。".into());
                             shell.node_connection.credential.focus.focus(window);
-                            shell.prefill_node_credential(cx);
                         }
                         Err(NodeOpenError::VerificationCodeRequired) => {
                             let form = &mut shell.node_connection;
                             form.credential_required = true;
-                            if let Some(credential) = retry_credential {
+                            if let Some(credential) = credential {
                                 form.credential.buffer.replace(None, &credential);
-                                if from_saved && let Some(saved) = &mut form.filled_credential {
-                                    saved.revision = form.credential.buffer.revision;
-                                }
+                            }
+                            if let Some(node_id) = saved_identity {
+                                form.filled_credential = Some(FilledCredential {
+                                    node_id,
+                                    revision: form.credential.buffer.revision,
+                                });
+                                form.remember_credential = true;
                             }
                             let input = cx.new(|cx| InputState::new(window, cx));
                             input.update(cx, |input, cx| input.focus(window, cx));
@@ -698,6 +751,8 @@ impl Shell {
                                 shell.search.buffer.replace(None, &address);
                             }
                             if authenticating {
+                                shell.node_connection.credential_required = true;
+                                shell.node_connection.remember_credential |= from_saved;
                                 shell.node_connection.notice = Some(if from_saved {
                                     "已保存的密码未能连接，请检查节点地址或重新输入密码。".into()
                                 } else {
@@ -763,7 +818,7 @@ impl Shell {
         let form = &self.node_connection;
         let busy = form.pending.is_some();
         let has_authorization = form.authorization.is_some();
-        if !self.node_client_ready() {
+        if !self.node_client_ready() && !busy {
             return div()
                 .flex()
                 .flex_col()

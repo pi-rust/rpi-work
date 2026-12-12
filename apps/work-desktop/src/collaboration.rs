@@ -330,10 +330,34 @@ impl Shell {
             self.check_web_extension(cx);
             self.check_node_client(cx);
         }
-        if self.settings.open {
-            self.read_connection_history();
-            cx.notify();
-        }
+        self.read_connection_history();
+        cx.notify();
+    }
+
+    pub(super) fn saved_disconnected_nodes(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Vec<(String, Option<String>)> {
+        let nodes = other_nodes(window, Some(cx.entity_id()), cx);
+        let history = &self.node_connection.history;
+        history
+            .recent
+            .iter()
+            .filter_map(|address| {
+                let id = history.identity(address);
+                (!self.is_current_node(address, id)
+                    && !nodes.iter().any(|node| {
+                        matches_node(
+                            address,
+                            id,
+                            node.address.as_deref(),
+                            node.identity.as_deref(),
+                        )
+                    }))
+                .then(|| (address.clone(), id.map(str::to_owned)))
+            })
+            .collect()
     }
 
     pub(super) fn refresh_local_sharing(
@@ -2158,14 +2182,24 @@ impl Shell {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        if let Some(setup) = self.local_node_setup_card(cx) {
-            return Some(setup);
-        }
+        let setup = self.local_node_setup_card(cx);
         let nodes = other_nodes(window, Some(cx.entity_id()), cx);
-        (self.local_node_unavailable()
-            || !self.node.as_ref().is_some_and(Node::is_local)
-            || !nodes.is_empty())
-        .then(|| self.current_node_card(nodes, cx))
+        let saved = self.saved_disconnected_nodes(window, cx);
+        let show_nodes = !nodes.is_empty()
+            || !saved.is_empty()
+            || (setup.is_none()
+                && (self.local_node_unavailable()
+                    || !self.node.as_ref().is_some_and(Node::is_local)));
+        (setup.is_some() || show_nodes).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .children(setup)
+                .when(show_nodes, |body| {
+                    body.child(self.current_node_card(nodes, saved, cx))
+                })
+        })
     }
 
     pub(super) fn app_download(&self, cx: &Context<Self>) -> Div {
@@ -2225,13 +2259,33 @@ impl Shell {
         })
     }
 
-    fn current_node_card(&self, nodes: Vec<OpenNode>, cx: &Context<Self>) -> Div {
+    fn current_node_card(
+        &self,
+        nodes: Vec<OpenNode>,
+        saved: Vec<(String, Option<String>)>,
+        cx: &Context<Self>,
+    ) -> Div {
         let palette = self.palette;
         let local = self.node.as_ref().is_some_and(Node::is_local);
         let title = if self.node.is_some() {
             self.navigation_node_label()
         } else {
             self.tr("未连接", "Disconnected").into()
+        };
+        let current_row = div()
+            .id("collaboration-current-node")
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(self.navigation_tooltip(
+                self.navigation_node_icon(18.0).id("current-node-status"),
+                self.navigation_node_status_tooltip(&title),
+            ))
+            .child(self.text(title, 14.0, palette.text).flex_1());
+        let current_row = if !local && self.node.is_some() && !self.remote_online() {
+            self.collaboration_disconnected_row(current_row, cx.entity(), cx)
+        } else {
+            current_row.into_any_element()
         };
         div()
             .flex()
@@ -2243,24 +2297,14 @@ impl Shell {
             .border_color(palette.line)
             .bg(palette.subtle)
             .child(self.collaboration_heading(self.tr("当前节点", "Current Node")))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(self.navigation_tooltip(
-                        self.navigation_node_icon(18.0).id("current-node-status"),
-                        self.navigation_node_status_tooltip(&title),
-                    ))
-                    .child(self.text(title, 14.0, palette.text)),
-            )
+            .child(current_row)
             .children(self.local_node_recovery_status(true, cx))
             .when(!local, |body| {
                 body.when_some(self.collaboration_address(), |body, address| {
                     body.child(self.copyable_node_address("copy-current", &address, cx))
                 })
             })
-            .when(!nodes.is_empty(), |body| {
+            .when(!nodes.is_empty() || !saved.is_empty(), |body| {
                 body.child(
                     div()
                         .flex()
@@ -2273,7 +2317,8 @@ impl Shell {
                         .child(self.text(self.tr("其他节点", "Other Nodes"), 12.0, palette.muted))
                         .children(nodes.into_iter().enumerate().map(|(index, node)| {
                             let target = node.view;
-                            div()
+                            let row = div()
+                                .id(("collaboration-other-node", target.entity_id()))
                                 .flex()
                                 .items_center()
                                 .gap_2()
@@ -2299,8 +2344,11 @@ impl Shell {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate(),
-                                )
-                                .child(
+                                );
+                            if !node.local && !node.online {
+                                self.collaboration_disconnected_row(row, target, cx)
+                            } else {
+                                row.child(
                                     self.collaboration_button(
                                         ("switch-node", index),
                                         self.tr("切换节点", "Switch Node"),
@@ -2317,9 +2365,31 @@ impl Shell {
                                         },
                                     )),
                                 )
-                        })),
+                                .into_any_element()
+                            }
+                        }))
+                        .children(
+                            saved
+                                .into_iter()
+                                .map(|(address, id)| self.saved_node_row(address, id, px(0.0), cx)),
+                        ),
                 )
             })
+    }
+
+    fn collaboration_disconnected_row(
+        &self,
+        row: Stateful<Div>,
+        target: Entity<Self>,
+        cx: &Context<Self>,
+    ) -> gpui::AnyElement {
+        let row = row.child(self.text(self.tr("已断开", "Disconnected"), 12.0, self.palette.muted));
+        self.node_row_connect_action(
+            ("collaboration-node-connect-menu", target.entity_id()),
+            row,
+            cx,
+            move |shell, window, cx| shell.open_node_reconnect(target.clone(), window, cx),
+        )
     }
 
     pub(super) fn check_node_client(&mut self, cx: &mut Context<Self>) {
@@ -2749,11 +2819,12 @@ impl Shell {
                     palette.muted,
                 ))
             })
-            .children(self.node_connection.history.recent.iter().map(|address| {
-                let current = self.is_current_node(address, None);
+            .children(recent.iter().map(|address| {
+                let identity = self.node_connection.history.identity(address);
+                let current = self.is_current_node(address, identity) && self.remote_online();
                 self.connection_row(
                     address,
-                    None,
+                    identity,
                     None,
                     current.then_some(self.tr("当前窗口", "Current Window")),
                     "connect-recent",
@@ -2843,19 +2914,29 @@ impl Shell {
                         text.child(self.text(detail.to_owned(), 12.0, palette.muted))
                     }),
             )
-            .when(!self.is_current_node(address, identity), |row| {
-                let target = (address.to_owned(), identity.map(str::to_owned));
-                row.child(
-                    self.collaboration_button(
-                        SharedString::from(format!("{kind}-{address}")),
-                        self.tr("连接", "Connect"),
+            .when(
+                !self.is_current_node(address, identity) || !self.remote_online(),
+                |row| {
+                    let target = (address.to_owned(), identity.map(str::to_owned));
+                    row.child(
+                        self.collaboration_button(
+                            SharedString::from(format!("{kind}-{address}")),
+                            self.tr("连接", "Connect"),
+                        )
+                        .on_click(cx.listener(
+                            move |shell, _, window, cx| {
+                                shell.close_collaboration_modal(window, cx);
+                                shell.connect_known_node(
+                                    target.0.clone(),
+                                    target.1.clone(),
+                                    window,
+                                    cx,
+                                )
+                            },
+                        )),
                     )
-                    .on_click(cx.listener(move |shell, _, window, cx| {
-                        shell.close_collaboration_modal(window, cx);
-                        shell.show_node_connection(Some(target.clone()), window, cx)
-                    })),
-                )
-            })
+                },
+            )
     }
 
     fn node_sharing_entry(

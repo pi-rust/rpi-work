@@ -1,16 +1,19 @@
 //! Shortcuts for the nodes shown in the project sidebar.
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, Entity, FocusHandle, PromptButton, PromptLevel, Task,
-    Window, div, prelude::*,
+    AnyElement, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle, Pixels, PromptButton,
+    PromptLevel, SharedString, Task, Window, div, prelude::*, px,
 };
 use gpui_component::{
     input::{Input, InputEvent, InputState},
-    menu::PopupMenuItem,
+    menu::{ContextMenuExt, PopupMenuItem},
 };
 
 use super::{Shell, workbench::Workbench};
-use crate::data::{AbortRead, ProjectItem};
+use crate::{
+    data::{AbortRead, ProjectItem},
+    icons::remote_node_icon,
+};
 
 #[derive(Default)]
 pub(super) struct Panel {
@@ -60,7 +63,11 @@ impl Shell {
         let refresh = self.tr("刷新项目与会话", "Refresh Projects and Conversations");
         let copy = self.tr("复制节点地址", "Copy Node Address");
         let rename = self.tr("编辑显示名称", "Edit Display Name");
-        let reconnect = self.tr("重新连接", "Reconnect");
+        let reconnect = if target.remote_online() {
+            self.tr("重新连接", "Reconnect")
+        } else {
+            self.tr("连接", "Connect")
+        };
         let disconnect = self.tr("断开连接", "Disconnect");
         self.sidebar_row_menu(
             row,
@@ -117,18 +124,94 @@ impl Shell {
         .into_any_element()
     }
 
+    pub(super) fn saved_node_row(
+        &self,
+        address: String,
+        identity: Option<String>,
+        inset: Pixels,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let disconnected = self.tr("已断开", "Disconnected");
+        let key = identity
+            .as_ref()
+            .map_or_else(|| format!("address:{address}"), |id| format!("node:{id}"));
+        let label = self
+            .preferences
+            .navigation
+            .node_names
+            .get(&key)
+            .unwrap_or(&address);
+        let tooltip = if label == &address {
+            format!("{address} · {disconnected}")
+        } else {
+            format!("{label} · {address} · {disconnected}")
+        };
+        let row_id = SharedString::from(format!("saved-node:{address}"));
+        let palette = self.palette;
+        let row = self.navigation_tooltip(
+            div()
+                .id(row_id.clone())
+                .flex()
+                .items_center()
+                .gap_1()
+                .pl(inset)
+                .min_h(px(28.0))
+                .child(remote_node_icon(13.0, palette.muted, false))
+                .child(
+                    self.text(label.clone(), 12.0, palette.text)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                )
+                .child(self.text(disconnected, 11.0, palette.muted).flex_none()),
+            tooltip,
+        );
+        self.node_row_connect_action(row_id, row, cx, move |shell, window, cx| {
+            shell.connect_known_node(address.clone(), identity.clone(), window, cx);
+        })
+    }
+
+    pub(super) fn node_row_connect_action(
+        &self,
+        id: impl Into<ElementId>,
+        row: gpui::Stateful<Div>,
+        cx: &Context<Self>,
+        connect: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
+    ) -> AnyElement {
+        let label = self.tr("连接", "Connect");
+        let source = cx.weak_entity();
+        let row = row.child(self.node_connect_button().on_click(cx.listener({
+            let connect = connect.clone();
+            move |shell, _, window, cx| connect(shell, window, cx)
+        })));
+        div()
+            .id(id)
+            .child(row.context_menu(move |menu, _, _| {
+                let source = source.clone();
+                let connect = connect.clone();
+                menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    let _ = source.update(cx, |shell, cx| connect(shell, window, cx));
+                }))
+            }))
+            .into_any_element()
+    }
+
+    fn node_connect_button(&self) -> gpui::Stateful<Div> {
+        self.navigation_tooltip(
+            self.navigation_control(self.icon_button("node-connect", "link", 24.0), true),
+            self.tr("连接", "Connect"),
+        )
+    }
+
     pub(super) fn sidebar_node_reconnect(
         &self,
         target: Entity<Self>,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
-        self.navigation_tooltip(
-            self.navigation_control(self.icon_button("node-reconnect", "refresh-cw", 24.0), true),
-            self.tr("重新连接", "Reconnect"),
-        )
-        .on_click(cx.listener(move |shell, _, window, cx| {
-            shell.open_node_reconnect(target.clone(), window, cx)
-        }))
+        self.node_connect_button()
+            .on_click(cx.listener(move |shell, _, window, cx| {
+                shell.open_node_reconnect(target.clone(), window, cx)
+            }))
     }
 
     fn copy_sidebar_node_address(&mut self, cx: &mut Context<Self>) {

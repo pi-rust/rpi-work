@@ -773,7 +773,8 @@ impl Shell {
         let node_views = workbench
             .as_ref()
             .map_or(&[][..], |view| view.read(cx).nodes());
-        let multiple_nodes = node_views.len() > 1;
+        let saved_nodes = self.saved_disconnected_nodes(window, cx);
+        let multiple_nodes = node_views.len() + saved_nodes.len() > 1;
         let node = self.navigation_node_key();
         let navigation = &self.preferences.navigation;
         let collapsed = |section: Section| navigation.collapsed_sections.contains(section.key());
@@ -995,6 +996,13 @@ impl Shell {
                     self.inactive_node_rows(&mut rows, view, cx);
                 }
             }
+            rows.extend(saved_nodes.into_iter().map(|(address, id)| {
+                let key = SharedString::from(format!("disconnected-node:{address}"));
+                (
+                    key.into(),
+                    self.saved_node_row(address, id, tree_inset(1), cx),
+                )
+            }));
         }
         for (section, sessions) in [(Section::Pinned, &pinned), (Section::Recent, &recent)] {
             if matches!(section, Section::Pinned) && sessions.is_empty() {
