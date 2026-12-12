@@ -64,7 +64,10 @@ def start_peer(stack, binary, folder, name, config):
     return process
 
 
-def peer_config(ip, listeners, network, key, relay=None, *, credential=None, storage=None):
+def peer_config(
+    ip, listeners, network, key, relay=None, *, credential=None, storage=None,
+    disable_p2p=True, encryption_algorithm=None,
+):
     address = f'ipv4 = "{ip}"' if ip else "dhcp = true"
     config = f"{address}\nlisteners = {json.dumps(listeners)}\n"
     if storage is not None:
@@ -78,11 +81,14 @@ def peer_config(ip, listeners, network, key, relay=None, *, credential=None, sto
     config += """
 [flags]
 no_tun = true
-disable_p2p = true
 enable_ipv6 = false
 disable_kcp_input = true
 disable_quic_input = true
 """
+    if disable_p2p:
+        config += "disable_p2p = true\n"
+    if encryption_algorithm is not None:
+        config += f"encryption_algorithm = {json.dumps(encryption_algorithm)}\n"
     if relay is not None:
         config += f'\n[[peer]]\nuri = "{relay}"\n'
 
@@ -214,13 +220,18 @@ def verify(args):
             cookie = headers["Set-Cookie"].split(";", 1)[0]
 
         unrelated = stack.enter_context(closing(bound_socket()))
-        relay = f"tcp://127.0.0.1:{free_port()}"
+        relay_port = free_port()
+        relay = f"tcp://127.0.0.1:{relay_port}"
         allowed_port, second_port, outsider_port, denied_port, old_key_port = [
             free_port() for _ in range(5)
         ]
         network, key = f"work-smoke-{secrets.token_hex(8)}", secrets.token_hex(32)
         relay_config = peer_config("10.201.17.1", [relay], "work-relay", "")
-        desktop_config = peer_config(DESKTOP_IP, [], network, key, relay, storage=folder / "credentials.json") + f'''
+        # Match the published rpi-node profile and force relay routing on the client peers.
+        desktop_config = peer_config(
+            DESKTOP_IP, [], network, key, relay, storage=folder / "credentials.json",
+            disable_p2p=False, encryption_algorithm="aes-gcm",
+        ) + f'''
 [[acl.acl_v1.chains]]
 name = "workrpi_tls"
 chain_type = 1
@@ -236,6 +247,13 @@ action = 1
 enabled = true
 '''
         shared = start_peer(stack, args.easytier, folder, "relay", relay_config)
+
+        def check_relay_listener():
+            assert shared.poll() is None, "Shared EasyTier relay exited during startup"
+            with socket.create_connection(("127.0.0.1", relay_port), timeout=1):
+                pass
+
+        eventually(check_relay_listener)
         sdk = SDK(args.sdk)
         stack.callback(sdk.retain)
         sdk.start("work-node", desktop_config)
@@ -246,13 +264,6 @@ enabled = true
 
         def app_config(credential, port):
             return peer_config(None, [], network, None, relay, credential=credential) + forward(port, origin.port)
-
-        sdk.start("app", app_config(first["credential"], allowed_port) + forward(denied_port, unrelated.getsockname()[1]))
-        sdk.start("second", app_config(second["credential"], second_port))
-        unknown = base64.b64encode(secrets.token_bytes(32)).decode()
-        sdk.start("outsider", app_config(unknown, outsider_port))
-        sdk.start("old-key", peer_config(None, [], network, secrets.token_hex(32), relay)
-                  + forward(old_key_port, origin.port))
 
         def verify_https(port):
             with closing(PinnedConnection(origin, port, pin)) as client:
@@ -267,8 +278,15 @@ enabled = true
                     return True
             return False
 
+        sdk.start("app", app_config(first["credential"], allowed_port) + forward(denied_port, unrelated.getsockname()[1]))
         eventually(lambda: verify_https(allowed_port))
+        sdk.start("second", app_config(second["credential"], second_port))
         eventually(lambda: verify_https(second_port))
+
+        unknown = base64.b64encode(secrets.token_bytes(32)).decode()
+        sdk.start("outsider", app_config(unknown, outsider_port))
+        sdk.start("old-key", peer_config(None, [], network, secrets.token_hex(32), relay)
+                  + forward(old_key_port, origin.port))
         assert shared.poll() is None, "Shared EasyTier relay exited"
         for _ in range(3):
             assert blocked(outsider_port), "An unregistered EasyTier credential reached App TLS"
@@ -291,9 +309,12 @@ enabled = true
         remaining = eventually(lambda: sdk.credentials("list"))
         assert {entry["id"] for entry in remaining} == {second["id"]}
         sdk.start("returning", app_config(second["credential"], second_port))
-        sdk.start("revoked", app_config(first["credential"], allowed_port))
         eventually(lambda: verify_https(second_port))
+        sdk.start("revoked", app_config(first["credential"], allowed_port))
         assert blocked(allowed_port), "Revoked credential rejoined after restart"
+
+        stop(shared)
+        assert blocked(second_port), "The paired client reached App TLS after the relay stopped"
 
         # Opening a direct socket again must keep the same session credentials.
         with closing(PinnedConnection(origin, origin.port, pin)) as client:
@@ -302,7 +323,7 @@ enabled = true
             )
             check_websocket(client, cookie, direct_transport)
 
-        print("Verified TLS and WebSocket access for approved peers, unknown and revoked peer rejection, persistent revocation, and unchanged direct access.")
+        print("Verified HTTPS and WebSocket over the relay, credential revocation and restart, relay dependency, and direct access.")
 
 
 def main():
