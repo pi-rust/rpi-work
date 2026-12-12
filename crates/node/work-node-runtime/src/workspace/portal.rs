@@ -7,10 +7,17 @@ use futures_util::StreamExt;
 mod download;
 pub(super) use download::Downloads;
 use download::{Lease, cancelled};
+use rpi_extcore::resources::{
+    ResourceError, ResourceErrorKind, ResourceResult, local::LocalResourceResult,
+};
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{io::Read, process::Stdio, time::Duration};
+use std::{
+    io::{Read, Seek},
+    process::Stdio,
+    time::Duration,
+};
 use work_downloads::{NetworkSettings, Url, append_path, official_cdn_asset, optional_url};
 use work_node_api::api::{
     NativeKind, NativeManagement, NativeReceipt, NativeResource, NativeScope, PortalApi,
@@ -30,7 +37,7 @@ const MAX_LIBRARY: u64 = 128 * 1024 * 1024;
 fn unavailable(message: &'static str) -> WorkspaceError {
     LocalError::PortalUnavailable(message).into()
 }
-fn repository(value: &str) -> Option<&str> {
+pub(super) fn repository(value: &str) -> Option<&str> {
     let slug = value.strip_prefix("https://github.com/")?;
     let mut parts = slug.split('/');
     let valid = |part: &str| {
@@ -325,9 +332,10 @@ pub(super) fn matches_portal_update(request: &PortalInstall, resource: &NativeRe
         resource.reference == update.reference
             && resource.scope == request.scope
             && resource.kind == origin.installed_kind()
-            && resource.name == request.name
+            && resource.portal_name() == Some(request.name.as_str())
+            && resource.facts["installed"] == true
             && resource.facts["version"] == update.version
-            && resource.facts["portal"] == serde_json::json!(origin)
+            && resource.facts["portal"] == json!(origin)
     })
 }
 
@@ -337,6 +345,7 @@ pub(super) fn matches_portal_copy(request: &PortalInstall, resource: &NativeReso
         repository: request.repository.clone(),
     };
     resource.kind == origin.installed_kind()
+        && resource.facts["ownership"] == "resource"
         && resource.copy_name() == Some(request.name.as_str())
         && resource.facts["version"] == request.version
         && resource.facts["portal"] == serde_json::json!(origin)
@@ -415,6 +424,66 @@ fn installer(
     Ok(command)
 }
 
+pub(super) async fn install_registered_extension(
+    executable: &Path,
+    agent: &Path,
+    request: &PortalInstall,
+) -> ResourceResult<LocalResourceResult> {
+    let unavailable = || ResourceError {
+        kind: ResourceErrorKind::Unavailable,
+        message: "could not run the registered extension installer".into(),
+    };
+    plain_directory(agent, false).map_err(|_| unavailable())?;
+    let stage = tempfile::tempdir().map_err(|_| unavailable())?;
+    let mut log = tempfile::tempfile().map_err(|_| unavailable())?;
+    let network = NetworkSettings::for_node();
+    let cdn = extension_cdn(request, network.as_ref()).map_err(|_| unavailable())?;
+    let executable = executable.canonicalize().map_err(|_| unavailable())?;
+    let mut command = installer(
+        &executable,
+        stage.path(),
+        request,
+        None,
+        cdn.as_ref(),
+        network.as_ref(),
+    )
+    .map_err(|_| unavailable())?;
+    // Keep the registered installer's own registry, version and artifact transaction.
+    command
+        .env("RPI_CODING_AGENT_DIR", agent)
+        .stdout(Stdio::null())
+        .stderr(log.try_clone().map_err(|_| unavailable())?)
+        .kill_on_drop(true);
+    let mut child = command.spawn().map_err(|_| unavailable())?;
+    let (success, outcome) =
+        match tokio::time::timeout(Duration::from_secs(120), child.wait()).await {
+            Ok(Ok(status)) if status.success() => (true, "updated"),
+            Ok(Ok(_)) => {
+                let mut message = Vec::new();
+                let _ = log
+                    .rewind()
+                    .and_then(|()| log.take(16 * 1024).read_to_end(&mut message));
+                if String::from_utf8_lossy(&message).contains("resource scope is in use") {
+                    (false, "inUse")
+                } else {
+                    (false, "rejected")
+                }
+            }
+            _ => {
+                let _ = child.kill().await;
+                (false, "unconfirmed")
+            }
+        };
+    Ok(LocalResourceResult {
+        success,
+        diagnostics: String::new(),
+        observation: json!({
+            "operation": "update", "scope": request.scope, "kind": "extension",
+            "name": request.name, "data": {"outcome": outcome},
+        }),
+    })
+}
+
 fn package_manifest_url(base: Url, request: &PortalInstall) -> Url {
     let repo = repository(&request.repository).expect("validated portal repository");
     let (owner, repo) = repo.split_once('/').expect("validated repository slug");
@@ -455,7 +524,7 @@ fn read_json(path: &Path) -> Result<Value, WorkspaceError> {
 // mandatory macOS ad-hoc re-sign. Its ledger deliberately retains the original
 // distribution digest. That digest is not the post-sign on-disk digest.
 #[cfg(target_os = "macos")]
-fn native_signing_transform(path: &Path) -> bool {
+pub(super) fn native_signing_transform(path: &Path) -> bool {
     let verified = std::process::Command::new("/usr/bin/codesign")
         .args(["--verify", "--strict"])
         .arg(path)
@@ -479,7 +548,7 @@ fn native_signing_transform(path: &Path) -> bool {
         })
 }
 #[cfg(not(target_os = "macos"))]
-fn native_signing_transform(_path: &Path) -> bool {
+pub(super) fn native_signing_transform(_path: &Path) -> bool {
     false
 }
 
@@ -752,11 +821,16 @@ impl LocalWorkspace {
         }
         let kind = request.kind.unwrap_or(NativeKind::Extension);
         let network = NetworkSettings::for_node();
-        let slot = tokio::select! {
+        let (slot, registered_extension) = tokio::select! {
             biased;
             () = cancelled(download) => return Ok(None),
             result = self.prepare_portal_download(project, &request, kind, network.as_ref()) => result?,
         };
+        if registered_extension {
+            return self
+                .update_registered_portal_release(project, request, download)
+                .await;
+        }
         let stage = self
             .acquire_portal_release(&request, network.as_ref(), download)
             .await?;
@@ -814,13 +888,34 @@ impl LocalWorkspace {
         Ok(Some(receipt))
     }
 
+    async fn update_registered_portal_release(
+        &self,
+        project: Option<&str>,
+        request: PortalInstall,
+        download: Option<&Lease<'_>>,
+    ) -> Result<Option<PortalInstallReceipt>, WorkspaceError> {
+        let _serial = tokio::select! {
+            biased;
+            () = cancelled(download) => return Ok(None),
+            lock = self.inner.portal_install.lock() => lock,
+        };
+        if download.is_some_and(|download| !download.begin_install()) {
+            return Ok(None);
+        }
+        let provenance = json!({"repository": request.repository, "version": request.version});
+        let native = self
+            .update_legacy_portal_extension(project, request)
+            .await?;
+        Ok(Some(PortalInstallReceipt { native, provenance }))
+    }
+
     async fn prepare_portal_download(
         &self,
         project: Option<&str>,
         request: &PortalInstall,
         kind: NativeKind,
         network: Option<&NetworkSettings>,
-    ) -> Result<tokio::sync::SemaphorePermit<'_>, WorkspaceError> {
+    ) -> Result<(tokio::sync::SemaphorePermit<'_>, bool), WorkspaceError> {
         let catalog = match kind {
             NativeKind::Package => "package",
             NativeKind::Skill => "skill",
@@ -853,17 +948,18 @@ impl LocalWorkspace {
                 Some(project) => self.native_catalog(project).await?,
                 None => self.native_global_catalog().await?,
             };
-            if !current
+            let resource = current
                 .resources
                 .iter()
-                .any(|resource| matches_portal_update(request, resource))
-            {
-                return Err(conflict(
-                    "installed portal resource changed; refresh and review the update again",
-                ));
-            }
+                .find(|resource| matches_portal_update(request, resource))
+                .ok_or_else(|| {
+                    conflict(
+                        "installed portal resource changed; refresh and review the update again",
+                    )
+                })?;
+            return Ok((slot, resource.facts["ownership"] == "legacy-native"));
         }
-        Ok(slot)
+        Ok((slot, false))
     }
 
     pub async fn provider_extension_installed(&self) -> Result<bool, WorkspaceError> {
