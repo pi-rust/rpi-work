@@ -241,9 +241,10 @@ impl ProjectAction {
     ) -> (&'static str, &'static str) {
         match self {
             Self::NewConversation => ("compose", locale.text("新建对话", "New Conversation")),
-            Self::ResourceConfiguration => {
-                ("blocks", locale.text("资源配置", "Resource Configuration"))
-            }
+            Self::ResourceConfiguration => (
+                "blocks",
+                locale.text("项目默认资源", "Project Default Resources"),
+            ),
             Self::Rename => ("pencil", locale.text("重命名项目", "Rename Project")),
             Self::Icon => ("appearance", locale.text("更换图标", "Change Icon")),
             Self::Pin if pinned => ("pin", locale.text("取消置顶项目", "Unpin Project")),

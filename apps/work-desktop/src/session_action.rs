@@ -220,6 +220,30 @@ impl StopPlacement {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunButtonAction {
+    Send,
+    Resume,
+    Resuming,
+    Stop,
+}
+
+impl RunButtonAction {
+    fn for_draft(has_content: bool, busy: bool, can_resume: bool, resuming: bool) -> Self {
+        if has_content {
+            Self::Send
+        } else if resuming {
+            Self::Resuming
+        } else if StopPlacement::for_draft(busy, has_content) == Some(StopPlacement::Composer) {
+            Self::Stop
+        } else if can_resume {
+            Self::Resume
+        } else {
+            Self::Send
+        }
+    }
+}
+
 impl Shell {
     pub(super) fn action_available(&self) -> bool {
         self.session
@@ -428,11 +452,29 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let palette = self.palette;
-        let stop =
-            StopPlacement::for_draft(controls.busy, has_content) == Some(StopPlacement::Composer);
-        let can_abort = stop && self.can_abort(controls);
-        let enabled = if stop { can_abort } else { can_send };
         let session = self.session;
+        let resuming = controls.online
+            && session.is_some_and(|index| self.queue.resuming(index))
+            && self.frame.as_ref().is_some_and(|frame| {
+                matches!(
+                    frame.projection.phase,
+                    RunPhase::Ready | RunPhase::Settled(_)
+                )
+            });
+        let action = RunButtonAction::for_draft(
+            has_content,
+            controls.busy,
+            self.can_resume_from_composer(controls),
+            resuming,
+        );
+        let stop = action == RunButtonAction::Stop;
+        let can_abort = stop && self.can_abort(controls);
+        let enabled = match action {
+            RunButtonAction::Send => can_send,
+            RunButtonAction::Resume => true,
+            RunButtonAction::Resuming => false,
+            RunButtonAction::Stop => can_abort,
+        };
         let stopping = stop
             && (self
                 .frame
@@ -441,6 +483,7 @@ impl Shell {
                 || session
                     .and_then(|index| self.actions.get(&index))
                     .is_some_and(Request::stopping));
+        let spinning = stopping || action == RunButtonAction::Resuming;
         let button = div()
             .id(if stop { "stop" } else { "send" })
             .flex()
@@ -450,22 +493,26 @@ impl Shell {
             .size(px(28.0))
             .rounded_full()
             .bg(if stop { palette.hover } else { palette.text })
-            .when(stopping, |button| {
-                button.child(
-                    crate::icons::icon("spinner", 15.0, palette.muted).with_animation(
-                        "stop-spinner",
-                        Animation::new(Duration::from_millis(900)).repeat(),
-                        |ring, progress| {
-                            ring.with_transformation(gpui::Transformation::rotate(gpui::radians(
-                                progress * std::f32::consts::TAU,
-                            )))
-                        },
-                    ),
-                )
+            .when(spinning, |button| {
+                let color = if stop { palette.muted } else { palette.bg };
+                button.child(crate::icons::icon("spinner", 15.0, color).with_animation(
+                    "run-button-spinner",
+                    Animation::new(Duration::from_millis(900)).repeat(),
+                    |ring, progress| {
+                        ring.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                            progress * std::f32::consts::TAU,
+                        )))
+                    },
+                ))
             })
-            .when(!stopping, |button| {
+            .when(!spinning, |button| {
+                let icon = match action {
+                    RunButtonAction::Stop => "square",
+                    RunButtonAction::Resume => "play",
+                    _ => "arrow-up",
+                };
                 button.child(crate::icons::icon(
-                    if stop { "square" } else { "arrow-up" },
+                    icon,
                     15.0,
                     if !stop {
                         palette.bg
@@ -486,18 +533,23 @@ impl Shell {
                             shell.start_control(session, Action::Abort, cx);
                         } else if shell.session == session {
                             shell.focus_composer(window);
-                            shell.send(window, cx);
+                            if action == RunButtonAction::Resume {
+                                shell.resume_from_composer(cx);
+                            } else {
+                                shell.send(window, cx);
+                            }
                         }
                     }))
             });
-        let label = if stopping {
-            self.tr("正在停止…", "Stopping…")
-        } else if stop {
-            self.tr("停止运行（Esc）", "Stop Run (Esc)")
-        } else if self.pending_text_question().is_some() {
-            self.tr("回答问题", "Answer Question")
-        } else {
-            self.tr("发送", "Send")
+        let label = match action {
+            RunButtonAction::Stop if stopping => self.tr("正在停止…", "Stopping…"),
+            RunButtonAction::Stop => self.tr("停止运行（Esc）", "Stop Run (Esc)"),
+            RunButtonAction::Resume => self.tr("继续", "Resume"),
+            RunButtonAction::Resuming => self.tr("正在恢复…", "Resuming…"),
+            RunButtonAction::Send if self.pending_text_question().is_some() => {
+                self.tr("回答问题", "Answer Question")
+            }
+            RunButtonAction::Send => self.tr("发送", "Send"),
         };
         self.navigation_tooltip(button, label)
     }
@@ -706,6 +758,24 @@ mod tests {
             Some(StopPlacement::QueuePanel)
         );
         assert_eq!(StopPlacement::for_draft(false, draft.has_content()), None);
+    }
+
+    #[test]
+    fn primary_button_resumes_only_with_an_empty_draft_and_a_pending_run() {
+        let mut draft = crate::prompt::Draft::default();
+        let action = |draft: &crate::prompt::Draft, busy, pending, resuming| {
+            RunButtonAction::for_draft(draft.has_content(), busy, pending, resuming)
+        };
+        assert_eq!(action(&draft, false, true, false), RunButtonAction::Resume);
+        assert_eq!(action(&draft, true, false, true), RunButtonAction::Resuming);
+
+        draft.input.replace(None, "new message");
+        assert_eq!(action(&draft, false, true, false), RunButtonAction::Send);
+        assert_eq!(action(&draft, true, false, true), RunButtonAction::Send);
+
+        draft.input.clear_after_send();
+        assert_eq!(action(&draft, true, false, false), RunButtonAction::Stop);
+        assert_eq!(action(&draft, false, false, false), RunButtonAction::Send);
     }
 
     #[test]

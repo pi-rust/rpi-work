@@ -1565,7 +1565,7 @@ impl Shell {
         let input = if review {
             Prompt::Text(work_viewmodel::diff_view::WORKTREE_REVIEW_PROMPT.into())
         } else {
-            if self.queue.has_deferred(index) || self.selecting_attachments.contains(&key) {
+            if self.queue.blocks_composer_send(index) || self.selecting_attachments.contains(&key) {
                 return;
             }
             let Some(draft) = self.drafts.get(&key).filter(|draft| draft.can_send()) else {
@@ -3400,7 +3400,14 @@ impl Shell {
         let rows = if let Some(page) = context {
             page.rows.as_slice()
         } else if show_live && !browsing {
-            self.rows.as_slice()
+            let show_current_stop =
+                self.frame.as_ref().is_none_or(|frame| {
+                    frame.projection.phase == RunPhase::Settled(SettlementOutcome::Interrupted)
+                }) && !self.session.is_some_and(|index| self.queue.resuming(index));
+            match self.rows.as_slice() {
+                [rows @ .., Row::Stopped { .. }] if !show_current_stop => rows,
+                rows => rows,
+            }
         } else {
             &[]
         };
@@ -5573,7 +5580,7 @@ impl Shell {
                 || controls.send
                     && self
                         .session
-                        .is_none_or(|index| !self.queue.has_deferred(index))
+                        .is_none_or(|index| !self.queue.blocks_composer_send(index))
                     && !loading_attachments
                     && draft.is_some_and(|draft| {
                         draft.can_send()
@@ -5766,7 +5773,6 @@ impl Shell {
                                             .gap(px(2.0))
                                             .child(self.composer_add_button(cx))
                                             .child(self.config_toolbar(&controls, cx))
-                                            .children(self.resume_run_button(&controls, cx))
                                             .children(self.plugin_group(
                                                 "plugin-composer-controls",
                                                 UiSlot::ComposerControls,
