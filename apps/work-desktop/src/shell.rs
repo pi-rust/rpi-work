@@ -6408,7 +6408,7 @@ impl Render for Shell {
                 body.child(gpui::deferred(menu).with_priority(5))
             })
             .when(self.runtime_dialog_open(), |body| {
-                body.child(gpui::deferred(self.runtime_dialog(cx)).with_priority(130))
+                body.child(gpui::deferred(self.runtime_dialog(width, cx)).with_priority(130))
             })
             .when_some(self.changelog_dialog(height, cx), |body, dialog| {
                 body.child(gpui::deferred(dialog).with_priority(140))

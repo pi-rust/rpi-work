@@ -745,7 +745,10 @@ impl Shell {
             .tab_stop(enabled)
     }
 
-    pub(super) fn runtime_dialog(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn runtime_dialog(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let horizontal_inset = 12.0;
+        // Measure wrapped status text at the displayed width before laying out the footer.
+        let dialog_width = (width - horizontal_inset * 2.0).clamp(0.0, 560.0);
         let setup = self.startup.as_ref().expect("runtime dialog open");
         let palette = self.palette;
         let busy = setup.busy();
@@ -911,6 +914,7 @@ impl Shell {
             });
         let actions = div()
             .flex()
+            .flex_none()
             .flex_wrap()
             .justify_end()
             .gap_2()
@@ -975,14 +979,51 @@ impl Shell {
                     ),
                 )
             });
+        let content = div()
+            .id("runtime-dialog-content")
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap_3()
+            .child(self.text("验证 rpi 后打开本机工作区。", 12.0, palette.muted))
+            .child(phase)
+            .when(!busy && !ready, |content| content.child(choices))
+            .when(ready || setup.editing_path, |content| {
+                content.child(options)
+            })
+            .when(
+                setup.status.phase == Phase::Downloading && !setup.cancelling,
+                |content| {
+                    let progress = setup
+                        .status
+                        .received
+                        .saturating_mul(100)
+                        .checked_div(setup.status.total)
+                        .map(|percent| percent.min(100));
+                    let label = progress.map_or_else(
+                        || {
+                            format!(
+                                "正在下载 · {:.1} MB",
+                                setup.status.received as f64 / 1_000_000.0
+                            )
+                        },
+                        |percent| format!("正在下载 · {percent}%"),
+                    );
+                    content
+                        .child(self.text(label, 12.0, palette.muted))
+                        .when_some(progress, |content, percent| {
+                            content.child(self.install_progress_bar(percent))
+                        })
+                },
+            );
         let dialog = div()
             .id("runtime-dialog")
             .track_focus(&setup.focus)
             .tab_group()
-            .w_full()
-            .max_w(px(560.0))
+            .w(px(dialog_width))
             .max_h_full()
-            .overflow_y_scroll()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .gap_3()
@@ -1018,36 +1059,8 @@ impl Shell {
                     }
                 }),
             )
-            .child(heading)
-            .child(self.text("验证 rpi 后打开本机工作区。", 12.0, palette.muted))
-            .child(phase)
-            .when(!busy && !ready, |dialog| dialog.child(choices))
-            .when(ready || setup.editing_path, |dialog| dialog.child(options))
-            .when(
-                setup.status.phase == Phase::Downloading && !setup.cancelling,
-                |dialog| {
-                    let progress = setup
-                        .status
-                        .received
-                        .saturating_mul(100)
-                        .checked_div(setup.status.total)
-                        .map(|percent| percent.min(100));
-                    let label = progress.map_or_else(
-                        || {
-                            format!(
-                                "正在下载 · {:.1} MB",
-                                setup.status.received as f64 / 1_000_000.0
-                            )
-                        },
-                        |percent| format!("正在下载 · {percent}%"),
-                    );
-                    dialog
-                        .child(self.text(label, 12.0, palette.muted))
-                        .when_some(progress, |dialog, percent| {
-                            dialog.child(self.install_progress_bar(percent))
-                        })
-                },
-            )
+            .child(heading.flex_none())
+            .child(content)
             .child(actions);
         div()
             .absolute()
@@ -1058,7 +1071,7 @@ impl Shell {
             .flex_col()
             .items_center()
             .justify_center()
-            .px_3()
+            .px(px(horizontal_inset))
             .py_4()
             .child(dialog)
     }
