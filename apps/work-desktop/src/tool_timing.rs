@@ -157,7 +157,8 @@ impl ToolTimings {
         end.checked_sub(start)
     }
 
-    pub(super) fn any_running(&self) -> bool {
+    #[cfg(test)]
+    fn any_running(&self) -> bool {
         !self.tools.running.is_empty()
     }
 

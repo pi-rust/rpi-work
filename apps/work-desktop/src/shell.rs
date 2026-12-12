@@ -136,7 +136,9 @@ use gpui::{
 use rpi_extcore::reply::ReplyKind;
 use serde_json::Value;
 use work_client::{ClientError, LocalError, NoticePhase};
-use work_core::{ConnectionState, MessageBlock, RunPhase, RunProjection, SettlementOutcome};
+use work_core::{
+    ConnectionState, MessageBlock, RunPhase, RunProjection, SettlementOutcome, ToolStatus,
+};
 use work_plugin_api::UiSlot;
 use work_viewmodel::conversation::transcript_view::{
     self, ActivityItem, ContentRef, Part, ToolView,
@@ -3276,6 +3278,109 @@ impl Shell {
         )
     }
 
+    fn composer_wait_indicator(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let frame = self.frame.as_ref()?;
+        if self.session.is_none()
+            || self.session != self.transcript_session
+            || frame.projection.connection != ConnectionState::Online
+        {
+            return None;
+        }
+
+        let palette = self.palette;
+        let badge = div()
+            .id("composer-wait")
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .ml_1()
+            .mb_1()
+            .w(px(42.0))
+            .h(px(24.0))
+            .rounded_full()
+            .bg(palette.subtle);
+        if !frame.dialogs.is_empty() {
+            let label = if self.pending_text_question().is_some() {
+                self.tr("等待你的回答", "Waiting for your answer")
+            } else {
+                self.tr("等待审批回复", "Waiting for approval")
+            };
+            return Some(
+                self.navigation_tooltip(
+                    badge
+                        .bg(palette.warning.opacity(0.13))
+                        .cursor_pointer()
+                        .tab_index(0)
+                        .tab_stop(self.navigation_keyboard_enabled() && self.overlay.is_none())
+                        .focus(|badge| badge.bg(palette.warning.opacity(0.22)))
+                        .hover(|badge| badge.bg(palette.warning.opacity(0.22)))
+                        .child(icon("bell", 15.0, palette.warning))
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            if shell.question.is_some() {
+                                return;
+                            }
+                            if let Some(dialog) = shell.pending_text_question().cloned() {
+                                shell.open_question(dialog, window, cx);
+                            } else {
+                                shell.approvals_focus.focus(window);
+                                cx.notify();
+                            }
+                        })),
+                    label,
+                ),
+            );
+        }
+
+        if self.session_is_compacting() {
+            return None;
+        }
+        let label = self.reply_progress()?;
+        if frame.projection.phase == RunPhase::Tool
+            && let Some((name, output)) =
+                frame
+                    .projection
+                    .blocks
+                    .iter()
+                    .rev()
+                    .find_map(|block| match block {
+                        MessageBlock::ToolCall {
+                            name,
+                            output,
+                            status: ToolStatus::Running,
+                            ..
+                        } => Some((name, output)),
+                        _ => None,
+                    })
+        {
+            let state = if output.trim().is_empty() {
+                self.tr("等待输出", "Waiting for output")
+            } else {
+                self.tr("工具运行中", "Tool running")
+            };
+            return Some(
+                self.navigation_tooltip(
+                    badge
+                        .child(icon(tool_glyph(name), 14.0, palette.muted))
+                        .child(icon("spinner", 12.0, palette.info).with_animation(
+                            "composer-tool-spinner",
+                            Animation::new(Duration::from_millis(800)).repeat(),
+                            |ring, progress| {
+                                ring.with_transformation(gpui::Transformation::rotate(
+                                    gpui::radians(std::f32::consts::TAU * progress),
+                                ))
+                            },
+                        )),
+                    format!("{name} · {state}"),
+                ),
+            );
+        }
+
+        Some(
+            badge.child(self.reply_wait_indicator(label, frame.projection.phase != RunPhase::Text)),
+        )
+    }
+
     fn empty_workbench(&self) -> bool {
         self.node.is_some()
             && self.session.is_none()
@@ -3574,28 +3679,8 @@ impl Shell {
         } else {
             (!browsing).then(|| self.reply_progress()).flatten()
         };
-        let grouped_activity = !self.preferences.expand_tool_activity
-            && matches!(rows.last(), Some(Row::Activity { items, .. })
-            if items.last().is_some_and(|item| match item {
-                ActivityItem::Note { key, .. } => self.tool_timings.is_thinking(key),
-                ActivityItem::Tool { .. } => true,
-            }));
         let inline_progress =
             progress_label.filter(|_| !compacting && !self.preferences.expand_tool_activity);
-        let running_tool_visible = self.tool_timings.any_running()
-            && rows.iter().rev().take_while(|row| !row.starts_turn()).any(|row| {
-                matches!(row, Row::Activity { items, .. } if items.iter().any(|item| {
-                    matches!(item, ActivityItem::Tool { block, .. } if matches!(
-                        self.tool_timings.get(&block.id), Some(tool_timing::ToolTiming::Running(Some(_)))
-                    ))
-                }))
-            });
-        let footer_progress =
-            progress_label.filter(|_| compacting || !grouped_activity && !running_tool_visible);
-        let streaming_reply = self.frame.as_ref().is_some_and(|frame| {
-            frame.projection.phase == RunPhase::Text
-                && matches!(rows.last(), Some(Row::Assistant { source, .. }) if !source.trim().is_empty())
-        });
         let rendered_rows = rows.iter().enumerate().map(|(index, row)| {
             let previous = index.checked_sub(1).and_then(|index| rows.get(index));
             let outer = div()
@@ -3953,7 +4038,7 @@ impl Shell {
                                 )
                             },
                         )
-                        .when_some(footer_progress, |column, label| {
+                        .when(compacting, |column| {
                             column.child(
                                 div()
                                     .id("conversation-loading")
@@ -3962,17 +4047,12 @@ impl Shell {
                                     .items_center()
                                     .gap_2()
                                     .px(px(4.0))
-                                    .child(self.reply_wait_indicator(
-                                        label,
-                                        !compacting && !streaming_reply,
-                                    ))
-                                    .when(compacting, |row| {
-                                        row.child(self.text(
-                                            label,
-                                            self.preferences.activity_size(),
-                                            palette.muted,
-                                        ))
-                                    }),
+                                    .child(self.reply_wait_indicator(compaction_label, false))
+                                    .child(self.text(
+                                        compaction_label,
+                                        self.preferences.activity_size(),
+                                        palette.muted,
+                                    )),
                             )
                         })
                         .when(
@@ -4409,7 +4489,7 @@ impl Shell {
                 ActivityItem::Tool { key, .. } => group.child(self.tool_activity_group(
                     &format!("activity/{key}"),
                     section,
-                    progress,
+                    progress.filter(|_| running),
                     elapsed,
                     cx,
                 )),
@@ -5087,17 +5167,14 @@ impl Shell {
                         )
                         .children(structured)
                         .when(
-                            (show_empty || shell_empty)
+                            !running
+                                && (show_empty || shell_empty)
                                 && !show_text
                                 && stderr.is_none()
                                 && write_content.is_none(),
                             |panel| {
                                 panel.child(self.text(
-                                    if running {
-                                        self.tr("等待输出", "Waiting for output")
-                                    } else {
-                                        self.tr("无输出", "No output")
-                                    },
+                                    self.tr("无输出", "No output"),
                                     size - 2.0,
                                     palette.muted,
                                 ))
@@ -5679,11 +5756,7 @@ impl Shell {
                         .as_ref()
                         .is_some_and(|frame| !frame.dialogs.is_empty())
                 {
-                    Some(if pending_text_question {
-                        self.tr("等待你的回答", "Waiting for your answer")
-                    } else {
-                        self.tr("等待审批回复", "Waiting for approval")
-                    })
+                    None
                 } else {
                     let queue_status_visible = controls.online
                         && self
@@ -5729,6 +5802,7 @@ impl Shell {
                     .children(self.file_reference_menu(cx))
                     .children(self.composer_command_menu(cx))
                     .children(self.composer_error_banner(cx))
+                    .children(self.composer_wait_indicator(cx))
                     .child(
                         div()
                             .id("composer")
