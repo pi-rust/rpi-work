@@ -555,10 +555,8 @@ impl Shell {
     ) -> impl IntoElement {
         let palette = self.palette;
         let keyboard = self.project_keyboard_enabled();
-        let compact_header = width.is_some_and(|width| width < 240.0);
         // Reserve space for the row padding, file icon, and at least 30 px of name.
         let indent_step = width.map_or(12.0, |width| ((width - 90.0) / 6.0).clamp(0.0, 12.0));
-        let refresh_label = self.tr("刷新", "Refresh");
         let project = self
             .project
             .and_then(|index| self.snapshot.projects.get(index));
@@ -618,29 +616,25 @@ impl Shell {
                         .truncate(),
                     )
                     .when(self.files.tree.project.is_some(), |header| {
-                        let refresh = if compact_header {
-                            self.icon_button("refresh-file-tree", "refresh-cw", 24.0)
-                        } else {
-                            self.button("refresh-file-tree", refresh_label)
-                        };
                         header.child(
-                            self.navigation_tooltip(
-                                refresh
-                                    .tab_index(0)
-                                    .tab_stop(keyboard)
-                                    .focus(|button| button.bg(palette.hover))
-                                    .on_click(cx.listener(|shell, _, _, cx| {
-                                        shell.files.file_write_capabilities = None;
-                                        shell.read_file_write_capabilities(cx);
-                                        shell.reload_file_tree(cx);
-                                        if let Some(route @ Route::Source(_)) =
-                                            shell.files.route.clone()
-                                        {
-                                            shell.read_project(Some(route), cx);
-                                        }
-                                    })),
-                                refresh_label,
-                            ),
+                            self.project_toolbar_button(
+                                "refresh-file-tree",
+                                "refresh-cw",
+                                self.tr("刷新文件树", "Refresh File Tree"),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                |shell, _, _, cx| {
+                                    shell.files.file_write_capabilities = None;
+                                    shell.read_file_write_capabilities(cx);
+                                    shell.reload_file_tree(cx);
+                                    if let Some(route @ Route::Source(_)) =
+                                        shell.files.route.clone()
+                                    {
+                                        shell.read_project(Some(route), cx);
+                                    }
+                                },
+                            )),
                         )
                     }),
             )

@@ -175,17 +175,33 @@ impl Shell {
             || no_upstream.to_owned(),
             |upstream| format!("{} · {upstream}", self.tr("推送", "Push")),
         );
-        let (commit_hint, draft_hint) = if plugin.can_commit() {
+        let (commit_hint, draft_hint) = if state.index_tree.is_none() {
             (
-                self.tr("填写提交说明", "Write a commit message"),
+                self.tr(
+                    "提交（请先解决暂存区冲突）",
+                    "Commit (resolve index conflicts first)",
+                ),
+                self.tr(
+                    "AI 拟稿（请先解决暂存区冲突）",
+                    "Draft with AI (resolve index conflicts first)",
+                ),
+            )
+        } else if state.staged == 0 {
+            (
+                self.tr("提交（请先暂存改动）", "Commit (stage changes first)"),
+                self.tr(
+                    "AI 拟稿（请先暂存改动）",
+                    "Draft with AI (stage changes first)",
+                ),
+            )
+        } else {
+            (
+                self.tr("提交", "Commit"),
                 self.tr(
                     "用 AI 根据暂存差异生成提交说明",
                     "Draft a commit message from the staged diff with AI",
                 ),
             )
-        } else {
-            let label = self.tr("请先暂存改动", "Stage changes first");
-            (label, label)
         };
         div()
             .flex()
@@ -219,7 +235,7 @@ impl Shell {
                 }),
             )
             .child(
-                self.git_icon_button("git-commit", "compose", commit_hint, can_commit)
+                self.git_icon_button("git-commit", "git-commit", commit_hint, can_commit)
                     .when(can_commit, |button| {
                         button.on_click(cx.listener(|shell, _, window, cx| {
                             shell.edit_git_form(Form::Commit, window, cx);

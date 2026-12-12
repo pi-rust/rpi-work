@@ -188,6 +188,7 @@ impl AssetSource for Icons {
             "git-branch" => {
                 r#"<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>"#
             }
+            "git-commit" => r#"<path d="M3 12h5m8 0h5"/><circle cx="12" cy="12" r="4"/>"#,
             "copy" => {
                 r#"<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>"#
             }

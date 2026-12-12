@@ -537,10 +537,17 @@ impl Shell {
                     .min_h_0()
                     .gap_1()
                     .child(
-                        self.button("copy-historical-patch", self.tr("复制补丁", "Copy Patch"))
+                        div().flex().justify_end().child(
+                            self.project_toolbar_button(
+                                "copy-historical-patch",
+                                "copy",
+                                self.tr("复制补丁", "Copy Patch"),
+                                true,
+                            )
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(patch.clone()))
                             }),
+                        ),
                     )
                     .child(
                         self.source_viewport(self.source_body("history.diff", &diff.patch), true),
@@ -559,17 +566,30 @@ impl Shell {
             .min_h_0()
             .gap_2()
             .p_3()
-            .child(self.text(history.path.clone(), 13.0, self.palette.text))
             .child(
-                self.navigation_control(
-                    self.button("compare-last-file-commit", compare),
-                    self.project_keyboard_enabled() && !loading,
-                )
-                .when(!loading, |button| {
-                    button.on_click(
-                        cx.listener(|shell, _, _, cx| shell.read_file_history_patch(None, cx)),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        self.text(history.path.clone(), 13.0, self.palette.text)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
                     )
-                }),
+                    .child(
+                        self.project_toolbar_button(
+                            "compare-last-file-commit",
+                            "diff",
+                            compare,
+                            !loading,
+                        )
+                        .when(!loading, |button| {
+                            button.on_click(cx.listener(|shell, _, _, cx| {
+                                shell.read_file_history_patch(None, cx);
+                            }))
+                        }),
+                    ),
             )
             .child(
                 div()

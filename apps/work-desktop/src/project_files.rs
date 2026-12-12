@@ -1132,6 +1132,23 @@ impl Shell {
         )
     }
 
+    fn project_toolbar_button(
+        &self,
+        id: &'static str,
+        glyph: &'static str,
+        label: &str,
+        enabled: bool,
+    ) -> gpui::Stateful<Div> {
+        self.navigation_tooltip(
+            self.navigation_control(
+                self.icon_button(id, glyph, 24.0).h(px(24.0)),
+                enabled && self.project_keyboard_enabled(),
+            )
+            .when(!enabled, |button| button.opacity(0.6).cursor_default()),
+            label.to_owned(),
+        )
+    }
+
     fn file_loading_icon(&self, id: impl Into<ElementId>, size: f32) -> impl IntoElement {
         icon("spinner", size, self.palette.muted).with_animation(
             id,
@@ -1336,53 +1353,72 @@ impl Shell {
                 div()
                     .flex()
                     .gap_1()
-                    .child(self.button("refresh-changes", "刷新").h(px(24.0)).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.reset_project_files(cx);
-                        }),
-                    ))
+                    .child(
+                        self.project_toolbar_button(
+                            "refresh-changes",
+                            "refresh-cw",
+                            self.tr("刷新变更", "Refresh Changes"),
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.reset_project_files(cx))),
+                    )
                     .when(!status.files.is_empty(), |header| {
-                        let enabled = self.can_run_review();
-                        header
-                            .child(
-                                self.button(
-                                    "review-delivery",
-                                    if self.preferences.detached_review {
-                                        "独立会话"
-                                    } else {
-                                        "当前会话"
-                                    },
-                                )
-                                .h(px(24.0))
-                                .when(
-                                    !self.files.checking_review()
-                                        && self.creating_session.is_none()
-                                        && self.review_after_bind.is_none(),
-                                    |button| {
-                                        button.on_click(cx.listener(|this, _, window, cx| {
-                                            this.preferences.detached_review =
-                                                !this.preferences.detached_review;
-                                            this.save_preferences(window, cx);
-                                        }))
-                                    },
+                        let checking = self.files.checking_review();
+                        let can_switch = !checking
+                            && self.creating_session.is_none()
+                            && self.review_after_bind.is_none();
+                        let can_review = self.can_run_review();
+                        let (delivery_icon, delivery_hint) = if self.preferences.detached_review {
+                            (
+                                "compose",
+                                self.tr(
+                                    "在独立会话审阅，点击切换到当前会话",
+                                    "Review in a separate conversation. Click to switch to the current conversation.",
                                 ),
                             )
+                        } else {
+                            (
+                                "message-circle",
+                                self.tr(
+                                    "在当前会话审阅，点击切换到独立会话",
+                                    "Review in the current conversation. Click to switch to a separate conversation.",
+                                ),
+                            )
+                        };
+                        let (review_icon, review_hint) = if checking {
+                            (
+                                "spinner",
+                                self.tr("正在核对工作树…", "Checking the working tree…"),
+                            )
+                        } else {
+                            ("list-checks", self.tr("运行审阅", "Run Review"))
+                        };
+                        header
                             .child(
-                                self.button(
-                                    "run-review",
-                                    if self.files.checking_review() {
-                                        "正在核对工作树…"
-                                    } else {
-                                        "运行审阅"
-                                    },
+                                self.project_toolbar_button(
+                                    "review-delivery",
+                                    delivery_icon,
+                                    delivery_hint,
+                                    can_switch,
                                 )
-                                .h(px(24.0))
-                                .when(enabled, |button| {
-                                    button.on_click(cx.listener(|this, _, _, cx| {
-                                        this.run_review(cx);
+                                .when(can_switch, |button| {
+                                    button.on_click(cx.listener(|this, _, window, cx| {
+                                        this.preferences.detached_review =
+                                            !this.preferences.detached_review;
+                                        this.save_preferences(window, cx);
                                     }))
-                                })
-                                .when(!enabled, |button| button.opacity(0.6)),
+                                }),
+                            )
+                            .child(
+                                self.project_toolbar_button(
+                                    "run-review",
+                                    review_icon,
+                                    review_hint,
+                                    can_review,
+                                )
+                                .when(can_review, |button| {
+                                    button.on_click(cx.listener(|this, _, _, cx| this.run_review(cx)))
+                                }),
                             )
                     }),
             );
@@ -1416,6 +1452,7 @@ impl Shell {
                     Some(Ok(Contents::Diff(diff))) => Some(diff.patch.as_str()),
                     _ => None,
                 };
+                let copy_patch = self.tr("复制补丁", "Copy Patch");
                 let caption = div()
                     .flex()
                     .items_center()
@@ -1432,18 +1469,26 @@ impl Shell {
                     )
                     .children(
                         [
-                            ("staged-preview", true, "已暂存"),
-                            ("unstaged-preview", false, "未暂存"),
+                            (
+                                "staged-preview",
+                                true,
+                                "archive-box",
+                                self.tr("查看已暂存差异", "View Staged Diff"),
+                            ),
+                            (
+                                "unstaged-preview",
+                                false,
+                                "file-diff",
+                                self.tr("查看未暂存差异", "View Unstaged Diff"),
+                            ),
                         ]
                         .into_iter()
-                        .filter(|&(_, scope, _)| {
+                        .filter(|&(_, scope, _, _)| {
                             file.is_some_and(|file| if scope { file.staged } else { file.unstaged })
                         })
-                        .map(|(id, scope, label)| {
+                        .map(|(id, scope, glyph, label)| {
                             let path = path.clone();
-                            self.button(id, label)
-                                .h(px(23.0))
-                                .px(px(5.0))
+                            self.project_toolbar_button(id, glyph, label, true)
                                 .when(*staged == scope, |button| {
                                     button.bg(palette.bg).border_1().border_color(palette.line)
                                 })
@@ -1461,8 +1506,7 @@ impl Shell {
                     .when_some(patch, |bar, patch| {
                         let copy = SharedString::from(patch.to_owned());
                         bar.child(
-                            self.icon_button("copy-patch", "copy", 23.0)
-                                .h(px(23.0))
+                            self.project_toolbar_button("copy-patch", "copy", copy_patch, true)
                                 .on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         copy.to_string(),
@@ -1470,7 +1514,6 @@ impl Shell {
                                 }),
                         )
                     });
-                let copy_patch = self.tr("复制补丁", "Copy Patch");
                 let patch_text = patch.map(str::to_owned);
                 let keyboard = self.project_keyboard_enabled();
                 let caption = caption.context_menu(move |menu, _, _| {
