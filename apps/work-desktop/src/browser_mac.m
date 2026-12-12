@@ -164,7 +164,7 @@ static NSString *annotationScript(NSNumber *token) {
     self.address.usesSingleLineMode = YES;
     [self.addressWell addSubview:self.address];
     WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
-    configuration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+    configuration.websiteDataStore = WKWebsiteDataStore.defaultDataStore;
     self.page = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:configuration];
     self.page.navigationDelegate = self;
     [configuration.userContentController addScriptMessageHandler:self contentWorld:annotationWorld() name:@"workAnnotation"];

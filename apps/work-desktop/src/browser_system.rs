@@ -1,6 +1,6 @@
 //! System WebView hosted in a child window on Windows and Linux/X11.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use gpui::{Bounds, Entity, Pixels, SharedString, Subscription, Window};
 use gpui_component::input::InputState;
@@ -8,7 +8,7 @@ use gpui_component::input::InputState;
 use raw_window_handle::HasWindowHandle;
 use work_viewmodel::conversation::markdown::safe_href;
 use wry::{
-    NewWindowResponse, Rect, WebView, WebViewBuilder,
+    NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder,
     dpi::{PhysicalPosition, PhysicalSize},
 };
 
@@ -358,26 +358,93 @@ fn create(
     title: Rc<RefCell<String>>,
     changed: tokio::sync::mpsc::Sender<()>,
 ) -> Result<WebView, String> {
-    let loaded = changed.clone();
-    let builder = WebViewBuilder::new()
-        .with_bounds(bounds)
-        .with_incognito(true)
-        .with_focused(false)
-        .with_url(url)
-        .with_initialization_script(super::CONSOLE_SCRIPT)
-        .with_document_title_changed_handler(move |value| {
-            *title.borrow_mut() = value.chars().take(512).collect();
-            let _ = changed.try_send(());
-        })
-        .with_on_page_load_handler(move |_, _| {
-            let _ = loaded.try_send(());
-        })
-        .with_navigation_handler(|url| safe_href(&url).is_some())
-        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-        .with_download_started_handler(|_, _| false);
-    let view = build_embedded_child(window, builder)?;
-    view.set_bounds(bounds).map_err(|error| error.to_string())?;
-    Ok(view)
+    with_browser_context(|context| {
+        let loaded = changed.clone();
+        let builder = WebViewBuilder::new_with_web_context(context)
+            .with_bounds(bounds)
+            .with_focused(false)
+            .with_url(url)
+            .with_initialization_script(super::CONSOLE_SCRIPT)
+            .with_document_title_changed_handler(move |value| {
+                *title.borrow_mut() = value.chars().take(512).collect();
+                let _ = changed.try_send(());
+            })
+            .with_on_page_load_handler(move |_, _| {
+                let _ = loaded.try_send(());
+            })
+            .with_navigation_handler(|url| safe_href(&url).is_some())
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            .with_download_started_handler(|_, _| false);
+        let view = build_embedded_child(window, builder)?;
+        view.set_bounds(bounds).map_err(|error| error.to_string())?;
+        Ok(view)
+    })
+}
+
+fn browser_profile_directory() -> Result<PathBuf, String> {
+    let root = work_client::native_config_directory()
+        .filter(|path| path.is_absolute())
+        .ok_or("Browser profile directory is unavailable")?;
+    let directory = root.join("browser-profile");
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(&directory)
+        .map_err(|error| format!("Could not create the browser profile directory: {error}"))?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = std::fs::symlink_metadata(&directory).map_err(|error| error.to_string())?;
+        if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+            return Err("Browser profile directory is not private".into());
+        }
+    }
+    Ok(directory)
+}
+
+#[cfg(target_os = "windows")]
+fn with_browser_context<T>(
+    use_context: impl FnOnce(&mut WebContext) -> Result<T, String>,
+) -> Result<T, String> {
+    // WebView2 shares the profile across controllers through its user data directory.
+    use_context(&mut WebContext::new(Some(browser_profile_directory()?)))
+}
+
+#[cfg(target_os = "linux")]
+fn with_browser_context<T>(
+    use_context: impl FnOnce(&mut WebContext) -> Result<T, String>,
+) -> Result<T, String> {
+    thread_local! {
+        static CONTEXT: RefCell<Option<WebContext>> = const { RefCell::new(None) };
+    }
+    initialize_gtk_for_browser()?;
+    CONTEXT.with(|context| {
+        let mut context = context
+            .try_borrow_mut()
+            .map_err(|error| error.to_string())?;
+        // Keep one cookie manager alive across tabs, including when all tabs are closed.
+        if let Some(context) = context.as_mut() {
+            return use_context(context);
+        }
+        use_context(context.insert(WebContext::new(Some(browser_profile_directory()?))))
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn initialize_gtk_for_browser() -> Result<(), String> {
+    if !can_embed() {
+        return Err("Embedded WebKit requires an X11 window".into());
+    }
+    if !gtk::is_initialized_main_thread() {
+        gtk::gdk::set_allowed_backends("x11");
+        gtk::init().map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -385,9 +452,7 @@ pub(crate) fn build_embedded_child(
     window: &mut Window,
     builder: WebViewBuilder<'_>,
 ) -> Result<WebView, String> {
-    if !can_embed() {
-        return Err("Embedded WebKit requires an X11 window".into());
-    }
+    initialize_gtk_for_browser()?;
     // GPUI 0.2.2's public X11 HasWindowHandle panics. Identify this GPUI window
     // through a temporary title, independent of focus and window manager state.
     let marker = format!(
@@ -402,10 +467,6 @@ pub(crate) fn build_embedded_child(
         _window: window,
         xid: xid.map_err(|error| error.to_string())?.into(),
     };
-    if !gtk::is_initialized_main_thread() {
-        gtk::gdk::set_allowed_backends("x11");
-        gtk::init().map_err(|error| error.to_string())?;
-    }
     builder
         .build_as_child(&parent)
         .map_err(|error| error.to_string())
