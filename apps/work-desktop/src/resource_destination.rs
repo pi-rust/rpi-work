@@ -184,10 +184,7 @@ impl Shell {
                 client,
             });
         }
-        let preferred = self
-            .project
-            .and_then(|index| self.snapshot.projects.get(index))
-            .map(|project| project.id.clone());
+        let preferred = self.resource_project_target().map(|target| target.project);
         self.resource_settings.destination = Some(Destination {
             nodes,
             node: 0,

@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, Div, FontWeight, PathBuilder, ScrollHandle, Task,
-    Window, div, point, prelude::*, px,
+    Animation, AnimationExt, AnyElement, Context, Div, FontWeight, ScrollHandle, Task, Window, div,
+    point, prelude::*, px,
 };
 use work_core::api::{NativeCatalog, NativeKind, NativeResource, NativeScope, PortalPackage};
 use work_viewmodel::resources::catalog::{display_name, installation_origin, installed_resources};
@@ -26,7 +26,7 @@ mod plugins;
 #[path = "resource_portal.rs"]
 mod portal;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
 pub(super) enum ResourceTab {
     Packages,
     Extensions,
@@ -66,6 +66,12 @@ pub(super) struct Panel {
     configuration: configuration::Activity,
     expanded_configuration_projects: HashSet<ProjectTarget>,
     editor: Option<configuration::Editor>,
+    quick: bool,
+    suggested: Option<portal::InstalledChoice>,
+    browsing_for: Option<configuration::EditTarget>,
+    downloads: bool,
+    updates_only: bool,
+    known_updates: HashSet<(ManagementTarget, ResourceTab)>,
     project_default_writes: HashMap<ProjectTarget, Task<()>>,
     portal: portal::Panel,
     portal_install: portal::Install,
@@ -98,7 +104,7 @@ struct ProjectTarget {
     project: String,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Hash, PartialEq, Eq)]
 pub(super) struct ManagementTarget {
     pub(super) node: String,
     pub(super) project: Option<String>,
@@ -145,6 +151,9 @@ impl Shell {
         let node = self.navigation_node_key();
         if let Some(editor) = &panel.editor {
             return (editor.target().node == node).then(|| editor.target().clone());
+        }
+        if let Some(origin) = &panel.browsing_for {
+            return (origin.project.node == node).then(|| origin.project.clone());
         }
         Some(ProjectTarget {
             node,
@@ -259,6 +268,7 @@ impl Shell {
                 shell.resource_settings.pending = None;
                 if shell.resource_management_target().as_ref() == Some(&target) {
                     shell.accept_resource_catalog(result);
+                    shell.restore_resource_choices();
                     shell.read_resource_offers(cx);
                 }
                 cx.notify();
@@ -268,8 +278,10 @@ impl Shell {
     }
 
     pub(super) fn reset_resource_catalog(&mut self) {
+        self.remember_resource_choices();
         self.resource_search.clear();
         self.resource_settings = Panel {
+            known_updates: std::mem::take(&mut self.resource_settings.known_updates),
             install: std::mem::take(&mut self.resource_settings.install),
             portal_install: std::mem::take(&mut self.resource_settings.portal_install),
             destination_catalogs: std::mem::take(&mut self.resource_settings.destination_catalogs),
@@ -347,6 +359,51 @@ impl Shell {
             .children(actions.map(|actions| actions.mt_4()))
     }
 
+    pub(super) fn resource_entry_label(&self) -> &'static str {
+        if self.resource_download_count() > 0 {
+            self.tr("资源目录 · 下载中", "Resource Catalog · Downloading")
+        } else if self.has_new_resource_result() {
+            self.tr(
+                "资源目录 · 查看下载结果",
+                "Resource Catalog · Download results",
+            )
+        } else if self.known_resource_update().is_some() {
+            self.tr("资源目录 · 有更新", "Resource Catalog · Updates available")
+        } else {
+            self.tr("资源目录", "Resource Catalog")
+        }
+    }
+
+    pub(super) fn known_resource_update(&self) -> Option<ResourceTab> {
+        let target = self.resource_management_target()?;
+        [
+            ResourceTab::Packages,
+            ResourceTab::Skills,
+            ResourceTab::Extensions,
+        ]
+        .into_iter()
+        .find(|tab| {
+            self.resource_settings
+                .known_updates
+                .contains(&(target.clone(), *tab))
+        })
+    }
+
+    pub(super) fn open_resource_downloads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_resource_catalog_settings(window, cx);
+        if !self.settings.open {
+            return;
+        }
+        if self.resource_download_count() > 0 || self.has_new_resource_result() {
+            self.show_resource_downloads(window, cx);
+        } else if let Some(tab) = self.known_resource_update() {
+            self.resource_tab = Some(tab);
+            self.resource_settings.updates_only = true;
+            self.set_portal_mode(false, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn resource_catalog_form_open(&self) -> bool {
         self.resource_settings.install_form.is_some()
             || self.resource_settings.uninstall_return.is_some()
@@ -400,36 +457,6 @@ impl Shell {
             .justify_end()
             .items_center()
             .gap_2()
-    }
-
-    fn resource_install_progress(
-        &self,
-        id: &'static str,
-        message: String,
-        feedback: InstallFeedback,
-        checking: bool,
-    ) -> Div {
-        // The node reports operation phases. These percentages count the two steps:
-        // executing the operation and confirming its result.
-        let percent = match feedback {
-            InstallFeedback::Working => Some(if checking { 50 } else { 0 }),
-            InstallFeedback::Success => Some(100),
-            _ => None,
-        };
-        let message = match percent {
-            Some(percent) => format!("{percent}% · {message}"),
-            None => message,
-        };
-        div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(self.install_feedback(id, message, feedback))
-            .when_some(percent, |progress, percent| {
-                progress.child(self.install_progress_bar(percent))
-            })
     }
 
     fn catalog_card(
@@ -507,17 +534,13 @@ impl Shell {
         let palette = self.palette;
         let (label, mark, color) = match feedback {
             InstallFeedback::Working if checking => (
-                self.tr("查看进度 · 50%", "View progress · 50%"),
+                self.tr("正在核对安装结果", "Checking installation"),
                 None,
                 palette.info,
             ),
-            InstallFeedback::Working => (
-                self.tr("查看进度 · 0%", "View progress · 0%"),
-                None,
-                palette.info,
-            ),
+            InstallFeedback::Working => (self.tr("查看进度", "View progress"), None, palette.info),
             InstallFeedback::Success => (
-                self.tr("安装完成 · 100%", "Installed · 100%"),
+                self.tr("安装完成", "Installed"),
                 Some("check"),
                 palette.success,
             ),
@@ -551,37 +574,6 @@ impl Shell {
                     .items_center()
                     .justify_center()
                     .child(icon(mark, 12.0, color)),
-            )
-        } else if checking {
-            button.child(
-                div()
-                    .relative()
-                    .size(px(20.0))
-                    .rounded_full()
-                    .border_2()
-                    .border_color(palette.line)
-                    .child(
-                        gpui::canvas(
-                            |_, _, _| (),
-                            move |bounds, (), window, _| {
-                                let center = bounds.center();
-                                let mut arc = PathBuilder::stroke(px(2.0));
-                                arc.move_to(point(center.x, center.y - px(9.0)));
-                                for step in 1..=16 {
-                                    let angle = std::f32::consts::PI * step as f32 / 16.0;
-                                    arc.line_to(point(
-                                        center.x + px(9.0 * angle.sin()),
-                                        center.y - px(9.0 * angle.cos()),
-                                    ));
-                                }
-                                if let Ok(path) = arc.build() {
-                                    window.paint_path(path, color);
-                                }
-                            },
-                        )
-                        .absolute()
-                        .inset_0(),
-                    ),
             )
         } else {
             button.child(icon("spinner", 20.0, color).with_animation(
@@ -663,6 +655,123 @@ impl Shell {
             })
     }
 
+    fn resource_navigation(&self, cx: &mut Context<Self>) -> Div {
+        let panel = &self.resource_settings;
+        let plugin = self.resource_tab == Some(ResourceTab::Plugins);
+        let online = if plugin {
+            !panel.plugins.installed
+        } else {
+            self.portal_open()
+        };
+        let counted = |label: &str, n: usize| {
+            if n > 0 {
+                format!("{label} ({n})")
+            } else {
+                label.to_owned()
+            }
+        };
+        let installed = self
+            .resource_tab
+            .filter(|_| !plugin)
+            .zip(
+                panel
+                    .catalog
+                    .as_ref()
+                    .and_then(|result| result.as_ref().ok()),
+            )
+            .map_or_else(Vec::new, |(tab, catalog)| {
+                installed_catalog_rows(catalog, tab)
+            });
+        let updates = installed
+            .iter()
+            .filter(|r| self.resource_update_offer(r).is_some())
+            .count();
+        let tabs = [
+            ("online", self.tr("发现资源", "Discover").to_owned(), online),
+            (
+                "installed",
+                counted(self.tr("已安装", "Installed"), installed.len()),
+                !online && !panel.updates_only,
+            ),
+            (
+                "updates",
+                counted(self.tr("可更新", "Updates"), updates),
+                panel.updates_only,
+            ),
+            (
+                "downloads",
+                counted(
+                    self.tr("下载任务", "Downloads"),
+                    self.resource_download_count(),
+                ),
+                false,
+            ),
+        ];
+        let nav = div().flex().flex_wrap().gap_1().mb_3().children(
+            tabs.into_iter()
+                .filter(|(id, _, _)| !plugin || *id != "updates")
+                .map(|(id, label, active)| {
+                    self.resource_segment(
+                        id,
+                        &label,
+                        if panel.downloads {
+                            id == "downloads"
+                        } else {
+                            active
+                        },
+                    )
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        if id == "downloads" {
+                            shell.show_resource_downloads(window, cx);
+                            return;
+                        }
+                        let panel = &mut shell.resource_settings;
+                        panel.downloads = false;
+                        panel.scroll.set_offset(point(px(0.), px(0.)));
+                        panel.updates_only = id == "updates";
+                        if plugin {
+                            shell.select_plugin_source(id == "online", cx);
+                        } else {
+                            shell.switch_portal_tab(id == "online", window, cx);
+                        }
+                        cx.notify();
+                    }))
+                }),
+        );
+        if let Some(origin) = panel.browsing_for.clone()
+            && let Some(label) = origin.label(self)
+        {
+            return div()
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .mb_2()
+                        .child(
+                            self.text(label, 13., self.palette.text)
+                                .min_w_0()
+                                .truncate(),
+                        )
+                        .child(
+                            self.button(
+                                "resume-quick",
+                                self.tr("返回快捷设置", "Back to quick settings"),
+                            )
+                            .tab_index(0)
+                            .on_click(cx.listener(
+                                move |shell, _, window, cx| {
+                                    shell.resume_resource_editor(origin.clone(), window, cx)
+                                },
+                            )),
+                        ),
+                )
+                .child(nav);
+        }
+        nav
+    }
+
     fn resource_page_body(
         &self,
         tab: ResourceTab,
@@ -671,10 +780,17 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Div {
         let palette = self.palette;
-        let project = self
-            .project
-            .and_then(|index| self.snapshot.projects.get(index));
-        let body = div()
+        let project = self.resource_project_target().and_then(|target| {
+            self.snapshot
+                .projects
+                .iter()
+                .find(|p| p.id == target.project)
+        });
+        let body = div().child(self.resource_navigation(cx));
+        if self.resource_settings.downloads {
+            return body.child(self.resource_downloads(cx));
+        }
+        let body = body
             .when_some(project, |body, project| {
                 body.child(
                     div().flex().items_center().mb_2().h(px(28.0)).child(
@@ -759,7 +875,12 @@ impl Shell {
             .tab_index(0)
             .border_1()
             .border_color(gpui::transparent_black())
-            .when(selected, |button| button.bg(palette.bg).shadow_sm())
+            .when(selected, |button| {
+                button
+                    .bg(palette.bg)
+                    .border_color(palette.strong_line)
+                    .shadow_sm()
+            })
             .when(!selected, |button| {
                 button.hover(|style| style.bg(palette.hover))
             })
@@ -801,26 +922,13 @@ impl Shell {
                     .on_click(cx.listener(move |shell, _, window, cx| {
                         if shell.resource_tab != Some(entry) {
                             shell.resource_tab = Some(entry);
-                            shell.switch_portal_tab(shell.portal_open(), window, cx);
                             if entry == ResourceTab::Plugins {
-                                shell.open_plugin_catalog(cx);
+                                shell.resource_settings.updates_only = false;
                             }
-                        }
-                    }))
-            }),
-        );
-        let sources = self.resource_segments(
-            [
-                ("online", self.tr("官网目录", "Online Catalog"), true),
-                ("installed", self.tr("已安装", "Installed"), false),
-            ]
-            .map(|(id, label, show_online)| {
-                self.resource_segment(id, label, online == show_online)
-                    .on_click(cx.listener(move |shell, _, window, cx| {
-                        if plugins {
-                            shell.select_plugin_source(show_online, cx);
-                        } else if shell.portal_open() != show_online {
-                            shell.switch_portal_tab(show_online, window, cx);
+                            shell.switch_portal_tab(online, window, cx);
+                            if entry == ResourceTab::Plugins {
+                                shell.select_plugin_source(online, cx);
+                            }
                         }
                     }))
             }),
@@ -898,7 +1006,6 @@ impl Shell {
                     .when(stacked, |controls| controls.w_full())
                     .when(narrow, |controls| controls.flex_col().items_start())
                     .when(!narrow, |controls| controls.items_center())
-                    .child(sources)
                     .child(search.when(!narrow, |search| search.w(px(216.0)).flex_none()))
                     .child(actions),
             )
@@ -966,7 +1073,8 @@ impl Shell {
         let resources = installed_catalog_rows(catalog, tab);
         const PAGE_SIZE: usize = 10;
         let matching = resources.into_iter().filter(|resource| {
-            matches_installed_search(resource, self.resource_description(resource), &query)
+            (!self.resource_settings.updates_only || self.resource_update_offer(resource).is_some())
+                && matches_installed_search(resource, self.resource_description(resource), &query)
         });
         let pages = matching.clone().count().div_ceil(PAGE_SIZE);
         let (page_query, requested) = &self.resource_settings.installed_page;
@@ -985,7 +1093,18 @@ impl Shell {
             })
             .or_else(|| visible.clone().next());
         let Some(selected) = selected else {
-            let message = if query.is_empty() {
+            let message = if self.resource_settings.updates_only && query.is_empty() {
+                if self.resource_settings.offer_read.is_some() {
+                    self.tr("正在检查更新…", "Checking updates…")
+                } else if matches!(self.resource_settings.resource_offers, Some(Err(_))) {
+                    self.tr(
+                        "检查更新失败，请刷新。",
+                        "Update check failed. Refresh to retry.",
+                    )
+                } else {
+                    self.tr("此类别没有可用更新。", "No updates in this category.")
+                }
+            } else if query.is_empty() {
                 "节点未报告此类型的已安装资源。"
             } else {
                 "没有匹配的资源。"

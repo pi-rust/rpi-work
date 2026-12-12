@@ -11,7 +11,7 @@ pub(super) fn package_appearance(name: &str, root: Option<&Path>) -> PackageAppe
     }
 }
 
-fn read_icons(root: &Path) -> Option<NavigationIcons> {
+pub(super) fn read_icons(root: &Path) -> Option<NavigationIcons> {
     const LIMIT: u64 = 4096;
     if !root.is_absolute() || root.canonicalize().ok()? != root {
         return None;

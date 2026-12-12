@@ -1657,6 +1657,7 @@ impl Shell {
 
     pub(in crate::shell) fn plugin_review_open(&self) -> bool {
         self.resource_tab == Some(super::ResourceTab::Plugins)
+            && !self.resource_settings.downloads
             && self.resource_settings.plugins.preview.is_some()
     }
 
@@ -1704,6 +1705,81 @@ impl Shell {
             true,
         )
         .on_click(click)
+    }
+
+    pub(super) fn plugin_task_count(&self) -> usize {
+        let page = &self.resource_settings.plugins;
+        usize::from(page.download.is_some())
+            + usize::from(page.batch_progress.is_some())
+            + page
+                .installations
+                .iter()
+                .filter(|job| job.task.is_some())
+                .count()
+    }
+
+    pub(super) fn plugin_tasks(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let page = &self.resource_settings.plugins;
+        let preview = page.preview.as_ref().filter(|preview| {
+            preview.source.is_some() && page.installation(preview.archive.sha256()).is_none()
+        });
+        if self.plugin_task_count() == 0 && preview.is_none() && page.installations.is_empty() {
+            return None;
+        }
+        let mut body = div().flex().flex_col().gap_2();
+        if let Some(job) = &page.download {
+            body = body.child(self.plugin_download_controls(job, cx));
+        }
+        if page.batch_progress.is_some() {
+            body = body.child(self.text(
+                self.tr("正在更新插件…", "Updating plugins…"),
+                13.,
+                self.palette.muted,
+            ));
+        }
+        if let Some(preview) = preview {
+            let label = self.tr("检查插件权限", "Review permissions");
+            body = body.child(
+                self.button("review-plugin-download", label)
+                    .child(self.text(
+                        preview.archive.manifest().name.clone(),
+                        13.,
+                        self.palette.text,
+                    ))
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        shell.resource_tab = Some(super::ResourceTab::Plugins);
+                        shell.resource_settings.downloads = false;
+                        shell.resource_settings.updates_only = false;
+                        shell.focus_settings_title(window);
+                        cx.notify();
+                    })),
+            );
+        }
+        Some(body.children(page.installations.iter().rev().map(|job| {
+            let preview = job.preview.clone();
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(self.text(
+                    preview.archive.manifest().name.clone(),
+                    13.,
+                    self.palette.text,
+                ))
+                .child(self.plugin_stage_button(
+                    job,
+                    cx.listener(move |shell, _, _, cx| {
+                        shell.resource_tab = Some(super::ResourceTab::Plugins);
+                        shell.resource_settings.downloads = false;
+                        shell.resource_settings.updates_only = false;
+                        shell.show_plugin_preview(
+                            preview.clone(),
+                            shell.resource_settings.scroll.offset(),
+                            cx,
+                        );
+                    }),
+                ))
+        })))
     }
 
     fn plugin_download_controls(&self, job: &PluginDownload, cx: &mut Context<Self>) -> Div {

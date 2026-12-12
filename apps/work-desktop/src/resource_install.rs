@@ -284,6 +284,7 @@ impl Shell {
             self.resource_settings.install.reconcile(&project, catalog);
         }
         self.resource_settings.catalog = Some(result);
+        self.remember_available_updates();
     }
 
     pub(super) fn reconcile_destination_catalog(&mut self) {
@@ -1118,7 +1119,6 @@ impl Shell {
                             job.target.uninstall_package().unwrap_or(&job.target.name)
                         ),
                         InstallFeedback::Working,
-                        job.checking,
                     )
                 }))
                 .children(notice.map(|(id, target, outcome)| {
@@ -1127,7 +1127,6 @@ impl Shell {
                         target,
                         outcome.message(target),
                         outcome.feedback(),
-                        false,
                     )
                 })),
         )
@@ -1139,18 +1138,13 @@ impl Shell {
         target: &Target,
         message: String,
         feedback: InstallFeedback,
-        checking: bool,
     ) -> Stateful<Div> {
         let message = if let Some(destination) = &target.destination {
             format!("{message}\n{destination}")
         } else {
             message
         };
-        let status = if target.action == Action::Install {
-            self.resource_install_progress("native-install-status", message, feedback, checking)
-        } else {
-            self.install_feedback("native-install-status", message, feedback)
-        };
+        let status = self.install_feedback("native-install-status", message, feedback);
         div().id(("native-resource-operation", id)).child(status)
     }
 

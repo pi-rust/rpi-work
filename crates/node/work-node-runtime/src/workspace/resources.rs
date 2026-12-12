@@ -335,6 +335,7 @@ impl LocalWorkspace {
             for facts in items.iter_mut().filter_map(Value::as_object_mut) {
                 facts.remove("portal");
                 facts.remove("copySupported");
+                facts.remove("navigationIcons");
             }
             if s == NativeScope::Global {
                 legacy_extensions::add_registered_packages(items);
@@ -354,6 +355,16 @@ impl LocalWorkspace {
                     name,
                     facts,
                 };
+                // Publish the validated icon names for the desktop's draft preview.
+                // Presentation metadata must not participate in resource identity.
+                if k == NativeKind::Package
+                    && resource.facts["ownership"] == "resource"
+                    && resource.facts["installed"] == true
+                    && let Some(root) = resource.facts["path"].as_str()
+                    && let Some(icons) = super::navigation::read_icons(Path::new(root))
+                {
+                    resource.facts["navigationIcons"] = json!(icons);
+                }
                 if resource.copy_name().is_some() {
                     resource.facts["copySupported"] = json!(true);
                 }

@@ -80,6 +80,8 @@ pub(super) struct Panel {
 }
 
 struct ProjectPreview {
+    resources: Option<String>,
+    _read: Option<Task<()>>,
     id: String,
     row: Bounds<Pixels>,
 }
@@ -91,7 +93,7 @@ impl ProjectPreview {
         let available = viewport.width - beside - margin;
         let extra_rows = f32::from(u8::from(has_path) + u8::from(can_rename));
         let height = px(10.0)
-            + PROJECT_PREVIEW_ROW_HEIGHT * 2.0
+            + PROJECT_PREVIEW_ROW_HEIGHT * if self.resources.is_some() { 3.0 } else { 2.0 }
             + (PROJECT_PREVIEW_ROW_HEIGHT + px(1.0)) * extra_rows;
         let (position, width) = if available >= px(186.0) {
             (point(beside, self.row.top()), px(286.0).min(available))
@@ -305,6 +307,7 @@ fn toggle(values: &mut BTreeSet<String>, value: &str) {
 }
 
 struct Tooltip {
+    _read: Option<Task<()>>,
     label: SharedString,
     palette: Palette,
 }
@@ -317,8 +320,119 @@ pub(super) fn tooltip(
     let label = label.into();
     element.tooltip(move |_, cx: &mut App| {
         cx.new(|_| Tooltip {
+            _read: None,
             label: label.clone(),
             palette,
+        })
+        .into()
+    })
+}
+
+fn short_resource_name(identity: &str) -> String {
+    let mut parts = identity.rsplit(['/', '\\']).filter(|part| !part.is_empty());
+    let file = parts.next().unwrap_or(identity);
+    let name = if file.eq_ignore_ascii_case("SKILL.md") {
+        parts.next().unwrap_or(file)
+    } else {
+        file
+    };
+    work_viewmodel::resources::catalog::display_name(name)
+}
+
+fn session_resource_summary(state: &work_core::api::NativeSessionResources, zh: bool) -> String {
+    use work_core::api::{NativeReadiness, NativeReference};
+    let Some(config) = &state.configuration else {
+        return if zh {
+            "沿用原会话资源"
+        } else {
+            "Original conversation resources"
+        }
+        .into();
+    };
+    let selected = &config.desired;
+    let names = |items: &[NativeReference]| {
+        let mut names: Vec<_> = items
+            .iter()
+            .take(4)
+            .map(|item| short_resource_name(&item.identity))
+            .collect();
+        if items.len() > 4 {
+            names.push(format!("+{}", items.len() - 4));
+        }
+        if names.is_empty() {
+            "—".to_owned()
+        } else {
+            names.join(", ")
+        }
+    };
+    let status = match state.readiness {
+        NativeReadiness::Verified => ("已核对加载状态", "Load verified"),
+        NativeReadiness::Blocked => ("应用受阻", "Blocked"),
+        NativeReadiness::Applying => ("正在应用", "Applying"),
+        NativeReadiness::Closed => ("会话宿主已关闭", "Host closed"),
+        _ => ("加载待核对", "Load unverified"),
+    };
+    let package = selected
+        .main_package
+        .as_ref()
+        .map_or_else(|| "—".to_string(), |p| short_resource_name(&p.identity));
+    let skills = names(&selected.skills);
+    let extensions = names(&selected.extensions);
+    if zh {
+        format!(
+            "主包 · {package} · {}\n技能 · {skills}\n扩展 · {extensions}",
+            status.0
+        )
+    } else {
+        format!(
+            "Package · {package} · {}\nSkills · {skills}\nExtensions · {extensions}",
+            status.1
+        )
+    }
+}
+
+// Start a bounded read only when GPUI actually presents the tooltip. Dropping
+// the tooltip also cancels the request, including for an inactive node.
+pub(super) fn session_tooltip(
+    button: Stateful<Div>,
+    label: String,
+    session: &SessionItem,
+    owner: gpui::WeakEntity<Shell>,
+    palette: Palette,
+) -> Stateful<Div> {
+    let id = session.id.clone();
+    let package = session
+        .package_appearance
+        .as_ref()
+        .map(|p| p.package.clone());
+    button.tooltip(move |_, cx: &mut App| {
+        cx.new(|cx: &mut Context<Tooltip>| {
+            let mut fallback = label.clone();
+            let read = owner.upgrade().and_then(|owner| {
+                let shell = owner.read(cx);
+                let zh = shell.tr("zh", "en") == "zh";
+                if let Some(name) = &package {
+                    fallback.push_str(&format!("\n{} · {name}", shell.tr("主包", "Package")));
+                }
+                let task = shell.node.as_ref()?.read_session_resources(id.clone());
+                let abort = crate::data::AbortRead(task.abort_handle());
+                let heading = label.clone();
+                Some(cx.spawn(async move |this, cx| {
+                    let _abort = abort;
+                    if let Ok(Ok(state)) = task.await {
+                        let summary = session_resource_summary(&state, zh);
+                        let _ = this.update(cx, |tooltip, cx| {
+                            tooltip.label = format!("{heading}\n{summary}").into();
+                            cx.notify();
+                        });
+                    }
+                }))
+            });
+            Tooltip {
+                label: fallback.into(),
+                palette,
+                _read: read,
+            }
         })
         .into()
     })
@@ -1505,7 +1619,61 @@ impl Shell {
         self.navigation.project_preview_timer = Some(cx.spawn(async move |shell, cx| {
             timer.await;
             let _ = shell.update(cx, |shell, cx| {
-                shell.navigation.project_preview = Some(ProjectPreview { id, row });
+                let resources = shell
+                    .snapshot
+                    .projects
+                    .iter()
+                    .find(|project| project.id == id)
+                    .and_then(|project| project.package_appearance.as_ref())
+                    .map(|appearance| {
+                        format!(
+                            "{} · {}",
+                            shell.tr("新会话", "New chats"),
+                            appearance.package
+                        )
+                    });
+                let read = shell.node.as_ref().map(|node| {
+                    let read = node.read_project_resources(id.clone());
+                    let abort = crate::data::AbortRead(read.abort_handle());
+                    let project = id.clone();
+                    let heading = resources.clone();
+                    cx.spawn(async move |this, cx| {
+                        let _abort = abort;
+                        let Ok(Ok(state)) = read.await else { return };
+                        let _ = this.update(cx, |shell, cx| {
+                            let label = match state.selection {
+                                Some(selected) => format!(
+                                    "{} · {} {} · {} {}",
+                                    heading
+                                        .as_deref()
+                                        .unwrap_or(shell.tr("新会话", "New chats")),
+                                    shell.tr("技能", "Skills"),
+                                    selected.skills.len(),
+                                    shell.tr("扩展", "Extensions"),
+                                    selected.extensions.len()
+                                ),
+                                None => shell
+                                    .tr("新会话使用节点默认资源", "New chats use node defaults")
+                                    .to_owned(),
+                            };
+                            if let Some(preview) = shell
+                                .navigation
+                                .project_preview
+                                .as_mut()
+                                .filter(|p| p.id == project)
+                            {
+                                preview.resources = Some(label);
+                                cx.notify();
+                            }
+                        });
+                    })
+                });
+                shell.navigation.project_preview = Some(ProjectPreview {
+                    id,
+                    row,
+                    resources,
+                    _read: read,
+                });
                 cx.notify();
             });
         }));
@@ -1609,6 +1777,9 @@ impl Shell {
                 "message-circle",
                 format!("{total} 个会话 · {active} 个活跃"),
             ))
+            .when_some(preview.resources.as_ref(), |panel, label| {
+                panel.child(line("blocks", label.clone()))
+            })
             .when(!project.path.is_empty(), |panel| {
                 panel.child(
                     div()
@@ -2156,6 +2327,27 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hover_summary_shows_selected_resources_without_local_paths() {
+        let state = serde_json::from_value(json!({
+            "configuration": {"revision": 3, "desired": {
+                "mainPackage": {"reference": "pkg", "identity": "review"},
+                "packageInstructions": [],
+                "skills": [{"reference": "skill", "identity": "/private/check/SKILL.md"}],
+                "extensions": [{"identity": "diff"}],
+                "tools": {"mode": "default"}, "supplementaryInstructions": ""
+            }},
+            "operations": [], "readiness": "closed"
+        }))
+        .unwrap();
+        let summary = session_resource_summary(&state, true);
+        for name in ["review", "check", "diff", "已关闭"] {
+            assert!(summary.contains(name), "{summary}");
+        }
+        assert!(!summary.contains("private"));
+        assert_eq!(short_resource_name(r"C:\work\lint\SKILL.md"), "lint");
+    }
 
     #[test]
     fn navigation_preferences_round_trip_with_node_scoped_projects() {

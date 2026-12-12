@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 use gpui::{Context, FocusHandle, Pixels, Point, Window, anchored, div, point, prelude::*, px};
 use serde::{Deserialize, Serialize};
-use work_core::api::{NativeKind, NavigationIcon, NavigationIcons, PackageAppearance};
+use work_core::api::{NavigationIcon, NavigationIcons, PackageAppearance};
 
 use super::{Shell, icon};
 use crate::data::{ProjectItem, SessionItem};
@@ -19,6 +19,12 @@ impl IconTarget {
             Self::Project => icons.project,
             Self::Session => icons.session,
         }
+    }
+
+    fn automatic(self, package: Option<&PackageAppearance>) -> NavigationIcon {
+        package
+            .and_then(|p| self.icon(p.icons))
+            .unwrap_or_else(|| self.default_icon())
     }
 
     fn default_icon(self) -> NavigationIcon {
@@ -52,6 +58,19 @@ impl IconPreferences {
 
     fn get(&self, target: IconTarget, node: &str, id: &str) -> Option<NavigationIcon> {
         self.icons(target).get(&Self::key(node, id)).copied()
+    }
+
+    fn resolve(
+        &self,
+        target: IconTarget,
+        node: &str,
+        id: &str,
+        package: Option<&PackageAppearance>,
+    ) -> (NavigationIcon, bool) {
+        match self.get(target, node, id) {
+            Some(icon) => (icon, true),
+            None => (target.automatic(package), false),
+        }
     }
 
     fn set(&mut self, target: IconTarget, node: &str, id: &str, value: Option<NavigationIcon>) {
@@ -106,62 +125,37 @@ pub(super) struct IconMenu {
 }
 
 impl Shell {
-    fn automatic_navigation_icon(
-        &self,
-        target: IconTarget,
-        package: Option<&PackageAppearance>,
-    ) -> NavigationIcon {
-        package
-            .and_then(|package| {
-                target.icon(package.icons).or_else(|| {
-                    self.desktop_plugins
-                        .navigation_plugins()
-                        .find_map(|plugin| {
-                            let matches = plugin.resources.iter().any(|resource| {
-                                resource.kind == NativeKind::Package
-                                    && resource.name == package.package
-                            }) || plugin.dependencies.iter().any(|dependency| {
-                                dependency.kind == NativeKind::Package
-                                    && dependency.name == package.package
-                            });
-                            matches
-                                .then(|| target.icon(plugin.navigation_icons?))
-                                .flatten()
-                        })
-                })
-            })
-            .unwrap_or_else(|| target.default_icon())
-    }
-
-    fn navigation_icon_shape(
+    pub(in crate::shell) fn resource_icon_preview(
         &self,
         target: IconTarget,
         id: &str,
         package: Option<&PackageAppearance>,
-    ) -> &'static str {
-        shape(
-            self.preferences
-                .navigation
-                .icons
-                .get(target, &self.navigation_node_key(), id)
-                .unwrap_or_else(|| self.automatic_navigation_icon(target, package)),
-        )
+    ) -> (&'static str, bool) {
+        let (value, manual) = self.preferences.navigation.icons.resolve(
+            target,
+            &self.navigation_node_key(),
+            id,
+            package,
+        );
+        (shape(value), manual)
     }
 
     pub(in crate::shell) fn project_icon(&self, project: &ProjectItem) -> &'static str {
-        self.navigation_icon_shape(
+        self.resource_icon_preview(
             IconTarget::Project,
             &project.id,
             project.package_appearance.as_ref(),
         )
+        .0
     }
 
     pub(in crate::shell) fn session_icon(&self, session: &SessionItem) -> &'static str {
-        self.navigation_icon_shape(
+        self.resource_icon_preview(
             IconTarget::Session,
             &session.id,
             session.package_appearance.as_ref(),
         )
+        .0
     }
 
     pub(in crate::shell) fn open_navigation_icon_menu(
@@ -269,7 +263,7 @@ impl Shell {
             .navigation
             .icons
             .get(menu.target, &menu.node, &menu.id);
-        let automatic = self.automatic_navigation_icon(menu.target, package);
+        let automatic = menu.target.automatic(package);
         let palette = self.palette;
         let popup = div()
             .id("navigation-icon-menu")
@@ -298,7 +292,7 @@ impl Shell {
                     .child(icon(shape(automatic), 16.0, palette.muted))
                     .child(
                         self.text(
-                            self.tr("使用默认图标", "Use Default Icon"),
+                            self.tr("跟随主包图标", "Follow Package Icon"),
                             13.0,
                             palette.text,
                         )
@@ -383,6 +377,42 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_corresponding_package_icon_overrides_the_builtin() {
+        let appearance = PackageAppearance {
+            package: "review".into(),
+            icons: NavigationIcons {
+                project: Some(NavigationIcon::CodeXml),
+                session: None,
+            },
+        };
+        assert_eq!(
+            IconTarget::Project.automatic(Some(&appearance)),
+            NavigationIcon::CodeXml
+        );
+        assert_eq!(
+            IconTarget::Session.automatic(Some(&appearance)),
+            NavigationIcon::MessageCircle
+        );
+        assert_eq!(IconTarget::Project.automatic(None), NavigationIcon::Folder);
+        let mut prefs = IconPreferences::default();
+        prefs.set(
+            IconTarget::Project,
+            "local",
+            "p",
+            Some(NavigationIcon::Globe),
+        );
+        assert_eq!(
+            prefs.resolve(IconTarget::Project, "local", "p", Some(&appearance)),
+            (NavigationIcon::Globe, true)
+        );
+        prefs.set(IconTarget::Project, "local", "p", None);
+        assert_eq!(
+            prefs.resolve(IconTarget::Project, "local", "p", Some(&appearance)),
+            (NavigationIcon::CodeXml, false)
+        );
+    }
 
     #[test]
     fn navigation_icons_are_independent_per_target_and_node() {

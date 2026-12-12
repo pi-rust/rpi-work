@@ -139,11 +139,13 @@ v2 清单可在顶层声明 `dependencies`，最多 16 项。每项通过 `kind`
 
 ## 项目与会话图标
 
-v2 插件可以在 `plugin.json` 顶层声明 `"navigationIcons": { "project": "blocks", "session": "git-branch" }`，两个字段可各自省略。启用插件后，用户可在对应条目的「更换图标」菜单中按插件名称选择。插件在 `resources` 或 `dependencies` 声明主 Package 时，该 Package 绑定的条目也可以自动采用插件图标。
+v2 插件可以在 `plugin.json` 顶层声明 `"navigationIcons": { "project": "blocks", "session": "git-branch" }`，两个字段可各自省略。启用插件后，用户可在对应条目的「更换图标」菜单中按插件名称选择。插件声明的图标只供手动选择。
 
 独立 Package 或随插件安装的 Package 可以在包根目录放置 `workrpi-icons.json`，内容为 `{ "project": "blocks", "session": "git-branch" }`。项目按默认主 Package 取图标，会话按自身保存的主 Package 取图标。文件上限为 4 KiB。
 
-可用图标为 `folder`、`message-circle`、`blocks`、`code-xml`、`database`、`file-text`、`git-branch`、`globe`、`goal`、`list-checks`、`terminal` 和 `layers`。手动选择优先于 Package 声明，然后才是匹配的插件图标和工作台内置默认图标。多款插件匹配同一主 Package 时，按插件 ID 排序取第一个声明对应图标的插件。
+可用图标为 `folder`、`message-circle`、`blocks`、`code-xml`、`database`、`file-text`、`git-branch`、`globe`、`goal`、`list-checks`、`terminal` 和 `layers`。
+
+图标优先使用当前设备为该项目或会话保存的自定义选择，其次读取主 Package 的对应字段。主包缺失、文件无效或未提供对应字段时，项目使用文件夹图标，会话使用对话气泡图标。选择「跟随主包图标」可清除手动选择。
 
 ## 桌面挂载点 v2
 

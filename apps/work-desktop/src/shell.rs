@@ -2061,13 +2061,9 @@ impl Shell {
                             .gap_2()
                             .justify_start()
                             .child(icon("blocks", 16.0, palette.muted))
-                            .child(self.text(
-                                self.tr("资源目录", "Resource Catalog"),
-                                13.0,
-                                palette.text,
-                            ))
+                            .child(self.text(self.resource_entry_label(), 13.0, palette.text))
                             .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.open_resource_catalog_settings(window, cx);
+                                shell.open_resource_downloads(window, cx);
                             })),
                     )
                     .when(
@@ -2325,7 +2321,13 @@ impl Shell {
                 )
             })
             .child(if self.session_menu.is_none() {
-                self.navigation_tooltip(button, tooltip)
+                navigation::session_tooltip(
+                    button,
+                    tooltip,
+                    session,
+                    inactive.map_or_else(|| cx.weak_entity(), |view| view.downgrade()),
+                    palette,
+                )
             } else {
                 button
             })
@@ -2721,11 +2723,35 @@ impl Shell {
                 rail_button(
                     "rail-resources",
                     "blocks",
-                    self.tr("资源目录", "Resource Catalog"),
+                    self.resource_entry_label(),
                     false,
                 )
+                .relative()
+                .when(
+                    self.resource_download_count() > 0
+                        || self.has_new_resource_result()
+                        || self.known_resource_update().is_some(),
+                    |button| {
+                        let count = self.resource_download_count();
+                        let label = if count > 0 {
+                            count.to_string()
+                        } else {
+                            "•".to_string()
+                        };
+                        button.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .right_0()
+                                .rounded_full()
+                                .px_1()
+                                .bg(palette.info)
+                                .child(self.text(label, 11., palette.bg)),
+                        )
+                    },
+                )
                 .on_click(cx.listener(|shell, _, window, cx| {
-                    shell.open_resource_catalog_settings(window, cx);
+                    shell.open_resource_downloads(window, cx);
                 })),
             )
             .when(

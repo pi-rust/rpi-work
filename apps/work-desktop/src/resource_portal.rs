@@ -19,6 +19,7 @@ use work_core::api::{
 pub(super) struct Panel {
     online: bool,
     query: PortalQuery,
+    categories: std::collections::BTreeSet<String>,
     catalog: Option<Result<PortalCatalog, String>>,
     read: Option<Task<()>>,
     pub(super) form: Option<Review>,
@@ -27,6 +28,7 @@ pub(super) struct Panel {
 #[derive(Default)]
 pub(super) struct Install {
     pending: Vec<Download>,
+    unread: bool,
     results: Vec<(InstallTarget, InstallFeedback, String)>,
     batches: Vec<BatchUpdate>,
 }
@@ -85,6 +87,8 @@ impl Install {
 
 #[derive(Clone)]
 struct InstallTarget {
+    origin: Option<super::configuration::EditTarget>,
+    installed_choice: Option<InstalledChoice>,
     node: String,
     project: Option<String>,
     scope: NativeScope,
@@ -93,6 +97,43 @@ struct InstallTarget {
     destination: String,
     update: Option<PortalUpdate>,
     copying: bool,
+}
+
+// References include the project ID, even for global resources. Resolve the
+// exact verified installation again in the originating project's catalog.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct InstalledChoice {
+    scope: NativeScope,
+    kind: NativeKind,
+    name: String,
+    version: String,
+    digest: String,
+    repository: String,
+    source_kind: NativeKind,
+}
+
+impl InstalledChoice {
+    fn from_resource(resource: &NativeResource) -> Option<Self> {
+        let origin = portal_origin(resource)?;
+        Some(Self {
+            scope: resource.scope,
+            kind: resource.kind,
+            name: resource.name.clone(),
+            version: resource.facts["version"].as_str()?.into(),
+            digest: resource.facts["recordedDigest"].as_str()?.into(),
+            repository: origin.repository,
+            source_kind: origin.kind,
+        })
+    }
+
+    pub(super) fn resolve<'a>(&self, catalog: &'a NativeCatalog) -> Option<&'a NativeResource> {
+        catalog.resources.iter().find(|resource| {
+            resource.kind == self.kind
+                && resource.scope == self.scope
+                && resource.name == self.name
+                && Self::from_resource(resource).as_ref() == Some(self)
+        })
+    }
 }
 
 impl InstallTarget {
@@ -109,11 +150,10 @@ impl InstallTarget {
 
     fn visible_from(&self, shell: &Shell) -> bool {
         self.node == shell.navigation_node_key()
-            && self.project.as_deref().is_none_or(|project| {
+            && self.project.as_ref().is_none_or(|project| {
                 shell
-                    .project
-                    .and_then(|index| shell.snapshot.projects.get(index))
-                    .is_some_and(|selected| selected.id == project)
+                    .resource_project_target()
+                    .is_some_and(|selected| selected.project == *project)
             })
     }
 }
@@ -180,9 +220,27 @@ impl Shell {
         cx.notify();
     }
 
+    // Keep only the last confirmed update hint per scope. A sidebar render
+    // should never need to query the registry or another node.
+    pub(super) fn remember_available_updates(&mut self) {
+        let (Some(target), Some(tab), Some(Ok(catalog)), Some(Ok(offers))) = (
+            self.resource_management_target(),
+            self.resource_tab,
+            &self.resource_settings.catalog,
+            &self.resource_settings.resource_offers,
+        ) else {
+            return;
+        };
+        if available_updates(catalog, tab, offers).next().is_some() {
+            self.resource_settings.known_updates.insert((target, tab));
+        } else {
+            self.resource_settings.known_updates.remove(&(target, tab));
+        }
+    }
+
     pub(super) fn read_resource_offers(&mut self, cx: &mut Context<Self>) {
         let panel = &mut self.resource_settings;
-        if !panel.needs_resource_offers() {
+        if panel.editor.is_some() || !panel.needs_resource_offers() {
             return;
         }
         let Some(node) = &self.node else { return };
@@ -208,6 +266,8 @@ impl Shell {
             _ => return,
         };
         if kinds.is_empty() {
+            panel.resource_offers = Some(Ok(Vec::new()));
+            self.remember_available_updates();
             return;
         }
         let read = node.read_resource_offers(kinds);
@@ -218,6 +278,7 @@ impl Shell {
             let _ = this.update(cx, |shell, cx| {
                 shell.resource_settings.offer_read = None;
                 shell.resource_settings.resource_offers = Some(entries);
+                shell.remember_available_updates();
                 cx.notify();
             });
         }));
@@ -268,6 +329,7 @@ impl Shell {
         let panel = &mut self.resource_settings.portal;
         panel.query = PortalQuery {
             kind: kind.into(),
+            category: panel.query.category.clone(),
             q: text,
             page,
             lang: lang.into(),
@@ -285,6 +347,16 @@ impl Shell {
             let _ = this.update(cx, |shell, cx| {
                 let panel = &mut shell.resource_settings.portal;
                 panel.read = None;
+                if let Ok(page) = &catalog {
+                    panel.categories.extend(
+                        page.items
+                            .iter()
+                            .map(|item| item.category.clone())
+                            .filter(|v| {
+                                !v.is_empty() && v.len() <= 96 && !v.chars().any(char::is_control)
+                            }),
+                    );
+                }
                 panel.catalog = Some(catalog);
                 cx.notify();
             });
@@ -306,6 +378,39 @@ impl Shell {
             Ok(catalog) => catalog,
             Err(error) => return body.child(self.text(error.clone(), 14.0, palette.danger)),
         };
+        if !panel.categories.is_empty() {
+            body = body.child(
+                div().flex().flex_wrap().gap_1().children(
+                    std::iter::once("")
+                        .chain(panel.categories.iter().map(String::as_str))
+                        .enumerate()
+                        .map(|(i, category)| {
+                            let label = if category.is_empty() {
+                                self.tr("全部分类", "All categories")
+                            } else {
+                                category
+                            };
+                            let category = category.to_owned();
+                            self.resource_segment(
+                                ("portal-category", i),
+                                label,
+                                panel.query.category == category,
+                            )
+                            .on_click(cx.listener(
+                                move |shell, _, _, cx| {
+                                    shell
+                                        .resource_settings
+                                        .portal
+                                        .query
+                                        .category
+                                        .clone_from(&category);
+                                    shell.search_portal(cx);
+                                },
+                            ))
+                        }),
+                ),
+            );
+        }
         let page = catalog.meta.page;
         let pages = catalog
             .meta
@@ -314,14 +419,13 @@ impl Shell {
         if catalog.items.is_empty() {
             body = body.child(self.text("官网目录没有匹配的资源。", 14.0, palette.muted));
         }
-        body.when(self.project.is_some(), |body| {
-            match &self.resource_settings.catalog {
-                None => body.child(self.text("正在核对已安装资源…", 13.0, palette.muted)),
-                Some(Err(())) => {
-                    body.child(self.text("无法确认已安装资源。", 13.0, palette.danger))
-                }
-                Some(Ok(_)) => body,
-            }
+        body.when(self.resource_project_target().is_some(), |body| match &self
+            .resource_settings
+            .catalog
+        {
+            None => body.child(self.text("正在核对已安装资源…", 13.0, palette.muted)),
+            Some(Err(())) => body.child(self.text("无法确认已安装资源。", 13.0, palette.danger)),
+            Some(Ok(_)) => body,
         })
         .child({
             let columns = (width / 510.0).floor().clamp(1.0, 3.0);
@@ -474,6 +578,8 @@ impl Shell {
             .resource_batch_updates(tab, &target)
             .filter_map(|(resource, entry)| {
                 Some(InstallTarget {
+                    origin: None,
+                    installed_choice: None,
                     node: target.node.clone(),
                     project: target.project.clone(),
                     scope: resource.scope,
@@ -617,7 +723,7 @@ impl Shell {
             )
         };
         Some(
-            self.resource_install_progress("resource-batch-update", message, feedback, false)
+            self.install_feedback("resource-batch-update", message, feedback)
                 .mb_3()
                 .children(
                     batch
@@ -995,7 +1101,9 @@ impl Shell {
                 return;
             }
             let scope = match kind {
-                NativeKind::Extension if self.project.is_some() => NativeScope::Project,
+                NativeKind::Extension if self.resource_project_target().is_some() => {
+                    NativeScope::Project
+                }
                 _ => NativeScope::Global,
             };
             self.begin_resource_destination_for(scope, window, cx);
@@ -1211,8 +1319,8 @@ impl Shell {
         if scope == NativeScope::Global {
             format!("{target} · {}", self.tr("节点全局", "Node Global"))
         } else {
-            self.project
-                .and_then(|index| self.snapshot.projects.get(index))
+            self.resource_project_target()
+                .and_then(|key| self.snapshot.projects.iter().find(|p| p.id == key.project))
                 .map_or(target.clone(), |project| {
                     format!("{target} · {}", project.name)
                 })
@@ -1295,6 +1403,10 @@ impl Shell {
             return;
         }
         let target = InstallTarget {
+            origin: panel.browsing_for.clone().filter(|origin| {
+                update.is_none() && origin.accepts_install(&node_key, project.as_deref())
+            }),
+            installed_choice: None,
             node: node_key,
             project,
             scope: review.scope,
@@ -1312,7 +1424,16 @@ impl Shell {
             if let Some(review) = &mut self.resource_settings.portal.form {
                 review.state = ReviewState::Submitted;
             }
-            review_focus.focus(window);
+            if self
+                .resource_settings
+                .portal
+                .form
+                .as_ref()
+                .is_some_and(|review| review.update.is_none())
+            {
+                self.cancel_portal_install(window, cx);
+                self.show_resource_downloads(window, cx);
+            }
         }
     }
 
@@ -1349,6 +1470,7 @@ impl Shell {
             checking,
         );
         let pending_target = target.clone();
+        let mut target = target;
         let finish_id = id.clone();
         let chinese = self.tr("zh", "en") == "zh";
         let task = cx.spawn(async move |this, cx| {
@@ -1444,6 +1566,15 @@ impl Shell {
                     format!("{verb}结果待确认 · {release}。请刷新已安装目录。"),
                 ),
             };
+            if feedback == InstallFeedback::Success && target.origin.is_some() {
+                target.installed_choice = observed.as_ref().and_then(|catalog| {
+                    catalog.resources.iter().find(|resource| resource.scope == scope
+                        && matches_release(resource, installed_kind(kind), &name, &version)
+                        && portal_origin(resource).is_some_and(|origin| origin.repository == target.entry.repository
+                            && origin.catalog_kind() == target.entry.kind))
+                        .and_then(InstalledChoice::from_resource)
+                });
+            }
             let _ = this.update(cx, |shell, cx| {
                 let active = target.visible_from(shell);
                 let released = receipt
@@ -1457,10 +1588,16 @@ impl Shell {
                 {
                     shell.rebind_session(cx);
                 }
+                if feedback == InstallFeedback::Success && target.update.is_some() {
+                    shell.resource_settings.known_updates.retain(|(scope, _)| {
+                        scope.node != target.node || (target.scope == NativeScope::Project && scope.project != target.project)
+                    });
+                }
                 let cancelled = matches!(receipt, Some(Ok(None)));
                 let install = &mut shell.resource_settings.portal_install;
                 install.pending.retain(|job| job.id != finish_id);
                 if review_focus.is_some() {
+                    install.unread = !shell.resource_settings.downloads;
                     install.results.push((target, feedback, message.clone()));
                     if install.results.len() > 16 {
                         install.results.remove(0);
@@ -1502,6 +1639,167 @@ impl Shell {
             });
         cx.notify();
         Ok(result)
+    }
+
+    pub(in crate::shell) fn resource_download_count(&self) -> usize {
+        let install = &self.resource_settings.portal_install;
+        install.pending.len() + self.plugin_task_count()
+    }
+
+    pub(in crate::shell) fn has_new_resource_result(&self) -> bool {
+        self.resource_settings.portal_install.unread
+    }
+
+    pub(super) fn show_resource_downloads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = &mut self.resource_settings;
+        panel.portal_install.unread = false;
+        panel.downloads = true;
+        panel.scroll.set_offset(point(px(0.), px(0.)));
+        self.focus_settings_title(window);
+        cx.notify();
+    }
+
+    pub(super) fn resource_downloads(&self, cx: &mut Context<Self>) -> Div {
+        let install = &self.resource_settings.portal_install;
+        let mut body = div().flex().flex_col().gap_3();
+        let plugin_tasks = self.plugin_tasks(cx);
+        if plugin_tasks.is_none() && install.pending.is_empty() && install.results.is_empty() {
+            return body.child(self.text(
+                self.tr("暂无下载任务。", "No downloads yet."),
+                13.,
+                self.palette.muted,
+            ));
+        }
+        body = body.children(plugin_tasks);
+        for job in &install.pending {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                self.text(
+                                    format!(
+                                        "{} · {}",
+                                        job.target.release(),
+                                        self.download_stage(job)
+                                    ),
+                                    14.,
+                                    self.palette.text,
+                                )
+                                .flex_1(),
+                            )
+                            .children(self.portal_cancel_button(job, cx)),
+                    )
+                    .child(self.text(job.target.destination.clone(), 12., self.palette.muted))
+                    .when_some(job.cancel_message.as_ref(), |row, message| {
+                        row.child(self.text(message.clone(), 12., self.palette.danger))
+                    }),
+            );
+        }
+        for (index, (target, feedback, message)) in install.results.iter().enumerate().rev() {
+            let color = match feedback {
+                InstallFeedback::Success => self.palette.success,
+                InstallFeedback::Failed => self.palette.danger,
+                _ => self.palette.muted,
+            };
+            let mut row = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .border_t_1()
+                .border_color(self.palette.line)
+                .pt_2()
+                .child(self.text(message.clone(), 14., color))
+                .child(self.text(target.destination.clone(), 12., self.palette.muted));
+            let mut actions = div().flex().flex_wrap().gap_2();
+            if *feedback == InstallFeedback::Success
+                && let Some(origin) = target.origin.clone()
+                && let Some(label) = origin.label(self)
+            {
+                let kind = installed_kind(target.kind);
+                let choice = target.installed_choice.clone();
+                row = row.child(self.text(label, 13., self.palette.text));
+                let action = if choice.is_none() {
+                    self.tr("返回快捷设置", "Back to quick settings")
+                } else if kind == NativeKind::Package {
+                    self.tr("选为主包并核对", "Review as main package")
+                } else {
+                    self.tr("添加扩展并核对", "Review with extension")
+                };
+                actions = actions.child(
+                    self.button(("configure-download", index), action)
+                        .tab_index(0)
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            if origin.label(shell).is_none() {
+                                return;
+                            }
+                            shell.resume_resource_editor(origin.clone(), window, cx);
+                            shell.resource_settings.suggested = choice.clone();
+                        })),
+                );
+            }
+            if *feedback == InstallFeedback::Failed
+                && target.update.is_none()
+                && target.visible_from(self)
+            {
+                let entry = target.entry.clone();
+                let kind = target.kind;
+                let origin = target.origin.clone();
+                actions = actions.child(
+                    self.button(
+                        ("retry-portal", index),
+                        self.tr("重新检查安装", "Review installation"),
+                    )
+                    .tab_index(0)
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.resource_settings.downloads = false;
+                        shell.resource_settings.updates_only = false;
+                        shell.resource_settings.browsing_for = origin.clone();
+                        shell.resource_tab = Some(match kind {
+                            NativeKind::Package => ResourceTab::Packages,
+                            NativeKind::Skill => ResourceTab::Skills,
+                            NativeKind::Extension => ResourceTab::Extensions,
+                        });
+                        shell.set_portal_mode(true, cx);
+                        shell.review_portal(entry.clone(), false, window, cx);
+                    })),
+                );
+            }
+            actions = actions.child(
+                self.button(("dismiss-download", index), self.tr("移除记录", "Dismiss"))
+                    .tab_index(0)
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        let results = &mut shell.resource_settings.portal_install.results;
+                        if index < results.len() {
+                            results.remove(index);
+                        }
+                        cx.notify();
+                    })),
+            );
+            row = row.child(actions);
+            body = body.child(row);
+        }
+        body
+    }
+
+    fn download_stage(&self, job: &Download) -> &'static str {
+        if job.checking {
+            self.tr("正在核对节点目录", "Checking node catalog")
+        } else if job.target.copying {
+            self.tr("节点正在复制", "Copying on node")
+        } else if job.installing {
+            self.tr("节点正在安装", "Installing on node")
+        } else if job.cancelling {
+            self.tr("正在取消下载", "Cancelling download")
+        } else {
+            self.tr("节点正在下载", "Downloading on node")
+        }
     }
 
     pub(super) fn portal_install_notice(&self, cx: &Context<Self>) -> Option<Div> {
@@ -1614,18 +1912,8 @@ impl Shell {
             .rev()
             .find(|job| matches(&job.target))
         {
-            let stage = if job.checking {
-                self.tr("正在核对节点目录", "Checking node catalog")
-            } else if job.target.copying {
-                self.tr("节点正在复制", "Copying on node")
-            } else if job.installing {
-                self.tr("节点正在安装", "Installing on node")
-            } else if job.cancelling {
-                self.tr("正在取消下载", "Cancelling download")
-            } else {
-                self.tr("节点正在下载", "Downloading on node")
-            };
-            let body = self.resource_install_progress(
+            let stage = self.download_stage(job);
+            let body = self.install_feedback(
                 "portal-install-status",
                 format!(
                     "{stage} · {}\n{}",
@@ -1633,7 +1921,6 @@ impl Shell {
                     job.target.destination
                 ),
                 InstallFeedback::Working,
-                job.checking,
             );
             return Some(
                 body.children(self.portal_cancel_button(job, cx)).when_some(
@@ -1649,11 +1936,10 @@ impl Shell {
             .iter()
             .rev()
             .find(|(target, _, _)| matches(target))?;
-        Some(self.resource_install_progress(
+        Some(self.install_feedback(
             "portal-install-status",
             format!("{message}\n{}", target.destination),
             *feedback,
-            false,
         ))
     }
 }
@@ -1912,6 +2198,33 @@ mod tests {
             "rpi-acp",
             "0.2.28"
         ));
+    }
+
+    #[test]
+    fn global_install_resolves_the_project_reference_only_for_the_same_release() {
+        let mut package = NativeResource {
+            reference: "global-list".into(),
+            scope: NativeScope::Global,
+            kind: NativeKind::Package,
+            name: "review".into(),
+            facts: json!({"version": "1.0.0", "recordedDigest":"original",
+                "portal":{"kind":"package", "repository":"https://github.com/example/review"}}),
+        };
+        let installed = InstalledChoice::from_resource(&package).unwrap();
+        package.reference = "in-project".into();
+        let mut catalog = NativeCatalog {
+            protects_saved_references: true,
+            manages_global_resources: true,
+            profile: json!({}),
+            diagnostics: vec![],
+            resources: vec![package],
+        };
+        assert_eq!(installed.resolve(&catalog).unwrap().reference, "in-project");
+        catalog.resources[0].scope = NativeScope::Project;
+        assert!(installed.resolve(&catalog).is_none());
+        catalog.resources[0].scope = NativeScope::Global;
+        catalog.resources[0].facts["recordedDigest"] = json!("changed");
+        assert!(installed.resolve(&catalog).is_none());
     }
 
     #[test]

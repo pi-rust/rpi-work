@@ -1464,6 +1464,20 @@ impl Shell {
         self.open_settings(window, cx);
     }
 
+    pub(super) fn open_discovery_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The editor has already closed and prepared its target and resource
+        // type. Keep them while selecting the destination and loading the catalog.
+        self.settings.section = Section::ResourceCatalog;
+        self.select_settings_destination(
+            Destination {
+                section: Section::ResourceCatalog,
+                field: None,
+            },
+            window,
+            cx,
+        );
+    }
+
     pub(super) fn open_resource_catalog_settings(
         &mut self,
         window: &mut Window,
@@ -2114,6 +2128,9 @@ impl Shell {
     }
 
     fn active_settings_modal_focus(&self) -> Option<&FocusHandle> {
+        if self.quick_resources_open() {
+            return Some(&self.settings.title_focus);
+        }
         if self.node_share.open {
             Some(&self.node_share.scope)
         } else {
@@ -2256,6 +2273,42 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let palette = self.palette;
+        if self.quick_resources_open() {
+            return self
+                .settings_modal(
+                    (
+                        "quick-resource-settings",
+                        self.tr("资源快捷设置", "Quick resource settings"),
+                    ),
+                    &self.settings.title_focus,
+                    (width.min(508.), height),
+                    self.project_resources_settings(width.min(444.), window, cx),
+                    |shell, window, cx| {
+                        shell.close_settings(window, cx);
+                        true
+                    },
+                    cx,
+                )
+                .key_context(SETTINGS_CONTEXT)
+                .on_action(cx.listener(|shell, _: &NextSettingsControl, window, cx| {
+                    shell.move_settings_focus(false, window, cx)
+                }))
+                .on_action(
+                    cx.listener(|shell, _: &PreviousSettingsControl, window, cx| {
+                        shell.move_settings_focus(true, window, cx)
+                    }),
+                )
+                .capture_key_down(
+                    cx.listener(|shell, event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            shell.close_settings(window, cx);
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    }),
+                )
+                .into_any_element();
+        }
         let compact = width <= super::COMPACT_NAVIGATION_WIDTH;
         let section = self.settings.section;
         let form_open = self.settings_form_open();
@@ -2775,6 +2828,7 @@ impl Shell {
             .children(self.settings_node_connection_modal((width, height), cx))
             .children(self.collaboration_modal((width, height), window, cx))
             .children(self.rpi_host_modal((width, height), cx))
+            .into_any_element()
     }
 
     pub(super) fn settings_modal(

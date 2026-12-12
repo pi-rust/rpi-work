@@ -303,6 +303,7 @@ impl Shell {
             Action::Resources => {
                 self.open_project_resource_settings(window, cx);
                 self.open_session_resource_configuration(session_id, window, cx);
+                self.enable_quick_resources();
             }
             Action::Archive => self.quick_session_edit(index, true, cx),
             Action::Delete => self.confirm_session_deletion(index, window, cx),
