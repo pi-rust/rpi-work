@@ -5836,11 +5836,11 @@ impl Shell {
                     .children(self.fork_status(cx))
                     .children(self.btw_panel(cx))
                     .child(self.approvals(&controls, cx))
+                    .children(self.composer_wait_indicator(cx))
                     .child(self.queue_panel(&controls, cx))
                     .children(self.file_reference_menu(cx))
                     .children(self.composer_command_menu(cx))
                     .children(self.composer_error_banner(cx))
-                    .children(self.composer_wait_indicator(cx))
                     .child(
                         div()
                             .id("composer")

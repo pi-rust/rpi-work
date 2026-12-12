@@ -9853,6 +9853,7 @@ dependencies = [
  "work-viewmodel",
  "wry",
  "x11rb",
+ "zeroize",
 ]
 
 [[package]]
