@@ -20,7 +20,7 @@ use work_node_api::api::{
     NativeKind, NativeManagement, NativeOperation, NativeOperationStatus, NativeProjectResources,
     NativeReadiness, NativeReceipt, NativeReference, NativeReleaseBlock, NativeReleaseReport,
     NativeResource, NativeResourceReferences, NativeResourceUsage, NativeScope, NativeSelection,
-    NativeSessionResources, NativeTools,
+    NativeSessionResources, NativeTools, PortalInstall,
 };
 
 mod legacy_extensions;
@@ -332,8 +332,12 @@ impl LocalWorkspace {
             let items = receipt.observation["data"]["resources"]
                 .as_array_mut()
                 .ok_or_else(|| invalid("invalid native catalog resources"))?;
+            for facts in items.iter_mut().filter_map(Value::as_object_mut) {
+                facts.remove("portal");
+                facts.remove("copySupported");
+            }
             if s == NativeScope::Global {
-                legacy_extensions::add_uninstall_packages(items);
+                legacy_extensions::add_registered_packages(items);
             }
             for facts in std::mem::take(items) {
                 let k: NativeKind =
@@ -350,10 +354,6 @@ impl LocalWorkspace {
                     name,
                     facts,
                 };
-                if let Some(facts) = resource.facts.as_object_mut() {
-                    facts.remove("portal");
-                    facts.remove("copySupported");
-                }
                 if resource.copy_name().is_some() {
                     resource.facts["copySupported"] = json!(true);
                 }
@@ -656,19 +656,14 @@ impl LocalWorkspace {
         })?
     }
 
-    #[allow(clippy::too_many_lines)]
-    async fn manage_resource(
+    async fn resource_context(
         &self,
         project: Option<&str>,
-        request: NativeManagement,
-        retry_after_idle_release: bool,
-        portal_request: Option<&work_node_api::api::PortalInstall>,
-    ) -> Result<NativeReceipt, WorkspaceError> {
-        let target_project = project;
-        let (service, catalog, project) = if let Some(project) = project {
+    ) -> Result<(Arc<Service>, NativeCatalog, String), WorkspaceError> {
+        if let Some(project) = project {
             let service = self.project_service(project)?;
             let catalog = self.catalog_for(&service).await?;
-            (service, catalog, project.to_owned())
+            Ok((service, catalog, project.to_owned()))
         } else {
             let service = self.service_for_root(&self.inner.control_root)?;
             let catalog = self
@@ -677,8 +672,67 @@ impl LocalWorkspace {
             let control = workspace::Project::new(&service.config.project)
                 .map_err(LocalError::from)?
                 .id;
-            (service, catalog, control)
-        };
+            Ok((service, catalog, control))
+        }
+    }
+
+    pub(super) async fn update_legacy_portal_extension(
+        &self,
+        project: Option<&str>,
+        request: PortalInstall,
+    ) -> Result<NativeReceipt, WorkspaceError> {
+        let lease = self.inner.lifecycle.clone().write_owned().await;
+        let owner = self.clone();
+        let project = project.map(str::to_owned);
+        tokio::spawn(async move {
+            let _lease = lease;
+            let (service, catalog, project) = owner.resource_context(project.as_deref()).await?;
+            let resource = catalog
+                .resources
+                .iter()
+                .find(|resource| {
+                    resource.facts["ownership"] == "legacy-native"
+                        && super::portal::matches_portal_update(&request, resource)
+                })
+                .ok_or_else(|| {
+                    conflict(
+                        "installed portal resource changed; refresh and review the update again",
+                    )
+                })?;
+            let (_, targets) = Self::legacy_uninstall_targets(&catalog, resource)?;
+            owner.ensure_resources_unreferenced(&project, resource.scope, &targets)?;
+            let agent = Path::new(resource.facts["path"].as_str().unwrap_or_default())
+                .parent()
+                .and_then(Path::parent)
+                .ok_or_else(|| {
+                    conflict("registered extension is missing its global agent directory")
+                })?;
+            owner
+                .run_resource_mutation(&project, resource.scope, true, || {
+                    super::portal::install_registered_extension(
+                        &service.config.rpi_bin,
+                        agent,
+                        &request,
+                    )
+                })
+                .await
+        })
+        .await
+        .map_err(|_| {
+            LocalError::Initialization("native resource management worker failed".into())
+        })?
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn manage_resource(
+        &self,
+        project: Option<&str>,
+        request: NativeManagement,
+        retry_after_idle_release: bool,
+        portal_request: Option<&PortalInstall>,
+    ) -> Result<NativeReceipt, WorkspaceError> {
+        let target_project = project;
+        let (service, catalog, project) = self.resource_context(project).await?;
         let project = project.as_str();
         let mut copy_origin = None;
         let mut copy_extension = false;

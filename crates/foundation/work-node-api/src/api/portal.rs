@@ -3,7 +3,7 @@ use std::future::Future;
 
 use serde::{Deserialize, Serialize};
 
-use super::{NativeCopySource, NativeKind, NativeReceipt, NativeScope};
+use super::{NativeCopySource, NativeKind, NativeReceipt, NativeResource, NativeScope};
 
 /// The node rejected Portal acquisition before committing a resource write.
 pub const PORTAL_ACQUISITION_FAILED: &str = "portal_acquisition_failed";
@@ -161,6 +161,19 @@ impl PortalOrigin {
             NativeKind::Skill => "skill",
             NativeKind::Package => "package",
             NativeKind::Extension => "extension",
+        }
+    }
+}
+
+impl NativeResource {
+    /// The package name in the release catalog. Legacy extension names in the
+    /// native inventory are library stems, so use the registered package name.
+    #[must_use]
+    pub fn portal_name(&self) -> Option<&str> {
+        if self.kind == NativeKind::Extension && self.facts["ownership"] == "legacy-native" {
+            self.facts["uninstallPackage"].as_str()
+        } else {
+            Some(&self.name)
         }
     }
 }

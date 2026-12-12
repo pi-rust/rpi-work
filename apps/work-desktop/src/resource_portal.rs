@@ -1,5 +1,5 @@
 use super::{
-    ManagementTarget, ProjectTarget, ResourceTab, Shell, install::resource_install_rejected,
+    ManagementTarget, ResourceTab, Shell, install::resource_install_rejected,
     installed_catalog_rows,
 };
 use crate::shell::InstallFeedback;
@@ -124,7 +124,7 @@ pub(super) struct Review {
     kind: NativeKind,
     scope: NativeScope,
     state: ReviewState,
-    update: Option<(ProjectTarget, PortalUpdate)>,
+    update: Option<(ManagementTarget, PortalUpdate)>,
     list_offset: Point<Pixels>,
 }
 
@@ -638,6 +638,14 @@ impl Shell {
             .find(|entry| can_update(resource, entry))
     }
 
+    fn portal_update_target(&self, scope: NativeScope) -> Option<ManagementTarget> {
+        let target = self.resource_management_target()?;
+        (target.project.is_some()
+            || scope == NativeScope::Global
+                && matches!(&self.resource_settings.catalog, Some(Ok(catalog)) if catalog.manages_global_resources))
+        .then_some(target)
+    }
+
     pub(super) fn resource_update_button(
         &self,
         resource: &NativeResource,
@@ -645,7 +653,7 @@ impl Shell {
     ) -> Option<gpui::Stateful<Div>> {
         let entry = self.resource_update_offer(resource)?.clone();
         let enabled = self.portal_install_ready()
-            && self.resource_project_target().is_some()
+            && self.portal_update_target(resource.scope).is_some()
             && self
                 .resource_settings
                 .portal_install
@@ -674,7 +682,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(project) = self.resource_project_target() else {
+        let Some(target) = self.portal_update_target(resource.scope) else {
             return;
         };
         let Some(origin) = portal_origin(resource).filter(|_| can_update(resource, &entry)) else {
@@ -692,7 +700,7 @@ impl Shell {
             scope: resource.scope,
             state: ReviewState::Ready,
             update: Some((
-                project,
+                target,
                 PortalUpdate {
                     reference: resource.reference.clone(),
                     version: resource.facts["version"]
@@ -728,20 +736,21 @@ impl Shell {
         let installed = install_kind.and_then(|kind| self.portal_installed(entry, kind, None));
         let available = entry.build_mode == "prebuilt"
             && self.resource_tab.and_then(ResourceTab::portal_kind) == Some(entry.kind.as_str());
-        let can_install = self.portal_install_ready();
-        let update = self.resource_project_target().and_then(|_| {
-            self.resource_settings
-                .catalog
-                .as_ref()
-                .and_then(|catalog| catalog.as_ref().ok())
-                .and_then(|catalog| {
-                    catalog
-                        .resources
-                        .iter()
-                        .filter(|resource| can_update(resource, entry))
-                        .max_by_key(|resource| resource.scope == NativeScope::Project)
-                })
-        });
+        let update = self
+            .resource_settings
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.as_ref().ok())
+            .and_then(|catalog| {
+                catalog
+                    .resources
+                    .iter()
+                    .filter(|resource| can_update(resource, entry))
+                    .max_by_key(|resource| resource.scope == NativeScope::Project)
+            });
+        let installed = update.or(installed);
+        let can_install = self.portal_install_ready()
+            && update.is_none_or(|resource| self.portal_update_target(resource.scope).is_some());
         let install = &self.resource_settings.portal_install;
         let active = install.active(entry);
         let feedback = if active.is_some() {
@@ -968,9 +977,9 @@ impl Shell {
         let update = if details {
             target.and_then(|target| {
                 Some((
-                    ProjectTarget {
+                    ManagementTarget {
                         node: target.node.clone(),
-                        project: target.project.clone()?,
+                        project: target.project.clone(),
                     },
                     target.update.clone()?,
                 ))
@@ -1070,7 +1079,7 @@ impl Shell {
             .and_then(|target| self.portal_copy_source(form, target))
             .is_some();
         let destination_ready = if let Some((project, _)) = &form.update {
-            self.resource_project_target().as_ref() == Some(project)
+            self.portal_update_target(form.scope).as_ref() == Some(project)
         } else {
             target.is_some() && !installed
         };
@@ -1230,7 +1239,7 @@ impl Shell {
         }
         let (project, node_key, client, destination, update, copy) =
             if let Some((target, update)) = &review.update {
-                if self.resource_project_target().as_ref() != Some(target)
+                if self.portal_update_target(review.scope).as_ref() != Some(target)
                     || !panel
                         .catalog
                         .as_ref()
@@ -1247,7 +1256,7 @@ impl Shell {
                     return;
                 }
                 (
-                    Some(target.project.clone()),
+                    target.project.clone(),
                     target.node.clone(),
                     node.resource_client(),
                     self.portal_update_location(review.scope),
@@ -1682,9 +1691,11 @@ fn available_updates<'a>(
 fn can_update(resource: &NativeResource, entry: &PortalPackage) -> bool {
     resource.facts["installed"] == true
         && entry.build_mode == "prebuilt"
-        && resource.name == entry.name
+        && resource.portal_name() == Some(entry.name.as_str())
         && portal_origin(resource).is_some_and(|origin| {
-            origin.catalog_kind() == entry.kind && origin.repository == entry.repository
+            resource.kind == origin.installed_kind()
+                && origin.catalog_kind() == entry.kind
+                && origin.repository == entry.repository
         })
         && resource.facts["version"]
             .as_str()
@@ -1764,7 +1775,8 @@ fn installed_offer<'a>(
             && resource.facts["installed"] == true
             && (resource.name.eq_ignore_ascii_case(&entry.name)
                 || resource.facts["ownership"] == "legacy-native"
-                    && matches_extension_name(resource, &normalized_name))
+                    && (resource.portal_name() == Some(entry.name.as_str())
+                        || matches_extension_name(resource, &normalized_name)))
     })
 }
 
@@ -1774,6 +1786,7 @@ fn copy_offer(catalog: &NativeCatalog, entry: &PortalPackage, kind: NativeKind) 
         .iter()
         .find(|resource| {
             resource.facts["copySupported"] == true
+                && resource.facts["ownership"] == "resource"
                 && matches_release(resource, installed_kind(kind), &entry.name, &entry.version)
                 && resource.copy_name() == Some(entry.name.as_str())
                 && portal_origin(resource).is_some_and(|origin| {
@@ -1790,7 +1803,9 @@ fn matches_release(
     version: &str,
 ) -> bool {
     resource.kind == kind
-        && resource.name.eq_ignore_ascii_case(name)
+        && resource
+            .portal_name()
+            .is_some_and(|installed| installed.eq_ignore_ascii_case(name))
         && resource.facts["installed"] == true
         && resource.facts["version"] == version
 }
@@ -1860,6 +1875,43 @@ mod tests {
         entry.version = "1.10.0".into();
         entry.repository = "https://github.com/example/other".into();
         assert!(!can_update(&resource, &entry));
+    }
+
+    #[test]
+    fn registered_extension_uses_its_package_name_for_updates_and_readback() {
+        let mut entry: PortalPackage = serde_json::from_value(json!({
+            "name": "rpi-acp", "version": "0.2.28", "type": "extension",
+            "repository": "https://github.com/pi-rust/rpi-extension", "buildMode": "prebuilt"
+        }))
+        .unwrap();
+        let mut resource = NativeResource {
+            reference: "registered-extension".into(),
+            scope: NativeScope::Global,
+            kind: NativeKind::Extension,
+            name: "rpi_acp-v0.2.26-8152483f2be441659c95bd70b7dfb870".into(),
+            facts: json!({
+                "ownership": "legacy-native", "installed": true, "version": "0.2.26",
+                "uninstallPackage": "rpi-acp", "copySupported": true,
+                "portal": {"kind": "extension", "repository": entry.repository}
+            }),
+        };
+        assert!(can_update(&resource, &entry));
+        entry.repository = "https://github.com/example/other".into();
+        assert!(!can_update(&resource, &entry));
+        resource.facts["version"] = json!("0.2.28");
+        assert!(matches_release(
+            &resource,
+            NativeKind::Extension,
+            "rpi-acp",
+            "0.2.28"
+        ));
+        resource.facts["uninstallPackage"] = json!("other-package");
+        assert!(!matches_release(
+            &resource,
+            NativeKind::Extension,
+            "rpi-acp",
+            "0.2.28"
+        ));
     }
 
     #[test]
