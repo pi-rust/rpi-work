@@ -399,6 +399,17 @@ impl Row {
                 .is_some_and(Self::has_tools)
     }
 
+    fn copyable_reply(&self) -> Option<(&str, &ReplyActions)> {
+        match self {
+            Self::Assistant {
+                key,
+                reply: Some(reply),
+                ..
+            } if reply.can_copy() => Some((key, reply)),
+            _ => None,
+        }
+    }
+
     fn is_reasoning_only(&self) -> bool {
         matches!(self, Self::Activity { items, .. } if items.iter().all(|item| matches!(item, ActivityItem::Note { .. })))
     }
@@ -3457,6 +3468,10 @@ impl Shell {
         let summaries =
             self.turn_changes
                 .summaries(rows, history, project_root, tail_finished && run_finished);
+        let copies_below_summary: HashSet<_> = summaries
+            .values()
+            .filter_map(|summary| summary.copy_reply_index)
+            .collect();
         let row_keys: Vec<_> = rows
             .iter()
             .map(|row| (row.key().to_owned(), row.has_durable_key()))
@@ -3496,7 +3511,8 @@ impl Shell {
                         view: Rc::downgrade(view),
                         progress: row.is_progress_reply(&rows[index + 1..]),
                         actions: reply.as_ref().is_some_and(|reply| {
-                            reply.can_copy() || (fork_messages && reply.entry_id.is_some())
+                            (fork_messages && reply.entry_id.is_some())
+                                || (reply.can_copy() && !copies_below_summary.contains(&index))
                         }),
                     }),
                     // Each closed section is one fixed-height disclosure button.
@@ -3678,7 +3694,14 @@ impl Shell {
                             row.child(self.attachment_cards(history, attachments, message_width))
                         });
                     let actions = reply.as_ref().and_then(|reply| {
-                        self.reply_actions(key, reply, fork_messages && !browsing, progress, cx)
+                        self.reply_actions(
+                            key,
+                            reply,
+                            fork_messages && !browsing,
+                            !copies_below_summary.contains(&index),
+                            progress,
+                            cx,
+                        )
                     });
                     if progress {
                         div()
@@ -3757,7 +3780,20 @@ impl Shell {
                 )
                 .child(content)
                 .when_some(summaries.get(&index), |outer, summary| {
-                    outer.child(self.turn_changes_panel(summary, cx))
+                    outer.child(self.turn_changes_panel(summary, cx)).when_some(
+                        summary
+                            .copy_reply_index
+                            .and_then(|index| rows[index].copyable_reply()),
+                        |outer, (key, reply)| {
+                            outer.child(
+                                div()
+                                    .flex()
+                                    .justify_end()
+                                    .mt(px(if compact { 4.0 } else { 6.0 }))
+                                    .child(self.copy_reply_button(key, reply.parts.clone(), false)),
+                            )
+                        },
+                    )
                 })
                 .when_some(
                     match row {
@@ -4047,11 +4083,12 @@ impl Shell {
         key: &str,
         reply: &ReplyActions,
         can_fork: bool,
+        allow_copy: bool,
         progress: bool,
         cx: &Context<Self>,
     ) -> Option<Div> {
         let fork = reply.entry_id.as_deref().filter(|_| can_fork);
-        let copy = reply.can_copy();
+        let copy = allow_copy && reply.can_copy();
         (fork.is_some() || copy).then(|| {
             div()
                 .flex()

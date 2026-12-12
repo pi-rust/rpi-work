@@ -149,6 +149,7 @@ struct File {
 pub(super) struct Summary {
     key: String,
     files: BTreeMap<String, File>,
+    pub(super) copy_reply_index: Option<usize>,
 }
 
 #[derive(Default)]
@@ -219,11 +220,16 @@ impl Cache {
                 }
             }
             if !files.is_empty() {
+                let copy_reply_index = rows[start + 1..end]
+                    .iter()
+                    .rposition(|row| row.copyable_reply().is_some())
+                    .map(|offset| start + 1 + offset);
                 result.insert(
                     end - 1,
                     Summary {
                         key: format!("turn-changes/{}", first.key()),
                         files,
+                        copy_reply_index,
                     },
                 );
             }
@@ -379,7 +385,7 @@ mod tests {
         let reply = |id| json!({"entryId":id,"role":"assistant","content":"done"});
         let p1 = "--- /repo/a.rs\n+++ /repo/a.rs\n@@ -1 +1 @@\n-old\n+first\n";
         let p2 = "--- a.rs\n+++ a.rs\n@@ -1 +1,2 @@\n-first\n+second\n+third\n";
-        let mut messages = vec![user("u1")];
+        let mut messages = vec![user("u1"), reply("progress")];
         append_tool(
             &mut messages,
             "first",
@@ -407,11 +413,12 @@ mod tests {
                 &[],
             )
         };
-        let rows = present(&history);
+        let mut rows = present(&history);
         let mut cache = Cache::default();
         let running = cache.summaries(&rows, &history, "/repo", false);
         let anchor = rows.iter().position(|r| r.key().contains("r1")).unwrap();
         assert_eq!(running.len(), 1);
+        assert_eq!(running[&anchor].copy_reply_index, Some(anchor));
         assert_eq!(running[&anchor].files.len(), 1);
         let file = &running[&anchor].files["a.rs"];
         assert_eq!(
@@ -429,10 +436,17 @@ mod tests {
         assert_eq!(finished.len(), 2);
         let unmeasured = &finished[&(rows.len() - 1)].files["large.dat"];
         assert!(unmeasured.incomplete && unmeasured.patches.is_empty());
+        let final_reply = rows.len() - 1;
+        rows.push(Row::Stopped { key: "stop".into() });
+        let stopped = cache.summaries(&rows, &history, "/repo", true);
+        assert_eq!(
+            stopped[&(rows.len() - 1)].copy_reply_index,
+            Some(final_reply)
+        );
         let partial = cache.summaries(&rows[1..], &history, "/repo", false);
         assert!(partial.is_empty());
         let mut changed = (*history).clone();
-        changed[2]["details"]["patch"] = json!("");
+        changed[3]["details"]["patch"] = json!("");
         let replacement = Arc::new(changed);
         let counts = cache.summaries(&present(&replacement), &replacement, "/repo", false);
         assert_eq!(
