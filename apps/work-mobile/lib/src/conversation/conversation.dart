@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show listEquals;
 // Keep the framework Material theme shared with the Markdown renderer.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -11,12 +12,16 @@ import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
 import '../node/work_node.dart';
+import '../runtime_defaults.dart';
 import '../session_status.dart';
 import '../work_controls.dart';
 import '../work_language.dart';
+import '../work_preferences.dart';
 import '../work_settings.dart';
 import '../work_theme.dart';
+import '../workspace_welcome.dart' show WorkComposerKeyboard;
 import 'draft_attachment.dart';
+import 'external_drop.dart';
 import 'execution_trace.dart';
 import 'history_rail.dart';
 import 'live_questions.dart';
@@ -37,6 +42,7 @@ class SessionSubmission extends ChangeNotifier {
   RuntimePicker? _configureOnEntry;
   final _attachments = <DraftAttachment>[];
   final _reclaimedImages = <ReclaimedQueueImage>[];
+  bool _expandActivities = false;
   final _activityOverrides = <String, bool>{};
   bool _readingAttachments = false;
   final _localPrompts = <_PendingPrompt>[];
@@ -76,7 +82,39 @@ class SessionSubmission extends ChangeNotifier {
     changeDraft(draft.isEmpty ? text : '$draft\n\n$text');
   }
 
-  bool get hasDraft => draft.trim().isNotEmpty || _attachments.isNotEmpty;
+  bool get _hasContent => draft.trim().isNotEmpty || _attachments.isNotEmpty;
+  bool get hasDraft => _hasContent || _reclaimedImages.isNotEmpty;
+
+  bool _stopping = false;
+  int _stopReceipt = 0;
+  int _settlements = 0;
+
+  // The acknowledgement belongs to this session even if its screen closes.
+  Future<void> stopRun(
+    WorkNode node,
+    String id, {
+    required bool recoverQueue,
+  }) async {
+    if (_stopping) return;
+    _stopping = true;
+    final settled = _settlements;
+    refresh();
+    try {
+      if (recoverQueue) {
+        final recovery = await node.abortWithQueueRecovery(id);
+        _reclaimedImages.addAll(
+          recovery.messages.expand((message) => message.images),
+        );
+        changeDraft(recovery.prependTo(draft));
+      } else {
+        await node.abort(id);
+      }
+      if (settled == _settlements) _stopReceipt++;
+    } finally {
+      _stopping = false;
+      refresh();
+    }
+  }
 
   void changeDraft(String value) {
     if (draft == value) return;
@@ -170,6 +208,11 @@ class ConversationScreen extends StatefulWidget {
     this.switchSession,
     this.showSettings,
     this.drawer,
+    this.sidebar,
+    this.projectPane,
+    this.sessionTabs,
+    this.toggleSidebar,
+    this.scaffoldKey,
     this.aggregateTools = true,
     this.sessionStatusChanged,
     this.previewChanged,
@@ -188,6 +231,11 @@ class ConversationScreen extends StatefulWidget {
   final VoidCallback? switchSession;
   final VoidCallback? showSettings;
   final Widget? drawer;
+  final Widget? sidebar;
+  final Widget? projectPane;
+  final Widget? sessionTabs;
+  final VoidCallback? toggleSidebar;
+  final GlobalKey<ScaffoldState>? scaffoldKey;
   final bool aggregateTools;
   final ValueChanged<String?>? sessionStatusChanged;
   final ValueChanged<String>? previewChanged;
@@ -205,11 +253,12 @@ class ConversationScreen extends StatefulWidget {
 class _ConversationScreenState extends State<ConversationScreen>
     with WidgetsBindingObserver {
   late final _draft = TextEditingController(text: _submission.draft);
+  final _draftFocus = FocusNode();
   final _scroll = ScrollController(keepScrollOffset: false);
   final _toolUpdates = ValueNotifier(0);
   final _queueUpdates = ValueNotifier(0);
   final _trace = ExecutionTrace();
-  final _scaffold = GlobalKey<ScaffoldState>();
+  late final _scaffold = widget.scaffoldKey ?? GlobalKey<ScaffoldState>();
   late final Future<Uint8List> Function(String)? _loadProjectImage =
       widget.session.projectId == null ? null : _projectImage;
   RuntimeSummary? _runtimeSummary;
@@ -251,10 +300,12 @@ class _ConversationScreenState extends State<ConversationScreen>
   bool _online = false;
   bool _opened = false;
   bool _active = true;
-  bool _stopping = false;
+  bool get _stopping => _submission._stopping;
+  late int _stopReceipt;
   bool _cancelRequested = false;
   bool _canReadState = false;
   bool _composerFocused = false;
+  bool _nodeSupportsFork = false;
   int? _firstPromptRevision;
   RuntimePicker? _configureOnEntry;
   int _generation = 0;
@@ -274,7 +325,9 @@ class _ConversationScreenState extends State<ConversationScreen>
     _configureOnEntry = _submission._configureOnEntry;
     _submission._configureOnEntry = null;
     _draft.addListener(_draftUpdated);
+    _stopReceipt = _submission._stopReceipt;
     _submission.addListener(_submissionChanged);
+    _scheduleImageRecovery();
     _scroll.addListener(_updateLatestShortcut);
     unawaited(initializeReplyAutoRead());
     if (widget.node.keepsHistory) unawaited(_restoreSnapshot());
@@ -303,6 +356,15 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   void _submissionChanged() {
     if (!mounted) return;
+    if (_stopReceipt != _submission._stopReceipt) {
+      _stopReceipt = _submission._stopReceipt;
+      _queueUpdates.value++;
+      if (_transcript?.running != false) {
+        _cancelRequested = true;
+        _reportSessionStatus();
+      }
+    }
+    _scheduleImageRecovery();
     if (_draft.text != _submission.draft) {
       _draft.value = TextEditingValue(
         text: _submission.draft,
@@ -327,6 +389,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     _receiptTimer?.cancel();
     _cancelLive();
     _submission.removeListener(_submissionChanged);
+    _draftFocus.dispose();
     _draft.dispose();
     _scroll.dispose();
     _toolUpdates.dispose();
@@ -377,6 +440,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       _loading = true;
       _online = false;
       _access = null;
+      _nodeSupportsFork = false;
     });
     try {
       NodeException? openError;
@@ -432,8 +496,16 @@ class _ConversationScreenState extends State<ConversationScreen>
           _connectionError = workNodeErrorTranslation(openError);
         }
         _settledThrough(snapshot);
-        if (!projection.running) _cancelRequested = false;
+        if (!projection.running) {
+          _submission._settlements++;
+          _cancelRequested = false;
+        }
       });
+      if (widget.forkFromQuestion != null &&
+          _hasNativeHistory &&
+          access?.commands.contains('navigate') == true) {
+        unawaited(_readForkCapability(generation));
+      }
       _reportSessionStatus();
       _trace.replace(snapshot, messages: projection.messages);
       _toolUpdates.value++;
@@ -561,6 +633,7 @@ class _ConversationScreenState extends State<ConversationScreen>
         _runtimeStatus = projection.running ? 'running' : 'idle';
       }
       if (event.type == 'agent_settled') {
+        _submission._settlements++;
         _canReadState = true;
         _runtimeStatus = 'idle';
         _pendingResume = event.data['pendingResume'] == true;
@@ -683,6 +756,7 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   bool get _caughtUp => _online && (_transcript?.cursor ?? -1) >= _targetSeq;
   bool get _canSend =>
+      !_stopping &&
       !_submission._runtimeBlocksSend &&
       _caughtUp &&
       _canReadState &&
@@ -1013,13 +1087,61 @@ class _ConversationScreenState extends State<ConversationScreen>
     }
     final revision = _firstPromptRevision;
     _firstPromptRevision = null;
-    if (revision == _submission.draftRevision && _canSend) unawaited(_send());
+    if (revision != null && revision == _submission.draftRevision && _canSend) {
+      unawaited(_sendFirstPrompt(revision));
+    }
+  }
+
+  Future<void> _sendFirstPrompt(int revision) async {
+    final generation = _generation;
+    final submission = _submission;
+    final node = widget.node;
+    bool current() =>
+        _current(generation) &&
+        revision == submission.draftRevision &&
+        _canChangeRuntime;
+    submission._writingRuntimeChoice = true;
+    submission.refresh();
+    try {
+      final defaults = await RuntimeDefaults.load(node);
+      if (!_current(generation)) return;
+      if (!defaults.isEmpty) {
+        _runtimeRevision++;
+        final summary = await defaults.apply(
+          node,
+          _id,
+          _access?.commands ?? const {},
+          current,
+        );
+        if (!current()) return;
+        _runtimeSummary = summary;
+      }
+    } on Exception catch (error) {
+      submission._runtimeNotice = (
+        '未能确认默认模型或思考等级。草稿未发送，请核对会话设置后再发送。',
+        'Could not verify the default model or thinking level. Draft unsent. Check session settings before sending.',
+      );
+      if (_current(generation) &&
+          error is NodeException &&
+          error.authorizationLost) {
+        widget.authorizationLost();
+      }
+      return;
+    } finally {
+      submission._writingRuntimeChoice = false;
+      submission.refresh();
+    }
+    if (_current(generation) &&
+        revision == submission.draftRevision &&
+        _canSend) {
+      await _send();
+    }
   }
 
   Future<void> _send({bool continueRun = false}) async {
     final submission = _submission;
     if (!_canSend ||
-        (!submission.hasDraft && !continueRun) ||
+        (!submission._hasContent && !continueRun) ||
         submission._readingAttachments) {
       return;
     }
@@ -1072,7 +1194,6 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   bool get _canSendPriority =>
       _canSend &&
-      !_stopping &&
       !_cancelRequested &&
       _submission._priorityQueue.firstOrNull?.stage ==
           PriorityMessageStage.waiting;
@@ -1303,46 +1424,50 @@ class _ConversationScreenState extends State<ConversationScreen>
       _caughtUp &&
       _transcript?.running == true &&
       _access?.commands.contains('abort') == true &&
+      _runtimeStatus != 'stopping' &&
+      _runtimeStatus != 'cancelling' &&
       !_stopping &&
       !_cancelRequested;
 
   Future<void> _abort() async {
     if (!_canAbort) return;
-    final settled = _transcript?.settlementCount;
-    setState(() {
-      _stopping = true;
-      _actionError = null;
-    });
+    setState(() => _actionError = null);
     try {
-      if (_access?.commands.contains('get_queue') == true) {
-        final recovery = await widget.node.abortWithQueueRecovery(_id);
-        final restored = recovery.prependTo(_submission.draft);
-        _submission._reclaimedImages.addAll(
-          recovery.messages.expand((message) => message.images),
-        );
-        _submission.changeDraft(restored);
-        if (_submission._reclaimedImages.isNotEmpty) {
-          await _restoreReclaimedImages();
-        }
-        if (mounted) _queueUpdates.value++;
-      } else {
-        await widget.node.abort(_id);
-      }
-      if (mounted &&
-          _transcript?.running == true &&
-          _transcript?.settlementCount == settled) {
-        setState(() => _cancelRequested = true);
-        _reportSessionStatus();
-      }
+      await _submission.stopRun(
+        widget.node,
+        _id,
+        recoverQueue: _access?.commands.contains('get_queue') == true,
+      );
     } on NodeException catch (error) {
       _actionFailed(error);
       if (mounted && error.outcomeUnknown) unawaited(_sync());
-    } finally {
-      if (mounted) {
-        setState(() => _stopping = false);
-        _schedulePendingWork();
-      }
     }
+  }
+
+  // Attempt each batch once. Failed images remain available for manual retry.
+  ReclaimedQueueImage? _lastRecovery;
+  void _scheduleImageRecovery() {
+    final image = _submission._reclaimedImages.lastOrNull;
+    if (image == null) {
+      _lastRecovery = null;
+      return;
+    }
+    if (identical(image, _lastRecovery) ||
+        _submission._readingAttachments ||
+        _submission.sending) {
+      return;
+    }
+    scheduleMicrotask(() {
+      if (!mounted ||
+          _submission._readingAttachments ||
+          _submission.sending ||
+          identical(image, _lastRecovery) ||
+          image != _submission._reclaimedImages.lastOrNull) {
+        return;
+      }
+      _lastRecovery = image;
+      unawaited(_restoreReclaimedImages());
+    });
   }
 
   Future<void> _restoreReclaimedImages() async {
@@ -1788,6 +1913,128 @@ class _ConversationScreenState extends State<ConversationScreen>
     }
   }
 
+  Future<void> _readForkCapability(int generation) async {
+    try {
+      final actions = await widget.node.sessionManagementCapabilities();
+      if (_current(generation)) {
+        setState(() => _nodeSupportsFork = actions.contains('fork'));
+      }
+    } on NodeException {
+      // Optional node management actions require an advertised capability.
+    }
+  }
+
+  bool get _canForkQuestion =>
+      _nodeSupportsFork && _caughtUp && widget.forkFromQuestion != null;
+
+  Future<void> _branchFromTimeline(String entryId) async {
+    if (!_canForkQuestion) return;
+    try {
+      await widget.forkFromQuestion!(entryId);
+    } on QuestionHistoryForkCancelled {
+      return;
+    } on NodeException catch (error) {
+      _actionFailed(error);
+    } catch (_) {
+      if (!mounted) return;
+      setState(
+        () => _actionError = (
+          '无法从此提问创建分支。',
+          'Could not branch from this question.',
+        ),
+      );
+    }
+  }
+
+  void _quoteInComposer(String quote) {
+    if (!mounted || _submission.sending) return;
+    final draft = _draft.text;
+    _writeComposer(
+      draft.isEmpty || draft.endsWith('\n')
+          ? '$draft$quote'
+          : '$draft\n\n$quote',
+    );
+  }
+
+  Future<void> _restoreInComposer(ChatMessage message) async {
+    if (!mounted) return;
+    final submission = _submission;
+    final revision = submission.draftRevision;
+    try {
+      final restored = await message.restoreDraft();
+      if (!mounted ||
+          submission != _submission ||
+          revision != submission.draftRevision) {
+        return;
+      }
+      await _editInComposer(restored.text, attachments: restored.attachments);
+    } on FormatException catch (error) {
+      if (mounted && submission == _submission) {
+        setState(() => _actionError = _attachmentError(error));
+      }
+    }
+  }
+
+  Future<void> _editInComposer(
+    String text, {
+    List<DraftAttachment> attachments = const [],
+  }) async {
+    if (!mounted) return;
+    final submission = _submission;
+    if (submission._readingAttachments || submission.sending) return;
+    if (_draft.text.isNotEmpty || submission.hasDraft) {
+      final files = List.of(submission._attachments);
+      final images = List.of(submission._reclaimedImages);
+      final draftRevision = submission.draftRevision;
+      final replace = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(context.tr('替换当前草稿？', 'Replace the current draft?')),
+          content: Text(
+            context.tr(
+              '此消息将替换草稿文字并移除草稿附件。',
+              'This message will replace the draft text and remove its attachments.',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(context.tr('保留草稿', 'Keep draft')),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(context.tr('替换草稿', 'Replace draft')),
+            ),
+          ],
+        ),
+      );
+      if (replace != true ||
+          !mounted ||
+          submission != _submission ||
+          draftRevision != submission.draftRevision ||
+          !listEquals(files, submission._attachments) ||
+          !listEquals(images, submission._reclaimedImages) ||
+          submission._readingAttachments ||
+          submission.sending) {
+        return;
+      }
+      submission._attachments.clear();
+      submission._reclaimedImages.clear();
+    }
+    submission._attachments.addAll(attachments);
+    _writeComposer(text);
+  }
+
+  void _writeComposer(String text) {
+    _readingEntry?.remove();
+    _draft.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+    setState(() => _actionError = null);
+    _draftFocus.requestFocus();
+  }
+
   Future<void> _showQuestionHistory({
     ({String entryId, String leafId})? initialQuestion,
   }) => showQuestionHistory(
@@ -1800,7 +2047,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     messages: List.of(_transcript?.messages ?? const []),
     authorizationLost: widget.authorizationLost,
     openProjectLink: widget.openProjectLink,
-    forkFromQuestion: widget.forkFromQuestion,
+    forkFromQuestion: _canForkQuestion ? widget.forkFromQuestion : null,
   );
 
   bool get _canMutateQueue =>
@@ -2223,14 +2470,15 @@ class _ConversationScreenState extends State<ConversationScreen>
                       ].join('\n'),
                       value: percent(cachePercent),
                     ),
-                    metric(
-                      LucideIcons300.chartPie,
-                      usage.percent == null
-                          ? contextSize
-                          : '$contextSize (${percent(usage.percent)})',
-                      value: percent(usage.percent),
-                      onTap: _hasRuntime ? _showRuntime : null,
-                    ),
+                    if (WorkPreferences.of(context).showContextUsage)
+                      metric(
+                        LucideIcons300.chartPie,
+                        usage.percent == null
+                            ? contextSize
+                            : '$contextSize (${percent(usage.percent)})',
+                        value: percent(usage.percent),
+                        onTap: _hasRuntime ? _showRuntime : null,
+                      ),
                     if (_trace.latestRunDuration case final duration?)
                       metric(
                         LucideIcons300.timer,
@@ -2293,14 +2541,18 @@ class _ConversationScreenState extends State<ConversationScreen>
       overflow: TextOverflow.ellipsis,
     );
     final viewport = MediaQuery.sizeOf(context);
-    final width = viewport.width;
+    final width = viewport.width - MediaQuery.paddingOf(context).horizontal;
     final menuHeight =
         viewport.height -
         MediaQuery.viewPaddingOf(context).vertical -
         (theme.appBarTheme.toolbarHeight ?? kToolbarHeight) -
         16;
     final compactActions = width < 680 || scaler.scale(14) > 20;
-    final nodeInMenu = width < 460 && widget.drawer != null;
+    final toggle = widget.toggleSidebar;
+    final leadingCount =
+        1 + (widget.drawer == null ? 0 : 1) + (toggle == null ? 0 : 1);
+    final nodeInMenu = width < 460 && leadingCount > 1;
+    final narrow = width < 235 + leadingCount * 48;
     final sessionNodeLabel = context.tr(
       '会话节点 ${widget.node.origin.authority}',
       'Session node ${widget.node.origin.authority}',
@@ -2432,7 +2684,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       },
       drawer: _reading ? null : widget.drawer,
       appBar: AppBar(
-        leadingWidth: widget.drawer == null ? null : 96,
+        leadingWidth: _reading ? null : leadingCount * 48.0,
         automaticallyImplyLeading: false,
         leading: _reading
             ? null
@@ -2444,6 +2696,12 @@ class _ConversationScreenState extends State<ConversationScreen>
                       onPressed: () => _scaffold.currentState?.openDrawer(),
                       icon: const Icon(LucideIcons300.panelLeft, size: 20),
                     ),
+                  if (toggle != null)
+                    IconButton(
+                      tooltip: context.tr('切换会话侧栏', 'Toggle session sidebar'),
+                      onPressed: toggle,
+                      icon: const Icon(Icons.view_sidebar_outlined, size: 20),
+                    ),
                   IconButton(
                     tooltip: MaterialLocalizations.of(context)
                         .backButtonTooltip,
@@ -2453,7 +2711,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                 ],
               ),
         titleSpacing: _reading ? 16 : 0,
-        title: _reading || widget.switchSession == null
+        title: _reading || narrow || widget.switchSession == null
             ? title
             : Tooltip(
                 message: context.tr('切换会话', 'Switch sessions'),
@@ -2492,20 +2750,21 @@ class _ConversationScreenState extends State<ConversationScreen>
                     onPressed: _showSessionNode,
                     icon: const Icon(workNodeIcon, size: 19),
                   ),
-                SizedBox.square(
-                  dimension: 42,
-                  child: Tooltip(
-                    message: status,
-                    excludeFromSemantics: true,
-                    child: Semantics(
-                      liveRegion: true,
-                      label: status,
-                      child: statusIcon == null
-                          ? const WorkRunningDot()
-                          : Icon(statusIcon, size: 19),
+                if (!narrow)
+                  SizedBox.square(
+                    dimension: 42,
+                    child: Tooltip(
+                      message: status,
+                      excludeFromSemantics: true,
+                      child: Semantics(
+                        liveRegion: true,
+                        label: status,
+                        child: statusIcon == null
+                            ? const WorkRunningDot()
+                            : Icon(statusIcon, size: 19),
+                      ),
                     ),
                   ),
-                ),
                 if (!compactActions) ...[
                   if (hasTools)
                     IconButton(
@@ -2615,6 +2874,24 @@ class _ConversationScreenState extends State<ConversationScreen>
                           menuContext.tr('执行轨迹', 'Execution trace'),
                           _showTrace,
                         ),
+                      if (widget.aggregateTools && hasTools)
+                        for (final expand in [true, false])
+                          shortcut(
+                            expand ? Icons.unfold_more : Icons.unfold_less,
+                            expand
+                                ? menuContext.tr(
+                                    '展开全部工具过程',
+                                    'Expand all tool groups',
+                                  )
+                                : menuContext.tr(
+                                    '折叠全部工具过程',
+                                    'Collapse all tool groups',
+                                  ),
+                            () => setState(() {
+                              _submission._expandActivities = expand;
+                              _submission._activityOverrides.clear();
+                            }),
+                          ),
                       if (compactActions)
                         shortcut(
                           LucideIcons300.terminal,
@@ -2644,10 +2921,12 @@ class _ConversationScreenState extends State<ConversationScreen>
                 const SizedBox(width: 4),
               ],
       ),
-      body: SafeArea(
+      body: _sessionLayout(
         child: Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 760),
+            constraints: BoxConstraints(
+              maxWidth: WorkPreferences.of(context).messageWidth,
+            ),
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final tight = constraints.maxHeight < 180;
@@ -2752,6 +3031,27 @@ class _ConversationScreenState extends State<ConversationScreen>
     );
   }
 
+  Widget _sessionLayout({required Widget child}) => SafeArea(
+    child: Column(
+      children: [
+        if (!_reading && widget.sessionTabs != null) widget.sessionTabs!,
+        Expanded(
+          child: WorkSplitView(
+            projectPane: _reading ? null : widget.projectPane,
+            sidebar: _reading ? null : widget.sidebar,
+            child: ExternalAttachmentDrop(
+              enabled: !_reading && _canAddAttachments,
+              onDrop: (read) async {
+                await _loadAttachments(read);
+              },
+              child: child,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+
   Widget _timeline(
     Transcript? transcript,
     List<PendingDialog> dialogs, {
@@ -2820,6 +3120,16 @@ class _ConversationScreenState extends State<ConversationScreen>
         builder: (context) {
           final tile = ChatMessageTile(
             message: message,
+            onQuoteInComposer: _submission.sending ? null : _quoteInComposer,
+            onRestoreInComposer:
+                _submission.sending || _submission._readingAttachments
+                ? null
+                : _restoreInComposer,
+            onEditInComposer:
+                _submission.sending || _submission._readingAttachments
+                ? null
+                : _editInComposer,
+            onBranchFromQuestion: _canForkQuestion ? _branchFromTimeline : null,
             synthesizeReply: widget.node.synthesizeReply,
             openProjectLink: widget.openProjectLink,
             loadProjectImage: _loadProjectImage,
@@ -2875,7 +3185,8 @@ class _ConversationScreenState extends State<ConversationScreen>
           for (final row in group)
             ...row.previousTodoUpdates.followedBy([row.message]),
         ];
-        final open = _submission._activityOverrides[id] ?? false;
+        final open =
+            _submission._activityOverrides[id] ?? _submission._expandActivities;
         items.add((
           key: ValueKey(('activity', id)),
           builder: (_) => Builder(
@@ -3234,7 +3545,9 @@ class _ConversationScreenState extends State<ConversationScreen>
         ? (_canAbort ? _abort : null)
         : showContinue
         ? (_canContinue ? _continue : null)
-        : (_canSend && _submission.hasDraft && !_submission._readingAttachments
+        : (_canSend &&
+                  _submission._hasContent &&
+                  !_submission._readingAttachments
               ? _send
               : null);
     final primary = action != null && !showAbort;
@@ -3312,7 +3625,9 @@ class _ConversationScreenState extends State<ConversationScreen>
                         ? (availableHeight * 0.65 - 22).clamp(48.0, 112.0)
                         : double.infinity,
                   ),
-                  child: Focus(
+                  child: WorkComposerKeyboard(
+                    controller: _draft,
+                    onSend: !showAbort && !showContinue ? action : null,
                     onFocusChange: (focused) =>
                         setState(() => _composerFocused = focused),
                     child: Actions(
@@ -3321,6 +3636,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                       },
                       child: TextField(
                         controller: _draft,
+                        focusNode: _draftFocus,
                         contextMenuBuilder: _pasteMenu,
                         minLines: 1,
                         maxLines: availableHeight < 180 ? 1 : (compact ? 2 : 4),
