@@ -366,12 +366,8 @@ fn saved_secrets(raw: &Value, auth: &Value) -> Vec<String> {
         .chain(model_headers)
         .filter_map(Value::as_object)
     {
-        for (name, value) in headers {
-            if crate::provider_probe::credential_header_name(&name.to_ascii_lowercase())
-                && let Some(value) = value.as_str().filter(|s| !s.is_empty())
-            {
-                crate::provider_probe::collect_header_secrets(value, &mut secrets);
-            }
+        for value in headers.values().filter_map(Value::as_str) {
+            crate::provider_probe::collect_header_secrets(value, &mut secrets);
         }
     }
     // A write-only key containing a dollar sign or leading exclamation mark

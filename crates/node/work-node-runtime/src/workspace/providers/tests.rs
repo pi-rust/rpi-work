@@ -695,6 +695,56 @@ fn native_capabilities_round_trip_and_survive_older_upserts() {
 }
 
 #[test]
+fn custom_provider_and_model_headers_are_private_in_catalogs_and_capability_updates() {
+    let temp = tempdir();
+    let s = store(temp.path());
+    let mut definition = def();
+    let mut provider = serde_json::to_value(&definition).unwrap();
+    provider["headers"] = json!({"X-Tenant":"Basic tenant$$value", "X-Empty":""});
+    provider["models"][0]["headers"] = json!({"X-Region":"image"});
+    provider["models"][0]["supportedThinkingLevels"] = json!(["echo-tenant$value"]);
+    provider["models"][0]["input"] = json!(["text", "image"]);
+    let bytes = serde_json::to_vec(&json!({"providers":{&definition.id:provider}})).unwrap();
+    let path = s.root().unwrap().join("models.json");
+    std::fs::create_dir_all(s.root().unwrap()).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let catalog = catalog(&snapshot(&s).unwrap());
+    assert_eq!(catalog.providers[0].definition.as_ref(), Some(&definition));
+
+    for (levels, input) in [
+        (Some(vec!["echo-tenant$value".into()]), None),
+        (Some(vec!["echo-tenant$$value".into()]), None),
+        (None, Some(vec!["image".into()])),
+    ] {
+        definition.models[0].supported_thinking_levels = levels;
+        definition.models[0].input = input;
+        assert!(
+            change(
+                &s,
+                ProviderAction::Upsert {
+                    definition: definition.clone()
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+    definition.models[0].input = Some(vec!["text".into()]);
+    definition.models[0].supported_thinking_levels = Some(vec!["high".into()]);
+    let receipt = change(
+        &s,
+        ProviderAction::Upsert {
+            definition: definition.clone(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        receipt.catalog.providers[0].definition.as_ref(),
+        Some(&definition)
+    );
+}
+
+#[test]
 fn invalid_native_efforts_stay_private_and_invalid_updates_leave_the_file_intact() {
     let temp = tempdir();
     let s = store(temp.path());

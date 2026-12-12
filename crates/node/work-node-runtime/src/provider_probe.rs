@@ -25,7 +25,7 @@ pub async fn run(
     key: String,
     request: Request,
 ) -> Result<Output, String> {
-    run_with_headers(api, &base_url, &key, false, HeaderMap::new(), request).await
+    run_with_headers(api, &base_url, &key, false, &HeaderMap::new(), &[], request).await
 }
 
 pub(crate) async fn run_with_headers(
@@ -33,10 +33,17 @@ pub(crate) async fn run_with_headers(
     base_url: &str,
     key: &str,
     bearer: bool,
-    mut headers: HeaderMap,
+    configured_headers: &HeaderMap,
+    stored_secrets: &[String],
     request: Request,
 ) -> Result<Output, String> {
-    let mut secrets = Vec::new();
+    let mut secrets: Vec<_> = stored_secrets.iter().map(String::as_str).collect();
+    for value in configured_headers.values() {
+        if let Ok(value) = std::str::from_utf8(value.as_bytes()) {
+            collect_header_secrets(value, &mut secrets);
+        }
+    }
+    let mut headers = configured_headers.clone();
     if !key.is_empty() {
         secrets.push(key);
     }
@@ -52,14 +59,10 @@ pub(crate) async fn run_with_headers(
     headers
         .entry(ACCEPT)
         .or_insert(HeaderValue::from_static("application/json"));
-    for (name, value) in &headers {
-        if credential_header_name(name.as_str())
-            && let Ok(value) = value.to_str()
-            && !value.is_empty()
-        {
-            collect_header_secrets(value, &mut secrets);
-        }
-    }
+    let sent_key = !key.is_empty()
+        || configured_headers
+            .iter()
+            .any(|(name, value)| credential_header_name(name.as_str()) && !value.is_empty());
     let (suffix, body) = match &request {
         Request::Models | Request::ModelsWithCapabilities => ("models", None),
         Request::Test(model) => {
@@ -110,7 +113,7 @@ pub(crate) async fn run_with_headers(
             .await
             .map_err(|error| transport_error(&error))?;
     }
-    check_response(&response, &request, !secrets.is_empty())?;
+    check_response(&response, &request, sent_key)?;
     let value = read_response(response).await?;
     if !value["error"].is_null() {
         return Err(INVALID_RESPONSE.into());
@@ -246,19 +249,23 @@ async fn read_response(mut response: Response) -> Result<Value, String> {
     serde_json::from_slice(&bytes).map_err(|_| INVALID_RESPONSE.into())
 }
 
-pub(super) fn credential_header_name(name: &str) -> bool {
+fn credential_header_name(name: &str) -> bool {
     ["auth", "key", "token", "secret", "cookie"]
         .iter()
         .any(|part| name.contains(part))
 }
 
 pub(super) fn collect_header_secrets<'a>(value: &'a str, secrets: &mut Vec<&'a str>) {
+    let value = value.trim();
+    if value.is_empty() {
+        return;
+    }
     secrets.push(value);
-    if let Some((scheme, token)) = value.split_once(' ')
+    if let Some((scheme, token)) = value.split_once(char::is_whitespace)
         && (scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("basic"))
-        && !token.is_empty()
+        && !token.trim().is_empty()
     {
-        secrets.push(token);
+        secrets.push(token.trim());
     }
 }
 
@@ -341,16 +348,18 @@ fn declared_list(
 }
 
 fn discovered_model(id: &str, entry: &Value, secrets: &[&str]) -> DiscoveredProviderModel {
-    let token_limit = |key: &str| {
-        entry[key]
-            .as_u64()
-            .filter(|n| (1..=MAX_TOKEN_LIMIT).contains(n))
-    };
-    let context_window = token_limit("context_window");
-    let max_tokens = ["max_output_tokens", "max_completion_tokens", "max_tokens"]
-        .into_iter()
-        .find_map(token_limit)
-        .filter(|limit| context_window.is_none_or(|window| *limit <= window));
+    let token_limit = |value: &Value| value.as_u64().filter(|n| (1..=MAX_TOKEN_LIMIT).contains(n));
+    let context_window =
+        token_limit(&entry["context_window"]).or_else(|| token_limit(&entry["context_length"]));
+    let max_tokens = [
+        &entry["max_output_tokens"],
+        &entry["max_completion_tokens"],
+        &entry["max_tokens"],
+        &entry["top_provider"]["max_completion_tokens"],
+    ]
+    .into_iter()
+    .filter_map(token_limit)
+    .find(|limit| context_window.is_none_or(|window| *limit <= window));
     DiscoveredProviderModel {
         id: id.into(),
         reasoning: entry["reasoning"]
@@ -379,6 +388,14 @@ fn discovered_model(id: &str, entry: &Value, secrets: &[&str]) -> DiscoveredProv
         .or_else(|| {
             declared_list(
                 &entry["input_modalities"],
+                None,
+                CapabilityList::Input,
+                secrets,
+            )
+        })
+        .or_else(|| {
+            declared_list(
+                &entry["architecture"]["input_modalities"],
                 None,
                 CapabilityList::Input,
                 secrets,
@@ -654,6 +671,75 @@ mod tests {
                 ]})
             );
         });
+    }
+
+    #[test]
+    fn discovery_filters_configured_header_values_but_keeps_protocol_defaults() {
+        with_runtime(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let mut headers = HeaderMap::new();
+            headers.insert("x-tenant", HeaderValue::from_static("Basic private-tenant"));
+            headers.insert("x-feature", HeaderValue::from_static("image"));
+            headers.insert("x-region", HeaderValue::from_str("région").unwrap());
+            headers.insert("x-empty", HeaderValue::from_static(""));
+            let service = async {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (headers, _) = read_request(&mut stream).await;
+                assert!(headers.contains("x-tenant: Basic private-tenant"));
+                let body = json!({"data":[{"id":"model", "reasoning_levels":["echo-private-tenant", "région", "model-header", "2023-06-01", "application/json", "high"], "input_modalities":["text", "image"]}]});
+                stream
+                    .write_all(http_response("200 OK", "", &body.to_string()).as_bytes())
+                    .await
+                    .unwrap();
+            };
+            let stored = ["model-header".into()];
+            let (result, ()) = tokio::join!(
+                run_with_headers(
+                    ProviderApi::AnthropicMessages,
+                    &url,
+                    "",
+                    false,
+                    &headers,
+                    &stored,
+                    Request::ModelsWithCapabilities
+                ),
+                service
+            );
+            assert_eq!(
+                serde_json::to_value(result.unwrap()).unwrap(),
+                json!({"type":"modelsWithCapabilities", "value":[{"id":"model", "supportedThinkingLevels":["2023-06-01", "application/json", "high"], "input":["text"]}]})
+            );
+        });
+    }
+
+    #[test]
+    fn discovers_bounded_architecture_and_top_provider_fallbacks() {
+        let mut entry = json!({"architecture":{"input_modalities":["text","audio","image","text"]}, "context_length":8192, "top_provider":{"max_completion_tokens":2048}});
+        let fallback = discovered_model("m", &entry, &[]);
+        assert_eq!(fallback.input.unwrap(), ["text", "image"]);
+        assert_eq!(
+            (fallback.context_window, fallback.max_tokens),
+            (Some(8192), Some(2048))
+        );
+
+        entry["input_modalities"] = json!([]);
+        entry["context_window"] = json!(4096);
+        entry["max_tokens"] = json!(1024);
+        let primary = discovered_model("m", &entry, &[]);
+        assert_eq!(primary.input, Some(vec![]));
+        assert_eq!(
+            (primary.context_window, primary.max_tokens),
+            (Some(4096), Some(1024))
+        );
+
+        let invalid = discovered_model(
+            "m",
+            &json!({"architecture":{"input_modalities":["audio"]}, "context_length":8192,"top_provider":{"max_completion_tokens":8193}}),
+            &[],
+        );
+        assert_eq!(invalid.input, None);
+        assert_eq!(invalid.max_tokens, None);
     }
 
     #[test]

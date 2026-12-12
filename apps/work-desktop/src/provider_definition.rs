@@ -299,18 +299,6 @@ impl Draft {
         self.only_selected &= !self.selected.is_empty();
     }
 
-    fn stage_selected_models(&mut self) {
-        self.only_selected = false;
-        for id in std::mem::take(&mut self.selected) {
-            let discovered = &self.discovered[&id];
-            if let Some(model) = self.value.models.iter_mut().find(|model| model.id == id) {
-                *model = merged_model(discovered, Some(model));
-            } else {
-                self.value.models.push(merged_model(discovered, None));
-            }
-        }
-    }
-
     fn stage_model_inputs(&mut self, values: [String; 4]) {
         let mut error = None;
         for (field, value) in Field::MODEL.into_iter().zip(values) {
@@ -439,8 +427,16 @@ impl Draft {
         self.reset_probe();
     }
 
-    fn validate(&self) -> Result<(), &'static str> {
-        let definition = &self.value;
+    fn submission_definition(&self) -> Result<ProviderDefinition, &'static str> {
+        let mut definition = self.value.clone();
+        for id in &self.selected {
+            let discovered = &self.discovered[id];
+            if let Some(model) = definition.models.iter_mut().find(|model| &model.id == id) {
+                *model = merged_model(discovered, Some(model));
+            } else {
+                definition.models.push(merged_model(discovered, None));
+            }
+        }
         if definition.id.is_empty()
             || definition.id.len() > 96
             || matches!(definition.id.as_str(), "." | "..")
@@ -454,7 +450,7 @@ impl Draft {
         if !valid_text(&definition.name, 160) {
             return Err("服务商名称最多 160 字节，且不能包含控制字符。");
         }
-        if self.model_count() > MAX_MODELS {
+        if definition.models.len() > MAX_MODELS {
             return Err("每个服务商最多可配置 128 个模型。");
         }
         let url = &definition.base_url;
@@ -489,7 +485,19 @@ impl Draft {
         }) {
             return Err("最大输出 Token 不能超过上下文窗口。");
         }
-        Ok(())
+        if !self.model_capabilities {
+            if definition
+                .models
+                .iter()
+                .any(|m| m.input.is_some() || m.supported_thinking_levels.is_some())
+            {
+                return Err("请更新节点后再保存模型输入类型或思考等级。");
+            }
+            for model in &mut definition.models {
+                model.reasoning.get_or_insert(false);
+            }
+        }
+        Ok(definition)
     }
 }
 
@@ -996,27 +1004,14 @@ impl Shell {
         if draft.original.is_some() && !draft.changed() {
             return;
         }
-        draft.stage_selected_models();
-        if let Err(error) = draft.validate() {
-            draft.error = Some(error);
-            cx.notify();
-            return;
-        }
-        let mut definition = draft.value.clone();
-        if !draft.model_capabilities {
-            if definition
-                .models
-                .iter()
-                .any(|m| m.input.is_some() || m.supported_thinking_levels.is_some())
-            {
-                draft.error = Some("请更新节点后再保存模型输入类型或思考等级。");
+        let definition = match draft.submission_definition() {
+            Ok(definition) => definition,
+            Err(error) => {
+                draft.error = Some(error);
                 cx.notify();
                 return;
             }
-            for model in &mut definition.models {
-                model.reasoning.get_or_insert(false);
-            }
-        }
+        };
         let key = draft.key_to_save();
         let with_key = key.is_some();
         let action = if let Some(key) = key {
@@ -2257,12 +2252,12 @@ mod tests {
         assert_eq!(draft.value.id, "llama-cpp");
         assert_eq!(draft.value.name, "llama.cpp");
         assert!(!draft.changed());
-        assert!(draft.validate().is_err());
+        assert!(draft.submission_definition().is_err());
         draft
             .set(Field::Endpoint, "http://127.0.0.1:8080/v1".into())
             .unwrap();
         assert!(draft.changed());
-        assert!(draft.validate().is_ok());
+        assert!(draft.submission_definition().is_ok());
         assert!(draft.key_to_save().is_none());
         assert_eq!(draft.probe_route(true), Ok(ProbeRoute::Desktop));
         assert!(draft.probe_route(false).is_err());
@@ -2370,7 +2365,7 @@ mod tests {
         assert_eq!(draft.saved_models, MAX_MODELS - 1);
         assert_eq!(draft.removed_model.as_ref().unwrap().1.id, "model-0");
         assert!(draft.error.is_some());
-        assert!(draft.validate().is_ok());
+        assert!(draft.submission_definition().is_ok());
     }
 
     #[test]
@@ -2384,13 +2379,13 @@ mod tests {
             })
             .collect();
         let mut draft = Draft::new(Some(definition));
-        assert!(draft.validate().is_ok());
+        assert!(draft.submission_definition().is_ok());
 
         draft.value.models.push(ProviderModel {
             id: "overflow".into(),
             ..template
         });
-        assert!(draft.validate().is_err());
+        assert!(draft.submission_definition().is_err());
     }
 
     #[test]
@@ -2440,10 +2435,38 @@ mod tests {
         draft.replace_discovered(vec![discovered_id("fresh".into())]);
         assert!(draft.discovered.contains_key("other"));
         assert!(draft.changed());
-        draft.stage_selected_models();
-        assert_eq!(draft.value.models.last().unwrap().id, "other");
-        assert_eq!(draft.value.models.len(), 3);
-        assert!(draft.validate().is_ok());
+        let submitted = draft.submission_definition().unwrap();
+        assert_eq!(submitted.models.last().unwrap().id, "other");
+        assert_eq!(submitted.models.len(), 3);
+    }
+
+    #[test]
+    fn rejected_refresh_can_be_deselected_before_retrying_other_changes() {
+        let mut draft = Draft::new(Some(definition_with_models()));
+        draft.value.models[0].name = "Edited name".into();
+        let before = draft.value.clone();
+        draft.replace_discovered(vec![
+            DiscoveredProviderModel {
+                id: "first".into(),
+                context_window: Some(512), // Smaller than the existing output limit.
+                ..Default::default()
+            },
+            discovered_id("new".into()),
+        ]);
+        draft.toggle_matching_models("");
+        draft.only_selected = true;
+        assert_eq!(
+            draft.submission_definition().unwrap_err(),
+            "最大输出 Token 不能超过上下文窗口。"
+        );
+        assert_eq!(draft.value, before);
+        assert!(draft.only_selected);
+        assert_eq!(draft.discovery_matches(""), ["first", "new"]);
+
+        draft.toggle_discovered("first");
+        let submitted = draft.submission_definition().unwrap();
+        assert_eq!(&submitted.models[..2], before.models.as_slice());
+        assert_eq!(submitted.models[2].id, "new");
     }
 
     #[test]
@@ -2480,27 +2503,27 @@ mod tests {
         draft.toggle_discovered("route-First.v2");
         assert_eq!(draft.model_count(), 3);
         assert_eq!(draft.value, original);
-        draft.stage_selected_models();
+        let submitted = draft.submission_definition().unwrap();
         let expected = ProviderModel {
             reasoning: Some(false),
             context_window: Some(16384),
             ..original.models[0].clone()
         };
-        assert_eq!(draft.value.models[0], expected);
-        assert_eq!(draft.value.models[1], original.models[1]);
-        let added = &draft.value.models[2];
+        assert_eq!(submitted.models[0], expected);
+        assert_eq!(submitted.models[1], original.models[1]);
+        let added = &submitted.models[2];
         assert_eq!(added.id, "route-First.v2");
         assert_eq!(added.reasoning, None);
         assert_eq!(added.input.as_ref().unwrap(), &["text", "image"]);
         assert_eq!(added.supported_thinking_levels.as_ref().unwrap(), &levels);
-        assert_eq!(draft.value.models.len(), 3);
+        assert_eq!(submitted.models.len(), 3);
     }
 
     #[tokio::test]
     async fn unsaved_desktop_provider_imports_the_advertised_capabilities() {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut draft = Draft::new(None);
+        let mut draft = Draft::from_preset("llama-cpp");
         draft.value.base_url = format!("http://{}/v1", server.local_addr().unwrap());
         let levels = [
             "minimal",
@@ -2547,8 +2570,8 @@ mod tests {
         };
         draft.discovery_status(models);
         draft.toggle_discovered("provider/Model");
-        draft.stage_selected_models();
-        let model = &draft.value.models[0];
+        let submitted = draft.submission_definition().unwrap();
+        let model = &submitted.models[0];
         assert_eq!(model.supported_thinking_levels.as_ref().unwrap(), &levels);
         assert_eq!(model.input.as_ref().unwrap(), &["text", "image"]);
         assert_eq!(model.context_window, Some(272000));
@@ -2571,12 +2594,12 @@ mod tests {
             discovered_id("legacy-id".into()),
         ]);
         draft.toggle_matching_models("");
-        draft.stage_selected_models();
-        let first = &draft.value.models[0];
+        let submitted = draft.submission_definition().unwrap();
+        let first = &submitted.models[0];
         assert_eq!(first.reasoning, Some(true));
         assert_eq!(first.input, None);
         assert_eq!(first.supported_thinking_levels, None);
-        assert!(draft.has_model("legacy-id"));
+        assert!(submitted.models.iter().any(|model| model.id == "legacy-id"));
     }
 
     #[test]
@@ -2602,8 +2625,8 @@ mod tests {
         draft.replace_discovered(vec![update]);
         assert!(!draft.changed());
         draft.toggle_discovered("saved-0");
-        draft.stage_selected_models();
-        assert_eq!(draft.value.models[0].max_tokens, Some(2048));
+        let submitted = draft.submission_definition().unwrap();
+        assert_eq!(submitted.models[0].max_tokens, Some(2048));
         assert_eq!(draft.model_count(), MAX_MODELS);
     }
 
