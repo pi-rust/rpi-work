@@ -4666,9 +4666,6 @@ impl Shell {
                 ))
             })
         };
-        let status = ["failed", "cancelled", "unknown"]
-            .into_iter()
-            .find(|status| tools.iter().any(|tool| tool.status == *status));
         type ToolCategory = (fn(&str) -> bool, &'static str);
         let categories: [ToolCategory; 7] = [
             (
@@ -4694,6 +4691,14 @@ impl Shell {
                 counts[index] += 1;
             }
         }
+        let status =
+            if !open && counts[0] > 0 && tools.iter().all(|tool| tool.status == "completed") {
+                Some("completed")
+            } else {
+                ["failed", "cancelled", "unknown"]
+                    .into_iter()
+                    .find(|status| tools.iter().any(|tool| tool.status == *status))
+            };
         let mut ranked: Vec<_> = categories
             .iter()
             .zip(counts)
@@ -4895,23 +4900,6 @@ impl Shell {
             tool: Some(tool_key),
             message: None,
         };
-        let status_progress =
-            progress
-                .filter(|_| running)
-                .map(|progress| tool_progress::Progress {
-                    compact: true,
-                    ..progress
-                });
-        let status_items = self.plugin_tool_message_slot(
-            work_plugin_api::slots::TOOL_MESSAGE_STATUS,
-            progress_input,
-            status_progress,
-            vec![status_progress.map_or_else(
-                || self.tool_state_icon(status, animate).into_any_element(),
-                |progress| progress.render(self, Default::default()).into_any_element(),
-            )],
-            cx,
-        );
         let expandable = has_output
             || empty_result
             || result.diff.is_some()
@@ -4927,6 +4915,7 @@ impl Shell {
                 .truncate(),
             name.clone(),
         );
+        let mut detail_has_progress = false;
         let detail = (open && expandable).then(|| {
             use tool_result::Tab;
 
@@ -5013,6 +5002,7 @@ impl Shell {
                             .collect(),
                         cx,
                     );
+                    detail_has_progress = progress.is_some() && !progress_items.is_empty();
                     let show_empty = !has_output
                         && result.diff.is_none()
                         && progress_items.is_empty()
@@ -5230,6 +5220,26 @@ impl Shell {
                 .child(div().id("tool-detail-toolbar").child(toolbar))
                 .child(content)
         });
+        // Only the Result tab renders a meter. Keep progress visible on the other tabs.
+        let status_progress =
+            progress
+                .filter(|_| running && !detail_has_progress)
+                .map(|progress| tool_progress::Progress {
+                    compact: true,
+                    ..progress
+                });
+        let status_content = match status_progress {
+            Some(meter) => vec![meter.render(self, Default::default()).into_any_element()],
+            None if running && detail_has_progress => Vec::new(),
+            None => vec![self.tool_state_icon(status, animate).into_any_element()],
+        };
+        let status_items = self.plugin_tool_message_slot(
+            work_plugin_api::slots::TOOL_MESSAGE_STATUS,
+            progress_input,
+            status_progress,
+            status_content,
+            cx,
+        );
         div()
             .id(SharedString::from(key.to_owned()))
             .w_full()
@@ -5314,14 +5324,16 @@ impl Shell {
                         result.diff.as_ref().filter(|diff| diff.is_observed()),
                         |row, diff| row.child(self.tool_diff_counts(diff)),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap_1()
-                            .children(status_items),
-                    )
+                    .when(!status_items.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap_1()
+                                .children(status_items),
+                        )
+                    })
                     .when_some(elapsed, |row, elapsed| {
                         row.child(
                             self.text(elapsed, size - 2.0, palette.muted)
