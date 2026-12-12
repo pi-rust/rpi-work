@@ -46,7 +46,7 @@ impl LocalWorkspace {
                     ));
                 }
                 let raw = &current.models["providers"][&id];
-                let definition = project_definition(&id, raw)
+                let definition = project_definition(&id, raw, &current.auth[&id])
                     .ok_or_else(|| invalid("provider has no saved, supported definition"))?;
                 Ok(target(&current, raw, definition))
             })
