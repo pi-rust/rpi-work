@@ -1890,7 +1890,10 @@ impl Shell {
                 || self.login_code_change().is_some());
         let can_issue = !busy && panel.login_code_task.is_none();
         let app_login = panel.local.as_ref().and_then(|sharing| {
-            Some((sharing.app_url.as_str(), sharing.app_cert_sha256.as_deref()?))
+            Some((
+                sharing.app_url.as_str(),
+                sharing.app_cert_sha256.as_deref()?,
+            ))
         });
         div()
             .flex()
