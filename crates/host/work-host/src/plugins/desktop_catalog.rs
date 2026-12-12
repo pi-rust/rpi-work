@@ -81,10 +81,12 @@ struct PageMeta {
 }
 
 impl PortalPage {
+    #[must_use]
     pub fn page(&self) -> u32 {
         self.meta.page
     }
 
+    #[must_use]
     pub fn pages(&self) -> usize {
         self.meta.total.div_ceil(PAGE_SIZE)
     }
@@ -282,10 +284,10 @@ async fn portal_page(
         .append_pair("lang", lang)
         .append_pair("q", query);
     let bytes = download(client, url, MAX_INDEX_BYTES, "official plugin portal").await?;
-    parse_portal_page(&bytes, root, number)
+    parse_portal_page(&bytes, &root, number)
 }
 
-fn parse_portal_page(bytes: &[u8], root: Url, number: u32) -> Result<PortalPage, String> {
+fn parse_portal_page(bytes: &[u8], root: &Url, number: u32) -> Result<PortalPage, String> {
     let mut result: PortalPage =
         serde_json::from_slice(bytes).map_err(|_| "Invalid plugin portal page")?;
     if result.meta.page != number
@@ -431,14 +433,14 @@ mod tests {
             ],
             "meta": {"page":2,"per_page":24,"total":52}
         }).to_string();
-        let result = parse_portal_page(page.as_bytes(), root.clone(), 2).unwrap();
+        let result = parse_portal_page(page.as_bytes(), &root, 2).unwrap();
         assert_eq!((result.page(), result.pages()), (2, 3));
         assert_eq!(result.items.len(), 1);
         assert_eq!(
             result.items[0].page.as_ref().unwrap().as_str(),
             "https://example.com/plugin.html?name=job-scheduler"
         );
-        assert!(parse_portal_page(page.as_bytes(), root, 1).is_err());
+        assert!(parse_portal_page(page.as_bytes(), &root, 1).is_err());
     }
 
     #[tokio::test]

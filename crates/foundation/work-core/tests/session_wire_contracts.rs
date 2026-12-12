@@ -202,7 +202,7 @@ fn connection_end_and_settlement_remain_distinct() {
 }
 
 #[test]
-fn public_text_allowlist_and_image_tool_results_are_unchanged() {
+fn only_assistant_text_blocks_become_public_text() {
     let event = normalize_event(
         "message_end",
         &json!({"message":{
@@ -235,6 +235,10 @@ fn public_text_allowlist_and_image_tool_results_are_unchanged() {
             EventKind::Ignored
         );
     }
+}
+
+#[test]
+fn thinking_deltas_and_snapshots_keep_their_own_blocks() {
     // Reasoning streams as its own block so the UI can render it collapsed
     // instead of appending it to the assistant's public prose.
     assert_eq!(
@@ -276,6 +280,10 @@ fn public_text_allowlist_and_image_tool_results_are_unchanged() {
             failure: None,
         }
     );
+}
+
+#[test]
+fn tool_updates_and_results_preserve_image_content() {
     let result = json!({"content":[{"type":"image","data":"fixture","mimeType":"image/png"},{"type":"text","text":"caption"}]});
     let event = normalize_event(
         "tool_execution_update",

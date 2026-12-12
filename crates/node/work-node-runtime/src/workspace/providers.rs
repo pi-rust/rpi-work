@@ -710,6 +710,23 @@ fn save_default_model(
     })
 }
 
+fn model_is_selectable(
+    snapshot: &Snapshot,
+    available: &[ProviderModelRef],
+    provider: &str,
+    model: &str,
+) -> bool {
+    let saved = project_definition(
+        provider,
+        &snapshot.models["providers"][provider],
+        &snapshot.auth[provider],
+    );
+    saved.is_some_and(|def| def.models.iter().any(|m| m.id == model))
+        || available
+            .iter()
+            .any(|entry| entry.provider == provider && entry.id == model)
+}
+
 fn mutate(
     store: &Store,
     request: &ProviderMutation,
@@ -729,12 +746,7 @@ fn mutate(
     let mut auth = before.auth.clone();
     let (name, value) = match &request.action {
         ProviderAction::SetDefaultModel { id, model } => {
-            let saved = project_definition(id, &before.models["providers"][id], &auth[id]);
-            if !saved.is_some_and(|def| def.models.iter().any(|m| m.id == *model))
-                && !available
-                    .iter()
-                    .any(|entry| entry.provider == *id && entry.id == *model)
-            {
+            if !model_is_selectable(&before, available, id, model) {
                 return Err(invalid("select a model from the node's available models"));
             }
             save_default_model(store, id, model, Some(&before.revision))?;

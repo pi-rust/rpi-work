@@ -257,12 +257,11 @@ impl Shell {
         cx.spawn_in(window, async move |this, cx| {
             let result = read.await;
             let _ = cx.update(|window, cx| match result {
-                Ok((snapshot, node)) => {
+                Ok(runtime) => {
                     if let Some(previous) = this.upgrade() {
                         Self::finish_runtime(
                             previous,
-                            snapshot,
-                            node,
+                            runtime,
                             owner,
                             installed,
                             collaboration_open,
@@ -289,8 +288,7 @@ impl Shell {
 
     fn finish_runtime(
         previous: gpui::Entity<Shell>,
-        snapshot: Snapshot,
-        node: Node,
+        (snapshot, node): (Snapshot, Node),
         owner: Arc<DesktopSetup>,
         installed: Option<String>,
         collaboration_open: bool,
