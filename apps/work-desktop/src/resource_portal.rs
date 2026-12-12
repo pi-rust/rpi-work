@@ -1233,9 +1233,7 @@ impl Shell {
                         (NativeScope::Project, self.tr("所选项目", "Selected Project")),
                         (NativeScope::Global, self.tr("节点全局", "Node Global")),
                     ].map(|(scope, label)| {
-                        self.button(label, label)
-                            .tab_index(0)
-                            .when(form.scope == scope, |button| button.bg(palette.subtle))
+                        self.resource_segment(label, label, form.scope == scope)
                             .on_click(cx.listener(move |shell, _, _, cx| {
                                 if let Some(review) = &mut shell.resource_settings.portal.form {
                                     review.scope = scope;
@@ -1244,7 +1242,16 @@ impl Shell {
                                 }
                             }))
                     }));
-                body.children(self.resource_destination_with_scope(Some(scope_control), cx))
+                let returns_to_editor = self.resource_settings.browsing_for.as_ref().is_some_and(|origin| {
+                    target.as_ref().is_some_and(|t| origin.accepts_install(t.node,t.project))
+                });
+                let note = match (form.scope, returns_to_editor) {
+                    (NativeScope::Global, false) => self.tr("此节点的所有项目都可选用。安装后不会自动修改项目或会话配置。", "Available to all projects on this node. Installing leaves project and conversation settings unchanged."),
+                    (NativeScope::Global, true) => self.tr("此节点的所有项目都可选用。安装后回到原配置确认是否使用。", "Available to all projects on this node. Return to the original configuration to select it."),
+                    (NativeScope::Project, _) => self.tr("仅安装在所选项目中。已有会话的配置保持不变。", "Installed only in the selected project. Existing conversations keep their settings."),
+                };
+                body.children(self.resource_destination_with_scope(Some(scope_control),self.tr("目标项目","Target project"), cx))
+                    .child(self.text(note,13.,palette.muted))
             })
             .when(form.state != ReviewState::Ready, |body| {
                 body.children(self.portal_install_status(|target| target.matches(&form.entry), cx))
@@ -1742,6 +1749,39 @@ impl Shell {
                             shell.resume_resource_editor(origin.clone(), window, cx);
                             shell.resource_settings.suggested = choice.clone();
                         })),
+                );
+            }
+            if *feedback == InstallFeedback::Success
+                && target.origin.is_none()
+                && target.scope == NativeScope::Global
+                && target.node == self.navigation_node_key()
+                && self.resource_settings.browsing_for.is_none()
+            {
+                let name = target.entry.name.clone();
+                let kind = target.kind;
+                let node = target.node.clone();
+                actions = actions.child(
+                    self.button(
+                        ("view-global-install", index),
+                        self.tr("查看全局安装", "View global installation"),
+                    )
+                    .tab_index(0)
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        if shell.navigation_node_key() != node {
+                            return;
+                        }
+                        shell.resource_settings.downloads = false;
+                        shell.resource_settings.updates_only = false;
+                        shell.resource_tab = Some(match kind {
+                            NativeKind::Package => ResourceTab::Packages,
+                            NativeKind::Skill => ResourceTab::Skills,
+                            NativeKind::Extension => ResourceTab::Extensions,
+                        });
+                        shell.reload_resource_scope(true, cx);
+                        shell.set_portal_mode(false, cx);
+                        shell.resource_search.buffer.replace(None, &name);
+                        shell.focus_settings_title(window);
+                    })),
                 );
             }
             if *feedback == InstallFeedback::Failed
