@@ -1,14 +1,12 @@
 //! Shortcuts for the nodes shown in the project sidebar.
 
 use gpui::{
-    ClipboardItem, Context, Corner, Div, Entity, FocusHandle, PromptButton, PromptLevel, Task,
+    AnyElement, ClipboardItem, Context, Div, Entity, FocusHandle, PromptButton, PromptLevel, Task,
     Window, div, prelude::*,
 };
 use gpui_component::{
-    Sizable,
-    button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
-    menu::{DropdownMenu, PopupMenuItem},
+    menu::PopupMenuItem,
 };
 
 use super::{Shell, workbench::Workbench};
@@ -31,15 +29,18 @@ struct NameDialog {
 impl Shell {
     pub(super) fn sidebar_node_menu(
         &self,
+        row: Div,
         view: Entity<Self>,
         target: &Self,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
+        if target.node.is_none() {
+            return row.into_any_element();
+        }
         let local = target
             .node
             .as_ref()
             .is_some_and(crate::data::Node::is_local);
-        let connected = target.node.is_some();
         let owner = cx.weak_entity();
         let settings = [
             (
@@ -61,14 +62,11 @@ impl Shell {
         let rename = self.tr("编辑显示名称", "Edit Display Name");
         let reconnect = self.tr("重新连接", "Reconnect");
         let disconnect = self.tr("断开连接", "Disconnect");
-        Button::new(("node-actions", view.entity_id()))
-            .label("⋯")
-            .ghost()
-            .xsmall()
-            .compact()
-            .tooltip(self.tr("节点操作", "Node Actions"))
-            .tab_stop(self.navigation_keyboard_enabled())
-            .dropdown_menu_with_anchor(Corner::TopRight, move |mut menu, _, _| {
+        self.sidebar_row_menu(
+            row,
+            ("node-actions", view.entity_id()),
+            self.tr("节点操作", "Node Actions"),
+            move |mut menu, _, _| {
                 for (label, action) in settings.into_iter().chain(local.then_some((
                     sharing,
                     Self::open_local_sharing_settings as super::workbench_search::Execute,
@@ -81,23 +79,19 @@ impl Shell {
                 let target = view.clone();
                 menu = menu.separator().item(
                     PopupMenuItem::new(refresh)
-                        .disabled(!connected)
-                        .on_click(move |_, _, cx| {
-                            target.update(cx, Self::refresh_node_catalog);
-                        }),
+                        .on_click(move |_, _, cx| target.update(cx, Self::refresh_node_catalog)),
                 );
                 let target = view.clone();
-                menu =
-                    menu.item(PopupMenuItem::new(copy).disabled(!connected).on_click(
-                        move |_, _, cx| target.update(cx, Self::copy_sidebar_node_address),
-                    ));
+                menu = menu.item(PopupMenuItem::new(copy).on_click(move |_, _, cx| {
+                    target.update(cx, Self::copy_sidebar_node_address);
+                }));
                 let target = view.clone();
                 let source = owner.clone();
                 menu = menu.item(PopupMenuItem::new(rename).on_click(move |_, window, cx| {
                     let key = target.read(cx).navigation_node_key();
                     let _ = source.update(cx, |shell, cx| shell.edit_node_name(key, window, cx));
                 }));
-                if !local && connected {
+                if !local {
                     let target = view.clone();
                     let source = owner.clone();
                     menu = menu.item(PopupMenuItem::new(reconnect).on_click(
@@ -118,7 +112,9 @@ impl Shell {
                     ));
                 }
                 menu
-            })
+            },
+        )
+        .into_any_element()
     }
 
     pub(super) fn sidebar_node_reconnect(

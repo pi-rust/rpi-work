@@ -104,10 +104,33 @@ pub(super) struct Panel {
     compaction_read: Option<(Task<()>, AbortRead)>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum UsageSource {
     Runtime,
     SessionMessages,
     LoadedMessages,
+    LastRequest,
+}
+
+fn reconcile_usage(
+    mut reported: Metrics,
+    messages: &Metrics,
+    complete: bool,
+) -> (Metrics, UsageSource) {
+    let undercounts_output = reported
+        .output
+        .zip(messages.output)
+        .is_some_and(|(reported, loaded)| reported < loaded);
+    if undercounts_output || reported.undercounts(messages) {
+        let source = if complete {
+            UsageSource::SessionMessages
+        } else {
+            UsageSource::LoadedMessages
+        };
+        return (messages.clone(), source);
+    }
+    reported.fill_matching_message_totals(messages);
+    (reported, UsageSource::Runtime)
 }
 
 impl Panel {
@@ -307,20 +330,28 @@ impl Shell {
         )
     }
 
-    pub(super) fn composer_usage(&self) -> (Usage, Metrics, FooterUsageSource) {
-        let (context, runtime) = self.runtime_usage();
-        let history = if self.session.is_some() && self.session == self.transcript_session {
-            self.transcript_history.as_slice()
-        } else {
-            &[]
-        };
-        let (metrics, source) = runtime.for_footer(history);
+    pub(super) fn composer_usage(&self) -> (Usage, Metrics, UsageSource) {
+        let (context, metrics, source) = self.session_usage_details();
+        if !metrics.has_token_usage()
+            && self.session.is_some()
+            && self.session == self.transcript_session
+        {
+            let (metrics, fallback) = metrics.for_footer(&self.transcript_history);
+            let source = match fallback {
+                FooterUsageSource::Session => source,
+                FooterUsageSource::LastRequest => UsageSource::LastRequest,
+            };
+            return (context, metrics, source);
+        }
         (context, metrics, source)
     }
 
     fn session_usage_details(&self) -> (Usage, Metrics, UsageSource) {
-        let (context, mut reported) = self.runtime_usage();
-        if let Some(frame) = self.frame.as_ref() {
+        let (context, reported) = self.runtime_usage();
+        if let Some(frame) = self.frame.as_ref()
+            && self.session.is_some()
+            && self.session == self.transcript_session
+        {
             let earlier_loaded = self
                 .transcript_history
                 .len()
@@ -342,16 +373,8 @@ impl Shell {
             } else {
                 messages.extend(&self.transcript_history);
             }
-            let messages = messages.into_metrics();
-            if reported.undercounts(&messages) {
-                let source = if complete {
-                    UsageSource::SessionMessages
-                } else {
-                    UsageSource::LoadedMessages
-                };
-                return (context, messages, source);
-            }
-            reported.fill_matching_message_totals(&messages);
+            let (metrics, source) = reconcile_usage(reported, &messages.into_metrics(), complete);
+            return (context, metrics, source);
         }
         (context, reported, UsageSource::Runtime)
     }
@@ -738,6 +761,7 @@ impl Shell {
                                         .child(self.text(
                                             match source {
                                                 UsageSource::Runtime => "会话累计",
+                                                UsageSource::LastRequest => "最近一次有用量的请求",
                                                 UsageSource::SessionMessages => "按会话消息统计",
                                                 UsageSource::LoadedMessages => {
                                                     "已加载消息的部分统计"
@@ -930,6 +954,34 @@ mod tests {
         assert_eq!(usage_anchor(&frame), Some("oldest-loaded"));
         frame.message_page.has_more = false;
         assert_eq!(usage_anchor(&frame), None);
+    }
+
+    #[test]
+    fn cumulative_usage_does_not_drop_earlier_outputs() {
+        use serde_json::json;
+
+        let mut history = MessageUsage::default();
+        history.extend(&[
+            json!({"role":"assistant", "usage":{"input":1000,"output":2000,"cacheRead":0,"cacheWrite":0}}),
+            json!({"role":"assistant", "usage":{"input":12,"output":379,"cacheRead":209000,"cacheWrite":0}}),
+        ]);
+        let messages = history.into_metrics();
+        let last_request =
+            Metrics::session(Some(&json!({"inputTokens":209012,"outputTokens":379})));
+        for (reported, complete, source) in [
+            (Metrics::default(), true, UsageSource::SessionMessages),
+            (last_request.clone(), false, UsageSource::LoadedMessages),
+            (last_request, true, UsageSource::SessionMessages),
+        ] {
+            let (usage, actual_source) = reconcile_usage(reported, &messages, complete);
+            assert_eq!(usage.output, Some(2379.0));
+            assert_eq!(actual_source, source);
+        }
+        let reported = Metrics::session(Some(&json!({"inputTokens":400000,"outputTokens":3000})));
+        assert_eq!(
+            reconcile_usage(reported.clone(), &messages, false),
+            (reported, UsageSource::Runtime)
+        );
     }
 
     #[test]

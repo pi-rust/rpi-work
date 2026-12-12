@@ -10,9 +10,14 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity,
+    AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Corner, Div, ElementId, Entity,
     FocusHandle, FontWeight, IntoElement, MouseButton, Pixels, Point, Render, ScrollHandle,
     SharedString, Size, Stateful, Task, Window, anchored, div, point, prelude::*, px, size,
+};
+use gpui_component::{
+    Sizable,
+    button::{Button, ButtonVariants},
+    menu::{ContextMenu, ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
 };
 use serde_json::{Value, json};
 use work_core::api::SessionActivity;
@@ -413,6 +418,35 @@ impl Shell {
         tooltip(element, label, self.palette)
     }
 
+    pub(super) fn sidebar_row_menu<E: ParentElement + Styled + IntoElement + 'static>(
+        &self,
+        row: E,
+        id: impl Into<ElementId>,
+        label: &'static str,
+        build_menu: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu
+        + Clone
+        + 'static,
+    ) -> ContextMenu<E> {
+        let enabled = self.navigation_keyboard_enabled();
+        row.child(
+            Button::new(id)
+                .label("⋯")
+                .ghost()
+                .xsmall()
+                .compact()
+                .tooltip(label)
+                .tab_stop(enabled)
+                .dropdown_menu_with_anchor(Corner::TopRight, build_menu.clone()),
+        )
+        .context_menu(move |menu, window, cx| {
+            if enabled {
+                build_menu(menu, window, cx)
+            } else {
+                menu
+            }
+        })
+    }
+
     pub(super) fn navigation_keyboard_enabled(&self) -> bool {
         self.changelog.is_none()
             && !self.runtime_dialog_open()
@@ -772,16 +806,15 @@ impl Shell {
                                 .when(!available, |button| button.opacity(0.5).cursor_default()),
                             )
                         });
-                let row = row
-                    .when(
-                        self.node.as_ref().is_some_and(|node| !node.is_local())
-                            && !self.remote_online(),
-                        |row| row.child(self.sidebar_node_reconnect(cx.entity(), cx)),
-                    )
-                    .when(self.node.is_some(), |row| {
-                        row.child(self.sidebar_node_menu(cx.entity(), self, cx))
-                    });
-                rows.push(("node-heading".into(), row.into_any_element()));
+                let row = row.when(
+                    self.node.as_ref().is_some_and(|node| !node.is_local())
+                        && !self.remote_online(),
+                    |row| row.child(self.sidebar_node_reconnect(cx.entity(), cx)),
+                );
+                rows.push((
+                    "node-heading".into(),
+                    self.sidebar_node_menu(row, cx.entity(), self, cx),
+                ));
             }
             if tree_open {
                 let depth = if navigation.layout == Layout::Projects {
@@ -813,28 +846,27 @@ impl Shell {
             && (navigation.layout == Layout::Merged || show_projects)
             && self.node.is_some()
         {
+            let row = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .pl(tree_inset(1))
+                .child(self.navigation_node_icon(13.0))
+                .child(
+                    self.text(self.navigation_node_label(), 12.0, palette.text)
+                        .flex_1()
+                        .truncate(),
+                )
+                .when(
+                    self.node.as_ref().is_some_and(|node| !node.is_local())
+                        && !self.remote_online(),
+                    |row| row.child(self.sidebar_node_reconnect(cx.entity(), cx)),
+                );
             rows.insert(
                 1,
                 (
                     "current-node-actions".into(),
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .pl(tree_inset(1))
-                        .child(self.navigation_node_icon(13.0))
-                        .child(
-                            self.text(self.navigation_node_label(), 12.0, palette.text)
-                                .flex_1()
-                                .truncate(),
-                        )
-                        .when(
-                            self.node.as_ref().is_some_and(|node| !node.is_local())
-                                && !self.remote_online(),
-                            |row| row.child(self.sidebar_node_reconnect(cx.entity(), cx)),
-                        )
-                        .child(self.sidebar_node_menu(cx.entity(), self, cx))
-                        .into_any_element(),
+                    self.sidebar_node_menu(row, cx.entity(), self, cx),
                 ),
             );
         }
@@ -897,11 +929,7 @@ impl Shell {
                         },
                     );
                     let selected = row.inactive.is_none() && shortcut_selection == Some(row.index);
-                    (
-                        id,
-                        self.session_row(row, 1, false, selected, cx)
-                            .into_any_element(),
-                    )
+                    (id, self.session_row(row, 1, false, selected, cx))
                 }));
             }
         }
@@ -980,61 +1008,37 @@ impl Shell {
                         }
                     }
                 }));
-            let row = div()
-                .flex()
-                .items_center()
-                .child(button)
-                .when(grouped, |row| {
+            let row = div().flex().items_center().child(button).when(
+                target.node.is_some() && !target.local_node_unavailable(),
+                |row| {
                     let view = view.clone();
                     row.child(
                         self.navigation_tooltip(
                             self.navigation_control(
-                                self.icon_button("switch-inactive-node", "arrow-right", 28.0),
+                                self.icon_button("inactive-node-add-project", "plus", 28.0),
                                 true,
                             ),
-                            self.tr("切换到此节点", "Switch to This Node"),
+                            self.tr("在此节点添加项目", "Add Project to This Node"),
                         )
                         .on_click(cx.listener(move |_, _, window, cx| {
-                            Workbench::switch_to(view.clone(), window, cx, |_, _, _| {});
+                            Workbench::switch_to(
+                                view.clone(),
+                                window,
+                                cx,
+                                Shell::open_project_form_on_current_node,
+                            );
                         })),
                     )
-                })
-                .when(
-                    target.node.is_some() && !target.local_node_unavailable(),
-                    |row| {
-                        let view = view.clone();
-                        row.child(
-                            self.navigation_tooltip(
-                                self.navigation_control(
-                                    self.icon_button("inactive-node-add-project", "plus", 28.0),
-                                    true,
-                                ),
-                                self.tr("在此节点添加项目", "Add Project to This Node"),
-                            )
-                            .on_click(cx.listener(
-                                move |_, _, window, cx| {
-                                    Workbench::switch_to(
-                                        view.clone(),
-                                        window,
-                                        cx,
-                                        Shell::open_project_form_on_current_node,
-                                    );
-                                },
-                            )),
-                        )
-                    },
-                );
+                },
+            );
+            let row = row.when(
+                target.node.as_ref().is_some_and(|node| !node.is_local())
+                    && !target.remote_online(),
+                |row| row.child(self.sidebar_node_reconnect(view.clone(), cx)),
+            );
             rows.push((
                 ("inactive-node", view.entity_id()).into(),
-                row.when(
-                    target.node.as_ref().is_some_and(|node| !node.is_local())
-                        && !target.remote_online(),
-                    |row| row.child(self.sidebar_node_reconnect(view.clone(), cx)),
-                )
-                .when(target.node.is_some(), |row| {
-                    row.child(self.sidebar_node_menu(view.clone(), target, cx))
-                })
-                .into_any_element(),
+                self.sidebar_node_menu(row, view.clone(), target, cx),
             ));
         }
         if layout == Layout::Merged || (grouped && !open) {
@@ -1105,39 +1109,48 @@ impl Shell {
                         cx.notify();
                     }
                 }));
-            let open_project = self
-                .navigation_tooltip(
-                    self.navigation_control(
-                        self.icon_button("open-inactive-project", "arrow-right", 24.0),
-                        true,
-                    ),
-                    self.tr("打开此项目", "Open This Project"),
-                )
-                .on_click(cx.listener({
+            let open_label = self.tr("打开此项目", "Open This Project");
+            let row = div()
+                .flex()
+                .items_center()
+                .child(self.navigation_tooltip(button, format!("{} · {status}", project.name)));
+            let row = self.sidebar_row_menu(
+                row,
+                ("inactive-project-actions", index),
+                self.tr("项目操作", "Project Actions"),
+                {
                     let view = view.clone();
-                    move |_, _, window, cx| {
-                        Workbench::switch_to(view.clone(), window, cx, move |shell, window, cx| {
-                            if shell.snapshot.projects[index].removed {
-                                return;
-                            }
-                            if shell.project == Some(index) {
-                                shell.reveal_project_navigation(index);
-                                cx.notify();
-                            } else {
-                                shell.open_project_welcome(index, window, cx);
-                            }
-                        });
+                    let id = project.id.clone();
+                    move |menu, _, _| {
+                        let view = view.clone();
+                        let id = id.clone();
+                        menu.item(
+                            PopupMenuItem::new(open_label).on_click(move |_, window, cx| {
+                                let id = id.clone();
+                                Workbench::switch_to(
+                                    view.clone(),
+                                    window,
+                                    cx,
+                                    move |shell, window, cx| {
+                                        if !shell.snapshot.projects.get(index).is_some_and(
+                                            |project| project.id == id && !project.removed,
+                                        ) {
+                                            return;
+                                        }
+                                        if shell.project == Some(index) {
+                                            shell.reveal_project_navigation(index);
+                                            cx.notify();
+                                        } else {
+                                            shell.open_project_welcome(index, window, cx);
+                                        }
+                                    },
+                                );
+                            }),
+                        )
                     }
-                }));
-            rows.push((
-                row_id.into(),
-                div()
-                    .flex()
-                    .items_center()
-                    .child(self.navigation_tooltip(button, format!("{} · {status}", project.name)))
-                    .child(open_project)
-                    .into_any_element(),
-            ));
+                },
+            );
+            rows.push((row_id.into(), row.into_any_element()));
             if opened {
                 let mut sessions = by_project.remove(project.id.as_str()).unwrap_or_default();
                 sessions.sort_by_key(|(_, session)| Reverse(navigation.order.timestamp(session)));
@@ -1200,8 +1213,7 @@ impl Shell {
             hidden += usize::from(!visible);
             if visible || show_all {
                 let row = if let Some(view) = view {
-                    let actions = self.inactive_session_actions(view.clone(), index, cx);
-                    let view = view.clone();
+                    let target_view = view.clone();
                     let title = target.session_title(session);
                     let palette = self.palette;
                     let unread = target.session_shows_unread_dot(session);
@@ -1227,7 +1239,7 @@ impl Shell {
                             )
                             .on_click(cx.listener(move |_, _, window, cx| {
                                 Workbench::switch_to(
-                                    view.clone(),
+                                    target_view.clone(),
                                     window,
                                     cx,
                                     move |shell, window, cx| {
@@ -1250,7 +1262,7 @@ impl Shell {
                             title.to_owned()
                         },
                     );
-                    div()
+                    let row = div()
                         .group(super::session_menu::INACTIVE_SESSION_GROUP)
                         .flex()
                         .items_center()
@@ -1271,8 +1283,8 @@ impl Shell {
                                 )
                                 .flex_none(),
                             )
-                        })
-                        .child(actions)
+                        });
+                    self.inactive_session_actions(row, view.clone(), index, cx)
                         .when(unread, |row| row.child(self.session_unread_dot()))
                         .into_any_element()
                 } else {
@@ -1287,7 +1299,6 @@ impl Shell {
                         selected == Some(index),
                         cx,
                     )
-                    .into_any_element()
                 };
                 rows.push((row_id("project-session-row", index), row));
             }

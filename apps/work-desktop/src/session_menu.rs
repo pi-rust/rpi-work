@@ -1,15 +1,11 @@
 //! Context actions for sidebar conversations.
 
 use gpui::{
-    ClipboardItem, Context, Corner, Entity, FocusHandle, Pixels, Point, Window, anchored, div,
-    point, prelude::*, px,
+    ClipboardItem, Context, Entity, FocusHandle, Pixels, Point, Window, anchored, div, point,
+    prelude::*, px,
 };
 
-use gpui_component::{
-    Sizable,
-    button::{Button, ButtonVariants},
-    menu::{DropdownMenu, PopupMenuItem},
-};
+use gpui_component::menu::{ContextMenu, PopupMenuItem};
 use work_core::api::SessionActivity;
 
 use super::{Shell, workbench::Workbench};
@@ -394,12 +390,13 @@ impl Shell {
         }
     }
 
-    pub(super) fn inactive_session_actions(
+    pub(super) fn inactive_session_actions<E: ParentElement + Styled + IntoElement + 'static>(
         &self,
+        row: E,
         view: Entity<Self>,
         index: usize,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
+    ) -> ContextMenu<E> {
         let source = cx.weak_entity();
         let target = view.read(cx);
         let session = &target.snapshot.sessions[index];
@@ -411,10 +408,8 @@ impl Shell {
         let can_pin = target.quick_session_edit_available(index, false);
         let pin_view = view.clone();
         let pin_id = id.clone();
-        div()
-            .flex()
-            .items_center()
-            .child(
+        let row =
+            row.child(
                 self.navigation_tooltip(
                     self.navigation_control(
                         self.icon_button("inactive-session-pin", "pin", 24.0),
@@ -441,77 +436,64 @@ impl Shell {
                     .focus(|style| style.opacity(1.0)),
                     pin_label,
                 ),
-            )
-            .child(
-                Button::new(("inactive-session-actions", index))
-                    .label("⋯")
-                    .ghost()
-                    .xsmall()
-                    .compact()
-                    .tab_stop(self.navigation_keyboard_enabled())
-                    .tooltip(tooltip)
-                    .dropdown_menu_with_anchor(Corner::TopRight, move |mut menu, _, cx| {
-                        let target = view.read(cx);
-                        let Some(session) = target
-                            .snapshot
-                            .sessions
-                            .get(index)
-                            .filter(|session| session.id == id && session.visible())
-                        else {
-                            return menu;
-                        };
-                        for action in Action::ITEMS
-                            .into_iter()
-                            .filter(|action| target.session_action_visible(index, *action))
-                        {
-                            let label = action
-                                .appearance(
-                                    session.pinned,
-                                    target.session_is_unread(session),
-                                    locale,
-                                )
-                                .1;
-                            let target_view = view.clone();
-                            let source = source.clone();
-                            let id = id.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(label)
-                                    .disabled(!target.session_menu_enabled(index, action))
-                                    .on_click(move |_, window, cx| {
-                                        let anchor = window.mouse_position();
-                                        if matches!(
-                                            action,
-                                            Action::Pin | Action::Unread | Action::CopyId
-                                        ) {
-                                            target_view.update(cx, |shell, cx| {
-                                                shell.run_sidebar_session_action(
-                                                    index, &id, action, anchor, window, cx,
-                                                )
-                                            });
-                                        } else {
-                                            if let Some(source) = source.upgrade() {
-                                                source.update(cx, |shell, _| {
-                                                    shell.dismiss_drawer(window)
-                                                });
-                                            }
-                                            let id = id.clone();
-                                            Workbench::switch_to(
-                                                target_view.clone(),
-                                                window,
-                                                cx,
-                                                move |shell, window, cx| {
-                                                    shell.run_sidebar_session_action(
-                                                        index, &id, action, anchor, window, cx,
-                                                    );
-                                                },
+            );
+        self.sidebar_row_menu(
+            row,
+            ("inactive-session-actions", index),
+            tooltip,
+            move |mut menu, _, cx| {
+                let target = view.read(cx);
+                let Some(session) = target
+                    .snapshot
+                    .sessions
+                    .get(index)
+                    .filter(|session| session.id == id && session.visible())
+                else {
+                    return menu;
+                };
+                for action in Action::ITEMS
+                    .into_iter()
+                    .filter(|action| target.session_action_visible(index, *action))
+                {
+                    let label = action
+                        .appearance(session.pinned, target.session_is_unread(session), locale)
+                        .1;
+                    let target_view = view.clone();
+                    let source = source.clone();
+                    let id = id.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .disabled(!target.session_menu_enabled(index, action))
+                            .on_click(move |_, window, cx| {
+                                let anchor = window.mouse_position();
+                                if matches!(action, Action::Pin | Action::Unread | Action::CopyId) {
+                                    target_view.update(cx, |shell, cx| {
+                                        shell.run_sidebar_session_action(
+                                            index, &id, action, anchor, window, cx,
+                                        )
+                                    });
+                                } else {
+                                    if let Some(source) = source.upgrade() {
+                                        source.update(cx, |shell, _| shell.dismiss_drawer(window));
+                                    }
+                                    let id = id.clone();
+                                    Workbench::switch_to(
+                                        target_view.clone(),
+                                        window,
+                                        cx,
+                                        move |shell, window, cx| {
+                                            shell.run_sidebar_session_action(
+                                                index, &id, action, anchor, window, cx,
                                             );
-                                        }
-                                    }),
-                            );
-                        }
-                        menu
-                    }),
-            )
+                                        },
+                                    );
+                                }
+                            }),
+                    );
+                }
+                menu
+            },
+        )
     }
 
     pub(super) fn session_menu_overlay(&self, cx: &Context<Self>) -> Option<gpui::Anchored> {

@@ -142,7 +142,7 @@ use work_viewmodel::conversation::transcript_view::{
     self, ActivityItem, ContentRef, Part, ToolView,
 };
 use work_viewmodel::conversation::{markdown, tool_display};
-use work_viewmodel::observability::metrics::{FooterUsageSource, grouped, percent, tokens};
+use work_viewmodel::observability::metrics::{grouped, percent, tokens};
 use work_viewmodel::session_controls::{
     PendingRequests, SessionControls, SessionObservation, UNSETTLED_REASON, controls,
 };
@@ -2149,7 +2149,7 @@ impl Shell {
         nested: bool,
         selected: bool,
         cx: &Context<Self>,
-    ) -> gpui::Stateful<Div> {
+    ) -> AnyElement {
         let navigation::SessionRow {
             index,
             session,
@@ -2265,7 +2265,7 @@ impl Shell {
                     }
                 }
             }));
-        div()
+        let row = div()
             .id((
                 if nested {
                     "project-session-controls"
@@ -2377,12 +2377,20 @@ impl Shell {
                         )
                     },
                 )
-            })
-            .when_some(inactive, |row, view| {
-                row.group(session_menu::INACTIVE_SESSION_GROUP)
-                    .child(self.inactive_session_actions(view.clone(), index, cx))
-            })
+            });
+        if let Some(view) = inactive {
+            self.inactive_session_actions(
+                row.group(session_menu::INACTIVE_SESSION_GROUP),
+                view.clone(),
+                index,
+                cx,
+            )
             .when(unread, |row| row.child(self.session_unread_dot()))
+            .into_any_element()
+        } else {
+            row.when(unread, |row| row.child(self.session_unread_dot()))
+                .into_any_element()
+        }
     }
 
     fn session_row_action(
@@ -5337,20 +5345,20 @@ impl Shell {
     ) -> Div {
         let palette = self.palette;
         let (context, metrics, source) = self.composer_usage();
-        let (input, output, hit, scope) = match source {
-            FooterUsageSource::Session => (
-                self.tr("输入", "Input"),
-                self.tr("输出", "Output"),
-                self.tr("缓存命中", "Cache hit"),
-                self.tr("会话累计", "Session total"),
+        let scope = match source {
+            session_context::UsageSource::Runtime
+            | session_context::UsageSource::SessionMessages => self.tr("会话累计", "Session total"),
+            session_context::UsageSource::LoadedMessages => self.tr(
+                "已加载消息的部分统计",
+                "Partial totals from loaded messages",
             ),
-            FooterUsageSource::LastRequest => (
-                self.tr("上次输入", "Last input"),
-                self.tr("上次输出", "Last output"),
-                self.tr("上次命中", "Last cache hit"),
-                self.tr("最近一次有用量的请求", "Last request reporting usage"),
-            ),
+            session_context::UsageSource::LastRequest => {
+                self.tr("最近一次有用量的请求", "Last request reporting usage")
+            }
         };
+        let input = self.tr("输入", "Input");
+        let output = self.tr("输出", "Output");
+        let hit = self.tr("缓存命中", "Cache hit");
         let save_error = self.tr("无法保存本机草稿。", "Could not save the local draft.");
         let status = status.or_else(|| draft_save_failed.then_some((save_error, save_error)));
         div()
