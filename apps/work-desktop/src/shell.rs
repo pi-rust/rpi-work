@@ -556,6 +556,7 @@ pub struct Shell {
     selecting_attachments: HashSet<DraftKey>,
     focus: FocusHandle,
     input_layout: Option<editor::Layout>,
+    input_caret: Option<editor::CaretBlink>,
     input_dragging: bool,
     order: TranscriptOrder,
     /// One-shot diagnostic so a headless launch can prove the first frame ran.
@@ -755,6 +756,7 @@ impl Shell {
             selecting_attachments: HashSet::new(),
             focus: cx.focus_handle(),
             input_layout: None,
+            input_caret: None,
             input_dragging: false,
             order,
             traced: false,
@@ -1216,6 +1218,9 @@ impl Shell {
 
     pub(crate) fn update_window_activity(&mut self, window: &Window) {
         self.window_active = window.is_window_active();
+        if !self.window_active {
+            self.input_caret = None;
+        }
         #[cfg(target_os = "windows")]
         if self.window_active {
             self.update_tray_menu();

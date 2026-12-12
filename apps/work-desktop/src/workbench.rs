@@ -171,6 +171,7 @@ impl Render for Workbench {
 impl Shell {
     fn deactivate_node_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.window_active = false;
+        self.input_caret = None;
         if let Some(draft) = self.drafts.get_mut(&self.draft_key()) {
             draft.input.finish_composition();
         }

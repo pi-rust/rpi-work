@@ -1,12 +1,12 @@
 //! Native text editing and IME geometry for the workbench.
 
-use std::{cell::RefCell, ops::Range, rc::Rc};
+use std::{cell::RefCell, ops::Range, rc::Rc, time::Duration};
 
 use gpui::{
     App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element,
-    ElementId, ElementInputHandler, Entity, EntityInputHandler, GlobalElementId,
+    ElementId, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, GlobalElementId,
     InspectorElementId, IntoElement, KeyBinding, KeyDownEvent, LayoutId, MouseButton, Pixels,
-    Point, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
+    Point, SharedString, Style, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
     WrappedLine, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -15,6 +15,7 @@ use work_viewmodel::conversation::code_tokens;
 
 const JSON_GUTTER: f32 = 52.0;
 const COMPOSER_CONTEXT: &str = "WorkbenchComposer";
+const CARET_BLINK_INTERVAL: Duration = Duration::from_millis(500);
 
 use super::{
     Shell,
@@ -227,6 +228,12 @@ enum InputField {
     GitMessage,
 }
 
+pub(super) struct CaretBlink {
+    field: InputField,
+    visible: bool,
+    tick: Option<Task<()>>,
+}
+
 impl InputField {
     fn single_line(self) -> bool {
         !matches!(self, Self::Composer | Self::SettingsJson | Self::GitMessage)
@@ -287,7 +294,66 @@ impl Shell {
             .is_some_and(|buffer| !buffer.is_committed())
     }
 
+    fn reset_caret(&mut self, field: InputField) -> bool {
+        if self
+            .input_caret
+            .as_ref()
+            .is_some_and(|caret| caret.field == field)
+        {
+            self.input_caret = None;
+            return true;
+        }
+        false
+    }
+
+    fn blinking_caret_visible(
+        &mut self,
+        field: InputField,
+        focus: FocusHandle,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> bool {
+        if self
+            .input_caret
+            .as_ref()
+            .is_some_and(|caret| caret.field != field)
+        {
+            self.input_caret = None;
+        }
+        let caret = self.input_caret.get_or_insert(CaretBlink {
+            field,
+            visible: true,
+            tick: None,
+        });
+        if caret.tick.is_none() {
+            // Only a painted caret schedules another tick.
+            let timer = cx.background_executor().timer(CARET_BLINK_INTERVAL);
+            caret.tick = Some(cx.spawn_in(window, async move |shell, cx| {
+                timer.await;
+                let _ = cx.update(|window, cx| {
+                    let _ = shell.update(cx, |shell, cx| {
+                        if !window.is_window_active() || !focus.is_focused(window) {
+                            shell.reset_caret(field);
+                            return;
+                        }
+                        if let Some(caret) = shell
+                            .input_caret
+                            .as_mut()
+                            .filter(|caret| caret.field == field)
+                        {
+                            caret.tick = None;
+                            caret.visible = !caret.visible;
+                            App::notify(cx, shell.composer_repaint.entity_id());
+                        }
+                    });
+                });
+            }));
+        }
+        caret.visible
+    }
+
     fn repaint_input(&mut self, field: InputField, cx: &mut Context<Self>) {
+        self.reset_caret(field);
         match field {
             InputField::Composer => {
                 if let Some(question) = &mut self.question {
@@ -775,6 +841,7 @@ impl Shell {
             position
         };
         let offset = layout.index_at(position);
+        let caret_reset = self.reset_caret(field);
         let buffer = self.buffer_mut(field);
         let offset = char_boundary(&buffer.text, offset);
         let previous = (buffer.anchor, buffer.head, buffer.marked.take());
@@ -796,7 +863,9 @@ impl Shell {
         } else {
             buffer.select(offset, extend);
         }
-        if (buffer.anchor, buffer.head, &buffer.marked) != (previous.0, previous.1, &previous.2) {
+        if caret_reset
+            || (buffer.anchor, buffer.head, &buffer.marked) != (previous.0, previous.1, &previous.2)
+        {
             cx.notify();
         }
     }
@@ -1592,14 +1661,25 @@ impl Element for InputElement {
     ) {
         let Some(layout) = layout.take() else { return };
         let shell = self.shell.read(cx);
-        let focus = self.field.focus(shell).clone();
-        let color = shell.palette.text;
-        let caret = focus.is_focused(window)
-            && shell
-                .buffer(self.field)
-                .is_none_or(|buffer| buffer.selection().is_empty());
-        let entity = self.shell.clone();
         let field = self.field;
+        let focus = field.focus(shell).clone();
+        let palette = shell.palette;
+        let caret = focus.is_focused(window)
+            && window.is_window_active()
+            && shell
+                .buffer(field)
+                .is_none_or(|buffer| buffer.selection().is_empty());
+        let composing = shell.input_is_marked(field);
+        let moved = shell.input_layout(field).is_none_or(|previous| {
+            previous.revision != layout.revision || previous.head != layout.head
+        });
+        let caret_visible = self.shell.update(cx, |shell, cx| {
+            if !caret || composing || moved {
+                shell.reset_caret(field);
+            }
+            caret && (composing || shell.blinking_caret_visible(field, focus.clone(), window, cx))
+        });
+        let entity = self.shell.clone();
         let drag_focus = focus.clone();
         // Follow a selection drag past the input's hitbox, including into its padding.
         window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
@@ -1618,8 +1698,7 @@ impl Element for InputElement {
             ElementInputHandler::new(bounds, self.shell.clone()),
             cx,
         );
-        if self.field == InputField::SettingsJson {
-            let palette = shell.palette;
+        if field == InputField::SettingsJson {
             let active_row = caret
                 .then(|| layout.position(layout.head))
                 .flatten()
@@ -1697,10 +1776,10 @@ impl Element for InputElement {
                 }
                 origin.y += height;
             }
-            if caret && let Some(position) = layout.position(layout.head) {
+            if caret_visible && let Some(position) = layout.position(layout.head) {
                 window.paint_quad(fill(
                     Bounds::new(position, size(px(1.0), layout.line_height)),
-                    color,
+                    palette.text,
                 ));
             }
         });
