@@ -1,6 +1,7 @@
 //! Per-turn file changes derived from successful tool results captured in the transcript.
 use super::{
-    Row, Shell, tool_files,
+    Row, Shell,
+    tool_files::{self, FileButton, FileLocation},
     tool_preview::{MAX_PATCH_BYTES, MAX_PATCH_ROWS},
 };
 use crate::icons::icon;
@@ -330,7 +331,8 @@ impl Shell {
                             path.rsplit_once('/').unwrap_or(("", path.as_str()));
                         let row = self
                             .button(("turn-change-file", i), "")
-                            .w_full()
+                            .flex_1()
+                            .min_w_0()
                             .h(px(30.0))
                             .px_3()
                             .gap_2()
@@ -362,7 +364,23 @@ impl Shell {
                                     );
                                 }
                             }));
-                        self.navigation_tooltip(row, path.clone())
+                        let source = self.tool_file_button(
+                            ("turn-change-source", i),
+                            &FileLocation {
+                                path: path.clone(),
+                                line: None,
+                            },
+                            FileButton::ProjectIcon,
+                            cx,
+                        );
+                        let diff_tooltip =
+                            format!("{} · {path}", self.tr("查看文件改动", "View File Changes"));
+                        div()
+                            .flex()
+                            .min_w_0()
+                            .items_center()
+                            .child(self.navigation_tooltip(row, diff_tooltip))
+                            .children(source.map(|button| button.flex_none().mr_2()))
                     }),
                 ))
             })
