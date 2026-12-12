@@ -150,6 +150,7 @@ pub(super) struct Summary {
     key: String,
     files: BTreeMap<String, File>,
     pub(super) copy_reply_index: Option<usize>,
+    pub(super) fork_reply_index: Option<usize>,
 }
 
 #[derive(Default)]
@@ -220,16 +221,28 @@ impl Cache {
                 }
             }
             if !files.is_empty() {
-                let copy_reply_index = rows[start + 1..end]
-                    .iter()
-                    .rposition(|row| row.copyable_reply().is_some())
-                    .map(|offset| start + 1 + offset);
+                let mut replies =
+                    rows[start + 1..end]
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .filter_map(|(offset, row)| {
+                            row.reply_target()
+                                .map(|(_, reply)| (start + 1 + offset, reply))
+                        });
+                let fork_reply_index = replies
+                    .clone()
+                    .next()
+                    .and_then(|(index, reply)| reply.entry_id.as_ref().map(|_| index));
+                let copy_reply_index =
+                    replies.find_map(|(index, reply)| reply.can_copy().then_some(index));
                 result.insert(
                     end - 1,
                     Summary {
                         key: format!("turn-changes/{}", first.key()),
                         files,
                         copy_reply_index,
+                        fork_reply_index,
                     },
                 );
             }
@@ -401,6 +414,9 @@ mod tests {
         messages.extend([reply("r1"), user("u2")]);
         append_tool(&mut messages, "legacy", "write", "large.dat", None, false);
         messages.push(reply("r2"));
+        messages.push(json!({"entryId":"attachment","role":"assistant","content":[
+            {"type":"file","name":"output.zip","mimeType":"application/zip","data":"fixture"}
+        ]}));
         let history = Arc::new(messages);
         let present = |history: &Arc<Vec<Value>>| {
             super::super::present_rows(
@@ -419,6 +435,7 @@ mod tests {
         let anchor = rows.iter().position(|r| r.key().contains("r1")).unwrap();
         assert_eq!(running.len(), 1);
         assert_eq!(running[&anchor].copy_reply_index, Some(anchor));
+        assert_eq!(running[&anchor].fork_reply_index, Some(anchor));
         assert_eq!(running[&anchor].files.len(), 1);
         let file = &running[&anchor].files["a.rs"];
         assert_eq!(
@@ -436,11 +453,16 @@ mod tests {
         assert_eq!(finished.len(), 2);
         let unmeasured = &finished[&(rows.len() - 1)].files["large.dat"];
         assert!(unmeasured.incomplete && unmeasured.patches.is_empty());
+        let last_text_reply = rows.iter().position(|r| r.key().contains("r2")).unwrap();
         let final_reply = rows.len() - 1;
         rows.push(Row::Stopped { key: "stop".into() });
         let stopped = cache.summaries(&rows, &history, "/repo", true);
         assert_eq!(
             stopped[&(rows.len() - 1)].copy_reply_index,
+            Some(last_text_reply)
+        );
+        assert_eq!(
+            stopped[&(rows.len() - 1)].fork_reply_index,
             Some(final_reply)
         );
         let partial = cache.summaries(&rows[1..], &history, "/repo", false);
