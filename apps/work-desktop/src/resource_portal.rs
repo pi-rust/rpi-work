@@ -651,28 +651,36 @@ impl Shell {
         resource: &NativeResource,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Stateful<Div>> {
-        let entry = self.resource_update_offer(resource)?.clone();
+        let entry = self.resource_update_offer(resource)?;
+        Some(self.portal_update_action(entry, resource, cx))
+    }
+
+    fn portal_update_action(
+        &self,
+        entry: &PortalPackage,
+        resource: &NativeResource,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let enabled = self.portal_install_ready()
             && self.portal_update_target(resource.scope).is_some()
             && self
                 .resource_settings
                 .portal_install
-                .active(&entry)
+                .active(entry)
                 .is_none();
+        let entry = entry.clone();
         let resource = resource.clone();
-        Some(
-            self.catalog_action_button(
-                "update-installed-resource",
-                self.tr("更新", "Update"),
-                "arrow-up",
-                enabled,
-            )
-            .when(enabled, |button| {
-                button.on_click(cx.listener(move |shell, _, window, cx| {
-                    shell.review_portal_update(entry.clone(), &resource, window, cx);
-                }))
-            }),
+        self.catalog_action_button(
+            "update-installed-resource",
+            self.tr("更新", "Update"),
+            "arrow-up",
+            enabled,
         )
+        .when(enabled, |button| {
+            button.on_click(cx.listener(move |shell, _, window, cx| {
+                shell.review_portal_update(entry.clone(), &resource, window, cx);
+            }))
+        })
     }
 
     fn review_portal_update(
@@ -749,8 +757,7 @@ impl Shell {
                     .max_by_key(|resource| resource.scope == NativeScope::Project)
             });
         let installed = update.or(installed);
-        let can_install = self.portal_install_ready()
-            && update.is_none_or(|resource| self.portal_update_target(resource.scope).is_some());
+        let can_install = self.portal_install_ready();
         let install = &self.resource_settings.portal_install;
         let active = install.active(entry);
         let feedback = if active.is_some() {
@@ -758,25 +765,22 @@ impl Shell {
         } else {
             install.result(entry).map(|(_, feedback, _)| *feedback)
         };
-        let action = (available && feedback != Some(InstallFeedback::Working)).then(|| {
+        let show_entry_actions = available && active.is_none();
+        let update_action = update
+            .filter(|_| show_entry_actions)
+            .map(|resource| self.portal_update_action(entry, resource, cx));
+        let install_action = show_entry_actions.then(|| {
             let id = gpui::SharedString::from(format!("portal-install-{}", entry.name));
-            let (label, shape) = if update.is_some() {
-                (self.tr("更新", "Update"), "arrow-up")
-            } else if installed.is_some() {
+            let (label, shape) = if installed.is_some() {
                 (self.tr("安装位置", "Locations"), "layers")
             } else {
                 (self.tr("安装", "Install"), "plus")
             };
             let button = self.catalog_action_button(id, label, shape, can_install);
-            let reviewed = entry.clone();
-            let update = update.cloned();
+            let entry = entry.clone();
             button.when(can_install, |button| {
                 button.on_click(cx.listener(move |shell, _, window, cx| {
-                    if let Some(update) = &update {
-                        shell.review_portal_update(reviewed.clone(), update, window, cx);
-                    } else {
-                        shell.review_portal(reviewed.clone(), false, window, cx);
-                    }
+                    shell.review_portal(entry.clone(), false, window, cx);
                 }))
             })
         });
@@ -798,20 +802,24 @@ impl Shell {
             .filter_map(|scope| self.portal_installed(entry, NativeKind::Extension, Some(scope)))
             .filter_map(|resource| self.resource_remove_button(resource, cx))
             .collect();
-        let actions =
-            (action.is_some() || progress.is_some() || cancel.is_some() || !remove.is_empty())
-                .then(|| {
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap_1()
-                        .children(progress)
-                        .children(cancel)
-                        .children(action)
-                        .children(remove)
-                        .into_any_element()
-                });
+        let actions = (update_action.is_some()
+            || install_action.is_some()
+            || progress.is_some()
+            || cancel.is_some()
+            || !remove.is_empty())
+        .then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .children(progress)
+                .children(cancel)
+                .children(update_action)
+                .children(install_action)
+                .children(remove)
+                .into_any_element()
+        });
         self.catalog_card(
             &entry.name,
             &entry.version,
