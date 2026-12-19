@@ -9,6 +9,7 @@ use gpui::{
     Point, SharedString, Style, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
     WrappedLine, div, fill, point, prelude::*, px, relative, size,
 };
+use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use unicode_segmentation::UnicodeSegmentation;
 use work_update::native::gpui::NetworkField;
 use work_viewmodel::conversation::code_tokens;
@@ -561,7 +562,52 @@ impl Shell {
     }
 
     pub(super) fn input_element(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        self.text_input(InputField::Composer, cx)
+        let input = self.text_input(InputField::Composer, cx);
+        if !self.draft_text_attachment_available() {
+            return input.into_any_element();
+        }
+        let owner = cx.weak_entity();
+        let key = self.draft_key();
+        let focus = self.composer.inputs.focus.clone();
+        let label = self.tr("将所选文本转为附件", "Convert Selection to Attachment");
+        input
+            .context_menu(move |menu, _, cx| {
+                let Some(shell) = owner.upgrade().map(|shell| shell.read(cx)).filter(|shell| {
+                    shell.draft_key() == key && shell.draft_text_attachment_available()
+                }) else {
+                    return menu;
+                };
+                let Some(draft) = shell.drafts.get(&key) else {
+                    return menu;
+                };
+                let selection = draft.input.selection();
+                if selection.is_empty() || !draft.input.is_committed() {
+                    return menu;
+                }
+                let revision = draft.input.revision;
+                let owner = owner.clone();
+                menu.action_context(focus.clone())
+                    .item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                        let _ = owner.update(cx, |shell, cx| {
+                            if shell.draft_text_attachment_available() {
+                                shell.convert_draft_text_to_attachment(
+                                    key,
+                                    revision,
+                                    selection.clone(),
+                                    cx,
+                                );
+                            }
+                        });
+                    }))
+            })
+            .into_any_element()
+    }
+
+    pub(super) fn draft_text_attachment_available(&self) -> bool {
+        self.navigation_keyboard_enabled()
+            && self.layout.overlay.is_none()
+            && self.startup.is_none()
+            && self.supports_attachments()
     }
 
     pub(super) fn search_input_element(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -620,7 +666,7 @@ impl Shell {
         self.text_input(self.git_input_field(), cx)
     }
 
-    fn text_input(&self, field: InputField, cx: &Context<Self>) -> impl IntoElement {
+    fn text_input(&self, field: InputField, cx: &Context<Self>) -> gpui::Div {
         let focus = match field {
             InputField::Search => field
                 .focus(self)
@@ -1948,6 +1994,160 @@ mod tests {
             let buffer = shell.read(cx).buffer(InputField::Composer).unwrap();
             assert_eq!(buffer.text, "你 ");
             assert!(buffer.is_committed());
+        });
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn draft_text_converts_from_the_selection_menu_and_the_threshold_prompt(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::data::{SessionFrame, Snapshot};
+        use rpi_extcore::prompt::{MAX_TEXT_BYTES, PromptBlock};
+        use work_core::{AgentDescriptor, CapabilitySet, RunProjection, TransportIdentity};
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| Shell::new(Snapshot::fixture(), None, window.appearance(), cx));
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(size(px(1120.), px(800.)));
+        let view = cx.update(|window, cx| {
+            let view = crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            view.update(cx, |shell, cx| {
+                let id = &shell.snapshot.sessions[shell.session.unwrap()].id;
+                shell.runtime.frame = Some(SessionFrame {
+                    session_id: id.clone(),
+                    history: Default::default(),
+                    message_page: Default::default(),
+                    projection: RunProjection::new(id),
+                    settlement: None,
+                    access: Some(work_client::SessionAccess {
+                        descriptor: AgentDescriptor {
+                            identity: TransportIdentity::new("rpi", None, "rpc"),
+                            capabilities: CapabilitySet::http_default(),
+                        },
+                        supported_commands: vec!["prompt".into()],
+                        snapshot_limit: true,
+                        dialog_reply: false,
+                        prompt_content: Some(serde_json::json!({
+                            "contentBlocksVersion": 1, "image": true,
+                            "imageMimeTypes": ["image/png", "image/jpeg"],
+                            "maxImages": 4, "maxImageBytes": 1048576,
+                            "maxTotalImageBytes": 2097152, "maxImageBase64Bytes": 1398104,
+                            "maxPromptBytes": 3145728, "maxTextBytes": MAX_TEXT_BYTES,
+                            "maxContentBlocks": 64, "maxImageSide": 2000,
+                            "maxImagePixels": 4000000, "imageDecodeAllocBudgetBytes": 67108864,
+                            "frameBytes": 3145728,
+                        })),
+                    }),
+                    dialogs: vec![],
+                    pending_resume: false,
+                    event: String::new(),
+                    tool_call_id: None,
+                    thinking_boundary: None,
+                    compaction_active: None,
+                    observed_at: std::time::Instant::now(),
+                });
+                assert!(shell.draft_text_attachment_available());
+                shell.preferences.paste_text_attachment_kib = 1;
+                shell.focus_composer(window);
+                let input = &mut shell.drafts.edit(shell.draft_key()).input;
+                input.replace(None, "前🌊后");
+                input.select(3, false);
+                input.select(7, true);
+                cx.notify();
+            });
+            view
+        });
+        cx.run_until_parked();
+        let input = cx.update(|_, cx| view.read(cx).test_composer_bounds());
+        cx.simulate_mouse_down(input.center(), MouseButton::Right, Default::default());
+        cx.simulate_mouse_up(input.center(), MouseButton::Right, Default::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |shell, cx| {
+                let draft = shell.drafts.edit(shell.draft_key());
+                assert_eq!(draft.input.text, "前后");
+                assert!(
+                    matches!(draft.attachments[0].block.as_ref(), PromptBlock::Text { text }
+                    if text.ends_with("\n🌊"))
+                );
+                // Bring the draft to one byte short, then commit the final character as typing.
+                draft.input.select_all();
+                draft.input.replace(None, &"a".repeat(1023));
+                shell.focus_composer(window);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("convert-draft-text").is_none());
+        cx.update(|window, cx| {
+            view.update(cx, |shell, cx| {
+                shell.replace_text_in_range(None, "b", window, cx)
+            });
+        });
+        cx.run_until_parked();
+        let prompt = cx.debug_bounds("convert-draft-text").unwrap();
+        cx.simulate_click(prompt.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                let key = shell.draft_key();
+                let draft = shell.drafts.edit(key);
+                assert!(draft.input.text.is_empty());
+                assert!(
+                    matches!(draft.attachments[1].block.as_ref(), PromptBlock::Text { text }
+                    if text.ends_with(&format!("{}b", "a".repeat(1023))))
+                );
+                // A user edit that arrives before the conversion completes must win.
+                draft.input.replace(None, "内容");
+                let revision = draft.input.revision;
+                shell.convert_draft_text_to_attachment(key, revision, 0..6, cx);
+                shell.drafts.edit(key).input.replace(None, "追加");
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let shell = view.read(cx);
+            let draft = shell.drafts.get(&shell.draft_key()).unwrap();
+            assert_eq!(draft.input.text, "内容追加");
+            assert_eq!(draft.attachments.len(), 2);
+            assert!(draft.attachment_notice.is_some());
+        });
+        let oversized = "字".repeat(MAX_TEXT_BYTES);
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                let key = shell.draft_key();
+                let input = &mut shell.drafts.edit(key).input;
+                input.select_all();
+                input.replace(None, &oversized);
+                let revision = input.revision;
+                shell.convert_draft_text_to_attachment(key, revision, 0..oversized.len(), cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let shell = view.read(cx);
+            let draft = shell.drafts.get(&shell.draft_key()).unwrap();
+            assert_eq!(draft.input.text, oversized);
+            assert_eq!(draft.attachments.len(), 2);
+            assert!(
+                draft
+                    .attachment_notice
+                    .as_deref()
+                    .unwrap()
+                    .contains("远程节点")
+            );
         });
     }
 

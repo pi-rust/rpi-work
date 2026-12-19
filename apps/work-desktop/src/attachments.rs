@@ -4,6 +4,7 @@ use std::{
     collections::HashSet,
     fs::{self, File},
     io::{self, Cursor, Read, Write},
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
     time::SystemTime,
@@ -61,6 +62,7 @@ const MAX_SOURCE_PIXELS: u64 = 32 * 1024 * 1024;
 
 enum AttachmentSource {
     Paths(Vec<PathBuf>),
+    PastedText(String),
     EncodedScreenshot(ImageFormat, Vec<u8>),
     RawScreenshot(arboard::ImageData<'static>),
 }
@@ -670,6 +672,79 @@ impl Shell {
         );
     }
 
+    pub(super) fn convert_draft_text_to_attachment(
+        &mut self,
+        key: DraftKey,
+        revision: u64,
+        range: Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.draft_key() != key
+            || !self.supports_attachments()
+            || self.drafts.loading_attachments(key)
+        {
+            return;
+        }
+        let Some(text) = self
+            .drafts
+            .get(&key)
+            .filter(|draft| draft.input.revision == revision && draft.input.is_committed())
+            .and_then(|draft| draft.input.text.get(range.clone()))
+            .filter(|text| !text.is_empty())
+        else {
+            return;
+        };
+        if text.len() > MAX_PROJECT_FILE {
+            let notice = self.tr(
+                "要转换的文本超过 24 MiB。请缩小选区，或保存为项目文件后用 @ 引用。",
+                "The text exceeds 24 MiB. Select less text or save it as a project file and reference it with @.",
+            );
+            self.drafts.edit(key).attachment_notice = Some(notice.into());
+            cx.notify();
+            return;
+        }
+        let bytes = text.as_bytes().to_vec();
+        self.drafts.begin_attachments(key);
+        let local = self.node.as_ref().is_some_and(crate::data::Node::is_local);
+        let prepare =
+            cx.background_spawn(
+                async move { file_attachment("draft-text.txt".into(), bytes, local) },
+            );
+        cx.spawn(async move |this, cx| {
+            let prepared = prepare.await;
+            let _ = this.update(cx, |shell, cx| {
+                if !shell.drafts.finish_attachments(key) {
+                    return;
+                }
+                let changed = shell.tr(
+                    "正文在转换期间发生了变化，请重新选择文本后重试。",
+                    "The draft changed during conversion. Select the text again and retry.",
+                );
+                if let Some(draft) = shell.drafts.get_mut(&key) {
+                    let result = if draft.input.revision != revision || !draft.input.is_committed()
+                    {
+                        Err(changed.into())
+                    } else {
+                        prepared.and_then(|attachment| {
+                            draft.try_add_attachments(&mut vec![attachment])?;
+                            draft.input.replace_completion(range, "");
+                            Ok(())
+                        })
+                    };
+                    draft.attachment_notice = result.err();
+                    if draft.attachment_notice.is_none() {
+                        shell
+                            .drafts
+                            .save(key, &shell.queue, Some(cx.background_executor()));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(super) fn paste_attachments(&mut self, cx: &mut Context<Self>) -> bool {
         let mut clipboard = arboard::Clipboard::new().ok();
         if let Some(paths) = clipboard
@@ -681,6 +756,31 @@ impl Shell {
             return true;
         }
         if let Some(item) = cx.read_from_clipboard() {
+            let text_bytes: usize = item
+                .entries()
+                .iter()
+                .filter_map(|entry| match entry {
+                    ClipboardEntry::String(text) => Some(text.text().len()),
+                    _ => None,
+                })
+                .sum();
+            if text_bytes > MAX_PROJECT_FILE {
+                let key = self.draft_key();
+                let notice = self.tr(
+                    "粘贴的文本超过 24 MiB。请保存为项目文件，再用 @ 引用。",
+                    "Pasted text exceeds 24 MiB. Save it as a project file and reference it with @.",
+                );
+                self.drafts.edit(key).attachment_notice = Some(notice.into());
+                cx.notify();
+                return true;
+            }
+            if text_bytes >= self.preferences.paste_text_attachment_kib * 1024 {
+                self.queue_attachments(
+                    AttachmentSource::PastedText(item.text().unwrap_or_default()),
+                    cx,
+                );
+                return true;
+            }
             if item
                 .entries()
                 .iter()
@@ -749,6 +849,10 @@ impl Shell {
                     .spawn(async move {
                         match source {
                             AttachmentSource::Paths(paths) => load(paths, local),
+                            AttachmentSource::PastedText(text) => {
+                                file_attachment("pasted-text.txt".into(), text.into_bytes(), local)
+                                    .map(|item| vec![item])
+                            }
                             AttachmentSource::EncodedScreenshot(format, bytes) => {
                                 encoded_screenshot(format, &bytes).map(|item| vec![item])
                             }
@@ -1038,6 +1142,29 @@ mod tests {
             .write_to(&mut output, format)
             .unwrap();
         output.into_inner()
+    }
+
+    #[test]
+    fn pasted_text_uses_inline_content_or_a_local_snapshot_based_on_size() {
+        let name = "pasted-text.txt";
+        let small = "日".repeat(8_192).into_bytes();
+        let inline = file_attachment(name.into(), small.clone(), false).unwrap();
+        let PromptBlock::Text { text } = inline.block.as_ref() else {
+            panic!("expected an inline text attachment");
+        };
+        assert!(text.ends_with(std::str::from_utf8(&small).unwrap()));
+        assert!(inline.project_file.is_none());
+
+        let large = vec![b'a'; 10 * 1024 * 1024];
+        assert!(file_attachment(name.into(), large.clone(), false).is_err());
+        let snapshot = file_attachment(name.into(), large.clone(), true).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let directory = AttachmentDirectory::for_session(root.path().into(), "project", "session");
+        let draft = prepare_steer(String::new(), vec![snapshot], Some(&directory)).unwrap();
+        let (_, blocks) = steer_files(&draft).unwrap();
+        let (label, path) = project_attachment(&blocks[0]).unwrap();
+        assert_eq!(label, name);
+        assert_eq!(fs::read(path).unwrap(), large);
     }
 
     #[test]

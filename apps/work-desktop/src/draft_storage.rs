@@ -182,7 +182,7 @@ impl Drafts {
         self.save(key, queue, None)
     }
 
-    fn save(
+    pub(super) fn save(
         &mut self,
         key: DraftKey,
         queue: &message_queue::Panel,

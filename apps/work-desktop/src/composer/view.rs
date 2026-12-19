@@ -427,6 +427,12 @@ impl Shell {
                     .and_then(|draft| draft.notice.as_deref())
             })
             .or_else(|| {
+                self.drafts
+                    .loading_attachments(self.draft_key())
+                    .then_some(self.tr("正在读取附件…", "Loading attachments…"))
+            })
+            .or_else(|| draft.and_then(|draft| draft.attachment_notice.as_deref()))
+            .or_else(|| {
                 draft.filter(|draft| draft.message_over_limit()).map(|_| {
                     self.tr(
                         "消息、项目文件引用和反馈合计超过长度上限",
@@ -434,12 +440,6 @@ impl Shell {
                     )
                 })
             })
-            .or_else(|| {
-                self.drafts
-                    .loading_attachments(self.draft_key())
-                    .then_some(self.tr("正在读取附件…", "Loading attachments…"))
-            })
-            .or_else(|| draft.and_then(|draft| draft.attachment_notice.as_deref()))
             .or_else(|| match welcome {
                 true if self.creation.in_flight() => Some(self.tr(
                     "正在创建并核对新会话…",
@@ -560,6 +560,48 @@ impl Shell {
             )
     }
 
+    fn draft_text_attachment_prompt(&self, draft: &Draft, cx: &Context<Self>) -> Option<Div> {
+        let key = self.draft_key();
+        let length = draft.input.text.len();
+        if length < self.preferences.paste_text_attachment_kib * 1024
+            || !draft.input.is_committed()
+            || !self.draft_text_attachment_available()
+            || self.drafts.loading_attachments(key)
+        {
+            return None;
+        }
+        let revision = draft.input.revision;
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .px_1()
+                .child(self.text(
+                    self.tr(
+                        "正文已达到附件转换阈值。",
+                        "The draft has reached the attachment threshold.",
+                    ),
+                    12.0,
+                    self.palette.muted,
+                ))
+                .child(
+                    self.button(
+                        "convert-draft-text",
+                        self.tr("将正文转为附件", "Convert Draft Text to Attachment"),
+                    )
+                    .debug_selector(|| "convert-draft-text".into())
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        if shell.draft_text_attachment_available() {
+                            shell.focus_composer(window);
+                            shell.convert_draft_text_to_attachment(key, revision, 0..length, cx);
+                        }
+                    })),
+                ),
+        )
+    }
+
     fn composer_editor(
         &self,
         draft: Option<&Draft>,
@@ -600,7 +642,9 @@ impl Shell {
                     .child(self.feedback_chips(&draft.feedback, cx))
             })
             .when(input_visible, |composer| {
-                composer.child(self.input_element(cx))
+                composer
+                    .child(self.input_element(cx))
+                    .children(draft.and_then(|draft| self.draft_text_attachment_prompt(draft, cx)))
             })
             .when(!input_visible, |composer| composer.child(div().h(px(47.0))))
             .when(

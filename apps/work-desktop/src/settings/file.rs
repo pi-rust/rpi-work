@@ -212,6 +212,12 @@ pub(super) fn validate(value: &Value) -> io::Result<()> {
         }
     }
     if object
+        .get("pasteTextAttachmentKiB")
+        .is_some_and(|value| !value.as_u64().is_some_and(|size| (1..=32).contains(&size)))
+    {
+        return Err(invalid("pasteTextAttachmentKiB 必须是 1 到 32 的整数。"));
+    }
+    if object
         .get("disabledDesktopActions")
         .is_some_and(|items| !string_list(items))
     {

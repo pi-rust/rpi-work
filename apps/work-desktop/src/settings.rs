@@ -214,6 +214,7 @@ pub(super) struct Preferences {
     pub(super) expand_tool_activity: bool,
     pub(super) code_numbers: bool,
     pub(super) wrap_code: bool,
+    pub(super) paste_text_attachment_kib: usize,
     pub(super) show_context: bool,
     pub(super) open_sessions_in_new_tabs: bool,
     pub(super) scratch_project_directory: Option<String>,
@@ -252,6 +253,7 @@ impl Default for Preferences {
             expand_tool_activity: false,
             code_numbers: true,
             wrap_code: true,
+            paste_text_attachment_kib: 24,
             show_context: true,
             open_sessions_in_new_tabs: false,
             scratch_project_directory: None,
@@ -326,6 +328,10 @@ impl Preferences {
                 .as_bool()
                 .unwrap_or(default.code_numbers),
             wrap_code: value["wrapCode"].as_bool().unwrap_or(default.wrap_code),
+            paste_text_attachment_kib: value["pasteTextAttachmentKiB"]
+                .as_u64()
+                .filter(|size| (1..=32).contains(size))
+                .map_or(default.paste_text_attachment_kib, |size| size as usize),
             follow_source_in_tree: value["followSourceInTree"]
                 .as_bool()
                 .unwrap_or(default.follow_source_in_tree),
@@ -393,6 +399,7 @@ impl Preferences {
             "expandToolActivity": self.expand_tool_activity,
             "codeNumbers": self.code_numbers,
             "wrapCode": self.wrap_code,
+            "pasteTextAttachmentKiB": self.paste_text_attachment_kib,
             "showContext": self.show_context,
             "openSessionsInNewTabs": self.open_sessions_in_new_tabs,
             "scratchProjectDirectory": self.scratch_project_directory,
@@ -728,6 +735,16 @@ settings_fields! {
         ),
         terms: "上下文 context",
         control: "settings-context",
+    },
+    TextAttachmentThreshold {
+        section: General,
+        labels: ("长文本转附件阈值", "Long text attachment threshold"),
+        description: (
+            "达到此大小时，粘贴的纯文本会转为附件，键入的正文会显示转换提示。",
+            "At this size, pasted plain text becomes an attachment and typed draft text shows a conversion prompt.",
+        ),
+        terms: "长文本 粘贴 聊天 附件 大小 clipboard paste draft attachment size",
+        control: ("settings-text-attachment-threshold", 8usize),
     },
     SessionTabs {
         section: General,
@@ -3589,6 +3606,10 @@ impl Shell {
                     cx.notify();
                 })),
             ),
+            self.settings_row(
+                Field::TextAttachmentThreshold,
+                self.text_attachment_threshold(cx),
+            ),
             self.settings_heading(self.tr("工作区", "Workspace"), true),
             self.settings_row(Field::ScratchDirectory, self.scratch_directory_controls(cx)),
             self.settings_row(
@@ -3633,6 +3654,32 @@ impl Shell {
         ];
         rows.extend(self.quick_entry_settings(cx));
         rows
+    }
+
+    fn text_attachment_threshold(&self, cx: &Context<Self>) -> Div {
+        let current = self.preferences.paste_text_attachment_kib;
+        let mut choices = vec![8, 16, 24, 32];
+        if let Err(index) = choices.binary_search(&current) {
+            choices.insert(index, current);
+        }
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .children(choices.into_iter().map(|value| {
+                self.setting_option(
+                    ("settings-text-attachment-threshold", value),
+                    &format!("{value} KiB"),
+                    current == value,
+                    66.,
+                )
+                .debug_selector(move || format!("settings-text-attachment-threshold-{value}"))
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    shell.preferences.paste_text_attachment_kib = value;
+                    shell.save_device_preferences();
+                    cx.notify();
+                }))
+            }))
     }
 
     fn update_setting(&self, stacked: bool, cx: &mut Context<Self>) -> SettingsRow {
@@ -5236,6 +5283,71 @@ mod tests {
         let (_, prefs) = SettingsFile::load(Some(path));
         assert!(!prefs.wrap_code);
         assert!(file::validate(&json!({"wrapCode": "false"})).is_err());
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn chat_settings_saves_a_text_attachment_threshold_preset(cx: &mut gpui::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        std::fs::write(&path, br#"{"pasteTextAttachmentKiB":12}"#).unwrap();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut shell = Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    None,
+                    window.appearance(),
+                    cx,
+                );
+                (shell.settings.file, shell.preferences) = SettingsFile::load(Some(path.clone()));
+                shell
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1440.), px(1000.)));
+        cx.update(|window, cx| {
+            let view = crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            view.update(cx, |shell, cx| {
+                shell.settings.section = Section::General;
+                shell.open_settings(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("settings-text-attachment-threshold-12")
+                .is_some()
+        );
+        let preset = cx
+            .debug_bounds("settings-text-attachment-threshold-16")
+            .unwrap();
+        cx.simulate_click(preset.center(), Default::default());
+        cx.run_until_parked();
+        let (_, prefs) = SettingsFile::load(Some(path));
+        assert_eq!(prefs.paste_text_attachment_kib, 16);
+    }
+
+    #[test]
+    fn pasted_text_attachment_threshold_round_trips_through_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        std::fs::write(&path, "{}").unwrap();
+        let (mut file, mut prefs) = SettingsFile::load(Some(path.clone()));
+        assert_eq!(prefs.paste_text_attachment_kib, 24);
+        prefs.paste_text_attachment_kib = 16;
+        file.save(&mut prefs).unwrap();
+        let (_, prefs) = SettingsFile::load(Some(path));
+        assert_eq!(prefs.paste_text_attachment_kib, 16);
+        for invalid in [json!(0), json!(33), json!("16")] {
+            assert!(file::validate(&json!({"pasteTextAttachmentKiB": invalid})).is_err());
+        }
     }
 
     #[test]
