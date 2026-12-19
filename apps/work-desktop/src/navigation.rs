@@ -594,6 +594,7 @@ pub(super) fn session_tooltip(
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
+            .debug_selector(|| "navigation-tooltip".into())
             .bg(self.palette.bg)
             .border_1()
             .border_color(self.palette.line)

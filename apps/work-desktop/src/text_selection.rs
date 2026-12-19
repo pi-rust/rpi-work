@@ -493,6 +493,7 @@ impl SelectionFragments {
         let context_links = links.clone();
         let open_external_label = self.open_external_label.clone();
         let tooltip_state = state.clone();
+        let context_state = state.clone();
         div()
             .id(("selectable-text", index))
             .min_w_0()
@@ -608,9 +609,10 @@ impl SelectionFragments {
                             window.set_tooltip(gpui::AnyTooltip {
                                 view,
                                 mouse_position: pointer,
-                                check_visible_and_update: Rc::new(move |_, window, _| {
-                                    link_at(&cursor_layout, &links, window.mouse_position())
-                                        == Some(link)
+                                check_visible_and_update: Rc::new(move |_, window, cx| {
+                                    tooltip_state.read(cx).hovered_link == Some((index, link))
+                                        && link_at(&cursor_layout, &links, window.mouse_position())
+                                            == Some(link)
                                 }),
                             });
                         }
@@ -658,7 +660,7 @@ impl SelectionFragments {
                 )
                 .absolute(),
             )
-            .context_menu(move |menu, window, _| {
+            .context_menu(move |menu, window, cx| {
                 let Some(links) = context_links.as_ref() else {
                     return menu;
                 };
@@ -668,6 +670,11 @@ impl SelectionFragments {
                 let LinkRef::Url(url) = &links[index].1 else {
                     return menu;
                 };
+                context_state.update(cx, |selection, cx| {
+                    selection.pending_link = None;
+                    selection.hovered_link = None;
+                    cx.notify();
+                });
                 let url = url.clone();
                 menu.item(
                     PopupMenuItem::new(open_external_label.clone())
@@ -714,6 +721,82 @@ pub(super) fn highlight_selection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn link_tooltip_disappears_while_the_context_menu_is_open(cx: &mut gpui::TestAppContext) {
+        #[derive(IntoElement)]
+        struct Link(SelectionFragments);
+
+        impl RenderOnce for Link {
+            fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+                let label = "Release workflow";
+                self.0.render_text(
+                    window,
+                    cx,
+                    label.into(),
+                    TextBlock::Markdown,
+                    vec![(
+                        0..label.len(),
+                        LinkRef::Url("https://example.org/run".into()),
+                    )],
+                    |_, _| StyledText::new(label),
+                )
+            }
+        }
+
+        struct Example;
+        impl gpui::Render for Example {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let palette =
+                    Palette::from_theme(crate::theme::preset("codex").unwrap(), false, false);
+                div()
+                    .size_full()
+                    .p_4()
+                    .text_size(px(16.))
+                    .line_height(px(24.))
+                    .child(div().debug_selector(|| "test-link".into()).child(
+                        SelectableRegion::new(palette, "Open externally", |fragments| {
+                            Link(fragments).into_any_element()
+                        }),
+                    ))
+            }
+        }
+
+        cx.update(gpui_component::init);
+        let (_, cx) = cx.add_window_view(|_, _| Example);
+        cx.simulate_resize(gpui::size(px(600.), px(400.)));
+        cx.run_until_parked();
+        let position = cx.debug_bounds("test-link").unwrap().origin + gpui::point(px(18.), px(12.));
+        cx.simulate_mouse_move(position, None, Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("navigation-tooltip").is_some());
+        assert!(cx.update(|window, cx| window.focused(cx).is_none()));
+
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Right,
+            position,
+            click_count: 1,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| window.focused(cx).is_some()));
+        assert!(cx.debug_bounds("navigation-tooltip").is_none());
+        cx.simulate_mouse_move(
+            position + gpui::point(px(2.), px(0.)),
+            None,
+            Default::default(),
+        );
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("navigation-tooltip").is_none());
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.simulate_mouse_move(gpui::point(px(4.), px(4.)), None, Default::default());
+        cx.simulate_mouse_move(position, None, Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("navigation-tooltip").is_some());
+    }
 
     #[test]
     fn word_selection_respects_unicode_boundaries() {
