@@ -1,15 +1,15 @@
 //! Workbench webpage tabs backed by system web views.
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Corner, DismissEvent, Div, PromptButton, PromptLevel,
-    Subscription, Window, prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, Corner, DismissEvent, Div, Entity, Focusable,
+    MouseButton, Pixels, Point, PromptButton, PromptLevel, Subscription, Window, prelude::*, px,
 };
 use gpui_component::{
     Sizable,
     button::{Button, ButtonVariants},
     menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
 };
-use std::collections::HashSet;
+use std::{cell::Cell, collections::HashSet, rc::Rc};
 use work_viewmodel::conversation::markdown::safe_href;
 
 use super::{Shell, project_files::Tab};
@@ -81,6 +81,7 @@ pub(super) struct Tabs {
     pinned: HashSet<u64>,
     closed: Vec<(Profile, Option<String>)>,
     tab_menu: Option<Subscription>,
+    tab_context_menu: Option<TabContextMenu>,
     named_profiles: Vec<(Profile, String)>,
     profile_form: Option<ProfileForm>,
     manager: Option<Manager>,
@@ -88,6 +89,29 @@ pub(super) struct Tabs {
     tiles: Vec<u64>,
     #[cfg(target_os = "linux")]
     gtk_events: Option<gpui::Task<()>>,
+}
+
+struct TabContextMenu {
+    position: Point<Pixels>,
+    view: Entity<PopupMenu>,
+}
+
+impl TabContextMenu {
+    fn render(&self) -> impl IntoElement + use<> {
+        gpui::deferred(
+            gpui::anchored()
+                .position(self.position)
+                .snap_to_window_with_margin(px(8.))
+                .child(
+                    gpui::div()
+                        .debug_selector(|| "browser-tab-popup".into())
+                        .overflow_hidden()
+                        .occlude()
+                        .child(self.view.clone()),
+                ),
+        )
+        .with_priority(1)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -174,6 +198,7 @@ impl Shell {
         let palette = self.palette;
         let menu_shell = cx.entity().downgrade();
         let profile_shell = menu_shell.clone();
+        let strip_bottom = Rc::new(Cell::new(px(0.)));
         gpui::div()
             .flex()
             .flex_none()
@@ -188,7 +213,7 @@ impl Shell {
                     Profile::Personal => title.clone(),
                     profile => format!("{} · {title}", self.browser_profile_name(profile)),
                 };
-                let shell = cx.entity().downgrade();
+                let strip_bottom = strip_bottom.clone();
                 let keyboard = self.project_keyboard_enabled();
                 let pinned = self.browser.pinned.contains(&id);
                 gpui::div()
@@ -251,9 +276,17 @@ impl Shell {
                             },
                         )),
                     )
-                    .context_menu(move |menu, _, cx| {
-                        Self::browser_tab_menu(menu, Some(id), &shell, cx)
-                    })
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |shell, event: &gpui::MouseDownEvent, window, cx| {
+                            if shell.project_keyboard_enabled() {
+                                cx.stop_propagation();
+                                let position =
+                                    gpui::point(event.position.x, strip_bottom.get() + px(12.));
+                                shell.open_browser_tab_context_menu(id, position, window, cx);
+                            }
+                        }),
+                    )
             }))
             .child(
                 self.navigation_tooltip(
@@ -266,9 +299,7 @@ impl Shell {
                 .on_click(cx.listener(|shell, _, window, cx| {
                     shell.add_browser_tab(None, window, cx);
                 }))
-                .context_menu(move |menu, _, cx| {
-                    Self::browser_tab_menu(menu, None, &menu_shell, cx)
-                }),
+                .context_menu(move |menu, _, cx| Self::browser_profile_menu(menu, &menu_shell, cx)),
             )
             .child(
                 Button::new("browser-profile-menu")
@@ -279,26 +310,60 @@ impl Shell {
                     .compact()
                     .tab_stop(self.project_keyboard_enabled())
                     .dropdown_menu_with_anchor(Corner::TopRight, move |menu, _, cx| {
-                        Self::browser_tab_menu(menu, None, &profile_shell, cx)
+                        Self::browser_profile_menu(menu, &profile_shell, cx)
                     }),
             )
             .relative()
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| strip_bottom.set(bounds.bottom()),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .when_some(self.browser.tab_context_menu.as_ref(), |bar, menu| {
+                bar.child(menu.render())
+            })
             .when_some(self.browser.profile_form.as_ref(), |bar, form| {
                 bar.child(self.browser_profile_editor(form, cx))
             })
     }
 
-    fn watch_browser_tab_menu(&mut self, menu: &gpui::Entity<PopupMenu>, cx: &mut Context<Self>) {
+    fn open_browser_tab_context_menu(
+        &mut self,
+        id: u64,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = window.focused(cx);
+        let owner = cx.weak_entity();
+        let view = PopupMenu::build(window, cx, |menu, _, _| {
+            let menu = if let Some(focus) = focus {
+                menu.action_context(focus)
+            } else {
+                menu
+            };
+            self.build_browser_tab_menu(menu, Some(id), owner)
+        });
+        view.focus_handle(cx).focus(window);
+        self.watch_browser_tab_menu(&view, cx);
+        self.browser.tab_context_menu = Some(TabContextMenu { position, view });
+    }
+
+    fn watch_browser_tab_menu(&mut self, menu: &Entity<PopupMenu>, cx: &mut Context<Self>) {
+        self.browser.tab_context_menu = None;
         self.browser.tab_menu = Some(cx.subscribe(menu, |shell, _, _: &DismissEvent, cx| {
             shell.browser.tab_menu = None;
+            shell.browser.tab_context_menu = None;
             cx.notify();
         }));
         cx.notify();
     }
 
-    fn browser_tab_menu(
+    fn browser_profile_menu(
         menu: PopupMenu,
-        id: Option<u64>,
         shell: &gpui::WeakEntity<Self>,
         cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
@@ -311,7 +376,7 @@ impl Shell {
         let view = cx.entity();
         shell.update(cx, |shell, cx| {
             shell.watch_browser_tab_menu(&view, cx);
-            shell.build_browser_tab_menu(menu, id, cx.entity().downgrade())
+            shell.build_browser_tab_menu(menu, None, cx.entity().downgrade())
         })
     }
 
@@ -1259,6 +1324,54 @@ impl Shell {
             })
             .into_any_element()
     }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn browser_tab_popup_stays_below_the_tabs_and_dismisses(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::updates::Updates::initialize(vec![], cx);
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            Shell::new(
+                crate::data::Snapshot::fixture(),
+                None,
+                window.appearance(),
+                cx,
+            )
+        });
+        crate::prepare_node_view(&view, window, cx, false);
+        crate::Workbench::root(view, window, cx)
+    });
+    cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+    let shell = cx.update(|window, cx| {
+        let shell = crate::Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active();
+        shell.update(cx, |shell, _| shell.reveal_inspector(window));
+        shell
+    });
+    let position = gpui::point(px(1210.), px(100.));
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.open_browser_tab_context_menu(1, position, window, cx)
+        });
+    });
+    cx.run_until_parked();
+    let menu = cx.debug_bounds("browser-tab-popup").unwrap();
+    assert!((menu.top() - position.y).abs() <= px(1.));
+    assert!(menu.right() <= px(1273.));
+    cx.update(|_, cx| assert!(!shell.read(cx).browser_surface_available()));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let shell = shell.read(cx);
+        assert!(shell.browser.tab_context_menu.is_none());
+        assert!(shell.browser.tab_menu.is_none());
+    });
 }
 
 #[cfg(target_os = "macos")]
