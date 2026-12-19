@@ -48,14 +48,42 @@ impl Render for List {
         {
             self.renders += 1;
         }
-        let rows = self
+        let navigation = self
             .shell
             .update(cx, |shell, cx| {
                 shell.sidebar_cache.indicators.clear();
-                shell.navigation_lists(window, cx)
+                (
+                    shell.navigation_lists(window, cx),
+                    shell.navigation.scroll.clone(),
+                )
             })
             .ok();
-        div().size_full().flex().flex_col().children(rows)
+        div().relative().size_full().flex().flex_col().when_some(
+            navigation,
+            |list, (rows, scroll)| {
+                // Catch no-op wheel events before the scroll view dispatches them.
+                list.child(rows)
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .on_scroll_wheel(move |event, window, cx| {
+                                let zero = gpui::px(0.);
+                                let delta = event.delta.pixel_delta(window.line_height());
+                                let dy = if delta.y == zero { delta.x } else { delta.y };
+                                let offset = scroll.offset().y;
+                                let limit = scroll.max_offset().height;
+                                if dy == zero
+                                    || limit == zero
+                                    || (dy < zero && offset <= -limit)
+                                    || (dy > zero && offset >= zero)
+                                {
+                                    cx.stop_propagation();
+                                }
+                            }),
+                    )
+            },
+        )
     }
 }
 
@@ -159,15 +187,27 @@ fn running_rows_reuse_layout_and_follow_scroll(cx: &mut gpui::TestAppContext) {
     });
     cx.simulate_mouse_move(target + point(px(1.), px(0.)), None, Default::default());
     cx.run_until_parked();
-    cx.update(|_, cx| {
-        assert!(
-            shell
-                .read(cx)
-                .navigation
-                .hovered_session_row
-                .is_some_and(|(id, _)| id > 500)
+    let (bottom, hovered, renders_at_bottom) = cx.update(|_, cx| {
+        let shell = shell.read(cx);
+        let panel = &shell.navigation;
+        assert_eq!(panel.scroll.offset().y, -panel.scroll.max_offset().height);
+        assert!(panel.hovered_session_row.is_some_and(|(id, _)| id > 500));
+        (
+            panel.scroll.offset(),
+            panel.hovered_session_row,
+            shell.sidebar_cache.view.read(cx).renders,
         )
     });
+    for _ in 0..3 {
+        cx.simulate_event(wheel(-20.));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let shell = shell.read(cx);
+            assert_eq!(shell.navigation.scroll.offset(), bottom);
+            assert_eq!(shell.navigation.hovered_session_row, hovered);
+            assert_eq!(shell.sidebar_cache.view.read(cx).renders, renders_at_bottom);
+        });
+    }
     cx.simulate_event(wheel(30000.));
     cx.run_until_parked();
     cx.update(|_, cx| assert_eq!(positions(cx), initial));
