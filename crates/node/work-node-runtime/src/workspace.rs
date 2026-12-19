@@ -517,8 +517,14 @@ impl LocalWorkspace {
         }
         let registry = self.registry_path(&project.id);
         std::fs::create_dir_all(registry.parent().expect("registry parent"))?;
-        // Always explicit: never inherit the process's current working directory.
+        // The socket client requires an absolute transcript path. Desktop
+        // settings may specify a path relative to the project's workspace.
+        let mut session_dir = self.inner.session_dir.clone();
+        if self.inner.local_host_socket.is_some() {
+            session_dir = session_dir.map(|path| project.root.join(path));
+        }
         let config = BackendConfig {
+            session_dir,
             project: project.root,
             projects: Vec::new(),
             projects_root: Some(self.inner.projects_root.clone()),
@@ -528,7 +534,6 @@ impl LocalWorkspace {
                 .as_ref()
                 .unwrap_or(&self.inner.executable)
                 .clone(),
-            session_dir: self.inner.session_dir.clone(),
             registry,
             auto_names: false,
             title_generator: None,

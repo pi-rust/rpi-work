@@ -151,7 +151,10 @@ pub(crate) const SUPERVISOR: &str = "--rpi-work-host-supervisor";
 #[path = "local.rs"]
 mod local;
 #[cfg(unix)]
-pub(crate) use local::preview_directory;
+pub(crate) use local::{configured_session_dir, preview_directory};
+#[cfg(unix)]
+#[path = "socket.rs"]
+pub(crate) mod socket;
 
 pub(super) fn current_sessions(prefs: &Preferences) -> Option<u16> {
     #[cfg(unix)]
@@ -163,23 +166,6 @@ pub(super) fn current_sessions(prefs: &Preferences) -> Option<u16> {
         let _ = prefs;
         None
     }
-}
-
-pub(crate) fn launch(
-    runtime: &Path,
-    args: &[std::ffi::OsString],
-    extension: &Path,
-) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        let prefs = read_preferences()?;
-        if prefs.enabled && supported(runtime) {
-            return local::launch(&prefs, runtime, args, extension);
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = (runtime, args, extension);
-    Ok(())
 }
 
 #[cfg(unix)]

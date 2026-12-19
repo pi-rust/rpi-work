@@ -3,7 +3,6 @@ use super::Preferences;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use std::{
-    ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, Read as _, Write as _},
     os::unix::{
@@ -187,33 +186,23 @@ fn uncomment_settings(text: &str) -> String {
     output
 }
 
-fn session_directory(args: &[OsString], home: &Path) -> io::Result<Option<PathBuf>> {
-    if args
-        .iter()
-        .any(|arg| arg == "--session-dir" || arg.as_encoded_bytes().starts_with(b"--session-dir="))
-    {
-        return Ok(None);
-    }
-    Ok(Some(sessions_at(home, &std::env::current_dir()?)))
-}
-
 /// The read-only preview must use the same storage directory as the RPC client.
 pub(crate) fn preview_directory(project: &Path) -> io::Result<PathBuf> {
-    Ok(sessions_at(&agent_home()?, project))
+    Ok(project.join(configured_session_dir()?))
 }
 
-fn sessions_at(home: &Path, cwd: &Path) -> PathBuf {
+pub(crate) fn configured_session_dir() -> io::Result<PathBuf> {
+    let home = agent_home()?;
     let settings = read_text(&home.join("settings.json"), 1024 * 1024)
         .ok()
         .flatten()
         .and_then(|text| serde_json::from_str::<Value>(&uncomment_settings(&text)).ok());
-    let selected = settings
+    Ok(settings
         .as_ref()
         .and_then(|value| value["sessionDir"].as_str())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("RPI_CODING_AGENT_SESSION_DIR").map(PathBuf::from))
-        .unwrap_or_else(|| cwd.join(".rpi/sessions"));
-    cwd.join(selected)
+        .unwrap_or_else(|| PathBuf::from(".rpi/sessions")))
 }
 
 fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -288,15 +277,6 @@ fn configure_client(command: &mut Command) {
         .env_remove("RPI_RPC_LOCAL_HOST_STARTUP");
 }
 
-pub(super) fn launch(
-    prefs: &Preferences,
-    runtime: &Path,
-    args: &[OsString],
-    extension: &Path,
-) -> Result<(), String> {
-    run(prefs, runtime, args, extension).map_err(|error| format!("WorkrPi Host 启动失败：{error}"))
-}
-
 // Only stable inputs belong in the Host name. A node launcher's random
 // directory identifies its desktop inbox, not the version of the extension.
 fn host_name(
@@ -337,17 +317,18 @@ fn bind_inbox(generation: &Path, extension: &Path) -> io::Result<PathBuf> {
     Ok(link)
 }
 
-fn run(prefs: &Preferences, runtime: &Path, args: &[OsString], extension: &Path) -> io::Result<()> {
+pub(super) fn connect(
+    prefs: &Preferences,
+    runtime: &Path,
+    extension: &Path,
+    exact: bool,
+) -> io::Result<(UnixStream, File)> {
     let home = agent_home()?;
     fs::create_dir_all(&home)?;
     let home = home.canonicalize()?;
     let area = area_root(&home, prefs)?;
     let policy =
         json!({"maxAgents": prefs.max_agents, "idleTimeoutSeconds": prefs.idle_timeout_seconds});
-    let exact = args.iter().any(|arg| {
-        let flag = arg.as_encoded_bytes().split(|byte| *byte == b'=').next();
-        matches!(flag, Some(b"--resource-config" | b"--resource-transition"))
-    });
     let library = if exact {
         Vec::new()
     } else {
@@ -358,27 +339,32 @@ fn run(prefs: &Preferences, runtime: &Path, args: &[OsString], extension: &Path)
     SocketAddr::from_pathname(&socket)?;
     let generation = area.join(&name);
     let sessions = generation.join("sessions");
-    let directory = session_directory(args, &home)?;
     private_dir(&home.join(STATE))?;
     private_dir(&area)?;
-    let lease = {
-        let _guard = lock(&area.join("lock"), false)?;
-        if count(&area)? >= usize::from(prefs.max_agents) {
-            return Err(io::Error::other(format!(
-                "Host 域已达最大会话数 {}",
-                prefs.max_agents
-            )));
-        }
-        private_dir(&sessions)?;
-        let inbox = (!exact)
-            .then(|| bind_inbox(&generation, extension))
-            .transpose()?;
-        let token = tempfile::Builder::new()
-            .prefix("session-")
-            .tempfile_in(&sessions)?;
-        let (_, path) = token.keep()?;
-        let lease = lock(&path, false)?;
-        if !ready(&socket) {
+    let _guard = lock(&area.join("lock"), false)?;
+    if count(&area)? >= usize::from(prefs.max_agents) {
+        return Err(io::Error::other(format!(
+            "Host 域已达最大会话数 {}",
+            prefs.max_agents
+        )));
+    }
+    private_dir(&sessions)?;
+    let inbox = (!exact)
+        .then(|| bind_inbox(&generation, extension))
+        .transpose()?;
+    let token = tempfile::Builder::new()
+        .prefix("session-")
+        .tempfile_in(&sessions)?;
+    let (_, path) = token.keep()?;
+    let lease = lock(&path, false)?;
+    let stream = match UnixStream::connect(&socket) {
+        Ok(stream) => stream,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
             // Keep the extension image available for the daemon's lifetime, since
             // the desktop node may replace its launcher directory on restart.
             let mut extension_dirs = Vec::new();
@@ -415,42 +401,37 @@ fn run(prefs: &Preferences, runtime: &Path, args: &[OsString], extension: &Path)
                 .arg(runtime)
                 .arg(&generation)
                 .env(EXTENSION_DIRS, extension_dirs)
+                .env("RPI_RPC_EXECUTION_LIFECYCLE", "correlated-v1")
                 .process_group(0)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()?;
             let started = Instant::now();
-            while !ready(&socket) {
+            let stream = loop {
+                match UnixStream::connect(&socket) {
+                    Ok(stream) => break Ok(stream),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                        ) => {}
+                    Err(error) => break Err(error),
+                }
                 if supervisor.try_wait()?.is_some() || started.elapsed() > Duration::from_secs(8) {
-                    return Err(io::Error::other("native Host did not become ready"));
+                    break Err(io::Error::other("native Host did not become ready"));
                 }
                 thread::sleep(Duration::from_millis(50));
-            }
+            };
             thread::spawn(move || {
                 let _ = supervisor.wait();
             });
+            stream?
         }
-        lease
+        Err(error) => return Err(error),
     };
-    let mut command = Command::new(runtime);
-    configure_client(&mut command);
-    command.arg(format!("--host={name}")).args(args);
-    if let Some(directory) = directory {
-        command.arg("--session-dir").arg(directory);
-    }
-    // Keep the RPC PID that WorkrPi already owns. The lease follows the native
-    // client across exec and is released when the client disconnects or dies.
-    // SAFETY: The callback only updates an owned descriptor's close-on-exec flag.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::fcntl(lease.as_raw_fd(), libc::F_SETFD, 0) == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    Err(command.exec())
+    stream.set_nonblocking(true)?;
+    Ok((stream, lease))
 }
 
 pub(super) fn supervise(runtime: &Path, generation: &Path) -> io::Result<()> {

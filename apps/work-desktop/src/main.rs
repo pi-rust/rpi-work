@@ -52,17 +52,21 @@ fn main() {
     }
     let service = first.as_deref() == Some(std::ffi::OsStr::new(work_host::SERVICE_FLAG));
     if service || first.as_deref() == Some(std::ffi::OsStr::new(work_host::LOCAL_SERVICE_FLAG)) {
-        let result = agent::node_options()
-            .and_then(|options| {
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map(|runtime| (runtime, options))
-            })
+        // The node shuts down synchronously on this thread. Keep the Unix
+        // Host connections running on a shared worker until shutdown drains them.
+        #[cfg(unix)]
+        let mut runtime = {
+            let mut builder = tokio::runtime::Builder::new_multi_thread();
+            builder.worker_threads(1).thread_name("work-rpi-host");
+            builder
+        };
+        #[cfg(not(unix))]
+        let mut runtime = tokio::runtime::Builder::new_current_thread();
+        let result = runtime
+            .enable_all()
+            .build()
             .map_err(|error| error.to_string())
-            .and_then(|(runtime, options)| {
-                runtime.block_on(work_host::run_node_service(service, options))
-            });
+            .and_then(|runtime| runtime.block_on(agent::run_node_service(service)));
         if let Err(error) = result {
             work_host::report_error(&format!("[rpi-work-node] {error}"));
             std::process::exit(1);
