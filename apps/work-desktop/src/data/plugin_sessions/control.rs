@@ -55,7 +55,8 @@ impl Permit {
     pub(crate) fn needed(request: &Request) -> bool {
         matches!(
             request,
-            Request::Acquire { .. }
+            Request::Resource(super::resources::Op::Apply { .. })
+                | Request::Acquire { .. }
                 | Request::Send { .. }
                 | Request::Steer { .. }
                 | Request::FollowUp { .. }

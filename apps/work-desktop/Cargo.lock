@@ -10301,6 +10301,7 @@ dependencies = [
  "rpi-extcore 0.2.27",
  "rpi-mcp-core 0.1.6 (git+https://github.com/pi-rust/rpi-extension?rev=d76d2051c3f304298e5740fcc1de7a1288500b4c)",
  "rpi-mess",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",

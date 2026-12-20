@@ -70,6 +70,7 @@ wry = { version = "0.58.2", default-features = false, features = ["os-webview"] 
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }
 
 [dependencies]
+semver = "1"
 desktop-tools-protocol = { path = "desktop-tools-protocol" }
 notify = "7"
 base64 = "0.22"

@@ -387,3 +387,11 @@ if (models.length) {
 ```
 
 `desktop.config.schema` 返回 `{fields}`。`desktop.config.get` 返回应用默认值后的 `{values,revision}`。两个动作均传入 `{}`。`desktop.config.set` 接收 `{revision,values}`，确认后原子修改指定字段。未声明字段、敏感字段、类型不符和版本冲突均拒绝。`desktop.config.reset` 接收 `{revision}`，确认后恢复默认值，保留系统凭据。写操作均返回新的 `{revision}`。该配置与设备上的 `settings.sections` 和自由格式的 `desktop.state.*` 分开存储。
+
+## 会话资源目录与版本切换
+
+项目面板使用以下独立的 `localOnly:true` 授权。所有操作只接受面板持有的 `handle`。资源条目包含 `kind`、`scope`、`name`、`version` 和 `sha256`，不包含本机文件路径或原生配置指令。
+
+- `desktop.resources.list` 返回 `{resources,revision,readiness,truncated}`。每行包含已安装且校验通过的 `resource` 和当前会话是否已选中它的 `active` 标志。最多 128 项。
+- `desktop.resources.resolve` 另接收 `dependencies` 数组，每项指定 `kind`、`name`、SemVer 范围 `version` 及可选 `sha256`。要求每项唯一匹配，返回 `{resources}`，缺失或有歧义时拒绝。
+- `desktop.resources.apply` 另接收 `expectedRevision` 和完整的 `resources` 数组，恰好一个主包，最多 16 项。用户确认后切换到目录中的精确版本，保留会话的工具策略和补充指令。更换主包时清除旧包专属指令。切换会话资源可加载原生代码。仅对已关联、空闲且可执行的会话开放，拒绝插件创建的受限句柄。返回 `{applied:true,revision}`，不确定时重新读取目录并查看原生资源配置。旧运行时缺少可验证的配置时拒绝写入。

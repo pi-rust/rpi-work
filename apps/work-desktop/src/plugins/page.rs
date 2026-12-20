@@ -1894,6 +1894,18 @@ impl Shell {
                 "Release this panel’s session handles and subscriptions",
             ),
             "desktop.sessions.observe" => ("读取已关联会话的状态", "Read bound session status"),
+            "desktop.resources.list" => (
+                "查看已核验的资源目录、摘要和会话选择",
+                "List verified resources, digests and current selection",
+            ),
+            "desktop.resources.resolve" => (
+                "核对本机插件资源依赖版本",
+                "Resolve installed resource dependencies",
+            ),
+            "desktop.resources.apply" => (
+                "确认后替换空闲会话的资源，原生扩展可执行代码",
+                "Switch idle session resources after confirmation. Native extensions can execute code",
+            ),
             "desktop.sessions.resources" => (
                 "读取已关联会话的资源名称",
                 "Read bound session resource names",

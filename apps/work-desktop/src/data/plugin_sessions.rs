@@ -5,6 +5,7 @@ pub(crate) mod control;
 pub(crate) mod feed;
 pub(crate) mod models;
 pub(crate) mod persistent;
+pub(crate) mod resources;
 pub(crate) mod secrets;
 pub(crate) mod tools;
 pub(crate) mod workspaces;
@@ -29,6 +30,8 @@ use work_core::api::{NativeSessionResources, WireEvent};
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum Request {
+    #[serde(skip)]
+    Resource(resources::Op),
     #[serde(rename = "desktop.events.files")]
     Files { directory: String },
     #[serde(rename = "desktop.events.git")]
@@ -166,6 +169,9 @@ impl Request {
         {
             return persistent::Op::parse(capability, arguments).map(Self::Persistent);
         }
+        if capability.starts_with("desktop.resources.") {
+            return resources::Op::parse(capability, arguments).map(Self::Resource);
+        }
         if capability.starts_with("desktop.models.") {
             return models::Op::parse(capability, arguments).map(Self::Model);
         }
@@ -259,6 +265,7 @@ impl Request {
 
     pub(crate) fn handle(&self) -> Option<&str> {
         match self {
+            Self::Resource(op) => Some(op.handle()),
             Self::Capabilities { handle } => handle.as_deref(),
             Self::CallTool(call) => Some(&call.handle),
             Self::ListTools { handle, .. }
@@ -307,6 +314,7 @@ impl Request {
                 c.review("使用系统凭据发送 HTTPS GET。仅向插件返回 HTTP 状态码。")
             }
             Self::RevokeSecret(c) => c.review("从系统凭据库删除此插件的指定令牌。"),
+            Self::Resource(op) => return op.review(),
             Self::Model(op) => return op.review(),
             Self::Persistent(op) => return op.review(),
             Self::Workspace(op) => return op.review(),
@@ -612,6 +620,7 @@ async fn execute(
             let run_id = active_run(client, id).await?;
             json!({"activity":session.activity, "cursor":session.last_seq,"runId":run_id})
         }
+        Request::Resource(op) => Box::pin(op.run(client, project, &target, admit_write)).await?,
         Request::Resources { .. } => {
             let state = client
                 .native_session_resources(id)
@@ -1626,6 +1635,7 @@ mod tests {
             };
             assert_eq!(restored.id, target.id);
             workspaces::tests::live(&client, &project, &root).await;
+            Box::pin(resources::live(&client, &project, &target)).await;
             assert!(!client.get_session(&target.id).await.unwrap().archived);
         });
     }

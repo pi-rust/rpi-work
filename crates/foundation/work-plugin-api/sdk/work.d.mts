@@ -21,6 +21,8 @@ export type TaskState = {status:'idle'} | {status:'running'|'interrupted', id:st
 export type SessionMetadata = {title:string|null,activity:SessionState['activity'],updatedAt:number,archived:boolean,pendingResume:boolean};
 export type SessionHandle = {handle:string};
 export type SessionState = {activity:'inactive'|'running'|'awaitingApproval'|'unknown'|null,cursor:number,runId:string|null};
+export type ResourceDependency = {kind:'package'|'skill'|'extension',name:string,version:string,sha256?:string};
+export type InstalledResource = Required<ResourceDependency> & {scope:'global'|'project'};
 export type SessionResources = {
   readiness:'legacy'|'verified'|'closed'|'applying'|'blocked'|'unknown',executable:boolean|null,
   tools:string[]|null,skills:string[]|null,extensions:string[]|null,truncated:boolean
@@ -198,6 +200,9 @@ export type ProjectOperations = {
   'desktop.sessions.release': [SessionHandle,{released:boolean}];
   'desktop.sessions.open': [Record<string,never>,SessionHandle];
   'desktop.sessions.observe': [SessionHandle,SessionState];
+  'desktop.resources.list': [SessionHandle,{resources:{resource:InstalledResource,active:boolean}[],revision:number|null,readiness:SessionResources['readiness'],truncated:boolean}];
+  'desktop.resources.resolve': [SessionHandle & {dependencies:ResourceDependency[]},{resources:InstalledResource[]}];
+  'desktop.resources.apply': [SessionHandle & {expectedRevision:number,resources:InstalledResource[]},{revision:number,applied:true}];
   'desktop.sessions.resources': [SessionHandle,SessionResources];
   'desktop.sessions.send': [SessionHandle & {text:string},{accepted:true,runId:string|null}];
   'desktop.sessions.steer': [RunInput,QueueReceipt<'steer'>];
