@@ -160,7 +160,11 @@ pub(super) const BUSY: &str = "Close this profile in all windows and retry after
 
 // A separate file lets Windows read the JSON while deletion holds an exclusive lock.
 // Keep the lock through native completion, even if the requesting window disappears.
-fn lock_store(directory: &Path, profile: Profile, exclusive: bool) -> Result<fs::File, String> {
+fn lock_store(
+    directory: &Path,
+    profile: Profile,
+    exclusive: bool,
+) -> Result<crate::file_lock::FileLock, String> {
     fs::create_dir_all(directory).map_err(|e| e.to_string())?;
     let id = profile.id();
     let lock = fs::File::options()
@@ -171,12 +175,11 @@ fn lock_store(directory: &Path, profile: Profile, exclusive: bool) -> Result<fs:
         .open(directory.join(format!("{id}.lock")))
         .map_err(|e| e.to_string())?;
     if exclusive {
-        lock.try_lock()
+        crate::file_lock::FileLock::acquire(lock)
     } else {
-        lock.try_lock_shared()
+        crate::file_lock::FileLock::shared(lock)
     }
-    .map_err(|_| BUSY)?;
-    Ok(lock)
+    .map_err(|_| BUSY.to_owned())
 }
 
 fn registered_name(directory: &Path, id: uuid::Uuid) -> Result<String, String> {
@@ -189,7 +192,7 @@ fn registered_name(directory: &Path, id: uuid::Uuid) -> Result<String, String> {
     }
 }
 
-pub(super) fn acquire_store(profile: Profile) -> Result<fs::File, String> {
+pub(super) fn acquire_store(profile: Profile) -> Result<crate::file_lock::FileLock, String> {
     let directory = registry_directory()?;
     let lock = lock_store(&directory, profile, false)?;
     if let Profile::Named(id) = profile {
@@ -209,7 +212,7 @@ struct Cleanup {
     directory: PathBuf,
     profile: Profile,
     delete_name: Option<String>,
-    _lock: fs::File,
+    _lock: crate::file_lock::FileLock,
 }
 
 impl Cleanup {

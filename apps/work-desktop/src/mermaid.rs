@@ -208,6 +208,11 @@ impl RenderOnce for Diagram {
     }
 }
 
+// Independent GPUI test clocks cannot advance another test's work when both
+// shared renderer permits are occupied. Keep only these three fixtures serial.
+#[cfg(all(test, feature = "ui-tests"))]
+static DIAGRAM_FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(all(test, feature = "ui-tests"))]
 #[gpui::test]
 fn mermaid_in_assistant_reply_toggles_copies_and_opens(cx: &mut gpui::TestAppContext) {
@@ -227,6 +232,9 @@ fn check_assistant_diagram(
     height: f32,
     with_history: bool,
 ) {
+    let _fixture = DIAGRAM_FIXTURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     cx.update(|cx| {
         gpui_component::init(cx);
         crate::updates::Updates::initialize(vec![], cx);
@@ -293,6 +301,9 @@ fn check_assistant_diagram(
 #[cfg(all(test, feature = "ui-tests"))]
 #[gpui::test]
 fn mermaid_user_message_keeps_invalid_diagram_source(cx: &mut gpui::TestAppContext) {
+    let _fixture = DIAGRAM_FIXTURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     cx.update(|cx| {
         gpui_component::init(cx);
         crate::updates::Updates::initialize(vec![], cx);

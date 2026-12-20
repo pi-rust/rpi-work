@@ -4,6 +4,10 @@ use std::fs::File;
 
 pub(crate) struct FileLock(File);
 impl FileLock {
+    pub(crate) fn shared(file: File) -> Result<Self, std::fs::TryLockError> {
+        file.try_lock_shared()?;
+        Ok(Self(file))
+    }
     pub(crate) fn acquire(file: File) -> Result<Self, std::fs::TryLockError> {
         file.try_lock()?;
         Ok(Self(file))
@@ -18,6 +22,18 @@ impl Drop for FileLock {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_locks_release_individually_even_with_inherited_descriptors() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let file = tmp.reopen().unwrap();
+        let _duplicate = file.try_clone().unwrap();
+        let first = FileLock::shared(file).unwrap();
+        let second = FileLock::shared(tmp.reopen().unwrap()).unwrap();
+        drop(first);
+        assert!(FileLock::acquire(tmp.reopen().unwrap()).is_err());
+        drop(second);
+        assert!(FileLock::acquire(tmp.reopen().unwrap()).is_ok());
+    }
     #[test]
     fn duplicate_descriptor_does_not_extend_the_lease() {
         let tmp = tempfile::NamedTempFile::new().unwrap();

@@ -21,7 +21,7 @@ pub(super) struct Surface {
     changed: tokio::sync::mpsc::Sender<()>,
     _address_events: Rc<Subscription>,
     // Includes unmounted tabs in other windows. Dropped after the native view.
-    _store: Option<Rc<std::fs::File>>,
+    _store: Option<Rc<crate::file_lock::FileLock>>,
 }
 
 #[derive(Default)]
@@ -631,7 +631,7 @@ fn verify_profile_storage(
 
 struct CachedContext {
     web: WebContext,
-    store: Rc<std::fs::File>,
+    store: Rc<crate::file_lock::FileLock>,
 }
 
 thread_local! {

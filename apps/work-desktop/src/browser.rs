@@ -1500,7 +1500,7 @@ mod mac {
         native: NonNull<c_void>,
         profile: Profile,
         _sender: Box<Sender<Option<Selection>>>,
-        _store: std::fs::File,
+        _store: crate::file_lock::FileLock,
     }
 
     impl Surface {
