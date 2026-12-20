@@ -362,3 +362,28 @@ if (models.length) {
 `catalog` 返回 `{models,revision,truncated}`。用户逐次核对模型、请求正文、Token 预算和费用限制。配置版本改变时拒绝发起请求。`generate` 返回 `{stream}`，仅限本次挂载使用。`readStream` 接收 `{stream,offset}`，首个字节偏移为 0，后续使用响应中的 `offset`。`cancelStream` 接收 `{stream}`。终帧、提前退出、导航变化、撤权或关闭面板后释放。单面板最多四条流，超过十秒未读取会取消上游请求。代理节点不对共享访问者开放此接口。
 
 每次最多输入 8192 字节、请求输出 8192 Token、总预算 128000 Token。预检将提示词 UTF-8 长度加 256 作为输入估算，再加请求输出上限。`maxCostMicros` 可选，单位为百万分之一美元。填写时要求模型配置含按百万 Token 计价的 `cost.input` 和 `cost.output`。宿主按预算范围内的高价组合预检，向供应商传递输出上限，并按其返回的 Token 数据核对。缺少用量数据时 `usage` 为 `null`，没有价格时 `costMicros` 为 `null`。实际收费由供应商决定，预算检查不能撤回已经产生的费用。
+
+## 项目文件和 Git 事件
+
+`desktop.events.files` 接收 `{directory}`，只监听本机项目内的普通目录，空字符串代表根目录。`limits.readRoots` 同样限制监听范围。宿主过滤路径穿越、符号链接、私有目录和敏感文件名。`desktop.events.git` 接收 `{}`，每两秒核对 Git 分支、HEAD 和工作区状态摘要。有读取目录限制时，不能订阅整个仓库的 Git 状态。
+
+两个动作各自授权并返回 `{subscription}`，与会话订阅共享面板的八个名额。`projectEvent` 含有 `{subscription,event}`。文件事件只有 `kind:'files'`、`change` 和相对路径数组 `paths`，不包含文件内容。Git 事件含有 `kind:'git'`、`head`、`branch`、`dirty` 和状态摘要 `revision`。通知可能被系统合并，`kind:'reset'` 表示应重新查询。用 `desktop.events.unsubscribe` 退订。导航变化、面板关闭或撤权会停止投递并释放监听器。
+
+## 项目配置
+
+在 schema 2 的 `plugin.json` 中声明配置。最多 32 项，各自的默认值必须符合类型和范围。敏感字段只记录凭据别名和端点，用户通过 `desktop.secrets.*` 操作实际凭据。
+
+```json
+{
+  "limits": {"domains":["api.example.org"]},
+  "configuration": {
+    "enabled": {"type":"toggle","label":"启用","default":true},
+    "depth": {"type":"integer","label":"深度","min":1,"max":8,"default":2},
+    "format": {"type":"choice","label":"格式","options":["text","json"],"default":"text"},
+    "title": {"type":"text","label":"名称","maxBytes":64,"default":""},
+    "service": {"type":"secret","label":"服务凭据","alias":"service","url":"https://api.example.org/ping"}
+  }
+}
+```
+
+`desktop.config.schema` 返回 `{fields}`。`desktop.config.get` 返回应用默认值后的 `{values,revision}`。两个动作均传入 `{}`。`desktop.config.set` 接收 `{revision,values}`，确认后原子修改指定字段。未声明字段、敏感字段、类型不符和版本冲突均拒绝。`desktop.config.reset` 接收 `{revision}`，确认后恢复默认值，保留系统凭据。写操作均返回新的 `{revision}`。该配置与设备上的 `settings.sections` 和自由格式的 `desktop.state.*` 分开存储。

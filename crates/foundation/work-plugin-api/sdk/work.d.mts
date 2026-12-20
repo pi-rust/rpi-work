@@ -12,6 +12,7 @@ declare global {interface WindowEventMap {'work-ready':CustomEvent<PanelClient>}
 
 export type TextPage = {content:string, sha256:string, nextOffset:number|null};
 export type Model = {provider:string, id:string};
+export type PluginSetting = {label:string} & ({type:'toggle',default:boolean}|{type:'choice',options:string[],default:string}|{type:'text',maxBytes:number,default:string}|{type:'integer',min:number,max:number,default:number}|{type:'secret',alias:string,url:string});
 export type JobTask = {kind:'suite',suite:'git'|'cargo'|'npm'|'python'}|{kind:'worker',input:unknown};
 export type JobReceipt = {id:string,requestId:string,status:'running'|'interrupted'|'cancelled'|'completed'|'failed'|'timeout',attempt:number};
 export type StateValue = {revision:number,found:boolean,value:unknown};
@@ -32,6 +33,9 @@ export type SessionUpdate = {kind:'reset'} | ({cursor:number,runId:string|null} 
   {kind:'tool_execution_start',name:string,toolCallId:string|null} |
   {kind:'tool_execution_end',name:string,toolCallId:string|null,isError:boolean|null}
 ));
+export type ProjectEvent = {type:'hostState',field:'projectEvent',value:{subscription:string,event:
+  {kind:'reset'} | {kind:'files',change:'create'|'modify'|'remove'|'change',paths:string[]} |
+  {kind:'git',head:string|null,branch:string|null,dirty:boolean,revision:string}}};
 export type SessionEvent = {type:'hostState',field:'sessionEvent',value:SessionHandle & {
   subscription:string,event:SessionUpdate
 }};
@@ -158,6 +162,10 @@ export type ProjectOperations = {
   'desktop.secrets.request': [{alias:string,url:string},{stored:true}];
   'desktop.secrets.use': [{alias:string,url:string},{status:number}];
   'desktop.secrets.revoke': [{alias:string,url:string},{revoked:true}];
+  'desktop.config.schema': [NoArgs,{fields:Record<string,PluginSetting>}];
+  'desktop.config.get': [NoArgs,{values:Record<string,boolean|number|string|{alias:string,url:string}>,revision:number}];
+  'desktop.config.set': [{revision:number,values:Record<string,boolean|number|string>},{revision:number}];
+  'desktop.config.reset': [{revision:number},{revision:number}];
   'desktop.state.get': [{key:string},StateValue];
   'desktop.state.set': [{revision:number,key:string,value:unknown},{revision:number}];
   'desktop.state.transaction': [{revision:number,values:Record<string,unknown>,remove?:string[]},{revision:number}];
@@ -199,6 +207,8 @@ export type ProjectOperations = {
   'desktop.events.tools': [SubscribeArgs,Subscription];
   'desktop.events.assistant': [SubscribeArgs,Subscription];
   'desktop.events.compaction': [SubscribeArgs,Subscription];
+  'desktop.events.files': [{directory:string},{subscription:string}];
+  'desktop.events.git': [NoArgs,{subscription:string}];
   'desktop.events.turns': [SubscribeArgs,Subscription];
   'desktop.events.unsubscribe': [{subscription:string},{removed:boolean}];
   'desktop.files.list': [{path:string,cursor?:string}, {path:string,entries:{name:string,path:string,kind:string,size:number}[],pagination?:{complete:boolean,nextCursor?:string}}];

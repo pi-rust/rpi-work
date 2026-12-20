@@ -1,5 +1,7 @@
 //! Versioned archive contract shared by the desktop preview and node installer.
 mod archive;
+mod configuration;
+pub use configuration::Setting;
 mod background;
 pub use background::{Activation, Background};
 mod limits;
@@ -60,6 +62,8 @@ pub struct Manifest {
     pub background: Option<Background>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<Limits>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub configuration: BTreeMap<String, Setting>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub navigation_icons: Option<work_node_api::api::NavigationIcons>,
 }
@@ -230,6 +234,12 @@ impl Manifest {
             .is_some_and(|limits| self.schema_version != 2 || !limits.validate())
         {
             return Err("Invalid desktop action limits".into());
+        }
+        if !self.configuration.is_empty()
+            && (self.schema_version != 2
+                || !configuration::validate(&self.configuration, self.limits.as_ref()))
+        {
+            return Err("Invalid plugin configuration schema".into());
         }
         if let Some(background) = &self.background {
             if self.schema_version != 2 {

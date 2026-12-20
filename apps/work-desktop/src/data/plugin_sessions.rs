@@ -2,6 +2,7 @@
 //! conversation IDs and resource configuration are never accepted from a panel.
 pub(crate) mod catalog;
 pub(crate) mod control;
+pub(crate) mod feed;
 pub(crate) mod models;
 pub(crate) mod persistent;
 pub(crate) mod secrets;
@@ -28,6 +29,10 @@ use work_core::api::{NativeSessionResources, WireEvent};
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum Request {
+    #[serde(rename = "desktop.events.files")]
+    Files { directory: String },
+    #[serde(rename = "desktop.events.git")]
+    Git {},
     #[serde(skip)]
     Model(models::Op),
     #[serde(rename = "desktop.secrets.request")]
@@ -150,9 +155,14 @@ impl Request {
         if !arguments.is_object() {
             return Err(invalid.into());
         }
-        if ["desktop.jobs.", "desktop.state.", "desktop.checkpoints."]
-            .iter()
-            .any(|prefix| capability.starts_with(prefix))
+        if [
+            "desktop.config.",
+            "desktop.jobs.",
+            "desktop.state.",
+            "desktop.checkpoints.",
+        ]
+        .iter()
+        .any(|prefix| capability.starts_with(prefix))
         {
             return persistent::Op::parse(capability, arguments).map(Self::Persistent);
         }
@@ -362,6 +372,7 @@ pub(crate) struct Target {
 }
 
 pub(crate) enum Reply {
+    Feed(feed::Feed),
     Model(models::Stream),
     Catalog(Vec<catalog::Entry>, Option<usize>),
     Bound(Target),
@@ -584,7 +595,9 @@ async fn execute(
             json!({"archived":true})
         }
         Request::Acquire { .. } => Value::Null,
-        Request::StoreSecret(_)
+        Request::Files { .. }
+        | Request::Git {}
+        | Request::StoreSecret(_)
         | Request::UseSecret(_)
         | Request::RevokeSecret(_)
         | Request::Model(_)
@@ -818,6 +831,16 @@ impl Node {
         self.runtime.spawn(async move {
             tokio::time::timeout(Duration::from_secs(90), async {
                 verify_project(&client, &project, &root).await?;
+                if let Request::Files { directory } = request {
+                    return tokio::task::spawn_blocking(move || {
+                        feed::Feed::files(&root, &directory).map(Reply::Feed)
+                    })
+                    .await
+                    .map_err(|_| "文件监听中断。")?;
+                }
+                if let Request::Git {} = request {
+                    return feed::Feed::git(&root).await.map(Reply::Feed);
+                }
                 if let Request::StoreSecret(c) | Request::UseSecret(c) | Request::RevokeSecret(c) =
                     request
                 {

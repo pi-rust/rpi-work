@@ -10,7 +10,7 @@ use tokio::{
 
 const MAX: u64 = 1024 * 1024;
 
-pub(super) async fn run(
+pub(in crate::data::plugin_sessions) async fn run(
     root: &Path,
     args: &[&str],
     input: Option<&[u8]>,
@@ -78,15 +78,18 @@ pub(super) async fn run(
     Ok(output)
 }
 
-pub(super) async fn text(root: &Path, args: &[&str]) -> Result<String, String> {
+pub(in crate::data::plugin_sessions) async fn text(
+    root: &Path,
+    args: &[&str],
+) -> Result<String, String> {
     String::from_utf8(run(root, args, None, None).await?)
         .map(|value| value.trim_end_matches(['\r', '\n']).into())
         .map_err(|_| "Git 输出不是 UTF-8。".into())
 }
-pub(super) async fn head(path: &Path) -> Result<String, String> {
+pub(in crate::data::plugin_sessions) async fn head(path: &Path) -> Result<String, String> {
     text(path, &["rev-parse", "--verify", "HEAD^{commit}"]).await
 }
-pub(super) async fn top(path: &Path) -> Result<PathBuf, String> {
+pub(in crate::data::plugin_sessions) async fn top(path: &Path) -> Result<PathBuf, String> {
     let root = text(path, &["rev-parse", "--show-toplevel"]).await?;
     Path::new(&root)
         .canonicalize()

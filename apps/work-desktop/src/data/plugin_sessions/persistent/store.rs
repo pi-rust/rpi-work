@@ -16,6 +16,10 @@ type Map = BTreeMap<String, Value>;
 #[serde(deny_unknown_fields)]
 pub(super) struct State {
     revision: u64,
+    #[serde(default)]
+    pub config_revision: u64,
+    #[serde(default)]
+    pub config: Map,
     values: Map,
     checkpoints: Map,
     pub jobs: Vec<Job>,

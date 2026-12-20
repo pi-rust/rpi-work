@@ -1,3 +1,4 @@
+mod config;
 mod jobs;
 mod store;
 #[cfg(test)]
@@ -19,6 +20,17 @@ use work_host::plugins::{InspectorAdmission, background::Client};
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum Op {
+    #[serde(rename = "desktop.config.schema")]
+    Schema {},
+    #[serde(rename = "desktop.config.get")]
+    ReadConfig {},
+    #[serde(rename = "desktop.config.set")]
+    ChangeConfig {
+        revision: u64,
+        values: BTreeMap<String, Value>,
+    },
+    #[serde(rename = "desktop.config.reset")]
+    ResetConfig { revision: u64 },
     #[serde(rename = "desktop.state.get")]
     Get { key: String },
     #[serde(rename = "desktop.state.set")]
@@ -102,7 +114,11 @@ impl Op {
             }
             Self::Create { request_id, .. } => is_id(request_id),
             Self::Job { id } | Self::Cancel { id } | Self::Resume { id, .. } => is_id(id),
-            Self::List {} => true,
+            Self::Schema {}
+            | Self::ReadConfig {}
+            | Self::ChangeConfig { .. }
+            | Self::ResetConfig { .. }
+            | Self::List {} => true,
         };
         if matches!(&op,Self::Create{task:Task::Worker{input},..}|Self::Resume{task:Task::Worker{input},..} if input.to_string().len()>8192)
         {
@@ -115,6 +131,10 @@ impl Op {
     }
     pub fn review(&self) -> Option<String> {
         match self {
+            Self::ChangeConfig { values, .. } => {
+                Some(format!("修改当前项目内的插件配置。\n\n{}", json!(values)))
+            }
+            Self::ResetConfig { .. } => Some("恢复本插件项目配置的默认值，不删除凭据。".into()),
             Self::Create { task, .. } => Some(format!(
                 "启动持久任务。关闭面板后仍会继续。{}",
                 task.review()
@@ -167,6 +187,20 @@ impl Op {
         let config = work_client::native_config_directory().ok_or("配置目录不可用。")?;
         let store = Store::open(&config, &access.digest, &access.project, &access.root)?;
         match self {
+            Self::Schema {}
+            | Self::ReadConfig {}
+            | Self::ChangeConfig { .. }
+            | Self::ResetConfig { .. } => {
+                let registry = work_host::plugins::Store::load()?;
+                let record = registry
+                    .records()
+                    .iter()
+                    .find(|r| {
+                        r.enabled && r.manifest.id == access.plugin && r.sha256 == access.digest
+                    })
+                    .ok_or("配置归属已改变。")?;
+                config::run(&store, &record.manifest.configuration, self)
+            }
             Self::Create { request_id, task } => Job::start(store, access, task, &request_id, None),
             Self::Resume { id, attempt, task } => {
                 Job::start(store, access, task, &id, Some(attempt))

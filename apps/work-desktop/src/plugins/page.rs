@@ -1788,6 +1788,19 @@ impl Shell {
                 "确认后删除本插件指定端点的令牌",
                 "Delete this plugin’s endpoint token after confirmation",
             ),
+            "desktop.config.schema" => (
+                "读取本插件的配置定义",
+                "Read this plugin’s configuration schema",
+            ),
+            "desktop.config.get" => ("读取本插件的项目配置", "Read project plugin settings"),
+            "desktop.config.set" => (
+                "确认后修改项目配置",
+                "Change project plugin settings with confirmation",
+            ),
+            "desktop.config.reset" => (
+                "确认后恢复默认配置",
+                "Reset project plugin settings with confirmation",
+            ),
             "desktop.state.get" => ("读取本项目的插件状态", "Read plugin state for this project"),
             "desktop.state.set" => ("写入本项目的插件状态", "Save plugin state for this project"),
             "desktop.state.transaction" => {
@@ -1912,6 +1925,14 @@ impl Shell {
             "desktop.events.compaction" => {
                 ("观察上下文压缩进度", "Observe context compaction progress")
             }
+            "desktop.events.files" => (
+                "监听本机项目内的可见文件路径变化",
+                "Watch visible files in a local project directory",
+            ),
+            "desktop.events.git" => (
+                "观察本机项目 Git 状态和分支变化",
+                "Watch local Git status and branch changes",
+            ),
             "desktop.events.turns" => (
                 "订阅回合边界和排队数量",
                 "Observe turn boundaries and queue counts",

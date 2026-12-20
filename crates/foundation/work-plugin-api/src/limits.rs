@@ -89,9 +89,13 @@ impl Limits {
             | "desktop.files.read"
             | "desktop.git.diff"
             | "desktop.git.history" => in_roots(&self.read_roots, &args["path"]),
-            "desktop.files.search" => in_roots(&self.read_roots, &args["directory"]),
+            "desktop.files.search" | "desktop.events.files" => {
+                in_roots(&self.read_roots, &args["directory"])
+            }
             "desktop.files.save" => in_roots(&self.write_roots, &args["path"]),
-            "desktop.git.status" | "desktop.workspaces.diff" => self.read_roots.is_none(),
+            "desktop.events.git" | "desktop.git.status" | "desktop.workspaces.diff" => {
+                self.read_roots.is_none()
+            }
             "desktop.workspaces.merge" | "desktop.workspaces.apply" => self.write_roots.is_none(),
             "desktop.tools.call" => self
                 .direct_tools

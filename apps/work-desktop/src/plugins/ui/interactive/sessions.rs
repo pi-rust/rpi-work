@@ -161,6 +161,44 @@ impl Scope {
         }
     }
 
+    fn project_feed(
+        self,
+        shell: WeakEntity<Shell>,
+        cx: &AsyncWindowContext,
+        mut feed: crate::data::plugin_sessions::feed::Feed,
+        subscription: String,
+    ) -> Subscription {
+        let mut changed = self.changed.clone();
+        let alive = std::rc::Rc::new(());
+        let done = std::rc::Rc::downgrade(&alive);
+        let task=cx.spawn(async move|cx|{
+            let _alive=alive;
+            loop {
+                let timer=cx.background_executor().timer(std::time::Duration::from_secs(2));
+                let event=tokio::select!{
+                    biased;
+                    _=changed.changed()=>break,
+                    event=feed.receiver.recv()=>Some(event),
+                    _=timer=>None,
+                };
+                let Ok(_grant)=self.admit(cx,feed.grant).await else {break;};
+                let end=matches!(event,Some(None));
+                let delivered=cx.update(|window,cx|shell.update(cx,|shell,_|{
+                    if !self.live(shell,window){return false;}
+                    let Some(mount)=shell.plugin_ui.document_for_mut(&self.token).and_then(InspectorDocument::interactive).and_then(|panel|panel.mount.as_ref()) else {return false;};
+                    if let Some(value)=event {mount.view.event(&json!({"type":"hostState","field":"projectEvent","value":{"subscription":subscription,"event":value.unwrap_or_else(||json!({"kind":"reset"}))}}));}
+                    true
+                }));
+                if end || !matches!(delivered,Ok(Ok(true))){break;}
+            }
+        });
+        Subscription {
+            handle: String::new(),
+            _task: task,
+            done,
+        }
+    }
+
     fn watch(
         self,
         shell: WeakEntity<Shell>,
@@ -288,7 +326,9 @@ impl Handles {
         }
         self.subscriptions
             .retain(|_, sub| sub.done.upgrade().is_some());
-        if request.topic().is_some() && self.subscriptions.len() >= LIMIT {
+        if (request.topic().is_some() || matches!(request, Request::Files { .. } | Request::Git {}))
+            && self.subscriptions.len() >= LIMIT
+        {
             return Err("面板订阅已达上限。".into());
         }
         let mut target = request
@@ -739,6 +779,13 @@ impl Handles {
             self.streams.remove(&key);
         }
         match reply {
+            Reply::Feed(feed) => {
+                let subscription = Uuid::new_v4().to_string();
+                self.bound = Some(scope.clone());
+                let watch = scope.project_feed(shell.clone(), cx, feed, subscription.clone());
+                self.subscriptions.insert(subscription.clone(), watch);
+                Ok(json!({"subscription":subscription}))
+            }
             Reply::Model(stream) => {
                 let id = Uuid::new_v4().to_string();
                 self.streams.insert(id.clone(), stream);

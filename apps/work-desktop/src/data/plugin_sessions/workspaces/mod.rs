@@ -1,5 +1,5 @@
 //! Git worktrees owned by a local project and archive digest. Paths are host-selected.
-mod git;
+pub(super) mod git;
 mod store;
 #[cfg(test)]
 pub(super) mod tests;
