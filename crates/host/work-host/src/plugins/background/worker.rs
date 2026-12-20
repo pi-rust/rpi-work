@@ -44,7 +44,7 @@ fn bridge(raw: &str) -> String {
 /// Entry point of the desktop's private worker subprocess.
 #[must_use]
 pub fn run_worker() -> bool {
-    run().is_some()
+    super::sandbox::enter() && run().is_some()
 }
 
 fn run() -> Option<()> {

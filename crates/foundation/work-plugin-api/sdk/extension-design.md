@@ -28,7 +28,7 @@ WorkrPi 借鉴 DeepSeek Harness 的模块组合、作用域隔离和生命周期
 | 12 | 工具截止时间 / 重试 / 指标 | `desktop.tools.status/cancel`、`requestId`、面板 `serial`、`waterfall` | 单次执行限时并尝试取消。超时仅查回执，写操作不自动重发。面板中间件不能替换原生策略。 |
 | 13 | 最终工具结果指标 / 审计 / 捕获 | 原生 `ToolExecutionEnd`、`register_tool_result`，面板 `toolResult` 和 `desktop.tools.status` | 面板仅能恢复自身调用的有限文本。`desktop.events.tools` 不返回其他调用的结果。 |
 | 14 | 单调终端轮次策略 | 原生 `StopRound`、工具调用否决，面板 `desktop.sessions.stop` | 原生可请求在回合边界停止。面板按 ID 停止属于协作取消，无法保证回滚同一响应中已执行的工具。 |
-| 15 | 子进程沙箱（landlock / sandbox-exec） | 面板 WebView 沙箱、明确工具范围、原生权限扩展 | WebView 隔离不限制原生子进程。未提供等价的跨平台 Landlock 或 sandbox-exec 强制隔离。需要该保证的工具应在受隔离的执行环境中运行。 |
+| 15 | 子进程沙箱（landlock / sandbox-exec） | 面板 WebView 沙箱、明确工具范围、原生权限扩展 | [后台脚本进程](background.md)使用 macOS 沙箱、Linux seccomp 或 Windows Job Object。各平台限制不同，原生动态库及普通项目命令不继承脚本沙箱。 |
 | 16 | 权限系统 / AskUserQuestion | `rpi-permission-gate`、`rpi-ask-user`、`UiDialog`，桌面原生确认 | 面板不能自批。请求 ID、调用 ID、运行 ID 和订阅 ID 用途独立。 |
 | 17 | Plan mode | 原生 `rpi-plan-mode`、命令注册、工具钩子 | 模式状态与审批流程属于插件，不扩大工具范围。 |
 | 18 | subagent 委派 | 原生 `IndependentRun`、`rpi-subagents`，面板受限会话 | 角色、分工、工作树和接管策略由插件实现。子会话事件不进入面板的主会话订阅。 |

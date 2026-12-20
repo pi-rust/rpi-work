@@ -61,3 +61,8 @@ work-node-service = { path = "../../transport/work-node-service" }
 name = "plugin_workers"
 required-features = ["background"]
 harness = false
+
+[[test]]
+name = "worker_sandbox"
+required-features = ["background"]
+harness = false

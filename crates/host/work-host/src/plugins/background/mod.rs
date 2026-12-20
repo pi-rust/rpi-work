@@ -1,6 +1,7 @@
 //! One desktop-local supervisor. No worker receives a raw host handle or filesystem path.
 mod process;
 mod router;
+mod sandbox;
 mod service;
 mod supervisor;
 mod worker;
