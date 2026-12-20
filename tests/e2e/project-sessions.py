@@ -16,6 +16,15 @@ class FixtureProvider(BaseHTTPRequestHandler):
             request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             assert 'panel-test' in str(request['messages'][-1])
             assert [tool['function']['name'] for tool in request['tools']] == ['read']
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.end_headers()
+            chunk = {'id': 'fixture', 'object': 'chat.completion.chunk', 'model': 'fixture',
+                     'choices': [{'index': 0, 'delta': {'role': 'assistant', 'content': 'panel-answer' * 512},
+                                  'finish_reason': None}]}
+            # Force a flush while the provider remains active for steering tests.
+            self.wfile.write(f'data: {json.dumps(chunk)}\n\n'.encode())
+            self.wfile.flush()
             self.server.waiting.set()
             self.server.finished.wait(timeout=20)
             return

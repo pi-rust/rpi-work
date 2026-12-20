@@ -1681,6 +1681,10 @@ impl Shell {
                 "订阅已关联会话的运行事件",
                 "Subscribe to bound session lifecycle events",
             ),
+            "desktop.events.assistant" => (
+                "确认后读取会话助手正文流",
+                "Read assistant text deltas with confirmation",
+            ),
             "desktop.events.turns" => (
                 "订阅回合边界和排队数量",
                 "Observe turn boundaries and queue counts",

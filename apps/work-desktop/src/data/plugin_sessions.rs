@@ -72,6 +72,8 @@ pub(crate) enum Request {
     Subscribe { handle: String, after: Option<u64> },
     #[serde(rename = "desktop.events.turns")]
     Turns { handle: String, after: Option<u64> },
+    #[serde(rename = "desktop.events.assistant")]
+    Assistant { handle: String, after: Option<u64> },
     #[serde(rename = "desktop.events.tools")]
     Tools { handle: String, after: Option<u64> },
     #[serde(rename = "desktop.events.unsubscribe")]
@@ -147,6 +149,10 @@ impl Request {
                 after: Some(cursor),
                 ..
             }
+            | Self::Assistant {
+                after: Some(cursor),
+                ..
+            }
             | Self::Turns {
                 after: Some(cursor),
                 ..
@@ -173,6 +179,7 @@ impl Request {
             | Self::FollowUp { handle, .. }
             | Self::Send { handle, .. }
             | Self::Stop { handle, .. }
+            | Self::Assistant { handle, .. }
             | Self::Release { handle }
             | Self::Turns { handle, .. }
             | Self::Tools { handle, .. }
@@ -185,6 +192,7 @@ impl Request {
         match self {
             Self::Subscribe { .. } => Some(Topic::Run),
             Self::Turns { .. } => Some(Topic::Turn),
+            Self::Assistant { .. } => Some(Topic::Assistant),
             Self::Tools { .. } => Some(Topic::Tool),
             _ => None,
         }
@@ -196,6 +204,12 @@ impl Request {
                 "执行本机会话工具 {action}，结果将返回插件。工具可能读写文件、联网或启动程序。请核对完整参数。\n\n{}",
                 json!(call.arguments)
             ),
+            Self::Assistant { after, .. } => match after {
+                Some(cursor) => format!(
+                    "向此面板提供从游标 {cursor} 开始的助手正文，包括仍可回放的历史片段。内容可能包含敏感信息。"
+                ),
+                None => "向此面板实时提供助手正文。内容可能包含敏感信息。".into(),
+            },
             Self::Create { tools } => format!("新建本机项目会话。{}", tools.tools().summary(None)),
             Self::Open {} => "允许此面板关联当前选中的项目会话。".into(),
             Self::Send { text, .. } => {
@@ -453,6 +467,7 @@ async fn execute(
             json!({"requested":true,"runId":run_id})
         }
         Request::Subscribe { after, .. }
+        | Request::Assistant { after, .. }
         | Request::Tools { after, .. }
         | Request::Turns { after, .. } => {
             let after = after.unwrap_or(session.last_seq);
@@ -478,6 +493,7 @@ async fn execute(
 
 #[derive(Clone, Copy)]
 pub(crate) enum Topic {
+    Assistant,
     Run,
     Turn,
     Tool,
@@ -486,6 +502,7 @@ pub(crate) enum Topic {
 impl Topic {
     pub(crate) fn grant(self) -> &'static str {
         match self {
+            Self::Assistant => "desktop.events.assistant",
             Self::Run => "desktop.events.subscribe",
             Self::Turn => "desktop.events.turns",
             Self::Tool => "desktop.events.tools",
@@ -505,6 +522,32 @@ impl Topic {
             (Self::Turn, "turn_end") => {
                 value["pendingMessages"] = json!(
                     event.data["pendingMessages"]
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                );
+            }
+            (Self::Assistant, "message_update") => {
+                // The outer delta can mirror reasoning and tool JSON. Accept
+                // only a text delta with matching nested and outer tags.
+                let inner = &event.data["assistantMessageEvent"];
+                if event.data["eventType"] != "text_delta" || inner["type"] != "text_delta" {
+                    return None;
+                }
+                let text = inner["delta"].as_str()?;
+                if event.data["delta"] != text {
+                    return None;
+                }
+                let mut end = text.len().min(8192);
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                value["kind"] = json!("text_delta");
+                value["text"] = json!(&text[..end]);
+                value["truncated"] = json!(end < text.len());
+                value["messageId"] =
+                    json!(event.data["messageId"].as_str().filter(|id| valid_id(id)));
+                value["contentIndex"] = json!(
+                    event.data["contentIndex"]
                         .as_u64()
                         .and_then(|n| u32::try_from(n).ok())
                 );
@@ -687,6 +730,39 @@ mod tests {
             Request::parse("desktop.events.subscribe", json!({"handle":"x","after":-1})).is_err()
         );
         assert!(Request::parse("desktop.events.unsubscribe", json!({"subscription":"s"})).is_ok());
+    }
+
+    #[test]
+    fn text_stream_is_opt_in_and_excludes_reasoning_tool_input_and_snapshots() {
+        let request =
+            Request::parse(Topic::Assistant.grant(), json!({"handle":"h","after":3})).unwrap();
+        assert!(request.review("x").unwrap().contains("游标 3"));
+        let mut event = WireEvent {
+            id: None,
+            seq: Some(4),
+            event_type: "message_update".into(),
+            data: json!({
+            "lane":"main","messageId":"m","contentIndex":1,"eventType":"text_delta","delta":"ok",
+            "assistantMessageEvent":{"type":"text_delta","delta":"ok","partial":"private"},"message":"private"}),
+        };
+        assert_eq!(
+            Topic::Assistant.project(&event).unwrap(),
+            json!({"kind":"text_delta","cursor":4,"runId":null,"text":"ok","messageId":"m","contentIndex":1,"truncated":false})
+        );
+        for topic in [Topic::Run, Topic::Turn, Topic::Tool] {
+            assert!(topic.project(&event).is_none());
+        }
+        for tag in ["thinking_delta", "toolcall_delta"] {
+            event.data["assistantMessageEvent"]["type"] = json!(tag);
+            assert!(Topic::Assistant.project(&event).is_none());
+        }
+        event.data["assistantMessageEvent"]["type"] = json!("text_delta");
+        event.data["delta"] = json!("草".repeat(3000));
+        assert!(Topic::Assistant.project(&event).is_none());
+        event.data["assistantMessageEvent"]["delta"] = event.data["delta"].clone();
+        let frame = Topic::Assistant.project(&event).unwrap();
+        assert_eq!(frame["truncated"], true);
+        assert_eq!(frame["text"].as_str().unwrap().len(), 8190);
     }
 
     #[test]
@@ -918,6 +994,19 @@ mod tests {
             else {
                 panic!()
             };
+            let Reply::Events {
+                stream: mut assistant,
+                topic: assistant_topic,
+                ..
+            } = call(Request::Assistant {
+                handle: "x".into(),
+                after: None,
+            })
+            .await
+            .unwrap()
+            else {
+                panic!()
+            };
             // A revocation during asynchronous project and resource checks must
             // win before the write. The provider fixture counts actual requests.
             assert!(
@@ -966,6 +1055,17 @@ mod tests {
                     }
                 }
                 panic!("missing turn start")
+            })
+            .await
+            .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while let Some(event) = assistant.next().await {
+                    if let Some(projected) = assistant_topic.project(&event.unwrap()) {
+                        assert_eq!(projected["text"], "panel-answer".repeat(512));
+                        return;
+                    }
+                }
+                panic!("missing assistant text")
             })
             .await
             .unwrap();

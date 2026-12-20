@@ -38,8 +38,50 @@ pub const SESSION_OPERATIONS: &[&str] = &[
     "desktop.events.subscribe",
     "desktop.events.turns",
     "desktop.events.tools",
+    "desktop.events.assistant",
     "desktop.events.unsubscribe",
 ];
+
+/// Stable inspector actions that do not require a dedicated operation dispatcher.
+pub const INSPECTOR_OPERATIONS: &[&str] = &[
+    "desktop.insertDraft",
+    "desktop.notify",
+    "desktop.observeTools",
+    "desktop.setComposerCompletions",
+    "desktop.usageNodes",
+    "desktop.queryUsage",
+    "desktop.queryUsageEntries",
+    "desktop.storage.get",
+    "desktop.storage.set",
+    "desktop.storage.delete",
+    "desktop.readSessionTrace",
+    "desktop.readLangfuseTrace",
+    "desktop.setProjectEntries",
+    "desktop.openProjectSession",
+    "desktop.listProjectModels",
+    "desktop.observeSession",
+    "desktop.observeWorkspace",
+    "desktop.observeChat",
+    "desktop.observeInput",
+    "desktop.observeTheme",
+];
+
+fn supports_desktop_action(name: &str) -> bool {
+    #[cfg(feature = "agent-flow-preview")]
+    if matches!(
+        name,
+        "desktop.controlAgentFlow"
+            | "desktop.startAgentFlow"
+            | "desktop.observeAgentFlow"
+            | "desktop.openAgentFlowWorker"
+    ) {
+        return true;
+    }
+    INSPECTOR_OPERATIONS.contains(&name)
+        || BROWSER_OPERATIONS.contains(&name)
+        || PROJECT_OPERATIONS.contains(&name)
+        || SESSION_OPERATIONS.contains(&name)
+}
 
 mod project;
 pub use project::{ProjectCapability, ProjectQuery, PROJECT_OPERATIONS};
@@ -173,43 +215,8 @@ impl Bundle {
             return Err("Desktop inspector bundles cannot declare a runtime".into());
         }
         if let Some(action) = self.manifest.actions.values().find(|action| {
-            #[cfg(feature = "agent-flow-preview")]
-            if matches!(
-                action.capability.as_str(),
-                "desktop.controlAgentFlow"
-                    | "desktop.startAgentFlow"
-                    | "desktop.observeAgentFlow"
-                    | "desktop.openAgentFlowWorker"
-            ) {
-                return false;
-            }
             action.capability.starts_with("desktop.")
-                && !BROWSER_OPERATIONS.contains(&action.capability.as_str())
-                && !PROJECT_OPERATIONS.contains(&action.capability.as_str())
-                && !SESSION_OPERATIONS.contains(&action.capability.as_str())
-                && !matches!(
-                    action.capability.as_str(),
-                    "desktop.insertDraft"
-                        | "desktop.notify"
-                        | "desktop.observeTools"
-                        | "desktop.setComposerCompletions"
-                        | "desktop.usageNodes"
-                        | "desktop.queryUsage"
-                        | "desktop.queryUsageEntries"
-                        | "desktop.storage.get"
-                        | "desktop.storage.set"
-                        | "desktop.storage.delete"
-                        | "desktop.readSessionTrace"
-                        | "desktop.readLangfuseTrace"
-                        | "desktop.setProjectEntries"
-                        | "desktop.openProjectSession"
-                        | "desktop.listProjectModels"
-                        | "desktop.observeSession"
-                        | "desktop.observeWorkspace"
-                        | "desktop.observeChat"
-                        | "desktop.observeInput"
-                        | "desktop.observeTheme"
-                )
+                && !supports_desktop_action(&action.capability)
         }) {
             return Err(format!(
                 "Unsupported desktop capability: {}",

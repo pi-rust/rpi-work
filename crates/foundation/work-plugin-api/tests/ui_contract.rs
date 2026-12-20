@@ -595,3 +595,29 @@ fn project_actions_only_open_project_panels() {
         }
     }
 }
+
+#[test]
+fn sdk_covers_every_stable_desktop_operation_and_no_preview_grants() {
+    use std::collections::BTreeSet;
+    use work_component_api::{
+        BROWSER_OPERATIONS, INSPECTOR_OPERATIONS, PROJECT_OPERATIONS, SESSION_OPERATIONS,
+    };
+    let supported: BTreeSet<_> = [
+        BROWSER_OPERATIONS,
+        INSPECTOR_OPERATIONS,
+        PROJECT_OPERATIONS,
+        SESSION_OPERATIONS,
+    ]
+    .into_iter()
+    .flatten()
+    .copied()
+    .collect();
+    let sdk: BTreeSet<_> = include_str!("../sdk/work.d.mts")
+        .lines()
+        .filter_map(|line| {
+            let (name, _) = line.trim_start().strip_prefix('\'')?.split_once("':")?;
+            name.starts_with("desktop.").then_some(name)
+        })
+        .collect();
+    assert_eq!(supported, sdk);
+}

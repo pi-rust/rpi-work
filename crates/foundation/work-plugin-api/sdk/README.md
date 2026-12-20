@@ -93,6 +93,7 @@ const canStop = session.stop && actions.stop?.capability === 'desktop.sessions.s
 | `desktop.sessions.stop` | `{handle,runId}` | 原生确认后，运行时在同一把锁内核对主会话运行 ID 并发出停止信号，保留等待队列。返回 `{requested:true,runId}`。运行已切换、已结束、属于独立工具调用或运行时缺少 `stop_run_if_current` 时拒绝。以结算事件或新的状态为准。 |
 | `desktop.events.subscribe` | `{handle,after?}` | 返回 `{subscription,cursor}`。缺省从当前游标开始。仅转发主会话的 `agent_start`、`agent_end`、`agent_settled`，不含文本、工具参数或结果。 |
 | `desktop.events.turns` | `{handle,after?}` | 订阅 `turn_start`、`turn_end`。结束时 `pendingMessages` 为待处理数量或 `null`。 |
+| `desktop.events.assistant` | `{handle,after?}` | 另行授权且每次原生确认后订阅助手 `text_delta`。指定游标时可能回放历史正文。每帧最多 8192 个 UTF-8 字节，带 `truncated`、`messageId` 和 `contentIndex`。不投递推理、工具参数、用户输入或消息快照。 |
 | `desktop.events.tools` | `{handle,after?}` | 订阅 `tool_execution_start`、`tool_execution_end`，只提供名称、工具调用 ID 和结束时的错误标志。不可用字段为 `null`。此处的 `toolCallId` 不能用于取消面板直接调用。 |
 | `desktop.events.unsubscribe` | `{subscription}` | 取消本面板的订阅，返回 `{removed}`。 |
 
@@ -138,7 +139,7 @@ async function watchSelected(work, onChange) {
 
 `work.scope()` 创建一个独立的客户端作用域。`scope.effect(signal => disposer)` 注册同步初始化和清理。`scope.child()` 的生命周期跟随父级。`scope.dispose()` 中止信号，按注册的逆序释放监听器、子作用域和订阅，可以重复调用。`scope.call()` 在释放后丢弃迟到的响应。已经交给宿主的写操作仍可能完成。关闭面板后宿主也会释放挂载。
 
-`scope.subscribe` 的前两个参数是订阅和取消订阅的动作 ID。每个事件类别分别授权。宿主只投递主会话事件。SDK 按句柄和订阅 ID 匹配，最多暂存 64 条先于回执到达的通知。收到 `reset` 时，旧流结束，应重新读取快照，再用新游标订阅。三个类别共用 8 个订阅名额。
+`scope.subscribe` 的前两个参数是订阅和取消订阅的动作 ID。每个事件类别分别授权。宿主只投递主会话事件。SDK 按句柄和订阅 ID 匹配，最多暂存 64 条先于回执到达的通知。收到 `reset` 时，旧流结束，应重新读取快照，再用新游标订阅。四个类别共用 8 个订阅名额。
 
 ```js
 const scope = work.scope();

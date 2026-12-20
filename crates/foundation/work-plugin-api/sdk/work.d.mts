@@ -22,6 +22,7 @@ export type SessionResources = {
 };
 export type SessionUpdate = {kind:'reset'} | ({cursor:number,runId:string|null} & (
   {kind:'agent_start'|'agent_end'|'agent_settled'|'turn_start'} |
+  {kind:'text_delta',messageId:string|null,contentIndex:number|null,text:string,truncated:boolean} |
   {kind:'turn_end',pendingMessages:number|null} |
   {kind:'tool_execution_start',name:string,toolCallId:string|null} |
   {kind:'tool_execution_end',name:string,toolCallId:string|null,isError:boolean|null}
@@ -94,7 +95,46 @@ export type PanelCapabilities = {
 };
 export type RunInput = SessionHandle & {runId:string,text:string};
 export type QueueReceipt<K extends 'steer'|'followUp'> = {queued:true,runId:string,entryId:string,queue:K};
+export type NoArgs = Record<string,never>;
+export type Observe<F extends string,T> = [{subscribe:boolean},{field:F,subscribed:boolean,value:T}];
+export type BrowserRequest<A extends string> = {action:`browser.${A}`,arguments?:Record<string,unknown> & {id?:never,path?:never,paths?:never}};
+export type UsageRange = {startMs:number,endMs:number};
+export type UsageMetrics = {input?:number,output?:number,cacheRead?:number,cacheWrite?:number,totalTokens?:number,cost?:number};
+export type UsageFlags = {incompleteSessions:number,skippedRecords:number,truncated:boolean};
+export type UsageKey = {sessionId:string,entryId:string};
+export type UsageRow = UsageMetrics & {sessionId:string,provider?:string,model?:string};
+export type TraceCursor = {beforeId:string,leafId:string};
+export type LangfuseCursor = {token:string,beforeMs:number};
 export type ProjectOperations = {
+  'desktop.insertDraft': [{text:string},{inserted:true}];
+  'desktop.setComposerCompletions': [{items:{token:string,description?:string}[]},{count:number}];
+  'desktop.setProjectEntries': [{items:{id:string,title:string}[]},{count:number}];
+  'desktop.listProjectModels': [NoArgs,{models:Model[],truncated:boolean}];
+  'desktop.openProjectSession': [{key:string,title:string,tools:'none'|'read'|'edit',model?:Model,draft?:string,onlyIfEmpty?:boolean},{opened:true,inserted:boolean}];
+  'desktop.storage.get': [{key:string},{found:true,value:unknown}|{found:false,value:null}];
+  'desktop.storage.set': [{key:string,value:unknown},{stored:true}];
+  'desktop.storage.delete': [{key:string},{deleted:boolean}];
+  'desktop.observeSession': Observe<'session',null|{id:string,projectId:string|null,title:string,activity:SessionState['activity'],archived:boolean}>;
+  'desktop.observeWorkspace': Observe<'workspace',{connected:boolean,local?:boolean,nodeId:string|null,project:null|{id:string,name:string},projectAction?:string|null,projectEntry?:null|{id:string,sequence:number}}>;
+  'desktop.observeChat': Observe<'chat',null|{messages:{id:string,role:'user'|'assistant',text:string}[]}>;
+  'desktop.observeInput': Observe<'input',{text:string,truncated:boolean}>;
+  'desktop.observeTheme': Observe<'theme',Omit<Extract<HostEvent,{type:'theme'}>,'type'>>;
+  'desktop.usageNodes': [NoArgs,{id:string,name:string}[]];
+  'desktop.queryUsage': [UsageRange & {nodeId:string,ranges?:UsageRange[]},UsageFlags & {
+    sessions:(UsageRow & {projectId:string,requests:number})[],buckets?:(UsageRange & UsageMetrics & {requests:number})[]
+  }];
+  'desktop.queryUsageEntries': [UsageRange & {nodeId:string,cursor?:string|null,limit?:number},UsageFlags & {
+    nodeId:string,entries:(UsageRow & UsageKey & {timestamp:number})[],removed:UsageKey[],nextCursor:string,hasMore:boolean,reset:boolean
+  }];
+  'desktop.readSessionTrace': [{cursor?:TraceCursor},{messages:unknown[],nextCursor:TraceCursor|null,olderUnavailable:boolean}];
+  'desktop.readLangfuseTrace': [{type:'traces',cursor?:LangfuseCursor}|{type:'observations',traceId:string,cursor?:LangfuseCursor}|{type:'detail',traceId:string,observationId:string},{rows:unknown[],nextCursor:LangfuseCursor|null}];
+  'desktop.browser.observe': [BrowserRequest<'info'>,Record<string,unknown>];
+  'desktop.browser.read': [BrowserRequest<'read_text'|'elements'|'wait_for'>,Record<string,unknown>];
+  'desktop.browser.interact': [BrowserRequest<'focus'|'fill'|'select_option'|'set_checked'|'click'|'click_element'|'scroll'|'scroll_into_view'|'submit'|'press'|'hover'|'drag'>,Record<string,unknown>];
+  'desktop.browser.navigate': [BrowserRequest<'navigate'|'reload'>,Record<string,unknown>];
+  'desktop.browser.capture': [BrowserRequest<'screenshot'>,{width:number,height:number,previewWidth:number,previewHeight:number,image:{data:string}}];
+  'desktop.browser.upload': [BrowserRequest<'upload_file'|'upload_image'|'upload_status'>,Record<string,unknown>];
+  'desktop.browser.download': [BrowserRequest<'download'|'download_status'>,Record<string,unknown>];
   'desktop.capabilities.get': [Partial<SessionHandle>,PanelCapabilities];
   'desktop.tools.list': [SessionHandle,ToolCatalog];
   'desktop.tools.call': [ToolInvocation,{callId:string}];
@@ -111,6 +151,7 @@ export type ProjectOperations = {
   'desktop.sessions.stop': [SessionHandle & {runId:string},{requested:true,runId:string}];
   'desktop.events.subscribe': [SubscribeArgs,Subscription];
   'desktop.events.tools': [SubscribeArgs,Subscription];
+  'desktop.events.assistant': [SubscribeArgs,Subscription];
   'desktop.events.turns': [SubscribeArgs,Subscription];
   'desktop.events.unsubscribe': [{subscription:string},{removed:boolean}];
   'desktop.files.list': [{path:string,cursor?:string}, {path:string,entries:{name:string,path:string,kind:string,size:number}[],pagination?:{complete:boolean,nextCursor?:string}}];
