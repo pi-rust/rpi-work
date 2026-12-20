@@ -107,3 +107,30 @@ work.on('deactivate', withdraw)
 ```
 
 `plugins.call_tool` 接受 `{plugin,name,registration,input}`。宿主核对当前可见的本机会话、动作权限、归档摘要、注册标识和参数类型，用户逐次核对完整输入，确认后才交给后台脚本。插件面板不能通过浏览器动作调用这些工具。每个插件最多注册 16 项，输入限制 8 KiB，结果限制 16 KiB。注销、重载、退出或撤权后旧注册标识失效，即使名称相同也需要重新查询。该路径只传入已核准的输入，不交付会话历史或凭据。原生扩展可继续使用其运行时提供的动态注册 ABI。
+
+## 执行钩子
+
+`background.hooks.observe` 允许本插件的后台脚本接收本插件面板的执行事件。另行声明 `background.hooks.intercept` 可以拒绝请求，`background.hooks.transform` 可以更改限定的输入或返回文本。用户安装时核对这三项权限。脚本不能通过钩子指定其他插件、会话、模型、命令或工具。需要参与原生智能体每轮执行的可信插件可使用[原生扩展接口](../../../../examples/work-plugin-native-hooks/README.md)。
+
+```js
+const off = work.hooks.on('agent.beforeStart', text => `${text}\n请列出验证结果。`,
+  {mode:'transform', priority:10})
+work.hooks.on('tool.beforeExecute', args => !args.path?.startsWith('.env'),
+  {mode:'intercept', priority:20})
+work.on('dispose', () => { off() })
+```
+
+注册返回注销函数。每个后台实例最多 64 个处理器，优先级从 −10000 到 10000，较小的值先执行，相同值按注册顺序执行。`observe` 只接收副本，`transform` 返回下一个处理器的输入，`intercept` 返回 `false` 时停止。处理器共享同一次后台调用的超时与资源限制。脚本失败时本次写请求会被拒绝。对于变换后的消息和工具参数，宿主重新校验，再向用户展示最终内容并执行原生审批。工具请求的幂等键按原请求计算，查回执不会再运行执行前钩子。
+
+| 事件 | 时机与输入 |
+|---|---|
+| `session.created`、`session.changed` | 创建、分支、关联和恢复的动作标识，已订阅的运行状态投影 |
+| `agent.beforeStart` | `desktop.sessions.send` 的文本，可变换或拒绝 |
+| `model.beforeRequest`、`model.afterResponse` | `desktop.models.stream` 的提示词和 `read` 返回的非空文本片段。可以变换文本，只有执行前可拒绝。字节游标按原始流推进 |
+| `tool.beforeExecute` | 面板直接工具请求的参数对象，可变换或拒绝。上下文包含动作名与面板句柄 |
+| `tool.afterExecute`、`tool.result` | 先观察调用标识及错误和截断标志，再处理结果文本。仅可更改文本，最多 8192 字节 |
+| `turn.beforeFinish` | `desktop.events.turns` 的回合结束事件交给面板之前，仅可观察 |
+| `context.beforeCompact`、`context.afterCompact` | `desktop.events.compaction` 的主会话压缩开始和结束通知，仅包含元数据 |
+| `agent.error` | 已订阅的失败运行或面板请求失败，过滤原始异常和工具参数 |
+
+事件订阅仍需各自的 `desktop.events.*` 权限。面板挂载结束或切换会话后原订阅失效。后台钩子不接收其他会话的运行时事件，不改变原生持久会话内容。直接调用的工具结果变换只影响返回面板的投影。

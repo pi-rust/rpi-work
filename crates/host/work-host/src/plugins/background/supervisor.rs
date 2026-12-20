@@ -12,6 +12,11 @@ pub enum Command {
     Logs,
     Message(Value),
     Job(Value),
+    Hook {
+        event: super::hooks::Hook,
+        input: Value,
+        context: Value,
+    },
     ListTools,
     CallTool {
         name: String,
@@ -281,6 +286,13 @@ impl Manager {
             }
             Action::Tick => {
                 self.dispatch(id, json!({"kind":"tick"})).await?;
+            }
+            Action::User(Command::Hook {
+                event,
+                input,
+                context,
+            }) => {
+                value = self.hook(id, event, input, context).await?;
             }
             Action::User(Command::ListTools) => {
                 value = self.list_tools(id).await?;

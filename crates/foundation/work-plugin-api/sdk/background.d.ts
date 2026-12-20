@@ -2,6 +2,9 @@
 type WorkerJson = null | boolean | number | string | WorkerJson[] | {[key:string]: WorkerJson};
 type WorkerKind = 'json' | 'null' | 'number' | 'boolean' | 'string' | 'array' | 'object';
 type WorkerSignature = {output?:WorkerKind} & ({input?:WorkerKind,fields?:never}|{input:'object',fields:Record<string,WorkerKind>});
+type WorkerHook = 'session.created'|'session.changed'|'agent.beforeStart'|'agent.error'|
+  'model.beforeRequest'|'model.afterResponse'|'tool.beforeExecute'|'tool.afterExecute'|
+  'tool.result'|'turn.beforeFinish'|'context.beforeCompact'|'context.afterCompact';
 interface WorkBackground {
   readonly id: string;
   on(event: 'activate'|'deactivate'|'dispose', handler: () => void): void;
@@ -10,6 +13,10 @@ interface WorkBackground {
   log(message:string): void;
   after(ms:number, handler:()=>void): number;
   cancel(timer:number): void;
+  readonly hooks: {
+    on(name:WorkerHook, handler:(value:WorkerJson,context:Record<string,WorkerJson>)=>WorkerJson|void,
+       options?:{mode?:'observe'|'intercept'|'transform', priority?:number}):()=>boolean;
+  };
   readonly tools: {
     register(descriptor:{name:string,version:string,description:string,signature:{input:'object',fields:Record<string,WorkerKind>,output?:WorkerKind}},handler:(input:Record<string,WorkerJson>)=>WorkerJson):()=>void;
   };

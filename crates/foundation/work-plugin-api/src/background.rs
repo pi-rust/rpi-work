@@ -23,12 +23,18 @@ impl Background {
     pub(super) fn validate(&self, owner: &str) -> Result<(), String> {
         let permissions: BTreeSet<_> = self.permissions.iter().map(String::as_str).collect();
         if !permissions.contains("background.run")
+            || ((permissions.contains("background.hooks.intercept")
+                || permissions.contains("background.hooks.transform"))
+                && !permissions.contains("background.hooks.observe"))
             || permissions.len() != self.permissions.len()
             || permissions.len() > 32
             || permissions.iter().any(|name| {
                 !matches!(
                     *name,
                     "background.run"
+                        | "background.hooks.observe"
+                        | "background.hooks.transform"
+                        | "background.hooks.intercept"
                         | "background.tools.provide"
                         | "background.services.provide"
                         | "background.services.call"

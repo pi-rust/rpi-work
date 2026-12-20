@@ -1628,6 +1628,18 @@ impl Shell {
                 "允许桌面启动后台脚本，关闭面板后仍可运行",
                 "Run a worker in the desktop app even after the panel closes",
             ),
+            "background.hooks.observe" => (
+                "让后台脚本观察本插件的会话、模型和工具操作",
+                "Let the worker observe this plugin’s session, model and tool operations",
+            ),
+            "background.hooks.transform" => (
+                "变换本插件的请求参数和返回文本，执行前核对最终请求",
+                "Transform this plugin’s inputs and output text with final request review",
+            ),
+            "background.hooks.intercept" => (
+                "拦截本插件发起的执行请求",
+                "Veto this plugin’s own execution requests",
+            ),
             "background.tools.provide" => (
                 "向本机智能体公布工具，逐次确认后执行并返回结果",
                 "Expose tools to local agents and run them after individual confirmation",
@@ -1897,6 +1909,9 @@ impl Shell {
                 "确认后读取会话助手正文流",
                 "Read assistant text deltas with confirmation",
             ),
+            "desktop.events.compaction" => {
+                ("观察上下文压缩进度", "Observe context compaction progress")
+            }
             "desktop.events.turns" => (
                 "订阅回合边界和排队数量",
                 "Observe turn boundaries and queue counts",

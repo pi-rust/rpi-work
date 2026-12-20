@@ -1,4 +1,5 @@
 //! A handle is meaningful only inside one live panel mount and navigation.
+mod hooks;
 mod receipts;
 use super::{
     AbortOnDrop, InspectorDocument, Shell,
@@ -19,6 +20,10 @@ use receipts::{Key, Receipts};
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc};
 use uuid::Uuid;
+use work_host::plugins::background::{
+    Client as WorkerClient,
+    hooks::{Hook, OBSERVE},
+};
 use work_host::plugins::{InspectorAdmission, Store};
 
 const LIMIT: usize = 8;
@@ -52,6 +57,7 @@ struct ToolCall {
 
 #[derive(Clone)]
 struct Scope {
+    hooks: Option<WorkerClient>,
     owner: ProjectPanel,
     node: Node,
     token: Arc<()>,
@@ -119,6 +125,9 @@ impl Scope {
                     }
                 }
             };
+            let Ok(value) = self.tool_result(value).await else {
+                return;
+            };
             let Ok(_grant) = self.admit(cx, "desktop.tools.call").await else {
                 return;
             };
@@ -178,6 +187,11 @@ impl Scope {
                     event = rx.recv() => event,
                 };
                 let terminal = event.is_none();
+                if self.hooks.is_some()
+                    && let Some(value) = &event
+                {
+                    self.observe_hook(&handle, value).await;
+                }
                 let Ok(_grant) = self.admit(cx, topic.grant()).await else {
                     break;
                 };
@@ -252,7 +266,7 @@ impl Handles {
         let navigation = navigation.ok_or(STALE)?;
         self.enter(navigation);
         self.calls.retain(|_, call| call.done.upgrade().is_some());
-        let mut request = Request::parse(capability, args)?;
+        let mut request = Request::parse(capability, args.clone())?;
         self.streams.retain(|_, stream| stream.live());
         let stream_key = if let Request::Model(op) = &mut request {
             if matches!(op, models::Op::Stream { .. }) && self.streams.len() >= 4 {
@@ -303,9 +317,30 @@ impl Handles {
         }
         let scope = cx
             .update(|window, cx| {
-                shell.update(cx, |shell, _| -> Result<_, String> {
+                shell.update(cx, |shell, cx| -> Result<_, String> {
+                    let owner = project::binding_for(shell, token)?;
+                    let hooks = if shell
+                        .desktop_plugins
+                        .archives
+                        .records()
+                        .iter()
+                        .any(|record| {
+                            record.manifest.id == owner.plugin
+                                && record.inspector_grants.contains(OBSERVE)
+                        }) {
+                        Some(
+                            cx.try_global::<crate::PluginWorkers>()
+                                .ok_or("后台钩子不可用。")?
+                                .0
+                                .client
+                                .clone(),
+                        )
+                    } else {
+                        None
+                    };
                     let scope = Scope {
-                        owner: project::binding_for(shell, token)?,
+                        owner,
+                        hooks,
                         changed: shell.plugin_ui.session_changes(),
                         node: shell.node.clone().ok_or(STALE)?,
                         token: token.clone(),
@@ -465,6 +500,7 @@ impl Handles {
         } else {
             None
         };
+        scope.before(&mut request, capability, action, args).await?;
         if let Some(review) = request.review(action) {
             let id = target.as_ref().map_or(
                 if matches!(request, Request::Workspace(_) | Request::List { .. }) {
@@ -522,13 +558,13 @@ impl Handles {
         // directly before dispatch, without holding a file lock across RPC.
         let owner = scope.owner.clone();
         let changed = scope.changed.clone();
-        let action = capability.to_owned();
+        let checked_action = capability.to_owned();
         let permission = permit.clone();
         let admit_write = move || {
             let permission = permission.clone();
             let changed = changed.clone();
             let owner = owner.clone();
-            let action = action.clone();
+            let action = checked_action.clone();
             async move {
                 if let Some(permit) = permission.as_ref() {
                     permit.check()?;
@@ -592,10 +628,19 @@ impl Handles {
         drop(grant);
         let _cancel = AbortOnDrop(job.abort_handle());
         let mut changed = scope.changed.clone();
-        let reply = tokio::select! {
+        let outcome = tokio::select! {
             biased;
             _ = changed.changed() => return Err(STALE.into()),
-            reply = job => reply.map_err(|_| "操作中断，请检查会话状态。")??,
+            reply = job => reply.map_err(|_| "操作中断，请检查会话状态。")?,
+        };
+        let mut reply = match outcome {
+            Ok(reply) => reply,
+            Err(error) => {
+                let _ = scope
+                    .hook(Hook::AgentError, json!({"action":action}), json!({}))
+                    .await;
+                return Err(error);
+            }
         };
         // Record accepted operations before a delayed grant check can lose
         // the receipt. A dropped delivery leaves an unknown, non-retryable ID.
@@ -609,6 +654,40 @@ impl Handles {
         } else {
             None
         };
+        if scope.hooks.is_some() {
+            match &mut reply {
+                Reply::Bound(_) => {
+                    let event = if matches!(
+                        capability,
+                        "desktop.sessions.create"
+                            | "desktop.sessions.fork"
+                            | "desktop.workspaces.session"
+                    ) {
+                        Hook::SessionCreated
+                    } else {
+                        Hook::SessionChanged
+                    };
+                    let _ = scope.hook(event, json!({"action":action}), json!({})).await;
+                }
+                Reply::Value(frame)
+                    if capability == "desktop.models.read"
+                        && frame["delta"].as_str().is_some_and(|s| !s.is_empty()) =>
+                {
+                    let input = frame["delta"].clone();
+                    frame["delta"] = scope
+                        .hook(
+                            Hook::ModelAfterResponse,
+                            input,
+                            json!({"done":frame["done"]}),
+                        )
+                        .await?;
+                }
+                Reply::ToolStatus(Some(value)) => {
+                    *value = scope.tool_result(value.take()).await?;
+                }
+                _ => {}
+            }
+        }
         let _delivery = scope.admit(cx, capability).await?;
         let valid = cx.update(|window, cx| {
             shell.update(cx, |shell, cx| {

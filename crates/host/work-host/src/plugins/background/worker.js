@@ -3,6 +3,10 @@
   'use strict'
   const handlers = new Map(), services = new Map(), listeners = new Map(), timers = new Map()
   const tools = new Map()
+  const hooks = new Set()
+  const topics = new Set(['session.created','session.changed','agent.beforeStart','model.beforeRequest',
+    'model.afterResponse','tool.beforeExecute','tool.afterExecute','tool.result','turn.beforeFinish',
+    'context.beforeCompact','context.afterCompact','agent.error'])
   let counter = 0
   function send(op, args) {
     const reply = JSON.parse(bridge(JSON.stringify({op, ...args})))
@@ -31,6 +35,16 @@
       return counter
     },
     cancel(timer) { timers.delete(timer) },
+    hooks: Object.freeze({
+      on(name, handler, {mode = 'observe', priority = 0} = {}) {
+        if (!topics.has(name) || !['observe','intercept','transform'].includes(mode) ||
+            !Number.isSafeInteger(priority) || Math.abs(priority) > 10000 || hooks.size >= 64)
+          throw new Error('Invalid hook or registration limit')
+        const item = {name, handler:check(handler), priority, mode}
+        hooks.add(item)
+        return () => hooks.delete(item)
+      }
+    }),
     tools: Object.freeze({
       register({name, version, description, signature}, handler) {
         check(handler)
@@ -74,9 +88,21 @@
   })
   Object.defineProperty(globalThis, 'work', {value: work})
   return raw => {
-    const {kind, caller, name, input} = JSON.parse(raw)
+    const {kind, caller, name, input, context, transform, intercept} = JSON.parse(raw)
     let value = null
     switch (kind) {
+      case 'hook': {
+        let current = input
+        value = {}
+        for (const item of [...hooks].sort((a,b) => a.priority - b.priority)) {
+          if (!hooks.has(item) || item.name !== name) continue
+          if (item.mode === 'intercept' && !intercept || item.mode === 'transform' && !transform) continue
+          const result = invoke(item.handler, JSON.parse(JSON.stringify(current)), JSON.parse(JSON.stringify(context)))
+          if (item.mode === 'intercept' && result === false) { value = {deny:true}; break }
+          if (item.mode === 'transform' && result !== null) { current = result; value = {value:result} }
+        }
+        break
+      }
       case 'tool': value = invoke(tools.get(name)?.handler, input); break
       case 'service': value = invoke(services.get(name), input, caller); break
       case 'event': invoke(listeners.get(`${caller}/${name}`), input, caller); break

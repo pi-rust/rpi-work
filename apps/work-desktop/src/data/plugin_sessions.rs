@@ -114,6 +114,8 @@ pub(crate) enum Request {
     Stop { handle: String, run_id: String },
     #[serde(rename = "desktop.events.subscribe")]
     Subscribe { handle: String, after: Option<u64> },
+    #[serde(rename = "desktop.events.compaction")]
+    Compaction { handle: String, after: Option<u64> },
     #[serde(rename = "desktop.events.turns")]
     Turns { handle: String, after: Option<u64> },
     #[serde(rename = "desktop.events.assistant")]
@@ -220,7 +222,11 @@ impl Request {
             {
                 return Err(invalid.into());
             }
-            Self::Subscribe {
+            Self::Compaction {
+                after: Some(cursor),
+                ..
+            }
+            | Self::Subscribe {
                 after: Some(cursor),
                 ..
             }
@@ -263,6 +269,7 @@ impl Request {
             | Self::Stop { handle, .. }
             | Self::Assistant { handle, .. }
             | Self::Release { handle }
+            | Self::Compaction { handle, .. }
             | Self::Turns { handle, .. }
             | Self::Tools { handle, .. }
             | Self::Subscribe { handle, .. } => Some(handle),
@@ -273,6 +280,7 @@ impl Request {
     pub(crate) fn topic(&self) -> Option<Topic> {
         match self {
             Self::Subscribe { .. } => Some(Topic::Run),
+            Self::Compaction { .. } => Some(Topic::Compaction),
             Self::Turns { .. } => Some(Topic::Turn),
             Self::Assistant { .. } => Some(Topic::Assistant),
             Self::Tools { .. } => Some(Topic::Tool),
@@ -685,7 +693,8 @@ async fn execute(
             }
             json!({"requested":true,"runId":run_id})
         }
-        Request::Subscribe { after, .. }
+        Request::Compaction { after, .. }
+        | Request::Subscribe { after, .. }
         | Request::Assistant { after, .. }
         | Request::Tools { after, .. }
         | Request::Turns { after, .. } => {
@@ -712,6 +721,7 @@ async fn execute(
 
 #[derive(Clone, Copy)]
 pub(crate) enum Topic {
+    Compaction,
     Assistant,
     Run,
     Turn,
@@ -721,6 +731,7 @@ pub(crate) enum Topic {
 impl Topic {
     pub(crate) fn grant(self) -> &'static str {
         match self {
+            Self::Compaction => "desktop.events.compaction",
             Self::Assistant => "desktop.events.assistant",
             Self::Run => "desktop.events.subscribe",
             Self::Turn => "desktop.events.turns",
@@ -736,6 +747,14 @@ impl Topic {
         let cursor = event.seq.filter(|n| *n <= 9_007_199_254_740_991)?;
         let mut value = json!({"kind":event.event_type,"cursor":cursor,"runId":run});
         match (self, event.event_type.as_str()) {
+            (Self::Compaction, "compaction_progress") => {
+                value["active"] = json!(event.data["active"].as_bool()?);
+            }
+            (Self::Run, "agent_settled")
+                if matches!(event.data["outcome"].as_str(), Some("error" | "failed")) =>
+            {
+                value["failed"] = json!(true);
+            }
             (Self::Run, "agent_start" | "agent_end" | "agent_settled")
             | (Self::Turn, "turn_start") => (),
             (Self::Turn, "turn_end") => {
@@ -1068,7 +1087,7 @@ mod tests {
             data: json!({"runId":"r","toolName":"read","toolCallId":"t","isError":true,
                 "lane":"main","result":"private","args":{"path":"secret"},"message":"private","pendingMessages":2}),
         };
-        for topic in [Topic::Run, Topic::Tool, Topic::Turn] {
+        for topic in [Topic::Run, Topic::Tool, Topic::Turn, Topic::Compaction] {
             let request = Request::parse(topic.grant(), json!({"handle":"h","after":0})).unwrap();
             assert_eq!(request.topic().unwrap().grant(), topic.grant());
             assert!(
@@ -1094,6 +1113,14 @@ mod tests {
             json!({"kind":"turn_end","cursor":3,"runId":"r","pendingMessages":2})
         );
         assert!(Topic::Run.project(&event).is_none() && Topic::Tool.project(&event).is_none());
+        event.event_type = "compaction_progress".into();
+        event.data["active"] = json!(true);
+        assert_eq!(
+            Topic::Compaction.project(&event).unwrap(),
+            json!({"kind":"compaction_progress","cursor":3,"runId":"r","active":true})
+        );
+        event.data["lane"] = json!("child");
+        assert!(Topic::Compaction.project(&event).is_none());
     }
 
     #[test]

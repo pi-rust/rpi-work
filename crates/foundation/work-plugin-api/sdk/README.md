@@ -106,6 +106,7 @@ const canStop = session.stop && actions.stop?.capability === 'desktop.sessions.s
 | `desktop.sessions.followUp` | `{handle,runId,text}` | 每次原生确认后向指定运行排队跟进。返回 `{queued:true,queue:"followUp",runId,entryId}`。 |
 | `desktop.sessions.stop` | `{handle,runId}` | 原生确认后，运行时在同一把锁内核对主会话运行 ID 并发出停止信号，保留等待队列。返回 `{requested:true,runId}`。运行已切换、已结束、属于独立工具调用或运行时缺少 `stop_run_if_current` 时拒绝。以结算事件或新的状态为准。 |
 | `desktop.events.subscribe` | `{handle,after?}` | 返回 `{subscription,cursor}`。缺省从当前游标开始。仅转发主会话的 `agent_start`、`agent_end`、`agent_settled`，不含文本、工具参数或结果。 |
+| `desktop.events.compaction` | `{handle,after?}` | 订阅主会话上下文压缩进度，返回 `{subscription,cursor}`。事件只含 `kind:compaction_progress`、`active`、游标和运行标识。 |
 | `desktop.events.turns` | `{handle,after?}` | 订阅 `turn_start`、`turn_end`。结束时 `pendingMessages` 为待处理数量或 `null`。 |
 | `desktop.events.assistant` | `{handle,after?}` | 另行授权且每次原生确认后订阅助手 `text_delta`。指定游标时可能回放历史正文。每帧最多 8192 个 UTF-8 字节，带 `truncated`、`messageId` 和 `contentIndex`。不投递推理、工具参数、用户输入或消息快照。 |
 | `desktop.events.tools` | `{handle,after?}` | 订阅 `tool_execution_start`、`tool_execution_end`，只提供名称、工具调用 ID 和结束时的错误标志。不可用字段为 `null`。此处的 `toolCallId` 不能用于取消面板直接调用。 |

@@ -25,7 +25,8 @@ export type SessionResources = {
   tools:string[]|null,skills:string[]|null,extensions:string[]|null,truncated:boolean
 };
 export type SessionUpdate = {kind:'reset'} | ({cursor:number,runId:string|null} & (
-  {kind:'agent_start'|'agent_end'|'agent_settled'|'turn_start'} |
+  {kind:'agent_start'|'agent_end'|'agent_settled'|'turn_start',failed?:true} |
+  {kind:'compaction_progress',active:boolean} |
   {kind:'text_delta',messageId:string|null,contentIndex:number|null,text:string,truncated:boolean} |
   {kind:'turn_end',pendingMessages:number|null} |
   {kind:'tool_execution_start',name:string,toolCallId:string|null} |
@@ -197,6 +198,7 @@ export type ProjectOperations = {
   'desktop.events.subscribe': [SubscribeArgs,Subscription];
   'desktop.events.tools': [SubscribeArgs,Subscription];
   'desktop.events.assistant': [SubscribeArgs,Subscription];
+  'desktop.events.compaction': [SubscribeArgs,Subscription];
   'desktop.events.turns': [SubscribeArgs,Subscription];
   'desktop.events.unsubscribe': [{subscription:string},{removed:boolean}];
   'desktop.files.list': [{path:string,cursor?:string}, {path:string,entries:{name:string,path:string,kind:string,size:number}[],pagination?:{complete:boolean,nextCursor?:string}}];

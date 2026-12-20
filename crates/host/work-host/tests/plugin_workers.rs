@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use work_host::plugins::{
     Store,
-    background::{Command, Supervisor, WORKER_FLAG, run_worker},
+    background::{Command, Supervisor, WORKER_FLAG, hooks::Hook, run_worker},
 };
 use work_plugin_api::Archive;
 const VERSION: &str = "0.1.72";
@@ -24,6 +24,13 @@ work.on('dispose', () => work.log('dispose'))
 "#;
 const CONSUMER: &str = r#"
 let answer = null, tick = false
+work.hooks.on('tool.beforeExecute', o=>({...o,value:o.value+1}),{mode:'transform',priority:2})
+work.hooks.on('tool.beforeExecute', o=>({...o,value:o.value*2}),{mode:'transform',priority:1})
+work.hooks.on('tool.beforeExecute', o=>{o.value=42})
+work.hooks.on('tool.beforeExecute', o=>o.value<10,{mode:'intercept',priority:3})
+work.hooks.on('session.created', o=>({value:9}),{mode:'transform'})
+const off=work.hooks.on('agent.beforeStart',()=>false,{mode:'intercept'})
+off()
 work.on('activate', () => {
     work.after(100, () => tick = true)
     try { work.events.subscribe('provider','answer',v => answer = v) } catch(e) { work.log(e.message) }
@@ -132,6 +139,9 @@ async fn check() {
         &[
             "background.run",
             "background.connect.provider",
+            "background.hooks.observe",
+            "background.hooks.transform",
+            "background.hooks.intercept",
             "background.services.call",
             "background.events.subscribe",
         ],
@@ -179,6 +189,18 @@ async fn check() {
         .unwrap();
     };
     wait_for_start().await;
+    let hook = |event, x| Command::Hook {
+        event,
+        input: json!({"value":x}),
+        context: json!({}),
+    };
+    let run =
+        |event, x| client.invoke("consumer", store.revision, &consumer.sha256, hook(event, x));
+    assert_eq!(run(Hook::ToolBeforeExecute, 2).await.unwrap()["value"], 5);
+    assert!(run(Hook::ToolBeforeExecute, 5).await.is_err());
+    assert_eq!(run(Hook::SessionCreated, 2).await.unwrap()["value"], 2);
+    assert_eq!(run(Hook::AgentBeforeStart, 1).await.unwrap()["value"], 1);
+    assert!(control(hook(Hook::SessionCreated, 1)).await.is_err());
     assert_eq!(control(Command::Status).await.unwrap()["running"], false);
     assert_eq!(
         message("state").await.unwrap(),

@@ -1,4 +1,5 @@
 //! One desktop-local supervisor. No worker receives a raw host handle or filesystem path.
+pub mod hooks;
 mod process;
 mod router;
 mod sandbox;
