@@ -1,5 +1,5 @@
 //! The worker has no module loader, OS bindings, environment or `WebView`.
-use rquickjs::{Context, Function, Runtime};
+use rquickjs::{Context, Function, Promise, Runtime};
 use serde_json::{Value, json};
 use std::io::{BufRead, Read, Write};
 use std::time::{Duration, Instant};
@@ -61,6 +61,36 @@ fn run() -> Option<()> {
     })));
     let context = Context::full(&runtime).ok()?;
     context.with(|ctx| {
+        if let Some(actions) = init["actions"].as_array() {
+            let setup: Function = ctx.eval(include_str!("project.js")).ok()?;
+            let scope: rquickjs::Object = setup
+                .call((
+                    id,
+                    actions.iter().filter_map(Value::as_str).collect::<Vec<_>>(),
+                ))
+                .ok()?;
+            let receive: Function = scope.get("receive").ok()?;
+            let flush: Function = scope.get("flush").ok()?;
+            ctx.eval::<(), _>(script).ok()?;
+            while let Some(message) = read(u64::from(FRAME)) {
+                started.set(Instant::now());
+                receive.call::<_, ()>((message,)).ok()?;
+                let mut jobs = 0;
+                while ctx.execute_pending_job() {
+                    jobs += 1;
+                    if jobs > 4096 {
+                        return None;
+                    }
+                }
+                let raw: String = flush.call(()).ok()?;
+                if raw.len() >= FRAME as usize {
+                    return None;
+                }
+                let result: Value = serde_json::from_str(&raw).ok()?;
+                write(&json!({"result":result}))?;
+            }
+            return Some(());
+        }
         let setup: Function = ctx.eval(include_str!("worker.js")).ok()?;
         let dispatch: Function = setup
             .call((
@@ -74,7 +104,15 @@ fn run() -> Option<()> {
                 ctx.eval::<(), _>(code).ok()?;
             }
             started.set(Instant::now());
-            let raw: String = dispatch.call((message,)).ok()?;
+            let pending: Promise = dispatch.call((message,)).ok()?;
+            let mut jobs = 0;
+            while ctx.execute_pending_job() {
+                jobs += 1;
+                if jobs > 4096 {
+                    return None;
+                }
+            }
+            let raw: String = pending.result()?.ok()?;
             if raw.len() >= FRAME as usize {
                 return None;
             }

@@ -4,6 +4,29 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 const ENTRY: &str = "background/main.js";
+const PROJECT_ENTRY: &str = "background/project.js";
+
+/// The worker allow-list excludes browser, UI and untyped node operations.
+#[must_use]
+pub fn host_permission(capability: &str) -> Option<String> {
+    if !(crate::SESSION_OPERATIONS.contains(&capability)
+        || crate::PROJECT_OPERATIONS.contains(&capability))
+        || matches!(
+            capability,
+            "desktop.capabilities.get" | "desktop.sessions.open"
+        )
+    {
+        return None;
+    }
+    Some(format!(
+        "background.host.{}",
+        capability.strip_prefix("desktop.")?
+    ))
+}
+fn host_action(permission: &str) -> Option<String> {
+    let action = format!("desktop.{}", permission.strip_prefix("background.host.")?);
+    host_permission(&action).map(|_| action)
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -17,11 +40,47 @@ pub struct Background {
 pub enum Activation {
     Startup,
     OnDemand,
+    Project,
 }
 
 impl Background {
-    pub(super) fn validate(&self, owner: &str) -> Result<(), String> {
+    #[must_use]
+    pub fn project_actions(&self) -> Vec<String> {
+        self.permissions
+            .iter()
+            .filter_map(|name| host_action(name))
+            .collect()
+    }
+    pub(super) fn validate(
+        &self,
+        owner: &str,
+        limits: Option<&crate::Limits>,
+    ) -> Result<(), String> {
         let permissions: BTreeSet<_> = self.permissions.iter().map(String::as_str).collect();
+        let actions = self.project_actions();
+        if self.activation == Activation::Project
+            && (actions.is_empty() || actions.len() + 1 != permissions.len())
+        {
+            return Err(
+                "Project-only workers require background.run and explicit host actions".into(),
+            );
+        }
+        if permissions.contains("background.host.tools.call")
+            && limits
+                .and_then(|l| l.direct_tools.as_ref())
+                .is_none_or(Vec::is_empty)
+        {
+            return Err("Declare limits.directTools for worker tool calls".into());
+        }
+        if actions
+            .iter()
+            .any(|name| name.starts_with("desktop.secrets."))
+            && limits
+                .and_then(|l| l.domains.as_ref())
+                .is_none_or(Vec::is_empty)
+        {
+            return Err("Declare limits.domains for worker credentials".into());
+        }
         if !permissions.contains("background.run")
             || ((permissions.contains("background.hooks.intercept")
                 || permissions.contains("background.hooks.transform"))
@@ -40,9 +99,10 @@ impl Background {
                         | "background.services.call"
                         | "background.events.publish"
                         | "background.events.subscribe"
-                ) && !name
-                    .strip_prefix("background.connect.")
-                    .is_some_and(|peer| peer != owner && is_plugin_id(peer))
+                ) && host_action(name).is_none()
+                    && !name
+                        .strip_prefix("background.connect.")
+                        .is_some_and(|peer| peer != owner && is_plugin_id(peer))
             })
         {
             return Err("Invalid background permissions or missing background.run".into());
@@ -54,7 +114,39 @@ impl Background {
 impl Archive {
     pub fn background_script(&self) -> Option<&str> {
         self.manifest().background.as_ref()?;
-        let bytes = self.file(ENTRY)?;
+        self.script(ENTRY)
+    }
+    #[must_use]
+    pub fn project_script(&self) -> Option<&str> {
+        if self
+            .manifest()
+            .background
+            .as_ref()?
+            .project_actions()
+            .is_empty()
+        {
+            return None;
+        }
+        self.script(PROJECT_ENTRY)
+    }
+    pub(super) fn project_entry(&self) -> Result<Option<&'static str>, String> {
+        if self
+            .manifest()
+            .background
+            .as_ref()
+            .is_none_or(|bg| bg.project_actions().is_empty())
+        {
+            return Ok(None);
+        }
+        self.project_script()
+            .map(|_| Some(PROJECT_ENTRY))
+            .ok_or_else(|| {
+                "Worker host permissions require a UTF-8 background/project.js of at most 256 KiB"
+                    .into()
+            })
+    }
+    fn script(&self, path: &str) -> Option<&str> {
+        let bytes = self.file(path)?;
         if !(1..=256 * 1024).contains(&bytes.len()) || bytes.contains(&0) {
             return None;
         }
@@ -67,6 +159,7 @@ impl Archive {
         self.manifest()
             .background
             .as_ref()
+            .filter(|bg| bg.activation != Activation::Project)
             .map(|_| {
                 self.background_script()
                     .map(|_| ENTRY)

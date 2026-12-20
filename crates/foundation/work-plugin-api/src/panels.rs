@@ -122,18 +122,35 @@ impl InspectorBundle {
         }) {
             return Err("Each component panel must match its contribution ID and slot".into());
         }
-        if component.actions.values().any(|action| {
-            (action.capability.starts_with("desktop.secrets.")
+        for action in component.actions.values() {
+            let name = action.capability.as_str();
+            if name.starts_with("background.") {
+                return Err("Declare worker grants in plugin.json".into());
+            }
+            if name.starts_with("desktop.secrets.")
                 && manifest
                     .limits
                     .as_ref()
                     .and_then(|l| l.domains.as_ref())
-                    .is_none_or(Vec::is_empty))
-                || action.capability.starts_with("background.")
-                || (action.capability.starts_with("desktop.runtime.")
-                    && manifest.background.is_none())
-        }) {
-            return Err("Declare background permissions in plugin.json, a worker for runtime actions and explicit domains for secrets".into());
+                    .is_none_or(Vec::is_empty)
+            {
+                return Err("Credential actions require explicit domains".into());
+            }
+            if name.starts_with("desktop.runtime.") {
+                let worker = manifest
+                    .background
+                    .as_ref()
+                    .ok_or("Runtime actions require a background worker")?;
+                if crate::PROJECT_WORKER_CONTROLS.contains(&name) {
+                    if worker.project_actions().is_empty() {
+                        return Err(
+                            "Project worker controls require an approved project entry".into()
+                        );
+                    }
+                } else if worker.activation == crate::Activation::Project {
+                    return Err("Device worker controls require a device entry".into());
+                }
+            }
         }
         // The bundle shares its actions across tabs. Require at least one tab
         // that can use project grants. Runtime admission checks the actual tab.

@@ -481,3 +481,45 @@ fn composer_completion_example_accepts_only_visible_single_line_tokens() {
     });
     assert!(manifest.validate("0.1.59").is_err());
 }
+
+#[test]
+fn project_worker_controls_require_a_project_panel_and_separate_grants() {
+    use serde_json::json;
+    let validate = |scope: &str, capability: &str, local: bool, with_entry: bool| {
+        let mut archive = tar::Builder::new(Vec::new());
+        let plugin = json!({"schemaVersion":2,"name":"Example","id":"worker-test","version":"1.0.0","engines":{"work":"*"},
+            "contributions":[{"type":"ui","id":"panel","slot":"inspector.tabs","title":"Panel","scope":scope}],
+            "background":{"activation":"project","permissions":["background.run","background.host.state.get"]}});
+        let component = json!({"schemaVersion":1,"id":"worker-test","version":"1.0.0","title":"Worker","description":"Project worker",
+            "panels":[{"id":"panel","title":"Panel","entry":"index.html","slot":"inspector.tabs","protocol":1}],
+            "actions":{"test":{"capability":capability,"localOnly":local}}});
+        add(&mut archive, "plugin.json", plugin.to_string().as_bytes());
+        add(
+            &mut archive,
+            "panels/component.json",
+            component.to_string().as_bytes(),
+        );
+        add(&mut archive, "panels/index.html", b"<p>worker</p>");
+        if with_entry {
+            add(
+                &mut archive,
+                "background/project.js",
+                b"work.on('activate',()=>{})",
+            );
+        }
+        Archive::parse(&archive.into_inner().unwrap(), HOST).is_ok()
+    };
+    for name in work_plugin_api::PROJECT_WORKER_CONTROLS {
+        assert!(validate("project", name, true, true));
+        assert!(!validate("project", name, false, true));
+        assert!(!validate("device", name, true, true));
+        assert!(!validate("project", name, true, false));
+    }
+    assert!(!validate("project", "desktop.runtime.start", true, true));
+    assert!(!validate(
+        "project",
+        "background.host.state.get",
+        true,
+        true
+    ));
+}

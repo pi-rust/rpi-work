@@ -225,7 +225,13 @@ impl Manager {
             return Err("Worker installation changed".into());
         }
         let value = self.execute(id, Action::User(command)).await?;
-        drop(self.authorize(id, "background.run")?);
+        drop(super::Store::admit_inspector_call_at(
+            &self.directory,
+            revision,
+            id,
+            digest,
+            "background.run",
+        )?);
         Ok(value)
     }
 
@@ -338,6 +344,8 @@ impl Manager {
             );
             if target.subscriptions.contains(&key)
                 && self.permits(&key.0, "background.events.publish")
+                && self.authorize(&key.0, "background.events.publish").is_ok()
+                && self.authorize(&peer, "background.events.subscribe").is_ok()
             {
                 let _ = self.dispatch(&peer, message).await;
             }

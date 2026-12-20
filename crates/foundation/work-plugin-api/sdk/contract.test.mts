@@ -74,3 +74,22 @@ export async function usePanel(client: PanelClient) {
   }});
   scope.dispose();
 }
+
+import type {ProjectWorker} from './project-worker.mjs';
+export function checkWorker(worker:ProjectWorker) {
+  worker.on('activate', async ctx=>{
+    const state = await ctx.call('desktop.state.get',{key:'offset'});
+    if (ctx.state.set) await ctx.state.set({key:'offset',revision:state.revision,value:1});
+    if (ctx.models.streamText) {
+      for await (const frame of ctx.models.streamText({model:{id:'test',provider:'local'},revision:'abc',prompt:'hi',maxTotalTokens:512,maxOutputTokens:16})) {
+        ctx.log(frame.delta);
+      }
+    }
+    // @ts-expect-error Desktop actions on a WebView are unavailable in background scripts.
+    await ctx.call('desktop.browser.read',{});
+    // @ts-expect-error Only the host chooses the local project.
+    await ctx.call('desktop.sessions.create',{projectId:'elsewhere',tools:'read'});
+    // @ts-expect-error Read from a handle, never a host ID.
+    await ctx.sessions.observe?.({sessionId:'other'});
+  });
+}

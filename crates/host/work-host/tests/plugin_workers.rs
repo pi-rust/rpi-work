@@ -9,9 +9,11 @@ use work_plugin_api::Archive;
 const VERSION: &str = "0.1.72";
 const PROVIDER: &str = r"
 let withdraw
-work.on('activate', () => {
-    withdraw=work.tools.register({name:'double',description:'Double x',version:'1.0.0',signature:{input:'object',fields:{x:'number'},output:'number'}},({x})=>2*x)
-    work.services.register('sum','1.0.0',(input,caller) => {
+work.on('activate', async () => {
+    await Promise.resolve()
+    withdraw=work.tools.register({name:'double',description:'Double x',version:'1.0.0',signature:{input:'object',fields:{x:'number'},output:'number'}},async ({x})=>Promise.resolve(2*x))
+    work.services.register('sum','1.0.0',async (input,caller) => {
+        await Promise.resolve()
         if (input.a === 42) { const until = Date.now()+500; while (Date.now() < until) {} }
         work.events.publish('answer',input.a + input.b)
         return {caller, sum:input.a + input.b}
@@ -35,7 +37,8 @@ work.on('activate', () => {
     work.after(100, () => tick = true)
     try { work.events.subscribe('provider','answer',v => answer = v) } catch(e) { work.log(e.message) }
 })
-work.on('message', input => {
+work.on('message', async input => {
+    await Promise.resolve()
     if (input === 'hang') { while(true) {} }
     if (input === 'state') return {answer, tick, globals:[typeof process,typeof fetch,typeof require]}
     try {
@@ -55,7 +58,14 @@ fn archive(id: &str, activation: &str, grants: &[&str], code: &str) -> Vec<u8> {
     let mut builder = tar::Builder::new(Vec::new());
     for (name, text) in [
         ("plugin.json", manifest.as_str()),
-        ("background/main.js", code),
+        (
+            if activation == "project" {
+                "background/project.js"
+            } else {
+                "background/main.js"
+            },
+            code,
+        ),
     ] {
         let mut header = tar::Header::new_ustar();
         header.set_mode(0o644);
@@ -327,6 +337,21 @@ impl Fixture {
         );
         assert!(!metrics.to_string().contains("consumer"));
     }
+    async fn independent_refresh(&mut self) {
+        let before = self.control(Command::ListTools).await.unwrap();
+        self.store = install(
+            "unrelated",
+            "onDemand",
+            &["background.run"],
+            "work.on('message',async () => 1)",
+        );
+        assert_eq!(self.control(Command::ListTools).await.unwrap(), before);
+        assert_eq!(self.message("state").await.unwrap()["answer"], 7);
+        Store::change("provider", Some(false), VERSION).unwrap();
+        self.store = Store::change("provider", Some(true), VERSION).unwrap();
+        assert_ne!(self.control(Command::ListTools).await.unwrap(), before);
+        assert_eq!(self.message("state").await.unwrap()["answer"], 7);
+    }
     async fn recovery_and_revocation(&self) {
         assert!(self.message("hang").await.is_err());
         assert_eq!(
@@ -373,12 +398,101 @@ impl Fixture {
 }
 
 async fn check() {
-    let fixture = Fixture {
+    let mut fixture = Fixture {
         store: approved_workers(),
         supervisor: Supervisor::start(VERSION).unwrap(),
     };
     fixture.wait_for_start().await;
     fixture.hooks_and_services().await;
     fixture.live_tools().await;
+    fixture.independent_refresh().await;
     fixture.recovery_and_revocation().await;
+    tokio::time::timeout(std::time::Duration::from_secs(12), project_scope())
+        .await
+        .unwrap();
+}
+
+async fn project_scope() {
+    use work_host::plugins::background::project::ProjectWorker;
+    for invalid in [
+        "background.host.browser.read",
+        "background.host.runtime.bindProject",
+        "background.host.tools.call",
+        "background.host.secrets.use",
+        "background.host.sessions.open",
+        "background.host.custom",
+    ] {
+        assert!(
+            Archive::parse(
+                &archive("not-allowed", "project", &["background.run", invalid], "1"),
+                VERSION
+            )
+            .is_err()
+        );
+    }
+    let permissions = [
+        "background.run",
+        "background.host.state.get",
+        "background.host.state.set",
+    ];
+    assert!(Archive::parse(&archive("no-entry", "onDemand", &permissions, "1"), VERSION).is_err());
+    let registry = install(
+        "scoped",
+        "project",
+        &permissions,
+        r"
+        work.on('activate', async ctx => {
+          if (ctx.files.read || ctx.tools.call || ctx.signal.aborted) throw Error('context leaked')
+          const [first,second] = await Promise.all(['one','two'].map(key=>ctx.state.get({key})))
+          if (first !== 1 || second !== 2) throw Error('out-of-order correlation failed')
+          await ctx.sleep(75)
+          ctx.onEvent(async event=>{
+            if (event.field !== 'projectEvent') throw Error('unexpected event')
+            await ctx.state.set({key:'saved',revision:0,value:event.value})
+            ctx.log('late')
+          })
+          ctx.log('ready')
+        })
+    ",
+    );
+    let record = registry
+        .records()
+        .iter()
+        .find(|r| r.manifest.id == "scoped")
+        .unwrap()
+        .clone();
+    let mut worker = ProjectWorker::start(record.clone(), VERSION.into())
+        .await
+        .unwrap();
+    let one = worker.requests.recv().await.unwrap();
+    let two = worker.requests.recv().await.unwrap();
+    assert_eq!(one.arguments["key"], "one");
+    assert_eq!(two.arguments["key"], "two");
+    install(
+        "independent",
+        "onDemand",
+        &["background.run"],
+        "work.on('message',()=>null)",
+    );
+    two.reply.send(Ok(json!(2))).unwrap();
+    one.reply.send(Ok(json!(1))).unwrap();
+    assert_eq!(worker.logs.recv().await.as_deref(), Some("ready"));
+    worker
+        .events
+        .send(json!({"field":"projectEvent","value":"changed"}))
+        .await
+        .unwrap();
+    let pending = worker.requests.recv().await.unwrap();
+    assert_eq!(pending.action, "desktop.state.set");
+    assert_eq!(pending.arguments["value"], "changed");
+    Store::change("scoped", Some(false), VERSION).unwrap();
+    Store::change("scoped", Some(true), VERSION).unwrap();
+    assert!(Store::admit_project_call(&record, "desktop.state.set").is_err());
+    let _ = pending.reply.send(Ok(json!({"revision":1})));
+    assert!(worker.outcome().await.is_err());
+    assert_eq!(worker.logs.recv().await, None);
+    assert!(ProjectWorker::start(record, VERSION.into()).await.is_err());
+    println!(
+        "Project worker Promise correlation, event, timer, generation and late response checks passed"
+    );
 }

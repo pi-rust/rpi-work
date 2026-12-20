@@ -49,6 +49,9 @@ pub struct Record {
     /// Capabilities approved for this record's archive SHA-256.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub inspector_grants: BTreeSet<String>,
+    /// A worker lifetime ends even when the same bytes are disabled and re-enabled between polls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     inspector_bundle_sha256: Option<String>,
 }
@@ -271,6 +274,36 @@ impl Store {
         Self::admit_inspector_call_at(&settings_directory()?, revision, plugin, sha256, capability)
     }
 
+    /// Revalidate the specific project worker without accepting a panel grant.
+    #[cfg(feature = "background")]
+    pub fn admit_project_call(
+        record: &Record,
+        capability: &str,
+    ) -> Result<InspectorAdmission, String> {
+        let permission = work_plugin_api::host_permission(capability)
+            .ok_or("Unsupported project worker capability")?;
+        Self::admit_worker_at(&settings_directory()?, record, &permission)
+    }
+    #[cfg(feature = "background")]
+    fn admit_worker_at(
+        directory: &Path,
+        record: &Record,
+        capability: &str,
+    ) -> Result<InspectorAdmission, String> {
+        Self::admit_at(
+            directory,
+            &record.manifest.id,
+            &record.sha256,
+            capability,
+            |_, current| {
+                current.worker_revision == record.worker_revision
+                    && current.inspector_grants == record.inspector_grants
+                    && current.manifest.background == record.manifest.background
+                    && !current.development
+            },
+        )
+    }
+
     fn admit_inspector_call_at(
         directory: &Path,
         revision: u64,
@@ -278,18 +311,29 @@ impl Store {
         sha256: &str,
         capability: &str,
     ) -> Result<InspectorAdmission, String> {
+        Self::admit_at(directory, plugin, sha256, capability, |current, _| {
+            current == revision
+        })
+    }
+
+    fn admit_at(
+        directory: &Path,
+        plugin: &str,
+        sha256: &str,
+        capability: &str,
+        current: impl Fn(u64, &Record) -> bool,
+    ) -> Result<InspectorAdmission, String> {
         let file = open_lock(&directory.join("gpui-plugin-archives.lock"))?;
         FileExt::try_lock_shared(&file)
             .map_err(|error| format!("Plugin registry is busy or unavailable: {error}"))?;
         let store = Self::load_at(directory)?;
-        if store.revision != revision
-            || !store.records.iter().any(|record| {
-                record.enabled
-                    && record.manifest.id == plugin
-                    && record.sha256 == sha256
-                    && record.inspector_grants.contains(capability)
-            })
-        {
+        if !store.records.iter().any(|record| {
+            record.enabled
+                && current(store.revision, record)
+                && record.manifest.id == plugin
+                && record.sha256 == sha256
+                && record.inspector_grants.contains(capability)
+        }) {
             return Err("Inspector capability grant changed".into());
         }
         Ok(InspectorAdmission {
@@ -513,6 +557,7 @@ impl Store {
             enabled: true,
             development: mode == InstallMode::Development,
             inspector_grants: grants,
+            worker_revision: None,
             inspector_bundle_sha256: inspector.map(|bundle| bundle.sha256().to_owned()),
         };
         let mut pending = Self::install_at(directory, record, previous, mode)?;
@@ -533,6 +578,10 @@ impl Store {
     ) -> Result<Pending, String> {
         let lock = lock(directory)?;
         let mut store = Self::load_at(directory)?;
+        if incoming.manifest.background.is_some() {
+            incoming.worker_revision =
+                Some(store.revision.checked_add(1).ok_or("Registry exhausted")?);
+        }
         let manifest = &incoming.manifest;
         check_commands(&store, manifest, directory)?;
         let id = canonical_plugin_id(&manifest.id);
@@ -645,6 +694,12 @@ impl Store {
                 let manifest = &store.records[position].manifest;
                 manifest.validate(host_version)?;
                 check_commands(&store, manifest, directory)?;
+            }
+            if store.records[position].manifest.background.is_some()
+                && store.records[position].enabled != enable
+            {
+                store.records[position].worker_revision =
+                    Some(store.revision.checked_add(1).ok_or("Registry exhausted")?);
             }
             store.records[position].enabled = enable;
         } else {

@@ -17,11 +17,7 @@
     if (typeof fn !== 'function') throw new TypeError('Expected a function')
     return fn
   }
-  function invoke(fn, ...args) {
-    const value = fn?.(...args)
-    if (typeof value?.then === 'function') throw new TypeError('Worker handlers must be synchronous')
-    return value ?? null
-  }
+  async function invoke(fn, ...args) { return (await fn?.(...args)) ?? null }
   const work = Object.freeze({
     id,
     on(event, handler) {
@@ -87,7 +83,7 @@
     })
   })
   Object.defineProperty(globalThis, 'work', {value: work})
-  return raw => {
+  return async raw => {
     const {kind, caller, name, input, context, transform, intercept} = JSON.parse(raw)
     let value = null
     switch (kind) {
@@ -97,26 +93,26 @@
         for (const item of [...hooks].sort((a,b) => a.priority - b.priority)) {
           if (!hooks.has(item) || item.name !== name) continue
           if (item.mode === 'intercept' && !intercept || item.mode === 'transform' && !transform) continue
-          const result = invoke(item.handler, JSON.parse(JSON.stringify(current)), JSON.parse(JSON.stringify(context)))
+          const result = await invoke(item.handler, JSON.parse(JSON.stringify(current)), JSON.parse(JSON.stringify(context)))
           if (item.mode === 'intercept' && result === false) { value = {deny:true}; break }
           if (item.mode === 'transform' && result !== null) { current = result; value = {value:result} }
         }
         break
       }
-      case 'tool': value = invoke(tools.get(name)?.handler, input); break
-      case 'service': value = invoke(services.get(name), input, caller); break
-      case 'event': invoke(listeners.get(`${caller}/${name}`), input, caller); break
+      case 'tool': value = await invoke(tools.get(name)?.handler, input); break
+      case 'service': value = await invoke(services.get(name), input, caller); break
+      case 'event': await invoke(listeners.get(`${caller}/${name}`), input, caller); break
       case 'tick': {
         const now = Date.now()
         for (const [key, timer] of [...timers]) {
-          if (timer.time <= now && timers.delete(key)) invoke(timer.fn)
+          if (timer.time <= now && timers.delete(key)) await invoke(timer.fn)
         }
         break
       }
       case 'shutdown':
-        try { invoke(handlers.get('deactivate')) } finally { invoke(handlers.get('dispose')) }
+        try { await invoke(handlers.get('deactivate')) } finally { await invoke(handlers.get('dispose')) }
         break
-      default: value = invoke(handlers.get(kind), input)
+      default: value = await invoke(handlers.get(kind), input)
     }
     const wait = timers.size ? Math.min(...[...timers.values()].map(t => t.time)) - Date.now() : null
     return JSON.stringify({value, wait: wait === null ? null : Math.max(0, wait)})

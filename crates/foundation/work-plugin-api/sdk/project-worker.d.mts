@@ -1,0 +1,32 @@
+/** Import these types only. The host provides the work object to background/project.js. */
+import type {ProjectOperations,ProjectEvent,SessionEvent,ToolResultEvent} from './work.mjs';
+type Group = 'sessions'|'tools'|'models'|'state'|'checkpoints'|'config'|'files'|'git'|'network'|
+  'jobs'|'workspaces'|'resources'|'secrets'|'events'|'tasks'|'agent';
+export type HostAction = Exclude<Extract<keyof ProjectOperations,`desktop.${Group}.${string}`>,'desktop.sessions.open'>;
+type Args<A extends HostAction> = ProjectOperations[A][0];
+type Output<A extends HostAction> = ProjectOperations[A][1];
+type Method<A extends HostAction> = A extends 'desktop.tools.call' ?
+  (name:string,args:Args<A>)=>Promise<Output<A>> : (args:Args<A>)=>Promise<Output<A>>;
+type Commands<G extends Group> = {
+  readonly [A in HostAction as A extends `desktop.${G}.${infer Name}` ? Name : never]?:Method<A>
+};
+export interface ProjectSignal {
+  readonly aborted:boolean;
+  throwIfAborted():void;
+  addEventListener(type:'abort',listener:()=>void):void;
+  removeEventListener(type:'abort',listener:()=>void):void;
+}
+export type ProjectContext = {
+  readonly id:string;
+  readonly capabilities:readonly HostAction[];
+  readonly signal:ProjectSignal;
+  call<A extends Exclude<HostAction,'desktop.tools.call'>>(action:A,args:Args<A>):Promise<Output<A>>;
+  sleep(ms:number):Promise<void>;
+  log(message:string):void;
+  onEvent(handler:(event:ProjectEvent|SessionEvent|ToolResultEvent)=>void|Promise<void>):()=>boolean;
+} & {readonly [G in Group]:Commands<G>} & {
+  readonly models:{streamText?:(args:Args<'desktop.models.stream'>)=>AsyncGenerator<Output<'desktop.models.read'>,void,void>};
+};
+export interface ProjectWorker {
+  on(name:'activate'|'dispose',handler:(ctx:ProjectContext)=>void|Promise<void>):void;
+}

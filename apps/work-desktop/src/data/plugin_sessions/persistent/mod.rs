@@ -78,12 +78,19 @@ pub(crate) struct Access {
     pub root: String,
     pub project: String,
     pub worker: Option<Client>,
+    pub project_worker: Option<std::sync::Arc<work_host::plugins::Record>>,
     pub changed: tokio::sync::watch::Receiver<()>,
     pub limits: Option<work_plugin_api::Limits>,
     pub capability: String,
 }
 impl Access {
     pub(super) fn grant(&self) -> Result<InspectorAdmission, String> {
+        if let Some(record) = &self.project_worker {
+            if !matches!(self.changed.has_changed(), Ok(false)) {
+                return Err("项目绑定已失效。".into());
+            }
+            return work_host::plugins::Store::admit_project_call(record, &self.capability);
+        }
         work_host::plugins::Store::admit_inspector_call(
             self.revision,
             &self.plugin,

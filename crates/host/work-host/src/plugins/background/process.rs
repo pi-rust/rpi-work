@@ -16,6 +16,14 @@ pub(super) struct Process {
 
 impl Process {
     pub async fn start(exe: &Path, id: &str, script: &str) -> Result<Self, String> {
+        Self::launch(exe, id, script, None).await
+    }
+    pub async fn launch(
+        exe: &Path,
+        id: &str,
+        script: &str,
+        actions: Option<Vec<String>>,
+    ) -> Result<Self, String> {
         let mut command = Command::new(exe);
         command
             .arg(WORKER_FLAG)
@@ -29,7 +37,7 @@ impl Process {
         let mut child = command.spawn().map_err(|e| e.to_string())?;
         let mut input = child.stdin.take().ok_or("Missing worker stdin")?;
         let output = BufReader::new(child.stdout.take().ok_or("Missing worker stdout")?);
-        let line = format!("{}\n", json!({"id":id, "script":script}));
+        let line = format!("{}\n", json!({"id":id, "script":script,"actions":actions}));
         input
             .write_all(line.as_bytes())
             .await

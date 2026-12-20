@@ -1196,6 +1196,46 @@ impl Shell {
                                     },
                                 )),
                             )
+                            .when(
+                                enabled
+                                    && compatible
+                                    && record
+                                        .inspector_grants
+                                        .iter()
+                                        .any(|grant| grant.starts_with("background.host.")),
+                                |row| {
+                                    let plugin = manifest.id.clone();
+                                    let running = self.project_worker_active(&plugin);
+                                    let label = if running {
+                                        self.tr("停止项目后台", "Stop project worker")
+                                    } else {
+                                        self.tr("启动项目后台", "Start project worker")
+                                    };
+                                    let enabled = !busy
+                                        && (running
+                                            || (self.project.is_some()
+                                                && self.node.as_ref().is_some_and(Node::is_local)));
+                                    row.child(
+                                        self.catalog_text_action(
+                                            gpui::SharedString::from(format!("worker-{plugin}")),
+                                            label,
+                                            enabled,
+                                        )
+                                        .when(
+                                            enabled,
+                                            |button| {
+                                                button.on_click(cx.listener(
+                                                    move |shell, _, window, cx| {
+                                                        shell.toggle_project_worker(
+                                                            &plugin, running, window, cx,
+                                                        );
+                                                    },
+                                                ))
+                                            },
+                                        ),
+                                    )
+                                },
+                            )
                             .when(!record.inspector_grants.is_empty(), |row| {
                                 row.child(self.plugin_permissions_button(record, !busy, cx))
                             })
@@ -1623,6 +1663,13 @@ impl Shell {
     }
 
     fn plugin_permission_description(&self, grant: &str) -> String {
+        if let Some(name) = grant.strip_prefix("background.host.") {
+            return format!(
+                "{} · {}",
+                self.tr("关闭面板后仍可调用", "Available after closing the panel"),
+                self.plugin_permission_description(&format!("desktop.{name}"))
+            );
+        }
         let (zh, en) = match grant {
             "background.run" => (
                 "允许桌面启动后台脚本，关闭面板后仍可运行",
@@ -1663,6 +1710,18 @@ impl Shell {
             name if name.starts_with("background.connect.") => (
                 "允许与指定插件交换数据",
                 "Allow data exchange with the named plugin",
+            ),
+            "desktop.runtime.bindProject" => (
+                "确认后在当前项目启动独立后台脚本",
+                "Start an independent project worker after confirmation",
+            ),
+            "desktop.runtime.unbindProject" => (
+                "停止本插件的项目后台脚本",
+                "Stop this plugin’s project worker",
+            ),
+            "desktop.runtime.projectStatus" => (
+                "查看项目后台脚本状态和日志",
+                "Read project worker status and logs",
             ),
             "desktop.runtime.start" => ("启动此插件的后台脚本", "Start this plugin's worker"),
             "desktop.runtime.stop" => ("停止此插件的后台脚本", "Stop this plugin's worker"),

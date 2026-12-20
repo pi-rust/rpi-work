@@ -58,6 +58,7 @@ struct ToolCall {
 #[derive(Clone)]
 struct Scope {
     hooks: Option<WorkerClient>,
+    background: Option<super::background::Binding>,
     owner: ProjectPanel,
     node: Node,
     token: Arc<()>,
@@ -67,9 +68,15 @@ struct Scope {
 
 impl Scope {
     fn live(&self, shell: &Shell, window: &Window) -> bool {
-        shell.live_inspector(&self.token, window)
+        let active = if let Some(binding) = &self.background {
+            binding.live(shell, &self.token)
+        } else {
+            shell.live_inspector(&self.token, window)
+                && project::binding_for(shell, &self.token)
+                    .is_ok_and(|current| current == self.owner)
+        };
+        active
             && shell.navigation_revision == self.navigation
-            && project::binding_for(shell, &self.token).is_ok_and(|current| current == self.owner)
             && shell
                 .node
                 .as_ref()
@@ -83,8 +90,12 @@ impl Scope {
     ) -> Result<InspectorAdmission, String> {
         let owner = self.owner.clone();
         let capability = capability.to_owned();
+        let worker = self.background.as_ref().map(|b| b.record.clone());
         cx.background_executor()
             .spawn(async move {
+                if let Some(record) = worker {
+                    return Store::admit_project_call(&record, &capability);
+                }
                 Store::admit_inspector_call(
                     owner.revision,
                     &owner.plugin,
@@ -139,7 +150,9 @@ impl Scope {
                     if value["unknown"] != true {
                         let _ = receipt.set(value.clone());
                     }
-                    if let Some(mount) = shell
+                    if let Some(binding) = &self.background {
+                        binding.emit("toolResult", json!({"handle":target,"result":value}));
+                    } else if let Some(mount) = shell
                         .plugin_ui
                         .document_for_mut(&self.token)
                         .and_then(InspectorDocument::interactive)
@@ -185,6 +198,9 @@ impl Scope {
                 let end=matches!(event,Some(None));
                 let delivered=cx.update(|window,cx|shell.update(cx,|shell,_|{
                     if !self.live(shell,window){return false;}
+                    if let Some(binding)=&self.background {
+                        return event.is_none_or(|value|binding.emit("projectEvent",json!({"subscription":subscription,"event":value.unwrap_or_else(||json!({"kind":"reset"}))})));
+                    }
                     let Some(mount)=shell.plugin_ui.document_for_mut(&self.token).and_then(InspectorDocument::interactive).and_then(|panel|panel.mount.as_ref()) else {return false;};
                     if let Some(value)=event {mount.view.event(&json!({"type":"hostState","field":"projectEvent","value":{"subscription":subscription,"event":value.unwrap_or_else(||json!({"kind":"reset"}))}}));}
                     true
@@ -238,6 +254,7 @@ impl Scope {
                         if !self.live(shell, window) {
                             return false;
                         }
+                        if let Some(binding)=&self.background {return binding.emit("sessionEvent",json!({"subscription":subscription,"handle":handle,"event":event.unwrap_or_else(||json!({"kind":"reset"}))}));}
                         let Some(mount) = shell
                             .plugin_ui
                             .document_for_mut(&self.token)
@@ -358,7 +375,12 @@ impl Handles {
         let scope = cx
             .update(|window, cx| {
                 shell.update(cx, |shell, cx| -> Result<_, String> {
-                    let owner = project::binding_for(shell, token)?;
+                    let background = super::background::binding(shell, token);
+                    let owner = if let Some(binding) = &background {
+                        binding.owner(shell)?
+                    } else {
+                        project::binding_for(shell, token)?
+                    };
                     let hooks = if shell
                         .desktop_plugins
                         .archives
@@ -378,10 +400,15 @@ impl Handles {
                     } else {
                         None
                     };
+                    let changed = background.as_ref().map_or_else(
+                        || shell.plugin_ui.session_changes(),
+                        |binding| binding.changed.clone(),
+                    );
                     let scope = Scope {
+                        background,
                         owner,
                         hooks,
-                        changed: shell.plugin_ui.session_changes(),
+                        changed,
                         node: shell.node.clone().ok_or(STALE)?,
                         token: token.clone(),
                         navigation,
@@ -415,25 +442,33 @@ impl Handles {
                             .iter()
                             .find(|record| record.manifest.id == scope.owner.plugin)
                             .and_then(|record| record.manifest.limits.as_ref());
-                        let panel = shell
-                            .plugin_ui
-                            .document_for_mut(token)
-                            .and_then(InspectorDocument::interactive)
-                            .ok_or(STALE)?;
-                        names.extend(
-                            panel
-                                .actions
-                                .iter()
-                                .filter(|(_, a)| {
-                                    a.capability == "desktop.tools.call" && a.local_only
-                                })
-                                .filter(|(name, _)| {
-                                    limits.is_none_or(|l| {
-                                        l.allows("desktop.tools.call", name, &Value::Null)
+                        if scope.background.is_some() {
+                            names.extend(
+                                limits
+                                    .and_then(|l| l.direct_tools.clone())
+                                    .ok_or("后台工具清单不可用。")?,
+                            );
+                        } else {
+                            let panel = shell
+                                .plugin_ui
+                                .document_for_mut(token)
+                                .and_then(InspectorDocument::interactive)
+                                .ok_or(STALE)?;
+                            names.extend(
+                                panel
+                                    .actions
+                                    .iter()
+                                    .filter(|(_, a)| {
+                                        a.capability == "desktop.tools.call" && a.local_only
                                     })
-                                })
-                                .map(|(name, _)| name.clone()),
-                        );
+                                    .filter(|(name, _)| {
+                                        limits.is_none_or(|l| {
+                                            l.allows("desktop.tools.call", name, &Value::Null)
+                                        })
+                                    })
+                                    .map(|(name, _)| name.clone()),
+                            );
+                        }
                     }
                     if let Request::CallTool(call) = &mut request {
                         call.name = action.to_owned();
@@ -551,8 +586,14 @@ impl Handles {
                 |target| target.id.as_str(),
             );
             let detail = format!(
-                "插件 {}\n项目 {}\n会话 {id}\n\n{review}",
-                scope.owner.plugin, scope.owner.root
+                "{} {}\n项目 {}\n会话 {id}\n\n{review}",
+                if scope.background.is_some() {
+                    "后台插件"
+                } else {
+                    "插件"
+                },
+                scope.owner.plugin,
+                scope.owner.root
             );
             let answer = cx.prompt(
                 PromptLevel::Warning,
@@ -599,17 +640,22 @@ impl Handles {
         let owner = scope.owner.clone();
         let changed = scope.changed.clone();
         let checked_action = capability.to_owned();
+        let worker = scope.background.as_ref().map(|b| b.record.clone());
         let permission = permit.clone();
         let admit_write = move || {
             let permission = permission.clone();
             let changed = changed.clone();
             let owner = owner.clone();
             let action = checked_action.clone();
+            let worker = worker.clone();
             async move {
                 if let Some(permit) = permission.as_ref() {
                     permit.check()?;
                 }
                 let _guard = tokio::task::spawn_blocking(move || {
+                    if let Some(record) = worker {
+                        return Store::admit_project_call(&record, &action);
+                    }
                     Store::admit_inspector_call(
                         owner.revision,
                         &owner.plugin,
@@ -636,6 +682,10 @@ impl Handles {
                             scope.owner.project.clone(),
                             scope.owner.root.clone(),
                             Access {
+                                project_worker: scope
+                                    .background
+                                    .as_ref()
+                                    .map(|binding| binding.record.clone()),
                                 changed: scope.changed.clone(),
                                 limits: shell
                                     .desktop_plugins

@@ -2,6 +2,7 @@
 pub mod hooks;
 mod metrics;
 mod process;
+pub mod project;
 mod router;
 mod sandbox;
 mod service;
@@ -87,22 +88,30 @@ impl Manager {
         if revision.is_some() && self.revision == revision {
             return Ok(());
         }
-        // A registry revision invalidates all in-flight links, including a revoke/regrant of the same TAR.
-        let previous = std::mem::take(&mut self.workers);
+        // Device workers are independent. Never carry a process across an owner change.
+        let mut previous = std::mem::take(&mut self.workers);
         self.events.clear();
         self.revision = revision;
         for record in store?.records {
             if record.enabled
                 && !record.development
-                && record.manifest.background.is_some()
+                && record
+                    .manifest
+                    .background
+                    .as_ref()
+                    .is_some_and(|bg| bg.activation != Activation::Project)
                 && record.inspector_grants.contains("background.run")
             {
                 let id = record.manifest.id.clone();
-                let stopped = previous
-                    .get(&id)
-                    .is_some_and(|worker| worker.stopped && worker.record.sha256 == record.sha256);
-                let mut worker = Worker::new(record);
-                worker.stopped = stopped;
+                let worker = previous
+                    .remove(&id)
+                    .filter(|old| {
+                        old.record.worker_revision == record.worker_revision
+                            && old.record.sha256 == record.sha256
+                            && old.record.inspector_grants == record.inspector_grants
+                            && old.record.manifest.background == record.manifest.background
+                    })
+                    .unwrap_or_else(|| Worker::new(record));
                 self.workers.insert(id, worker);
             }
         }
@@ -117,13 +126,7 @@ impl Manager {
 
     fn authorize(&self, id: &str, permission: &str) -> Result<InspectorAdmission, String> {
         let worker = self.workers.get(id).ok_or("Worker unavailable")?;
-        Store::admit_inspector_call_at(
-            &self.directory,
-            self.revision.ok_or("Registry unavailable")?,
-            id,
-            &worker.record.sha256,
-            permission,
-        )
+        Store::admit_worker_at(&self.directory, &worker.record, permission)
     }
 
     fn script(&self, id: &str) -> Result<String, String> {

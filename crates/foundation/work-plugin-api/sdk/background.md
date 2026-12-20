@@ -1,10 +1,10 @@
 # 桌面后台插件
 
-桌面端为每个运行中的插件启动独立的 QuickJS 子进程。它只接收本归档的 `background/main.js` 和宿主转发的 JSON，不提供 Node.js、DOM、网络、文件系统、动态模块加载器、原生工具或会话句柄。它没有默认项目。面板关闭时，已授权的设备级脚本可以继续运行。退出桌面会结束这些进程。
+桌面端使用独立的 QuickJS 子进程运行插件。`background/main.js` 负责设备级服务和事件，`background/project.js` 在用户选择的本机项目中运行。两个入口使用不同进程，都没有 Node.js、DOM、文件系统、网络和原生 RPC 的直接访问权。项目脚本通过经过授权的 `ctx` 调用宿主。关闭面板后脚本可以继续运行，退出桌面会结束这些进程。
 
 ## 声明与授权
 
-在 `plugin.json` 的 schema 2 清单中加入以下字段。纯后台插件可以省略 `contributions`。脚本必须是 不超过 256 KiB的非空 UTF-8 单文件，外部模块需提前打包。
+在 `plugin.json` 的 schema 2 清单中加入以下字段。纯后台插件可以省略 `contributions`。脚本必须是不超过 256 KiB 的非空 UTF-8 单文件，外部模块需提前打包。
 
 ```json
 {
@@ -15,13 +15,13 @@
 }
 ```
 
-`background.run` 必填。安装和更新都要核对完整清单，CLI 每项使用一个 `--grant-background`，面板能力仍用 `--grant-panel`。旧授权不会授予脚本权限。开发目录的无授权自动重载不接受后台脚本。启用前重新读取 TAR，验证摘要、清单及当前授权。停用、撤权、卸载或注册表变化会使之前的调用与事件失效。撤权时直接终止，不再执行插件清理回调。
+`background.run` 必填。安装和更新都要核对完整清单，CLI 每项使用一个 `--grant-background`，面板能力仍用 `--grant-panel`。旧授权不会授予脚本权限。开发目录的无授权自动重载不接受后台脚本。启用前重新读取 TAR，验证摘要、清单及当前授权。停用、撤权、卸载或重装会使旧实例失效。不要依赖清理回调完成必要的保存。
 
-`startup` 随桌面启动，在异常退出后以 2 到 64 秒退避重试。`onDemand` 由面板请求、服务发现或调用激活，没有定时器且空闲 60 秒后回收。显式停止会保持到重新启动脚本或退出桌面。注册表代次变化会重建后台环境，不应依赖内存跨代保存。
+`startup` 随桌面启动，在异常退出后以 2 到 64 秒退避重试。`onDemand` 由面板请求、服务发现或调用激活，没有定时器且空闲 60 秒后回收。显式停止会保持到重新启动脚本或退出桌面。无关插件安装或更新时保留当前插件的进程、计时器、工具注册和内存。发生停用后立即重新启用时，即使归档相同也会启动新实例。旧面板仍按原来的注册表代次失效。
 
-## 脚本接口
+## 设备脚本接口
 
-查看 [后台类型声明](background.d.ts) 和 [两个可构建的示例](../../../../examples/work-plugin-workers/README.md)。回调必须同步返回可序列化的 JSON。服务提供者应验证业务输入。未处理的异常会结束当前进程。
+查看 [后台类型声明](background.d.ts) 和 [两个可构建的示例](../../../../examples/work-plugin-workers/README.md)。设备级回调可以直接返回 JSON，也可以返回在当前调用内完成的 Promise。不要在设备级回调等待下一个计时器或下一条消息，需要异步等待时请使用项目入口。服务提供者应验证业务输入。未处理的异常会结束当前进程。
 
 | API | 行为 |
 |---|---|
@@ -39,6 +39,36 @@
 注册服务时可传第四个参数，例如 `{input:'object',fields:{a:'number',b:'number'},output:'number'}`。宿主在分发前验证参数、交付前验证结果。类型可用 `json`、`null`、`number`、`boolean`、`string`、`array`、`object`，默认 `json`。`fields` 只适用于对象，要求字段集合完全一致，最多 32 项。
 
 跨插件通信要求双方分别声明并获准 `background.connect.<对方插件ID>`，还要分别获准对应操作。服务和事件名按插件 ID 格式验证，每个后台最多 32 个服务和 32 个订阅。宿主限制每个调用链为 3 秒、64 次后台操作或事件投递，单个 QuickJS 堆为 16 MiB，脚本向宿主发出的请求最多 32 KiB。超时后不要自动重试有副作用的请求。
+
+## 项目后台脚本
+
+[无需面板的示例](../../../../examples/work-plugin-project-watch/README.md)使用 `activation:"project"`，只需 `background/project.js`。如果同时需要设备服务，可保持 `startup` 或 `onDemand`，提供 `background/main.js` 并增加项目入口。设备级脚本不会获得项目句柄。
+
+1. 在 `background.permissions` 中保留 `background.run`，另按操作声明 `background.host.*`。例如 `background.host.state.get` 只允许项目脚本读取插件状态，`desktop.state.get` 则只授权面板。CLI 对每个后台授权使用一次 `--grant-background`。授权列表需与归档完全一致。
+2. 在本机项目中打开已安装插件列表，点击「启动项目后台」。用户确认项目和操作范围后，脚本可以使用下列接口。发送消息、调用工具、使用模型、写文件和访问网络等操作仍需逐次原生审批。用户可随时在插件列表中停止。
+3. 交互插件也可通过 `scope:project` 的面板申请 `desktop.runtime.bindProject`、`desktop.runtime.unbindProject`、`desktop.runtime.projectStatus`，均要求 `localOnly:true` 和空参数 `{}`。分别返回 `{bound:true}`、`{released}` 和 `{bound,logs}`。日志最多保留 64 行，不要写入敏感内容。
+4. 每个窗口内同一插件只能持有一个项目实例。关闭面板不影响它，切换会话、项目、节点或关闭窗口会解除绑定。已被节点接受的操作可能仍然执行，超时时请先查询状态。后台未处理的异常会终止本次绑定，用户可手动重启，避免重放有副作用的操作。
+
+```js
+work.on('activate', async ctx => {
+  const {handle} = await ctx.sessions.create({tools:'read'})
+  try {
+    const state = await ctx.sessions.observe({handle})
+    ctx.log(state.activity || 'idle')
+  } finally {
+    await ctx.sessions.release({handle})
+  }
+})
+```
+
+此例需要 `background.run`、`background.host.sessions.create`、`background.host.sessions.observe` 和 `background.host.sessions.release`。`ctx.capabilities` 列出授予本入口的动作名，`ctx.call('desktop.state.get', {key:'position'})` 与 `ctx.state.get({key:'position'})` 等价。参数和结果沿用[桌面 API](README.md)，项目脚本只暴露已授权方法。可用命名空间包括 `sessions`、`tools`、`models`、`files`、`git`、`network`、`resources`、`workspaces`、`state`、`config`、`checkpoints`、`jobs`、`tasks`、`agent`、`secrets` 和 `events`。不支持浏览器、任意节点命令、界面控制和 `sessions.open`，关联会话需使用 `list` 和 `attach` 取得本次绑定的句柄。
+
+- `ctx.tools.call(name,args)` 必须显式声明 `limits.directTools`，参数内容在确认前再次校验。`ctx.onEvent(fn)` 接收 `toolResult`、`sessionEvent` 和 `projectEvent`；请先注册监听，再发起操作。返回注销函数。订阅、查询结果和取消都需要对应的独立授权。
+- `ctx.models.streamText(input)` 依赖 `models.stream`、`models.read`、`models.cancel` 三项授权。支持 `for await` 逐帧读取，提前退出时尝试取消。目录、域名、模型和命令限制沿用 `limits`。
+- `ctx.sleep(ms)` 支持 50 毫秒至 24 小时，最多 64 个待处理计时器。`ctx.signal` 提供 `aborted`、`throwIfAborted()` 和 `abort` 事件。停止时尽力执行 `work.on('dispose', fn)`，停止后拒绝继续提交调用。
+- 每个实例最多 8 个待处理请求，按提交顺序执行，支持 `Promise.all`。每秒最多提交 64 个请求，参数最多 16 KiB，单次等待上限 240 秒。等待宿主期间不会阻塞其他插件。每次唤醒限制 4096 个微任务，单次脚本执行仍有时限。纯项目插件可以运行固定测试任务，`kind:'worker'` 的持久步骤需要额外的设备入口。
+
+类型声明见 [project-worker.d.mts](project-worker.d.mts)。项目脚本单独编译并声明 `declare const work: import('./project-worker.mjs').ProjectWorker`，不要与设备入口的全局声明合并。
 
 ## 面板调用
 

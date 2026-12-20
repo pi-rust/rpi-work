@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 2,
+  "name": "Project README watch",
+  "id": "example.readme-watch",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.72, <0.2.0"},
+  "background": {
+    "activation": "project",
+    "permissions": [
+      "background.run",
+      "background.host.files.read",
+      "background.host.state.get",
+      "background.host.state.set"
+    ]
+  },
+  "limits": {"readRoots": ["README.md"]}
+}

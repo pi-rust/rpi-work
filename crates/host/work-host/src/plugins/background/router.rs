@@ -114,6 +114,8 @@ impl Manager {
         }
         drop(admission);
         self.activate(peer).await?;
+        drop(self.authorize(id, grant)?);
+        drop(self.authorize(peer, "background.services.provide")?);
         let worker = self.workers.get_mut(peer).ok_or("Missing provider")?;
         if let Some(process) = worker.process.as_mut() {
             process.used = Instant::now();

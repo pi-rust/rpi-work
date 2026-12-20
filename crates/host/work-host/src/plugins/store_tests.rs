@@ -45,6 +45,7 @@ fn install_manifest(
             development: false,
             inspector_grants: BTreeSet::new(),
             inspector_bundle_sha256: None,
+            worker_revision: None,
         },
         previous,
         super::InstallMode::Standard,

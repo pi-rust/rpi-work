@@ -124,6 +124,9 @@ export type ProjectOperations = {
   'desktop.openProjectSession': [{key:string,title:string,tools:'none'|'read'|'edit',model?:Model,draft?:string,onlyIfEmpty?:boolean},{opened:true,inserted:boolean}];
   'desktop.runtime.metrics': [NoArgs,{calls:number,errors:number,totalUs:number,peakUs:number,recent:{sequence:number,operation:string,elapsedUs:number,success:boolean}[]}];
   'desktop.runtime.status': [NoArgs,{running:boolean,stopped:boolean,failures:number,services:Record<string,string>}];
+  'desktop.runtime.bindProject': [NoArgs,{bound:true}];
+  'desktop.runtime.unbindProject': [NoArgs,{released:boolean}];
+  'desktop.runtime.projectStatus': [NoArgs,{bound:boolean,logs:string[]}];
   'desktop.runtime.start': [NoArgs,null];
   'desktop.runtime.stop': [NoArgs,null];
   'desktop.runtime.reload': [NoArgs,null];

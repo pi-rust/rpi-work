@@ -212,6 +212,7 @@ impl NestedState {
 
 #[derive(Default)]
 pub(in crate::shell) struct State {
+    workers: HashMap<String, interactive::background::Active>,
     pub inspector: Option<Surface>,
     sidebar: Option<Surface>,
     sidebar_document: Option<InspectorDocument>,
@@ -341,6 +342,7 @@ impl State {
 
     pub(in crate::shell) fn suspend_scoped_inspector(&mut self, project_changed: bool) {
         self.session_change = None;
+        self.workers.clear();
         self.documents.clear();
         self.docks.retain(|_, surface| {
             surface.binding.scope == UiScope::Device
@@ -1842,6 +1844,13 @@ impl Shell {
 
     pub(in crate::shell) fn reconcile_plugin_surfaces(&mut self) {
         self.plugin_ui.usage.take();
+        self.plugin_ui.workers.retain(|id, run| {
+            self.desktop_plugins
+                .archives
+                .records()
+                .iter()
+                .any(|record| record.manifest.id == *id && run.authorized(record))
+        });
         for slot in UiSlot::WORKSPACE {
             if self
                 .plugin_ui

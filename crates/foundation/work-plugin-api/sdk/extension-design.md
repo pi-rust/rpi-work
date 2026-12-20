@@ -14,7 +14,7 @@ WorkrPi 借鉴 DeepSeek Harness 的模块组合、作用域隔离和生命周期
 
 | 能力 | 实现与验收 |
 |---|---|
-| 后台脚本、服务和事件 | [后台 SDK](background.md)和[双插件示例](../../../../examples/work-plugin-workers/README.md)。[子进程测试](../../../host/work-host/tests/plugin_workers.rs)验证双向授权、签名校验、异常恢复和调用中撤权。 |
+| 后台脚本、服务和事件 | [后台 SDK](background.md)和[双插件示例](../../../../examples/work-plugin-workers/README.md)。[子进程测试](../../../host/work-host/tests/plugin_workers.rs)验证双向授权、签名校验、异常恢复和调用中撤权。[项目后台脚本联调](../../../../tests/e2e/plugin-project-worker.py)验证无面板授权、异步上下文、模型流、工具回执和导航失效。 |
 | 会话和控制权 | [会话接口](README.md)发放限时控制权，允许用户接管。目录引用、队列回执和订阅随面板作用域失效。[控制权回归](../../../../apps/work-desktop/src/data/plugin_sessions/control.rs)覆盖多个调用者和用户接管。 |
 | 工作树和会话资源 | [工作树回归](../../../../apps/work-desktop/src/data/plugin_sessions/workspaces/tests.rs)使用真实 Git 仓库验证隔离、摘要、快进和回收。[原生资源用例](../../../../apps/work-desktop/src/data/plugin_sessions/resources.rs)验证版本匹配和配置切换。 |
 | 持久任务、状态与恢复 | [任务进程用例](../../../../tests/e2e/plugin-jobs.py)覆盖中断、恢复、取消、重启去重和撤权。任务策略、调度顺序及外部副作用的幂等处理归插件所有。 |

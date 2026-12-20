@@ -3,7 +3,7 @@ mod archive;
 mod configuration;
 pub use configuration::Setting;
 mod background;
-pub use background::{Activation, Background};
+pub use background::{Activation, Background, host_permission};
 mod limits;
 mod panels;
 pub use limits::Limits;
@@ -25,8 +25,15 @@ pub use work_component_api::{
 };
 pub use work_node_api::api::NativeKind;
 
+pub const PROJECT_WORKER_CONTROLS: &[&str] = &[
+    "desktop.runtime.bindProject",
+    "desktop.runtime.unbindProject",
+    "desktop.runtime.projectStatus",
+];
 fn is_project_operation(name: &str) -> bool {
-    PROJECT_OPERATIONS.contains(&name) || SESSION_OPERATIONS.contains(&name)
+    PROJECT_OPERATIONS.contains(&name)
+        || SESSION_OPERATIONS.contains(&name)
+        || PROJECT_WORKER_CONTROLS.contains(&name)
 }
 
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
@@ -245,7 +252,7 @@ impl Manifest {
             if self.schema_version != 2 {
                 return Err("Background workers require schema 2".into());
             }
-            background.validate(&self.id)?;
+            background.validate(&self.id, self.limits.as_ref())?;
         }
         let max_contributions = if self.schema_version == 1 { 8 } else { 32 };
         if !is_plugin_id(&self.id)
