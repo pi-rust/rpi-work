@@ -108,12 +108,13 @@ impl Record {
         if !bundle.actions().is_empty() && self.inspector_grants.is_empty() {
             return Ok(None);
         }
-        validate_inspector_grants(Some(&bundle), &self.inspector_grants)?;
+        validate_inspector_grants(&self.manifest, Some(&bundle), &self.inspector_grants)?;
         Ok(Some(bundle))
     }
 }
 
 fn validate_inspector_grants(
+    manifest: &Manifest,
     inspector: Option<&InspectorBundle>,
     grants: &BTreeSet<String>,
 ) -> Result<(), String> {
@@ -121,6 +122,12 @@ fn validate_inspector_grants(
         .into_iter()
         .flat_map(|bundle| bundle.actions().values())
         .map(|action| action.capability.as_str())
+        .chain(
+            manifest
+                .background
+                .iter()
+                .flat_map(|bg| bg.permissions.iter().map(String::as_str)),
+        )
         .collect();
     let granted: BTreeSet<_> = grants.iter().map(String::as_str).collect();
     if requested != granted {
@@ -189,6 +196,10 @@ pub struct Store {
     #[serde(skip)]
     format: Format,
 }
+
+#[cfg(feature = "background")]
+#[path = "background/mod.rs"]
+pub mod background;
 
 #[path = "extensions.rs"]
 mod extensions;
@@ -405,12 +416,13 @@ impl Store {
         }
         let (archive, bytes) = Archive::read(path, host_version)?;
         if archive.manifest().needs_local_resources()
+            || archive.manifest().background.is_some()
             || archive
                 .inspector_bundle()
                 .is_some_and(|bundle| !bundle.actions().is_empty())
         {
             return Err(
-                "Development reload requires an archive without native resources or panel grants"
+                "Development reload requires an archive without native resources, background workers or panel grants"
                     .into(),
             );
         }
@@ -493,7 +505,7 @@ impl Store {
         mode: InstallMode,
     ) -> Result<Pending, String> {
         let inspector = current.inspector_bundle();
-        validate_inspector_grants(inspector, &grants)?;
+        validate_inspector_grants(current.manifest(), inspector, &grants)?;
         let record = Record {
             manifest: current.manifest().clone(),
             source,

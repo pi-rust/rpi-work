@@ -121,8 +121,8 @@ impl Shell {
             return;
         }
         let warning=self.tr(
-            "此本地归档与原构建不同。重装将重新授予列出的面板权限，并替换可核验且未被共享的扩展。",
-            "This local build differs. Reinstalling grants the listed panel permissions and replaces verified, unshared extensions.",
+            "此本地归档与原构建不同。重装将重新授予列出的插件权限，并替换可核验且未被共享的扩展。",
+            "This local build differs. Reinstalling grants the listed plugin permissions and replaces verified, unshared extensions.",
         );
         let names = prebuilt(manifest).collect::<Vec<_>>().join(", ");
         let detail = format!(

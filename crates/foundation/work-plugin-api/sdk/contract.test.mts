@@ -4,9 +4,13 @@ import {newRequestId} from './work.mjs';
 
 export async function usePanel(client: PanelClient) {
   const panel = client as ProjectClient<{
+    runtime:'desktop.runtime.status', message:'desktop.runtime.message',
     tools:'desktop.tools.list', read:'desktop.tools.call', receipt:'desktop.tools.status',
     steer:'desktop.sessions.steer', inspect:'desktop.capabilities.get', browser:'desktop.browser.read'
   }>;
+  if ((await panel.call('runtime',{})).running) await panel.call('message',{input:'latest'});
+  // @ts-expect-error Runtime commands cannot redirect to a different plugin.
+  await panel.call('message',{input:1,plugin:'other'});
   const handle = 'fixture';
   const requestId = newRequestId();
   const capabilities = await panel.call('inspect',{handle});

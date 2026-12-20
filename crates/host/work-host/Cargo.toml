@@ -14,6 +14,7 @@ all = "warn"
 pedantic = "warn"
 
 [features]
+background = ["dep:rquickjs"]
 test-fixtures = []
 
 [[bin]]
@@ -24,6 +25,7 @@ test = false
 doc = false
 
 [dependencies]
+rquickjs = { version = "0.8.1", optional = true, default-features = false }
 fs2 = "0.4"
 futures-util = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
@@ -54,3 +56,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 tar = { version = "0.4", default-features = false }
 work-component-api = { path = "../../components/work-component-api" }
 work-node-service = { path = "../../transport/work-node-service" }
+
+[[test]]
+name = "plugin_workers"
+required-features = ["background"]
+harness = false

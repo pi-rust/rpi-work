@@ -2,7 +2,7 @@
 
 WorkrPi 插件使用自己的归档格式、面板协议和授权机制。我们参考 DeepSeek Harness 的扩展设计，优先让插件能独立组合工具、服务和界面，并在关闭或撤权时释放资源。
 
-[WorkrPi 插件设计与 27 个扩展场景](extension-design.md)
+[WorkrPi 插件设计与 27 个扩展场景](extension-design.md) · [后台运行、跨插件服务与事件](background.md)
 
 `work.mjs` 实现桌面交互面板协议 1，`work.d.mts` 提供 TypeScript 类型。运行 `node --test crates/foundation/work-plugin-api/sdk/*.test.mjs` 可验证通信层。
 

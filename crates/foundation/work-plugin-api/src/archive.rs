@@ -304,6 +304,9 @@ impl Archive {
                 Source::Global { .. } => (),
             }
         }
+        if let Some(path) = self.background_entry()? {
+            claim(&mut claimed, path.into())?;
+        }
         if let Some(bundle) = &self.inspector {
             claim(&mut claimed, COMPONENT_MANIFEST.into())?;
             for path in bundle.paths() {

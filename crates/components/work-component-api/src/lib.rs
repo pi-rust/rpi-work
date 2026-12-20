@@ -51,6 +51,12 @@ pub const INSPECTOR_OPERATIONS: &[&str] = &[
     "desktop.usageNodes",
     "desktop.queryUsage",
     "desktop.queryUsageEntries",
+    "desktop.runtime.start",
+    "desktop.runtime.stop",
+    "desktop.runtime.reload",
+    "desktop.runtime.status",
+    "desktop.runtime.logs",
+    "desktop.runtime.message",
     "desktop.storage.get",
     "desktop.storage.set",
     "desktop.storage.delete",
@@ -227,6 +233,7 @@ impl Bundle {
             !a.local_only
                 && (PROJECT_OPERATIONS.contains(&a.capability.as_str())
                     || SESSION_OPERATIONS.contains(&a.capability.as_str())
+                    || a.capability.starts_with("desktop.runtime.")
                     || matches!(
                         a.capability.as_str(),
                         "desktop.openProjectSession" | "desktop.listProjectModels"

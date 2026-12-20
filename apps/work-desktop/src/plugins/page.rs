@@ -275,6 +275,14 @@ fn save_plugin_archive(
         .into_iter()
         .flat_map(|bundle| bundle.actions().values())
         .map(|action| action.capability.clone())
+        .chain(
+            preview
+                .archive
+                .manifest()
+                .background
+                .iter()
+                .flat_map(|bg| bg.permissions.iter().cloned()),
+        )
         .collect();
     let pending = if reinstall {
         work_host::plugins::Store::reinstall_local_archive(&preview.archive, previous, grants)?
@@ -687,7 +695,7 @@ impl Shell {
         );
         let network = self.download_network().clone();
         let background = cx.background_executor().clone();
-        let skipped = self.tr("已跳过面板授权", "Panel permissions skipped");
+        let skipped = self.tr("已跳过面板授权", "Plugin permissions skipped");
         let no_local_node = self.tr(
             "请启动本机 rpi 节点以安装或核验全局资源。",
             "Start the local rpi node to install or verify global resources.",
@@ -747,17 +755,17 @@ impl Shell {
                     let Some(preview) = downloaded? else {
                         return Ok(None);
                     };
-                    if let Some(bundle) = preview
-                        .archive
-                        .inspector_bundle()
-                        .filter(|bundle| !bundle.actions().is_empty())
+                    let panel = preview.archive.inspector_bundle();
+                    let worker_spec = preview.archive.manifest().background.as_ref();
+                    if worker_spec.is_some()
+                        || panel.is_some_and(|bundle| !bundle.actions().is_empty())
                     {
                         let answer = cx
                             .update(|window, cx| {
                                 this.update(cx, |shell, cx| {
-                                    let permissions = bundle
-                                        .actions()
-                                        .iter()
+                                    let permissions = panel
+                                        .into_iter()
+                                        .flat_map(|bundle| bundle.actions().iter())
                                         .map(|(action_id, action)| {
                                             let local = if action.local_only {
                                                 shell.tr("（仅本机节点）", " (local node only)")
@@ -766,11 +774,19 @@ impl Shell {
                                             };
                                             format!("{action_id} → {}{local}", action.capability)
                                         })
+                                        .chain(
+                                            worker_spec
+                                                .into_iter()
+                                                .flat_map(|bg| &bg.permissions)
+                                                .map(|permission| {
+                                                    shell.plugin_permission_description(permission)
+                                                }),
+                                        )
                                         .collect::<Vec<_>>()
                                         .join("\n");
                                     let title = format!(
                                         "{} · {release}",
-                                        shell.tr("授予面板权限？", "Grant panel permissions?")
+                                        shell.tr("授予插件权限？", "Grant plugin permissions?")
                                     );
                                     window.prompt(
                                         PromptLevel::Warning,
@@ -1515,14 +1531,14 @@ impl Shell {
         let record = record.clone();
         self.catalog_text_action(
             gpui::SharedString::from(format!("plugin-permissions-{}", record.manifest.id)),
-            self.tr("查看面板权限", "View panel permissions"),
+            self.tr("查看插件权限", "View plugin permissions"),
             true,
         )
         .on_click(cx.listener(move |shell, _, window, cx| {
             let title = format!(
                 "{} · {}",
                 record.manifest.name,
-                shell.tr("面板权限", "Panel permissions"),
+                shell.tr("插件权限", "Plugin permissions"),
             );
             let grants = record
                 .inspector_grants
@@ -1533,14 +1549,14 @@ impl Shell {
             let detail = format!(
                 "{}\n\n{grants}",
                 shell.tr(
-                    "插件面板打开时可执行以下操作。",
-                    "The plugin can perform these actions while its panel is open."
+                    "后台权限在面板关闭后仍有效。",
+                    "Background permissions remain active after closing the panel."
                 ),
             );
             let mut buttons = vec![PromptButton::cancel(shell.tr("关闭", "Close"))];
             if can_revoke {
                 buttons.push(PromptButton::new(
-                    shell.tr("撤销全部面板权限", "Revoke all panel permissions"),
+                    shell.tr("撤销全部插件权限", "Revoke all plugin permissions"),
                 ));
             }
             let answer = window.prompt(PromptLevel::Info, &title, Some(&detail), &buttons, cx);
@@ -1557,6 +1573,41 @@ impl Shell {
 
     fn plugin_permission_description(&self, grant: &str) -> String {
         let (zh, en) = match grant {
+            "background.run" => (
+                "允许桌面启动后台脚本，关闭面板后仍可运行",
+                "Run a worker in the desktop app even after the panel closes",
+            ),
+            "background.services.call" => (
+                "发现和调用获准的后台服务",
+                "Discover and call permitted background services",
+            ),
+            "background.services.provide" => (
+                "向获准的插件提供后台服务",
+                "Provide services to permitted plugins",
+            ),
+            "background.events.publish" => (
+                "向获准的插件发布事件",
+                "Publish events to permitted plugins",
+            ),
+            "background.events.subscribe" => (
+                "接收获准插件的事件",
+                "Receive events from permitted plugins",
+            ),
+            name if name.starts_with("background.connect.") => (
+                "允许与指定插件交换数据",
+                "Allow data exchange with the named plugin",
+            ),
+            "desktop.runtime.start" => ("启动此插件的后台脚本", "Start this plugin's worker"),
+            "desktop.runtime.stop" => ("停止此插件的后台脚本", "Stop this plugin's worker"),
+            "desktop.runtime.reload" => ("重启此插件的后台脚本", "Reload this plugin's worker"),
+            "desktop.runtime.status" => {
+                ("查看此插件的后台状态", "View this plugin's worker status")
+            }
+            "desktop.runtime.logs" => ("读取此插件的后台日志", "Read this plugin's worker logs"),
+            "desktop.runtime.message" => (
+                "与此插件的后台脚本交换数据",
+                "Exchange data with this plugin's worker",
+            ),
             "desktop.usageNodes" => (
                 "查看哪些节点提供用量统计",
                 "List nodes that provide usage statistics",
@@ -2209,7 +2260,8 @@ impl Shell {
             |record| format!("v{} → v{}", record.manifest.version, manifest.version),
         );
         let panel = archive.inspector_bundle();
-        let grants = panel.is_some_and(|panel| !panel.actions().is_empty());
+        let grants =
+            manifest.background.is_some() || panel.is_some_and(|panel| !panel.actions().is_empty());
         let confirm = match (prior.is_some(), grants) {
             _ if reinstall => self.tr("核对并重装", "Review Reinstall"),
             (true, true) => self.tr("信任、授权并更新", "Trust, Grant and Update"),
@@ -2326,13 +2378,16 @@ impl Shell {
                 body.child(self.plugin_review_section(self.tr("本机资源", "Local resources"))
                     .children(resources).children(dependencies))
             })
-            .when(native_code || panel_permissions.is_some(), |body| {
+            .when(native_code || manifest.background.is_some() || panel_permissions.is_some(), |body| {
                 let warning = self.tr(
                     "原生扩展加载后拥有 rpi 进程的权限。请确认来源可信。",
                     "Native extensions run with the rpi process’s privileges when loaded. Verify the source before trusting it.",
                 );
                 body.child(self.plugin_review_section(self.tr("权限", "Permissions"))
                     .when(native_code, |section| section.child(self.text(warning, 13.0, palette.danger)))
+                    .children(manifest.background.iter().flat_map(|bg| &bg.permissions).map(|permission| {
+                        self.plugin_review_row(self.plugin_permission_description(permission), self.tr("后台", "Background"))
+                    }))
                     .children(panel_permissions))
             })
             .when(!manifest.contributions.is_empty(), |body| {
@@ -2842,8 +2897,8 @@ impl Shell {
             return;
         }
         let notice = self.tr(
-            "已撤销面板授权。重新导入归档可再次授权。",
-            "Panel grants revoked. Import the archive to grant access again.",
+            "已撤销插件授权。重新导入归档可再次授权。",
+            "Plugin grants revoked. Import the archive to grant access again.",
         );
         self.run_plugin_write(None, cx, move || {
             work_host::plugins::Store::revoke_inspector_grants(&record)

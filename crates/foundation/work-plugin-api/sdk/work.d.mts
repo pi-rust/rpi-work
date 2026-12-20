@@ -111,6 +111,12 @@ export type ProjectOperations = {
   'desktop.setProjectEntries': [{items:{id:string,title:string}[]},{count:number}];
   'desktop.listProjectModels': [NoArgs,{models:Model[],truncated:boolean}];
   'desktop.openProjectSession': [{key:string,title:string,tools:'none'|'read'|'edit',model?:Model,draft?:string,onlyIfEmpty?:boolean},{opened:true,inserted:boolean}];
+  'desktop.runtime.status': [NoArgs,{running:boolean,stopped:boolean,failures:number,services:Record<string,string>}];
+  'desktop.runtime.start': [NoArgs,null];
+  'desktop.runtime.stop': [NoArgs,null];
+  'desktop.runtime.reload': [NoArgs,null];
+  'desktop.runtime.logs': [NoArgs,string[]];
+  'desktop.runtime.message': [{input:unknown},unknown];
   'desktop.storage.get': [{key:string},{found:true,value:unknown}|{found:false,value:null}];
   'desktop.storage.set': [{key:string,value:unknown},{stored:true}];
   'desktop.storage.delete': [{key:string},{deleted:boolean}];

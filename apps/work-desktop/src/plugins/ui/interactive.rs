@@ -650,6 +650,34 @@ async fn invoke(
                 {
                     return Err("Inspector action requires the local node".into());
                 }
+                if action.capability.starts_with("desktop.runtime.") {
+                    let client = cx
+                        .try_global::<crate::PluginWorkers>()
+                        .ok_or("Worker runtime unavailable")?
+                        .0
+                        .client
+                        .clone();
+                    let document = shell.plugin_ui.document_for(token).ok_or("Missing panel")?;
+                    let revision = document.revision;
+                    let plugin = surface.key.plugin.clone();
+                    let digest = shell
+                        .desktop_plugins
+                        .archives
+                        .records()
+                        .iter()
+                        .find(|r| r.manifest.id == plugin)
+                        .ok_or("Missing registration")?
+                        .sha256
+                        .clone();
+                    let command = work_host::plugins::background::Command::from_panel(
+                        &action.capability,
+                        arguments,
+                    )?;
+                    let node = shell.node.as_ref().ok_or("Local node unavailable")?;
+                    return Ok(Dispatch::Query(node.provider_request_runtime().spawn(
+                        async move { client.invoke(&plugin, revision, &digest, command).await },
+                    )));
+                }
                 if work_plugin_api::BROWSER_OPERATIONS.contains(&action.capability.as_str()) {
                     return shell
                         .panel_browser_request(

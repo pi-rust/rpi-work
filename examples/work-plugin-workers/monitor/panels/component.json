@@ -1,0 +1,9 @@
+{
+  "schemaVersion":1, "id":"example.monitor", "version":"1.0.0", "title":"Counter Monitor",
+  "description":"Observe a worker that calls a second plugin.",
+  "panels":[{"id":"monitor","title":"后台计数器","slot":"inspector.tabs","entry":"monitor.html","protocol":1}],
+  "actions":{
+    "send":{"capability":"desktop.runtime.message","localOnly":true},
+    "status":{"capability":"desktop.runtime.status","localOnly":true}
+  }
+}

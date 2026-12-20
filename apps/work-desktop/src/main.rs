@@ -33,6 +33,9 @@ use shell::{Shell, workbench::Workbench};
 
 const PRODUCT_NAME: &str = "WorkrPi";
 
+struct PluginWorkers(work_host::plugins::background::Supervisor);
+impl gpui::Global for PluginWorkers {}
+
 fn main() {
     #[cfg(target_os = "windows")]
     if std::env::var_os("GPUI_DISABLE_DIRECT_COMPOSITION").is_none() {
@@ -42,6 +45,16 @@ fn main() {
         unsafe { std::env::set_var("GPUI_DISABLE_DIRECT_COMPOSITION", "1") };
     }
     let first = std::env::args_os().nth(1);
+    if first.as_deref()
+        == Some(std::ffi::OsStr::new(
+            work_host::plugins::background::WORKER_FLAG,
+        ))
+    {
+        if !work_host::plugins::background::run_worker() {
+            std::process::exit(1);
+        }
+        return;
+    }
     #[cfg(unix)]
     if first.as_deref() == Some(std::ffi::OsStr::new(host_mode::SUPERVISOR)) {
         if let Err(error) = host_mode::supervise(std::env::args_os().skip(2)) {
@@ -119,6 +132,7 @@ fn main() {
     let activation_message = instance.activation_message;
     // Apply the collaboration policy consistently for the whole desktop run.
     let _ = work_host::node_client::strict_security_mode();
+    let enable_workers = !matches!(target, Target::Fixture);
     let workspace = match target {
         Target::Local => None,
         Target::Fixture => Some((data::Snapshot::fixture(), None)),
@@ -134,10 +148,20 @@ fn main() {
         }
     };
 
+    let workers = enable_workers
+        .then(|| {
+            work_host::plugins::background::Supervisor::start(env!("CARGO_PKG_VERSION"))
+                .inspect_err(|error| eprintln!("Plugin supervisor: {error}"))
+                .ok()
+        })
+        .flatten();
     let app = Application::new().with_assets(icons::Icons);
     #[cfg(target_os = "macos")]
     app.on_reopen(|_| macos::show_workbench());
     app.run(move |cx: &mut App| {
+        if let Some(workers) = workers {
+            cx.set_global(PluginWorkers(workers));
+        }
         gpui_component::init(cx);
         shell::editor::bind_keys(cx);
         Shell::bind_search_keys(cx);

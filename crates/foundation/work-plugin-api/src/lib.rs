@@ -1,5 +1,7 @@
 //! Versioned archive contract shared by the desktop preview and node installer.
 mod archive;
+mod background;
+pub use background::{Activation, Background};
 mod panels;
 pub mod slots;
 mod ui;
@@ -52,6 +54,8 @@ pub struct Manifest {
     pub slots: slots::SlotManifest,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onboarding: Option<Onboarding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Background>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub navigation_icons: Option<work_node_api::api::NavigationIcons>,
 }
@@ -216,6 +220,12 @@ impl Manifest {
                 "Unsupported plugin schema or Work requirement ({host_version})"
             ));
         }
+        if let Some(background) = &self.background {
+            if self.schema_version != 2 {
+                return Err("Background workers require schema 2".into());
+            }
+            background.validate(&self.id)?;
+        }
         let max_contributions = if self.schema_version == 1 { 8 } else { 32 };
         if !is_plugin_id(&self.id)
             || canonical_plugin_id(&self.id) == slots::HOST_SLOT_OWNER
@@ -228,7 +238,8 @@ impl Manifest {
             })
             || (!self.needs_local_resources()
                 && self.contributions.is_empty()
-                && self.navigation_icons.is_none())
+                && self.navigation_icons.is_none()
+                && self.background.is_none())
         {
             return Err("Invalid plugin identity, name or contribution count".into());
         }

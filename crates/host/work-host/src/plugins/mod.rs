@@ -8,6 +8,8 @@ use std::{
 };
 
 pub mod catalog;
+#[cfg(feature = "background")]
+pub use store::background;
 mod legacy;
 mod preferences;
 mod store;

@@ -1,0 +1,231 @@
+//! One desktop-local supervisor. No worker receives a raw host handle or filesystem path.
+mod process;
+mod router;
+mod service;
+mod supervisor;
+mod worker;
+use super::{Archive, InspectorAdmission, Record, Store, archive_path, validate_inspector_grants};
+use process::Process;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+pub use supervisor::{Client, Command, Supervisor};
+use work_plugin_api::Activation;
+use worker::FRAME;
+pub use worker::{WORKER_FLAG, run_worker};
+
+struct Worker {
+    record: Record,
+    process: Option<Process>,
+    services: BTreeMap<String, service::Service>,
+    subscriptions: BTreeSet<(String, String)>,
+    logs: VecDeque<String>,
+    retry: Instant,
+    failures: u32,
+    stopped: bool,
+}
+impl Worker {
+    fn new(record: Record) -> Self {
+        Self {
+            record,
+            process: None,
+            services: BTreeMap::new(),
+            subscriptions: BTreeSet::new(),
+            logs: VecDeque::new(),
+            retry: Instant::now(),
+            failures: 0,
+            stopped: false,
+        }
+    }
+    fn log(&mut self, message: &str) {
+        if self.logs.len() >= 64 {
+            self.logs.pop_front();
+        }
+        self.logs.push_back(message.into());
+    }
+    fn clear(&mut self) {
+        self.process = None;
+        self.services.clear();
+        self.subscriptions.clear();
+    }
+    fn fail(&mut self, error: &str) {
+        self.clear();
+        self.log(error);
+        self.failures = self.failures.saturating_add(1);
+        self.retry = Instant::now() + Duration::from_secs(1 << self.failures.min(6));
+    }
+}
+
+struct Manager {
+    directory: PathBuf,
+    exe: PathBuf,
+    version: String,
+    revision: Option<u64>,
+    workers: BTreeMap<String, Worker>,
+    stack: Vec<String>,
+    events: VecDeque<(String, Value)>,
+    remaining: usize,
+}
+
+impl Manager {
+    fn refresh(&mut self) -> Result<(), String> {
+        let store = Store::load_at(&self.directory);
+        let revision = store.as_ref().ok().map(|s| s.revision);
+        if revision.is_some() && self.revision == revision {
+            return Ok(());
+        }
+        // A registry revision invalidates all in-flight links, including a revoke/regrant of the same TAR.
+        let previous = std::mem::take(&mut self.workers);
+        self.events.clear();
+        self.revision = revision;
+        for record in store?.records {
+            if record.enabled
+                && !record.development
+                && record.manifest.background.is_some()
+                && record.inspector_grants.contains("background.run")
+            {
+                let id = record.manifest.id.clone();
+                let stopped = previous
+                    .get(&id)
+                    .is_some_and(|worker| worker.stopped && worker.record.sha256 == record.sha256);
+                let mut worker = Worker::new(record);
+                worker.stopped = stopped;
+                self.workers.insert(id, worker);
+            }
+        }
+        Ok(())
+    }
+
+    fn permits(&self, id: &str, permission: &str) -> bool {
+        self.workers
+            .get(id)
+            .is_some_and(|w| !w.stopped && w.record.inspector_grants.contains(permission))
+    }
+
+    fn authorize(&self, id: &str, permission: &str) -> Result<InspectorAdmission, String> {
+        let worker = self.workers.get(id).ok_or("Worker unavailable")?;
+        Store::admit_inspector_call_at(
+            &self.directory,
+            self.revision.ok_or("Registry unavailable")?,
+            id,
+            &worker.record.sha256,
+            permission,
+        )
+    }
+
+    fn script(&self, id: &str) -> Result<String, String> {
+        let record = &self.workers.get(id).ok_or("Worker unavailable")?.record;
+        let path = archive_path(&self.directory, &record.sha256)?;
+        if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            return Err("Worker TAR unavailable".into());
+        }
+        let (archive, _) = Archive::read(&path, &self.version)?;
+        if archive.sha256() != record.sha256
+            || archive.manifest().id != id
+            || archive.manifest().background != record.manifest.background
+        {
+            return Err("Worker TAR registration changed".into());
+        }
+        validate_inspector_grants(
+            archive.manifest(),
+            archive.inspector_bundle(),
+            &record.inspector_grants,
+        )?;
+        Ok(archive
+            .background_script()
+            .ok_or("Missing worker script")?
+            .to_owned())
+    }
+
+    async fn activate(&mut self, id: &str) -> Result<(), String> {
+        let worker = self.workers.get(id).ok_or("Worker unavailable")?;
+        if worker.stopped || Instant::now() < worker.retry {
+            return Err("Worker stopped or cooling down".into());
+        }
+        if self.stack.len() >= 4 || self.stack.iter().any(|item| item == id) {
+            return Err("Recursive worker call".into());
+        }
+        if worker.process.is_some() {
+            return Ok(());
+        }
+        let result = self.launch(id).await;
+        if let Err(error) = &result
+            && let Some(worker) = self.workers.get_mut(id)
+            && worker.retry <= Instant::now()
+        {
+            worker.fail(error);
+        }
+        result
+    }
+
+    async fn launch(&mut self, id: &str) -> Result<(), String> {
+        let script = self.script(id)?;
+        drop(self.authorize(id, "background.run")?);
+        let process = Process::start(&self.exe, id, &script).await?;
+        self.workers.get_mut(id).ok_or("Missing worker")?.process = Some(process);
+        Box::pin(self.dispatch(id, json!({"kind":"activate"}))).await?;
+        Ok(())
+    }
+
+    async fn dispatch(&mut self, id: &str, message: Value) -> Result<Value, String> {
+        drop(self.authorize(id, "background.run")?);
+        let mut process = self
+            .workers
+            .get_mut(id)
+            .and_then(|w| w.process.take())
+            .ok_or("Worker unavailable")?;
+        self.stack.push(id.into());
+        let result = self.exchange(id, &mut process, message).await;
+        self.stack.pop();
+        let worker = self.workers.get_mut(id).ok_or("Missing worker")?;
+        match &result {
+            Ok(_) => {
+                worker.process = Some(process);
+            }
+            Err(error) => worker.fail(error),
+        }
+        result
+    }
+
+    async fn exchange(
+        &mut self,
+        id: &str,
+        process: &mut Process,
+        mut message: Value,
+    ) -> Result<Value, String> {
+        process.used = Instant::now();
+        let shutdown = message["kind"] == "shutdown";
+        loop {
+            // A nested service can outlive either caller's grant.
+            drop(self.authorize(id, "background.run")?);
+            let frame = process.exchange(&message).await?;
+            drop(self.authorize(id, "background.run")?);
+            if let Some(result) = frame.get("result") {
+                process.wake = result["wait"]
+                    .as_u64()
+                    .map(|ms| Instant::now() + Duration::from_millis(ms.min(86_400_000)));
+                return Ok(result["value"].clone());
+            }
+            self.remaining = self
+                .remaining
+                .checked_sub(1)
+                .ok_or("Worker operation limit")?;
+            let request = frame.get("request").ok_or("Expected a worker request")?;
+            if shutdown
+                && !matches!(
+                    request["op"].as_str(),
+                    Some("unregister" | "unsubscribe" | "log")
+                )
+            {
+                return Err("Worker is shutting down".into());
+            }
+            message = match self.route(id, request).await {
+                Ok(value) => json!({"value":value}),
+                Err(error) => json!({"error":error}),
+            };
+        }
+    }
+}

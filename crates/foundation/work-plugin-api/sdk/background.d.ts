@@ -1,0 +1,22 @@
+/** Ambient API for background/main.js only. Bundle this code separately from panel modules. */
+type WorkerJson = null | boolean | number | string | WorkerJson[] | {[key:string]: WorkerJson};
+type WorkerKind = 'json' | 'null' | 'number' | 'boolean' | 'string' | 'array' | 'object';
+type WorkerSignature = {output?:WorkerKind} & ({input?:WorkerKind,fields?:never}|{input:'object',fields:Record<string,WorkerKind>});
+interface WorkBackground {
+  readonly id: string;
+  on(event: 'activate'|'deactivate'|'dispose', handler: () => void): void;
+  on(event: 'message', handler: (input:WorkerJson) => WorkerJson): void;
+  log(message:string): void;
+  after(ms:number, handler:()=>void): number;
+  cancel(timer:number): void;
+  readonly services: {
+    register(name:string, version:string, handler:(input:WorkerJson, caller:string)=>WorkerJson, signature?:WorkerSignature): ()=>void;
+    discover(provider:string): Record<string,string>;
+    call(provider:string, name:string, version:string, input:WorkerJson): WorkerJson;
+  };
+  readonly events: {
+    publish(name:string, input:WorkerJson): number;
+    subscribe(provider:string, name:string, handler:(input:WorkerJson, publisher:string)=>void): ()=>void;
+  };
+}
+declare const work: WorkBackground;

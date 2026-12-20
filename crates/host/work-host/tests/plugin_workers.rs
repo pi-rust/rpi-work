@@ -1,0 +1,252 @@
+//! Exercises the same executable re-entry and JSON pipes used by the desktop.
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use work_host::plugins::{
+    Store,
+    background::{Command, Supervisor, WORKER_FLAG, run_worker},
+};
+use work_plugin_api::Archive;
+const VERSION: &str = "0.1.72";
+const PROVIDER: &str = r#"
+work.on('activate', () => {
+    work.services.register('sum','1.0.0',(input,caller) => {
+        if (input.a === 42) { const until = Date.now()+500; while (Date.now() < until) {} }
+        work.events.publish('answer',input.a + input.b)
+        return {caller, sum:input.a + input.b}
+    }, {input:'object', fields:{a:'number', b:'number'}, output:'object'})
+    work.services.register('wrong','1.0.0',()=>false, {output:'number'})
+})
+work.on('deactivate', () => work.log('deactivate'))
+work.on('dispose', () => work.log('dispose'))
+"#;
+const CONSUMER: &str = r#"
+let answer = null, tick = false
+work.on('activate', () => {
+    work.after(100, () => tick = true)
+    try { work.events.subscribe('provider','answer',v => answer = v) } catch(e) { work.log(e.message) }
+})
+work.on('message', input => {
+    if (input === 'hang') { while(true) {} }
+    if (input === 'state') return {answer, tick, globals:[typeof process,typeof fetch,typeof require]}
+    try {
+        if (input === 'ungranted') return work.events.publish('answer',1)
+        if (input === 'forbidden') return work.services.discover('other')
+        if (input === 'slow') return work.services.call('provider','sum','1.0.0',{a:42,b:1})
+        if (input === 'invalid') return work.services.call('provider','sum','1.0.0',{a:1,b:'x'})
+        if (input === 'output') return work.services.call('provider','wrong','1.0.0',{})
+        if (input === 'discover') return work.services.discover('provider')
+        return work.services.call('provider','sum',input,{a:2,b:5})
+    } catch(e) {return e.message}
+})
+"#;
+
+fn archive(id: &str, activation: &str, grants: &[&str], code: &str) -> Vec<u8> {
+    let manifest = json!({"schemaVersion":2,"id":id,"version":"1.0.0","name":id,"engines":{"work":"*"},"background":{"activation":activation,"permissions":grants}}).to_string();
+    let mut builder = tar::Builder::new(Vec::new());
+    for (name, text) in [
+        ("plugin.json", manifest.as_str()),
+        ("background/main.js", code),
+    ] {
+        let mut header = tar::Header::new_ustar();
+        header.set_mode(0o644);
+        header.set_size(text.len() as u64);
+        builder
+            .append_data(&mut header, name, text.as_bytes())
+            .unwrap();
+    }
+    builder.into_inner().unwrap()
+}
+fn install(id: &str, activation: &str, grants: &[&str], code: &str) -> Store {
+    let bytes = archive(id, activation, grants, code);
+    let current = Archive::parse(&bytes, VERSION).unwrap();
+    assert!(Store::install(&current, None, None).is_err());
+    let approved: BTreeSet<_> = grants.iter().copied().map(str::to_owned).collect();
+    Store::install_with_inspector_grants(&current, None, None, approved)
+        .unwrap()
+        .commit_with_archive(&bytes)
+        .unwrap()
+}
+
+fn main() {
+    match std::env::args().nth(1).as_deref() {
+        Some(WORKER_FLAG) => {
+            assert!(run_worker());
+        }
+        Some("--test-worker-host") => {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(check());
+        }
+        _ => {
+            let tmp = tempfile::tempdir().unwrap();
+            assert!(
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .arg("--test-worker-host")
+                    .env("RPI_WORK_CONFIG_DIR", tmp.path())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+    }
+}
+async fn check() {
+    assert!(Command::from_panel("desktop.runtime.stop", json!({"plugin":"provider"})).is_err());
+    assert!(
+        Command::from_panel(
+            "desktop.runtime.message",
+            json!({"input":1,"plugin":"provider"})
+        )
+        .is_err()
+    );
+    assert!(Command::from_panel("desktop.runtime.start", json!({})).is_ok());
+    for grants in [
+        &[][..],
+        &["background.run", "unknown"],
+        &["background.run", "background.run"],
+        &["background.run", "background.connect.bad"],
+    ] {
+        assert!(Archive::parse(&archive("bad", "startup", grants, "1"), VERSION).is_err());
+    }
+    assert!(Archive::parse(&archive("bad", "startup", &["background.run"], ""), VERSION).is_err());
+    install(
+        "provider",
+        "onDemand",
+        &[
+            "background.run",
+            "background.connect.consumer",
+            "background.services.provide",
+            "background.events.publish",
+        ],
+        PROVIDER,
+    );
+    let store = install(
+        "consumer",
+        "startup",
+        &[
+            "background.run",
+            "background.connect.provider",
+            "background.services.call",
+            "background.events.subscribe",
+        ],
+        CONSUMER,
+    );
+    let supervisor = Supervisor::start(VERSION).unwrap();
+    let client = &supervisor.client;
+    let record = |id: &str| {
+        store
+            .records()
+            .iter()
+            .find(|record| record.manifest.id == id)
+            .unwrap()
+    };
+    let provider = record("provider");
+    let consumer = record("consumer");
+    let control = |cmd| client.invoke("provider", store.revision, &provider.sha256, cmd);
+    let message = |input: &str| {
+        client.invoke(
+            "consumer",
+            store.revision,
+            &consumer.sha256,
+            Command::Message(json!(input)),
+        )
+    };
+    let wait_for_start = || async {
+        tokio::time::timeout(std::time::Duration::from_secs(6), async {
+            loop {
+                let status = client
+                    .invoke(
+                        "consumer",
+                        store.revision,
+                        &consumer.sha256,
+                        Command::Status,
+                    )
+                    .await
+                    .unwrap();
+                if status["running"] == true && message("state").await.unwrap()["tick"] == true {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    wait_for_start().await;
+    assert_eq!(control(Command::Status).await.unwrap()["running"], false);
+    assert_eq!(
+        message("state").await.unwrap(),
+        json!({"tick":true,"answer":null,"globals":["undefined","undefined","undefined"]})
+    );
+    assert_eq!(
+        message("discover").await.unwrap(),
+        json!({"sum":"1.0.0","wrong":"1.0.0"})
+    );
+    assert_eq!(message("invalid").await.unwrap(), "Service input rejected");
+    assert_eq!(message("output").await.unwrap(), "Service output rejected");
+    assert_eq!(message("state").await.unwrap()["answer"], Value::Null);
+    assert_eq!(
+        message("2.0.0").await.unwrap(),
+        "Service or version unavailable"
+    );
+    assert_eq!(
+        message("1.0.0").await.unwrap(),
+        json!({"caller":"consumer","sum":7})
+    );
+    assert_eq!(message("state").await.unwrap()["answer"], 7);
+    assert_eq!(
+        message("forbidden").await.unwrap(),
+        "Peer connection denied"
+    );
+    assert_eq!(
+        message("ungranted").await.unwrap(),
+        "Inspector capability grant changed"
+    );
+    control(Command::Stop).await.unwrap();
+    assert_eq!(
+        control(Command::Logs).await.unwrap(),
+        json!(["deactivate", "dispose"])
+    );
+    assert_eq!(message("discover").await.unwrap(), "Peer connection denied");
+    control(Command::Start).await.unwrap();
+    control(Command::Reload).await.unwrap();
+    assert_eq!(message("1.0.0").await.unwrap()["sum"], 7);
+    assert!(message("hang").await.is_err());
+    assert_eq!(control(Command::Status).await.unwrap()["running"], true);
+    wait_for_start().await;
+    assert_eq!(message("1.0.0").await.unwrap()["sum"], 7);
+    let (stale, updated) = tokio::join!(message("slow"), async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        Store::revoke_inspector_grants(provider).unwrap()
+    });
+    assert!(stale.is_err(), "stale response escaped revoked grant");
+    assert!(message("state").await.is_err());
+    assert!(
+        client
+            .invoke(
+                "provider",
+                updated.revision,
+                &provider.sha256,
+                Command::Start
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        client
+            .invoke(
+                "consumer",
+                updated.revision,
+                &consumer.sha256,
+                Command::Message(json!("discover"))
+            )
+            .await
+            .unwrap(),
+        Value::from("Peer connection denied")
+    );
+    println!(
+        "Worker IPC, lifecycle, authorization, timers, services, events, runaway termination and revocation passed"
+    );
+}

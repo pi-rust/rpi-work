@@ -122,6 +122,13 @@ impl InspectorBundle {
         }) {
             return Err("Each component panel must match its contribution ID and slot".into());
         }
+        if component.actions.values().any(|action| {
+            action.capability.starts_with("background.")
+                || (action.capability.starts_with("desktop.runtime.")
+                    && manifest.background.is_none())
+        }) {
+            return Err("Background permissions belong in plugin.json. Runtime actions require a background worker".into());
+        }
         // The bundle shares its actions across tabs. Require at least one tab
         // that can use project grants. Runtime admission checks the actual tab.
         if component

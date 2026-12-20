@@ -27,7 +27,8 @@ Catalogs default to GitHub. RPI_WORK_PLUGIN_INDEX_URL overrides that default;
 RPI_WORK_PLUGIN_CDN_INDEX_URL configures the CDN catalog. Updates use the saved
 source unless --source is supplied. Installing trusts the selected source.
 Repeat --grant-panel for each requested capability when installing or updating
-an individual interactive plugin. Removing a plugin retains its globally installed rpi resources.
+an individual interactive plugin. Use --grant-background for each background.* permission.
+Removing a plugin retains its globally installed rpi resources.
 
 HTTP commands (JSON stdout; errors stderr/nonzero):
   health                         Health probe (also checks auth)
@@ -220,8 +221,12 @@ pub(crate) fn parse_environment(
                         .ok_or("--source requires github, cdn, or a plugin index URL")?,
                 );
             }
-            "--grant-panel" => {
-                if !panel_grants.insert(parse_panel_grant(args.next())?) {
+            "--grant-panel" | "--grant-background" => {
+                let permission = parse_panel_grant(args.next())?;
+                if permission.starts_with("background.") != (arg == "--grant-background") {
+                    return Err("Use --grant-background only for background.* permissions and --grant-panel for panel actions".into());
+                }
+                if !panel_grants.insert(permission) {
                     return Err("duplicate --grant-panel capability".into());
                 }
             }

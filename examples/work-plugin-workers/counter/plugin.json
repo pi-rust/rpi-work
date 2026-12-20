@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 2, "id": "example.counter", "version": "1.0.0", "name": "Counter",
+  "engines": {"work": ">=0.1.72, <0.2.0"},
+  "background": {"activation": "onDemand", "permissions": [
+    "background.run", "background.connect.example.monitor",
+    "background.services.provide", "background.events.publish"
+  ]}
+}
