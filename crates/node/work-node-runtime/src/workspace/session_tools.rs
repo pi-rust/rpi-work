@@ -101,6 +101,11 @@ impl LocalWorkspace {
         };
         let _command = self.track_native_command(&service.config.project)?;
         drop(lease);
+        let _control = if command == "call_session_tool" {
+            self.inner.controls.admit(id)?
+        } else {
+            None
+        };
         let response = host
             .send(work_node_api::api::payload_with_type(command, payload))
             .await

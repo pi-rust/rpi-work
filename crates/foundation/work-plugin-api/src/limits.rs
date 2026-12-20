@@ -115,7 +115,9 @@ impl Limits {
                 .commands
                 .as_ref()
                 .is_none_or(|list| list.iter().any(|suite| args["suite"] == *suite)),
-            "desktop.jobs.create" | "desktop.jobs.resume" if args["task"]["kind"] == "suite" => {
+            "desktop.jobs.create" | "desktop.jobs.retry" | "desktop.jobs.resume"
+                if args["task"]["kind"] == "suite" =>
+            {
                 self.allows("desktop.tasks.run", action, &args["task"])
             }
             "desktop.sessions.configure"
@@ -161,6 +163,7 @@ mod tests {
             ),
             ("tools.call", json!({})),
             ("agent.run", json!({"model":{"provider":"p2","id":"m"}})),
+            ("jobs.retry", json!({"task":{"kind":"suite","suite":"npm"}})),
             (
                 "jobs.resume",
                 json!({"task":{"kind":"suite","suite":"npm"}}),

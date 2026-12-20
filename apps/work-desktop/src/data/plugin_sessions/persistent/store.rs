@@ -23,6 +23,8 @@ pub(super) struct State {
     values: Map,
     checkpoints: Map,
     pub jobs: Vec<Job>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub receipt_sources: Vec<String>,
 }
 
 impl State {
@@ -67,7 +69,7 @@ impl State {
     }
 }
 #[derive(Clone)]
-pub(super) struct Store(PathBuf);
+pub(super) struct Store(pub(super) PathBuf);
 fn lock(path: &Path) -> Result<crate::file_lock::FileLock, String> {
     if path.symlink_metadata().is_ok_and(|meta| !meta.is_file()) {
         return Err("无效插件锁路径。".into());
@@ -144,5 +146,78 @@ impl Store {
                 .map_err(|_| "提交插件状态失败。")?;
         }
         Ok(result)
+    }
+}
+
+pub(crate) fn import_previous(
+    record: &work_host::plugins::Record,
+    revision: u64,
+    project: &str,
+    root: &str,
+) -> Result<String, String> {
+    let _admission = work_host::plugins::Store::admit_data_copy(record, revision)?;
+    let config = work_client::native_config_directory().ok_or("配置目录不可用。")?;
+    let destination = Store::open(&config, &record.sha256, project, root)?;
+    for (version, digest) in &record.data_predecessors {
+        if !work_plugin_api::is_digest(digest) || digest == &record.sha256 {
+            continue;
+        }
+        let source = Store::open(&config, digest, project, root)?;
+        if !source
+            .0
+            .join("state.json")
+            .try_exists()
+            .map_err(|_| "无法核对旧版状态。")?
+        {
+            continue;
+        }
+        let dropped = source.copy_into(&destination, &record.manifest.configuration)?;
+        return Ok(format!(
+            "已复制版本 {version} 的项目数据，跳过 {dropped} 个不兼容的配置项。"
+        ));
+    }
+    Err("本项目没有可导入的旧版数据。".into())
+}
+impl Store {
+    pub(super) fn copy_into(
+        &self,
+        destination: &Self,
+        schema: &BTreeMap<String, work_plugin_api::Setting>,
+    ) -> Result<usize, String> {
+        let _source = lock(&self.0.join("state.lock"))?;
+        let _execution = self.reserve().map_err(|_| "旧版任务仍在执行。")?;
+        let mut state = self.read()?;
+        let before = state.config.len();
+        state.config.retain(|name, value| {
+            schema
+                .get(name)
+                .is_some_and(|setting| setting.accepts(value))
+        });
+        let dropped = before - state.config.len();
+        for job in &mut state.jobs {
+            if job.status == Status::Running {
+                job.status = Status::Interrupted;
+            }
+        }
+        let namespace = self
+            .0
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("旧版数据目录无效。")?;
+        state.receipt_sources.push(namespace.to_owned());
+        state.receipt_sources.sort();
+        state.receipt_sources.dedup();
+        destination.transact(true, |current| {
+            if destination
+                .0
+                .join("state.json")
+                .try_exists()
+                .map_err(|_| "无法核对目标数据。")?
+            {
+                return Err("当前版本已有项目数据，未覆盖。".into());
+            }
+            *current = state;
+            Ok(dropped)
+        })
     }
 }

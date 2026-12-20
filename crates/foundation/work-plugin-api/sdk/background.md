@@ -40,6 +40,28 @@
 
 跨插件通信要求双方分别声明并获准 `background.connect.<对方插件ID>`，还要分别获准对应操作。服务和事件名按插件 ID 格式验证，每个后台最多 32 个服务和 32 个订阅。宿主限制每个调用链为 3 秒、64 次后台操作或事件投递，单个 QuickJS 堆为 16 MiB，脚本向宿主发出的请求最多 32 KiB。超时后不要自动重试有副作用的请求。
 
+## 持久事件与离线接收
+
+[后台计数器示例](../../../../examples/work-plugin-workers/README.md)演示跨重启保存、读取和确认快照。
+
+`work.events.publish` 继续只投递给在线订阅者。需要跨桌面重启投递时，发送方单独申请 `background.events.enqueue`，接收方申请 `background.events.receive`，双方仍需显式声明并获准 `background.connect.<对方插件ID>`。这组接口运行在设备入口，项目脚本不继承设备级权限。
+
+```js
+// 发布方 example.source
+const {id} = work.events.enqueue('example.monitor', 'changed', {count: 7})
+```
+
+```js
+// 接收方 example.monitor，可在 activate 或计时器中拉取
+const event = work.events.receive('example.source', 'changed')
+if (event) {
+  await processOnce(event.id, event.input)
+  work.events.ack(event.provider, event.name, event.id)
+}
+```
+
+`enqueue` 成功表示事件已写入本机磁盘。按需加载的接收方无需启动，下一次运行可主动拉取。每个方向最多 256 条、合计 1 MiB，单条内容最多 8192 字节。空间不足时拒绝新消息。`receive` 按主题返回最早的未确认事件，队列为空返回 `null`。`ack` 首次成功返回 `true`。收到事件后先按 `id` 做幂等处理，再确认。撤权、停用、卸载或重装任一端都会使原信箱失效。旧信箱不会自动迁入新版本。事件内容以本机 JSON 文件保存，不要用于传递密钥。
+
 ## 项目后台脚本
 
 [无需面板的示例](../../../../examples/work-plugin-project-watch/README.md)使用 `activation:"project"`，只需 `background/project.js`。如果同时需要设备服务，可保持 `startup` 或 `onDemand`，提供 `background/main.js` 并增加项目入口。设备级脚本不会获得项目句柄。
@@ -110,13 +132,49 @@ work.on('job', ({input, checkpoint}) => {
 
 | 独立面板授权 | 参数 | 返回值 |
 |---|---|---|
-| `desktop.jobs.create` | `{requestId,task}`，`requestId` 使用 `newRequestId()`，`task` 为 `{kind:'worker',input}` 或 `{kind:'suite',suite}` | `{id,requestId,status,attempt}`。同键同参数返回原回执，同键不同参数拒绝 |
+| `desktop.jobs.create` | `{requestId,task}`，`requestId` 使用 `newRequestId()`，`task` 为 `{kind:'worker',input}` 或 `{kind:'suite',suite}` | `{id,requestId,status,attempt,steps,archived}`。同键同参数返回原回执，同键不同参数拒绝 |
 | `desktop.jobs.list` | `{}` | `{jobs}`，每项为任务回执 |
 | `desktop.jobs.get` | `{id}` | 回执以及 `task`、`checkpoint`、`result` |
 | `desktop.jobs.cancel` | `{id}` | `{requested}`，用 `get` 核对最终状态 |
-| `desktop.jobs.resume` | `{id,attempt,task}` | 仅接受最后一次尝试和原始任务定义，允许继续 `interrupted`、`failed`、`cancelled`、`timeout` 任务 |
+| `desktop.jobs.resume` | `{id,attempt,task}` | 仅接受最后一次尝试和原始任务定义，允许继续 `paused`、`interrupted`、`failed`、`cancelled`、`timeout` 任务 |
+| `desktop.jobs.progress` | `{id}` | 仅返回回执和步骤数，不含任务内容 |
+| `desktop.jobs.subscribe` | `{id}` | 返回 `{subscription}`，通过 `projectEvent` 交付 `{kind:'job',job}`。约每 500 毫秒检查一次，只交付有变化的回执。使用 `desktop.events.unsubscribe` 退订 |
+| `desktop.jobs.pause` | `{id}` | 仅对运行中的脚本任务生效，返回 `{requested:true}`。在下一步之前暂停，保留最近检查点 |
+| `desktop.jobs.retry` | `{id,attempt,task}` | 重新确认后清空检查点和进度，从头开始新一轮，要求原始参数和最新尝试次数 |
+| `desktop.jobs.archive` | `{id}` | 将非运行任务标记为归档并返回回执。归档后不再接受恢复或重试 |
+| `desktop.jobs.delete` | `{id}` | 删除非运行任务的详细记录，返回 `{deleted:true}`，保留防重回执 |
+| `desktop.jobs.prune` | `{keep}` | 按创建顺序保留最近 `keep` 条已完成或归档的详情，其余转为防重回执，返回 `{removed}` |
 
-任务与下列状态能力均需 `localOnly:true` 和本机项目面板。按项目、项目根路径、归档摘要隔离。每个范围最多保存 128 条任务记录，同时运行一个任务。达到上限时拒绝新任务，避免遗忘请求标识后重复执行。任务输入、结果和状态以 JSON 保存，不能用于保存密钥。撤权阻止后续调度与结果交付。仅有 `desktop.tasks.run` 的旧插件不会获得这些权限。
+面板调用要求 `localOnly:true` 和本机项目范围，项目脚本按 `background.host.jobs.*` 逐项申请。按项目、项目根路径、归档摘要隔离。每个范围同时运行一个任务，保留最多 128 条详细记录。第 129 个请求触发回收，优先清理最早创建的已完成或归档记录，尽量降到 96 条。没有可清理记录时拒绝新任务。清理后的详情不再出现在 `get` 和 `list`，旧请求 ID 仍返回原任务标识和压缩回执。防重回执按请求单独保存在磁盘，不随详情过期。任务输入、结果和状态以 JSON 保存，不能用于保存密钥。撤权阻止后续调度与结果交付。仅有 `desktop.tasks.run` 的旧插件不会获得这些权限。
+
+例如，项目脚本可以先订阅任务，再按最新尝试次数恢复暂停的脚本。`task` 需与创建时相同。
+
+```js
+async function continueJob(ctx, id, task) {
+  const {subscription} = await ctx.jobs.subscribe({id})
+  const off = ctx.onEvent(({field, value}) => {
+    if (field === 'projectEvent' && value.subscription === subscription && value.event.kind === 'job') {
+      const {steps, status} = value.event.job
+      ctx.log(`${status} · ${steps}`)
+    }
+  })
+  try {
+    const current = await ctx.jobs.progress({id})
+    if (current.status === 'paused' && !current.archived) {
+      await ctx.jobs.resume({id, attempt: current.attempt, task})
+    }
+  } finally {
+    off()
+    await ctx.events.unsubscribe({subscription})
+  }
+}
+```
+
+## 升级后导入旧版项目数据
+
+在本机项目的已安装插件列表点击「导入旧版项目数据」。宿主只列出同一插件 ID、同一登记来源的连续升级记录，最多回溯 16 次。手动导入的本地 TAR 没有发布者身份保证，请先核对来源、版本及摘要。用户确认后，从最近有数据的版本复制状态、检查点、任务和符合新配置定义的非敏感设置。旧副本保留。若新版已有数据、旧版任务未结束、项目已切换或安装记录已改变，会拒绝覆盖。跨版本保留防重判断，未结束的历史任务会标记为中断，恢复或重试仍需审批。
+
+该操作不迁移旧授权、系统密钥、工作树绑定、会话租约或离线信箱。更新后请先完成导入，再启动会写入项目状态的脚本。
 
 ## 状态和显式检查点
 

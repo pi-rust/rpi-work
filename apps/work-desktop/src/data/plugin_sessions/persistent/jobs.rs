@@ -34,21 +34,28 @@ pub(super) enum Status {
     Completed,
     Failed,
     Timeout,
+    Paused,
 }
 #[derive(Serialize, Deserialize, Clone)]
 pub(super) struct Job {
     pub id: String,
-    request_id: String,
-    task: Task,
-    attempt: u32,
+    pub request_id: String,
+    pub task: Task,
+    pub attempt: u32,
     pub status: Status,
     pub cancelled: bool,
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default)]
+    pub steps: u32,
+    #[serde(default)]
+    pub archived: bool,
     checkpoint: Value,
     result: Value,
 }
 impl Job {
     pub fn view(&self, detail: bool) -> Value {
-        let mut view = json!({"id":self.id,"requestId":self.request_id,"status":self.status,"attempt":self.attempt});
+        let mut view = json!({"id":self.id,"requestId":self.request_id,"status":self.status,"attempt":self.attempt,"archived":self.archived,"steps":self.steps});
         if detail {
             view["checkpoint"] = self.checkpoint.clone();
             view["result"] = self.result.clone();
@@ -56,29 +63,61 @@ impl Job {
         }
         view
     }
+    pub(super) fn retired(
+        id: String,
+        key: &str,
+        attempt: u32,
+        task: Task,
+        status: Status,
+        steps: u32,
+    ) -> Self {
+        Self {
+            id,
+            request_id: key.into(),
+            attempt,
+            task,
+            status,
+            cancelled: false,
+            paused: false,
+            archived: true,
+            steps,
+            checkpoint: Value::Null,
+            result: Value::Null,
+        }
+    }
     pub(super) fn reserve(
         store: &Store,
         task: Task,
         key: &str,
-        resume: Option<u32>,
+        resume: Option<(u32, bool)>,
     ) -> Result<(Job, Option<FileLock>), String> {
         store.transact(true, |state| {
-            if let Some(attempt) = resume {
+            if let Some((attempt, restart)) = resume {
                 let job = state.job(key)?;
-                if job.task != task
+                if job.archived
+                    || job.task != task
                     || attempt != job.attempt
                     || !matches!(
                         job.status,
-                        Status::Interrupted | Status::Timeout | Status::Failed | Status::Cancelled
+                        Status::Paused
+                            | Status::Interrupted
+                            | Status::Timeout
+                            | Status::Failed
+                            | Status::Cancelled
                     )
                 {
                     return Err("任务参数、状态或尝试次数已改变。".into());
                 }
                 let lock = store.reserve()?;
                 job.attempt = job.attempt.checked_add(1).ok_or("尝试次数已耗尽。")?;
+                if restart {
+                    job.checkpoint = Value::Null;
+                    job.steps = 0;
+                }
                 job.status = Status::Running;
                 job.result = Value::Null;
                 job.cancelled = false;
+                job.paused = false;
                 return Ok((job.clone(), Some(lock)));
             }
             if let Some(job) = state.jobs.iter().find(|job| job.request_id == key) {
@@ -87,8 +126,14 @@ impl Job {
                 }
                 return Ok((job.clone(), None));
             }
+            if let Some(old) = store.replay(state, key, &task)? {
+                return Ok((old, None));
+            }
             if state.jobs.len() >= 128 {
-                return Err("任务记录已达上限。".into());
+                store.compact(state, 96, false)?;
+                if state.jobs.len() >= 128 {
+                    return Err("任务记录已满。请先归档无需恢复的任务。".into());
+                }
             }
             let lock = store.reserve()?;
             let job = Self {
@@ -98,6 +143,9 @@ impl Job {
                 attempt: 1,
                 status: Status::Running,
                 cancelled: false,
+                paused: false,
+                steps: 0,
+                archived: false,
                 checkpoint: Value::Null,
                 result: Value::Null,
             };
@@ -110,7 +158,7 @@ impl Job {
         access: Access,
         task: Task,
         key: &str,
-        resume: Option<u32>,
+        resume: Option<(u32, bool)>,
     ) -> Result<Value, String> {
         let (mut job, lock) = Self::reserve(&store, task, key, resume)?;
         let receipt = job.view(false);
@@ -131,6 +179,8 @@ impl Job {
                             }
                             if granted.is_err() {
                                 current.status = Status::Interrupted;
+                            } else if current.paused && status != Status::Completed {
+                                current.status = Status::Paused;
                             } else if current.cancelled {
                                 current.status = Status::Cancelled;
                             } else {
@@ -153,7 +203,10 @@ impl Job {
     fn cancelled(&self, store: &Store, access: &Access) -> bool {
         access.grant().is_err()
             || store
-                .transact(false, |state| Ok(state.job(&self.id)?.cancelled))
+                .transact(false, |state| {
+                    let job = state.job(&self.id)?;
+                    Ok(job.cancelled || job.paused)
+                })
                 .unwrap_or(false)
     }
     async fn run(&mut self, store: &Store, access: &Access) -> Result<(Status, Value), String> {
@@ -220,6 +273,7 @@ impl Job {
                             if job.attempt != self.attempt || job.cancelled {
                                 return Err("任务已失效。".into());
                             }
+                            job.steps = job.steps.saturating_add(1);
                             job.checkpoint = checkpoint.clone();
                             Ok(())
                         })?;

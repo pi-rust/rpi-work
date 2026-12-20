@@ -68,6 +68,9 @@
       call(provider, name, version, input) { return send('call', {provider, name, version, input}) }
     }),
     events: Object.freeze({
+      enqueue(peer, name, input) { return send('enqueue', {peer, name, input}) },
+      receive(peer, name) { return send('receive', {peer, name}) },
+      ack(peer, name, id) { return send('ack', {peer, name, id}) },
       publish(name, input) { return send('publish', {name, input}) },
       subscribe(provider, name, handler) {
         check(handler)

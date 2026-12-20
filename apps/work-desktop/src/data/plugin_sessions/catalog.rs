@@ -38,6 +38,7 @@ pub(super) async fn list(
         .map(|row| Entry {
             metadata: metadata(&row),
             target: Target {
+                ticket: None,
                 id: row.session_id,
                 policy: None,
                 workspace: None,
@@ -47,10 +48,42 @@ pub(super) async fn list(
     Ok(Reply::Catalog(entries, next))
 }
 
+/// Read the saved selection when a reference becomes a handle. The directory
+/// carries no authority and a reopened session may have no live host yet.
+pub(super) async fn bind(client: &WorkspaceClient, mut target: Target) -> Result<Reply, String> {
+    use super::Policy;
+    use work_core::api::NativeTools;
+    let state = client
+        .native_session_resources(&target.id)
+        .await
+        .map_err(|_| "无法核对会话工具范围。")?;
+    if let Some(saved) = state
+        .configuration
+        .filter(|c| c.desired.main_package.is_none())
+    {
+        let policy = match saved.desired.tools {
+            NativeTools::None {} => Policy::None,
+            NativeTools::Only { names } => [Policy::Read, Policy::Edit, Policy::Develop]
+                .into_iter()
+                .find(|p| p.tools().names().is_some_and(|expected| names == expected))
+                .ok_or("未知的会话工具范围。")?,
+            NativeTools::Default {} => return Err("无法确认受限会话工具范围。".into()),
+        };
+        if target
+            .policy
+            .is_some_and(|old| old.tools() != policy.tools())
+        {
+            return Err("会话工具范围已变化。".into());
+        }
+        target.policy = Some(policy);
+    }
+    Ok(Reply::Bound(target))
+}
+
 pub(super) async fn resume(
     client: &WorkspaceClient,
     project: &str,
-    target: Target,
+    mut target: Target,
     admit: impl Future<Output = Result<(), String>>,
 ) -> Result<Reply, String> {
     let id = &target.id;
@@ -63,15 +96,19 @@ pub(super) async fn resume(
     }
     admit.await?;
     if row.archived {
-        let updated = client
-            .session_preferences(id, Some(false), None)
+        let updated: work_core::api::SessionPreferences = target
+            .write(
+                client,
+                project,
+                work_core::api::SessionWrite::Archive { archived: false },
+            )
             .await
             .map_err(|_| "恢复归档状态未知，请检查会话。")?;
         if updated.archived || updated.session_id != *id {
             return Err("未确认会话已恢复。".into());
         }
-    } else if client
-        .resume_pending(id)
+    } else if target
+        .write::<Value>(client, project, work_core::api::SessionWrite::Resume)
         .await
         .map_err(|_| "恢复执行状态未知，请先检查会话。")?["resumed"]
         != true
@@ -79,7 +116,8 @@ pub(super) async fn resume(
         return Err("未确认恢复执行。".into());
     }
     summary(client, project, id).await?;
-    Ok(Reply::Bound(target))
+    target.ticket = None;
+    bind(client, target).await
 }
 
 pub(super) fn history(messages: &[Value], more: bool) -> Value {

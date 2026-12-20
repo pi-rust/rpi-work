@@ -1,5 +1,7 @@
 mod config;
 mod jobs;
+mod retention;
+pub(crate) use store::import_previous;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -60,8 +62,24 @@ pub(crate) enum Op {
     List {},
     #[serde(rename = "desktop.jobs.get")]
     Job { id: String },
+    #[serde(rename = "desktop.jobs.pause")]
+    Pause { id: String },
+    #[serde(rename = "desktop.jobs.progress")]
+    Progress { id: String },
+    #[serde(rename = "desktop.jobs.archive")]
+    Archive { id: String },
+    #[serde(rename = "desktop.jobs.delete")]
+    Delete { id: String },
+    #[serde(rename = "desktop.jobs.prune")]
+    Prune { keep: usize },
     #[serde(rename = "desktop.jobs.cancel")]
     Cancel { id: String },
+    #[serde(rename = "desktop.jobs.retry")]
+    Retry {
+        id: String,
+        attempt: u32,
+        task: Task,
+    },
     #[serde(rename = "desktop.jobs.resume")]
     Resume {
         id: String,
@@ -120,14 +138,22 @@ impl Op {
                     && remove.iter().all(|k| key(k) && !values.contains_key(k))
             }
             Self::Create { request_id, .. } => is_id(request_id),
-            Self::Job { id } | Self::Cancel { id } | Self::Resume { id, .. } => is_id(id),
+            Self::Prune { keep } => *keep <= 128,
+            Self::Pause { id }
+            | Self::Progress { id }
+            | Self::Archive { id }
+            | Self::Delete { id }
+            | Self::Job { id }
+            | Self::Cancel { id }
+            | Self::Retry { id, .. }
+            | Self::Resume { id, .. } => is_id(id),
             Self::Schema {}
             | Self::ReadConfig {}
             | Self::ChangeConfig { .. }
             | Self::ResetConfig { .. }
             | Self::List {} => true,
         };
-        if matches!(&op,Self::Create{task:Task::Worker{input},..}|Self::Resume{task:Task::Worker{input},..} if input.to_string().len()>8192)
+        if matches!(&op,Self::Create{task:Task::Worker{input},..}|Self::Retry{task:Task::Worker{input},..}|Self::Resume{task:Task::Worker{input},..} if input.to_string().len()>8192)
         {
             return Err("后台任务输入最多 8192 字节。".into());
         }
@@ -146,9 +172,23 @@ impl Op {
                 "启动持久任务。关闭面板后仍会继续。{}",
                 task.review()
             )),
+            Self::Retry { id, task, .. } => Some(format!(
+                "从头重试任务 {id}。旧检查点将被清除，已发生的副作用可能重复。{}",
+                task.review()
+            )),
             Self::Resume { id, task, .. } => Some(format!(
                 "继续任务 {id}。从上次检查点继续，未保存的步骤可能重复。命令任务会重新执行。{}",
                 task.review()
+            )),
+            Self::Pause { id } => {
+                Some(format!("在下一个安全点暂停任务 {id}，已完成的步骤会保留。"))
+            }
+            Self::Archive { id } => Some(format!("归档任务 {id}，不再允许恢复。")),
+            Self::Delete { id } => Some(format!(
+                "删除任务 {id} 的输入、结果和检查点，仅保留防重复执行的回执。"
+            )),
+            Self::Prune { keep } => Some(format!(
+                "清理已完成及已归档的任务详情，保留最近 {keep} 条和防重回执。"
             )),
             Self::Cancel { id } => Some(format!("取消此插件的任务 {id}，已经产生的副作用会保留。")),
             _ => None,
@@ -158,7 +198,14 @@ impl Op {
         let checkpoint = matches!(self, Self::Restore { .. } | Self::Save { .. });
         let write = matches!(
             self,
-            Self::Set { .. } | Self::Save { .. } | Self::Transaction { .. } | Self::Cancel { .. }
+            Self::Set { .. }
+                | Self::Save { .. }
+                | Self::Transaction { .. }
+                | Self::Pause { .. }
+                | Self::Archive { .. }
+                | Self::Delete { .. }
+                | Self::Prune { .. }
+                | Self::Cancel { .. }
         );
         store.transact(write, |state| match self {
             Self::Get { key } | Self::Restore { key } => Ok(state.get(&key, checkpoint)),
@@ -178,11 +225,37 @@ impl Op {
                 remove,
             } => state.change(revision, values, remove, false),
             Self::Job { id } => Ok(state.job(&id)?.view(true)),
+            Self::Progress { id } => Ok(state.job(&id)?.view(false)),
+            Self::Pause { id } => {
+                let job = state.job(&id)?;
+                if !matches!(job.task, Task::Worker { .. })
+                    || job.status != Status::Running
+                    || job.cancelled
+                {
+                    return Err("只能暂停运行中的脚本任务。".into());
+                }
+                job.paused = true;
+                Ok(json!({"requested":true}))
+            }
+            Self::Archive { id } => {
+                let job = state.job(&id)?;
+                if job.status == Status::Running {
+                    return Err("运行中任务不能归档。".into());
+                }
+                job.archived = true;
+                Ok(job.view(false))
+            }
+            Self::Delete { id } => {
+                store.retire(state, &id)?;
+                Ok(json!({"deleted":true}))
+            }
+            Self::Prune { keep } => Ok(json!({"removed":store.compact(state,keep,true)?})),
             Self::List {} => {
                 Ok(json!({"jobs":state.jobs.iter().map(|job|job.view(false)).collect::<Vec<_>>() }))
             }
             Self::Cancel { id } => {
                 let job = state.job(&id)?;
+                job.paused = false;
                 job.cancelled = job.status == Status::Running;
                 Ok(json!({"requested":job.cancelled}))
             }
@@ -209,10 +282,36 @@ impl Op {
                 config::run(&store, &record.manifest.configuration, self)
             }
             Self::Create { request_id, task } => Job::start(store, access, task, &request_id, None),
+            Self::Retry { id, attempt, task } => {
+                Job::start(store, access, task, &id, Some((attempt, true)))
+            }
             Self::Resume { id, attempt, task } => {
-                Job::start(store, access, task, &id, Some(attempt))
+                Job::start(store, access, task, &id, Some((attempt, false)))
             }
             other => other.state(&store),
         }
     }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+pub(crate) fn seed_previous(
+    record: &work_host::plugins::Record,
+    project: &str,
+    root: &str,
+) -> std::path::PathBuf {
+    let config = work_client::native_config_directory().unwrap();
+    let (version, digest) = record.data_predecessors.first().unwrap();
+    assert_eq!(version, "1.0.0");
+    let old = Store::open(&config, digest, project, root).unwrap();
+    Op::Set {
+        key: "counter".into(),
+        revision: 0,
+        value: json!(1),
+    }
+    .state(&old)
+    .unwrap();
+    Store::open(&config, &record.sha256, project, root)
+        .unwrap()
+        .0
+        .join("state.json")
 }

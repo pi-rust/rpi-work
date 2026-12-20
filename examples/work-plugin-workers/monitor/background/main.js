@@ -1,5 +1,6 @@
 const provider = 'example.counter'
 let latest = null
+let pending = null
 work.on('activate', () => {
   try {
     work.events.subscribe(provider, 'changed', event => { latest = event })
@@ -7,8 +8,18 @@ work.on('activate', () => {
 })
 work.on('message', action => {
   if (action === 'latest') return latest
-  if (action !== 'increment') return {error: 'Unknown action'}
   try {
-    return work.services.call(provider, 'increment', '1.0.0', null)
+    if (action === 'receive') {
+      pending = work.events.receive(provider, 'snapshot')
+      return pending
+    }
+    if (action === 'ack') {
+      if (!pending) return {acknowledged: false}
+      const acknowledged = work.events.ack(provider, 'snapshot', pending.id)
+      pending = null
+      return {acknowledged}
+    }
+    if (action !== 'increment' && action !== 'snapshot') return {error: 'Unknown action'}
+    return work.services.call(provider, action, '1.0.0', null)
   } catch (error) { return {error: error.message} }
 })

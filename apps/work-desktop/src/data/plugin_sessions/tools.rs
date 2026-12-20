@@ -88,7 +88,7 @@ pub(super) async fn start(
     let id = call_id.clone();
     let client = client.clone();
     let project = project.to_owned();
-    let session = target.id;
+    let session = target.id.clone();
     let generation = call.generation.clone();
     let stop = Op::Cancel {
         generation: call.generation.clone(),
@@ -113,7 +113,11 @@ pub(super) async fn start(
             let _ = send.send(json!({"callId":call_id,"cancelled":true}));
             return;
         }
-        let request = client.session_tool(&project, &session, operation);
+        let request = target.write::<Value>(
+            &client,
+            &project,
+            work_core::api::SessionWrite::Tool { request: operation },
+        );
         tokio::pin!(request);
         // Dropping the delivery task (including after revocation) must
         // request cancellation even while the handle map is idle.

@@ -52,11 +52,32 @@ pub struct Record {
     /// A worker lifetime ends even when the same bytes are disabled and re-enabled between polls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_revision: Option<u64>,
+    /// Only prior registrations of this ID and source can be offered to the user.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub data_predecessors: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     inspector_bundle_sha256: Option<String>,
 }
 
 impl Record {
+    fn inherit_history(&mut self, previous: &Self, changed: bool) {
+        if self.development
+            || self.manifest.id != previous.manifest.id
+            || self.source != previous.source
+        {
+            return;
+        }
+        self.data_predecessors
+            .clone_from(&previous.data_predecessors);
+        if changed {
+            self.data_predecessors.insert(
+                0,
+                (previous.manifest.version.clone(), previous.sha256.clone()),
+            );
+            self.data_predecessors.truncate(16);
+        }
+    }
+
     pub fn inspector_html(&self, contribution: &str) -> Result<Option<String>, String> {
         self.inspector_html_at(&settings_directory()?, contribution)
     }
@@ -344,6 +365,34 @@ impl Store {
         })
     }
 
+    /// Hold the current installation stable through a native, user-confirmed data copy.
+    #[cfg(feature = "background")]
+    pub fn admit_data_copy(record: &Record, revision: u64) -> Result<InspectorAdmission, String> {
+        let directory = settings_directory()?;
+        let file = open_lock(&directory.join("gpui-plugin-archives.lock"))?;
+        FileExt::try_lock_shared(&file).map_err(|_| "Plugin registry unavailable")?;
+        let current = Self::load_at(&directory)?;
+        if current.revision != revision
+            || !current.records.iter().any(|r| {
+                r.enabled
+                    && !r.development
+                    && r.manifest.id == record.manifest.id
+                    && r.sha256 == record.sha256
+                    && r.source == record.source
+                    && r.data_predecessors == record.data_predecessors
+                    && !r.data_predecessors.is_empty()
+            })
+        {
+            return Err("Plugin upgrade changed".into());
+        }
+        Ok(InspectorAdmission {
+            _lock: file,
+            directory,
+            plugin: record.manifest.id.clone(),
+            capability: "native.copy".into(),
+        })
+    }
+
     pub fn install(
         current: &Archive,
         source: Option<String>,
@@ -558,6 +607,7 @@ impl Store {
             development: mode == InstallMode::Development,
             inspector_grants: grants,
             worker_revision: None,
+            data_predecessors: Vec::new(),
             inspector_bundle_sha256: inspector.map(|bundle| bundle.sha256().to_owned()),
         };
         let mut pending = Self::install_at(directory, record, previous, mode)?;
@@ -636,6 +686,7 @@ impl Store {
                 }
                 _ => {}
             }
+            incoming.inherit_history(record, cleanup_new);
             incoming.enabled = record.enabled;
             if incoming.source.is_none() {
                 incoming.source = record.source.take();
@@ -731,6 +782,7 @@ impl Store {
 
     pub fn set_source(previous: &Record, source: String) -> Result<(), String> {
         Self::edit_record_at(&settings_directory()?, previous, |records, index| {
+            records[index].data_predecessors.clear();
             records[index].source = Some(source);
         })
         .map(|_| ())

@@ -43,6 +43,29 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
             .read(cx)
             .active()
     });
+    let imported = cx.update(|_, cx| {
+        let project = &view.read(cx).snapshot.projects[0];
+        crate::data::plugin_sessions::persistent::seed_previous(&record, &project.id, &project.path)
+    });
+    for confirm in [false, true] {
+        cx.update(|window, cx| {
+            view.update(cx, |shell, cx| {
+                shell.import_plugin_data(&record, window, cx)
+            })
+        });
+        cx.run_until_parked();
+        let answer = cx.update(|_, cx| {
+            if confirm {
+                view.read(cx).tr("导入", "Import")
+            } else {
+                view.read(cx).tr("取消", "Cancel")
+            }
+        });
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer(answer);
+        cx.run_until_parked();
+        assert_eq!(imported.exists(), confirm);
+    }
     let begin = |cx: &mut gpui::VisualTestContext| {
         cx.update(|window, cx| {
             view.update(cx, |shell, cx| {
@@ -57,9 +80,9 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     assert!(!cx.update(|_, cx| view.read(cx).project_worker_active(id)));
     let expected = if std::env::var("SESSION_TOOLS_EXPECTED").as_deref() == Ok("1") {
-        3
+        4
     } else {
-        2
+        3
     };
     for round in 0..2 {
         begin(cx);
@@ -85,7 +108,21 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
             }
             assert!(
                 start.elapsed() < Duration::from_secs(14),
-                "Worker failed to finish, approvals={approvals}"
+                "Worker round {round} failed, approvals={approvals}, state={:?}",
+                cx.update(|_, cx| {
+                    let shell = view.read(cx);
+                    (
+                        shell
+                            .finish_notice
+                            .as_ref()
+                            .map(|(text, _)| text.to_string()),
+                        shell
+                            .plugin_ui
+                            .workers
+                            .get(id)
+                            .map(|run| run.logs.borrow().clone()),
+                    )
+                })
             );
             std::thread::sleep(Duration::from_millis(15));
         }

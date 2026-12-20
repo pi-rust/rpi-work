@@ -46,6 +46,7 @@ fn install_manifest(
             inspector_grants: BTreeSet::new(),
             inspector_bundle_sha256: None,
             worker_revision: None,
+            data_predecessors: Vec::new(),
         },
         previous,
         super::InstallMode::Standard,
@@ -617,4 +618,40 @@ fn check_session_grant(capability: &str) {
     .unwrap();
     assert!(admit(installed.revision, capability).is_err());
     assert!(admit(revoked.revision, capability).is_err());
+}
+
+#[test]
+fn only_successive_same_source_upgrades_offer_previous_project_data() {
+    for source in [Some("catalog".into()), Some("other".into()), None] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let first = install_manifest(
+            dir,
+            &manifest(2, ID, "1.0.0"),
+            FIRST_HASH,
+            Some("catalog".into()),
+            None,
+        )
+        .unwrap()
+        .commit()
+        .unwrap();
+        let same = source.as_deref() == Some("catalog");
+        let second = install_manifest(
+            dir,
+            &manifest(2, ID, "2.0.0"),
+            SECOND_HASH,
+            source,
+            Some(&first.records()[0]),
+        )
+        .unwrap()
+        .commit()
+        .unwrap();
+        assert_eq!(
+            second.records()[0].data_predecessors.len(),
+            usize::from(same)
+        );
+        if same {
+            assert_eq!(second.records()[0].data_predecessors[0].1, FIRST_HASH);
+        }
+    }
 }

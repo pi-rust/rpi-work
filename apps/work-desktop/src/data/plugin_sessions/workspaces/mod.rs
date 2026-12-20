@@ -12,7 +12,7 @@ use work_client::WorkspaceClient;
 #[derive(Clone)]
 pub(crate) struct Binding {
     id: String,
-    project: String,
+    pub(crate) project: String,
 }
 
 #[derive(Deserialize)]

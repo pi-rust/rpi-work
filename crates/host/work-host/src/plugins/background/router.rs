@@ -42,6 +42,9 @@ impl Manager {
 
     pub(super) async fn route(&mut self, id: &str, request: &Value) -> Result<Value, String> {
         let op = field(request, "op")?;
+        if matches!(op, "enqueue" | "receive" | "ack") {
+            return self.mailbox(id, op, request);
+        }
         if matches!(op, "provide" | "withdraw") {
             let _grant = self.authorize(id, super::TOOL_GRANT)?;
             return self

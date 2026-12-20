@@ -709,3 +709,68 @@ pub enum SessionToolRequest {
         call_id: String,
     },
 }
+
+/// Private desktop-only session write admission. Tickets and leases never enter the plugin bridge.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
+pub enum SessionControlRequest {
+    Prepare {
+        lease: Option<String>,
+    },
+    Abandon {
+        ticket: String,
+    },
+    Acquire {
+        ticket: String,
+        seconds: u64,
+    },
+    Release {
+        lease: String,
+    },
+    Check {
+        lease: String,
+    },
+    TakeOver,
+    Execute {
+        ticket: String,
+        write: Box<SessionWrite>,
+    },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum SessionWrite {
+    Prompt {
+        text: String,
+    },
+    Queue {
+        run_id: String,
+        text: String,
+        follow_up: bool,
+    },
+    Stop {
+        run_id: String,
+    },
+    SetModel {
+        provider: String,
+        model: String,
+    },
+    Resume,
+    Archive {
+        archived: bool,
+    },
+    Fork {
+        title: String,
+    },
+    Resources {
+        request: super::NativeApply,
+    },
+    Tool {
+        request: SessionToolRequest,
+    },
+}

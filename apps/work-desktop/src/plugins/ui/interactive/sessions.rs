@@ -343,7 +343,11 @@ impl Handles {
         }
         self.subscriptions
             .retain(|_, sub| sub.done.upgrade().is_some());
-        if (request.topic().is_some() || matches!(request, Request::Files { .. } | Request::Git {}))
+        if (request.topic().is_some()
+            || matches!(
+                request,
+                Request::JobUpdates { .. } | Request::Files { .. } | Request::Git {}
+            ))
             && self.subscriptions.len() >= LIMIT
         {
             return Err("面板订阅已达上限。".into());
@@ -356,7 +360,11 @@ impl Handles {
             target = Some(self.references.get(reference).cloned().ok_or(STALE)?);
         }
         if let Request::ReleaseControl { handle } = &request {
-            return Ok(json!({"released":self.leases.remove(handle).is_some()}));
+            let released = match self.leases.remove(handle) {
+                Some(lease) => lease.release().await?,
+                None => false,
+            };
+            return Ok(json!({"released":released}));
         }
         let mut directory = None;
         if self.sessions.len() >= LIMIT
@@ -480,6 +488,7 @@ impl Handles {
                             .filter(|item| item.visible() && item.project_id == scope.owner.project)
                             .ok_or("请先选中本项目的会话。")?;
                         target = Some(Target {
+                            ticket: None,
                             id: item.id.clone(),
                             policy: None,
                             workspace: None,
@@ -575,6 +584,14 @@ impl Handles {
         } else {
             None
         };
+        if let Some(permit) = permit.as_ref() {
+            let bound = target.as_mut().ok_or(STALE)?;
+            let project = bound
+                .workspace
+                .as_ref()
+                .map_or(scope.owner.project.as_str(), |w| w.project.as_str());
+            bound.ticket = Some(permit.reserve(&scope.node, project).await?);
+        }
         scope.before(&mut request, capability, action, args).await?;
         if let Some(review) = request.review(action) {
             let id = target.as_ref().map_or(
@@ -801,6 +818,10 @@ impl Handles {
                 seconds,
                 scope.changed.clone(),
             )?;
+            let Reply::Lease(grant) = reply else {
+                return Err(STALE.into());
+            };
+            lease.attach(grant)?;
             self.leases.insert(handle, lease);
             return Ok(json!({"acquired":true,"seconds":seconds}));
         }
@@ -829,6 +850,7 @@ impl Handles {
             self.streams.remove(&key);
         }
         match reply {
+            Reply::Lease(_) => Err(STALE.into()),
             Reply::Feed(feed) => {
                 let subscription = Uuid::new_v4().to_string();
                 self.bound = Some(scope.clone());
@@ -926,6 +948,7 @@ mod tests {
             panel.sessions.insert(
                 key.into(),
                 Target {
+                    ticket: None,
                     id: key.into(),
                     policy: None,
                     workspace: None,
@@ -966,6 +989,7 @@ mod tests {
         panel.sessions.insert(
             "one".into(),
             Target {
+                ticket: None,
                 id: "s".into(),
                 policy: None,
                 workspace: None,

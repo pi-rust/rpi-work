@@ -280,6 +280,33 @@ impl WorkspaceClient {
                 .map_err(Into::into),
         }
     }
+    /// Node-owned admission for an approved desktop plugin write.
+    pub async fn plugin_control(
+        &self,
+        project: &str,
+        session: &str,
+        request: work_core::api::SessionControlRequest,
+    ) -> Result<Value, ClientError> {
+        match self {
+            Self::Remote(client) if client.is_local_control() => {
+                client
+                    .post(
+                        "api/v1/local/session-control",
+                        serde_json::json!({"project":project,"session":session,"request":request}),
+                    )
+                    .await
+            }
+            Self::Remote(_) => Err(unsupported("plugin_control", "remote node")),
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(client) => Box::pin(
+                client
+                    .node_owner()
+                    .plugin_control(project, session, request),
+            )
+            .await
+            .map_err(Into::into),
+        }
+    }
     /// Operation on one live local session. Never expose this route on remote clients.
     pub async fn session_tool(
         &self,

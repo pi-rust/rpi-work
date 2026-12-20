@@ -170,7 +170,13 @@ impl Op {
                 resources,
                 ..
             } => {
-                if target.policy.is_some() || active_run(client, &target.id).await?.is_some() {
+                if target.policy.is_some()
+                    || state
+                        .configuration
+                        .as_ref()
+                        .is_none_or(|c| c.desired.main_package.is_none())
+                    || active_run(client, &target.id).await?.is_some()
+                {
                     return Err("受限或运行中的会话不能切换资源。".into());
                 }
                 let selection = selection(&catalog, &state, expected_revision, &resources)?;
@@ -183,8 +189,12 @@ impl Op {
                 };
                 summary(client, project, &target.id).await?;
                 admit.await?;
-                let op = client
-                    .native_apply(&target.id, request)
+                let op: work_core::api::NativeOperation = target
+                    .write(
+                        client,
+                        project,
+                        work_core::api::SessionWrite::Resources { request },
+                    )
                     .await
                     .map_err(|_| "资源变更结果未知，请先检查配置。")?;
                 let after = client
@@ -293,6 +303,7 @@ pub(super) async fn live(client: &WorkspaceClient, project: &str, restricted: &T
             .unwrap();
     }
     let target = Target {
+        ticket: None,
         id,
         policy: None,
         workspace: None,
@@ -335,6 +346,19 @@ pub(super) async fn live(client: &WorkspaceClient, project: &str, restricted: &T
             .run(client, project, restricted, ready(Ok(())))
             .await
             .is_err()
+    );
+    let mut reattached = restricted.clone();
+    reattached.policy = None;
+    let restricted_revision = client
+        .native_session_resources(&restricted.id)
+        .await
+        .unwrap()
+        .configuration
+        .unwrap()
+        .revision;
+    let change=Op::parse("desktop.resources.apply",json!({"handle":"h","expectedRevision":restricted_revision,"resources":selected["resources"]})).unwrap();
+    assert!(
+        matches!(change.run(client,project,&reattached,ready(Ok(()))).await,Err(reason) if reason.contains("受限"))
     );
     assert!(
         matches!(apply().run(client,project,&target,ready(Err("revoked".into()))).await,Err(error) if error=="revoked")

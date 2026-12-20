@@ -97,6 +97,8 @@ impl Background {
                         | "background.tools.provide"
                         | "background.services.provide"
                         | "background.services.call"
+                        | "background.events.enqueue"
+                        | "background.events.receive"
                         | "background.events.publish"
                         | "background.events.subscribe"
                 ) && host_action(name).is_none()

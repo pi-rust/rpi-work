@@ -403,6 +403,7 @@ async fn check_desktop_history_access(
         "saved-conversations/preview",
         "close-agent",
         "session-tool",
+        "session-control",
         "model-stream",
     ] {
         let status = reqwest::Client::new()
@@ -927,4 +928,117 @@ async fn verify_ipc_cancellation(
         .await
         .unwrap();
     }
+}
+
+#[tokio::test]
+async fn remote_user_preempts_local_plugin_and_stale_write_cannot_execute() {
+    use work_client::WorkspaceClient;
+    use work_core::api::{SessionControlRequest as Op, SessionWrite};
+    let f = Fixture::new().await;
+    let (mut private, desktop) = plugin_controller(&f);
+    let user = client(&f).await;
+    let id = &f.sessions[0];
+    let project = f.owner.get_session(id).await.unwrap().project_id.unwrap();
+    let op = |request| desktop.plugin_control(&project, id, request);
+    let start = || Op::Prepare { lease: None };
+    let key = |value: Value, field: &str| value[field].as_str().unwrap().to_string();
+    assert!(
+        WorkspaceClient::Remote(user.clone())
+            .plugin_control(&project, id, start())
+            .await
+            .is_err()
+    );
+    assert!(desktop.plugin_control("wrong", id, start()).await.is_err());
+    let ticket = key(op(start()).await.unwrap(), "ticket");
+    let lease = key(
+        op(Op::Acquire {
+            ticket,
+            seconds: 30,
+        })
+        .await
+        .unwrap(),
+        "lease",
+    );
+    assert!(f.owner.plugin_control(&project, id, start()).await.is_err());
+    assert!(
+        f.owner
+            .plugin_control(
+                &project,
+                &f.sessions[1],
+                Op::Prepare {
+                    lease: Some(lease.clone())
+                }
+            )
+            .await
+            .is_err()
+    );
+    let ticket = key(
+        op(Op::Prepare {
+            lease: Some(lease.clone()),
+        })
+        .await
+        .unwrap(),
+        "ticket",
+    );
+    user.command::<Value>(id, json!({"type":"get_state"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        op(Op::Check {
+            lease: lease.clone()
+        })
+        .await
+        .unwrap()["active"],
+        true
+    );
+    assert!(user.prompt(id, "user takes over").await.unwrap().success);
+    assert_eq!(
+        op(Op::Check {
+            lease: lease.clone()
+        })
+        .await
+        .unwrap()["active"],
+        false
+    );
+    let write = SessionWrite::Archive { archived: true };
+    assert!(
+        op(Op::Execute {
+            ticket,
+            write: Box::new(write)
+        })
+        .await
+        .is_err()
+    );
+    assert!(!f.owner.get_session(id).await.unwrap().archived);
+    assert!(op(Op::Prepare { lease: Some(lease) }).await.is_err());
+    let next = key(op(start()).await.unwrap(), "ticket");
+    assert_eq!(
+        op(Op::Abandon { ticket: next }).await.unwrap()["abandoned"],
+        true
+    );
+    private.drain().await.unwrap();
+    f.finish().await;
+}
+
+fn plugin_controller(f: &Fixture) -> (HttpServer, work_client::WorkspaceClient) {
+    use work_client::WorkspaceClient;
+    let capability = work_node_service::random_secret().unwrap();
+    let private = HttpServer::start_control(
+        f.owner.clone(),
+        ServerConfig {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            password: capability.clone(),
+            allowed_hosts: vec![],
+            node_id: "test-lease".into(),
+            assets: None,
+            web_proxy: false,
+            allow_sharing: false,
+        },
+        capability.clone(),
+    )
+    .unwrap();
+    let desktop = WorkspaceClient::Remote(
+        WorkClient::local_control(&format!("http://{}/", private.address()), &capability).unwrap(),
+    );
+    (private, desktop)
 }

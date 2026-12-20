@@ -45,6 +45,7 @@ mod observer;
 pub mod operations;
 mod package_cli;
 mod packages;
+mod plugin_control;
 mod portal;
 mod project_file_save;
 mod project_git;
@@ -200,6 +201,7 @@ struct Inner {
     session_selections: session_selection::Selections,
     user_activity: user_activity::UserActivity,
     thinking_preference: tokio::sync::Mutex<()>,
+    controls: plugin_control::Controls,
     remote_operations: operations::RemoteOperations,
     model_streams: providers::probe::generation::Streams,
     components: work_component_api::host::Host,
@@ -425,6 +427,7 @@ impl LocalWorkspace {
                     user_activity: user_activity::UserActivity::load(&data),
                     thinking_preference: tokio::sync::Mutex::new(()),
                     model_streams: providers::probe::generation::Streams::default(),
+                    controls: plugin_control::Controls::default(),
                     remote_operations: operations::RemoteOperations::new().map_err(|_| {
                         LocalError::Initialization("remote operation entropy unavailable".into())
                     })?,
@@ -1313,6 +1316,11 @@ impl LocalWorkspace {
             return self.inner.agents.preferences(session_id, archived, pinned);
         }
         let service = self.session_service(session_id)?;
+        let _control = if archived.is_some() {
+            self.inner.controls.admit(session_id)?
+        } else {
+            None
+        };
         decode(
             service::session_metadata(
                 &service,
@@ -1337,6 +1345,7 @@ impl LocalWorkspace {
             return Err(unsupported("fork_session", "acp"));
         }
         let service = self.session_service(session_id)?;
+        let _control = self.inner.controls.admit(session_id)?;
         let session_id = session_id.to_owned();
         let request = service::ForkRequest {
             entry_id: entry_id.map(str::to_owned),
@@ -1399,6 +1408,7 @@ impl LocalWorkspace {
     }
 
     pub async fn delete_session(&self, session_id: &str) -> Result<(), WorkspaceError> {
+        self.inner.controls.admit(session_id)?;
         self.retire_session(session_id, true).await
     }
 
@@ -1772,6 +1782,7 @@ impl LocalWorkspace {
             drop(lease);
             // HostSession::send does not validate prompts and replaces id with
             // a UUID. The validator reserves that exact envelope size above.
+            let _control = self.inner.controls.admit(session_id)?;
             let response = host.send(payload).await.map_err(|_| {
                 WorkspaceError::Local(LocalError::Service {
                     kind: ReplyKind::HostUnavailable,
@@ -1806,6 +1817,17 @@ impl LocalWorkspace {
             let request_id = rpi_extcore::protocol::command_id(&command);
             let mut value = local(serde_json::to_value(&command).map_err(LocalError::from))?;
             value["id"] = request_id;
+            let _control = if matches!(
+                command.kind.as_str(),
+                "queue_prompt_if_current"
+                    | "stop_run_if_current"
+                    | "invoke_package_command"
+                    | "execute_command"
+            ) {
+                self.inner.controls.admit(session_id)?
+            } else {
+                None
+            };
             let response = host.send(value).await.map_err(|_| {
                 WorkspaceError::Local(LocalError::Service {
                     kind: ReplyKind::HostUnavailable,
@@ -1817,6 +1839,11 @@ impl LocalWorkspace {
                 .confirm(session_id, send, &response);
             return local(serde_json::from_value(response).map_err(LocalError::from));
         }
+        let _control = if command_allowlist::is_native_read(&command.kind) {
+            None
+        } else {
+            self.inner.controls.admit(session_id)?
+        };
         let reply = match selection {
             Some(selection) => {
                 self.save_native_selection(
@@ -2024,6 +2051,7 @@ impl LocalWorkspace {
         service.touch_session(session_id).await;
         let payload = local(serde_json::to_value(command).map_err(LocalError::from))?;
         drop(lease);
+        let _control = self.inner.controls.admit(session_id)?;
         let response = host.send(payload).await.map_err(|_| LocalError::Service {
             kind: ReplyKind::HostUnavailable,
             message: "native prompt was not confirmed".into(),

@@ -2,4 +2,6 @@
 <style>body{color-scheme:light dark;font:14px/1.5 system-ui;margin:16px}button{padding:6px 10px}pre{white-space:pre-wrap}</style>
 <body><h2>后台计数器</h2><p>计数值由另一个插件保存在内存中，空闲回收后清零。</p>
 <button id="increment" disabled>加一</button> <button id="latest" disabled>最近事件</button> <button id="status" disabled>后台状态</button>
+<p>快照保存在本机，重启后可以再次读取。确认后移除已读快照。</p>
+<button id="snapshot" disabled>保存快照</button> <button id="receive" disabled>读取快照</button> <button id="ack" disabled>确认已读</button>
 <pre role="status" id="output">正在连接…</pre></body></html>

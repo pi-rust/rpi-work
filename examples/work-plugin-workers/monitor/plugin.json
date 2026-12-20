@@ -2,7 +2,7 @@
   "schemaVersion": 2, "id": "example.monitor", "version": "1.0.0", "name": "Counter Monitor",
   "engines": {"work": ">=0.1.72, <0.2.0"},
   "background": {"activation": "startup", "permissions": [
-    "background.run", "background.connect.example.counter",
+    "background.run", "background.events.receive", "background.connect.example.counter",
     "background.services.call", "background.events.subscribe"
   ]},
   "contributions": [{"type":"ui","id":"monitor","slot":"inspector.tabs","title":"后台计数器","scope":"project"}]

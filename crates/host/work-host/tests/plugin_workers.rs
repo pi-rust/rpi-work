@@ -407,6 +407,8 @@ async fn check() {
     fixture.live_tools().await;
     fixture.independent_refresh().await;
     fixture.recovery_and_revocation().await;
+    drop(fixture);
+    offline_mailbox().await;
     tokio::time::timeout(std::time::Duration::from_secs(12), project_scope())
         .await
         .unwrap();
@@ -494,5 +496,104 @@ async fn project_scope() {
     assert!(ProjectWorker::start(record, VERSION.into()).await.is_err());
     println!(
         "Project worker Promise correlation, event, timer, generation and late response checks passed"
+    );
+}
+
+async fn offline_mailbox() {
+    install(
+        "source",
+        "onDemand",
+        &[
+            "background.run",
+            "background.events.enqueue",
+            "background.connect.sink",
+        ],
+        r"
+        work.on('message',input=>work.events.enqueue('sink','ready',input))",
+    );
+    let registry = install(
+        "sink",
+        "onDemand",
+        &[
+            "background.run",
+            "background.events.receive",
+            "background.connect.source",
+        ],
+        r"
+        work.on('message',id=>id ? work.events.ack('source','ready',id) : work.events.receive('source','ready'))",
+    );
+    let record = |id: &str| {
+        registry
+            .records()
+            .iter()
+            .find(|r| r.manifest.id == id)
+            .unwrap()
+    };
+    let send = |client: work_host::plugins::background::Client, id: &'static str, input: Value| {
+        let digest = record(id).sha256.clone();
+        let revision = registry.revision;
+        async move {
+            client
+                .invoke(id, revision, &digest, Command::Message(input))
+                .await
+                .unwrap()
+        }
+    };
+    let first = Supervisor::start(VERSION).unwrap();
+    let saved = send(first.client.clone(), "source", json!({"sequence":1})).await;
+    send(first.client.clone(), "source", json!({"sequence":2})).await;
+    assert_eq!(
+        first
+            .client
+            .invoke(
+                "sink",
+                registry.revision,
+                &record("sink").sha256,
+                Command::Status
+            )
+            .await
+            .unwrap()["running"],
+        false
+    );
+    drop(first);
+    let next = Supervisor::start(VERSION).unwrap();
+    let event = send(next.client.clone(), "sink", Value::Null).await;
+    assert_eq!(event["input"]["sequence"], 1);
+    assert_eq!(event["id"], saved["id"]);
+    drop(next);
+    let restarted = Supervisor::start(VERSION).unwrap();
+    assert_eq!(
+        send(restarted.client.clone(), "sink", Value::Null).await,
+        event
+    );
+    assert_eq!(
+        send(restarted.client.clone(), "sink", event["id"].clone()).await,
+        true
+    );
+    assert_eq!(
+        send(restarted.client.clone(), "sink", event["id"].clone()).await,
+        false
+    );
+    assert_eq!(
+        send(restarted.client.clone(), "sink", Value::Null).await["input"]["sequence"],
+        2
+    );
+    Store::change("sink", Some(false), VERSION).unwrap();
+    let updated = Store::change("sink", Some(true), VERSION).unwrap();
+    assert_eq!(
+        restarted
+            .client
+            .invoke(
+                "sink",
+                updated.revision,
+                &record("sink").sha256,
+                Command::Message(Value::Null)
+            )
+            .await
+            .unwrap(),
+        Value::Null
+    );
+    println!(
+        "Offline mailbox persisted, replayed until acknowledgement and rejected stale generations"
     );
 }

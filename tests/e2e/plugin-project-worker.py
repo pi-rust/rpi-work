@@ -53,7 +53,8 @@ with tempfile.TemporaryDirectory() as temp, ThreadingHTTPServer(('127.0.0.1', 0)
     manifest['limits']['models'] = [{'provider':'fixture','id':'fixture'}]
     manifest['background']['permissions'].extend('background.host.' + action for action in ['tools.call','tools.list','tools.status','models.list','models.stream','models.read','models.cancel'])
     manifest['background']['permissions'].extend(['background.host.sessions.create', 'background.host.sessions.observe',
-                                                    'background.host.sessions.release', 'background.host.sessions.resources'])
+                                                    'background.host.sessions.release', 'background.host.sessions.resources',
+                                                    'background.host.sessions.acquire', 'background.host.sessions.releaseControl'])
     script = b'''work.on('activate', async ctx => {
       const [initial, file] = await Promise.all([ctx.state.get({key:'counter'}),ctx.files.read({path:'README.md'})])
       if (file.content !== 'fixture') throw new Error('wrong project')
@@ -65,6 +66,7 @@ with tempfile.TemporaryDirectory() as temp, ThreadingHTTPServer(('127.0.0.1', 0)
       }
       await ctx.sleep(75)
       const {handle} = await ctx.sessions.create({tools:'read'})
+      if (!(await ctx.sessions.acquire({handle,seconds:30})).acquired) throw new Error('missing lease')
       const resources = await ctx.sessions.resources({handle})
       if (resources.tools.join() !== 'read') throw new Error('tool policy')
       await ctx.sessions.observe({handle})
@@ -83,6 +85,7 @@ with tempfile.TemporaryDirectory() as temp, ThreadingHTTPServer(('127.0.0.1', 0)
         if ((await ctx.tools.call('read',input)).callId!==callId) throw new Error('duplicate')
         if ((await ctx.tools.status({handle,callId})).state!=='completed') throw new Error('receipt')
       }
+      if (!(await ctx.sessions.releaseControl({handle})).released) throw new Error('failed to release lease')
       await ctx.sessions.release({handle})
       const {revision,models}=await ctx.models.list({})
       let answer=''
@@ -106,7 +109,7 @@ with tempfile.TemporaryDirectory() as temp, ThreadingHTTPServer(('127.0.0.1', 0)
     print(result.stdout)
     result.check_returncode()
     assert '1 passed' in result.stdout
-    state, = (root / 'config/plugin-project-state-v1').glob('*/state.json')
-    assert json.loads(state.read_text())['values']['counter'] == 2
+    states = (root / 'config/plugin-project-state-v1').glob('*/state.json')
+    assert sorted(json.loads(p.read_text())['values']['counter'] for p in states) == [1,3]
     provider.shutdown()
     assert provider.calls == 2

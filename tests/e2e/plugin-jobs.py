@@ -20,12 +20,13 @@ with tempfile.TemporaryDirectory() as tmp:
     plugin = json.loads(files['plugin.json'])
     component = json.loads(files['panels/component.json'])
     component['actions'] = {op: {'capability': 'desktop.jobs.' + op, 'localOnly': True}
-                            for op in ['create', 'list', 'get', 'cancel', 'resume']}
+                            for op in ['create', 'list', 'get', 'cancel', 'resume', 'pause', 'subscribe', 'retry', 'archive', 'delete']}
     plugin['background']['permissions'] = ['background.run']
     files['plugin.json'] = json.dumps(plugin).encode()
     files['panels/component.json'] = json.dumps(component).encode()
     files['background/main.js'] = b'''work.on('job', ({input,checkpoint,attempt,step}) => {
-        if (attempt > 1 && !step && !checkpoint) throw Error('Missing checkpoint')
+        if (attempt === 4 && !step && checkpoint) throw Error('Retry retained stale checkpoint')
+        if (attempt > 1 && attempt < 4 && !step && !checkpoint) throw Error('Missing checkpoint')
         const n = (checkpoint || 0) + 1
         return n === input ? {result:n} : {checkpoint:n}
     })'''

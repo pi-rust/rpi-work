@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::{sync::mpsc, task::JoinHandle};
 use work_client::WorkspaceClient;
+use work_core::api::{HostResponse, SessionMutation, SessionPreferences, SessionWrite as Write};
 use work_core::api::{NativeSessionResources, WireEvent};
 
 #[derive(Deserialize)]
@@ -32,6 +33,8 @@ use work_core::api::{NativeSessionResources, WireEvent};
 pub(crate) enum Request {
     #[serde(skip)]
     Resource(resources::Op),
+    #[serde(rename = "desktop.jobs.subscribe")]
+    JobUpdates { id: String },
     #[serde(rename = "desktop.events.files")]
     Files { directory: String },
     #[serde(rename = "desktop.events.git")]
@@ -140,6 +143,9 @@ pub(crate) enum Policy {
     None,
     Read,
     Edit,
+    // Only the node may report this existing policy. Plugins cannot request it.
+    #[serde(skip)]
+    Develop,
 }
 
 impl Policy {
@@ -148,6 +154,7 @@ impl Policy {
             Self::None => Tools::None,
             Self::Read => Tools::Read,
             Self::Edit => Tools::Edit,
+            Self::Develop => Tools::Develop,
         }
     }
 }
@@ -158,14 +165,15 @@ impl Request {
         if !arguments.is_object() {
             return Err(invalid.into());
         }
-        if [
-            "desktop.config.",
-            "desktop.jobs.",
-            "desktop.state.",
-            "desktop.checkpoints.",
-        ]
-        .iter()
-        .any(|prefix| capability.starts_with(prefix))
+        if capability != "desktop.jobs.subscribe"
+            && [
+                "desktop.config.",
+                "desktop.jobs.",
+                "desktop.state.",
+                "desktop.checkpoints.",
+            ]
+            .iter()
+            .any(|prefix| capability.starts_with(prefix))
         {
             return persistent::Op::parse(capability, arguments).map(Self::Persistent);
         }
@@ -182,6 +190,7 @@ impl Request {
             serde_json::from_value(json!({"capability": capability, "arguments": arguments}))
                 .map_err(|_| invalid)?;
         match &request {
+            Self::JobUpdates { id } if !tools::is_id(id) => return Err(invalid.into()),
             Self::StoreSecret(c) | Self::UseSecret(c) | Self::RevokeSecret(c) if !c.valid() => {
                 return Err(invalid.into());
             }
@@ -374,12 +383,14 @@ fn valid_id(id: &str) -> bool {
 
 #[derive(Clone)]
 pub(crate) struct Target {
+    pub ticket: Option<std::sync::Arc<control::NodeGrant>>,
     pub id: String,
     pub policy: Option<Policy>,
     pub workspace: Option<workspaces::Binding>,
 }
 
 pub(crate) enum Reply {
+    Lease(control::NodeGrant),
     Feed(feed::Feed),
     Model(models::Stream),
     Catalog(Vec<catalog::Entry>, Option<usize>),
@@ -472,6 +483,7 @@ async fn execute(
         summary(client, project, &id).await?;
         project_session::configure(client, &id, None, policy).await?;
         return Ok(Reply::Bound(Target {
+            ticket: None,
             id,
             policy: Some(tools),
             workspace: None,
@@ -515,7 +527,7 @@ async fn execute(
             ));
         }
         Request::CancelTool { .. } => return Err("无效工具取消请求。".into()),
-        Request::Open {} | Request::Attach { .. } => return Ok(Reply::Bound(target)),
+        Request::Open {} | Request::Attach { .. } => return catalog::bind(client, target).await,
         Request::Get { .. } => catalog::metadata(&session),
         Request::History { limit, .. } => {
             let page = client
@@ -539,8 +551,8 @@ async fn execute(
                 return Err("请等待会话空闲再创建分支。".into());
             }
             admit_write.await?;
-            let branch = client
-                .fork_session(id, None, Some(&title))
+            let branch: SessionMutation = target
+                .write(client, project, Write::Fork { title })
                 .await
                 .map_err(|_| "未确认分支已创建，请先检查项目。")?;
             if branch.source_session_id.as_ref() != Some(id) || branch.session_id == *id {
@@ -552,6 +564,7 @@ async fn execute(
                     .await?;
             }
             return Ok(Reply::Bound(Target {
+                ticket: None,
                 id: branch.session_id,
                 policy: target.policy,
                 workspace: target.workspace,
@@ -569,11 +582,14 @@ async fn execute(
                 return Err("此会话不支持所选模型。".into());
             }
             admit_write.await?;
-            client
-                .command_data::<Value>(
-                    id,
-                    "set_model",
-                    json!({"modelId":model.id,"provider":model.provider,"rememberDefault":false}),
+            target
+                .write::<Value>(
+                    client,
+                    project,
+                    Write::SetModel {
+                        provider: model.provider.clone(),
+                        model: model.id.clone(),
+                    },
                 )
                 .await
                 .map_err(|_| "模型设置状态未知，请先检查会话。")?;
@@ -593,8 +609,8 @@ async fn execute(
                 return Err("请等待会话空闲再归档。".into());
             }
             admit_write.await?;
-            let row = client
-                .session_preferences(id, Some(true), None)
+            let row: SessionPreferences = target
+                .write(client, project, Write::Archive { archived: true })
                 .await
                 .map_err(|_| "归档状态未知，请核对会话。")?;
             if !row.archived || row.session_id != *id {
@@ -602,8 +618,19 @@ async fn execute(
             }
             json!({"archived":true})
         }
-        Request::Acquire { .. } => Value::Null,
-        Request::Files { .. }
+        Request::Acquire { seconds, .. } => {
+            admit_write.await?;
+            return Ok(Reply::Lease(
+                target
+                    .ticket
+                    .as_ref()
+                    .ok_or("缺少审批凭证。")?
+                    .acquire(seconds)
+                    .await?,
+            ));
+        }
+        Request::JobUpdates { .. }
+        | Request::Files { .. }
         | Request::Git {}
         | Request::StoreSecret(_)
         | Request::UseSecret(_)
@@ -636,13 +663,8 @@ async fn execute(
                 return Err("会话正在运行，未发送。".into());
             }
             admit_write.await?;
-            let receipt = client
-                .command::<Value>(
-                    id,
-                    json!({
-                        "type":"prompt", "message":text, "returnRunId":true
-                    }),
-                )
+            let receipt: HostResponse<Value> = target
+                .write(client, project, Write::Prompt { text })
                 .await
                 .map_err(|_| "发送状态未知，请先检查会话，勿重复发送。")?;
             if !receipt.success {
@@ -674,10 +696,15 @@ async fn execute(
             }
             let queue = if steer { "steer" } else { "followUp" };
             admit_write.await?;
-            let receipt = client
-                .command::<Value>(
-                    id,
-                    json!({"type":QUEUE,"runId":run_id,"message":text,"deliverAs":queue}),
+            let receipt: HostResponse<Value> = target
+                .write(
+                    client,
+                    project,
+                    Write::Queue {
+                        run_id: run_id.clone(),
+                        text,
+                        follow_up: !steer,
+                    },
                 )
                 .await
                 .map_err(|_| "排队状态未知，请先检查会话，勿重复发送。")?;
@@ -706,8 +733,14 @@ async fn execute(
                 return Err("当前运行时不支持按运行 ID 停止，请在会话中手动停止。".into());
             }
             admit_write.await?;
-            let reply: Value = client
-                .command_data(id, STOP, json!({"runId":run_id}))
+            let reply: Value = target
+                .write(
+                    client,
+                    project,
+                    Write::Stop {
+                        run_id: run_id.clone(),
+                    },
+                )
                 .await
                 .map_err(|_| "停止请求未确认，请查看会话。")?;
             if reply["runId"] != run_id || reply["stopped"] != true {
@@ -846,6 +879,9 @@ impl Node {
                     })
                     .await
                     .map_err(|_| "文件监听中断。")?;
+                }
+                if let Request::JobUpdates { id } = request {
+                    return Ok(Reply::Feed(feed::Feed::jobs(access, id)));
                 }
                 if let Request::Git {} = request {
                     return feed::Feed::git(&root).await.map(Reply::Feed);
@@ -1034,6 +1070,7 @@ mod tests {
 
     #[test]
     fn management_requests_are_typed_and_never_choose_a_node_or_session() {
+        assert!(Request::parse("desktop.sessions.create", json!({"tools":"develop"})).is_err());
         for (name, input) in [
             ("list", json!({})),
             ("get", json!({"handle":"h"})),
@@ -1248,13 +1285,27 @@ mod tests {
             };
             let row = rows.iter().find(|row| row.target.id == target.id).unwrap();
             assert!(!row.metadata.to_string().contains(&target.id));
-            assert!(matches!(
-                call(Request::Attach {
-                    reference: uuid::Uuid::new_v4().to_string()
-                })
-                .await,
-                Ok(Reply::Bound(_))
-            ));
+            let bind = |request| {
+                execute(
+                    &client,
+                    &project,
+                    Some(row.target.clone()),
+                    request,
+                    std::future::ready(Ok(())),
+                )
+            };
+            let Reply::Bound(opened) = Box::pin(bind(Request::Open {})).await.unwrap() else {
+                panic!()
+            };
+            assert!(matches!(opened.policy, Some(Policy::Read)));
+            let Reply::Bound(attached) = Box::pin(bind(Request::Attach {
+                reference: uuid::Uuid::new_v4().to_string(),
+            }))
+            .await
+            .unwrap() else {
+                panic!()
+            };
+            assert!(matches!(attached.policy, Some(Policy::Read)));
             let Reply::Value(meta) = call(Request::Get { handle: "h".into() }).await.unwrap()
             else {
                 panic!()
@@ -1580,15 +1631,22 @@ mod tests {
                     .any(|message| message["role"] == "user"
                         && message["text"].as_str().unwrap().contains("panel-test"))
             );
-            let Reply::Bound(fork) = call(Request::Fork {
-                handle: "h".into(),
-                title: "branch".into(),
-            })
+            let Reply::Bound(fork) = Box::pin(execute(
+                &client,
+                &project,
+                Some(attached),
+                Request::Fork {
+                    handle: "h".into(),
+                    title: "branch".into(),
+                },
+                std::future::ready(Ok(())),
+            ))
             .await
             .unwrap() else {
                 panic!()
             };
             assert_ne!(fork.id, target.id);
+            assert!(matches!(fork.policy, Some(Policy::Read)));
             assert_eq!(
                 summary(&client, &project, &fork.id)
                     .await
@@ -1630,10 +1688,11 @@ mod tests {
                 .await
                 .is_err()
             );
-            let Reply::Bound(restored) = call(resume()).await.unwrap() else {
+            let Reply::Bound(restored) = Box::pin(bind(resume())).await.unwrap() else {
                 panic!()
             };
             assert_eq!(restored.id, target.id);
+            assert!(matches!(restored.policy, Some(Policy::Read)));
             workspaces::tests::live(&client, &project, &root).await;
             Box::pin(resources::live(&client, &project, &target)).await;
             assert!(!client.get_session(&target.id).await.unwrap().archived);

@@ -14,7 +14,7 @@ export type TextPage = {content:string, sha256:string, nextOffset:number|null};
 export type Model = {provider:string, id:string};
 export type PluginSetting = {label:string} & ({type:'toggle',default:boolean}|{type:'choice',options:string[],default:string}|{type:'text',maxBytes:number,default:string}|{type:'integer',min:number,max:number,default:number}|{type:'secret',alias:string,url:string});
 export type JobTask = {kind:'suite',suite:'git'|'cargo'|'npm'|'python'}|{kind:'worker',input:unknown};
-export type JobReceipt = {id:string,requestId:string,status:'running'|'interrupted'|'cancelled'|'completed'|'failed'|'timeout',attempt:number};
+export type JobReceipt = {id:string,requestId:string,status:'running'|'interrupted'|'cancelled'|'completed'|'failed'|'timeout'|'paused',attempt:number,steps:number,archived:boolean};
 export type StateValue = {revision:number,found:boolean,value:unknown};
 export type TaskState = {status:'idle'} | {status:'running'|'interrupted', id:string} |
   {status:'passed'|'failed'|'timeout'|'error', id:string, code:number|null, log:string};
@@ -36,7 +36,7 @@ export type SessionUpdate = {kind:'reset'} | ({cursor:number,runId:string|null} 
   {kind:'tool_execution_end',name:string,toolCallId:string|null,isError:boolean|null}
 ));
 export type ProjectEvent = {type:'hostState',field:'projectEvent',value:{subscription:string,event:
-  {kind:'reset'} | {kind:'files',change:'create'|'modify'|'remove'|'change',paths:string[]} |
+  {kind:'reset'} | {kind:'job',job:JobReceipt} | {kind:'files',change:'create'|'modify'|'remove'|'change',paths:string[]} |
   {kind:'git',head:string|null,branch:string|null,dirty:boolean,revision:string}}};
 export type SessionEvent = {type:'hostState',field:'sessionEvent',value:SessionHandle & {
   subscription:string,event:SessionUpdate
@@ -177,10 +177,17 @@ export type ProjectOperations = {
   'desktop.state.transaction': [{revision:number,values:Record<string,unknown>,remove?:string[]},{revision:number}];
   'desktop.checkpoints.save': [{revision:number,key:string,value:unknown},{revision:number}];
   'desktop.checkpoints.restore': [{key:string},StateValue];
+  'desktop.jobs.pause': [{id:string},{requested:true}];
+  'desktop.jobs.progress': [{id:string},JobReceipt];
+  'desktop.jobs.archive': [{id:string},JobReceipt];
+  'desktop.jobs.delete': [{id:string},{deleted:true}];
+  'desktop.jobs.prune': [{keep:number},{removed:number}];
+  'desktop.jobs.subscribe': [{id:string},{subscription:string}];
   'desktop.jobs.create': [{requestId:string,task:JobTask},JobReceipt];
   'desktop.jobs.get': [{id:string},JobReceipt & {task:JobTask,checkpoint:unknown,result:unknown}];
   'desktop.jobs.list': [NoArgs,{jobs:JobReceipt[]}];
   'desktop.jobs.cancel': [{id:string},{requested:boolean}];
+  'desktop.jobs.retry': [{id:string,attempt:number,task:JobTask},JobReceipt];
   'desktop.jobs.resume': [{id:string,attempt:number,task:JobTask},JobReceipt];
   'desktop.workspaces.create': [{base?:string},{workspace:string,base:string,branch:string}];
   'desktop.workspaces.list': [NoArgs,{workspaces:{workspace:string,present:boolean}[]}];

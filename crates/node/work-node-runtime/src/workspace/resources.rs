@@ -1310,6 +1310,7 @@ impl LocalWorkspace {
         request: NativeApply,
     ) -> Result<NativeOperation, WorkspaceError> {
         let lease = self.inner.lifecycle.clone().read_owned().await;
+        let _control = self.inner.controls.admit(id)?;
         let owner = self.clone();
         let id = id.to_owned();
         tokio::spawn(async move {

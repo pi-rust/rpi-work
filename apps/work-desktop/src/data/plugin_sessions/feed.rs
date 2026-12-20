@@ -52,6 +52,32 @@ fn watch_dir(root: &Path, directory: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 impl Feed {
+    pub(super) fn jobs(access: super::persistent::Access, id: String) -> Self {
+        let (sender, receiver) = mpsc::channel(4);
+        let task = tokio::spawn(async move {
+            let mut last = Value::Null;
+            loop {
+                let scope = access.clone();
+                let op = super::persistent::Op::Progress { id: id.clone() };
+                let Ok(Ok(job)) = tokio::task::spawn_blocking(move || op.run(scope)).await else {
+                    break;
+                };
+                if last != job {
+                    if sender.send(json!({"kind":"job","job":job})).await.is_err() {
+                        break;
+                    }
+                    last = job;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        });
+        Self {
+            receiver,
+            grant: "desktop.jobs.subscribe",
+            task,
+        }
+    }
+
     pub(super) fn files(root: &str, directory: &str) -> Result<Self, String> {
         let root = Path::new(root)
             .canonicalize()

@@ -1236,6 +1236,40 @@ impl Shell {
                                     )
                                 },
                             )
+                            .when(
+                                enabled
+                                    && compatible
+                                    && !record.data_predecessors.is_empty()
+                                    && self.project.is_some()
+                                    && self.node.as_ref().is_some_and(Node::is_local),
+                                |row| {
+                                    let record = record.clone();
+                                    row.child(
+                                        self.catalog_text_action(
+                                            gpui::SharedString::from(format!(
+                                                "import-state-{}",
+                                                record.manifest.id
+                                            )),
+                                            self.tr(
+                                                "导入旧版项目数据",
+                                                "Import previous project data",
+                                            ),
+                                            !busy,
+                                        )
+                                        .when(
+                                            !busy,
+                                            |button| {
+                                                button.on_click(cx.listener(
+                                                    move |shell, _, window, cx| {
+                                                        shell
+                                                            .import_plugin_data(&record, window, cx)
+                                                    },
+                                                ))
+                                            },
+                                        ),
+                                    )
+                                },
+                            )
                             .when(!record.inspector_grants.is_empty(), |row| {
                                 row.child(self.plugin_permissions_button(record, !busy, cx))
                             })
@@ -1563,6 +1597,86 @@ impl Shell {
         )
     }
 
+    pub(in crate::shell) fn import_plugin_data(
+        &self,
+        record: &Record,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self
+            .project
+            .and_then(|index| self.snapshot.projects.get(index))
+            .filter(|p| !p.removed)
+        else {
+            return;
+        };
+        let Some(node) = self.node.clone().filter(Node::is_local) else {
+            return;
+        };
+        let root = project.path.clone();
+        let project = project.id.clone();
+        let revision = self.desktop_plugins.archives.revision;
+        let navigation = self.navigation_revision;
+        let record = record.clone();
+        let versions = record
+            .data_predecessors
+            .iter()
+            .map(|(v, d)| format!("{v} · {d}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let explanation=self.tr("从下列最近一个有数据的版本复制状态、兼容配置、检查点及任务。可能包含敏感内容。不会覆盖新数据、转移授权和密钥或自动执行任务。","Copy state, compatible settings, checkpoints and jobs from the newest listed version with data. Data may be sensitive. No overwrite, grant transfer, credential transfer or automatic execution.");
+        let detail = format!(
+            "{} · {}\n{root}\n{explanation}\n{versions}",
+            record.manifest.id, record.manifest.version
+        );
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            self.tr("确认导入旧版项目数据？", "Import previous project data?"),
+            Some(&detail),
+            &[
+                PromptButton::ok(self.tr("导入", "Import")),
+                PromptButton::cancel(self.tr("取消", "Cancel")),
+            ],
+            cx,
+        );
+        cx.spawn(async move |shell, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            let valid = shell.update(cx, |shell, _| {
+                shell.navigation_revision == navigation
+                    && shell
+                        .node
+                        .as_ref()
+                        .is_some_and(|n| n.same_connection(&node))
+                    && shell
+                        .project
+                        .and_then(|index| shell.snapshot.projects.get(index))
+                        .is_some_and(|p| p.id == project && p.path == root && !p.removed)
+            });
+            if !matches!(valid, Ok(true)) {
+                return;
+            }
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::data::plugin_sessions::persistent::import_previous(
+                        &record, revision, &project, &root,
+                    )
+                })
+                .await;
+            let _ = shell.update(cx, |shell, cx| {
+                if shell.navigation_revision == navigation {
+                    shell.show_workbench_notice(
+                        result.unwrap_or_else(|error| error),
+                        Duration::from_secs(6),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
     fn plugin_permissions_button(
         &self,
         record: &Record,
@@ -1698,6 +1812,14 @@ impl Shell {
             "background.services.provide" => (
                 "向获准的插件提供后台服务",
                 "Provide services to permitted plugins",
+            ),
+            "background.events.enqueue" => (
+                "将数据持久投递给获准的插件，接收方离线时仍会保存",
+                "Queue persistent events for approved plugins, including offline receivers",
+            ),
+            "background.events.receive" => (
+                "接收并确认授权插件的持久事件",
+                "Read and acknowledge persistent events from approved plugins",
             ),
             "background.events.publish" => (
                 "向获准的插件发布事件",
@@ -1871,6 +1993,19 @@ impl Shell {
             }
             "desktop.checkpoints.save" => ("保存本项目的插件检查点", "Save project checkpoints"),
             "desktop.checkpoints.restore" => ("读取本项目的插件检查点", "Read project checkpoints"),
+            "desktop.jobs.retry" => (
+                "确认后从头重新执行任务",
+                "Retry a job from the beginning with confirmation",
+            ),
+            "desktop.jobs.pause" => ("暂停脚本任务", "Pause worker jobs"),
+            "desktop.jobs.progress" => ("读取任务进度", "Read job progress"),
+            "desktop.jobs.archive" => ("归档非运行任务", "Archive stopped jobs"),
+            "desktop.jobs.delete" => ("清理指定任务详情", "Remove job details"),
+            "desktop.jobs.prune" => (
+                "批量清理已完成或归档的任务详情",
+                "Prune completed or archived jobs",
+            ),
+            "desktop.jobs.subscribe" => ("订阅任务进度", "Subscribe to job progress"),
             "desktop.jobs.create" => (
                 "确认后启动持久任务",
                 "Start a persistent job after confirmation",

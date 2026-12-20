@@ -27,6 +27,9 @@ interface WorkBackground {
     call(provider:string, name:string, version:string, input:WorkerJson): WorkerJson;
   };
   readonly events: {
+    enqueue(peer:string,name:string,input:WorkerJson):{id:string};
+    receive(peer:string,name:string):null|{id:string,input:WorkerJson,provider:string,name:string};
+    ack(peer:string,name:string,id:string):boolean;
     publish(name:string, input:WorkerJson): number;
     subscribe(provider:string, name:string, handler:(input:WorkerJson, publisher:string)=>WorkerReply<void>): ()=>void;
   };

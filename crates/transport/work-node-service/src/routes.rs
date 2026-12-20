@@ -629,6 +629,17 @@ async fn perform(
             let call: ModelCall = typed_body(&body)?;
             w.model_stream(&call.project, call.request).await?
         }
+        ("POST", ["local", "session-control"]) if desktop => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Control {
+                project: String,
+                session: String,
+                request: work_node_api::api::SessionControlRequest,
+            }
+            let call: Control = typed_body(&body)?;
+            Box::pin(w.plugin_control(&call.project, &call.session, call.request)).await?
+        }
         ("POST", ["local", "session-tool"]) if desktop => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]
