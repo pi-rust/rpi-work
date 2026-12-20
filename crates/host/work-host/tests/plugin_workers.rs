@@ -270,6 +270,17 @@ async fn check() {
     );
     assert!(control(invoke(json!({"x":3}))).await.is_err());
     assert_eq!(message("1.0.0").await.unwrap()["sum"], 7);
+    let metrics = control(Command::Metrics).await.unwrap();
+    assert!(metrics["calls"].as_u64().unwrap() > 1);
+    assert!(metrics["totalUs"].as_u64().unwrap() >= metrics["peakUs"].as_u64().unwrap());
+    assert!(
+        metrics["recent"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["operation"] == "tool")
+    );
+    assert!(!metrics.to_string().contains("consumer"));
     assert!(message("hang").await.is_err());
     assert_eq!(control(Command::Status).await.unwrap()["running"], true);
     wait_for_start().await;

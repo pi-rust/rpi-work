@@ -92,6 +92,10 @@ pub enum Connection {
     Invitation { _tunnel: ClientTunnel },
 }
 
+/// Check a bridge address and channel before constructing a tunnel.
+///
+/// # Errors
+/// Rejects unsupported endpoints, invalid channel IDs and oversized URLs.
 pub fn validate_invitation_bridge(bridge: &InvitationBridge) -> Result<(), String> {
     if bridge.url.len() > 2048
         || !bridge.url.starts_with("wss://")
@@ -108,6 +112,9 @@ pub fn validate_invitation_bridge(bridge: &InvitationBridge) -> Result<(), Strin
 
 /// Route an existing pinned client through the invitation or the node's stable
 /// bridge, keeping its cookie jar and using the same TLS identity on both paths.
+///
+/// # Errors
+/// Returns an error if invitation validation, tunnel setup or client configuration fails.
 pub async fn connect_invitation(
     client: WorkClient,
     origin: &str,

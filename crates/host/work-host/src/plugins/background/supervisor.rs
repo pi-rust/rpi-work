@@ -9,6 +9,7 @@ pub enum Command {
     Stop,
     Reload,
     Status,
+    Metrics,
     Logs,
     Message(Value),
     Job(Value),
@@ -44,6 +45,7 @@ impl Command {
             "desktop.runtime.stop" => Ok(Self::Stop),
             "desktop.runtime.reload" => Ok(Self::Reload),
             "desktop.runtime.status" => Ok(Self::Status),
+            "desktop.runtime.metrics" => Ok(Self::Metrics),
             "desktop.runtime.logs" => Ok(Self::Logs),
             _ => Err("Unknown runtime action".into()),
         }
@@ -261,6 +263,14 @@ impl Manager {
     async fn execute_inner(&mut self, id: &str, command: Action) -> Result<Value, String> {
         let mut value = Value::Null;
         match command {
+            Action::User(Command::Metrics) => {
+                return Ok(self
+                    .workers
+                    .get(id)
+                    .ok_or("Missing worker")?
+                    .metrics
+                    .snapshot());
+            }
             Action::User(Command::Status) => {
                 let worker = self.workers.get(id).ok_or("Missing worker")?;
                 return Ok(

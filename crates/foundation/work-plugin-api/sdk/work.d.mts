@@ -122,6 +122,7 @@ export type ProjectOperations = {
   'desktop.setProjectEntries': [{items:{id:string,title:string}[]},{count:number}];
   'desktop.listProjectModels': [NoArgs,{models:Model[],truncated:boolean}];
   'desktop.openProjectSession': [{key:string,title:string,tools:'none'|'read'|'edit',model?:Model,draft?:string,onlyIfEmpty?:boolean},{opened:true,inserted:boolean}];
+  'desktop.runtime.metrics': [NoArgs,{calls:number,errors:number,totalUs:number,peakUs:number,recent:{sequence:number,operation:string,elapsedUs:number,success:boolean}[]}];
   'desktop.runtime.status': [NoArgs,{running:boolean,stopped:boolean,failures:number,services:Record<string,string>}];
   'desktop.runtime.start': [NoArgs,null];
   'desktop.runtime.stop': [NoArgs,null];

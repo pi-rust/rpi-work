@@ -22,6 +22,7 @@ pub enum Hook {
     AgentError,
 }
 impl Hook {
+    #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             Self::SessionCreated => "session.created",

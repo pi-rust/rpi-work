@@ -134,3 +134,26 @@ work.on('dispose', () => { off() })
 | `agent.error` | 已订阅的失败运行或面板请求失败，过滤原始异常和工具参数 |
 
 事件订阅仍需各自的 `desktop.events.*` 权限。面板挂载结束或切换会话后原订阅失效。后台钩子不接收其他会话的运行时事件，不改变原生持久会话内容。直接调用的工具结果变换只影响返回面板的投影。
+
+## 开发和诊断
+
+在组件清单中单独声明 `desktop.runtime.metrics`，输入为 `{}`。返回 `{calls,errors,totalUs,peakUs,recent}`。`recent` 保留最近 64 个后台回调的序号、类别、耗时和成功标志。统计按当前安装记录隔离，包含回调等待其他服务的时间。`desktop.runtime.logs` 单独授权，返回最近的 `work.log` 日志。耗时记录不采集参数、响应或异常正文。
+
+开发时可用 [devtools.mjs](devtools.mjs) 包装面板请求。它只依赖本地 SDK，导入面板时请先把依赖打包进同一个入口。`breakpoint` 在提交之前暂停，`resume(id,false)` 取消。`history()` 提供最近 128 条动作和事件的元数据，`profile()` 汇总各动作耗时和失败次数。`detach()` 取消尚未提交的断点并移除观察者，不关掉原始面板。
+
+```js
+import {debugPanel, mockHost} from './devtools.mjs'
+const host = mockHost({read:{capability:'desktop.state.get',localOnly:true}}, {
+  'desktop.state.get': async ({key}) => ({found:true, revision:1, value:key})
+}, {grants:['desktop.state.get']})
+const debug = debugPanel(host.panel)
+debug.breakpoint('read')
+const pending = debug.call('read', {key:'notes'})
+debug.resume(debug.paused()[0].id)
+await pending
+console.table(debug.profile())
+debug.detach()
+host.close()
+```
+
+模拟宿主使用正式版 `createClient` 和 `scope()` 处理消息。未列出的授权默认拒绝。`local:false` 可验证远程拒绝，`revoke(capability)` 和 `navigate()` 可中断未完成的模拟请求，`emit(event)` 注入主题及状态事件。模拟路由只在本地运行，不连接桌面服务。实际原生权限、系统沙箱和导航失效需另行运行集成测试。

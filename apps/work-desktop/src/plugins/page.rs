@@ -1667,6 +1667,10 @@ impl Shell {
             "desktop.runtime.start" => ("启动此插件的后台脚本", "Start this plugin's worker"),
             "desktop.runtime.stop" => ("停止此插件的后台脚本", "Stop this plugin's worker"),
             "desktop.runtime.reload" => ("重启此插件的后台脚本", "Reload this plugin's worker"),
+            "desktop.runtime.metrics" => (
+                "查看本插件的后台耗时与失败统计",
+                "View worker timings and failure counts",
+            ),
             "desktop.runtime.status" => {
                 ("查看此插件的后台状态", "View this plugin's worker status")
             }

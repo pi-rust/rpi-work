@@ -99,6 +99,7 @@ pub const INSPECTOR_OPERATIONS: &[&str] = &[
     "desktop.runtime.start",
     "desktop.runtime.stop",
     "desktop.runtime.reload",
+    "desktop.runtime.metrics",
     "desktop.runtime.status",
     "desktop.runtime.logs",
     "desktop.runtime.message",

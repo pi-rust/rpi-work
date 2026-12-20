@@ -1,5 +1,6 @@
 //! One desktop-local supervisor. No worker receives a raw host handle or filesystem path.
 pub mod hooks;
+mod metrics;
 mod process;
 mod router;
 mod sandbox;
@@ -27,6 +28,7 @@ struct Worker {
     services: BTreeMap<String, service::Service>,
     tools: BTreeMap<String, tools::Tool>,
     subscriptions: BTreeSet<(String, String)>,
+    metrics: metrics::Metrics,
     logs: VecDeque<String>,
     retry: Instant,
     failures: u32,
@@ -40,6 +42,7 @@ impl Worker {
             services: BTreeMap::new(),
             tools: BTreeMap::new(),
             subscriptions: BTreeSet::new(),
+            metrics: metrics::Metrics::default(),
             logs: VecDeque::new(),
             retry: Instant::now(),
             failures: 0,
@@ -184,10 +187,13 @@ impl Manager {
             .get_mut(id)
             .and_then(|w| w.process.take())
             .ok_or("Worker unavailable")?;
+        let started = Instant::now();
+        let kind = message["kind"].as_str().unwrap_or("unknown").to_owned();
         self.stack.push(id.into());
         let result = self.exchange(id, &mut process, message).await;
         self.stack.pop();
         let worker = self.workers.get_mut(id).ok_or("Missing worker")?;
+        worker.metrics.record(&kind, started, result.is_ok());
         match &result {
             Ok(_) => {
                 worker.process = Some(process);
