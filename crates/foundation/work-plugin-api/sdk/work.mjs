@@ -453,7 +453,7 @@ function resourceRegistry() {
     let protocol;
     try {
       const url = new URL(address);
-      if (url.protocol === 'dsh-resource:' && !url.username && !url.password && !url.port) {
+      if (url.protocol === 'workrpi-resource:' && !url.username && !url.password && !url.port) {
         protocol = url.hostname.toLowerCase();
       }
     } catch { /* A non-resource address has no provider. */ }

@@ -34,7 +34,7 @@ export async function usePanel(client: PanelClient) {
   await panel.call('steer',{handle,text:'hello'});
   const scope = client.scope();
   scope.resources.register<string>({protocol:'note', async *open() { yield {ok:true,value:'text'}; }});
-  scope.resources.source<string>('dsh-resource://note/item').subscribe(frame=>{
+  scope.resources.source<string>('workrpi-resource://note/item').subscribe(frame=>{
     if (frame.status==='live') frame.value.toUpperCase();
   });
   scope.modules.define({name:'panel',version:'1',requires:['theme'],setup(ctx) {

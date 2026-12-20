@@ -63,7 +63,7 @@ test('event modes preserve registration order and block repeated downstream exec
 const tick = () => new Promise(resolve=>setImmediate(resolve));
 test('resources share one producer, retain a good value on error and close on last release', async () => {
   const {root,client} = setup();
-  const path = 'dsh-resource://note/session/123';
+  const path = 'workrpi-resource://note/session/123';
   const source = root.resources.source(path);
   assert.equal(root.resources.source(path),source);
   const frames = [];
@@ -100,9 +100,30 @@ test('resources share one producer, retain a good value on error and close on la
   client.close();
 });
 
+test('only WorkrPi resource addresses can activate a panel provider', async () => {
+  const {root,client} = setup();
+  const opened = [];
+  root.resources.register({protocol:'note',async *open(address) {
+    opened.push(address);
+    yield {ok:true,value:'ok'};
+  }});
+  for (const address of ['dsh-resource://note/item','https://note/item','workrpi-resource://note:80/item']) {
+    const source = root.resources.source(address);
+    const stop = source.subscribe(state=>assert.equal(state.status,'none'));
+    assert.equal(source.getSnapshot().status,'none');
+    stop();
+  }
+  const local = root.resources.source('workrpi-resource://note/item');
+  local.subscribe(()=>{});
+  await tick();
+  assert.deepEqual(opened,['workrpi-resource://note/item']);
+  assert.equal(local.getSnapshot().status,'live');
+  client.close();
+});
+
 test('provider replacement fences stale frames and scope teardown closes subscriptions',async()=>{
   const {root,client} = setup();
-  const path = 'dsh-resource://note/item';
+  const path = 'workrpi-resource://note/item';
   const reader = root.child(), writer = root.child();
   const values = [];
   const source = reader.resources.source(path);

@@ -1,6 +1,8 @@
 # WorkrPi 桌面插件 SDK 与宿主接口
 
-[DSH 27 个插件场景、兼容范围和验收方法](dsh-compatibility.md)
+WorkrPi 插件使用自己的归档格式、面板协议和授权机制。我们参考 DeepSeek Harness 的扩展设计，优先让插件能独立组合工具、服务和界面，并在关闭或撤权时释放资源。
+
+[WorkrPi 插件设计与 27 个扩展场景](extension-design.md)
 
 `work.mjs` 实现桌面交互面板协议 1，`work.d.mts` 提供 TypeScript 类型。运行 `node --test crates/foundation/work-plugin-api/sdk/*.test.mjs` 可验证通信层。
 
@@ -261,6 +263,6 @@ remove();
 
 ### 资源流
 
-`resources.register({protocol,open})` 注册唯一提供方。`open(address,{signal})` 返回异步迭代器，产出 `{ok:true,value}` 或 `{ok:false,failure}`。`dsh-resource://note/item` 的协议名为 `note`。地址是面板内的键，不触发网络请求。
+`resources.register({protocol,open})` 注册唯一提供方。`open(address,{signal})` 返回异步迭代器，产出 `{ok:true,value}` 或 `{ok:false,failure}`。资源地址使用 `workrpi-resource://<协议名>/<路径>`。例如 `workrpi-resource://note/item` 由 `note` 提供方处理。其他地址方案返回 `none`。地址是面板内的键，不触发网络请求。
 
 `resources.source(address)` 返回稳定的读取对象。`getSnapshot()` 只读取，`subscribe(listener)` 开始持有并返回释放函数。`resources.pin(address,signal)` 持有到信号中止。相同地址共享一条流，最后一个持有者释放时中止读取并清空值。状态有 `none`、`loading`、`live`、`failed`。失败时保留上次成功值。提供方撤销时回到 `none`，旧流迟到的帧会被丢弃。重新注册后有持有者的地址会自动重开。提供方应响应中止信号。每个不同地址的记录保留到作用域树被回收，避免用无限增长的序号作地址。

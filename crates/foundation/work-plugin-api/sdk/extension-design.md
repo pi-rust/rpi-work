@@ -1,6 +1,8 @@
-# WorkrPi 与 DeepSeek Harness 插件能力对照
+# WorkrPi 插件设计与扩展场景
 
-适用于 WorkrPi 桌面面板协议 1、插件归档 v2 和带会话工具协议的 rpi。对照基线为仓库引用的 [DeepSeek Harness 841f76d3](https://github.com/deepseek-ai/deepseek-harness/tree/841f76d3c51966375ebed9b25512ebce4ac02079)。下表依照[官方扩展指南的功能清单](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/docs/cookbook/extension-cookbook.zh.md#L145-L179)逐行排列。比较的是插件作者能实现的操作及其授权边界。WorkrPi 使用自己的插件格式，不能直接安装 Cordis 包或复用 DSH 的授权。
+WorkrPi 借鉴 DeepSeek Harness 的模块组合、作用域隔离和生命周期管理。宿主提供通用扩展点，插件负责自己的业务与打包。插件开发以 WorkrPi 的清单、SDK 和授权规则为准。直接加载 DSH 插件、复用 Cordis 包或移植其协议不在设计目标内。
+
+适用于 WorkrPi 桌面面板协议 1、插件归档 v2 和带会话工具协议的 rpi。对照基线为仓库引用的 [DeepSeek Harness 841f76d3](https://github.com/deepseek-ai/deepseek-harness/tree/841f76d3c51966375ebed9b25512ebce4ac02079)。下表依照[官方扩展指南的功能清单](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/docs/cookbook/extension-cookbook.zh.md#L145-L179)逐行排列。每行说明在 WorkrPi 中实现该场景时可用的接口和授权边界。
 
 ## 如何选接口
 
@@ -8,9 +10,9 @@
 - **原生扩展**通过 [WorkrPi 原生资源约定](../../../../docs/guides/native-resource-authoring.zh-CN.md)安装，在 rpi 进程内注册。下面的 `PluginApi`、`EventTag` 和 `RuntimeActionId` 指 pi-rust 的 `crates/rpi-plugin-sdk/src/lib.rs`，核对版本为本地 `feat/session-tool-rpc` 的 `689110e0e` 及 `integration/workrpi-dsh-sdk` 的 `c95d25aae`。原生库拥有进程权限，安装、启用和会话加载范围需单独确认。面板不能把这些符号当作 RPC 调用。
 - **独立插件**负责业务。扩展示例名称按 rpi-extension 的 `d76d2051` 目录核对。桌面定时任务示例按 rpi-plugins 的 `549e6ab` 核对。列出实现位置不代表这些插件已安装，也不代表本次运行了它们的全部业务流程。
 
-## 27 个官方场景
+## 27 个扩展场景
 
-| 序号 | DSH 场景 | WorkrPi 的接入点 | 兼容范围和差距 |
+| 序号 | 参考场景 | WorkrPi 的接入点 | 使用范围与限制 |
 | --- | --- | --- | --- |
 | 01 | 钩子系统（用户级 + 项目级） | 原生 `register_event_handler`、`register_before_agent_start`、`register_tool_result`，项目与会话资源选择 | 原生回调可参与执行。面板的 `on`、`waterfall` 只影响本面板，不能拦截其他插件或替用户批准操作。 |
 | 02 | `/goal` | 原生 `rpi-goal`，`AgentSettled`、`SendUserMessage` | 目标状态和续跑策略由插件维护，桌面只提供经确认的发送和观察。 |
@@ -47,11 +49,11 @@
 | [扩展包](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/extensions/README.zh.md)和[运行时检查](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/docs/subsystems/extensions.zh.md) | `desktop.capabilities.get`、`modules.list()` 和 `desktop.tools.list` 分别发现面板、包内模块和会话工具。拒绝跨面板读取，不提供远程源代码求值。目录用实际归档预检版本、摘要和能力。 |
 | [服务](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/docs/user/develop/framework/service.zh.md)和[事件](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/docs/user/develop/framework/events.zh.md) | `provide/get/inject`、`emit/bail/serial/waterfall`。覆盖撤销、重挂、隔离组、重复 `next()` 和迟到回包。 |
 | [客户端模块](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/docs/subsystems/client-modules.zh.md) | `panels/client.json` 打包单一入口，`modules.define/activate/list` 切换包内版本。宿主不映射插件目录到可公开下载的脚本路由。 |
-| [客户端资源](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/docs/subsystems/client-resources.zh.md) | `resources.register/source/pin` 共享资源流，覆盖最后释放、迟到帧、失败保留上次成功值。地址不会绕过宿主文件访问检查。 |
+| [客户端资源](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/docs/subsystems/client-resources.zh.md) | `resources.register/source/pin` 按 `workrpi-resource://` 地址共享资源流，覆盖最后释放、迟到帧、失败保留上次成功值。地址不会绕过宿主文件访问检查。 |
 | [槽位](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/docs/subsystems/slots.zh.md) | 客户端支持 `list/single/keyed/chain/hoc`，低数值优先。跨归档使用[声明式解析器](../src/slots.rs)，保留原有高数值优先和 `add/replace/wrap`。两套 API 的排序和渲染器不可混用。 |
 | [工具](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/docs/subsystems/tools.zh.md) | 原生调用复用参数校验、前置许可和结果钩子。面板传 JSON 参数，宿主核对工具、结构、代次与授权。使用原生工具的参数结构，未移植 DSH 的 TypeScript schema DSL。 |
 
-## 兼容与验收
+## WorkrPi 运行时要求与验收
 
 公开版 rpi 1.4.0 支持会话发送和事件读取，缺少单工具调用、原始运行 ID 回执、精确停止和按运行排队。工具目录返回 `supported:false`。只支持早期工具协议的构建仍可调用，但在原生结果丢失时不能恢复。桌面和原生独立升级，按运行时声明判断，不能仅比较版本号。
 
