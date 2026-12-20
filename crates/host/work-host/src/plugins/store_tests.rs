@@ -573,11 +573,7 @@ fn storage_is_bound_to_the_admitted_archive_and_survives_an_update() {
 
 #[test]
 fn session_grants_do_not_inherit_other_actions_or_survive_revocation() {
-    for capability in [
-        "desktop.sessions.observe",
-        "desktop.tools.status",
-        "desktop.tools.call",
-    ] {
+    for capability in work_plugin_api::SESSION_OPERATIONS {
         check_session_grant(capability);
     }
 }

@@ -4,6 +4,19 @@ use super::{LocalError, LocalWorkspace, WorkspaceError, local, unsupported};
 use serde_json::{Value, json};
 use work_node_api::api::SessionToolRequest;
 
+// Receipt lookup is additive. Version 1 hosts can expose the original
+// three operations without implementing recovery.
+fn supports_session_tools(host: &super::HostSession) -> bool {
+    host.ready()["sessionToolsVersion"] == 1
+        && [
+            "list_session_tools",
+            "call_session_tool",
+            "cancel_session_tool",
+        ]
+        .iter()
+        .all(|name| host.supports_command(name))
+}
+
 impl LocalWorkspace {
     pub async fn session_tool(
         &self,
@@ -31,14 +44,7 @@ impl LocalWorkspace {
                 return Err(invalid().into());
             }
         }
-        let supported = host.ready()["sessionToolsVersion"] == 1
-            && [
-                "list_session_tools",
-                "call_session_tool",
-                "cancel_session_tool",
-            ]
-            .iter()
-            .all(|name| host.supports_command(name));
+        let supported = supports_session_tools(&host);
         let listing = matches!(&request, SessionToolRequest::List { .. });
         let (command, payload) = match request {
             SessionToolRequest::List { names } => {
