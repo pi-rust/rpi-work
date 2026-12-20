@@ -205,3 +205,55 @@ try {
 `pending` 表示还在等待。`completed` 和 `failed` 分别表示已返回成功或错误结果。`cancelled` 表示已取消。`unknown` 表示执行结果无法确认，该 ID 仍受去重保护。`notFound` 可能表示记录已失效，不能据此推断操作从未执行。
 
 每次挂载最多保留 128 条带键回执，达到上限后拒绝新键，仍可查旧键。未带键的调用另保留最近 32 条，优先移除最早的已结束记录。切换导航、面板关闭、撤权或宿主退出后无法恢复。不要在新面板自动重试旧操作。以上状态指宿主收到的最终结果，无法撤销已发生的外部操作。
+
+## 面板内部的模块、服务和资源
+
+[会话阅读器示例](../../../../examples/work-plugin-session-reader/README.md) 使用真实 SDK 打包。`work.scope()` 创建独立服务和事件空间。`scope.child()` 与父级共享空间，`scope.child({isolated:true})` 创建隔离空间。宿主授权始终由面板端口校验。下列 API 仅组合该文档内已打包的代码，不会导入其他归档、读取宿主文件或执行远程脚本。
+
+### 服务和版本
+
+`provide(name,value)` 注册唯一服务，返回撤销函数。`get(name)` 读取可选服务。`inject(names,setup)` 等待所有必需服务就绪后建立子作用域，其中任何一项撤销时销毁子作用域，再注册时重新建立。初始化应同步完成，可返回清理函数。异步工作监听 `signal` 并在释放时停止。
+
+```js
+const scope = work.scope();
+const remove = scope.modules.define({
+  name:'totals', version:'1', requires:['counter'],
+  setup(ctx, config) {
+    const counter = ctx.get('counter');
+    ctx.on('refresh', () => counter(config.label));
+  }
+});
+const stop = scope.modules.activate('totals', '1', {label:'sessions'});
+const withdraw = scope.provide('counter', label => console.log(label));
+scope.emit('refresh');
+console.log(scope.modules.list());
+withdraw();
+stop();
+remove();
+```
+
+每个作用域管理自己的 `modules`。同名同版本不能重复定义。激活另一版本会先释放旧实例。旧版 `stop` 无法关闭新版。目录只返回名称、版本列表、选中版本和运行状态，配置不进目录。配置持久化需另行授权 `desktop.storage.*`。
+
+### 本地事件
+
+`on` 返回移除函数。`emit` 同步广播。`bail` 同步短路，`serial` 顺序等待异步监听器，二者都在遇到首个非 `null`、非 `undefined`、非 `false` 的结果时结束。`waterfall(name,input,last)` 把 `(input,next)` 传给每个监听器，调用一次 `next()` 才进入下一层，最内层执行 `last(input)`。本地事件没有宿主权限，也不能更改原生审批结果。
+
+### 组件槽位
+
+`scope.slots.declare(name,mode)` 声明唯一拥有者。其他组件通过 `slots.inject(name,ctx => …)` 等待声明，再用 `ctx.slots.register(name,entry)` 挂载。拥有者释放后相关子作用域和后代一起释放，重新声明后自动重挂。`slots.render(name,props,options)` 返回渲染器提供的值，调用方负责放入页面。未命中时返回 `options.fallback`。
+
+| 模式 | 选择和组合 |
+| --- | --- |
+| `single` | 按 `priority` 从小到大，优先级相同时先注册者胜出 |
+| `list` | 每个 `id` 选优先项，按 `order` 和注册顺序输出数组。`options.only` 可选择一项 |
+| `keyed` | 精确匹配 `options.entryKey`，匹配项按优先级选择 |
+| `chain` | 按优先级执行 `select(props)`，首个非空匹配值传入 `render(props,{matched})` |
+| `hoc` | 同一 `id` 的精确键覆盖通配项。按 `order`、`priority`、注册顺序从外到内组合，`render(props,{children})` 可调用一次 `children()` |
+
+以上是面板内部的客户端规则。跨归档使用 [v2 声明式槽位](../../../../docs/guides/work-plugin-spec.zh-CN.md#子槽位与可复用组件)，保留既有的高优先级数值优先规则。
+
+### 资源流
+
+`resources.register({protocol,open})` 注册唯一提供方。`open(address,{signal})` 返回异步迭代器，产出 `{ok:true,value}` 或 `{ok:false,failure}`。`dsh-resource://note/item` 的协议名为 `note`。地址是面板内的键，不触发网络请求。
+
+`resources.source(address)` 返回稳定的读取对象。`getSnapshot()` 只读取，`subscribe(listener)` 开始持有并返回释放函数。`resources.pin(address,signal)` 持有到信号中止。相同地址共享一条流，最后一个持有者释放时中止读取并清空值。状态有 `none`、`loading`、`live`、`failed`。失败时保留上次成功值。提供方撤销时回到 `none`，旧流迟到的帧会被丢弃。重新注册后有持有者的地址会自动重开。提供方应响应中止信号。每个不同地址的记录保留到作用域树被回收，避免用无限增长的序号作地址。

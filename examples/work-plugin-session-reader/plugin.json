@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 2,
+  "id": "session-reader",
+  "version": "1.0.0",
+  "name": "Session Reader",
+  "engines": {"work": ">=0.1.72, <0.2.0"},
+  "contributions": [
+    {"type":"ui","id":"entry","slot":"home.cards","title":"会话阅读器","scope":"project","action":{"type":"openPanel","target":"reader"}},
+    {"type":"ui","id":"reader","slot":"inspector.tabs","title":"会话阅读器","scope":"project"}
+  ]
+}

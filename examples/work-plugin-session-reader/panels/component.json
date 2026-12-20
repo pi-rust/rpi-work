@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "session-reader",
+  "version": "1.0.0",
+  "title": "Session Reader",
+  "description": "Read README.md through a confirmed local session tool and recover its receipt.",
+  "panels": [{"id":"reader","title":"会话阅读器","slot":"inspector.tabs","entry":"reader.html","protocol":1}],
+  "actions": {
+    "inspect": {"capability":"desktop.capabilities.get","localOnly":true},
+    "bind": {"capability":"desktop.sessions.open","localOnly":true},
+    "release": {"capability":"desktop.sessions.release","localOnly":true},
+    "catalog": {"capability":"desktop.tools.list","localOnly":true},
+    "read": {"capability":"desktop.tools.call","localOnly":true},
+    "receipt": {"capability":"desktop.tools.status","localOnly":true},
+    "turns": {"capability":"desktop.events.turns","localOnly":true},
+    "off": {"capability":"desktop.events.unsubscribe","localOnly":true}
+  }
+}

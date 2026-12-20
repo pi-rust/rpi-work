@@ -1,3 +1,4 @@
+export function newRequestId():string;
 export type HostEvent = {type:'theme', id:string, mode:'dark'|'light', values:Record<string,string>} |
   {type:'hostState', field:string, value:unknown};
 export interface PanelClient {
@@ -30,10 +31,47 @@ export type SessionEvent = {type:'hostState',field:'sessionEvent',value:SessionH
 }};
 export type SubscribeArgs = SessionHandle & {after?:number};
 export type Subscription = {subscription:string,cursor:number};
+export type ResourceFrame<T> = {ok:true,value:T}|{ok:false,failure:unknown};
+export type ResourceState<T> = {status:'none'|'loading'}|{status:'live',value:T}|
+  {status:'failed',value:T|undefined,failure:unknown};
+export interface ResourceSource<T> {
+  getSnapshot():Readonly<ResourceState<T>>;
+  subscribe(listener:(value:Readonly<ResourceState<T>>)=>void):()=>void;
+}
+export interface PanelResources {
+  register<T>(provider:{protocol:string,open(address:string,context:{signal:AbortSignal}):AsyncIterable<ResourceFrame<T>>}):()=>void;
+  source<T=unknown>(address:string):ResourceSource<T>;
+  pin(address:string,signal:AbortSignal):void;
+}
+export type SlotMode = 'list'|'single'|'keyed'|'chain'|'hoc';
+export interface PanelSlots {
+  declare(name:string,mode:SlotMode):()=>void;
+  inject(name:string,setup:(child:PanelScope)=>void|(()=>void)):()=>void;
+  register<P,R,M=unknown>(name:string,entry:{id?:string,key?:string,priority?:number,order?:number,
+    select?:(props:P)=>M|null,render:(props:P,context:{matched?:M,children?:()=>R})=>R}):()=>void;
+  render<P,R=unknown>(name:string,props:P,options?:{entryKey?:string,only?:string,fallback?:R}):R|R[]|undefined;
+}
+export interface PanelModules {
+  define<C=unknown>(module:{name:string,version:string,requires?:readonly string[],
+    setup:(scope:PanelScope,config:C)=>void|(()=>void)}):()=>void;
+  activate(name:string,version:string,config?:unknown):()=>void;
+  list():{name:string,versions:string[],active:string|null,running:boolean}[];
+}
 export interface PanelScope extends Pick<PanelClient,'call'|'onEvent'> {
   readonly signal:AbortSignal;
   effect(setup:(signal:AbortSignal)=>()=>void):()=>void;
-  child():PanelScope;
+  child(options?:{isolated?:boolean}):PanelScope;
+  provide<T>(name:string,value:T):()=>void;
+  get<T=unknown>(name:string):T|undefined;
+  inject(names:readonly string[],setup:(child:PanelScope)=>void|(()=>void)):()=>void;
+  on<A extends unknown[]>(name:string,handler:(...args:A)=>unknown):()=>void;
+  emit(name:string,...args:unknown[]):void;
+  bail<T=unknown>(name:string,...args:unknown[]):T|undefined;
+  serial<T=unknown>(name:string,...args:unknown[]):Promise<T|undefined>;
+  waterfall<I,O>(name:string,input:I,last:(input:I)=>O|Promise<O>):Promise<O>;
+  readonly resources:PanelResources;
+  readonly slots:PanelSlots;
+  readonly modules:PanelModules;
   subscribe(action:string,unsubscribe:string,args:SubscribeArgs,listener:(event:SessionUpdate)=>void):Promise<Subscription & {dispose():void}>;
   dispose():void;
 }

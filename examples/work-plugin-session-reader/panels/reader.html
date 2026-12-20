@@ -1,0 +1,7 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>会话阅读器</title>
+<style>
+body{background:var(--bg,Canvas);color:var(--fg,CanvasText);font:14px/1.55 system-ui;margin:16px}
+h1{font-size:17px} button{border:1px solid var(--line,#888);color:inherit;border-radius:6px;background:var(--card,Canvas);padding:6px 10px;margin:0 4px 6px 0}button:disabled{opacity:.55}button:enabled{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere}small{color:var(--muted,GrayText)}
+</style><body><h1>项目 README</h1><p>选择本机项目会话，确认后使用该会话的 read 工具读取 README.md。</p>
+<button id="open" disabled>关联当前会话</button><button id="read" disabled>读取</button><button id="query" disabled>查询回执</button><button id="release" disabled>解除关联</button>
+<p id="state" role="status">正在连接…</p><small id="turn"></small><pre id="content"></pre></body></html>
