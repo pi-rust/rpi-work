@@ -21,6 +21,7 @@ pub const BROWSER_OPERATIONS: &[&str] = &[
 
 /// Bound local session operations. Each name is a separate archive grant.
 pub const SESSION_OPERATIONS: &[&str] = &[
+    "desktop.capabilities.get",
     "desktop.tools.list",
     "desktop.tools.call",
     "desktop.tools.cancel",

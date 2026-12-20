@@ -578,18 +578,7 @@ impl Shell {
             return None;
         }
         let action = panel.actions.get(&call.action)?.clone();
-        // Browser origins, sidebar children and agent-flow links are owned by the right inspector.
-        if slot == UiSlot::SidebarTabs
-            && (work_plugin_api::BROWSER_OPERATIONS.contains(&action.capability.as_str())
-                || matches!(
-                    action.capability.as_str(),
-                    "desktop.setProjectEntries"
-                        | "desktop.startAgentFlow"
-                        | "desktop.controlAgentFlow"
-                        | "desktop.observeAgentFlow"
-                        | "desktop.openAgentFlowWorker"
-                ))
-        {
+        if !action_in_slot(slot, &action) {
             return None;
         }
         let navigation = (StateField::from_capability(&action.capability).is_none()
@@ -605,6 +594,20 @@ impl Shell {
         .then_some(self.navigation_revision);
         Some((action, navigation))
     }
+}
+
+fn action_in_slot(slot: UiSlot, action: &InspectorAction) -> bool {
+    // Browser origins, sidebar children and agent-flow links are owned by the right inspector.
+    !(slot == UiSlot::SidebarTabs
+        && (work_plugin_api::BROWSER_OPERATIONS.contains(&action.capability.as_str())
+            || matches!(
+                action.capability.as_str(),
+                "desktop.setProjectEntries"
+                    | "desktop.startAgentFlow"
+                    | "desktop.controlAgentFlow"
+                    | "desktop.observeAgentFlow"
+                    | "desktop.openAgentFlowWorker"
+            )))
 }
 
 async fn invoke(
@@ -918,6 +921,26 @@ fn parse_draft(arguments: Value) -> Result<Draft, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capability_discovery_and_dispatch_share_the_slot_boundary() {
+        for (name, sidebar) in [
+            ("desktop.tools.status", true),
+            ("desktop.capabilities.get", true),
+            ("desktop.setProjectEntries", false),
+            ("desktop.browser.read", false),
+        ] {
+            let action = super::InspectorAction {
+                capability: name.into(),
+                local_only: true,
+            };
+            assert!(super::action_in_slot(super::UiSlot::InspectorTabs, &action));
+            assert_eq!(
+                super::action_in_slot(super::UiSlot::SidebarTabs, &action),
+                sidebar
+            );
+        }
+    }
 
     #[test]
     fn session_trace_cursor_must_match_the_last_issued_cursor() {

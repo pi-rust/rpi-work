@@ -101,6 +101,10 @@ Use stable IDs unique within the plugin, up to 64 bytes with ID segment syntax. 
 
 ## Installation, reuse and upgrades
 
+Desktop update discovery checks the origin, version and ID of installed plugins, then downloads candidate archives and verifies the index digest, host version and panel capabilities. At most two checks run concurrently within a 15-second batch deadline. Only verified updates count toward bulk updates. Use **Check compatibility** in the official catalog to check an unverified candidate manually. Discovery does not run, install or authorize the plugin. Installation preview verifies the archive again.
+
+[Panel SDK, capability discovery and tool receipts](../../crates/foundation/work-plugin-api/sdk/README.md)
+
 Registration applies across windows on this device, including remote views. Native installation targets its local node. Desktop transfers the previewed bytes privately. The node rechecks the archive and globals. Reuse bundled items only with matching origin, version and content. Use global references for other sources.
 
 Native items commit individually. Earlier confirmed installations survive failure. Reimport the same archive to verify and continue. Registration waits for readback. Native libraries run with process privileges. Session configuration determines loading and execution.

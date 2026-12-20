@@ -139,6 +139,8 @@ impl Page {
 struct OfficialIndex {
     url: reqwest::Url,
     catalog: catalog::Catalog,
+    // Positions belong to this immutable index only, never a prior release.
+    compatible: std::collections::BTreeSet<usize>,
 }
 
 impl OfficialIndex {
@@ -153,7 +155,7 @@ impl OfficialIndex {
             .find(|(_, entry)| same_plugin(plugin, entry) && plugin.version == entry.version)
     }
 
-    fn is_update(&self, record: &Record, entry: &catalog::Entry) -> bool {
+    fn candidate(&self, record: &Record, entry: &catalog::Entry) -> bool {
         !record.development
             && record.source.as_deref().is_some_and(|source| {
                 source == self.url.as_str() || catalog::is_official_source(source)
@@ -168,7 +170,49 @@ impl OfficialIndex {
             .plugins
             .iter()
             .enumerate()
-            .find(|(_, entry)| self.is_update(record, entry))
+            .find(|(position, entry)| {
+                self.compatible.contains(position) && self.candidate(record, entry)
+            })
+    }
+
+    // Published v1 indexes carry no host or capability requirements. Check
+    // the signed-off digest and parse the actual bundle with this build's
+    // feature gates before offering a newer version. Never install in discovery.
+    async fn check_updates<F, Fut>(
+        &self,
+        installed: &[Record],
+        check: F,
+    ) -> std::collections::BTreeSet<usize>
+    where
+        F: Fn(usize) -> Fut,
+        Fut: Future<Output = bool>,
+    {
+        use futures_util::{StreamExt, stream};
+        let positions = self
+            .catalog
+            .plugins
+            .iter()
+            .enumerate()
+            .filter_map(|(i, entry)| {
+                installed
+                    .iter()
+                    .any(|record| self.candidate(record, entry))
+                    .then_some(i)
+            });
+        let mut checks = stream::iter(positions)
+            .map(|i| {
+                let future = check(i);
+                async move { (i, future.await) }
+            })
+            .buffer_unordered(2);
+        let mut compatible = std::collections::BTreeSet::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        while let Ok(Some((i, ok))) = tokio::time::timeout_at(deadline, checks.next()).await {
+            if ok {
+                compatible.insert(i);
+            }
+        }
+        compatible
     }
 
     async fn preview(
@@ -445,6 +489,7 @@ impl Shell {
         if page.index_read.is_some() {
             return;
         }
+        let installed = self.desktop_plugins.archives.records().to_vec();
         let background = cx.background_executor().clone();
         page.index_read = Some(cx.spawn(async move |this, cx| {
             let index = background
@@ -457,7 +502,17 @@ impl Shell {
                         let client = catalog::http_with_network(&network)?;
                         let (url, catalog) =
                             catalog::desktop_index_with_network(&client, &network).await?;
-                        Ok(Arc::new(OfficialIndex { url, catalog }))
+                        let mut index = OfficialIndex {
+                            url,
+                            catalog,
+                            compatible: Default::default(),
+                        };
+                        index.compatible = index
+                            .check_updates(&installed, async |position| {
+                                index.preview(position, &network).await.is_ok()
+                            })
+                            .await;
+                        Ok(Arc::new(index))
                     })
                 })
                 .await;
@@ -1280,6 +1335,11 @@ impl Shell {
         let exact = installed.is_some_and(|record| record.sha256 == entry.sha256);
         let update = installed
             .is_some_and(|record| newer_resource_version(&entry.version, &record.manifest.version));
+        let checked = page
+            .index
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .is_some_and(|index| index.compatible.contains(&position));
         let operation = page.installation(&entry.sha256);
         let progress = operation
             .filter(|job| !exact || job.task.is_some())
@@ -1297,7 +1357,9 @@ impl Shell {
             .filter(|job| job.matches(&entry.sha256));
         let action = (!exact && operation.is_none() && download.is_none()).then(|| {
             let can_open = page.pending.is_none();
-            let label = if update {
+            let label = if update && !checked {
+                self.tr("检查兼容性", "Check compatibility")
+            } else if update {
                 self.tr("更新", "Update")
             } else {
                 self.tr("安装", "Install")
@@ -1305,7 +1367,11 @@ impl Shell {
             self.catalog_action_button(
                 ("preview-official-plugin", position),
                 label,
-                if update { "arrow-up" } else { "download" },
+                if update && checked {
+                    "arrow-up"
+                } else {
+                    "download"
+                },
                 can_open,
             )
             .when(can_open, |button| {
@@ -1389,16 +1455,11 @@ impl Shell {
                     let id =
                         gpui::SharedString::from(format!("plugin-verify-release/{}", entry.name));
                     let label = if update {
-                        self.tr("更新", "Update")
+                        self.tr("检查兼容性", "Check compatibility")
                     } else {
                         self.tr("安装", "Install")
                     };
-                    let button = self.catalog_action_button(
-                        id,
-                        label,
-                        if update { "arrow-up" } else { "download" },
-                        can_open,
-                    );
+                    let button = self.catalog_action_button(id, label, "download", can_open);
                     actions.child(button.when(can_open, |button| {
                         button.on_click(cx.listener(move |shell, _, _, cx| {
                             shell.preview_portal_plugin(entry.clone(), cx);
@@ -1567,6 +1628,10 @@ impl Shell {
             "desktop.setProjectEntries" => (
                 "设置项目菜单中的插件入口",
                 "Set plugin entries in project menus",
+            ),
+            "desktop.capabilities.get" => (
+                "查看本面板获准的动作及会话支持情况",
+                "Inspect this panel’s approved actions and session support",
             ),
             "desktop.tools.list" => (
                 "列出已声明的可用工具和参数结构",
@@ -2883,16 +2948,32 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn official_update_recognizes_installed_legacy_id() {
+    #[tokio::test]
+    async fn official_update_checks_the_archive_before_offering_a_legacy_id_upgrade() {
         let url = reqwest::Url::parse("https://example.test/plugin-index.json").unwrap();
         let record: Record = serde_json::from_value(json!({
             "manifest":{"schemaVersion":1,"id":"pi-rust.review-workbench","version":"1.0.0","name":"Review","engines":{"work":"*"}},
             "source":url.as_str(),"sha256":"a".repeat(64),"enabled":true
         })).unwrap();
-        let index = OfficialIndex { url, catalog: serde_json::from_value(json!({
+        let mut index = OfficialIndex { url, compatible:Default::default(), catalog: serde_json::from_value(json!({
             "schemaVersion":1,"plugins":[{"id":"review-workbench","version":"1.1.0","sha256":"b".repeat(64),"size":512}]
         })).unwrap() };
+        assert!(index.update_for(&record).is_none());
+        let installed = std::slice::from_ref(&record);
+        index.compatible = index.check_updates(installed, |_| async { false }).await;
+        assert!(index.update_for(&record).is_none());
+        index.compatible = index
+            .check_updates(installed, |i| async move { i == 0 })
+            .await;
         assert!(index.update_for(&record).is_some());
+        let mut development = record.clone();
+        development.development = true;
+        assert!(index.update_for(&development).is_none());
+        assert!(
+            index
+                .check_updates(&[development], |_| async { panic!("unexpected download") })
+                .await
+                .is_empty()
+        );
     }
 }

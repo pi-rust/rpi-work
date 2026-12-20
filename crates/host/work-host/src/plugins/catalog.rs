@@ -376,6 +376,44 @@ mod tests {
     }
 
     #[test]
+    fn preview_requires_pinned_identity_host_version_and_compiled_panel_capabilities() {
+        let plugin = include_str!("../../../../../examples/work-plugin-rich-panel/plugin.json");
+        let build = |capability: &str| {
+            let mut component: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../../../examples/work-plugin-rich-panel/panels/component.json"
+            ))
+            .unwrap();
+            component["actions"] =
+                serde_json::json!({"inspect":{"capability":capability,"localOnly":true}});
+            let mut tar = tar::Builder::new(Vec::new());
+            for (path, contents) in [
+                ("plugin.json", plugin),
+                ("panels/component.json", component.to_string().as_str()),
+                ("panels/guide.html", "<p>Test</p>"),
+            ] {
+                let mut header = tar::Header::new_ustar();
+                header.set_mode(0o644);
+                header.set_size(contents.len() as u64);
+                tar.append_data(&mut header, path, contents.as_bytes())
+                    .unwrap();
+            }
+            let bytes = tar.into_inner().unwrap();
+            let manifest: serde_json::Value = serde_json::from_str(plugin).unwrap();
+            let entry:Entry=serde_json::from_value(serde_json::json!({
+                "id":manifest["id"],"version":manifest["version"],"sha256":Archive::digest(&bytes),"size":bytes.len()
+            })).unwrap();
+            (bytes, entry)
+        };
+        let (bytes, mut entry) = build("desktop.capabilities.get");
+        verify_archive(&bytes, &entry, "sample.tar", "0.1.72").unwrap();
+        assert!(verify_archive(&bytes, &entry, "sample.tar", "0.1.0").is_err());
+        entry.sha256 = "0".repeat(64);
+        assert!(verify_archive(&bytes, &entry, "sample.tar", "0.1.72").is_err());
+        let (bytes, entry) = build("desktop.unknownFutureAction");
+        assert!(verify_archive(&bytes, &entry, "sample.tar", "0.1.72").is_err());
+    }
+
+    #[test]
     fn archive_urls_pin_the_release_and_keep_mirror_prefixes() {
         let file = "studio.review-1.2.3+build.tar";
         let prefix = "https://mirror.test/root/releases";

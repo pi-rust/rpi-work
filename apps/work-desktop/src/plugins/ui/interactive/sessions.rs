@@ -224,7 +224,11 @@ impl Handles {
             .handle()
             .map(|handle| self.sessions.get(handle).cloned().ok_or(STALE))
             .transpose()?;
-        if target.is_none() && self.sessions.len() >= LIMIT {
+        let mut directory = None;
+        if target.is_none()
+            && self.sessions.len() >= LIMIT
+            && !matches!(request, Request::Capabilities { .. })
+        {
             return Err("面板会话已达上限。".into());
         }
         let scope = cx
@@ -244,6 +248,19 @@ impl Handles {
                             .is_some_and(|prior| !prior.live(shell, window))
                     {
                         return Err(STALE.into());
+                    }
+                    if matches!(request, Request::Capabilities { .. }) {
+                        let doc = shell.plugin_ui.document_for_mut(token).ok_or(STALE)?;
+                        let slot = doc.slot;
+                        let panel = doc.interactive().ok_or(STALE)?;
+                        directory = Some(
+                            panel
+                                .actions
+                                .iter()
+                                .filter(|(_, action)| super::action_in_slot(slot, action))
+                                .map(|(id, action)| (id.clone(), json!(action)))
+                                .collect::<serde_json::Map<_, _>>(),
+                        );
                     }
                     if let Request::ListTools { names, .. } = &mut request {
                         let panel = shell
@@ -424,7 +441,11 @@ impl Handles {
                 self.sessions.insert(handle.clone(), target);
                 Ok(json!({"handle":handle}))
             }
-            Reply::Value(value) => Ok(value),
+            Reply::Value(value) => match directory {
+                Some(actions) => Ok(json!({"protocol":1,"version":env!("CARGO_PKG_VERSION"),
+                    "actions":actions,"session":value,"limits":{"handles":LIMIT,"subscriptions":LIMIT,"pendingTools":LIMIT}})),
+                None => Ok(value),
+            },
             Reply::ToolStatus => {
                 if let Some(id) = replay {
                     return Ok(json!({"callId":id}));

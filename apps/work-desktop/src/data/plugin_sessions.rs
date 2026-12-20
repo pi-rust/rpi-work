@@ -22,6 +22,8 @@ use work_core::api::{NativeSessionResources, WireEvent};
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum Request {
+    #[serde(rename = "desktop.capabilities.get")]
+    Capabilities { handle: Option<String> },
     #[serde(rename = "desktop.tools.list")]
     ListTools {
         handle: String,
@@ -126,6 +128,7 @@ impl Request {
 
     pub(crate) fn handle(&self) -> Option<&str> {
         match self {
+            Self::Capabilities { handle } => handle.as_deref(),
             Self::CallTool(call) => Some(&call.handle),
             Self::ListTools { handle, .. }
             | Self::CancelTool { handle, .. }
@@ -260,10 +263,22 @@ async fn execute(
             policy: Some(tools),
         }));
     }
+    if matches!(request, Request::Capabilities { handle: None }) {
+        return Ok(Reply::Value(Value::Null));
+    }
     let target = target.ok_or("缺少已授权的会话。")?;
     let id = &target.id;
     let session = summary(client, project, id).await?;
     let value = match request {
+        Request::Capabilities { .. } => {
+            let access = client
+                .session_access(id)
+                .await
+                .map_err(|_| "无法读取会话能力。")?;
+            // Return only named SDK features. Raw commands, paths and node IDs stay private.
+            json!({"send":access.supports_command("prompt"),
+                "stop":access.supports_command("stop_run_if_current")})
+        }
         Request::ListTools { names, .. } => tools::list(client, project, &target, names).await?,
         Request::CallTool(call) => {
             if let Some(policy) = target.policy {
@@ -744,6 +759,14 @@ mod tests {
             if let Ok(expected) = std::env::var("SESSION_RUN_ID_EXPECTED") {
                 assert_eq!(supported, expected == "1");
             }
+            let Reply::Value(features) = call(Request::Capabilities {
+                handle: Some("h".into()),
+            })
+            .await
+            .unwrap() else {
+                panic!()
+            };
+            assert_eq!(features, json!({"send":true,"stop":supported}));
             assert!(call(stop("stale".into())).await.is_err());
             assert_eq!(
                 active_run(&client, &target.id).await.unwrap().as_ref(),

@@ -36,6 +36,17 @@ window.addEventListener('work-ready', async ({detail}) => {
 })
 ```
 
+## 发现当前面板的能力
+
+在本机项目面板声明 `"inspect":{"capability":"desktop.capabilities.get","localOnly":true}` 并单独授权。`work.call('inspect')` 返回 `protocol`、桌面 `version`、当前挂载点允许的本面板 `actions`、`limits` 以及 `session:null`。`actions` 以动作 ID 为键，包含能力名和 `localOnly`。宿主不会列出其他插件的权限、节点地址或原生 RPC 名称。
+
+传入已关联的 `{handle}` 可以读取会话是否支持发送和按 ID 停止。会话支持状态与插件授权需同时满足。目录不保证当前会话空闲，不代表随后调用一定成功。工具名称和参数结构由单独授权的 `desktop.tools.list` 查询。
+
+```js
+const {actions, session} = await work.call('inspect', {handle});
+const canStop = session.stop && actions.stop?.capability === 'desktop.sessions.stop';
+```
+
 ## 项目面板 API
 
 下表每项都需要单独声明 `localOnly:true` 并在安装时授权。仅支持绑定当前本机项目的 `scope:"project"` 面板。宿主选择项目、工作目录和节点。请求不接受项目 ID、会话 ID、绝对路径或额外字段。归档变更、授权撤销或切换项目后旧面板无法继续获取结果。请求参数的 JSON 编码最多 16 KiB，响应最多 64 KiB，超限会报错。

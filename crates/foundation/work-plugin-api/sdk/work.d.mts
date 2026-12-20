@@ -35,7 +35,12 @@ export type ToolInvocation = SessionHandle & {
 export type ToolStatus = {state:'notFound'} | {state:'pending',callId:string} |
   {state:'completed'|'failed'|'unknown'|'cancelled',callId:string,result:ToolResult};
 export type ToolLookup = SessionHandle & ({callId:string,requestId?:never}|{requestId:string,callId?:never});
+export type PanelCapabilities = {
+  protocol:1,version:string,actions:Record<string,{capability:string,localOnly?:boolean}>,
+  session:null|{send:boolean,stop:boolean},limits:{handles:number,subscriptions:number,pendingTools:number}
+};
 export type ProjectOperations = {
+  'desktop.capabilities.get': [Partial<SessionHandle>,PanelCapabilities];
   'desktop.tools.list': [SessionHandle,ToolCatalog];
   'desktop.tools.call': [ToolInvocation,{callId:string}];
   'desktop.tools.status': [ToolLookup,ToolStatus];
