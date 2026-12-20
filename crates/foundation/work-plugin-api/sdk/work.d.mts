@@ -12,6 +12,9 @@ declare global {interface WindowEventMap {'work-ready':CustomEvent<PanelClient>}
 
 export type TextPage = {content:string, sha256:string, nextOffset:number|null};
 export type Model = {provider:string, id:string};
+export type JobTask = {kind:'suite',suite:'git'|'cargo'|'npm'|'python'}|{kind:'worker',input:unknown};
+export type JobReceipt = {id:string,requestId:string,status:'running'|'interrupted'|'cancelled'|'completed'|'failed'|'timeout',attempt:number};
+export type StateValue = {revision:number,found:boolean,value:unknown};
 export type TaskState = {status:'idle'} | {status:'running'|'interrupted', id:string} |
   {status:'passed'|'failed'|'timeout'|'error', id:string, code:number|null, log:string};
 export type SessionMetadata = {title:string|null,activity:SessionState['activity'],updatedAt:number,archived:boolean,pendingResume:boolean};
@@ -147,6 +150,16 @@ export type ProjectOperations = {
   'desktop.tools.call': [ToolInvocation,{callId:string}];
   'desktop.tools.status': [ToolLookup,ToolStatus];
   'desktop.tools.cancel': [SessionHandle & {callId:string},{requested:boolean}];
+  'desktop.state.get': [{key:string},StateValue];
+  'desktop.state.set': [{revision:number,key:string,value:unknown},{revision:number}];
+  'desktop.state.transaction': [{revision:number,values:Record<string,unknown>,remove?:string[]},{revision:number}];
+  'desktop.checkpoints.save': [{revision:number,key:string,value:unknown},{revision:number}];
+  'desktop.checkpoints.restore': [{key:string},StateValue];
+  'desktop.jobs.create': [{requestId:string,task:JobTask},JobReceipt];
+  'desktop.jobs.get': [{id:string},JobReceipt & {task:JobTask,checkpoint:unknown,result:unknown}];
+  'desktop.jobs.list': [NoArgs,{jobs:JobReceipt[]}];
+  'desktop.jobs.cancel': [{id:string},{requested:boolean}];
+  'desktop.jobs.resume': [{id:string,attempt:number,task:JobTask},JobReceipt];
   'desktop.workspaces.create': [{base?:string},{workspace:string,base:string,branch:string}];
   'desktop.workspaces.list': [NoArgs,{workspaces:{workspace:string,present:boolean}[]}];
   'desktop.workspaces.inspect': [{workspace:string},{base:string,head:string,projectHead:string,clean:boolean,bound:boolean,canFastForward:boolean}];

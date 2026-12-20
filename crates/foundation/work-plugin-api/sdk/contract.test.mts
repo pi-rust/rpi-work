@@ -4,6 +4,7 @@ import {newRequestId} from './work.mjs';
 
 export async function usePanel(client: PanelClient) {
   const panel = client as ProjectClient<{
+    job:'desktop.jobs.create', resumeJob:'desktop.jobs.resume', state:'desktop.state.get', setState:'desktop.state.set',
     make:'desktop.workspaces.create', bindTree:'desktop.workspaces.session', applyTree:'desktop.workspaces.apply',
     directory:'desktop.sessions.list', attach:'desktop.sessions.attach', acquire:'desktop.sessions.acquire',
     runtime:'desktop.runtime.status', message:'desktop.runtime.message',
@@ -24,6 +25,13 @@ export async function usePanel(client: PanelClient) {
   await panel.call('applyTree',{workspace,patch:'arbitrary'});
   const handle = 'fixture';
   const requestId = newRequestId();
+  const task = {kind:'worker' as const,input:[1,2,3]};
+  const job = await panel.call('job',{requestId,task});
+  if (job.status === 'interrupted') await panel.call('resumeJob',{id:job.id,attempt:job.attempt,task});
+  const {revision} = await panel.call('state',{key:'last'});
+  await panel.call('setState',{key:'last',value:job.id,revision});
+  // @ts-expect-error Writes require the version observed by the caller.
+  await panel.call('setState',{key:'last',value:job.id});
   const capabilities = await panel.call('inspect',{handle});
   const catalog = await panel.call('tools',{handle});
   if (!catalog.supported) return;

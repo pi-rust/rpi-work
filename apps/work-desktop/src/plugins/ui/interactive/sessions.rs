@@ -9,6 +9,7 @@ use crate::data::{
     plugin_sessions::{
         Reply, Request, Target, Topic,
         control::{Lease, Permit},
+        persistent::Access,
         workspaces::Operation as Workspace,
     },
 };
@@ -506,12 +507,22 @@ impl Handles {
         };
         let job = cx
             .update(|window, cx| {
-                shell.update(cx, |shell, _| {
+                shell.update(cx, |shell, cx| {
                     scope.live(shell, window).then(|| {
                         scope.node.panel_session(
                             scope.owner.project.clone(),
                             scope.owner.root.clone(),
-                            scope.owner.digest.clone(),
+                            Access {
+                                revision: scope.owner.revision,
+                                plugin: scope.owner.plugin.clone(),
+                                digest: scope.owner.digest.clone(),
+                                root: scope.owner.root.clone(),
+                                project: scope.owner.project.clone(),
+                                capability: capability.into(),
+                                worker: cx
+                                    .try_global::<crate::PluginWorkers>()
+                                    .map(|workers| workers.0.client.clone()),
+                            },
                             target,
                             request,
                             admit_write,

@@ -2,6 +2,7 @@
 //! conversation IDs and resource configuration are never accepted from a panel.
 pub(crate) mod catalog;
 pub(crate) mod control;
+pub(crate) mod persistent;
 pub(crate) mod tools;
 pub(crate) mod workspaces;
 use super::{
@@ -25,6 +26,8 @@ use work_core::api::{NativeSessionResources, WireEvent};
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum Request {
+    #[serde(skip)]
+    Persistent(persistent::Op),
     #[serde(skip)]
     Workspace(workspaces::Operation),
     #[serde(rename = "desktop.capabilities.get")]
@@ -134,6 +137,12 @@ impl Request {
         let invalid = "会话操作参数无效。";
         if !arguments.is_object() {
             return Err(invalid.into());
+        }
+        if ["desktop.jobs.", "desktop.state.", "desktop.checkpoints."]
+            .iter()
+            .any(|prefix| capability.starts_with(prefix))
+        {
+            return persistent::Op::parse(capability, arguments).map(Self::Persistent);
         }
         if capability.starts_with("desktop.workspaces.") {
             return workspaces::Operation::parse(capability, arguments).map(Self::Workspace);
@@ -257,6 +266,7 @@ impl Request {
 
     pub(crate) fn review(&self, action: &str) -> Option<String> {
         Some(match self {
+            Self::Persistent(op) => return op.review(),
             Self::Workspace(op) => return op.review(),
             Self::CallTool(call) => format!(
                 "执行本机会话工具 {action}，结果将返回插件。工具可能读写文件、联网或启动程序。请核对完整参数。\n\n{}",
@@ -541,7 +551,8 @@ async fn execute(
             json!({"archived":true})
         }
         Request::Acquire { .. } => Value::Null,
-        Request::Workspace(_)
+        Request::Persistent(_)
+        | Request::Workspace(_)
         | Request::List { .. }
         | Request::ReleaseControl { .. }
         | Request::Resume { .. } => {
@@ -750,7 +761,7 @@ impl Node {
         &self,
         project: String,
         root: String,
-        digest: String,
+        access: persistent::Access,
         target: Option<Target>,
         request: Request,
         admit_write: impl Fn() -> F + Send + 'static,
@@ -759,6 +770,12 @@ impl Node {
         self.runtime.spawn(async move {
             tokio::time::timeout(Duration::from_secs(90), async {
                 verify_project(&client, &project, &root).await?;
+                if let Request::Persistent(op) = request {
+                    admit_write().await?;
+                    return tokio::task::spawn_blocking(move || op.run(access).map(Reply::Value))
+                        .await
+                        .map_err(|_| "持久操作中断。")?;
+                }
                 if matches!(request, Request::Workspace(_))
                     || target.as_ref().is_some_and(|t| t.workspace.is_some())
                 {
@@ -766,7 +783,7 @@ impl Node {
                         &client,
                         &project,
                         &root,
-                        &digest,
+                        &access.digest,
                         target,
                         request,
                         admit_write,

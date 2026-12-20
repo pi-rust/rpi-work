@@ -5,6 +5,7 @@ type WorkerSignature = {output?:WorkerKind} & ({input?:WorkerKind,fields?:never}
 interface WorkBackground {
   readonly id: string;
   on(event: 'activate'|'deactivate'|'dispose', handler: () => void): void;
+  on(event:'job', handler:(step:{id:string,attempt:number,step:number,input:WorkerJson,checkpoint:WorkerJson})=>{result:WorkerJson}|{checkpoint:WorkerJson}):void;
   on(event: 'message', handler: (input:WorkerJson) => WorkerJson): void;
   log(message:string): void;
   after(ms:number, handler:()=>void): number;

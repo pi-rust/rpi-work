@@ -6,7 +6,7 @@ use std::process::Stdio;
 use std::{path::Path, time::Duration};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Suite {
     Git,
@@ -53,6 +53,15 @@ async fn drain(mut reader: impl AsyncRead + Unpin) -> String {
 }
 pub(crate) type Outcome = (&'static str, Option<i32>, String);
 pub(crate) async fn run(root: &Path, suite: Suite, deadline: Duration) -> Result<Outcome, String> {
+    run_until(root, suite, deadline, std::future::pending()).await
+}
+
+pub(crate) async fn run_until(
+    root: &Path,
+    suite: Suite,
+    deadline: Duration,
+    cancel: impl Future<Output = ()>,
+) -> Result<Outcome, String> {
     let manifest = match suite {
         Suite::Npm => Some("package.json"),
         Suite::Cargo => Some("Cargo.toml"),
@@ -116,7 +125,11 @@ pub(crate) async fn run(root: &Path, suite: Suite, deadline: Duration) -> Result
         .map_err(|e| format!("无法启动 {program}，请检查桌面环境的 PATH。{e}"))?;
     let mut stdout = tokio::spawn(drain(child.stdout.take().unwrap()));
     let mut stderr = tokio::spawn(drain(child.stderr.take().unwrap()));
-    let result = tokio::time::timeout(deadline, child.wait()).await;
+    let mut cancelled = false;
+    let result = tokio::select! {
+        value=tokio::time::timeout(deadline,child.wait())=>value,
+        ()=cancel=>{cancelled=true; Ok(Err(std::io::Error::other("cancelled")))}
+    };
     let (status, code) = match result {
         Ok(Ok(exit)) => (
             if exit.success() { "passed" } else { "failed" },
@@ -131,7 +144,16 @@ pub(crate) async fn run(root: &Path, suite: Suite, deadline: Duration) -> Result
                 }
             }
             let _ = child.kill().await;
-            (if other.is_err() { "timeout" } else { "error" }, None)
+            (
+                if cancelled {
+                    "cancelled"
+                } else if other.is_err() {
+                    "timeout"
+                } else {
+                    "error"
+                },
+                None,
+            )
         }
     };
     let logs = tokio::time::timeout(Duration::from_secs(2), async {

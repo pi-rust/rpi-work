@@ -52,3 +52,34 @@
 | `desktop.runtime.message` | `{input}` | `input` 最多 16 KiB，返回脚本处理结果 |
 
 脚本进程隔离和 QuickJS 资源限制只适用于这里的后台运行时。它们不会限制已有原生扩展的系统访问权限。
+
+## 持久任务
+
+面板申请 `desktop.jobs.create` 后，可请求执行固定的项目测试套件或后台脚本。运行前宿主逐次展示输入和执行范围。`worker` 任务另需该归档的 `background.run`。脚本每步返回 `{checkpoint}` 或 `{result}` 之一。宿主将检查点写入磁盘，再开始下一步。每次恢复的 `step` 从 0 开始，`attempt` 递增，`id` 保持不变。
+
+```js
+work.on('job', ({input, checkpoint}) => {
+  const index = checkpoint?.index ?? 0
+  const sum = checkpoint?.sum ?? 0
+  if (index >= input.length) return {result: sum}
+  return {checkpoint: {index: index + 1, sum: sum + input[index]}}
+})
+```
+
+每个任务一次最多执行 256 步或约 180 秒。输入最多 8192 字节，单步结果和检查点最多 12 KiB。取消会在步骤间生效。固定测试套件接受 `git`、`cargo`、`npm`、`python`，恢复时会从头执行命令。程序退出后没有执行锁的运行中任务会被识别为中断，用户需确认才能继续。已有副作用与检查点写入之间可能发生中断，请为外部操作实现幂等处理。
+
+| 独立面板授权 | 参数 | 返回值 |
+|---|---|---|
+| `desktop.jobs.create` | `{requestId,task}`，`requestId` 使用 `newRequestId()`，`task` 为 `{kind:'worker',input}` 或 `{kind:'suite',suite}` | `{id,requestId,status,attempt}`。同键同参数返回原回执，同键不同参数拒绝 |
+| `desktop.jobs.list` | `{}` | `{jobs}`，每项为任务回执 |
+| `desktop.jobs.get` | `{id}` | 回执以及 `task`、`checkpoint`、`result` |
+| `desktop.jobs.cancel` | `{id}` | `{requested}`，用 `get` 核对最终状态 |
+| `desktop.jobs.resume` | `{id,attempt,task}` | 仅接受最后一次尝试和原始任务定义，允许继续 `interrupted`、`failed`、`cancelled`、`timeout` 任务 |
+
+任务与下列状态能力均需 `localOnly:true` 和本机项目面板。按项目、项目根路径、归档摘要隔离。每个范围最多保存 128 条任务记录，同时运行一个任务。达到上限时拒绝新任务，避免遗忘请求标识后重复执行。任务输入、结果和状态以 JSON 保存，不能用于保存密钥。撤权阻止后续调度与结果交付。仅有 `desktop.tasks.run` 的旧插件不会获得这些权限。
+
+## 状态和显式检查点
+
+`desktop.state.get` 和 `desktop.checkpoints.restore` 均接收 `{key}`，返回 `{revision,found,value}`。两个键空间独立，共享一个从 0 开始的版本号。`desktop.state.set` 和 `desktop.checkpoints.save` 均接收 `{revision,key,value}`。`desktop.state.transaction` 接收 `{revision,values,remove?}`，原子写入或删除最多 32 项。写入成功后返回新的 `{revision}`。发生并发冲突时，先读取最新值再决定如何合并。每个键空间最多 256 项，单次请求最多 16 KiB，含任务在内的状态文件最多 4 MiB。
+
+在仓库根目录使用 `python3 tests/e2e/plugin-jobs.py <CLI路径> <桌面可执行文件> <桌面测试可执行文件>` 可在隔离配置中验证三个进程生命周期中的中断识别、检查点恢复、取消和请求去重。

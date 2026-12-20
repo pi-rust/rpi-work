@@ -11,6 +11,7 @@ pub enum Command {
     Status,
     Logs,
     Message(Value),
+    Job(Value),
 }
 impl Command {
     pub fn from_panel(capability: &str, args: Value) -> Result<Self, String> {
@@ -89,6 +90,10 @@ impl Supervisor {
             std::env::current_exe().map_err(|e| e.to_string())?,
             version,
         )
+    }
+    #[cfg(feature = "test-fixtures")]
+    pub fn start_fixture(exe: PathBuf, version: &str) -> Result<Self, String> {
+        Self::start_at(settings_directory()?, exe, version)
     }
     fn start_at(directory: PathBuf, exe: PathBuf, version: &str) -> Result<Self, String> {
         let mut manager = Manager {
@@ -270,6 +275,12 @@ impl Manager {
             }
             Action::Tick => {
                 self.dispatch(id, json!({"kind":"tick"})).await?;
+            }
+            Action::User(Command::Job(input)) => {
+                self.activate(id).await?;
+                value = self
+                    .dispatch(id, json!({"kind":"job","input":input}))
+                    .await?;
             }
             Action::User(Command::Message(input)) => {
                 self.activate(id).await?;

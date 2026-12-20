@@ -1699,6 +1699,30 @@ impl Shell {
             "desktop.tools.cancel" => {
                 ("取消本面板发起的工具调用", "Cancel this panel’s tool calls")
             }
+            "desktop.state.get" => ("读取本项目的插件状态", "Read plugin state for this project"),
+            "desktop.state.set" => ("写入本项目的插件状态", "Save plugin state for this project"),
+            "desktop.state.transaction" => {
+                ("批量更新或删除插件状态", "Atomically change plugin state")
+            }
+            "desktop.checkpoints.save" => ("保存本项目的插件检查点", "Save project checkpoints"),
+            "desktop.checkpoints.restore" => ("读取本项目的插件检查点", "Read project checkpoints"),
+            "desktop.jobs.create" => (
+                "确认后启动持久任务",
+                "Start a persistent job after confirmation",
+            ),
+            "desktop.jobs.list" => ("列出本项目的插件任务", "List this plugin’s project jobs"),
+            "desktop.jobs.get" => (
+                "读取本插件的任务输入、结果和检查点",
+                "Read job inputs, results and checkpoints",
+            ),
+            "desktop.jobs.cancel" => (
+                "确认后取消本插件的持久任务",
+                "Cancel a persistent job after confirmation",
+            ),
+            "desktop.jobs.resume" => (
+                "确认后从检查点继续或重跑任务",
+                "Resume a worker or rerun a command after confirmation",
+            ),
             "desktop.workspaces.create" => (
                 "确认后创建 Git 工作树",
                 "Create a Git worktree with confirmation",

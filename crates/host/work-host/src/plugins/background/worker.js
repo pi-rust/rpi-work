@@ -20,7 +20,7 @@
   const work = Object.freeze({
     id,
     on(event, handler) {
-      if (!['activate', 'deactivate', 'dispose', 'message'].includes(event)) throw new Error('Unknown lifecycle event')
+      if (!['activate', 'deactivate', 'dispose', 'message', 'job'].includes(event)) throw new Error('Unknown lifecycle event')
       handlers.set(event, check(handler))
     },
     log(message) { send('log', {message: String(message)}) },

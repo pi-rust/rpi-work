@@ -119,6 +119,9 @@ work-plugin-api = { path = "../../crates/foundation/work-plugin-api" }
 work-update = { path = "../../crates/update/work-update" }
 work-viewmodel = { path = "../../crates/client/work-viewmodel" }
 
+[dev-dependencies]
+work-host = { path = "../../crates/host/work-host", features = ["test-fixtures"] }
+
 [build-dependencies]
 cc = "1"
 embed-resource = "3"
