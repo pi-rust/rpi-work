@@ -4,6 +4,7 @@ import {newRequestId} from './work.mjs';
 
 export async function usePanel(client: PanelClient) {
   const panel = client as ProjectClient<{
+    make:'desktop.workspaces.create', bindTree:'desktop.workspaces.session', applyTree:'desktop.workspaces.apply',
     directory:'desktop.sessions.list', attach:'desktop.sessions.attach', acquire:'desktop.sessions.acquire',
     runtime:'desktop.runtime.status', message:'desktop.runtime.message',
     tools:'desktop.tools.list', read:'desktop.tools.call', receipt:'desktop.tools.status',
@@ -17,6 +18,10 @@ export async function usePanel(client: PanelClient) {
   await panel.call('acquire',{...selected,seconds:30});
   // @ts-expect-error Attachment accepts only panel-issued references.
   await panel.call('attach',{sessionId:'unbound'});
+  const {workspace} = await panel.call('make',{});
+  await panel.call('bindTree',{workspace,tools:'read'});
+  // @ts-expect-error Application requires the reviewed digest and expected project head.
+  await panel.call('applyTree',{workspace,patch:'arbitrary'});
   const handle = 'fixture';
   const requestId = newRequestId();
   const capabilities = await panel.call('inspect',{handle});

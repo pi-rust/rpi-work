@@ -147,6 +147,14 @@ export type ProjectOperations = {
   'desktop.tools.call': [ToolInvocation,{callId:string}];
   'desktop.tools.status': [ToolLookup,ToolStatus];
   'desktop.tools.cancel': [SessionHandle & {callId:string},{requested:boolean}];
+  'desktop.workspaces.create': [{base?:string},{workspace:string,base:string,branch:string}];
+  'desktop.workspaces.list': [NoArgs,{workspaces:{workspace:string,present:boolean}[]}];
+  'desktop.workspaces.inspect': [{workspace:string},{base:string,head:string,projectHead:string,clean:boolean,bound:boolean,canFastForward:boolean}];
+  'desktop.workspaces.diff': [{workspace:string,offset?:number},TextPage & {projectHead:string}];
+  'desktop.workspaces.apply': [{workspace:string,expectedHead:string,sha256:string},{applied:true,sha256:string}];
+  'desktop.workspaces.merge': [{workspace:string,expectedHead:string,commit:string},{merged:true,head:string}];
+  'desktop.workspaces.session': [{workspace:string,tools:'none'|'read'|'edit'},SessionHandle];
+  'desktop.workspaces.remove': [{workspace:string},{removed:true,branch:string}];
   'desktop.sessions.list': [{offset?:number},{sessions:(SessionMetadata & {reference:string})[],nextOffset:number|null}];
   'desktop.sessions.get': [SessionHandle,SessionMetadata];
   'desktop.sessions.attach': [{reference:string},SessionHandle];

@@ -3,6 +3,7 @@
 pub(crate) mod catalog;
 pub(crate) mod control;
 pub(crate) mod tools;
+pub(crate) mod workspaces;
 use super::{
     Node, SessionSummary,
     plugin_project::verify_project,
@@ -24,6 +25,8 @@ use work_core::api::{NativeSessionResources, WireEvent};
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum Request {
+    #[serde(skip)]
+    Workspace(workspaces::Operation),
     #[serde(rename = "desktop.capabilities.get")]
     Capabilities { handle: Option<String> },
     #[serde(rename = "desktop.tools.list")]
@@ -131,6 +134,9 @@ impl Request {
         let invalid = "会话操作参数无效。";
         if !arguments.is_object() {
             return Err(invalid.into());
+        }
+        if capability.starts_with("desktop.workspaces.") {
+            return workspaces::Operation::parse(capability, arguments).map(Self::Workspace);
         }
         let request: Self =
             serde_json::from_value(json!({"capability": capability, "arguments": arguments}))
@@ -251,6 +257,7 @@ impl Request {
 
     pub(crate) fn review(&self, action: &str) -> Option<String> {
         Some(match self {
+            Self::Workspace(op) => return op.review(),
             Self::CallTool(call) => format!(
                 "执行本机会话工具 {action}，结果将返回插件。工具可能读写文件、联网或启动程序。请核对完整参数。\n\n{}",
                 json!(call.arguments)
@@ -309,6 +316,7 @@ fn valid_id(id: &str) -> bool {
 pub(crate) struct Target {
     pub id: String,
     pub policy: Option<Policy>,
+    pub workspace: Option<workspaces::Binding>,
 }
 
 pub(crate) enum Reply {
@@ -404,6 +412,7 @@ async fn execute(
         return Ok(Reply::Bound(Target {
             id,
             policy: Some(tools),
+            workspace: None,
         }));
     }
     if matches!(request, Request::Capabilities { handle: None }) {
@@ -483,6 +492,7 @@ async fn execute(
             return Ok(Reply::Bound(Target {
                 id: branch.session_id,
                 policy: target.policy,
+                workspace: target.workspace,
             }));
         }
         Request::Configure { model, .. } => {
@@ -531,7 +541,10 @@ async fn execute(
             json!({"archived":true})
         }
         Request::Acquire { .. } => Value::Null,
-        Request::List { .. } | Request::ReleaseControl { .. } | Request::Resume { .. } => {
+        Request::Workspace(_)
+        | Request::List { .. }
+        | Request::ReleaseControl { .. }
+        | Request::Resume { .. } => {
             return Err("无效会话管理请求。".into());
         }
         Request::Observe { .. } => {
@@ -733,19 +746,34 @@ impl Topic {
 }
 
 impl Node {
-    pub(crate) fn panel_session(
+    pub(crate) fn panel_session<F: Future<Output = Result<(), String>> + Send + 'static>(
         &self,
         project: String,
         root: String,
+        digest: String,
         target: Option<Target>,
         request: Request,
-        admit_write: impl Future<Output = Result<(), String>> + Send + 'static,
+        admit_write: impl Fn() -> F + Send + 'static,
     ) -> JoinHandle<Result<Reply, String>> {
         let client = self.client.clone();
         self.runtime.spawn(async move {
             tokio::time::timeout(Duration::from_secs(90), async {
                 verify_project(&client, &project, &root).await?;
-                execute(&client, &project, target, request, admit_write).await
+                if matches!(request, Request::Workspace(_))
+                    || target.as_ref().is_some_and(|t| t.workspace.is_some())
+                {
+                    return workspaces::dispatch(
+                        &client,
+                        &project,
+                        &root,
+                        &digest,
+                        target,
+                        request,
+                        admit_write,
+                    )
+                    .await;
+                }
+                execute(&client, &project, target, request, admit_write()).await
             })
             .await
             .map_err(|_| "会话操作超时，请先核对结果。")?
@@ -1492,6 +1520,7 @@ mod tests {
                 panic!()
             };
             assert_eq!(restored.id, target.id);
+            workspaces::tests::live(&client, &project, &root).await;
             assert!(!client.get_session(&target.id).await.unwrap().archived);
         });
     }

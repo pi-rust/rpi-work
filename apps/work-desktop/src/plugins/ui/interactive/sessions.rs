@@ -9,6 +9,7 @@ use crate::data::{
     plugin_sessions::{
         Reply, Request, Target, Topic,
         control::{Lease, Permit},
+        workspaces::Operation as Workspace,
     },
 };
 use gpui::{AsyncWindowContext, PromptButton, PromptLevel, Task, WeakEntity, Window};
@@ -274,6 +275,7 @@ impl Handles {
             && matches!(
                 request,
                 Request::Create { .. }
+                    | Request::Workspace(Workspace::Session { .. })
                     | Request::Open {}
                     | Request::Resume { .. }
                     | Request::Attach { .. }
@@ -341,6 +343,7 @@ impl Handles {
                         target = Some(Target {
                             id: item.id.clone(),
                             policy: None,
+                            workspace: None,
                         });
                     }
                     Ok(scope)
@@ -434,9 +437,14 @@ impl Handles {
             None
         };
         if let Some(review) = request.review(action) {
-            let id = target
-                .as_ref()
-                .map_or("新会话", |target| target.id.as_str());
+            let id = target.as_ref().map_or(
+                if matches!(request, Request::Workspace(_) | Request::List { .. }) {
+                    "项目操作"
+                } else {
+                    "新会话"
+                },
+                |target| target.id.as_str(),
+            );
             let detail = format!(
                 "插件 {}\n项目 {}\n会话 {id}\n\n{review}",
                 scope.owner.plugin, scope.owner.root
@@ -455,6 +463,7 @@ impl Handles {
         let created = matches!(
             request,
             Request::Create { .. }
+                | Request::Workspace(Workspace::Session { .. })
                 | Request::Fork { .. }
                 | Request::Resume { .. }
                 | Request::Archive { .. }
@@ -467,22 +476,33 @@ impl Handles {
         let changed = scope.changed.clone();
         let action = capability.to_owned();
         let permission = permit.clone();
-        let admit_write = async move {
-            if let Some(permit) = permission.as_ref() {
-                permit.check()?;
+        let admit_write = move || {
+            let permission = permission.clone();
+            let changed = changed.clone();
+            let owner = owner.clone();
+            let action = action.clone();
+            async move {
+                if let Some(permit) = permission.as_ref() {
+                    permit.check()?;
+                }
+                let _guard = tokio::task::spawn_blocking(move || {
+                    Store::admit_inspector_call(
+                        owner.revision,
+                        &owner.plugin,
+                        &owner.digest,
+                        &action,
+                    )
+                })
+                .await
+                .map_err(|_| STALE)??;
+                if !matches!(changed.has_changed(), Ok(false)) {
+                    return Err(STALE.into());
+                }
+                if let Some(permit) = permission.as_ref() {
+                    permit.check()?;
+                }
+                Ok(())
             }
-            let _guard = tokio::task::spawn_blocking(move || {
-                Store::admit_inspector_call(owner.revision, &owner.plugin, &owner.digest, &action)
-            })
-            .await
-            .map_err(|_| STALE)??;
-            if !matches!(changed.has_changed(), Ok(false)) {
-                return Err(STALE.into());
-            }
-            if let Some(permit) = permission.as_ref() {
-                permit.check()?;
-            }
-            Ok(())
         };
         let job = cx
             .update(|window, cx| {
@@ -491,6 +511,7 @@ impl Handles {
                         scope.node.panel_session(
                             scope.owner.project.clone(),
                             scope.owner.root.clone(),
+                            scope.owner.digest.clone(),
                             target,
                             request,
                             admit_write,
@@ -653,6 +674,7 @@ mod tests {
                 Target {
                     id: key.into(),
                     policy: None,
+                    workspace: None,
                 },
             );
             panel.subscriptions.insert(
@@ -692,6 +714,7 @@ mod tests {
             Target {
                 id: "s".into(),
                 policy: None,
+                workspace: None,
             },
         );
         panel

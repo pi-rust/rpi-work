@@ -40,6 +40,7 @@ pub(super) async fn list(
             target: Target {
                 id: row.session_id,
                 policy: None,
+                workspace: None,
             },
         })
         .collect();

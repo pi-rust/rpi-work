@@ -30,7 +30,7 @@ fn decode<T: DeserializeOwned>(args: Value) -> Result<T, String> {
     serde_json::from_value(args).map_err(|_| "Invalid project arguments".into())
 }
 
-fn visible(path: &str) -> bool {
+pub(super) fn visible(path: &str) -> bool {
     path.len() <= 4096
         && !path.contains(['\\', ':'])
         && !path.contains(char::is_control)

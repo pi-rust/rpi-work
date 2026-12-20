@@ -278,3 +278,32 @@ remove();
 `resources.register({protocol,open})` 注册唯一提供方。`open(address,{signal})` 返回异步迭代器，产出 `{ok:true,value}` 或 `{ok:false,failure}`。资源地址使用 `workrpi-resource://<协议名>/<路径>`。例如 `workrpi-resource://note/item` 由 `note` 提供方处理。其他地址方案返回 `none`。地址是面板内的键，不触发网络请求。
 
 `resources.source(address)` 返回稳定的读取对象。`getSnapshot()` 只读取，`subscribe(listener)` 开始持有并返回释放函数。`resources.pin(address,signal)` 持有到信号中止。相同地址共享一条流，最后一个持有者释放时中止读取并清空值。状态有 `none`、`loading`、`live`、`failed`。失败时保留上次成功值。提供方撤销时回到 `none`，旧流迟到的帧会被丢弃。重新注册后有持有者的地址会自动重开。提供方应响应中止信号。每个不同地址的记录保留到作用域树被回收，避免用无限增长的序号作地址。
+
+## 本机 Git 工作树
+
+以下每项均需独立授权、项目面板和 `localOnly:true`。宿主验证本地项目根目录、归档摘要、Git 共同目录、基准提交和分支。每个归档在每个项目最多 16 个持久工作树。目录位于仓库旁的 `workrpi-<UUID>`，分支为 `workrpi/<UUID>`。更新插件后新归档不能接管旧工作树。用户仍可用 Git 管理保留的分支和目录。请只对信任的 Git 仓库启用这些能力。
+
+| 能力 | 输入 | 返回与限制 |
+|---|---|---|
+| `desktop.workspaces.create` | `{base?}` | 确认后从完整提交 ID 或当前 HEAD 创建，返回 `{workspace,base,branch}` |
+| `desktop.workspaces.list` | `{}` | 返回本归档在当前项目的 `{workspaces:[{workspace,present}]}` |
+| `desktop.workspaces.inspect` | `{workspace}` | 返回 `{base,head,projectHead,clean,bound,canFastForward}`，快进关系不保证工作区干净 |
+| `desktop.workspaces.diff` | `{workspace,offset?}` | 确认后对比基准提交和当前文件，包含未忽略的新文件。临时索引保留原暂存区，涉及受限路径时拒绝。返回 `{content,nextOffset,sha256,projectHead}`，每页最多 8192 字节，完整差异最多 1 MiB |
+| `desktop.workspaces.session` | `{workspace,tools}` | 确认后在该工作树注册本机项目并创建受限会话，`tools` 为 `none`、`read` 或 `edit`，返回 `{handle}`。后续 `desktop.sessions.*` 仍需各自的授权，宿主重新校验工作树和会话归属 |
+| `desktop.workspaces.apply` | `{workspace,expectedHead,sha256}` | 确认后校验项目提交、干净状态和完整差异摘要，先运行 `git apply --check --index`。成功返回 `{applied:true,sha256}`，保留未提交的项目修改 |
+| `desktop.workspaces.merge` | `{workspace,expectedHead,commit}` | `commit` 对应工作树当前提交。用户确认后只在两端干净且可以快进时合并，返回 `{merged:true,head}`。分叉时由用户处理冲突 |
+| `desktop.workspaces.remove` | `{workspace}` | 确认后移除干净目录或回收已不存在的目录记录，返回 `{removed:true,branch}`。拒绝未归档的关联会话、未提交修改、未跟踪或忽略的文件。保留分支、提交和用户历史 |
+
+例如，面板可声明动作 `make`、`bindTree`、`inspectTree`、`diffTree` 和 `applyTree`，分别绑定创建、关联会话、检查、差异和应用能力。
+
+```js
+const {workspace} = await panel.call('make', {})
+const {handle} = await panel.call('bindTree', {workspace, tools:'edit'})
+// 通过已授权的会话动作进行修改，等待执行结束后再读取差异。
+const {projectHead} = await panel.call('inspectTree', {workspace})
+const page = await panel.call('diffTree', {workspace})
+// 展示完整差异，分页时核对所有页的 sha256 和 projectHead。
+if (page.content && page.nextOffset === null && page.projectHead === projectHead && await review(page.content)) {
+  await panel.call('applyTree', {workspace, expectedHead:projectHead, sha256:page.sha256})
+}
+```

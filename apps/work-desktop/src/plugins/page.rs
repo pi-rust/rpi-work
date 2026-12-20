@@ -1699,6 +1699,35 @@ impl Shell {
             "desktop.tools.cancel" => {
                 ("取消本面板发起的工具调用", "Cancel this panel’s tool calls")
             }
+            "desktop.workspaces.create" => (
+                "确认后创建 Git 工作树",
+                "Create a Git worktree with confirmation",
+            ),
+            "desktop.workspaces.list" => (
+                "查看插件在本项目创建的工作树",
+                "List this plugin’s project worktrees",
+            ),
+            "desktop.workspaces.inspect" => ("读取工作树状态", "Read worktree status"),
+            "desktop.workspaces.diff" => (
+                "确认后读取工作树差异",
+                "Read worktree changes with confirmation",
+            ),
+            "desktop.workspaces.apply" => (
+                "确认后应用工作树差异",
+                "Apply worktree changes with confirmation",
+            ),
+            "desktop.workspaces.merge" => (
+                "确认后快进合并工作树提交",
+                "Fast-forward to a worktree commit with confirmation",
+            ),
+            "desktop.workspaces.remove" => (
+                "确认后移除干净的工作树",
+                "Remove a clean worktree with confirmation",
+            ),
+            "desktop.workspaces.session" => (
+                "确认后注册工作树项目并创建受限会话",
+                "Register a worktree project and create a restricted session with confirmation",
+            ),
             "desktop.sessions.list" => (
                 "查看当前项目的会话目录",
                 "List sessions in the current project",
