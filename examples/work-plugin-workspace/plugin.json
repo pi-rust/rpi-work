@@ -1,0 +1,20 @@
+{
+  "schemaVersion":2,"id":"example.workspace","name":"Workspace Notes","version":"1.0.0",
+  "engines":{"work":">=0.1.72, <0.2.0"},
+  "configuration":{"label":{"type":"text","label":"项目别名","maxBytes":64,"default":"项目笔记"}},
+  "contributions":[
+    {"type":"ui","slot":"workspace.center.tabs","id":"notes","title":"项目笔记","scope":"project"},
+    {"type":"ui","slot":"workspace.editor.tabs","id":"guide","title":"笔记指南","scope":"project","text":"通过中央页签维护本机笔记。"},
+    {"type":"ui","slot":"workspace.bottom.panels","id":"events","title":"工作区动态","scope":"project"},
+    {"type":"ui","slot":"command.palette","id":"show-notes","title":"查看项目笔记","scope":"project","action":{"type":"openPanel","target":"notes"}},
+    {"type":"ui","slot":"command.shortcuts","id":"show-events","title":"mod-shift-j","text":"查看工作区动态","scope":"project","action":{"type":"openPanel","target":"events"}},
+    {"type":"ui","slot":"conversation.header.actions","id":"header","title":"笔记","scope":"project","action":{"type":"openPanel","target":"notes"}},
+    {"type":"ui","slot":"conversation.input.activity","id":"writing","title":"正在起草","scope":"session"},
+    {"type":"ui","slot":"conversation.statusbar","id":"context","title":"上下文","scope":"session","metric":"contextPercent"},
+    {"type":"ui","slot":"statusbar.items","id":"help","title":"打开指南","scope":"project","action":{"type":"openPanel","target":"guide"}},
+    {"type":"ui","slot":"context.menu","id":"copy","title":"复制此条消息","scope":"session","action":{"type":"copyMessage"}},
+    {"type":"ui","slot":"notification.provider","id":"view","title":"查看动态","scope":"project","action":{"type":"openPanel","target":"events"}},
+    {"type":"ui","slot":"conversation.message.renderer","id":"summary","scope":"session","tool":"assistant","title":"摘要","text":"{{json.summary}}"},
+    {"type":"ui","slot":"conversation.tool.renderer","id":"count","scope":"session","tool":"count","title":"统计","text":"条目数 {{json.total}}"}
+  ]
+}

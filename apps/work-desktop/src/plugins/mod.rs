@@ -9,7 +9,7 @@ use std::{
     collections::{HashMap, HashSet},
     ops::Deref,
 };
-pub(super) use ui::{DevicePreferences, Input, ProjectDestination, State, Surface};
+pub(super) use ui::{DevicePreferences, Input, PluginCommand, ProjectDestination, State, Surface};
 
 use ui::{Entry, Key};
 use work_host::plugins::{
@@ -269,6 +269,9 @@ impl Catalog {
     pub(super) fn has_transcript_outlets(&self) -> bool {
         self.has_host_slots
             || [
+                UiSlot::MessageRenderer,
+                UiSlot::ToolRenderer,
+                UiSlot::ContextMenu,
                 UiSlot::ConversationMessageActions,
                 UiSlot::ConversationTurnAfter,
                 UiSlot::ConversationToolResult,

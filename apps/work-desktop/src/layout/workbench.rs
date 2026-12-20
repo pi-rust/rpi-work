@@ -217,7 +217,17 @@ impl Shell {
             inspector_width,
             ..
         } = *geometry;
+        let inspector_fullscreen_or_hidden =
+            self.layout.inspector_fullscreen || self.layout.immersive;
         for (slot, visible) in [
+            (UiSlot::CenterTabs, !inspector_fullscreen_or_hidden),
+            (UiSlot::BottomPanels, !inspector_fullscreen_or_hidden),
+            (
+                UiSlot::EditorTabs,
+                inspector_visible
+                    && self.files.tab == project_files::Tab::Files
+                    && self.plugin_ui.inspector.is_none(),
+            ),
             (UiSlot::InspectorTabs, inspector_visible),
             (UiSlot::SidebarTabs, geometry.sidebar_panel > 0.),
         ] {
@@ -449,7 +459,9 @@ impl Shell {
                 )
             })
             .when(!inspector_fullscreen, |body| {
-                body.child(self.conversation_columns(geometry, welcome, window, cx))
+                body.child(self.workspace_main(window, cx, |shell, window, cx| {
+                    shell.conversation_columns(geometry, welcome, window, cx)
+                }))
             })
             .when(docked || inspector_fullscreen, |body| {
                 body.child(
@@ -847,6 +859,13 @@ impl Shell {
                             .right(px(14.0))
                             .flex()
                             .justify_center()
+                            .items_center()
+                            .gap_2()
+                            .children(self.plugin_group(
+                                "plugin-notice",
+                                UiSlot::NotificationProvider,
+                                cx,
+                            ))
                             .child(
                                 self.text(message.clone(), 13.0, self.palette.text)
                                     .border_1()

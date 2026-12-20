@@ -4,6 +4,33 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub enum UiSlot {
+    #[serde(rename = "workspace.center.tabs")]
+    CenterTabs,
+    #[serde(rename = "workspace.editor.tabs")]
+    EditorTabs,
+    #[serde(rename = "workspace.bottom.panels")]
+    BottomPanels,
+    #[serde(rename = "command.palette")]
+    CommandPalette,
+    #[serde(rename = "command.shortcuts")]
+    CommandShortcuts,
+    #[serde(rename = "context.menu")]
+    ContextMenu,
+    #[serde(rename = "conversation.message.renderer")]
+    MessageRenderer,
+    #[serde(rename = "conversation.tool.renderer")]
+    ToolRenderer,
+    #[serde(rename = "conversation.input.activity")]
+    InputActivity,
+    #[serde(rename = "conversation.header.actions")]
+    HeaderActions,
+    #[serde(rename = "conversation.statusbar")]
+    ConversationStatus,
+    #[serde(rename = "statusbar.items")]
+    StatusItems,
+    #[serde(rename = "notification.provider")]
+    NotificationProvider,
+
     #[serde(rename = "home.cards")]
     HomeCards,
     #[serde(rename = "project.create.actions")]
@@ -167,7 +194,11 @@ impl UiSlot {
     fn requires_session(self) -> bool {
         matches!(
             self,
-            Self::ConversationMessageActions
+            Self::MessageRenderer
+                | Self::ToolRenderer
+                | Self::ConversationStatus
+                | Self::ContextMenu
+                | Self::ConversationMessageActions
                 | Self::ConversationTurnAfter
                 | Self::ConversationToolResult
         )
@@ -176,7 +207,12 @@ impl UiSlot {
     fn requires_action(self) -> bool {
         matches!(
             self,
-            Self::SidebarEntries
+            Self::CommandPalette
+                | Self::CommandShortcuts
+                | Self::ContextMenu
+                | Self::HeaderActions
+                | Self::NotificationProvider
+                | Self::SidebarEntries
                 | Self::SidebarRailActions
                 | Self::SidebarFooterActions
                 | Self::ConversationMessageActions
@@ -187,8 +223,16 @@ impl UiSlot {
 
     /// Desktop panel slots that can host a component bundle.
     pub fn is_panel(self) -> bool {
-        matches!(self, Self::InspectorTabs | Self::SidebarTabs)
+        Self::PANELS.contains(&self)
     }
+    pub const PANELS: &'static [Self] = &[
+        Self::InspectorTabs,
+        Self::SidebarTabs,
+        Self::CenterTabs,
+        Self::EditorTabs,
+        Self::BottomPanels,
+    ];
+    pub const WORKSPACE: [Self; 3] = [Self::CenterTabs, Self::EditorTabs, Self::BottomPanels];
 }
 
 impl UiScope {
@@ -214,15 +258,16 @@ impl UiAction {
             Self::InsertDraft { text: body } | Self::CopyText { text: body } => {
                 text(body, 4096, true)
             }
-            Self::CopyMessage {} => slot == UiSlot::ConversationMessageActions,
+            Self::CopyMessage {} => matches!(
+                slot,
+                UiSlot::ContextMenu | UiSlot::ConversationMessageActions
+            ),
         }
     }
 
     fn target_slots(&self) -> Option<(&str, &'static [UiSlot])> {
         match self {
-            Self::OpenPanel { target } => {
-                Some((target, &[UiSlot::InspectorTabs, UiSlot::SidebarTabs]))
-            }
+            Self::OpenPanel { target } => Some((target, UiSlot::PANELS)),
             Self::OpenSettings { target } => Some((target, &[UiSlot::SettingsSections])),
             _ => None,
         }
@@ -247,6 +292,25 @@ pub(super) fn valid_contribution(contribution: &Contribution) -> bool {
         return false;
     };
 
+    if *slot == UiSlot::CommandShortcuts
+        && !title
+            .strip_prefix("mod-shift-")
+            .is_some_and(|key| key.len() == 1 && key.as_bytes()[0].is_ascii_lowercase())
+    {
+        return false;
+    }
+    if *slot == UiSlot::MessageRenderer
+        && tool
+            .as_deref()
+            .is_some_and(|role| !matches!(role, "user" | "assistant"))
+    {
+        return false;
+    }
+    if matches!(slot, UiSlot::MessageRenderer | UiSlot::ToolRenderer)
+        && (body.is_none() || action.is_some() || metric.is_some())
+    {
+        return false;
+    }
     if *slot == UiSlot::ComposerCompletions {
         return UiSlot::valid_completion(title, body.as_deref())
             && action.is_none()
@@ -291,12 +355,14 @@ pub(super) fn valid_contribution(contribution: &Contribution) -> bool {
             Some(tool) => {
                 !matches!(
                     slot,
-                    UiSlot::ConversationToolResult
+                    UiSlot::ToolRenderer
+                        | UiSlot::MessageRenderer
+                        | UiSlot::ConversationToolResult
                         | UiSlot::MarkdownCodeBlock
                         | UiSlot::MarkdownCodeAfter
                 ) || !valid_tool_name(tool)
             }
-            None => *slot == UiSlot::ConversationToolResult,
+            None => matches!(slot, UiSlot::ToolRenderer | UiSlot::ConversationToolResult),
         }
         || match action {
             Some(action) => !action.valid_in(*slot),
@@ -388,6 +454,7 @@ pub(super) fn validate_targets(contributions: &[Contribution]) -> Result<(), Str
         };
         if !targets.get(target).is_some_and(|(slot, target_scope)| {
             expected_slots.contains(slot)
+                && (!source.is_project_action() || *slot == UiSlot::InspectorTabs)
                 && (*slot != UiSlot::SidebarTabs || *source == UiSlot::SidebarRailActions)
                 && scope.permits_target(*target_scope)
                 && (!source.is_project_action() || *target_scope == UiScope::Project)

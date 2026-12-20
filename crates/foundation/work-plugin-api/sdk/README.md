@@ -395,3 +395,24 @@ if (models.length) {
 - `desktop.resources.list` 返回 `{resources,revision,readiness,truncated}`。每行包含已安装且校验通过的 `resource` 和当前会话是否已选中它的 `active` 标志。最多 128 项。
 - `desktop.resources.resolve` 另接收 `dependencies` 数组，每项指定 `kind`、`name`、SemVer 范围 `version` 及可选 `sha256`。要求每项唯一匹配，返回 `{resources}`，缺失或有歧义时拒绝。
 - `desktop.resources.apply` 另接收 `expectedRevision` 和完整的 `resources` 数组，恰好一个主包，最多 16 项。用户确认后切换到目录中的精确版本，保留会话的工具策略和补充指令。更换主包时清除旧包专属指令。切换会话资源可加载原生代码。仅对已关联、空闲且可执行的会话开放，拒绝插件创建的受限句柄。返回 `{applied:true,revision}`，不确定时重新读取目录并查看原生资源配置。旧运行时缺少可验证的配置时拒绝写入。
+
+## 工作区和会话扩展点
+
+[项目笔记示例](../../../../examples/work-plugin-workspace/README.md)覆盖下列 schema 2 插槽。交互文档在 `panels/component.json` 中的面板 ID 和槽位必须与 `plugin.json` 的 UI 贡献完全相同。每个可见面板独立持有导航绑定、句柄和订阅。新面板均沿用原生审批和失效检查。浏览器操作与项目子入口仍由右侧检查器管理。
+
+| 插槽 | 使用方式 |
+|---|---|
+| `workspace.center.tabs` | 中央主视图页签。「对话」返回原会话 |
+| `workspace.editor.tabs` | 文件检查器的编辑器页签。「文件」返回源文件视图 |
+| `workspace.bottom.panels` | 工作区下方的可收起面板 |
+| `command.palette` | 注册带 `action` 的可搜索命令，按项目和会话作用域筛选 |
+| `command.shortcuts` | `title` 使用 `mod-shift-j` 等格式，`text` 用于搜索结果标题。`mod` 在 macOS 为 Cmd，其他平台为 Ctrl。内置命令优先，重复快捷键不触发。输入法组合期间或持续按住时不触发 |
+| `context.menu` | 消息上下文菜单，使用 `scope:session`，可用 `copyMessage` 复制选中消息 |
+| `conversation.message.renderer` | 仅会话，按可选的 `tool` 值 `user` 或 `assistant` 匹配正文 |
+| `conversation.tool.renderer` | 仅会话，按工具名匹配已结束的工具输出 |
+| `conversation.input.activity` | 当前输入框有草稿时显示 |
+| `conversation.header.actions` | 标题栏操作，需声明 `action` |
+| `conversation.statusbar`、`statusbar.items` | 分别显示在当前会话的输入区下方和工作区底部 |
+| `notification.provider` | 在工作台短时通知旁显示插件操作，通知文本不会传给插件 |
+
+渲染器在原始内容旁添加带插件来源标注的原生卡片，不替换审批信息或消息原文。`text` 可包含 `{{text}}`、`{{kind}}` 以及 `{{json.total}}` 这样的顶层 JSON 标量。模板不执行代码，不递归展开，不把原文发给 WebView。缺少指定字段或输出超过限制时隐藏卡片。单个替换值最多 2048 字节，卡片最多 4096 字节。

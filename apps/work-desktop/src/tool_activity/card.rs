@@ -165,6 +165,15 @@ impl Shell {
             .children(detail)
             .when(matches!(*status, "completed" | "failed"), |card| {
                 card.children(self.plugin_items(
+                    UiSlot::ToolRenderer,
+                    PluginInput {
+                        instance: Some(key),
+                        tool: Some(name),
+                        message: Some(result.raw_text(block)),
+                    },
+                    cx,
+                ))
+                .children(self.plugin_items(
                     UiSlot::ConversationToolResult,
                     PluginInput {
                         instance: Some(key),

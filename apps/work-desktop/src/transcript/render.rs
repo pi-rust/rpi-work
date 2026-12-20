@@ -340,6 +340,27 @@ impl Shell {
                         .map(|actions| actions.mt(px(if compact { 4.0 } else { 6.0 }))),
                 )
             })
+            .children(match row {
+                Row::User { text, .. } => self.plugin_items(
+                    UiSlot::MessageRenderer,
+                    PluginInput {
+                        instance: Some(row.key()),
+                        tool: Some("user"),
+                        message: Some(text),
+                    },
+                    cx,
+                ),
+                Row::Assistant { source, .. } => self.plugin_items(
+                    UiSlot::MessageRenderer,
+                    PluginInput {
+                        instance: Some(row.key()),
+                        tool: Some("assistant"),
+                        message: Some(source),
+                    },
+                    cx,
+                ),
+                _ => Vec::new(),
+            })
             .when_some(
                 match row {
                     Row::User { text, .. } if index < rows.len() => {

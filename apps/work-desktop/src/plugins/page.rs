@@ -1983,6 +1983,19 @@ impl Shell {
 
     fn plugin_entry_location(&self, slot: UiSlot) -> &'static str {
         let (zh, en) = match slot {
+            UiSlot::CenterTabs => ("中央工作区", "Center tabs"),
+            UiSlot::EditorTabs => ("编辑器页签", "Editor tabs"),
+            UiSlot::BottomPanels => ("底部面板", "Bottom panels"),
+            UiSlot::CommandPalette => ("命令面板", "Command palette"),
+            UiSlot::CommandShortcuts => ("快捷键", "Shortcuts"),
+            UiSlot::ContextMenu => ("消息上下文菜单", "Message context menu"),
+            UiSlot::MessageRenderer => ("消息卡片", "Message renderer"),
+            UiSlot::ToolRenderer => ("工具卡片", "Tool renderer"),
+            UiSlot::InputActivity => ("输入区活动", "Input activity"),
+            UiSlot::HeaderActions => ("会话标题操作", "Conversation header"),
+            UiSlot::ConversationStatus => ("会话状态栏", "Conversation status"),
+            UiSlot::StatusItems => ("工作台状态栏", "Workbench status"),
+            UiSlot::NotificationProvider => ("通知操作", "Notification actions"),
             UiSlot::HomeCards => ("工作台首页", "Workbench home"),
             UiSlot::ProjectCreateActions => ("新建项目菜单", "New project menu"),
             UiSlot::ProjectTreeActions => ("项目文件树工具栏", "Project file tree toolbar"),

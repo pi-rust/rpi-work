@@ -29,8 +29,9 @@ impl Panel {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Target {
+    Plugin(super::desktop_plugins::PluginCommand),
     Session(EntityId, usize),
     Project(EntityId, usize),
     Command(&'static Command),
@@ -379,6 +380,22 @@ impl Shell {
                 },
             )
         }));
+        for slot in [
+            work_plugin_api::UiSlot::CommandPalette,
+            work_plugin_api::UiSlot::CommandShortcuts,
+        ] {
+            results.extend(
+                self.plugin_commands(slot)
+                    .into_iter()
+                    .filter(|command| matches(&command.title, &command.detail))
+                    .map(|command| ResultRow {
+                        title: command.title.clone(),
+                        detail: command.detail.clone(),
+                        glyph: "blocks",
+                        target: Target::Plugin(command),
+                    }),
+            );
+        }
         results
     }
 
@@ -419,7 +436,7 @@ impl Shell {
             && let Some(target) = self
                 .workbench_search_results(window, cx)
                 .first()
-                .map(|row| row.target)
+                .map(|row| row.target.clone())
         {
             if select {
                 self.select_workbench_result(target, window, cx);
@@ -445,6 +462,10 @@ impl Shell {
         self.close_workbench_search(window, cx);
         window.prevent_default();
         let owner = match target {
+            Target::Plugin(command) => {
+                self.run_plugin_command(command, window, cx);
+                return;
+            }
             Target::Command(command) => {
                 (command.execute)(self, window, cx);
                 return;
@@ -550,7 +571,7 @@ impl Shell {
                         )
                     })
                     .on_click(cx.listener(move |shell, _, window, cx| {
-                        shell.select_workbench_result(row.target, window, cx)
+                        shell.select_workbench_result(row.target.clone(), window, cx)
                     }))
             })
             .collect();

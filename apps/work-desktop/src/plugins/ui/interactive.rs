@@ -172,7 +172,13 @@ impl Shell {
         let request = document.request.clone();
         let shell = cx.weak_entity();
         div()
-            .id("plugin-interactive-inspector")
+            .id(match document.slot {
+                UiSlot::CenterTabs => "plugin-interactive-center",
+                UiSlot::BottomPanels => "plugin-interactive-bottom",
+                UiSlot::EditorTabs => "plugin-interactive-editor",
+                UiSlot::SidebarTabs => "plugin-interactive-sidebar",
+                _ => "plugin-interactive-inspector",
+            })
             .flex()
             .flex_col()
             .flex_1()
@@ -207,6 +213,18 @@ impl Shell {
                 self.layout.overlay == Some(Overlay::Inspector)
             }
             UiSlot::InspectorTabs => self.desktop_inspector_open(),
+            UiSlot::EditorTabs => {
+                self.plugin_ui.inspector.is_none()
+                    && self.files.tab == crate::shell::project_files::Tab::Files
+                    && (if self.inspector_uses_drawer(width) {
+                        self.layout.overlay == Some(Overlay::Inspector)
+                    } else {
+                        self.desktop_inspector_open()
+                    })
+            }
+            UiSlot::CenterTabs | UiSlot::BottomPanels => {
+                !self.layout.inspector_fullscreen && self.layout.overlay.is_none()
+            }
             _ => false,
         };
         visible
@@ -231,17 +249,15 @@ impl Shell {
 
     #[cfg(target_os = "linux")]
     fn active_linux_panel(&self) -> Option<&View> {
-        [UiSlot::InspectorTabs, UiSlot::SidebarTabs]
-            .into_iter()
-            .find_map(|slot| {
-                let Ok(Some(Document::Interactive(panel))) =
-                    self.plugin_ui.document(slot)?.result.as_ref()?
-                else {
-                    return None;
-                };
-                let view = &panel.mount.as_ref()?.view;
-                (panel.error.is_none() && view.has_native_focus()).then_some(view)
-            })
+        UiSlot::PANELS.iter().copied().find_map(|slot| {
+            let Ok(Some(Document::Interactive(panel))) =
+                self.plugin_ui.document(slot)?.result.as_ref()?
+            else {
+                return None;
+            };
+            let view = &panel.mount.as_ref()?.view;
+            (panel.error.is_none() && view.has_native_focus()).then_some(view)
+        })
     }
 
     #[cfg(target_os = "linux")]
@@ -610,7 +626,7 @@ impl Shell {
 
 fn action_in_slot(slot: UiSlot, action: &InspectorAction) -> bool {
     // Browser origins, sidebar children and agent-flow links are owned by the right inspector.
-    !(slot == UiSlot::SidebarTabs
+    !(slot != UiSlot::InspectorTabs
         && (work_plugin_api::BROWSER_OPERATIONS.contains(&action.capability.as_str())
             || matches!(
                 action.capability.as_str(),
@@ -975,10 +991,12 @@ mod tests {
                 local_only: true,
             };
             assert!(super::action_in_slot(super::UiSlot::InspectorTabs, &action));
-            assert_eq!(
-                super::action_in_slot(super::UiSlot::SidebarTabs, &action),
-                sidebar
-            );
+            for slot in super::UiSlot::WORKSPACE
+                .into_iter()
+                .chain([super::UiSlot::SidebarTabs])
+            {
+                assert_eq!(super::action_in_slot(slot, &action), sidebar);
+            }
         }
     }
 

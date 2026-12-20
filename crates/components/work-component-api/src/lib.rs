@@ -294,7 +294,13 @@ impl Bundle {
         {
             return Err("Browser capabilities require localOnly".into());
         }
-        self.validate_for_slots(&["inspector.tabs", "sidebar.tabs"])
+        self.validate_for_slots(&[
+            "inspector.tabs",
+            "sidebar.tabs",
+            "workspace.center.tabs",
+            "workspace.editor.tabs",
+            "workspace.bottom.panels",
+        ])
     }
 
     fn validate_for_slot(&self, slot: &str) -> Result<(), String> {

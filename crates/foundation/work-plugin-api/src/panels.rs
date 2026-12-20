@@ -116,7 +116,7 @@ impl InspectorBundle {
             !manifest.contributions.iter().any(|item| {
                 matches!(item, Contribution::Ui { id, slot, .. } if *id == panel.id && matches!(
                     (slot, panel.slot.as_str()),
-                    (UiSlot::InspectorTabs, "inspector.tabs") | (UiSlot::SidebarTabs, "sidebar.tabs")
+                    (UiSlot::InspectorTabs, "inspector.tabs") | (UiSlot::SidebarTabs, "sidebar.tabs") | (UiSlot::CenterTabs, "workspace.center.tabs") | (UiSlot::EditorTabs, "workspace.editor.tabs") | (UiSlot::BottomPanels, "workspace.bottom.panels")
                 ))
             })
         }) {

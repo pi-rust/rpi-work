@@ -279,6 +279,7 @@ impl Shell {
             .when(self.node.is_some() && self.session.is_some(), |header| {
                 header.child(div().occlude().child(self.session_actions_button(cx)))
             })
+            .children(self.plugin_group("plugin-header", UiSlot::HeaderActions, cx))
             .children(self.plugin_view_menu(cx))
     }
 

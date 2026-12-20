@@ -210,6 +210,20 @@ fn desktop_inspector_bundle_is_bound_to_the_archive_and_only_claims_its_entries(
     assert!(Archive::parse(&build(&left, &left_component, html, false), host).is_ok());
     assert!(Archive::parse(&build(plugin, &left_component, html, false), host).is_err());
     assert!(Archive::parse(&build(&left, component, html, false), host).is_err());
+    for slot in [
+        "workspace.center.tabs",
+        "workspace.editor.tabs",
+        "workspace.bottom.panels",
+    ] {
+        let mut manifest: serde_json::Value = serde_json::from_slice(plugin).unwrap();
+        manifest["contributions"][1]["slot"] = slot.into();
+        let mut panel: serde_json::Value = serde_json::from_slice(component).unwrap();
+        panel["panels"][0]["slot"] = slot.into();
+        let entry = serde_json::to_vec(&manifest).unwrap();
+        let matching = serde_json::to_vec(&panel).unwrap();
+        assert!(Archive::parse(&build(&entry, &matching, html, false), host).is_ok());
+        assert!(Archive::parse(&build(&entry, component, html, false), host).is_err());
+    }
     let bytes = build(plugin, component, html, false);
     let archive = Archive::parse(&bytes, host).unwrap();
     assert!(archive.manifest().resources.is_empty());

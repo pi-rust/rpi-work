@@ -621,3 +621,39 @@ fn sdk_covers_every_stable_desktop_operation_and_no_preview_grants() {
         .collect();
     assert_eq!(supported, sdk);
 }
+
+#[test]
+fn workspace_renderers_and_shortcuts_have_bounded_inputs() {
+    let mut shortcut = ui(
+        "show",
+        "command.shortcuts",
+        json!({"action":{"type":"openPanel","target":"page"}}),
+    );
+    let page = ui("page", "workspace.center.tabs", json!({}));
+    for key in ["mod-shift-a", "escape", "mod-shift-zz", "j"] {
+        shortcut["title"] = json!(key);
+        assert_eq!(
+            manifest(2, vec![page.clone(), shortcut.clone()])
+                .validate(HOST)
+                .is_ok(),
+            key == "mod-shift-a"
+        );
+    }
+    for (slot, tool, valid) in [
+        ("conversation.tool.renderer", "read", true),
+        ("conversation.message.renderer", "user", true),
+        ("conversation.message.renderer", "system", false),
+    ] {
+        let mut card = ui(
+            "card",
+            slot,
+            json!({"scope":"session","tool":tool,"text":"{{text}}"}),
+        );
+        assert_eq!(
+            manifest(2, vec![card.clone()]).validate(HOST).is_ok(),
+            valid
+        );
+        card["scope"] = json!("device");
+        assert!(manifest(2, vec![card]).validate(HOST).is_err());
+    }
+}

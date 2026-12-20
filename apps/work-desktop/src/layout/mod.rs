@@ -300,7 +300,7 @@ impl Shell {
                 stroke.key.eq_ignore_ascii_case(key) && stroke.modifiers.shift == shift
             })
         }) else {
-            return false;
+            return self.plugin_shortcut(event, window, cx);
         };
         if !self.navigation_keyboard_enabled()
             || self.focused_input_is_marked(window)
@@ -625,6 +625,21 @@ impl Shell {
                 self.conversation_preview_body(width, cx)
             } else if let Some(id) = self.files.tab.browser_id() {
                 self.browser_contents(id, cx)
+            } else if self.files.tab == project_files::Tab::Files
+                && let Some(tabs) = self.workspace_tabs(UiSlot::EditorTabs, cx)
+            {
+                let view = self
+                    .plugin_panel_content(UiSlot::EditorTabs, window, cx)
+                    .unwrap_or_else(|| self.project_contents(width, height, cx));
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(tabs)
+                    .child(view)
+                    .into_any_element()
             } else {
                 self.project_contents(width, height, cx)
             })

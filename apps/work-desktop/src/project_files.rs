@@ -861,7 +861,12 @@ impl Shell {
     }
 
     pub(super) fn show_project_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        let was_plugin = self.plugin_ui.inspector.is_some();
+        let was_plugin = self.plugin_ui.inspector.is_some()
+            || self
+                .plugin_ui
+                .dock_open(work_plugin_api::UiSlot::EditorTabs);
+        self.plugin_ui
+            .close_dock(work_plugin_api::UiSlot::EditorTabs);
         self.plugin_ui.close_inspector();
         if self.files.tab != tab {
             if self.files.tab == Tab::Search {

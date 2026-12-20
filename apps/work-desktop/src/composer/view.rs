@@ -133,6 +133,23 @@ impl Shell {
             .gap_x_2()
             .px(px(4.0))
             .map(|row| self.footer_usage(row, cx))
+            .children(self.plugin_group(
+                "plugin-conversation-status",
+                UiSlot::ConversationStatus,
+                cx,
+            ))
+            .when(
+                self.drafts
+                    .get(&self.draft_key())
+                    .is_some_and(|draft| draft.has_content()),
+                |row| {
+                    row.children(self.plugin_group(
+                        "plugin-input-activity",
+                        UiSlot::InputActivity,
+                        cx,
+                    ))
+                },
+            )
             .child(
                 div()
                     .flex()

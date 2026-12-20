@@ -1,0 +1,15 @@
+{
+  "schemaVersion":1,"id":"example.workspace","version":"1.0.0","title":"Workspace Notes",
+  "description":"Project notes and bounded Git activity.",
+  "panels":[
+    {"id":"notes","title":"项目笔记","entry":"notes.html","slot":"workspace.center.tabs","protocol":1},
+    {"id":"events","title":"工作区动态","entry":"events.html","slot":"workspace.bottom.panels","protocol":1}
+  ],
+  "actions":{
+    "get":{"capability":"desktop.state.get","localOnly":true},
+    "set":{"capability":"desktop.state.set","localOnly":true},
+    "config":{"capability":"desktop.config.get","localOnly":true},
+    "git":{"capability":"desktop.events.git","localOnly":true},
+    "off":{"capability":"desktop.events.unsubscribe","localOnly":true}
+  }
+}

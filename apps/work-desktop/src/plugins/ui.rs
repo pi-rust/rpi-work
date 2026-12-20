@@ -1,5 +1,7 @@
 //! GPUI outlets and host actions for registered desktop plugins.
 mod interactive;
+mod workspace;
+pub(in crate::shell) use workspace::PluginCommand;
 mod project_entries;
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -212,6 +214,8 @@ pub(in crate::shell) struct State {
     pub inspector: Option<Surface>,
     sidebar: Option<Surface>,
     sidebar_document: Option<InspectorDocument>,
+    docks: HashMap<UiSlot, Surface>,
+    documents: HashMap<UiSlot, Option<InspectorDocument>>,
     browser_target: Option<BrowserTarget>,
     project_action: Option<String>,
     project_entries: project_entries::Entries,
@@ -267,6 +271,7 @@ impl State {
         match slot {
             UiSlot::SidebarTabs => self.sidebar.as_ref(),
             UiSlot::InspectorTabs => self.inspector.as_ref(),
+            slot if UiSlot::WORKSPACE.contains(&slot) => self.docks.get(&slot),
             _ => None,
         }
     }
@@ -275,6 +280,7 @@ impl State {
         match slot {
             UiSlot::SidebarTabs => self.sidebar_document.as_ref(),
             UiSlot::InspectorTabs => self.inspector_document.as_ref(),
+            slot if UiSlot::WORKSPACE.contains(&slot) => self.documents.get(&slot)?.as_ref(),
             _ => None,
         }
     }
@@ -283,6 +289,7 @@ impl State {
         match slot {
             UiSlot::SidebarTabs => &mut self.sidebar_document,
             UiSlot::InspectorTabs => &mut self.inspector_document,
+            slot if UiSlot::WORKSPACE.contains(&slot) => self.documents.entry(slot).or_default(),
             _ => unreachable!("expected a plugin panel slot"),
         }
     }
@@ -294,6 +301,7 @@ impl State {
         ]
         .into_iter()
         .flatten()
+        .chain(self.documents.values().flatten())
         .find(|doc| Arc::ptr_eq(token, &doc.request))
     }
 
@@ -304,6 +312,7 @@ impl State {
         ]
         .into_iter()
         .flatten()
+        .chain(self.documents.values_mut().flatten())
         .find(|doc| Arc::ptr_eq(token, &doc.request))
     }
 
@@ -331,6 +340,11 @@ impl State {
 
     pub(in crate::shell) fn suspend_scoped_inspector(&mut self, project_changed: bool) {
         self.session_change = None;
+        self.documents.clear();
+        self.docks.retain(|_, surface| {
+            surface.binding.scope == UiScope::Device
+                || (!project_changed && surface.binding.scope == UiScope::Project)
+        });
         if project_changed {
             self.project_entries = Default::default();
             self.project_action = None;
@@ -486,10 +500,9 @@ impl Shell {
             plugin,
             contribution,
         };
-        let entry = self
-            .desktop_plugins
-            .entry(&key, UiSlot::InspectorTabs)
-            .or_else(|| self.desktop_plugins.entry(&key, UiSlot::SidebarTabs))?;
+        let entry = UiSlot::PANELS
+            .iter()
+            .find_map(|slot| self.desktop_plugins.entry(&key, *slot))?;
         let Contribution::Ui { scope, .. } = entry.view else {
             return None;
         };
@@ -556,6 +569,9 @@ impl Shell {
             {
                 return None;
             }
+            if matches!(slot, UiSlot::MessageRenderer | UiSlot::ToolRenderer) {
+                return self.render_plugin_card(entry.plugin, title, text.as_deref()?, input);
+            }
             let key = entry.key();
             if slot == UiSlot::InspectorTabs && self.plugin_ui.closed_tabs.contains(&key) {
                 return None;
@@ -578,33 +594,39 @@ impl Shell {
                 None => title,
             };
             let palette_line = palette.line;
-            let compact = matches!(
-                slot,
-                UiSlot::SidebarEntries
-                    | UiSlot::SidebarRailActions
-                    | UiSlot::SidebarFooterActions
-                    | UiSlot::ComposerActions
-                    | UiSlot::ComposerFooterItems
-                    | UiSlot::ConversationMessageActions
-                    | UiSlot::InspectorTabs
-                    | UiSlot::BrowserToolbar
-                    | UiSlot::BrowserMenu
-                    | UiSlot::SettingsMenuItems
-                    | UiSlot::SessionRowMenu
-                    | UiSlot::SessionTitleView
-                    | UiSlot::InspectorMenu
-                    | UiSlot::ComposerControls
-                    | UiSlot::MarkdownCodeBlock
-                    | UiSlot::MarkdownCodeAfter
-            );
+            let compact = slot.is_panel()
+                || matches!(
+                    slot,
+                    UiSlot::ConversationStatus
+                        | UiSlot::HeaderActions
+                        | UiSlot::StatusItems
+                        | UiSlot::InputActivity
+                        | UiSlot::ContextMenu
+                        | UiSlot::NotificationProvider
+                        | UiSlot::SidebarEntries
+                        | UiSlot::SidebarRailActions
+                        | UiSlot::SidebarFooterActions
+                        | UiSlot::ComposerActions
+                        | UiSlot::ComposerFooterItems
+                        | UiSlot::ConversationMessageActions
+                        | UiSlot::InspectorTabs
+                        | UiSlot::BrowserToolbar
+                        | UiSlot::BrowserMenu
+                        | UiSlot::SettingsMenuItems
+                        | UiSlot::SessionRowMenu
+                        | UiSlot::SessionTitleView
+                        | UiSlot::InspectorMenu
+                        | UiSlot::ComposerControls
+                        | UiSlot::MarkdownCodeBlock
+                        | UiSlot::MarkdownCodeAfter
+                );
             let caption = text
                 .as_ref()
                 .map(|text| self.text(text.clone(), 12.0, palette.muted));
-            let selected = slot == UiSlot::InspectorTabs
+            let selected = slot.is_panel()
                 && self
                     .plugin_ui
-                    .inspector
-                    .as_ref()
+                    .surface(slot)
                     .is_some_and(|surface| surface.key == key && surface.binding == binding);
             let revision = (
                 self.desktop_plugins.archives.revision,
@@ -613,7 +635,9 @@ impl Shell {
             let row = input.instance.filter(|_| {
                 matches!(
                     slot,
-                    UiSlot::ConversationMessageActions | UiSlot::SessionRowMenu
+                    UiSlot::ContextMenu
+                        | UiSlot::ConversationMessageActions
+                        | UiSlot::SessionRowMenu
                 )
             });
             let message = row.map(|row| {
@@ -624,7 +648,7 @@ impl Shell {
                     text,
                 }
             });
-            let nested = if slot == UiSlot::InspectorTabs {
+            let nested = if slot.is_panel() {
                 Vec::new()
             } else {
                 self.plugin_nested(
@@ -728,7 +752,7 @@ impl Shell {
                     .flex_col()
                     .min_w_0()
                     .gap_1()
-                    .when(slot == UiSlot::InspectorTabs, |tab| {
+                    .when(slot.is_panel(), |tab| {
                         tab.flex_row()
                             .flex_none()
                             .items_center()
@@ -1043,7 +1067,12 @@ impl Shell {
         }
         let group = div().id(id).flex().min_w_0().gap_1();
         let group = match slot {
-            UiSlot::ComposerActions | UiSlot::ComposerFooterItems => {
+            UiSlot::HeaderActions
+            | UiSlot::ConversationStatus
+            | UiSlot::StatusItems
+            | UiSlot::InputActivity
+            | UiSlot::ComposerActions
+            | UiSlot::ComposerFooterItems => {
                 group.items_center().max_w(px(240.0)).overflow_x_scroll()
             }
             UiSlot::SidebarRailActions => group
@@ -1382,30 +1411,34 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let slot = UiSlot::ConversationMessageActions;
-        if !self.desktop_plugins.entries(slot).any(|entry| {
-            !matches!(
-                entry.view,
-                Contribution::Ui {
-                    action: Some(UiAction::CopyMessage {}),
-                    ..
-                }
-            ) || !text.trim().is_empty()
-        }) {
+        if !self
+            .desktop_plugins
+            .entries(slot)
+            .chain(self.desktop_plugins.entries(UiSlot::ContextMenu))
+            .any(|entry| {
+                !matches!(
+                    entry.view,
+                    Contribution::Ui {
+                        action: Some(UiAction::CopyMessage {}),
+                        ..
+                    }
+                ) || !text.trim().is_empty()
+            })
+        {
             return None;
         }
         let binding = self.plugin_binding(UiScope::Session)?;
         let key = (binding, id.to_owned());
         let open = self.plugin_ui.menu.as_ref() == Some(&key);
         let controls = if open {
-            self.plugin_items(
-                slot,
-                Input {
-                    instance: Some(id),
-                    message: Some(text),
-                    tool: None,
-                },
-                cx,
-            )
+            let input = Input {
+                instance: Some(id),
+                message: Some(text),
+                tool: None,
+            };
+            let mut actions = self.plugin_items(slot, input, cx);
+            actions.extend(self.plugin_items(UiSlot::ContextMenu, input, cx));
+            actions
         } else {
             Vec::new()
         };
@@ -1483,13 +1516,16 @@ impl Shell {
                     if self.session_row_plugin_binding(*scope, &input.row).as_ref() == Some(&source.binding))
             })
         } else {
-            if slot == UiSlot::ConversationMessageActions
-                && message.is_none_or(|message| {
-                    !self.plugin_ui.menu.as_ref().is_some_and(|(binding, row)| {
-                        *binding == source.binding && *row == message.row
-                    })
-                })
-            {
+            if matches!(
+                slot,
+                UiSlot::ContextMenu | UiSlot::ConversationMessageActions
+            ) && message.is_none_or(|message| {
+                !self
+                    .plugin_ui
+                    .menu
+                    .as_ref()
+                    .is_some_and(|(binding, row)| *binding == source.binding && *row == message.row)
+            }) {
                 return;
             }
             self.plugin_surface(&source, slot)
@@ -1697,7 +1733,7 @@ impl Shell {
         }
     }
     pub(in crate::shell) fn desktop_plugin_panels(&self) -> Value {
-        let panels = [UiSlot::InspectorTabs, UiSlot::SidebarTabs].into_iter()
+        let panels = UiSlot::PANELS.iter().copied()
             .flat_map(|slot| self.desktop_plugins.entries(slot).map(move |entry| (slot,entry)))
             .filter_map(|(slot,entry)| {
                 let Contribution::Ui { id, title, scope, .. } = entry.view else { return None };
@@ -1717,6 +1753,25 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(slot) = UiSlot::WORKSPACE
+            .into_iter()
+            .find(|slot| self.plugin_surface(&surface, *slot).is_some())
+        {
+            self.exit_immersive(window);
+            self.exit_inspector_fullscreen(window);
+            self.dismiss_drawer(window);
+            if slot == UiSlot::EditorTabs {
+                self.plugin_ui.close_inspector();
+                self.show_project_tab(crate::shell::project_files::Tab::Files, cx);
+                self.reveal_inspector(window);
+            }
+            if self.plugin_ui.docks.get(&slot) != Some(&surface) {
+                self.plugin_ui.documents.remove(&slot);
+            }
+            self.plugin_ui.docks.insert(slot, surface);
+            cx.notify();
+            return;
+        }
         if self.plugin_surface(&surface, UiSlot::SidebarTabs).is_some() {
             self.exit_immersive(window);
             self.exit_inspector_fullscreen(window);
@@ -1752,6 +1807,16 @@ impl Shell {
 
     pub(in crate::shell) fn reconcile_plugin_surfaces(&mut self) {
         self.plugin_ui.usage.take();
+        for slot in UiSlot::WORKSPACE {
+            if self
+                .plugin_ui
+                .docks
+                .get(&slot)
+                .is_some_and(|surface| self.plugin_surface(surface, slot).is_none())
+            {
+                self.plugin_ui.close_dock(slot);
+            }
+        }
         if self
             .plugin_ui
             .sidebar
@@ -1815,6 +1880,7 @@ impl Shell {
                 || self
                     .desktop_plugins
                     .entries(UiSlot::ConversationMessageActions)
+                    .chain(self.desktop_plugins.entries(UiSlot::ContextMenu))
                     .next()
                     .is_none()
         }) {
@@ -1824,6 +1890,9 @@ impl Shell {
 
     pub(crate) fn suspend_plugin_inspector(&mut self) {
         self.plugin_ui.suspend_inspector();
+        for doc in self.plugin_ui.documents.values_mut().flatten() {
+            doc.sync_mount(false);
+        }
         if let Some(doc) = &mut self.plugin_ui.sidebar_document {
             doc.sync_mount(false);
         }
@@ -1947,7 +2016,13 @@ impl Shell {
         }
         self.plugin_page_body(surface, slot, cx).map(|view| {
             div()
-                .id("plugin-inspector-content")
+                .id(match slot {
+                    UiSlot::CenterTabs => "plugin-center-content",
+                    UiSlot::EditorTabs => "plugin-editor-content",
+                    UiSlot::BottomPanels => "plugin-bottom-content",
+                    UiSlot::SidebarTabs => "plugin-sidebar-content",
+                    _ => "plugin-inspector-content",
+                })
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -2357,6 +2432,23 @@ fn plugin_tabs_fixture(
             items.push(json!({"type":"ui","id":id,"title":id,"scope":"project","slot":slot,"action":{"type":"openPanel","target":"overview"}}));
         }
         records.push(review);
+    }
+    if composer && project_card {
+        let mut extra = plugin(
+            "workspace-demo",
+            "Workspace Demo",
+            "device",
+            "clock",
+            "center",
+        );
+        extra["manifest"]["contributions"] = json!([
+            {"type":"ui","slot":"workspace.center.tabs","id":"center","title":"Overview"},
+            {"type":"ui","slot":"workspace.editor.tabs","id":"editor","title":"Editor"},
+            {"type":"ui","slot":"workspace.bottom.panels","id":"bottom","title":"Output"},
+            {"type":"ui","slot":"command.palette","id":"show","title":"Launch overview","action":{"type":"openPanel","target":"center"}},
+            {"type":"ui","slot":"command.shortcuts","id":"short","title":"mod-shift-j","action":{"type":"openPanel","target":"bottom"}}
+        ]);
+        records.push(extra);
     }
     let store = Store(serde_json::from_value(json!({"records": records})).unwrap());
     cx.update(|cx| {
