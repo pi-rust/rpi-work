@@ -1,6 +1,8 @@
 # WorkrPi 桌面插件 SDK 与宿主接口
 
-`work.mjs` 实现桌面交互面板协议 1，`work.d.mts` 提供 TypeScript 类型。运行 `node --test crates/foundation/work-plugin-api/sdk/work.test.mjs` 可验证通信层。
+[DSH 27 个插件场景、兼容范围和验收方法](dsh-compatibility.md)
+
+`work.mjs` 实现桌面交互面板协议 1，`work.d.mts` 提供 TypeScript 类型。运行 `node --test crates/foundation/work-plugin-api/sdk/*.test.mjs` 可验证通信层。
 
 ## 消息通道
 

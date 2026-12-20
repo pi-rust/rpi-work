@@ -1,0 +1,45 @@
+// Compile with tsc --strict --noEmit --module nodenext --target es2022.
+import type {PanelClient, ProjectClient, ToolLookup} from './work.mjs';
+import {newRequestId} from './work.mjs';
+
+export async function usePanel(client: PanelClient) {
+  const panel = client as ProjectClient<{
+    tools:'desktop.tools.list', read:'desktop.tools.call', receipt:'desktop.tools.status',
+    steer:'desktop.sessions.steer', inspect:'desktop.capabilities.get', browser:'desktop.browser.read'
+  }>;
+  const handle = 'fixture';
+  const requestId = newRequestId();
+  const capabilities = await panel.call('inspect',{handle});
+  const catalog = await panel.call('tools',{handle});
+  if (!catalog.supported) return;
+  const read = catalog.tools.find(tool=>tool.name==='read');
+  if (!read) return;
+  const input = {handle,requestId,arguments:{path:'README.md'},generation:catalog.generation,schemaId:read.schemaId};
+  const {callId} = await panel.call('read',input);
+  const status = await panel.call('receipt',{handle,callId});
+  if ('result' in status && 'text' in status.result) status.result.text.toUpperCase();
+  if (capabilities.session?.queue) {
+    const result = await panel.call('steer',{handle,runId:'run',text:'hello'});
+    const queue: 'steer' = result.queue;
+    void queue;
+  }
+  // @ts-expect-error A query takes exactly one selector.
+  const invalid: ToolLookup = {handle,callId,requestId};
+  void invalid;
+  // @ts-expect-error An action ID outside the panel contract cannot be called.
+  await panel.call('write',input);
+  // @ts-expect-error Browser permission does not authorize arbitrary navigation.
+  await panel.call('browser',{action:'browser.navigate'});
+  // @ts-expect-error Steering requires the exact target run.
+  await panel.call('steer',{handle,text:'hello'});
+  const scope = client.scope();
+  scope.resources.register<string>({protocol:'note', async *open() { yield {ok:true,value:'text'}; }});
+  scope.resources.source<string>('dsh-resource://note/item').subscribe(frame=>{
+    if (frame.status==='live') frame.value.toUpperCase();
+  });
+  scope.modules.define({name:'panel',version:'1',requires:['theme'],setup(ctx) {
+    ctx.slots.declare('item','single');
+    ctx.slots.register('item',{render:(value:string)=>value});
+  }});
+  scope.dispose();
+}
