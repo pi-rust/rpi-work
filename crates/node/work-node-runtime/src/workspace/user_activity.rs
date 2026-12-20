@@ -18,6 +18,7 @@ impl Submission {
         let command = match command {
             "prompt" => "prompt",
             "queue_message" => "queue_message",
+            "queue_prompt_if_current" => "queue_prompt_if_current",
             _ => return None,
         };
         let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;

@@ -40,7 +40,7 @@ window.addEventListener('work-ready', async ({detail}) => {
 
 在本机项目面板声明 `"inspect":{"capability":"desktop.capabilities.get","localOnly":true}` 并单独授权。`work.call('inspect')` 返回 `protocol`、桌面 `version`、当前挂载点允许的本面板 `actions`、`limits` 以及 `session:null`。`actions` 以动作 ID 为键，包含能力名和 `localOnly`。宿主不会列出其他插件的权限、节点地址或原生 RPC 名称。
 
-传入已关联的 `{handle}` 可以读取会话是否支持发送和按 ID 停止。会话支持状态与插件授权需同时满足。目录不保证当前会话空闲，不代表随后调用一定成功。工具名称和参数结构由单独授权的 `desktop.tools.list` 查询。
+传入已关联的 `{handle}` 可以读取会话是否支持发送、按 ID 排队和按 ID 停止。会话支持状态与插件授权需同时满足。目录不保证当前会话空闲，不代表随后调用一定成功。工具名称和参数结构由单独授权的 `desktop.tools.list` 查询。
 
 ```js
 const {actions, session} = await work.call('inspect', {handle});
@@ -88,11 +88,15 @@ const canStop = session.stop && actions.stop?.capability === 'desktop.sessions.s
 | `desktop.sessions.observe` | `{handle}` | 返回 `{activity,cursor,runId}`，当前没有主运行时 `runId` 为 `null`。 |
 | `desktop.sessions.resources` | `{handle}` | 返回 `readiness`、`executable`、`tools`、`skills`、`extensions` 和 `truncated`。只读实际状态。每类最多 64 个名称，未报告时返回 `null`。 |
 | `desktop.sessions.send` | `{handle,text}` | 每次原生确认后发送至空闲会话。只收普通文本，最多 4096 UTF-8 字节。返回 `{accepted:true,runId}`。支持的运行时在受理时分配 `runId`。旧版未提供时返回 `null`。`observe` 只表示当前状态，无法证明当前运行由刚才的消息启动。 |
+| `desktop.sessions.steer` | `{handle,runId,text}` | 每次原生确认后向指定运行发送引导。返回 `{queued:true,queue:"steer",runId,entryId}`。 |
+| `desktop.sessions.followUp` | `{handle,runId,text}` | 每次原生确认后向指定运行排队跟进。返回 `{queued:true,queue:"followUp",runId,entryId}`。 |
 | `desktop.sessions.stop` | `{handle,runId}` | 原生确认后，运行时在同一把锁内核对主会话运行 ID 并发出停止信号，保留等待队列。返回 `{requested:true,runId}`。运行已切换、已结束、属于独立工具调用或运行时缺少 `stop_run_if_current` 时拒绝。以结算事件或新的状态为准。 |
 | `desktop.events.subscribe` | `{handle,after?}` | 返回 `{subscription,cursor}`。缺省从当前游标开始。仅转发主会话的 `agent_start`、`agent_end`、`agent_settled`，不含文本、工具参数或结果。 |
 | `desktop.events.turns` | `{handle,after?}` | 订阅 `turn_start`、`turn_end`。结束时 `pendingMessages` 为待处理数量或 `null`。 |
 | `desktop.events.tools` | `{handle,after?}` | 订阅 `tool_execution_start`、`tool_execution_end`，只提供名称、工具调用 ID 和结束时的错误标志。不可用字段为 `null`。此处的 `toolCallId` 不能用于取消面板直接调用。 |
 | `desktop.events.unsubscribe` | `{subscription}` | 取消本面板的订阅，返回 `{removed}`。 |
+
+引导和跟进分别授权，文本限制同 `send`。通过 `desktop.capabilities.get` 的 `session.queue` 查看支持情况。仅 `queue_prompt_if_current` 可用时接受请求。排队回执表示原生层已受理，未保证模型一定收到。引导在下一个可接收引导的边界交付，跟进在当前回答结束后尝试交付。若当前运行尝试提前结束，未交付的消息随之失效，不会在后续运行中自动发送。普通用户队列仍按原规则保留。
 
 插件如需停止自己发送的消息，请保存 `send` 原始回执中的 `runId`，并与同一个 `handle` 一起传给 `stop`。如果 `runId` 为 `null`，请让用户在会话中手动停止。公开版 rpi 1.4.0 仍支持发送和状态查询，插件按 ID 停止需要升级运行时。取消独立工具调用请使用 `desktop.tools.cancel`。
 

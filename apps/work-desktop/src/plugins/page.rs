@@ -1665,6 +1665,14 @@ impl Shell {
                 "确认后向已关联会话发送消息",
                 "Send messages to bound sessions with confirmation",
             ),
+            "desktop.sessions.steer" => (
+                "确认后引导指定运行",
+                "Steer the specified run with confirmation",
+            ),
+            "desktop.sessions.followUp" => (
+                "确认后向指定运行追加跟进消息",
+                "Queue a follow-up for the specified run with confirmation",
+            ),
             "desktop.sessions.stop" => (
                 "确认后停止已关联会话的运行",
                 "Stop bound runs with confirmation",

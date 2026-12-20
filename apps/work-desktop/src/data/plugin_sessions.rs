@@ -52,6 +52,18 @@ pub(crate) enum Request {
     Resources { handle: String },
     #[serde(rename = "desktop.sessions.send")]
     Send { handle: String, text: String },
+    #[serde(rename = "desktop.sessions.steer")]
+    Steer {
+        handle: String,
+        run_id: String,
+        text: String,
+    },
+    #[serde(rename = "desktop.sessions.followUp")]
+    FollowUp {
+        handle: String,
+        run_id: String,
+        text: String,
+    },
     #[serde(rename = "desktop.sessions.stop")]
     Stop { handle: String, run_id: String },
     #[serde(rename = "desktop.events.subscribe")]
@@ -112,7 +124,7 @@ impl Request {
             {
                 return Err(invalid.into());
             }
-            Self::Send { text, .. }
+            Self::Send { text, .. } | Self::Steer { text, .. } | Self::FollowUp { text, .. }
                 if text.trim().is_empty()
                     || text.len() > 4096
                     || text.trim_start().starts_with('/')
@@ -122,7 +134,13 @@ impl Request {
             {
                 return Err(invalid.into());
             }
-            Self::Stop { run_id, .. } if !valid_id(run_id) => return Err(invalid.into()),
+            Self::Stop { run_id, .. }
+            | Self::Steer { run_id, .. }
+            | Self::FollowUp { run_id, .. }
+                if !valid_id(run_id) =>
+            {
+                return Err(invalid.into());
+            }
             Self::Subscribe {
                 after: Some(cursor),
                 ..
@@ -149,6 +167,8 @@ impl Request {
             | Self::ToolStatus { handle, .. }
             | Self::Observe { handle }
             | Self::Resources { handle }
+            | Self::Steer { handle, .. }
+            | Self::FollowUp { handle, .. }
             | Self::Send { handle, .. }
             | Self::Stop { handle, .. }
             | Self::Release { handle }
@@ -178,6 +198,12 @@ impl Request {
             Self::Open {} => "允许此面板关联当前选中的项目会话。".into(),
             Self::Send { text, .. } => {
                 format!("向此会话发送消息，模型可使用会话已启用的工具，可能产生费用。\n\n{text}")
+            }
+            Self::Steer { run_id, text, .. } => {
+                format!("向运行 {run_id} 发送引导消息，可能改变当前任务并产生费用。\n\n{text}")
+            }
+            Self::FollowUp { run_id, text, .. } => {
+                format!("在运行 {run_id} 中排队跟进消息，可能产生额外费用。\n\n{text}")
             }
             Self::Stop { run_id, .. } => format!("请求停止此会话的运行 {run_id}。"),
             _ => return None,
@@ -296,6 +322,7 @@ async fn execute(
     let target = target.ok_or("缺少已授权的会话。")?;
     let id = &target.id;
     let session = summary(client, project, id).await?;
+    let steer = matches!(request, Request::Steer { .. });
     let value = match request {
         Request::Capabilities { .. } => {
             let access = client
@@ -304,6 +331,7 @@ async fn execute(
                 .map_err(|_| "无法读取会话能力。")?;
             // Return only named SDK features. Raw commands, paths and node IDs stay private.
             json!({"send":access.supports_command("prompt"),
+                "queue":access.supports_command("queue_prompt_if_current"),
                 "stop":access.supports_command("stop_run_if_current")})
         }
         Request::ListTools { names, .. } => tools::list(client, project, &target, names).await?,
@@ -361,6 +389,42 @@ async fn execute(
             // identify a successor, so only use the original receipt.
             let run_id = data["runId"].as_str().filter(|id| valid_id(id));
             json!({"accepted":true,"runId":run_id})
+        }
+        Request::Steer { run_id, text, .. } | Request::FollowUp { run_id, text, .. } => {
+            const QUEUE: &str = "queue_prompt_if_current";
+            if !client
+                .session_access(id)
+                .await
+                .map_err(|_| "无法核对排队能力。")?
+                .supports_command(QUEUE)
+            {
+                return Err("当前运行时不支持按运行 ID 排队。".into());
+            }
+            if let Some(policy) = target.policy {
+                project_session::configure(client, id, None, policy.tools()).await?;
+            }
+            let queue = if steer { "steer" } else { "followUp" };
+            admit_write.await?;
+            let receipt = client
+                .command::<Value>(
+                    id,
+                    json!({"type":QUEUE,"runId":run_id,"message":text,"deliverAs":queue}),
+                )
+                .await
+                .map_err(|_| "排队状态未知，请先检查会话，勿重复发送。")?;
+            if !receipt.success {
+                return Err("运行已切换或当前阶段不接受排队消息。".into());
+            }
+            let data = receipt.data.unwrap_or_default();
+            if data["accepted"] != true
+                || data["disposition"] != "queued"
+                || data["runId"] != run_id
+                || data["queue"] != queue
+                || !data["entryId"].as_str().is_some_and(valid_id)
+            {
+                return Err("排队回执无法核验，请先检查会话。".into());
+            }
+            json!({"queued":true,"runId":run_id,"entryId":data["entryId"],"queue":queue})
         }
         Request::Stop { run_id, .. } => {
             const STOP: &str = "stop_run_if_current";
@@ -576,13 +640,21 @@ mod tests {
             ("observe", json!({"handle":"example"})),
             ("resources", json!({"handle":"example"})),
             ("send", json!({"handle":"example","text":"hello"})),
+            ("steer", json!({"handle":"h","text":"go","runId":"run"})),
+            (
+                "followUp",
+                json!({"handle":"h","text":"more","runId":"run"}),
+            ),
             ("stop", json!({"handle":"example","runId":"run-1"})),
         ] {
             let cap = format!("desktop.sessions.{name}");
             let request = Request::parse(&cap, args.clone()).unwrap();
             assert_eq!(
                 request.review("test").is_some(),
-                matches!(name, "create" | "open" | "send" | "stop")
+                matches!(
+                    name,
+                    "create" | "open" | "send" | "stop" | "steer" | "followUp"
+                )
             );
             for field in [
                 "sessionId",
@@ -896,7 +968,42 @@ mod tests {
             .unwrap() else {
                 panic!()
             };
-            assert_eq!(features, json!({"send":true,"stop":supported}));
+            let queue = features["queue"].as_bool().unwrap();
+            if let Ok(expected) = std::env::var("SESSION_QUEUE_EXPECTED") {
+                assert_eq!(queue, expected == "1");
+            }
+            assert_eq!(
+                features,
+                json!({"send":true,"stop":supported,"queue":queue})
+            );
+            for kind in ["steer", "followUp"] {
+                let submit = |run: &str| {
+                    Request::parse(
+                        &format!("desktop.sessions.{kind}"),
+                        json!({"handle":"x","runId":run,"text":"fixture"}),
+                    )
+                    .unwrap()
+                };
+                assert!(call(submit("stale")).await.is_err());
+                if queue {
+                    let denied = execute(
+                        &client,
+                        &project,
+                        Some(target.clone()),
+                        submit(&run_id),
+                        std::future::ready(Err("revoked".into())),
+                    )
+                    .await;
+                    assert!(matches!(denied,Err(reason) if reason=="revoked"));
+                    let Reply::Value(queued) = call(submit(&run_id)).await.unwrap() else {
+                        panic!()
+                    };
+                    assert_eq!(queued["queue"], kind);
+                    assert_eq!(queued["runId"], run_id);
+                } else {
+                    assert!(call(submit(&run_id)).await.is_err());
+                }
+            }
             assert!(call(stop("stale".into())).await.is_err());
             assert_eq!(
                 active_run(&client, &target.id).await.unwrap().as_ref(),

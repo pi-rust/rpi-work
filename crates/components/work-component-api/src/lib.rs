@@ -32,6 +32,8 @@ pub const SESSION_OPERATIONS: &[&str] = &[
     "desktop.sessions.observe",
     "desktop.sessions.resources",
     "desktop.sessions.send",
+    "desktop.sessions.steer",
+    "desktop.sessions.followUp",
     "desktop.sessions.stop",
     "desktop.events.subscribe",
     "desktop.events.turns",

@@ -339,8 +339,10 @@ impl LiveSelection {
     }
 
     pub(super) fn check_run(&self, command: &str) -> Result<(), WorkspaceError> {
-        if matches!(command, "prompt" | "queue_message" | "resume_pending")
-            && let Some(message) = self.restore_error
+        if matches!(
+            command,
+            "prompt" | "queue_message" | "queue_prompt_if_current" | "resume_pending"
+        ) && let Some(message) = self.restore_error
         {
             return Err(LocalError::Service {
                 kind: ReplyKind::Conflict,

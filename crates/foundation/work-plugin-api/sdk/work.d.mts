@@ -90,8 +90,10 @@ export type ToolStatus = {state:'notFound'} | {state:'pending',callId:string} |
 export type ToolLookup = SessionHandle & ({callId:string,requestId?:never}|{requestId:string,callId?:never});
 export type PanelCapabilities = {
   protocol:1,version:string,actions:Record<string,{capability:string,localOnly?:boolean}>,
-  session:null|{send:boolean,stop:boolean},limits:{handles:number,subscriptions:number,pendingTools:number}
+  session:null|{send:boolean,stop:boolean,queue:boolean},limits:{handles:number,subscriptions:number,pendingTools:number}
 };
+export type RunInput = SessionHandle & {runId:string,text:string};
+export type QueueReceipt<K extends 'steer'|'followUp'> = {queued:true,runId:string,entryId:string,queue:K};
 export type ProjectOperations = {
   'desktop.capabilities.get': [Partial<SessionHandle>,PanelCapabilities];
   'desktop.tools.list': [SessionHandle,ToolCatalog];
@@ -104,6 +106,8 @@ export type ProjectOperations = {
   'desktop.sessions.observe': [SessionHandle,SessionState];
   'desktop.sessions.resources': [SessionHandle,SessionResources];
   'desktop.sessions.send': [SessionHandle & {text:string},{accepted:true,runId:string|null}];
+  'desktop.sessions.steer': [RunInput,QueueReceipt<'steer'>];
+  'desktop.sessions.followUp': [RunInput,QueueReceipt<'followUp'>];
   'desktop.sessions.stop': [SessionHandle & {runId:string},{requested:true,runId:string}];
   'desktop.events.subscribe': [SubscribeArgs,Subscription];
   'desktop.events.tools': [SubscribeArgs,Subscription];

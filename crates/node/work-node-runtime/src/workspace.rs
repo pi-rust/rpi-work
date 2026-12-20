@@ -1810,6 +1810,9 @@ impl LocalWorkspace {
                     message: format!("native {} unavailable", command.kind),
                 })
             })?;
+            self.inner
+                .user_activity
+                .confirm(session_id, send, &response);
             return local(serde_json::from_value(response).map_err(LocalError::from));
         }
         let reply = match selection {
