@@ -16,12 +16,18 @@ pub(super) struct ProjectPanel {
     pub(super) root: String,
 }
 
+#[cfg(feature = "agent-flow-preview")]
 pub(super) fn binding(shell: &Shell) -> Result<ProjectPanel, String> {
     let doc = shell
         .plugin_ui
         .inspector_document
         .as_ref()
         .ok_or("面板已关闭。")?;
+    binding_for(shell, &doc.request)
+}
+
+pub(super) fn binding_for(shell: &Shell, token: &Arc<()>) -> Result<ProjectPanel, String> {
+    let doc = shell.plugin_ui.document_for(token).ok_or("面板已关闭。")?;
     let Some(Ok(Some(Document::Interactive(panel)))) = &doc.result else {
         return Err("面板不可用。".into());
     };
@@ -46,18 +52,6 @@ pub(super) fn binding(shell: &Shell) -> Result<ProjectPanel, String> {
     })
 }
 
-pub(super) fn binding_for(shell: &Shell, token: &Arc<()>) -> Result<ProjectPanel, String> {
-    if !shell
-        .plugin_ui
-        .inspector_document
-        .as_ref()
-        .is_some_and(|doc| Arc::ptr_eq(&doc.request, token))
-    {
-        return Err("面板已改变。".into());
-    }
-    binding(shell)
-}
-
 pub(super) async fn confirm(
     shell: &WeakEntity<Shell>,
     cx: &mut AsyncWindowContext,
@@ -75,7 +69,7 @@ pub(super) async fn confirm(
             {
                 return Err("当前页面已改变。".into());
             }
-            let owner = binding(shell)?;
+            let owner = binding_for(shell, token)?;
             let detail = request.review(&owner.plugin, &owner.root);
             let answer = window.prompt(
                 PromptLevel::Warning,
@@ -107,14 +101,10 @@ pub(super) async fn confirm(
                             shell.update(cx, |shell, _| -> Result<_, String> {
                                 // The native sheet can temporarily suspend the web view.
                                 if navigation != Some(shell.navigation_revision)
-                                    || binding(shell)? != owner
-                                    || !shell.plugin_ui.inspector_document.as_ref().is_some_and(
-                                        |d| {
-                                            Arc::ptr_eq(&d.request, &token)
-                                                && shell.plugin_ui.inspector.as_ref()
-                                                    == Some(&d.surface)
-                                        },
-                                    )
+                                    || binding_for(shell, &token)? != owner
+                                    || !shell.plugin_ui.document_for(&token).is_some_and(|d| {
+                                        shell.plugin_ui.surface(d.slot) == Some(&d.surface)
+                                    })
                                 {
                                     return Err("项目或面板已改变，未执行。".into());
                                 }
@@ -137,7 +127,7 @@ pub(super) async fn confirm(
                         shell.update(cx, |shell, cx| {
                             if navigation != Some(shell.navigation_revision)
                                 || !shell.live_inspector(&token, window)
-                                || binding(shell)? != owner
+                                || binding_for(shell, &token)? != owner
                                 || item.project_id != owner.project
                                 || !item.visible()
                             {
@@ -167,7 +157,11 @@ pub(super) async fn confirm(
                                 return Err("会话已在其他分栏打开，未写入草稿。".into());
                             }
                             #[cfg(feature = "agent-flow-preview")]
-                            if let Some(surface) = &shell.plugin_ui.inspector {
+                            if let Some(surface) = shell
+                                .plugin_ui
+                                .document_for(&token)
+                                .map(|doc| doc.surface.clone())
+                            {
                                 let links = &mut shell.plugin_ui.session_links;
                                 if links.len() >= 64 {
                                     links.clear();
@@ -233,7 +227,7 @@ pub(super) async fn invoke_operation(
                 {
                     return Err("当前页面已改变。".into());
                 }
-                let owner = binding(shell)?;
+                let owner = binding_for(shell, token)?;
                 let prompt = op.review().map(|review| {
                     let detail = format!(
                         "插件 {}\n项目 {}\n{}\n\n{}",
@@ -275,7 +269,7 @@ pub(super) async fn invoke_operation(
             shell.update(cx, |shell, _| -> Result<_, String> {
                 if navigation != Some(shell.navigation_revision)
                     || !shell.live_inspector(token, window)
-                    || binding(shell)? != owner
+                    || binding_for(shell, token)? != owner
                 {
                     return Err("项目或面板已改变，未执行。".into());
                 }

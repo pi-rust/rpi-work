@@ -73,7 +73,7 @@ impl StateField {
         }
     }
 
-    pub(super) fn value(self, shell: &Shell) -> Value {
+    pub(super) fn value(self, shell: &Shell, token: &Arc<()>) -> Value {
         match self {
             Self::Session => shell
                 .session
@@ -90,7 +90,11 @@ impl StateField {
                 let project = shell.project.and_then(|index| shell.snapshot.projects.get(index))
                     .filter(|project| !project.removed)
                     .map(|project| json!({"id": project.id, "name": bounded_text(&project.name, 512)}));
-                json!({"connected": shell.node.is_some(), "local": shell.node.as_ref().is_some_and(crate::data::Node::is_local), "nodeId": shell.snapshot.node_id, "project": project, "projectAction": shell.plugin_ui.project_action, "projectEntry":shell.plugin_ui.project_entries.selection()})
+                let inspector = shell
+                    .plugin_ui
+                    .document_for(token)
+                    .is_some_and(|doc| doc.slot == super::UiSlot::InspectorTabs);
+                json!({"connected": shell.node.is_some(), "local": shell.node.as_ref().is_some_and(crate::data::Node::is_local), "nodeId": shell.snapshot.node_id, "project": project, "projectAction": inspector.then_some(&shell.plugin_ui.project_action), "projectEntry":inspector.then(|| shell.plugin_ui.project_entries.selection())})
             }
             Self::Chat if shell.session.is_some() && shell.transcript.session == shell.session => {
                 let rows = shell.transcript.rows.iter().rev().filter_map(|row| match row {
@@ -159,10 +163,10 @@ pub(super) fn watch(
                     if !shell.plugin_panel_window_active(window) { cx.notify(); }
                     return None;
                 }
-                let fields = subscriptions(shell)?.iter().map(|(field, sub)| (*field, sub.last.clone()))
+                let fields = subscriptions(shell, &token)?.iter().map(|(field, sub)| (*field, sub.last.clone()))
                     .collect::<Vec<_>>();
                 Some(fields.into_iter().filter_map(|(field, last)| {
-                    let value = field.value(shell);
+                    let value = field.value(shell, &token);
                     (last != value).then_some((field, value))
                 }).collect::<Vec<_>>())
             })).ok().and_then(Result::ok).flatten();
@@ -176,8 +180,8 @@ pub(super) fn watch(
                 let _ = cx.update(|window, cx| shell.update(cx, |shell, _cx| {
                     if !shell.live_inspector(&token, window) { return; }
                     let local = shell.node.as_ref().is_some_and(crate::data::Node::is_local);
-                    let current = field.value(shell);
-                    let Some(mount) = shell.plugin_ui.inspector_document.as_mut()
+                    let current = field.value(shell, &token);
+                    let Some(mount) = shell.plugin_ui.document_for_mut(&token)
                         .and_then(InspectorDocument::interactive).and_then(|panel| panel.mount.as_mut()) else { return };
                     let Some(subscription) = mount.subscriptions.get_mut(&field) else { return };
                     if current != value || current == subscription.last || (subscription.local_only && !local) { return; }
@@ -195,12 +199,14 @@ pub(super) fn watch(
     })
 }
 
-fn subscriptions(shell: &mut Shell) -> Option<&BTreeMap<StateField, Subscription>> {
+fn subscriptions<'a>(
+    shell: &'a mut Shell,
+    token: &Arc<()>,
+) -> Option<&'a BTreeMap<StateField, Subscription>> {
     Some(
         &shell
             .plugin_ui
-            .inspector_document
-            .as_mut()?
+            .document_for_mut(token)?
             .interactive()?
             .mount
             .as_ref()?

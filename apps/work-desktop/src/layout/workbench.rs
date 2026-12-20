@@ -47,6 +47,7 @@ struct Geometry {
     rail: f32,
     navigation: f32,
     navigation_limit: f32,
+    sidebar_panel: f32,
     inspector: Inspector,
     inspector_width: f32,
     inspector_limit: f32,
@@ -151,13 +152,14 @@ impl Shell {
             self.layout.overlay,
         );
         let docked = inspector == Inspector::Docked;
-        let navigation_limit = navigation_width_limit(width, docked);
+        let sidebar_panel = self.sidebar_plugin_width(width);
+        let navigation_limit = navigation_width_limit(width - sidebar_panel, docked);
         let navigation = if inspector_fullscreen {
             0.0
         } else {
             self.docked_navigation_width(width)
         };
-        let remaining = width - rail - navigation;
+        let remaining = width - rail - navigation - sidebar_panel;
         self.sync_panel_focus(window, cx);
         let default_inspector_width = (width * 0.38)
             .round()
@@ -192,6 +194,7 @@ impl Shell {
             rail,
             navigation,
             navigation_limit,
+            sidebar_panel,
             inspector,
             inspector_width,
             inspector_limit,
@@ -214,7 +217,12 @@ impl Shell {
             inspector_width,
             ..
         } = *geometry;
-        self.sync_plugin_inspector(inspector_visible, self.plugin_panel_visible(window), cx);
+        for (slot, visible) in [
+            (UiSlot::InspectorTabs, inspector_visible),
+            (UiSlot::SidebarTabs, geometry.sidebar_panel > 0.),
+        ] {
+            self.sync_plugin_panel(slot, visible, self.plugin_panel_visible(slot, window), cx);
+        }
         self.sync_changes_watch(inspector_visible && self.plugin_ui.inspector.is_none(), cx);
         if self.layout.resize.is_some_and(|drag| match drag.side {
             Sidebar::Navigation => navigation == 0.0,
@@ -381,6 +389,7 @@ impl Shell {
                 || self.dismiss_focused_attachment_preview(window, cx)
                 || self.dismiss_drawer(window)
                 || self.exit_immersive(window)
+                || self.dismiss_plugin_sidebar(window)
                 || self.stop_from_escape(window, cx))
         {
             cx.stop_propagation();
@@ -402,6 +411,7 @@ impl Shell {
             rail,
             navigation,
             navigation_limit,
+            sidebar_panel,
             inspector,
             inspector_width,
             inspector_limit,
@@ -410,6 +420,7 @@ impl Shell {
         let inspector_fullscreen = inspector == Inspector::Fullscreen;
         let inspector_drawer = inspector == Inspector::Drawer;
         let docked = inspector == Inspector::Docked;
+        let palette = self.palette;
         div()
             .id("workbench-body")
             .relative()
@@ -419,6 +430,23 @@ impl Shell {
             .when(rail > 0.0, |body| body.child(self.rail(cx)))
             .when(navigation > 0.0, |body| {
                 body.child(self.sidebar(navigation, cx))
+            })
+            .when(sidebar_panel > 0.0, |body| {
+                body.child(
+                    div()
+                        .id("plugin-sidebar-pane")
+                        .debug_selector(|| "plugin-sidebar-pane".into())
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .h_full()
+                        .w(px(sidebar_panel))
+                        .overflow_hidden()
+                        .bg(palette.bg)
+                        .border_r_1()
+                        .border_color(palette.line)
+                        .children(self.plugin_panel_content(UiSlot::SidebarTabs, window, cx)),
+                )
             })
             .when(!inspector_fullscreen, |body| {
                 body.child(self.conversation_columns(geometry, welcome, window, cx))
@@ -517,7 +545,8 @@ impl Shell {
         } else {
             0.
         };
-        let available = geometry.width - geometry.rail - geometry.navigation - dock;
+        let available =
+            geometry.width - geometry.rail - geometry.navigation - geometry.sidebar_panel - dock;
         let Some(workbench) = Workbench::from_window(window, cx) else {
             return self
                 .conversation_body(geometry, welcome, false, window, cx)
@@ -679,6 +708,7 @@ impl Shell {
         let centered = welcome && !in_column && tabs.is_none();
         let content = div()
             .id("conversation-content")
+            .debug_selector(|| "conversation-content".into())
             .flex()
             .flex_col()
             .flex_1()

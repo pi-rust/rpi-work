@@ -159,6 +159,7 @@ Install with `rpi-work install ./review-workbench-ui.tar` or import in the deskt
 | `conversation.message.actions` | Session message menu, requires an action |
 | `conversation.turn.after`, `conversation.tool.result` | Session cards after turns or results. Match exact `tool` names for results. |
 | `inspector.tabs` | Right pane tabs. Click × to close a tab. Reopen it from the ⋯ menu or with `openPanel`. |
+| `sidebar.tabs` | Open a left column via `openPanel` from `sidebar.rail.actions`. Click the icon again or press Esc in the workbench to close it. |
 | `browser.toolbar` | Browser toolbar | Requires an icon and `openPanel` targeting an owned panel |
 | `browser.menu` | Browser menu | `openPanel` targeting an owned panel |
 | `inspector.menu` | Right pane menu with pinning |
@@ -180,6 +181,10 @@ A toggle needs ID, label and Boolean default. A choice needs nonempty options co
 Closing an `inspector.tabs` tab affects only the current workbench. Closing the active tab releases its panel and returns to the previous workbench tab. Closing another tab keeps the current panel active. The plugin stays enabled and retains its settings and permissions. The desktop provides the close button automatically.
 
 ### Left rail icons
+
+Starting with 0.1.72, `sidebar.tabs` opens a 280–340 px column between navigation and chat. Each side can host one plugin panel with independent scope checks, grants and replies. Narrow windows may temporarily fold navigation to preserve conversation space. The left column hides at 700 px or less. Changing projects or disabling the plugin releases the project panel.
+
+Panel IDs and slots in `panels/component.json` must match the plugin contributions. The left column uses existing grants and has no access to the right inspector’s browser bindings, project subentries or Agent Flow context. Existing `inspector.tabs` plugins keep their original behavior.
 
 Add this entry to `contributions` in `plugin.json`. Clicking the column chart opens the same plugin’s device-scoped `inspector.tabs` panel with ID `usage`. A scheduler plugin can keep `"icon": "clock"` and appear alongside it.
 
@@ -213,7 +218,7 @@ Set `RPI_WORK_PLUGIN_DEV_ARCHIVE` to an absolute local TAR before startup. Repla
 
 ## Rich panels
 
-Include `panels/component.json` and referenced UTF-8 HTML. Use Bundle schema 1 with matching ID and three-part version. Each panel uses `inspector.tabs`, protocol 1, matching contribution ID and entry relative to `panels/`. Maximum 16 panels, 64 KiB per entry, 2 MiB JSON bundle. Omit `runtime`.
+Include `panels/component.json` and referenced UTF-8 HTML. Use Bundle schema 1 with matching ID and three-part version. Each panel uses `inspector.tabs` or `sidebar.tabs`, protocol 1, matching contribution ID and entry relative to `panels/`. Maximum 16 panels, 64 KiB per entry, 2 MiB JSON bundle. Omit `runtime`.
 
 ```sh
 COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-panel.tar \

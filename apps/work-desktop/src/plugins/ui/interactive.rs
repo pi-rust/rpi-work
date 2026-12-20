@@ -1,4 +1,4 @@
-//! A bridge belongs to a single visible inspector, archive revision and navigation.
+//! Each mounted panel has a separate token, archive revision and navigation binding.
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 #[cfg(feature = "agent-flow-preview")]
@@ -197,12 +197,17 @@ impl Shell {
             .into_any_element()
     }
 
-    pub(in crate::shell) fn plugin_panel_visible(&self, window: &Window) -> bool {
-        let drawer = self.inspector_uses_drawer(f32::from(window.viewport_size().width));
-        let visible = if drawer {
-            self.layout.overlay == Some(Overlay::Inspector)
-        } else {
-            self.desktop_inspector_open()
+    pub(in crate::shell) fn plugin_panel_visible(&self, slot: UiSlot, window: &Window) -> bool {
+        let width = f32::from(window.viewport_size().width);
+        let visible = match slot {
+            UiSlot::SidebarTabs => {
+                self.sidebar_plugin_width(width) > 0. && self.layout.overlay.is_none()
+            }
+            UiSlot::InspectorTabs if self.inspector_uses_drawer(width) => {
+                self.layout.overlay == Some(Overlay::Inspector)
+            }
+            UiSlot::InspectorTabs => self.desktop_inspector_open(),
+            _ => false,
         };
         visible
             && !self.layout.immersive
@@ -226,16 +231,17 @@ impl Shell {
 
     #[cfg(target_os = "linux")]
     fn active_linux_panel(&self) -> Option<&View> {
-        let Ok(Some(Document::Interactive(panel))) = self
-            .plugin_ui
-            .inspector_document
-            .as_ref()?
-            .result
-            .as_ref()?
-        else {
-            return None;
-        };
-        (panel.error.is_none()).then_some(&panel.mount.as_ref()?.view)
+        [UiSlot::InspectorTabs, UiSlot::SidebarTabs]
+            .into_iter()
+            .find_map(|slot| {
+                let Ok(Some(Document::Interactive(panel))) =
+                    self.plugin_ui.document(slot)?.result.as_ref()?
+                else {
+                    return None;
+                };
+                let view = &panel.mount.as_ref()?.view;
+                (panel.error.is_none() && view.has_native_focus()).then_some(view)
+            })
     }
 
     #[cfg(target_os = "linux")]
@@ -246,21 +252,18 @@ impl Shell {
     }
 
     pub(in crate::shell) fn live_inspector(&self, request: &Arc<()>, window: &Window) -> bool {
-        self.plugin_panel_visible(window)
-            && self
-                .plugin_ui
-                .inspector_document
-                .as_ref()
-                .is_some_and(|document| {
-                    Arc::ptr_eq(&document.request, request)
-                        && (document.surface.binding.follows_session()
-                            || document.navigation == self.navigation_revision)
-                        && document.revision == self.desktop_plugins.archives.revision
-                        && self.plugin_ui.inspector.as_ref() == Some(&document.surface)
-                        && self
-                            .plugin_surface(&document.surface, UiSlot::InspectorTabs)
-                            .is_some()
-                })
+        self.plugin_ui
+            .document_for(request)
+            .is_some_and(|document| {
+                self.plugin_panel_visible(document.slot, window)
+                    && (document.surface.binding.follows_session()
+                        || document.navigation == self.navigation_revision)
+                    && document.revision == self.desktop_plugins.archives.revision
+                    && self.plugin_ui.surface(document.slot) == Some(&document.surface)
+                    && self
+                        .plugin_surface(&document.surface, document.slot)
+                        .is_some()
+            })
     }
 
     fn mount_plugin_panel(
@@ -274,13 +277,15 @@ impl Shell {
             return;
         }
         if bounds.size.width <= gpui::px(0.) || bounds.size.height <= gpui::px(0.) {
-            self.suspend_plugin_inspector();
+            if let Some(doc) = self.plugin_ui.document_for_mut(token) {
+                doc.sync_mount(false);
+            }
             return;
         }
         #[cfg(target_os = "linux")]
         self.ensure_gtk_events(cx);
         let theme = PanelTheme::current(self);
-        let Some(document) = self.plugin_ui.inspector_document.as_mut() else {
+        let Some(document) = self.plugin_ui.document_for_mut(token) else {
             return;
         };
         let surface = document.surface.clone();
@@ -334,9 +339,7 @@ impl Shell {
                     _ => {
                         if let Some(panel) = shell
                             .plugin_ui
-                            .inspector_document
-                            .as_mut()
-                            .filter(|document| Arc::ptr_eq(&token_for_watch, &document.request))
+                            .document_for_mut(&token_for_watch)
                             .and_then(InspectorDocument::interactive)
                         {
                             panel.error = Some("The plugin registration is unavailable".into());
@@ -472,8 +475,7 @@ impl Shell {
                         if shell.live_inspector(&token_for_calls, window)
                             && let Some(mount) = shell
                                 .plugin_ui
-                                .inspector_document
-                                .as_mut()
+                                .document_for_mut(&token_for_calls)
                                 .and_then(InspectorDocument::interactive)
                                 .and_then(|panel| panel.mount.as_ref())
                         {
@@ -509,8 +511,7 @@ impl Shell {
             "无法加载交互面板。",
             "Could not load the interactive panel.",
         );
-        if let Some(document) = &mut self.plugin_ui.inspector_document
-            && Arc::ptr_eq(&document.request, token)
+        if let Some(document) = self.plugin_ui.document_for_mut(token)
             && let Some(panel) = document.interactive()
         {
             panel.error = Some(error.into());
@@ -570,11 +571,27 @@ impl Shell {
         if !self.live_inspector(token, window) {
             return None;
         }
-        let panel = self.plugin_ui.inspector_document.as_mut()?.interactive()?;
+        let document = self.plugin_ui.document_for_mut(token)?;
+        let slot = document.slot;
+        let panel = document.interactive()?;
         if panel.error.is_some() || panel.mount.is_none() {
             return None;
         }
         let action = panel.actions.get(&call.action)?.clone();
+        // Browser origins, sidebar children and agent-flow links are owned by the right inspector.
+        if slot == UiSlot::SidebarTabs
+            && (work_plugin_api::BROWSER_OPERATIONS.contains(&action.capability.as_str())
+                || matches!(
+                    action.capability.as_str(),
+                    "desktop.setProjectEntries"
+                        | "desktop.startAgentFlow"
+                        | "desktop.controlAgentFlow"
+                        | "desktop.observeAgentFlow"
+                        | "desktop.openAgentFlowWorker"
+                ))
+        {
+            return None;
+        }
         let navigation = (StateField::from_capability(&action.capability).is_none()
             && !matches!(
                 action.capability.as_str(),
@@ -611,8 +628,7 @@ async fn invoke(
                 if !shell.live_inspector(token, window)
                     || shell
                         .plugin_ui
-                        .inspector_document
-                        .as_mut()
+                        .document_for_mut(token)
                         .and_then(InspectorDocument::interactive)
                         .is_none_or(|panel| panel.error.is_some() || panel.mount.is_none())
                 {
@@ -621,7 +637,11 @@ async fn invoke(
                 if navigation.is_some_and(|revision| revision != shell.navigation_revision) {
                     return Err("The current workspace context changed".into());
                 }
-                let surface: &Surface = shell.plugin_ui.inspector.as_ref().expect("live inspector");
+                let surface: &Surface = &shell
+                    .plugin_ui
+                    .document_for(token)
+                    .expect("live panel")
+                    .surface;
                 if action.local_only
                     && !shell.node.as_ref().is_some_and(crate::data::Node::is_local)
                 {
@@ -647,7 +667,7 @@ async fn invoke(
                     if arguments != json!({}) {
                         return Err("模型目录不接受参数。".into());
                     }
-                    project::binding(shell)?;
+                    project::binding_for(shell, token)?;
                     return Ok(Dispatch::Query(
                         shell.node.as_ref().ok_or("节点不可用。")?.project_models(),
                     ));
@@ -687,11 +707,10 @@ async fn invoke(
                     let subscribe = serde_json::from_value::<state::Observe>(arguments)
                         .map_err(|_| "Expected a subscribe boolean")?
                         .subscribe;
-                    let value = field.value(shell);
+                    let value = field.value(shell, token);
                     let mount = shell
                         .plugin_ui
-                        .inspector_document
-                        .as_mut()
+                        .document_for_mut(token)
                         .and_then(InspectorDocument::interactive)
                         .and_then(|panel| panel.mount.as_mut())
                         .ok_or("Inspector panel closed")?;
@@ -719,8 +738,7 @@ async fn invoke(
                         let count = registration.len();
                         let mount = shell
                             .plugin_ui
-                            .inspector_document
-                            .as_mut()
+                            .document_for_mut(token)
                             .and_then(InspectorDocument::interactive)
                             .and_then(|panel| panel.mount.as_mut())
                             .ok_or("Inspector panel closed")?;
@@ -736,8 +754,7 @@ async fn invoke(
                         let text = format!("[{}] {}", surface.key.plugin, notice.text);
                         let mount = shell
                             .plugin_ui
-                            .inspector_document
-                            .as_mut()
+                            .document_for_mut(token)
                             .and_then(InspectorDocument::interactive)
                             .and_then(|panel| panel.mount.as_mut())
                             .ok_or("Inspector panel closed")?;

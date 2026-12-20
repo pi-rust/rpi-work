@@ -1641,6 +1641,7 @@ impl Shell {
             UiSlot::ConversationTurnAfter => ("会话回复下方", "Below conversation replies"),
             UiSlot::ConversationToolResult => ("工具结果区域", "Tool result area"),
             UiSlot::InspectorTabs => ("右侧面板标签栏", "Right panel tab bar"),
+            UiSlot::SidebarTabs => ("左侧插件栏", "Left plugin panel"),
             UiSlot::BrowserMenu => ("浏览器菜单", "Browser menu"),
             UiSlot::BrowserToolbar => ("浏览器工具栏", "Browser toolbar"),
             UiSlot::ComposerActions => ("会话输入区操作栏", "Composer action bar"),

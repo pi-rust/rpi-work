@@ -228,10 +228,14 @@ impl Bundle {
         {
             return Err("Browser capabilities require localOnly".into());
         }
-        self.validate_for_slot("inspector.tabs")
+        self.validate_for_slots(&["inspector.tabs", "sidebar.tabs"])
     }
 
     fn validate_for_slot(&self, slot: &str) -> Result<(), String> {
+        self.validate_for_slots(&[slot])
+    }
+
+    fn validate_for_slots(&self, slots: &[&str]) -> Result<(), String> {
         let m = &self.manifest;
         if let Some(runtime) = &m.runtime {
             runtime.validate()?;
@@ -266,7 +270,7 @@ impl Bundle {
                 || !ids.insert(&p.id)
                 || p.title.is_empty()
                 || p.title.len() > 160
-                || p.slot != slot
+                || !slots.contains(&p.slot.as_str())
                 || p.protocol != UI_PROTOCOL
                 || !self.files.contains_key(&p.entry)
             {

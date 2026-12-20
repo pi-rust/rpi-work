@@ -723,10 +723,9 @@ impl Shell {
             PluginPanels => self.desktop_plugin_panels(),
             PluginOpen => {
                 let target = self
-                    .resolve_plugin_target(
+                    .resolve_panel_target(
                         required(args, "plugin")?.to_owned(),
                         required(args, "panel")?.to_owned(),
-                        work_plugin_api::UiSlot::InspectorTabs,
                     )
                     .ok_or("Plugin panel unavailable in the current context")?;
                 self.show_plugin_panel(target, window, cx);

@@ -40,8 +40,8 @@ impl Registration {
 }
 
 impl Shell {
-    fn mounted_completions(&self) -> Option<(&str, &Registration)> {
-        let doc = self.plugin_ui.inspector_document.as_ref()?;
+    fn mounted_completions(&self, slot: UiSlot) -> Option<(&str, &Registration)> {
+        let doc = self.plugin_ui.document(slot)?;
         let Ok(Some(Document::Interactive(panel))) = doc.result.as_ref()? else {
             return None;
         };
@@ -49,10 +49,8 @@ impl Shell {
         if mount.completions.items.is_empty()
             || panel.error.is_some()
             || doc.revision != self.desktop_plugins.archives.revision
-            || self.plugin_ui.inspector.as_ref() != Some(&doc.surface)
-            || self
-                .plugin_surface(&doc.surface, UiSlot::InspectorTabs)
-                .is_none()
+            || self.plugin_ui.surface(slot) != Some(&doc.surface)
+            || self.plugin_surface(&doc.surface, slot).is_none()
         {
             return None;
         }
@@ -60,9 +58,9 @@ impl Shell {
     }
 
     pub(in crate::shell) fn plugin_completions(&self, prefix: &str) -> Vec<(String, String)> {
-        let dynamic = self
-            .mounted_completions()
+        let dynamic = [UiSlot::InspectorTabs, UiSlot::SidebarTabs]
             .into_iter()
+            .filter_map(|slot| self.mounted_completions(slot))
             .flat_map(|(plugin, list)| {
                 list.items
                     .iter()

@@ -40,6 +40,7 @@ fn v2_wire_names_and_defaults() {
         (UiSlot::ConversationTurnAfter, "conversation.turn.after"),
         (UiSlot::ConversationToolResult, "conversation.tool.result"),
         (UiSlot::InspectorTabs, "inspector.tabs"),
+        (UiSlot::SidebarTabs, "sidebar.tabs"),
         (UiSlot::ComposerActions, "composer.actions"),
         (UiSlot::ComposerFooterItems, "composer.footer.items"),
         (UiSlot::SettingsMenuItems, "settings.menu.items"),
@@ -135,6 +136,33 @@ fn rail_icon_opens_a_panel_in_its_scope() {
         assert_eq!(*icon, Some(expected));
         assert_eq!(serde_json::to_value(item).unwrap()["icon"], wire);
     }
+
+    let left_panel = ui("jobs-left", "sidebar.tabs", json!({"scope": "project"}));
+    let left_rail = ui(
+        "jobs-left-entry",
+        "sidebar.rail.actions",
+        json!({
+            "scope": "project", "icon": "clock",
+            "action": {"type": "openPanel", "target": "jobs-left"}
+        }),
+    );
+    let mut wrong_scope = left_rail.clone();
+    wrong_scope["scope"] = json!("device");
+    assert!(
+        manifest(2, vec![wrong_scope, left_panel.clone()])
+            .validate(HOST)
+            .is_err()
+    );
+    let mut wrong_slot = left_rail.clone();
+    wrong_slot["slot"] = json!("browser.toolbar");
+    assert!(
+        manifest(2, vec![wrong_slot, left_panel.clone()])
+            .validate(HOST)
+            .is_err()
+    );
+    manifest(2, vec![left_rail, left_panel])
+        .validate(HOST)
+        .unwrap();
 
     for invalid in ["unknown", "chart-column", "ChartColumn"] {
         let mut unsupported = rail.clone();

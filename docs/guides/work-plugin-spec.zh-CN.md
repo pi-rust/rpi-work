@@ -176,6 +176,7 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 | `conversation.turn.after` | 回合尾部卡片 | `session` |
 | `conversation.tool.result` | 工具结果下方卡片 | `session`，`tool` 为精确工具名称 |
 | `inspector.tabs` | 右侧页签 | 点「×」关闭单个标签。可从右栏「⋯」菜单或通过 `openPanel` 重新打开 |
+| `sidebar.tabs` | 独立左侧插件栏 | 由 `sidebar.rail.actions` 的 `openPanel` 打开。再次点击图标或在工作台按 Esc 收起 |
 | `browser.toolbar` | 浏览器工具栏 | 必填图标，`openPanel` 打开本插件面板 |
 | `browser.menu` | 浏览器菜单 | `openPanel` 打开本插件面板 |
 | `composer.actions` | 输入区工具栏 | 需要 `action` |
@@ -202,6 +203,10 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 关闭 `inspector.tabs` 标签只影响当前工作台。关闭当前标签会释放插件面板并返回之前的工作台页签，关闭其他标签不会切换当前面板。插件仍然启用，原有配置和授权保持不变。关闭按钮由桌面端提供，插件无需修改清单。
 
 ### 左侧图标栏
+
+从 0.1.72 起，`sidebar.tabs` 面板在项目导航与会话之间打开。左右栏可以各自打开一个插件面板，独立校验作用域、授权和回包。左栏宽度为 280–340 像素。窗口变窄时会优先保留会话，必要时暂时折叠导航，宽度不超过 700 像素时隐藏左栏。切换项目或禁用插件会释放原项目的左栏面板。
+
+`panels/component.json` 的面板 ID 和 `slot` 必须与插件贡献一致。左栏沿用现有授权，不共享右侧浏览器绑定、项目子入口和 Agent Flow 上下文。旧版插件的 `inspector.tabs` 保持原有行为。
 
 在 `plugin.json` 的 `contributions` 中添加以下入口。点击柱状图会打开同一插件中 ID 为 `usage`、作用域为 `device` 的 `inspector.tabs` 面板。定时任务插件可继续使用 `"icon": "clock"`，两个入口可以同时显示。
 
@@ -247,7 +252,7 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 
 ## 右侧富面板
 
-v2 插件可在 TAR 内附上 `panels/component.json` 和它引用的 UTF-8 HTML。组件清单沿用 Component Bundle schema 1，`id` 和 `version` 须与 `plugin.json` 一致，版本采用三段数字格式（如 `1.0.0`）。每个面板使用 `slot: "inspector.tabs"` 和 `protocol: 1`，`id` 对应同插件的页签贡献，`entry` 相对于 `panels/`。最多 16 个面板，每个 HTML 入口最多 64 KiB，组件 Bundle 的 UTF-8 JSON 编码最多 2 MiB。没有动作或客户端模块的富面板使用原生排版。桌面组件清单禁止声明 `runtime`。
+v2 插件可在 TAR 内附上 `panels/component.json` 和它引用的 UTF-8 HTML。组件清单沿用 Component Bundle schema 1，`id` 和 `version` 须与 `plugin.json` 一致，版本采用三段数字格式（如 `1.0.0`）。每个面板使用 `slot: "inspector.tabs"` 或 `slot: "sidebar.tabs"` 和 `protocol: 1`，`id` 对应同插件的页签贡献，`entry` 相对于 `panels/`。最多 16 个面板，每个 HTML 入口最多 64 KiB，组件 Bundle 的 UTF-8 JSON 编码最多 2 MiB。没有动作或客户端模块的富面板使用原生排版。桌面组件清单禁止声明 `runtime`。
 
 ```sh
 COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-panel.tar \
@@ -373,7 +378,7 @@ port.postMessage({type: 'call', id: '1', action: 'update', arguments: {items: [
 | `desktop.observeInput` | `input` | 当前草稿的 `text` 和 `truncated`，最多 4096 字节。 |
 | `desktop.observeTheme` | `theme` | 当前主题 ID、明暗模式和颜色，格式与普通主题消息一致。 |
 
-`desktop.` 命名空间由桌面宿主保留。`localOnly: true` 要求当前面板绑定本机节点。桌面按当前导航计算节点、项目和会话，组件请求只携带动作 ID 和参数。作用域由对应的 `inspector.tabs` 贡献声明。
+`desktop.` 命名空间由桌面宿主保留。`localOnly: true` 要求当前面板绑定本机节点。桌面按当前导航计算节点、项目和会话，组件请求只携带动作 ID 和参数。作用域由对应的 `inspector.tabs` 或 `sidebar.tabs` 贡献声明。
 
 导入时，确认按钮会为当前 TAR 的 SHA-256 授权预览列出的全部能力。安装新摘要时重新确认。CLI 对每个能力传入一次 `--grant-panel`，批量更新只处理无需重新授权的插件。
 

@@ -199,6 +199,17 @@ fn desktop_inspector_bundle_is_bound_to_the_archive_and_only_claims_its_entries(
         builder.into_inner().unwrap()
     };
     let host = "0.1.37";
+    let mut left: serde_json::Value = serde_json::from_slice(plugin).unwrap();
+    left["contributions"][0]["slot"] = serde_json::json!("sidebar.rail.actions");
+    left["contributions"][0]["icon"] = serde_json::json!("clock");
+    left["contributions"][1]["slot"] = serde_json::json!("sidebar.tabs");
+    let left = serde_json::to_vec(&left).unwrap();
+    let mut left_component: serde_json::Value = serde_json::from_slice(component).unwrap();
+    left_component["panels"][0]["slot"] = serde_json::json!("sidebar.tabs");
+    let left_component = serde_json::to_vec(&left_component).unwrap();
+    assert!(Archive::parse(&build(&left, &left_component, html, false), host).is_ok());
+    assert!(Archive::parse(&build(plugin, &left_component, html, false), host).is_err());
+    assert!(Archive::parse(&build(&left, component, html, false), host).is_err());
     let bytes = build(plugin, component, html, false);
     let archive = Archive::parse(&bytes, host).unwrap();
     assert!(archive.manifest().resources.is_empty());

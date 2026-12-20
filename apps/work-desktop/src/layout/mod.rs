@@ -11,6 +11,7 @@ pub(super) const EXPANDED_NAVIGATION_WIDTH: f32 = 1200.0;
 pub(super) const NAVIGATION_WIDTH: f32 = 275.0;
 pub(super) const MIN_NAVIGATION_WIDTH: f32 = 220.0;
 pub(super) const WORKBENCH_RAIL_WIDTH: f32 = 42.0;
+pub(super) const SIDEBAR_PANEL_WIDTH: f32 = 340.0;
 pub(super) const MIN_DOCKED_CHAT_WIDTH: f32 = 600.0;
 pub(super) const MIN_INSPECTOR_WIDTH: f32 = 320.0;
 
@@ -136,14 +137,45 @@ impl Shell {
     }
 
     pub(super) fn docked_navigation_width(&self, width: f32) -> f32 {
-        if self.docked_navigation_visible(width) {
-            self.layout
-                .navigation_width
-                .unwrap_or(NAVIGATION_WIDTH)
-                .clamp(MIN_NAVIGATION_WIDTH, navigation_width_limit(width, false))
-        } else {
-            0.0
+        if !self.docked_navigation_visible(width) {
+            return 0.;
         }
+        let panel = self.sidebar_plugin_width(width);
+        let keep_inspector = panel > 0. && self.layout.overview_open;
+        let reserve = if keep_inspector {
+            MIN_INSPECTOR_WIDTH
+        } else {
+            0.
+        };
+        let remaining = width - WORKBENCH_RAIL_WIDTH - panel - reserve;
+        // Fold navigation temporarily without changing its saved width or open state.
+        if panel > 0. && remaining < MIN_NAVIGATION_WIDTH + MIN_DOCKED_CHAT_WIDTH {
+            return 0.;
+        }
+        self.layout
+            .navigation_width
+            .unwrap_or(NAVIGATION_WIDTH)
+            .clamp(
+                MIN_NAVIGATION_WIDTH,
+                navigation_width_limit(width - panel, keep_inspector),
+            )
+    }
+
+    pub(super) fn sidebar_plugin_width(&self, width: f32) -> f32 {
+        if !self.sidebar_plugin_open()
+            || self.layout.immersive
+            || self.layout.inspector_fullscreen
+            || width <= COMPACT_NAVIGATION_WIDTH
+        {
+            return 0.;
+        }
+        let available = width - WORKBENCH_RAIL_WIDTH - MIN_DOCKED_CHAT_WIDTH;
+        let reserve = if self.layout.overview_open {
+            MIN_INSPECTOR_WIDTH
+        } else {
+            0.
+        };
+        (available - reserve).clamp(280., SIDEBAR_PANEL_WIDTH)
     }
 
     pub(super) fn inspector_uses_drawer(&self, width: f32) -> bool {
@@ -152,7 +184,7 @@ impl Shell {
         } else {
             WORKBENCH_RAIL_WIDTH
         };
-        width - rail - self.docked_navigation_width(width)
+        width - rail - self.docked_navigation_width(width) - self.sidebar_plugin_width(width)
             < MIN_DOCKED_CHAT_WIDTH + MIN_INSPECTOR_WIDTH
     }
 
@@ -160,7 +192,11 @@ impl Shell {
         if self.layout.immersive {
             return;
         }
-        if drawer && self.layout.overlay.is_none() && self.desktop_inspector_open() {
+        if drawer
+            && self.layout.overlay.is_none()
+            && self.desktop_inspector_open()
+            && !self.sidebar_plugin_open()
+        {
             self.layout.overview_open = false;
             self.layout.overlay = Some(Overlay::Inspector);
         } else if !drawer && self.layout.overlay == Some(Overlay::Inspector) {
@@ -192,6 +228,15 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.exit_inspector_fullscreen(window);
+        let width = f32::from(window.viewport_size().width);
+        if !narrow && self.sidebar_plugin_open() && self.docked_navigation_width(width) == 0. {
+            self.layout.navigation_open = Some(true);
+            if self.docked_navigation_width(width) == 0. {
+                self.dismiss_plugin_sidebar(window);
+            }
+            cx.notify();
+            return;
+        }
         if narrow && self.layout.overlay == Some(Overlay::Navigation)
             || !narrow && self.desktop_navigation_open()
         {
@@ -537,6 +582,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let palette = self.palette;
+        let plugin = self.plugin_panel_content(UiSlot::InspectorTabs, window, cx);
         div()
             .id("project-inspector")
             .tab_index(0)
@@ -552,7 +598,7 @@ impl Shell {
                 panel.border_l_1().border_color(palette.line)
             })
             .child(self.inspector_header(cx))
-            .child(if let Some(plugin) = self.plugin_inspector(window, cx) {
+            .child(if let Some(plugin) = plugin {
                 if let Some(id) = self.plugin_browser_tab() {
                     div()
                         .flex()

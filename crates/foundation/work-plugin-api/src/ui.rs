@@ -26,6 +26,8 @@ pub enum UiSlot {
     ConversationToolResult,
     #[serde(rename = "inspector.tabs")]
     InspectorTabs,
+    #[serde(rename = "sidebar.tabs")]
+    SidebarTabs,
     #[serde(rename = "browser.menu")]
     BrowserMenu,
     #[serde(rename = "browser.toolbar", alias = "browser.toolbar.actions")]
@@ -182,6 +184,11 @@ impl UiSlot {
                 | Self::SettingsMenuItems
         )
     }
+
+    /// Desktop panel slots that can host a component bundle.
+    pub fn is_panel(self) -> bool {
+        matches!(self, Self::InspectorTabs | Self::SidebarTabs)
+    }
 }
 
 impl UiScope {
@@ -196,11 +203,11 @@ impl UiScope {
 
 impl UiAction {
     fn valid_in(&self, slot: UiSlot) -> bool {
-        if matches!(slot, UiSlot::InspectorTabs | UiSlot::SettingsSections) {
+        if slot.is_panel() || slot == UiSlot::SettingsSections {
             return false;
         }
         if matches!(slot, UiSlot::SidebarRailActions | UiSlot::SettingsMenuItems) {
-            return self.target().is_some();
+            return self.target_slots().is_some();
         }
         match self {
             Self::OpenPanel { .. } | Self::OpenSettings { .. } => true,
@@ -211,10 +218,12 @@ impl UiAction {
         }
     }
 
-    fn target(&self) -> Option<(&str, UiSlot)> {
+    fn target_slots(&self) -> Option<(&str, &'static [UiSlot])> {
         match self {
-            Self::OpenPanel { target } => Some((target, UiSlot::InspectorTabs)),
-            Self::OpenSettings { target } => Some((target, UiSlot::SettingsSections)),
+            Self::OpenPanel { target } => {
+                Some((target, &[UiSlot::InspectorTabs, UiSlot::SidebarTabs]))
+            }
+            Self::OpenSettings { target } => Some((target, &[UiSlot::SettingsSections])),
             _ => None,
         }
     }
@@ -374,11 +383,12 @@ pub(super) fn validate_targets(contributions: &[Contribution]) -> Result<(), Str
         else {
             continue;
         };
-        let Some((target, expected_slot)) = action.target() else {
+        let Some((target, expected_slots)) = action.target_slots() else {
             continue;
         };
         if !targets.get(target).is_some_and(|(slot, target_scope)| {
-            *slot == expected_slot
+            expected_slots.contains(slot)
+                && (*slot != UiSlot::SidebarTabs || *source == UiSlot::SidebarRailActions)
                 && scope.permits_target(*target_scope)
                 && (!source.is_project_action() || *target_scope == UiScope::Project)
         }) {

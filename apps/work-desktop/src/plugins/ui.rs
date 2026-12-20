@@ -210,6 +210,8 @@ impl NestedState {
 #[derive(Default)]
 pub(in crate::shell) struct State {
     pub inspector: Option<Surface>,
+    sidebar: Option<Surface>,
+    sidebar_document: Option<InspectorDocument>,
     browser_target: Option<BrowserTarget>,
     project_action: Option<String>,
     project_entries: project_entries::Entries,
@@ -241,6 +243,7 @@ struct BrowserTarget {
 }
 
 struct InspectorDocument {
+    slot: UiSlot,
     surface: Surface,
     revision: u64,
     navigation: u64,
@@ -255,6 +258,55 @@ enum Document {
 }
 
 impl State {
+    fn close_sidebar(&mut self) {
+        self.sidebar = None;
+        self.sidebar_document = None;
+    }
+
+    fn surface(&self, slot: UiSlot) -> Option<&Surface> {
+        match slot {
+            UiSlot::SidebarTabs => self.sidebar.as_ref(),
+            UiSlot::InspectorTabs => self.inspector.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn document(&self, slot: UiSlot) -> Option<&InspectorDocument> {
+        match slot {
+            UiSlot::SidebarTabs => self.sidebar_document.as_ref(),
+            UiSlot::InspectorTabs => self.inspector_document.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn document_mut(&mut self, slot: UiSlot) -> &mut Option<InspectorDocument> {
+        match slot {
+            UiSlot::SidebarTabs => &mut self.sidebar_document,
+            UiSlot::InspectorTabs => &mut self.inspector_document,
+            _ => unreachable!("expected a plugin panel slot"),
+        }
+    }
+
+    fn document_for(&self, token: &Arc<()>) -> Option<&InspectorDocument> {
+        [
+            self.inspector_document.as_ref(),
+            self.sidebar_document.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|doc| Arc::ptr_eq(token, &doc.request))
+    }
+
+    fn document_for_mut(&mut self, token: &Arc<()>) -> Option<&mut InspectorDocument> {
+        [
+            self.inspector_document.as_mut(),
+            self.sidebar_document.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|doc| Arc::ptr_eq(token, &doc.request))
+    }
+
     pub(in crate::shell) fn close_inspector(&mut self) {
         self.inspector = None;
         self.browser_target = None;
@@ -271,12 +323,6 @@ impl State {
         }
     }
 
-    fn document_for_mut(&mut self, token: &Arc<()>) -> Option<&mut InspectorDocument> {
-        self.inspector_document
-            .as_mut()
-            .filter(|doc| Arc::ptr_eq(token, &doc.request))
-    }
-
     fn session_changes(&mut self) -> tokio::sync::watch::Receiver<()> {
         self.session_change
             .get_or_insert_with(|| tokio::sync::watch::channel(()).0)
@@ -288,6 +334,11 @@ impl State {
         if project_changed {
             self.project_entries = Default::default();
             self.project_action = None;
+        }
+        if self.sidebar.as_ref().is_some_and(|s| {
+            s.binding.project.is_some() && (project_changed || !s.binding.follows_session())
+        }) {
+            self.close_sidebar();
         }
         self.view_menu = false;
         self.inspector_menu = false;
@@ -422,6 +473,32 @@ impl Shell {
         (self.plugin_binding(*scope)? == surface.binding).then_some(entry)
     }
 
+    pub(in crate::shell) fn sidebar_plugin_open(&self) -> bool {
+        self.plugin_ui.sidebar.is_some()
+    }
+
+    pub(in crate::shell) fn resolve_panel_target(
+        &self,
+        plugin: String,
+        contribution: String,
+    ) -> Option<Surface> {
+        let key = Key {
+            plugin,
+            contribution,
+        };
+        let entry = self
+            .desktop_plugins
+            .entry(&key, UiSlot::InspectorTabs)
+            .or_else(|| self.desktop_plugins.entry(&key, UiSlot::SidebarTabs))?;
+        let Contribution::Ui { scope, .. } = entry.view else {
+            return None;
+        };
+        Some(Surface {
+            key,
+            binding: self.plugin_binding(*scope)?,
+        })
+    }
+
     fn plugin_metric(&self, metric: UiMetric) -> Option<String> {
         let (context, metrics) = self.plugin_ui.usage.get_or_init(|| {
             let (context, metrics, _) = self.composer_usage();
@@ -493,7 +570,7 @@ impl Shell {
             if metric.is_some() && value.is_none() && text.is_none() && action.is_none() {
                 return None;
             }
-            let clickable = action.is_some() || slot == UiSlot::InspectorTabs;
+            let clickable = action.is_some() || slot.is_panel();
             let palette = self.palette;
             let title = title.clone();
             let label = match value {
@@ -574,18 +651,23 @@ impl Shell {
             let element = if clickable {
                 let button = if let Some(icon) = icon {
                     let icon_path = action_icon_path(*icon);
-                    let target = match action {
-                        Some(UiAction::OpenPanel { target }) => {
-                            self.plugin_ui.inspector.as_ref().zip(Some(target))
-                        }
-                        Some(UiAction::OpenSettings { target }) => {
-                            self.plugin_ui.settings.as_ref().zip(Some(target))
-                        }
-                        _ => None,
+                    let matches_target = |surface: &Surface, target: &str| {
+                        surface.key.plugin == key.plugin && surface.key.contribution == target
                     };
-                    let active = target.is_some_and(|(surface, target)| {
-                        surface.key.plugin == key.plugin && surface.key.contribution == *target
-                    });
+                    let active = match action {
+                        Some(UiAction::OpenPanel { target }) => self
+                            .plugin_ui
+                            .sidebar
+                            .iter()
+                            .chain(&self.plugin_ui.inspector)
+                            .any(|s| matches_target(s, target)),
+                        Some(UiAction::OpenSettings { target }) => self
+                            .plugin_ui
+                            .settings
+                            .as_ref()
+                            .is_some_and(|s| matches_target(s, target)),
+                        _ => false,
+                    };
                     let (area, size) = if slot == UiSlot::BrowserToolbar {
                         ("browser", 26.0)
                     } else if slot == UiSlot::ComposerActions {
@@ -987,6 +1069,7 @@ impl Shell {
             UiSlot::SettingsMenuItems => self.settings_plugin_open(),
             UiSlot::SessionRowMenu => self.navigation.session_menu.is_some(),
             UiSlot::InspectorTabs
+            | UiSlot::SidebarTabs
             | UiSlot::InspectorMenu
             | UiSlot::BrowserToolbar
             | UiSlot::BrowserMenu => self.project_keyboard_enabled(),
@@ -1444,17 +1527,22 @@ impl Shell {
                 self.select_session(index, cx);
             }
         }
-        if slot == UiSlot::InspectorTabs {
+        if slot.is_panel() {
             self.show_plugin_panel(source, window, cx);
             return;
         }
         match action {
             Some(UiAction::OpenPanel { target }) => {
-                if let Some(surface) =
-                    self.resolve_plugin_target(source.key.plugin, target, UiSlot::InspectorTabs)
-                {
+                if let Some(surface) = self.resolve_panel_target(source.key.plugin, target) {
                     if self.settings_plugin_open() {
                         self.close_settings(window, cx);
+                    }
+                    if slot == UiSlot::SidebarRailActions
+                        && self.plugin_ui.sidebar.as_ref() == Some(&surface)
+                    {
+                        self.dismiss_plugin_sidebar(window);
+                        cx.notify();
+                        return;
                     }
                     let target = if matches!(slot, UiSlot::BrowserToolbar | UiSlot::BrowserMenu) {
                         let Some(id) = self.selected_browser_tab() else {
@@ -1472,7 +1560,9 @@ impl Shell {
                         None
                     };
                     self.show_plugin_panel(surface, window, cx);
-                    self.plugin_ui.browser_target = target;
+                    if target.is_some() {
+                        self.plugin_ui.browser_target = target;
+                    }
                 }
             }
             Some(UiAction::OpenSettings { target }) => {
@@ -1607,15 +1697,17 @@ impl Shell {
         }
     }
     pub(in crate::shell) fn desktop_plugin_panels(&self) -> Value {
-        let panels = self.desktop_plugins.entries(UiSlot::InspectorTabs).filter_map(|entry| {
-            let Contribution::Ui { id, title, scope, .. } = entry.view else { return None };
-            let binding = self.plugin_binding(*scope)?;
-            let key = entry.key();
-            let selected = self.plugin_ui.inspector.as_ref()
-                .is_some_and(|current| current.key == key && current.binding == binding);
-            Some(serde_json::json!({"plugin":entry.plugin, "panel":id, "title":title,
-                "scope":scope, "selected":selected, "closed":self.plugin_ui.closed_tabs.contains(&key)}))
-        }).collect::<Vec<_>>();
+        let panels = [UiSlot::InspectorTabs, UiSlot::SidebarTabs].into_iter()
+            .flat_map(|slot| self.desktop_plugins.entries(slot).map(move |entry| (slot,entry)))
+            .filter_map(|(slot,entry)| {
+                let Contribution::Ui { id, title, scope, .. } = entry.view else { return None };
+                let binding = self.plugin_binding(*scope)?;
+                let key = entry.key();
+                let selected = self.plugin_ui.surface(slot)
+                    .is_some_and(|current| current.key == key && current.binding == binding);
+                Some(serde_json::json!({"plugin":entry.plugin, "panel":id, "title":title,
+                    "scope":scope, "selected":selected, "closed":self.plugin_ui.closed_tabs.contains(&key)}))
+            }).collect::<Vec<_>>();
         serde_json::json!({"panels":panels})
     }
 
@@ -1625,9 +1717,30 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.plugin_surface(&surface, UiSlot::SidebarTabs).is_some() {
+            self.exit_immersive(window);
+            self.exit_inspector_fullscreen(window);
+            self.dismiss_drawer(window);
+            if self.plugin_ui.sidebar.as_ref() != Some(&surface) {
+                self.plugin_ui.close_sidebar();
+                self.plugin_ui.sidebar = Some(surface);
+            }
+            cx.notify();
+            return;
+        }
         self.set_plugin_panel(surface, window);
         cx.notify();
     }
+
+    pub(in crate::shell) fn dismiss_plugin_sidebar(&mut self, window: &mut Window) -> bool {
+        if !self.sidebar_plugin_open() {
+            return false;
+        }
+        self.plugin_ui.close_sidebar();
+        self.focus_composer(window);
+        true
+    }
+
     fn set_plugin_panel(&mut self, surface: Surface, window: &mut Window) {
         self.plugin_ui.closed_tabs.remove(&surface.key);
         let pinned = self.plugin_ui.pinned && self.plugin_ui.inspector.as_ref() == Some(&surface);
@@ -1639,6 +1752,14 @@ impl Shell {
 
     pub(in crate::shell) fn reconcile_plugin_surfaces(&mut self) {
         self.plugin_ui.usage.take();
+        if self
+            .plugin_ui
+            .sidebar
+            .as_ref()
+            .is_some_and(|s| self.plugin_surface(s, UiSlot::SidebarTabs).is_none())
+        {
+            self.plugin_ui.close_sidebar();
+        }
         if self.plugin_ui.view_menu && !self.plugin_views_available() {
             self.plugin_ui.view_menu = false;
         }
@@ -1703,24 +1824,27 @@ impl Shell {
 
     pub(crate) fn suspend_plugin_inspector(&mut self) {
         self.plugin_ui.suspend_inspector();
+        if let Some(doc) = &mut self.plugin_ui.sidebar_document {
+            doc.sync_mount(false);
+        }
     }
 
-    pub(in crate::shell) fn sync_plugin_inspector(
+    pub(in crate::shell) fn sync_plugin_panel(
         &mut self,
+        slot: UiSlot,
         visible: bool,
         active: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Some(document) = &mut self.plugin_ui.inspector_document {
+        if let Some(document) = self.plugin_ui.document_mut(slot) {
             document.sync_mount(active);
         }
         let target = self
             .plugin_ui
-            .inspector
-            .as_ref()
+            .surface(slot)
             .filter(|_| visible)
             .and_then(|surface| {
-                self.plugin_surface(surface, UiSlot::InspectorTabs)?;
+                self.plugin_surface(surface, slot)?;
                 let record = self
                     .desktop_plugins
                     .archives
@@ -1730,21 +1854,16 @@ impl Shell {
                 Some((surface, record))
             });
         let Some((surface, record)) = target else {
-            self.plugin_ui.inspector_document = None;
+            *self.plugin_ui.document_mut(slot) = None;
             return;
         };
         let revision = self.desktop_plugins.archives.revision;
         let navigation = self.navigation_revision;
-        if self
-            .plugin_ui
-            .inspector_document
-            .as_ref()
-            .is_some_and(|document| {
-                document.surface == *surface
-                    && document.revision == revision
-                    && (surface.binding.follows_session() || document.navigation == navigation)
-            })
-        {
+        if self.plugin_ui.document(slot).is_some_and(|document| {
+            document.surface == *surface
+                && document.revision == revision
+                && (surface.binding.follows_session() || document.navigation == navigation)
+        }) {
             return;
         }
         let surface = surface.clone();
@@ -1778,7 +1897,7 @@ impl Shell {
         let load = cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |shell, cx| {
-                if let Some(document) = &mut shell.plugin_ui.inspector_document
+                if let Some(document) = shell.plugin_ui.document_mut(slot)
                     && Arc::ptr_eq(&document.request, &response)
                 {
                     document.result = Some(result.map(|loaded| loaded.map(Document::from)));
@@ -1786,7 +1905,8 @@ impl Shell {
                 }
             });
         });
-        self.plugin_ui.inspector_document = Some(InspectorDocument {
+        *self.plugin_ui.document_mut(slot) = Some(InspectorDocument {
+            slot,
             surface,
             revision,
             navigation,
@@ -1796,14 +1916,15 @@ impl Shell {
         });
     }
 
-    pub(in crate::shell) fn plugin_inspector(
+    pub(in crate::shell) fn plugin_panel_content(
         &self,
+        slot: UiSlot,
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let surface = self.plugin_ui.inspector.as_ref()?;
-        if self.plugin_panel_visible(window)
-            && let Some(document) = &self.plugin_ui.inspector_document
+        let surface = self.plugin_ui.surface(slot)?;
+        if self.plugin_panel_visible(slot, window)
+            && let Some(document) = self.plugin_ui.document(slot)
             && let Some(Ok(Some(Document::Interactive(panel)))) = &document.result
             && panel.error.is_none()
         {
@@ -1824,24 +1945,24 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        self.plugin_page_body(surface, UiSlot::InspectorTabs, cx)
-            .map(|view| {
-                div()
-                    .id("plugin-inspector-content")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p_4()
-                    .child(view)
-                    .into_any_element()
-            })
+        self.plugin_page_body(surface, slot, cx).map(|view| {
+            div()
+                .id("plugin-inspector-content")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p_4()
+                .child(view)
+                .into_any_element()
+        })
     }
 
     fn plugin_inspector_document(
         &self,
+        slot: UiSlot,
         surface: &Surface,
     ) -> Option<&Result<Option<Document>, String>> {
-        let document = self.plugin_ui.inspector_document.as_ref()?;
+        let document = self.plugin_ui.document(slot)?;
         (document.surface == *surface)
             .then_some(document.result.as_ref())
             .flatten()
@@ -1962,8 +2083,8 @@ impl Shell {
             return None;
         };
         let palette = self.palette;
-        let document = if slot == UiSlot::InspectorTabs {
-            self.plugin_inspector_document(surface)
+        let document = if slot.is_panel() {
+            self.plugin_inspector_document(slot, surface)
         } else {
             None
         };
@@ -1975,12 +2096,16 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_3()
-            .when(slot == UiSlot::InspectorTabs, |page| {
+            .when(slot.is_panel(), |page| {
                 page.child(self.text(title.clone(), 17.0, palette.text))
             })
             .when_some(rich, |page, view| {
                 page.child(self.render_markdown(
-                    "plugin-inspector-document",
+                    if slot == UiSlot::SidebarTabs {
+                        "plugin-sidebar-document"
+                    } else {
+                        "plugin-inspector-document"
+                    },
                     view,
                     false,
                     self.project_keyboard_enabled(),
@@ -2204,6 +2329,9 @@ fn plugin_tabs_fixture(
             "jobs-panel",
         ),
     ];
+    let mut left = plugin("job-left", "左侧任务", "project", "workflow", "left-panel");
+    left["manifest"]["contributions"][1]["slot"] = json!("sidebar.tabs");
+    records.push(left);
     if composer {
         let mut flow = plugin(
             "rpi-agent-flow",
@@ -2318,6 +2446,133 @@ fn rail_icons_open_their_own_panels(cx: &mut gpui::TestAppContext) {
             assert_eq!(key.contribution, target);
         });
     }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn sidebar_tabs_open_in_a_left_column_without_using_the_inspector(cx: &mut gpui::TestAppContext) {
+    use crate::shell::workbench::Workbench;
+    let cx = plugin_tabs_fixture(cx, false, false);
+    let view = cx.update(|window, cx| {
+        Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active()
+    });
+    let session = cx.update(|_, cx| {
+        view.update(cx, |shell, _| {
+            shell
+                .drafts
+                .edit(shell.draft_key())
+                .input
+                .replace(None, "保留草稿");
+            shell.session
+        })
+    });
+    let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+    };
+    let rail = "plugin-rail/workflow/左侧任务";
+    click(cx, rail);
+    let left_token = cx.update(|_, cx| {
+        let shell = view.read(cx);
+        assert!(shell.plugin_ui.inspector.is_none());
+        assert!(
+            shell.desktop_plugin_panels()["panels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["panel"] == "left-panel" && p["selected"] == true)
+        );
+        shell
+            .plugin_ui
+            .sidebar_document
+            .as_ref()
+            .unwrap()
+            .request
+            .clone()
+    });
+    for width in [1440., 940., 720., 600., 1800.] {
+        cx.simulate_resize(gpui::size(px(width), px(900.)));
+        cx.run_until_parked();
+        let chat = cx
+            .debug_bounds("conversation-content")
+            .expect("conversation");
+        let minimum = if width >= 940. { 600. } else { 350. };
+        assert!(chat.size.width >= px(minimum), "{width} {chat:?}");
+        if width > 700. {
+            let pane = cx.debug_bounds("plugin-sidebar-pane").expect("left column");
+            assert!(pane.right() <= chat.left());
+            assert!(pane.size.width >= px(280.) && pane.size.width <= px(340.));
+        } else {
+            assert_eq!(chat.size.width, px(width));
+            cx.update(|_, cx| assert!(view.read(cx).plugin_ui.sidebar_document.is_none()));
+        }
+    }
+    click(cx, "plugin-rail/chart-column/Token 用量");
+    let (left, right) = cx.update(|_, cx| {
+        let shell = view.read(cx);
+        assert!(shell.desktop_inspector_open());
+        assert!(shell.plugin_ui.document_for(&left_token).is_none());
+        let sidebar = shell.plugin_ui.sidebar_document.as_ref().unwrap();
+        let inspector = shell.plugin_ui.inspector_document.as_ref().unwrap();
+        assert_eq!(sidebar.surface.key.contribution, "left-panel");
+        assert_eq!(inspector.surface.key.contribution, "usage");
+        (sidebar.request.clone(), inspector.request.clone())
+    });
+    click(cx, rail);
+    cx.update(|_, cx| {
+        let shell = view.read(cx);
+        assert!(!shell.sidebar_plugin_open());
+        assert!(shell.plugin_ui.document_for(&left).is_none());
+        assert!(shell.plugin_ui.document_for(&right).is_some());
+    });
+    click(cx, rail);
+    cx.update(|_, cx| {
+        let shell = view.read(cx);
+        assert!(shell.sidebar_plugin_open());
+        assert!(shell.plugin_ui.document_for(&right).is_some());
+    });
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("conversation-content").unwrap().size.width >= px(600.));
+    cx.update(|_, cx| {
+        let shell = view.read(cx);
+        assert!(shell.layout.overlay.is_none());
+        assert!(shell.plugin_ui.document_for(&right).is_some());
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let shell = view.read(cx);
+        assert!(!shell.sidebar_plugin_open());
+        assert_eq!(shell.session, session);
+        assert_eq!(
+            shell.drafts.get(&shell.draft_key()).unwrap().input.text,
+            "保留草稿"
+        );
+        assert!(shell.plugin_ui.document_for(&right).is_some());
+    });
+    click(cx, rail);
+    cx.update(|_, cx| {
+        view.update(cx, |shell, _| {
+            let old = shell
+                .plugin_ui
+                .sidebar_document
+                .as_ref()
+                .unwrap()
+                .request
+                .clone();
+            shell.plugin_ui.suspend_scoped_inspector(false);
+            assert!(shell.plugin_ui.document_for(&old).is_some());
+            shell.desktop_plugins.set_archives(Default::default());
+            shell.reconcile_plugin_surfaces();
+            assert!(!shell.sidebar_plugin_open());
+            assert!(shell.plugin_ui.document_for(&old).is_none());
+        })
+    });
 }
 
 #[cfg(all(test, feature = "ui-tests"))]

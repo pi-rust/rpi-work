@@ -114,10 +114,13 @@ impl InspectorBundle {
         }
         if component.panels.iter().any(|panel| {
             !manifest.contributions.iter().any(|item| {
-                matches!(item, Contribution::Ui { id, slot: UiSlot::InspectorTabs, .. } if *id == panel.id)
+                matches!(item, Contribution::Ui { id, slot, .. } if *id == panel.id && matches!(
+                    (slot, panel.slot.as_str()),
+                    (UiSlot::InspectorTabs, "inspector.tabs") | (UiSlot::SidebarTabs, "sidebar.tabs")
+                ))
             })
         }) {
-            return Err("Each component panel must match an inspector.tabs contribution ID".into());
+            return Err("Each component panel must match its contribution ID and slot".into());
         }
         // The bundle shares its actions across tabs. Require at least one tab
         // that can use project grants. Runtime admission checks the actual tab.
@@ -127,11 +130,11 @@ impl InspectorBundle {
             .any(|action| crate::is_project_operation(&action.capability))
             && !manifest.contributions.iter().any(|item| {
                 matches!(item, Contribution::Ui {
-                slot: UiSlot::InspectorTabs, scope: crate::UiScope::Project, id, ..
-            } if component.panels.iter().any(|panel| panel.id == *id))
+                slot, scope: crate::UiScope::Project, id, ..
+            } if slot.is_panel() && component.panels.iter().any(|panel| panel.id == *id))
             })
         {
-            return Err("Project operations require a project-scoped inspector tab".into());
+            return Err("Project operations require a project-scoped plugin panel".into());
         }
         if Self::entries(component).len() != bundle.files.len()
             || bundle.files.iter().any(|(entry, html)| {
