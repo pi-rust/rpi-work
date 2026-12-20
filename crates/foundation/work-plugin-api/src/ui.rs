@@ -307,7 +307,9 @@ pub(super) fn valid_contribution(contribution: &Contribution) -> bool {
         return false;
     }
     if matches!(slot, UiSlot::MessageRenderer | UiSlot::ToolRenderer)
-        && (body.is_none() || action.is_some() || metric.is_some())
+        && (body.is_none()
+            || !matches!(action, None | Some(UiAction::OpenPanel { .. }))
+            || metric.is_some())
     {
         return false;
     }

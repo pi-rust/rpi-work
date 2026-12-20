@@ -15,6 +15,8 @@
     {"type":"ui","slot":"context.menu","id":"copy","title":"复制此条消息","scope":"session","action":{"type":"copyMessage"}},
     {"type":"ui","slot":"notification.provider","id":"view","title":"查看动态","scope":"project","action":{"type":"openPanel","target":"events"}},
     {"type":"ui","slot":"conversation.message.renderer","id":"summary","scope":"session","tool":"assistant","title":"摘要","text":"{{json.summary}}"},
-    {"type":"ui","slot":"conversation.tool.renderer","id":"count","scope":"session","tool":"count","title":"统计","text":"条目数 {{json.total}}"}
+    {"type":"ui","slot":"conversation.tool.renderer","id":"count","scope":"session","tool":"count","title":"统计","text":"条目数 {{json.total}}"},
+    {"type":"ui","slot":"conversation.tool.renderer","id":"counts","scope":"session","tool":"count","title":"分组统计","text":"{{bars.counts}}","action":{"type":"openPanel","target":"notes"}},
+    {"type":"ui","slot":"conversation.message.renderer","id":"rows","scope":"session","tool":"assistant","title":"数据表","text":"{{table.rows}}"}
   ]
 }

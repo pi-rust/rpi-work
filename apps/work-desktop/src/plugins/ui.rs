@@ -1,4 +1,5 @@
 //! GPUI outlets and host actions for registered desktop plugins.
+mod cards;
 mod interactive;
 mod workspace;
 pub(in crate::shell) use workspace::PluginCommand;
@@ -569,10 +570,44 @@ impl Shell {
             {
                 return None;
             }
-            if matches!(slot, UiSlot::MessageRenderer | UiSlot::ToolRenderer) {
-                return self.render_plugin_card(entry.plugin, title, text.as_deref()?, input);
-            }
             let key = entry.key();
+            if matches!(slot, UiSlot::MessageRenderer | UiSlot::ToolRenderer) {
+                let card = self.render_plugin_card(entry.plugin, title, text.as_deref()?, input)?;
+                let Some(UiAction::OpenPanel { .. }) = action else {
+                    return Some(card);
+                };
+                let id = SharedString::from(format!(
+                    "card/{}/{}/{}",
+                    key.plugin, key.contribution, input.instance?
+                ));
+                let revision = (
+                    self.desktop_plugins.archives.revision,
+                    self.navigation_revision,
+                );
+                let source = Surface { key, binding };
+                return Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .child(card)
+                        .child(
+                            self.button(id, self.tr("打开面板", "Open panel"))
+                                .tab_index(0)
+                                .on_click(cx.listener(move |shell, _, window, cx| {
+                                    shell.invoke_plugin(
+                                        source.clone(),
+                                        slot,
+                                        revision,
+                                        None,
+                                        window,
+                                        cx,
+                                    )
+                                })),
+                        )
+                        .into_any_element(),
+                );
+            }
             if slot == UiSlot::InspectorTabs && self.plugin_ui.closed_tabs.contains(&key) {
                 return None;
             }

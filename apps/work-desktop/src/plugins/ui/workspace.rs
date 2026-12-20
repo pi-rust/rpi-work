@@ -213,7 +213,17 @@ impl Shell {
         template: &str,
         input: Input<'_>,
     ) -> Option<AnyElement> {
-        let body = card_text(template, input.message?, input.tool.unwrap_or_default())?;
+        let source = input.message?;
+        let body = if template.starts_with("{{table.") || template.starts_with("{{bars.") {
+            self.plugin_chart(template, source)?.into_any_element()
+        } else {
+            self.text(
+                card_text(template, source, input.tool.unwrap_or_default())?,
+                13.,
+                self.palette.text,
+            )
+            .into_any_element()
+        };
         Some(
             div()
                 .flex()
@@ -229,7 +239,7 @@ impl Shell {
                     self.text(format!("{title} · {plugin}"), 12., self.palette.muted)
                         .truncate(),
                 )
-                .child(self.text(body, 13., self.palette.text))
+                .child(body)
                 .into_any_element(),
         )
     }
