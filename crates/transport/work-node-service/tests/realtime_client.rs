@@ -716,8 +716,8 @@ async fn restricted_session_with_native_ipc() {
             )
             .await
             .unwrap();
-        let state = client.runtime_state(&id).await.unwrap();
-        assert_eq!(state.model_id.as_deref(), Some("analyst"));
+        let model = client.runtime_state(&id).await.unwrap();
+        assert_eq!(model.model_id.as_deref(), Some("analyst"));
         let resources = client.native_session_resources(&id).await.unwrap();
         assert_eq!(resources.executable, Some(true));
         let actual = resources.actual.unwrap();
@@ -749,97 +749,118 @@ async fn restricted_session_with_native_ipc() {
                 assert!(stale.is_err());
             }
         }
-        if let Ok(expected) = std::env::var("SESSION_TOOLS_EXPECTED") {
-            use work_core::api::SessionToolRequest as Op;
-            let list = || Op::List {
-                names: vec!["read".into(), "bash".into()],
-            };
-            let catalog = client.session_tool(&p.id, &id, list()).await.unwrap();
-            assert_eq!(catalog["supported"], expected == "1");
-            if expected == "1" && tools.contains(&"read") {
-                assert_eq!(catalog["tools"].as_array().unwrap().len(), 1);
-                let tool = &catalog["tools"][0];
-                assert_eq!(tool["name"], "read");
-                assert!(tool["parameters"].is_object());
-                std::fs::write(root.join("project/note.txt"), b"tool receipt").unwrap();
-                let invoke = |name: &str, generation: &str| Op::Call {
-                    generation: generation.into(),
-                    call_id: "541fb234-b8cc-4585-a957-041443bcab78".into(),
-                    name: name.into(),
-                    schema_id: tool["schemaId"].as_str().unwrap().into(),
-                    arguments: json!({"path":"note.txt"}),
-                };
-                let generation = catalog["generation"].as_str().unwrap();
-                assert!(
-                    client
-                        .session_tool(&p.id, &id, invoke("read", "stale"))
-                        .await
-                        .is_err()
-                );
-                assert!(
-                    client
-                        .session_tool(&p.id, &id, invoke("bash", generation))
-                        .await
-                        .is_err()
-                );
-                let mut changed = invoke("read", generation);
-                if let Op::Call { schema_id, .. } = &mut changed {
-                    *schema_id = "0".repeat(64);
-                }
-                assert!(client.session_tool(&p.id, &id, changed).await.is_err());
-                let result = client
-                    .session_tool(&p.id, &id, invoke("read", generation))
-                    .await
-                    .unwrap();
-                assert_eq!(result["isError"], false, "{result}");
-                if std::env::var("SESSION_RECEIPT_EXPECTED").as_deref() == Ok("1") {
-                    let status = |epoch: &str| Op::Status {
-                        generation: epoch.into(),
-                        call_id: result["callId"].as_str().unwrap().into(),
-                    };
-                    assert!(
-                        client
-                            .session_tool(&p.id, &id, status("stale"))
-                            .await
-                            .is_err()
-                    );
-                    std::fs::write(root.join("project/note.txt"), b"must not be read again")
-                        .unwrap();
-                    assert!(
-                        client
-                            .session_tool(&p.id, &id, invoke("read", generation))
-                            .await
-                            .is_err()
-                    );
-                    let recovered = client
-                        .session_tool(&p.id, &id, status(generation))
-                        .await
-                        .unwrap();
-                    assert_eq!(recovered["state"], "settled");
-                    assert_eq!(recovered["result"], result);
-                }
-                assert!(result["text"].as_str().unwrap().contains("tool receipt"));
-                assert!(
-                    client
-                        .connect_session(id.clone())
-                        .await
-                        .unwrap()
-                        .messages()
-                        .is_empty()
-                );
-            } else {
-                assert_eq!(catalog["tools"], json!([]));
-            }
-        }
+        verify_ipc_read_receipts(&client, &p.id, &id, &root, tools).await;
         client.rename_session(&id, "Review").await.unwrap();
     }
+    verify_ipc_cancellation(&client, &p.id, &root).await;
+    private.drain().await.unwrap();
+    owner.shutdown().await;
+}
+
+#[cfg(unix)]
+async fn verify_ipc_read_receipts(
+    client: &work_client::WorkspaceClient,
+    project: &str,
+    id: &str,
+    root: &std::path::Path,
+    tools: &[&str],
+) {
+    if let Ok(expected) = std::env::var("SESSION_TOOLS_EXPECTED") {
+        use work_core::api::SessionToolRequest as Op;
+        let list = || Op::List {
+            names: vec!["read".into(), "bash".into()],
+        };
+        let catalog = client.session_tool(project, id, list()).await.unwrap();
+        assert_eq!(catalog["supported"], expected == "1");
+        if expected == "1" && tools.contains(&"read") {
+            assert_eq!(catalog["tools"].as_array().unwrap().len(), 1);
+            let tool = &catalog["tools"][0];
+            assert_eq!(tool["name"], "read");
+            assert!(tool["parameters"].is_object());
+            std::fs::write(root.join("project/note.txt"), b"tool receipt").unwrap();
+            let invoke = |name: &str, generation: &str| Op::Call {
+                generation: generation.into(),
+                call_id: "541fb234-b8cc-4585-a957-041443bcab78".into(),
+                name: name.into(),
+                schema_id: tool["schemaId"].as_str().unwrap().into(),
+                arguments: json!({"path":"note.txt"}),
+            };
+            let generation = catalog["generation"].as_str().unwrap();
+            assert!(
+                client
+                    .session_tool(project, id, invoke("read", "stale"))
+                    .await
+                    .is_err()
+            );
+            assert!(
+                client
+                    .session_tool(project, id, invoke("bash", generation))
+                    .await
+                    .is_err()
+            );
+            let mut changed = invoke("read", generation);
+            if let Op::Call { schema_id, .. } = &mut changed {
+                *schema_id = "0".repeat(64);
+            }
+            assert!(client.session_tool(project, id, changed).await.is_err());
+            let result = client
+                .session_tool(project, id, invoke("read", generation))
+                .await
+                .unwrap();
+            assert_eq!(result["isError"], false, "{result}");
+            if std::env::var("SESSION_RECEIPT_EXPECTED").as_deref() == Ok("1") {
+                let status = |epoch: &str| Op::Status {
+                    generation: epoch.into(),
+                    call_id: result["callId"].as_str().unwrap().into(),
+                };
+                assert!(
+                    client
+                        .session_tool(project, id, status("stale"))
+                        .await
+                        .is_err()
+                );
+                std::fs::write(root.join("project/note.txt"), b"must not be read again").unwrap();
+                assert!(
+                    client
+                        .session_tool(project, id, invoke("read", generation))
+                        .await
+                        .is_err()
+                );
+                let recovered = client
+                    .session_tool(project, id, status(generation))
+                    .await
+                    .unwrap();
+                assert_eq!(recovered["state"], "settled");
+                assert_eq!(recovered["result"], result);
+            }
+            assert!(result["text"].as_str().unwrap().contains("tool receipt"));
+            assert_eq!(
+                client
+                    .connect_session(id.to_owned())
+                    .await
+                    .unwrap()
+                    .messages()
+                    .len(),
+                0
+            );
+        } else {
+            assert_eq!(catalog["tools"], json!([]));
+        }
+    }
+}
+#[cfg(unix)]
+async fn verify_ipc_cancellation(
+    client: &work_client::WorkspaceClient,
+    project: &str,
+    root: &std::path::Path,
+) {
     if std::env::var("SESSION_TOOLS_EXPECTED").as_deref() == Ok("1") {
         use work_core::api::SessionToolRequest as Op;
-        let id = client.create_session(Some(&p.id)).await.unwrap();
+        let id = client.create_session(Some(project)).await.unwrap();
         let _conn = client.connect_session(id.clone()).await.unwrap();
         let catalog = client
             .session_tool(
-                &p.id,
+                project,
                 &id,
                 Op::List {
                     names: vec!["bash".into()],
@@ -852,7 +873,7 @@ async fn restricted_session_with_native_ipc() {
         let generation = catalog["generation"].as_str().unwrap();
         let call_id = "ff3f132c-48a4-4a54-9f36-9544a086681a";
         let run = client.session_tool(
-            &p.id,
+            project,
             &id,
             Op::Call {
                 generation: generation.into(),
@@ -885,7 +906,7 @@ async fn restricted_session_with_native_ipc() {
             ] {
                 let result = client
                     .session_tool(
-                        &p.id,
+                        project,
                         &id,
                         Op::Cancel {
                             generation: generation.into(),
@@ -897,15 +918,13 @@ async fn restricted_session_with_native_ipc() {
                 assert_eq!(result["requested"], expected);
             }
         };
-        tokio::time::timeout(Duration::from_secs(10), async {
+        Box::pin(tokio::time::timeout(Duration::from_secs(10), async {
             let (response, ()) = tokio::join!(run, cancel);
             let result = response.unwrap();
             assert_eq!(result["cancelled"], true, "{result}");
             assert_eq!(result["callId"], call_id);
-        })
+        }))
         .await
         .unwrap();
     }
-    private.drain().await.unwrap();
-    owner.shutdown().await;
 }

@@ -7,7 +7,7 @@ use work_host::plugins::{
 };
 use work_plugin_api::Archive;
 const VERSION: &str = "0.1.72";
-const PROVIDER: &str = r#"
+const PROVIDER: &str = r"
 let withdraw
 work.on('activate', () => {
     withdraw=work.tools.register({name:'double',description:'Double x',version:'1.0.0',signature:{input:'object',fields:{x:'number'},output:'number'}},({x})=>2*x)
@@ -21,8 +21,8 @@ work.on('activate', () => {
 work.on('message', () => withdraw())
 work.on('deactivate', () => work.log('deactivate'))
 work.on('dispose', () => work.log('dispose'))
-"#;
-const CONSUMER: &str = r#"
+";
+const CONSUMER: &str = r"
 let answer = null, tick = false
 work.hooks.on('tool.beforeExecute', o=>({...o,value:o.value+1}),{mode:'transform',priority:2})
 work.hooks.on('tool.beforeExecute', o=>({...o,value:o.value*2}),{mode:'transform',priority:1})
@@ -48,7 +48,7 @@ work.on('message', input => {
         return work.services.call('provider','sum',input,{a:2,b:5})
     } catch(e) {return e.message}
 })
-"#;
+";
 
 fn archive(id: &str, activation: &str, grants: &[&str], code: &str) -> Vec<u8> {
     let manifest = json!({"schemaVersion":2,"id":id,"version":"1.0.0","name":id,"engines":{"work":"*"},"background":{"activation":activation,"permissions":grants}}).to_string();
@@ -102,7 +102,7 @@ fn main() {
         }
     }
 }
-async fn check() {
+fn approved_workers() -> Store {
     assert!(Command::from_panel("desktop.runtime.stop", json!({"plugin":"provider"})).is_err());
     assert!(
         Command::from_panel(
@@ -133,7 +133,7 @@ async fn check() {
         ],
         PROVIDER,
     );
-    let store = install(
+    install(
         "consumer",
         "startup",
         &[
@@ -146,40 +146,64 @@ async fn check() {
             "background.events.subscribe",
         ],
         CONSUMER,
-    );
-    let supervisor = Supervisor::start(VERSION).unwrap();
-    let client = &supervisor.client;
-    let record = |id: &str| {
-        store
+    )
+}
+struct Fixture {
+    supervisor: Supervisor,
+    store: Store,
+}
+impl Fixture {
+    fn provider(&self) -> &work_host::plugins::Record {
+        self.record("provider")
+    }
+    fn consumer(&self) -> &work_host::plugins::Record {
+        self.record("consumer")
+    }
+    fn record(&self, id: &str) -> &work_host::plugins::Record {
+        self.store
             .records()
             .iter()
-            .find(|record| record.manifest.id == id)
+            .find(|r| r.manifest.id == id)
             .unwrap()
-    };
-    let provider = record("provider");
-    let consumer = record("consumer");
-    let control = |cmd| client.invoke("provider", store.revision, &provider.sha256, cmd);
-    let message = |input: &str| {
-        client.invoke(
-            "consumer",
-            store.revision,
-            &consumer.sha256,
-            Command::Message(json!(input)),
-        )
-    };
-    let wait_for_start = || async {
+    }
+    async fn control(&self, command: Command) -> Result<Value, String> {
+        self.supervisor
+            .client
+            .invoke(
+                "provider",
+                self.store.revision,
+                &self.provider().sha256,
+                command,
+            )
+            .await
+    }
+    async fn message(&self, input: &str) -> Result<Value, String> {
+        self.supervisor
+            .client
+            .invoke(
+                "consumer",
+                self.store.revision,
+                &self.consumer().sha256,
+                Command::Message(json!(input)),
+            )
+            .await
+    }
+    async fn wait_for_start(&self) {
         tokio::time::timeout(std::time::Duration::from_secs(6), async {
             loop {
-                let status = client
+                let status = self
+                    .supervisor
+                    .client
                     .invoke(
                         "consumer",
-                        store.revision,
-                        &consumer.sha256,
+                        self.store.revision,
+                        &self.consumer().sha256,
                         Command::Status,
                     )
                     .await
                     .unwrap();
-                if status["running"] == true && message("state").await.unwrap()["tick"] == true {
+                if status["running"] == true && self.message("state").await.unwrap()["tick"] == true
+                {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -187,134 +211,174 @@ async fn check() {
         })
         .await
         .unwrap();
-    };
-    wait_for_start().await;
-    let hook = |event, x| Command::Hook {
-        event,
-        input: json!({"value":x}),
-        context: json!({}),
-    };
-    let run =
-        |event, x| client.invoke("consumer", store.revision, &consumer.sha256, hook(event, x));
-    assert_eq!(run(Hook::ToolBeforeExecute, 2).await.unwrap()["value"], 5);
-    assert!(run(Hook::ToolBeforeExecute, 5).await.is_err());
-    assert_eq!(run(Hook::SessionCreated, 2).await.unwrap()["value"], 2);
-    assert_eq!(run(Hook::AgentBeforeStart, 1).await.unwrap()["value"], 1);
-    assert!(control(hook(Hook::SessionCreated, 1)).await.is_err());
-    assert_eq!(control(Command::Status).await.unwrap()["running"], false);
-    assert_eq!(
-        message("state").await.unwrap(),
-        json!({"tick":true,"answer":null,"globals":["undefined","undefined","undefined"]})
-    );
-    assert_eq!(
-        message("discover").await.unwrap(),
-        json!({"sum":"1.0.0","wrong":"1.0.0"})
-    );
-    assert_eq!(message("invalid").await.unwrap(), "Service input rejected");
-    assert_eq!(message("output").await.unwrap(), "Service output rejected");
-    assert_eq!(message("state").await.unwrap()["answer"], Value::Null);
-    assert_eq!(
-        message("2.0.0").await.unwrap(),
-        "Service or version unavailable"
-    );
-    assert_eq!(
-        message("1.0.0").await.unwrap(),
-        json!({"caller":"consumer","sum":7})
-    );
-    assert_eq!(message("state").await.unwrap()["answer"], 7);
-    assert_eq!(
-        message("forbidden").await.unwrap(),
-        "Peer connection denied"
-    );
-    assert_eq!(
-        message("ungranted").await.unwrap(),
-        "Inspector capability grant changed"
-    );
-    let listing = control(Command::ListTools).await.unwrap();
-    let registration = listing["tools"][0]["registration"].as_str().unwrap();
-    let invoke = |input| Command::CallTool {
-        name: "double".into(),
-        registration: registration.into(),
-        input,
-    };
-    assert_eq!(control(invoke(json!({"x":3}))).await.unwrap(), 6);
-    assert!(control(invoke(json!({"x":"3"}))).await.is_err());
-    assert!(
-        client
-            .invoke(
+    }
+    async fn hooks_and_services(&self) {
+        let hook = |event, x| Command::Hook {
+            event,
+            input: json!({"value":x}),
+            context: json!({}),
+        };
+        let run = |event, x| {
+            self.supervisor.client.invoke(
                 "consumer",
-                store.revision,
-                &consumer.sha256,
-                Command::ListTools
+                self.store.revision,
+                &self.consumer().sha256,
+                hook(event, x),
             )
-            .await
-            .is_err()
-    );
-    control(Command::Message(Value::Null)).await.unwrap();
-    assert!(control(invoke(json!({"x":3}))).await.is_err());
-    assert_eq!(
-        control(Command::ListTools).await.unwrap()["tools"],
-        json!([])
-    );
-    control(Command::Stop).await.unwrap();
-    assert_eq!(
-        control(Command::Logs).await.unwrap(),
-        json!(["deactivate", "dispose"])
-    );
-    assert_eq!(message("discover").await.unwrap(), "Peer connection denied");
-    control(Command::Start).await.unwrap();
-    control(Command::Reload).await.unwrap();
-    assert_ne!(
-        control(Command::ListTools).await.unwrap()["tools"][0]["registration"],
-        registration
-    );
-    assert!(control(invoke(json!({"x":3}))).await.is_err());
-    assert_eq!(message("1.0.0").await.unwrap()["sum"], 7);
-    let metrics = control(Command::Metrics).await.unwrap();
-    assert!(metrics["calls"].as_u64().unwrap() > 1);
-    assert!(metrics["totalUs"].as_u64().unwrap() >= metrics["peakUs"].as_u64().unwrap());
-    assert!(
-        metrics["recent"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|entry| entry["operation"] == "tool")
-    );
-    assert!(!metrics.to_string().contains("consumer"));
-    assert!(message("hang").await.is_err());
-    assert_eq!(control(Command::Status).await.unwrap()["running"], true);
-    wait_for_start().await;
-    assert_eq!(message("1.0.0").await.unwrap()["sum"], 7);
-    let (stale, updated) = tokio::join!(message("slow"), async {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        Store::revoke_inspector_grants(provider).unwrap()
-    });
-    assert!(stale.is_err(), "stale response escaped revoked grant");
-    assert!(message("state").await.is_err());
-    assert!(
-        client
-            .invoke(
-                "provider",
-                updated.revision,
-                &provider.sha256,
-                Command::Start
-            )
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        client
-            .invoke(
-                "consumer",
-                updated.revision,
-                &consumer.sha256,
-                Command::Message(json!("discover"))
-            )
-            .await
-            .unwrap(),
-        Value::from("Peer connection denied")
-    );
-    println!(
-        "Worker IPC, lifecycle, authorization, timers, services, events, runaway termination and revocation passed"
-    );
+        };
+        assert_eq!(run(Hook::ToolBeforeExecute, 2).await.unwrap()["value"], 5);
+        assert!(run(Hook::ToolBeforeExecute, 5).await.is_err());
+        assert_eq!(run(Hook::SessionCreated, 2).await.unwrap()["value"], 2);
+        assert_eq!(run(Hook::AgentBeforeStart, 1).await.unwrap()["value"], 1);
+        assert!(self.control(hook(Hook::SessionCreated, 1)).await.is_err());
+        assert_eq!(
+            self.control(Command::Status).await.unwrap()["running"],
+            false
+        );
+        assert_eq!(
+            self.message("state").await.unwrap(),
+            json!({"tick":true,"answer":null,"globals":["undefined","undefined","undefined"]})
+        );
+        assert_eq!(
+            self.message("discover").await.unwrap(),
+            json!({"sum":"1.0.0","wrong":"1.0.0"})
+        );
+        assert_eq!(
+            self.message("invalid").await.unwrap(),
+            "Service input rejected"
+        );
+        assert_eq!(
+            self.message("output").await.unwrap(),
+            "Service output rejected"
+        );
+        assert_eq!(self.message("state").await.unwrap()["answer"], Value::Null);
+        assert_eq!(
+            self.message("2.0.0").await.unwrap(),
+            "Service or version unavailable"
+        );
+        assert_eq!(
+            self.message("1.0.0").await.unwrap(),
+            json!({"caller":"consumer","sum":7})
+        );
+        assert_eq!(self.message("state").await.unwrap()["answer"], 7);
+        assert_eq!(
+            self.message("forbidden").await.unwrap(),
+            "Peer connection denied"
+        );
+        assert_eq!(
+            self.message("ungranted").await.unwrap(),
+            "Inspector capability grant changed"
+        );
+    }
+    async fn live_tools(&self) {
+        let listing = self.control(Command::ListTools).await.unwrap();
+        let registration = listing["tools"][0]["registration"].as_str().unwrap();
+        let invoke = |input| Command::CallTool {
+            name: "double".into(),
+            registration: registration.into(),
+            input,
+        };
+        assert_eq!(self.control(invoke(json!({"x":3}))).await.unwrap(), 6);
+        assert!(self.control(invoke(json!({"x":"3"}))).await.is_err());
+        assert!(
+            self.supervisor
+                .client
+                .invoke(
+                    "consumer",
+                    self.store.revision,
+                    &self.consumer().sha256,
+                    Command::ListTools
+                )
+                .await
+                .is_err()
+        );
+        self.control(Command::Message(Value::Null)).await.unwrap();
+        assert!(self.control(invoke(json!({"x":3}))).await.is_err());
+        assert_eq!(
+            self.control(Command::ListTools).await.unwrap()["tools"],
+            json!([])
+        );
+        self.control(Command::Stop).await.unwrap();
+        assert_eq!(
+            self.control(Command::Logs).await.unwrap(),
+            json!(["deactivate", "dispose"])
+        );
+        assert_eq!(
+            self.message("discover").await.unwrap(),
+            "Peer connection denied"
+        );
+        self.control(Command::Start).await.unwrap();
+        self.control(Command::Reload).await.unwrap();
+        assert_ne!(
+            self.control(Command::ListTools).await.unwrap()["tools"][0]["registration"],
+            registration
+        );
+        assert!(self.control(invoke(json!({"x":3}))).await.is_err());
+        assert_eq!(self.message("1.0.0").await.unwrap()["sum"], 7);
+        let metrics = self.control(Command::Metrics).await.unwrap();
+        assert!(metrics["calls"].as_u64().unwrap() > 1);
+        assert!(metrics["totalUs"].as_u64().unwrap() >= metrics["peakUs"].as_u64().unwrap());
+        assert!(
+            metrics["recent"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["operation"] == "tool")
+        );
+        assert!(!metrics.to_string().contains("consumer"));
+    }
+    async fn recovery_and_revocation(&self) {
+        assert!(self.message("hang").await.is_err());
+        assert_eq!(
+            self.control(Command::Status).await.unwrap()["running"],
+            true
+        );
+        self.wait_for_start().await;
+        assert_eq!(self.message("1.0.0").await.unwrap()["sum"], 7);
+        let (stale, updated) = tokio::join!(self.message("slow"), async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            Store::revoke_inspector_grants(self.provider()).unwrap()
+        });
+        assert!(stale.is_err(), "stale response escaped revoked grant");
+        assert!(self.message("state").await.is_err());
+        assert!(
+            self.supervisor
+                .client
+                .invoke(
+                    "provider",
+                    updated.revision,
+                    &self.provider().sha256,
+                    Command::Start
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            self.supervisor
+                .client
+                .invoke(
+                    "consumer",
+                    updated.revision,
+                    &self.consumer().sha256,
+                    Command::Message(json!("discover"))
+                )
+                .await
+                .unwrap(),
+            Value::from("Peer connection denied")
+        );
+        println!(
+            "Worker IPC, lifecycle, authorization, timers, services, events, runaway termination and revocation passed"
+        );
+    }
+}
+
+async fn check() {
+    let fixture = Fixture {
+        store: approved_workers(),
+        supervisor: Supervisor::start(VERSION).unwrap(),
+    };
+    fixture.wait_for_start().await;
+    fixture.hooks_and_services().await;
+    fixture.live_tools().await;
+    fixture.recovery_and_revocation().await;
 }

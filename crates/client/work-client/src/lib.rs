@@ -669,10 +669,14 @@ impl WorkClient {
             ));
         }
         let device_id = format!("{:x}", Sha256::digest(device_key));
-        let device_key: String = device_key
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let device_key = device_key.iter().fold(
+            String::with_capacity(device_key.len() * 2),
+            |mut text, byte| {
+                use std::fmt::Write as _;
+                write!(text, "{byte:02x}").expect("writing into a String cannot fail");
+                text
+            },
+        );
         let _auth_change = self.realtime_auth_change();
         let response = self
             .http

@@ -1084,17 +1084,7 @@ async fn desktop_redeems_a_shared_invitation_through_the_bridge() {
         access_seconds: None,
     })
     .unwrap();
-    let fragment = invite["link"]
-        .as_str()
-        .unwrap()
-        .strip_prefix("workrpi://pair#")
-        .unwrap();
-    let body: Value = serde_json::from_slice(
-        &data_encoding::BASE64URL_NOPAD
-            .decode(fragment.as_bytes())
-            .unwrap(),
-    )
-    .unwrap();
+    let body = invitation_payload(&invite);
     let channel = body["bridge"]["channel"].as_str().unwrap();
     let temporary_route = Connector::start(&bridge_url, channel, mobile.address()).unwrap();
     let temporary = ClientTunnel::start("127.0.0.1", port, &bridge_url, channel)
@@ -1103,19 +1093,7 @@ async fn desktop_redeems_a_shared_invitation_through_the_bridge() {
     let (proxy, token) = temporary.proxy();
     let client =
         WorkClient::via_node_extension(&origin, Some(&pin), proxy, token.to_owned()).unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
-    loop {
-        match timeout(Duration::from_secs(5), client.qr_authorization_node()).await {
-            Ok(Ok(id)) => {
-                assert_eq!(id.as_deref(), body["nodeId"].as_str());
-                break;
-            }
-            error if tokio::time::Instant::now() >= deadline => {
-                panic!("invitation health through the relay: {error:?}");
-            }
-            _ => tokio::time::sleep(Duration::from_millis(25)).await,
-        }
-    }
+    wait_for_relay(&client, &body).await;
     let wrong_pin =
         WorkClient::via_node_extension(&origin, Some(&"f".repeat(64)), proxy, token.to_owned())
             .unwrap();
@@ -1140,28 +1118,7 @@ async fn desktop_redeems_a_shared_invitation_through_the_bridge() {
     let client = client.with_node_proxy(proxy, token.to_owned()).unwrap();
     assert!(client.auth().await.unwrap().authenticated);
     assert_eq!(client.projects().await.unwrap(), vec![project]);
-    let mut events = timeout(Duration::from_secs(4), client.subscribe(&session, 0))
-        .await
-        .unwrap()
-        .unwrap();
-    let response = owner
-        .command::<Value>(
-            &session,
-            json!({"type":"prompt","message":"desktop-invitation"}),
-        )
-        .await
-        .unwrap();
-    assert!(response.success);
-    timeout(Duration::from_secs(5), async {
-        while let Some(event) = events.next().await {
-            if event.unwrap().event_type == "agent_settled" {
-                return;
-            }
-        }
-        panic!("expected realtime settlement over the stable invitation route");
-    })
-    .await
-    .unwrap();
+    verify_invited_session(&client, &owner, &session).await;
     assert!(
         client
             .redeem_device_invitation(ticket, public_key)
@@ -1185,6 +1142,64 @@ async fn sleep_until_denied(client: &Client, origin: &str, cookie: &str) {
             assert_eq!(status, StatusCode::OK);
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+    })
+    .await
+    .unwrap();
+}
+
+fn invitation_payload(invite: &Value) -> Value {
+    let fragment = invite["link"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("workrpi://pair#")
+        .unwrap();
+    let body: Value = serde_json::from_slice(
+        &data_encoding::BASE64URL_NOPAD
+            .decode(fragment.as_bytes())
+            .unwrap(),
+    )
+    .unwrap();
+    body
+}
+async fn wait_for_relay(client: &work_client::WorkClient, body: &Value) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        match timeout(Duration::from_secs(5), client.qr_authorization_node()).await {
+            Ok(Ok(id)) => {
+                assert_eq!(id.as_deref(), body["nodeId"].as_str());
+                break;
+            }
+            error if tokio::time::Instant::now() >= deadline => {
+                panic!("invitation health through the relay: {error:?}");
+            }
+            _ => tokio::time::sleep(Duration::from_millis(25)).await,
+        }
+    }
+}
+async fn verify_invited_session(
+    client: &work_client::WorkClient,
+    owner: &LocalWorkspace,
+    session: &str,
+) {
+    let mut events = timeout(Duration::from_secs(4), client.subscribe(session, 0))
+        .await
+        .unwrap()
+        .unwrap();
+    let response = owner
+        .command::<Value>(
+            session,
+            json!({"type":"prompt","message":"desktop-invitation"}),
+        )
+        .await
+        .unwrap();
+    assert!(response.success);
+    timeout(Duration::from_secs(5), async {
+        while let Some(event) = events.next().await {
+            if event.unwrap().event_type == "agent_settled" {
+                return;
+            }
+        }
+        panic!("expected realtime settlement over the stable invitation route");
     })
     .await
     .unwrap();
