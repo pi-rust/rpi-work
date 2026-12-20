@@ -723,6 +723,31 @@ async fn restricted_session_with_native_ipc() {
         let names = actual["modelEffectiveTools"].as_array().unwrap();
         assert_eq!(names.len(), tools.len());
         assert!(tools.iter().all(|t| names.iter().any(|v| v == *t)));
+        if let Ok(expected) = std::env::var("SESSION_RUN_ID_EXPECTED") {
+            let cmd = "stop_run_if_current";
+            assert_eq!(
+                client
+                    .session_access(&id)
+                    .await
+                    .unwrap()
+                    .supports_command(cmd),
+                expected == "1"
+            );
+            let stale = client
+                .command_data::<Value>(&id, cmd, json!({"runId":"stale"}))
+                .await;
+            if expected == "1" {
+                assert_eq!(stale.unwrap(), json!({"stopped":false,"runId":"stale"}));
+                assert!(
+                    client
+                        .command_data::<Value>(&id, cmd, json!({}))
+                        .await
+                        .is_err()
+                );
+            } else {
+                assert!(stale.is_err());
+            }
+        }
         if let Ok(expected) = std::env::var("SESSION_TOOLS_EXPECTED") {
             use work_core::api::SessionToolRequest as Op;
             let list = || Op::List {
@@ -813,6 +838,19 @@ async fn restricted_session_with_native_ipc() {
         let cancel = async {
             while !root.join("project/started.txt").exists() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            if std::env::var("SESSION_RUN_ID_EXPECTED").as_deref() == Ok("1") {
+                let active = client
+                    .runtime_state(&id)
+                    .await
+                    .unwrap()
+                    .active_operation
+                    .unwrap();
+                let result: Value = client
+                    .command_data(&id, "stop_run_if_current", json!({"runId":active["runId"]}))
+                    .await
+                    .unwrap();
+                assert_eq!(result["stopped"], false);
             }
             for (key, expected) in [
                 ("541fb234-b8cc-4585-a957-041443bcab78", false),

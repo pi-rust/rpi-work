@@ -275,28 +275,45 @@ async fn execute(
             }
             admit_write.await?;
             let receipt = client
-                .prompt(id, &text)
+                .command::<Value>(
+                    id,
+                    json!({
+                        "type":"prompt", "message":text, "returnRunId":true
+                    }),
+                )
                 .await
                 .map_err(|_| "发送状态未知，请先检查会话，勿重复发送。")?;
             if !receipt.success {
                 return Err("节点拒绝了此消息。".into());
             }
-            // A quick turn can settle before the post-admission read. Never
-            // invent a native run identifier from the RPC request identifier.
-            let run_id = active_run(client, id).await.ok().flatten();
+            let data = receipt
+                .data
+                .ok_or("未收到发送回执，请先检查会话，勿重复发送。")?;
+            if data["accepted"] != true || data["disposition"] == "queued" {
+                return Err("未确认启动新运行，请先检查会话，勿重复发送。".into());
+            }
+            // An old runtime may omit runId. A later state read could already
+            // identify a successor, so only use the original receipt.
+            let run_id = data["runId"].as_str().filter(|id| valid_id(id));
             json!({"accepted":true,"runId":run_id})
         }
         Request::Stop { run_id, .. } => {
-            if active_run(client, id).await?.as_ref() != Some(&run_id) {
-                return Err("运行已结束或已切换，未发送停止请求。".into());
+            const STOP: &str = "stop_run_if_current";
+            if !client
+                .session_access(id)
+                .await
+                .map_err(|_| "无法核对停止能力。")?
+                .supports_command(STOP)
+            {
+                return Err("当前运行时不支持按运行 ID 停止，请在会话中手动停止。".into());
             }
             admit_write.await?;
             let reply: Value = client
-                .command_data(id, "stop_run", json!({}))
+                .command_data(id, STOP, json!({"runId":run_id}))
                 .await
                 .map_err(|_| "停止请求未确认，请查看会话。")?;
-            if reply["stopped"] != true {
-                return Err("节点未确认停止请求。".into());
+            if reply["runId"] != run_id || reply["stopped"] != true {
+                return Err("指定运行已结束、已切换或无法停止。".into());
             }
             json!({"requested":true,"runId":run_id})
         }
@@ -647,11 +664,47 @@ mod tests {
                 handle: "x".into(),
                 run_id,
             };
+            let supported = client
+                .session_access(&target.id)
+                .await
+                .unwrap()
+                .supports_command("stop_run_if_current");
+            if let Ok(expected) = std::env::var("SESSION_RUN_ID_EXPECTED") {
+                assert_eq!(supported, expected == "1");
+            }
             assert!(call(stop("stale".into())).await.is_err());
-            let Reply::Value(receipt) = call(stop(run_id.clone())).await.unwrap() else {
-                panic!()
-            };
-            assert_eq!(receipt["requested"], true);
+            assert_eq!(
+                active_run(&client, &target.id).await.unwrap().as_ref(),
+                Some(&run_id)
+            );
+            if supported {
+                assert_eq!(receipt["runId"], run_id);
+                let denied = execute(
+                    &client,
+                    &project,
+                    Some(target.clone()),
+                    stop(run_id.clone()),
+                    std::future::ready(Err("revoked".into())),
+                )
+                .await;
+                assert!(matches!(denied,Err(reason) if reason == "revoked"));
+                let Reply::Value(stopped) = call(stop(run_id.clone())).await.unwrap() else {
+                    panic!()
+                };
+                assert_eq!(stopped, json!({"requested":true,"runId":run_id}));
+            } else {
+                assert!(receipt["runId"].is_null());
+                assert!(call(stop(run_id.clone())).await.is_err());
+                assert_eq!(
+                    active_run(&client, &target.id).await.unwrap().as_ref(),
+                    Some(&run_id)
+                );
+                // Fixture cleanup mirrors a user stopping the session manually.
+                let _: Value = client
+                    .command_data(&target.id, "stop_run", json!({}))
+                    .await
+                    .unwrap();
+            }
             tokio::time::timeout(Duration::from_secs(10), async {
                 while let Some(event) = stream.next().await {
                     if project_event(&event.unwrap()).is_some_and(|e| e["kind"] == "agent_settled")

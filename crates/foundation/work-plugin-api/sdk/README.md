@@ -75,10 +75,12 @@ window.addEventListener('work-ready', async ({detail}) => {
 | `desktop.sessions.open` | `{}` | 用户先选中项目中的会话，确认后返回 `{handle}`。保留原会话的模型和工具配置。 |
 | `desktop.sessions.observe` | `{handle}` | 返回 `{activity,cursor,runId}`，当前没有主运行时 `runId` 为 `null`。 |
 | `desktop.sessions.resources` | `{handle}` | 返回 `readiness`、`executable`、`tools`、`skills`、`extensions` 和 `truncated`。只读实际状态。每类最多 64 个名称，未报告时返回 `null`。 |
-| `desktop.sessions.send` | `{handle,text}` | 每次原生确认后发送至空闲会话。只收普通文本，最多 4096 UTF-8 字节。返回 `{accepted:true,runId}`。`runId` 来自受理后的实时查询，运行已结束或查询失败时可为 `null`。请用 `observe` 核对当前状态。 |
-| `desktop.sessions.stop` | `{handle,runId}` | 原生确认后重新读取当前主运行，标识匹配才请求 `stop_run`。返回 `{requested:true,runId}`。原生协议分两步查询和停止，期间存在切换运行的时间窗口。以结算事件或新的状态为准。 |
+| `desktop.sessions.send` | `{handle,text}` | 每次原生确认后发送至空闲会话。只收普通文本，最多 4096 UTF-8 字节。返回 `{accepted:true,runId}`。支持的运行时在受理时分配 `runId`。旧版未提供时返回 `null`。`observe` 只表示当前状态，无法证明当前运行由刚才的消息启动。 |
+| `desktop.sessions.stop` | `{handle,runId}` | 原生确认后，运行时在同一把锁内核对主会话运行 ID 并发出停止信号，保留等待队列。返回 `{requested:true,runId}`。运行已切换、已结束、属于独立工具调用或运行时缺少 `stop_run_if_current` 时拒绝。以结算事件或新的状态为准。 |
 | `desktop.events.subscribe` | `{handle,after?}` | 返回 `{subscription,cursor}`。缺省从当前游标开始。仅转发主会话的 `agent_start`、`agent_end`、`agent_settled`，不含文本、工具参数或结果。 |
 | `desktop.events.unsubscribe` | `{subscription}` | 取消本面板的订阅，返回 `{removed}`。 |
+
+插件如需停止自己发送的消息，请保存 `send` 原始回执中的 `runId`，并与同一个 `handle` 一起传给 `stop`。如果 `runId` 为 `null`，请让用户在会话中手动停止。公开版 rpi 1.4.0 仍支持发送和状态查询，插件按 ID 停止需要升级运行时。取消独立工具调用请使用 `desktop.tools.cancel`。
 
 每个面板最多保留 8 个会话句柄及 8 个订阅。切换会话、项目、节点，关闭面板或撤权后，旧句柄及订阅失效。已由节点接受的消息仍可能执行。取消订阅不会停止会话。写请求超时或未收到回包时，先查看会话，避免重复执行。
 

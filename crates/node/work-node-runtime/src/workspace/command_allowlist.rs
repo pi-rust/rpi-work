@@ -2,6 +2,10 @@
 const TIMELINE_READS: &[&str] = &["get_message_summaries", "get_message_window"];
 const SLASH_INVOCATIONS: &[&str] = &["execute_command", "invoke_package_command"];
 
+// A distinct command keeps older runtimes from silently ignoring a run ID
+// on the unconditional stop_run operation.
+const CONDITIONAL_STOP: &str = "stop_run_if_current";
+
 const CLIENT_PROFILES: &[&str] = &[
     "register_client_profile",
     "poll_client_tool",
@@ -38,7 +42,8 @@ pub(super) fn is_slash_invocation(command: &str) -> bool {
 pub(super) fn requires_compatibility_bridge(command: &str) -> bool {
     (is_timeline_read(command)
         || is_slash_invocation(command)
-        || CLIENT_PROFILES.contains(&command))
+        || CLIENT_PROFILES.contains(&command)
+        || command == CONDITIONAL_STOP)
         && !rpi_extcore::protocol::SUPPORTED_COMMANDS.contains(&command)
 }
 
@@ -51,6 +56,7 @@ pub(super) fn allowed_commands() -> impl Iterator<Item = &'static str> {
                 .iter()
                 .chain(SLASH_INVOCATIONS)
                 .chain(CLIENT_PROFILES)
+                .chain(std::iter::once(&CONDITIONAL_STOP))
                 .copied()
                 .filter(|command| requires_compatibility_bridge(command)),
         )
