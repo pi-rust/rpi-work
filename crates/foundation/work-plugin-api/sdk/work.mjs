@@ -556,3 +556,27 @@ if (typeof window !== 'undefined' && window !== parent) {
   window.addEventListener('message', connect);
   parent.postMessage({type:'rpi-component-ready', protocol:1}, '*');
 }
+
+// Read on demand and release the host stream when a consumer stops early.
+export async function* streamText(panel, actions, input, signal) {
+  signal?.throwIfAborted();
+  const {stream} = await panel.call(actions.stream, input);
+  let offset = 0;
+  let complete = false;
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
+      const frame = await panel.call(actions.read, {stream, offset});
+      complete = frame.done;
+      if (frame.error) throw new Error(frame.error);
+      if (!Number.isSafeInteger(frame.offset) || frame.offset < offset ||
+          (frame.delta && frame.offset === offset)) throw new Error('Invalid model cursor');
+      offset = frame.offset;
+      if (frame.delta || complete) yield frame;
+      if (complete) break;
+      if (!frame.delta) await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  } finally {
+    if (!complete) await panel.call(actions.cancel, {stream}).catch(() => {});
+  }
+}

@@ -150,6 +150,10 @@ export type ProjectOperations = {
   'desktop.tools.call': [ToolInvocation,{callId:string}];
   'desktop.tools.status': [ToolLookup,ToolStatus];
   'desktop.tools.cancel': [SessionHandle & {callId:string},{requested:boolean}];
+  'desktop.models.list': [NoArgs,{models:Model[],revision:string,truncated:boolean}];
+  'desktop.models.stream': [{revision:string,model:Model,prompt:string,maxOutputTokens:number,maxTotalTokens:number,maxCostMicros?:number},{stream:string}];
+  'desktop.models.read': [{stream:string,offset:number},{delta:string,offset:number,done:boolean,error:string|null,usage:null|{inputTokens:number,outputTokens:number,costMicros:number|null}}];
+  'desktop.models.cancel': [{stream:string},{cancelled:true}];
   'desktop.secrets.request': [{alias:string,url:string},{stored:true}];
   'desktop.secrets.use': [{alias:string,url:string},{status:number}];
   'desktop.secrets.revoke': [{alias:string,url:string},{revoked:true}];
@@ -213,3 +217,4 @@ export type ProjectOperations = {
 export type ProjectClient<A extends Record<string,keyof ProjectOperations>> = Omit<PanelClient,'call'> & {
   call<K extends keyof A & string>(action:K,args:ProjectOperations[A[K]][0],timeoutMs?:number):Promise<ProjectOperations[A[K]][1]>;
 };
+export function streamText(panel:PanelClient,actions:{stream:string,read:string,cancel:string},input:ProjectOperations['desktop.models.stream'][0],signal?:AbortSignal):AsyncGenerator<ProjectOperations['desktop.models.read'][1],void,void>;

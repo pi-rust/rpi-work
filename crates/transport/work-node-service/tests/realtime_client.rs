@@ -403,6 +403,7 @@ async fn check_desktop_history_access(
         "saved-conversations/preview",
         "close-agent",
         "session-tool",
+        "model-stream",
     ] {
         let status = reqwest::Client::new()
             .post(format!("http://{}/api/v1/local/{path}", f.server.address()))

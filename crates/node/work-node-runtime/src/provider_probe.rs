@@ -151,7 +151,11 @@ fn check_response(response: &Response, request: &Request, sent_key: bool) -> Res
     Ok(())
 }
 
-fn endpoint(api: ProviderApi, base_url: &str, suffix: &str) -> Result<Url, &'static str> {
+pub(crate) fn endpoint(
+    api: ProviderApi,
+    base_url: &str,
+    suffix: &str,
+) -> Result<Url, &'static str> {
     let (scheme, rest) = base_url.split_once("://").ok_or(INVALID_ENDPOINT)?;
     let authority = rest.split('/').next().unwrap_or_default();
     if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
@@ -176,7 +180,7 @@ fn endpoint(api: ProviderApi, base_url: &str, suffix: &str) -> Result<Url, &'sta
     Ok(url)
 }
 
-fn credential_header(
+pub(crate) fn credential_header(
     api: ProviderApi,
     key: &str,
     bearer: bool,

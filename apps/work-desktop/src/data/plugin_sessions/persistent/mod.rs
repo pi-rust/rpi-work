@@ -66,6 +66,8 @@ pub(crate) struct Access {
     pub root: String,
     pub project: String,
     pub worker: Option<Client>,
+    pub changed: tokio::sync::watch::Receiver<()>,
+    pub limits: Option<work_plugin_api::Limits>,
     pub capability: String,
 }
 impl Access {

@@ -20,7 +20,7 @@ use work_node_api::api::{
     ProviderReceipt, StoredCredential,
 };
 
-mod probe;
+pub(super) mod probe;
 mod subscriptions;
 
 const LIMIT: u64 = 2 * 1024 * 1024;

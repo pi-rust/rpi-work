@@ -104,6 +104,8 @@ async fn live_worker_recovery() {
         let capability = format!("desktop.jobs.{name}");
         let op = Op::parse(&capability, args)?;
         op.run(Access {
+            changed: tokio::sync::watch::channel(()).1,
+            limits: None,
             revision: registry.revision,
             plugin: record.manifest.id.clone(),
             digest: record.sha256.clone(),

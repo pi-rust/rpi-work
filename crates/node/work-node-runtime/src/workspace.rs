@@ -201,6 +201,7 @@ struct Inner {
     user_activity: user_activity::UserActivity,
     thinking_preference: tokio::sync::Mutex<()>,
     remote_operations: operations::RemoteOperations,
+    model_streams: providers::probe::generation::Streams,
     components: work_component_api::host::Host,
 }
 
@@ -423,6 +424,7 @@ impl LocalWorkspace {
                     session_selections: session_selection::Selections::default(),
                     user_activity: user_activity::UserActivity::load(&data),
                     thinking_preference: tokio::sync::Mutex::new(()),
+                    model_streams: providers::probe::generation::Streams::default(),
                     remote_operations: operations::RemoteOperations::new().map_err(|_| {
                         LocalError::Initialization("remote operation entropy unavailable".into())
                     })?,

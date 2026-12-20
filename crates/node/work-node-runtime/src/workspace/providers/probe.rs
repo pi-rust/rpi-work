@@ -9,6 +9,8 @@ use serde_json::Value;
 use std::time::Duration;
 use work_node_api::api::{ProviderDefinition, ProviderProbeOutput, ProviderProbeRequest};
 
+pub(crate) mod generation;
+
 struct Target {
     definition: ProviderDefinition,
     key: String,

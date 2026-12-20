@@ -1750,6 +1750,16 @@ impl Shell {
             "desktop.tools.cancel" => {
                 ("取消本面板发起的工具调用", "Cancel this panel’s tool calls")
             }
+            "desktop.models.list" => ("查看支持直接生成的模型", "List models for text generation"),
+            "desktop.models.stream" => (
+                "确认后发起有预算的模型请求",
+                "Start a budgeted model request with confirmation",
+            ),
+            "desktop.models.read" => (
+                "读取本面板的生成文本和用量",
+                "Read this panel’s generated text and usage",
+            ),
+            "desktop.models.cancel" => ("取消本面板的生成请求", "Cancel this panel’s generation"),
             "desktop.secrets.request" => (
                 "确认后从所选文件导入指定端点的令牌",
                 "Import a token for a specific endpoint from the selected file after confirmation",

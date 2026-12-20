@@ -2,6 +2,7 @@
 //! conversation IDs and resource configuration are never accepted from a panel.
 pub(crate) mod catalog;
 pub(crate) mod control;
+pub(crate) mod models;
 pub(crate) mod persistent;
 pub(crate) mod secrets;
 pub(crate) mod tools;
@@ -27,6 +28,8 @@ use work_core::api::{NativeSessionResources, WireEvent};
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum Request {
+    #[serde(skip)]
+    Model(models::Op),
     #[serde(rename = "desktop.secrets.request")]
     StoreSecret(secrets::Credential),
     #[serde(rename = "desktop.secrets.use")]
@@ -150,6 +153,9 @@ impl Request {
             .any(|prefix| capability.starts_with(prefix))
         {
             return persistent::Op::parse(capability, arguments).map(Self::Persistent);
+        }
+        if capability.starts_with("desktop.models.") {
+            return models::Op::parse(capability, arguments).map(Self::Model);
         }
         if capability.starts_with("desktop.workspaces.") {
             return workspaces::Operation::parse(capability, arguments).map(Self::Workspace);
@@ -283,6 +289,7 @@ impl Request {
                 c.review("使用系统凭据发送 HTTPS GET。仅向插件返回 HTTP 状态码。")
             }
             Self::RevokeSecret(c) => c.review("从系统凭据库删除此插件的指定令牌。"),
+            Self::Model(op) => return op.review(),
             Self::Persistent(op) => return op.review(),
             Self::Workspace(op) => return op.review(),
             Self::CallTool(call) => format!(
@@ -347,6 +354,7 @@ pub(crate) struct Target {
 }
 
 pub(crate) enum Reply {
+    Model(models::Stream),
     Catalog(Vec<catalog::Entry>, Option<usize>),
     Bound(Target),
     Tool(tools::Pending),
@@ -571,6 +579,7 @@ async fn execute(
         Request::StoreSecret(_)
         | Request::UseSecret(_)
         | Request::RevokeSecret(_)
+        | Request::Model(_)
         | Request::Persistent(_)
         | Request::Workspace(_)
         | Request::List { .. }
@@ -795,6 +804,9 @@ impl Node {
                 {
                     admit_write().await?;
                     return c.perform(access, admit_write).await.map(Reply::Value);
+                }
+                if let Request::Model(op) = request {
+                    return op.run(client, access, admit_write()).await;
                 }
                 if let Request::Persistent(op) = request {
                     admit_write().await?;

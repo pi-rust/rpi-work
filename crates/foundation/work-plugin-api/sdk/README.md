@@ -340,3 +340,24 @@ schema 2 插件可在 `plugin.json` 声明 `limits`。每个列表最多 32 项�
 | `desktop.secrets.revoke` | 删除指定凭据，返回 `{revoked:true}`。条目已不存在也视为成功 |
 
 凭据库不可用时直接拒绝。用户撤销插件授权后不能再访问原凭据。需要彻底清除时请先使用 `revoke`，或在系统凭据库中移除服务 `com.pirust.workrpi.plugin-bearer.v1` 下的相关条目。插件无法指定密钥文件路径，请勿在 URL、日志或面板参数中写入令牌。
+
+## 无工具模型流
+
+在本机项目面板声明 `desktop.models.list`、`desktop.models.stream`、`desktop.models.read` 和 `desktop.models.cancel`，每个动作都需 `localOnly:true`。模型服务读取节点保存的供应商定义，支持 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages 的 SSE 文本增量。它不拼接会话历史、工具或项目文件。依赖原生 OAuth、订阅登录或专属模型请求头的供应商请使用已有会话能力。
+
+```js
+const {models, revision} = await panel.call('catalog')
+if (models.length) {
+  const request = {model:models[0], revision, prompt:'Summarize this paragraph.',
+                   maxOutputTokens:256, maxTotalTokens:1024, maxCostMicros:5000}
+  const actions = {stream:'generate', read:'readStream', cancel:'cancelStream'}
+  for await (const {delta, usage} of streamText(panel, actions, request)) {
+    output.textContent += delta
+    if (usage) showUsage(usage)
+  }
+}
+```
+
+`catalog` 返回 `{models,revision,truncated}`。用户逐次核对模型、请求正文、Token 预算和费用限制。配置版本改变时拒绝发起请求。`generate` 返回 `{stream}`，仅限本次挂载使用。`readStream` 接收 `{stream,offset}`，首个字节偏移为 0，后续使用响应中的 `offset`。`cancelStream` 接收 `{stream}`。终帧、提前退出、导航变化、撤权或关闭面板后释放。单面板最多四条流，超过十秒未读取会取消上游请求。代理节点不对共享访问者开放此接口。
+
+每次最多输入 8192 字节、请求输出 8192 Token、总预算 128000 Token。预检将提示词 UTF-8 长度加 256 作为输入估算，再加请求输出上限。`maxCostMicros` 可选，单位为百万分之一美元。填写时要求模型配置含按百万 Token 计价的 `cost.input` 和 `cost.output`。宿主按预算范围内的高价组合预检，向供应商传递输出上限，并按其返回的 Token 数据核对。缺少用量数据时 `usage` 为 `null`，没有价格时 `costMicros` 为 `null`。实际收费由供应商决定，预算检查不能撤回已经产生的费用。

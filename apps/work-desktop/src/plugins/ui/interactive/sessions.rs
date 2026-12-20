@@ -9,6 +9,7 @@ use crate::data::{
     plugin_sessions::{
         Reply, Request, Target, Topic,
         control::{Lease, Permit},
+        models,
         persistent::Access,
         workspaces::Operation as Workspace,
     },
@@ -28,6 +29,7 @@ pub(super) struct Handles {
     navigation: Option<u64>,
     bound: Option<Scope>,
     sessions: HashMap<String, Target>,
+    streams: HashMap<String, models::Stream>,
     references: HashMap<String, Target>,
     leases: HashMap<String, Arc<Lease>>,
     subscriptions: HashMap<String, Subscription>,
@@ -228,6 +230,7 @@ impl Handles {
         if self.navigation != Some(navigation) {
             self.bound = None;
             self.sessions.clear();
+            self.streams.clear();
             self.references.clear();
             self.leases.clear();
             self.subscriptions.clear();
@@ -250,6 +253,19 @@ impl Handles {
         self.enter(navigation);
         self.calls.retain(|_, call| call.done.upgrade().is_some());
         let mut request = Request::parse(capability, args)?;
+        self.streams.retain(|_, stream| stream.live());
+        let stream_key = if let Request::Model(op) = &mut request {
+            if matches!(op, models::Op::Stream { .. }) && self.streams.len() >= 4 {
+                return Err("面板模型流已达上限。".into());
+            }
+            let key = op.stream().map(str::to_owned);
+            if let models::Op::Read { stream, .. } | models::Op::Cancel { stream } = op {
+                *stream = self.streams.get(stream).ok_or(STALE)?.id.clone();
+            }
+            key
+        } else {
+            None
+        };
         if let Request::Unsubscribe { subscription } = &request {
             return Ok(json!({"removed":self.subscriptions.remove(subscription).is_some()}));
         }
@@ -544,6 +560,14 @@ impl Handles {
                             scope.owner.project.clone(),
                             scope.owner.root.clone(),
                             Access {
+                                changed: scope.changed.clone(),
+                                limits: shell
+                                    .desktop_plugins
+                                    .archives
+                                    .records()
+                                    .iter()
+                                    .find(|r| r.manifest.id == scope.owner.plugin)
+                                    .and_then(|r| r.manifest.limits.clone()),
                                 revision: scope.owner.revision,
                                 plugin: scope.owner.plugin.clone(),
                                 digest: scope.owner.digest.clone(),
@@ -629,7 +653,19 @@ impl Handles {
                 self.release(&alias)?;
             }
         }
+        if let Some(key) = stream_key
+            && let Reply::Value(value) = &reply
+            && (value["done"] == true || value["cancelled"] == true)
+        {
+            self.streams.remove(&key);
+        }
         match reply {
+            Reply::Model(stream) => {
+                let id = Uuid::new_v4().to_string();
+                self.streams.insert(id.clone(), stream);
+                self.bound = Some(scope);
+                Ok(json!({"stream":id}))
+            }
             Reply::Catalog(entries, next) => {
                 self.references.clear();
                 self.bound = Some(scope);

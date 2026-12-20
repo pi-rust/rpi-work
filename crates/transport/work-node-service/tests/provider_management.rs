@@ -209,6 +209,9 @@ async fn isolated_provider_worker() {
     tokio::task::LocalSet::new()
         .run_until(saved_provider_probe(&root))
         .await;
+    tokio::task::LocalSet::new()
+        .run_until(generation::verify(&root))
+        .await;
 }
 
 #[expect(
@@ -821,3 +824,6 @@ async fn old_server_has_no_fallback_and_echoed_errors_are_redacted() {
     stop.send(()).unwrap();
     server.await.unwrap();
 }
+
+#[path = "provider_management/generation.rs"]
+mod generation;

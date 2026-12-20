@@ -135,3 +135,20 @@ test('scope associates early events and releases a late subscription after dispo
     ['turns',undefined], ['off','sub'], ['tools',undefined], ['off','late']]);
   client.close();
 });
+
+test('streamText uses node byte cursors and releases interrupted streams', async () => {
+  const {streamText} = await import('./work.mjs');
+  const calls = [];
+  const client = {async call(action, arg) {
+    calls.push([action, arg]);
+    if (action === 'generate') return {stream:'one'};
+    if (action === 'read') return arg.offset ? {delta:'!',offset:4,done:true} : {delta:'鱼',offset:3,done:false};
+  }};
+  const actions = {stream:'generate',read:'read',cancel:'stop'};
+  let output = '';
+  for await (const frame of streamText(client,actions,{})) output += frame.delta;
+  assert.equal(output, '鱼!');
+  assert.deepEqual(calls.at(-1),['read',{stream:'one',offset:3}]);
+  for await (const frame of streamText(client,actions,{})) { assert.equal(frame.delta,'鱼'); break; }
+  assert.deepEqual(calls.at(-1),['stop',{stream:'one'}]);
+});

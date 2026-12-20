@@ -256,6 +256,30 @@ impl WorkspaceClient {
             }
         }
     }
+    /// Generate text using a node-owned provider through a local desktop control connection.
+    pub async fn model_stream(
+        &self,
+        project: &str,
+        request: work_core::api::ModelStreamRequest,
+    ) -> Result<Value, ClientError> {
+        match self {
+            Self::Remote(client) if client.is_local_control() => {
+                client
+                    .post(
+                        "api/v1/local/model-stream",
+                        serde_json::json!({"project":project,"request":request}),
+                    )
+                    .await
+            }
+            Self::Remote(_) => Err(unsupported("model_stream", "remote node")),
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(client) => client
+                .node_owner()
+                .model_stream(project, request)
+                .await
+                .map_err(Into::into),
+        }
+    }
     /// Operation on one live local session. Never expose this route on remote clients.
     pub async fn session_tool(
         &self,

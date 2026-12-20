@@ -619,6 +619,16 @@ async fn perform(
             w.close_idle_session(text(&body, "id")?).await?;
             Value::Null
         }
+        ("POST", ["local", "model-stream"]) if desktop => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct ModelCall {
+                project: String,
+                request: work_node_api::api::ModelStreamRequest,
+            }
+            let call: ModelCall = typed_body(&body)?;
+            w.model_stream(&call.project, call.request).await?
+        }
         ("POST", ["local", "session-tool"]) if desktop => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]
