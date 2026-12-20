@@ -88,3 +88,50 @@ test('a lost submission reply is recovered by requestId without sending a second
   assert.deepEqual(sent[1].arguments, key);
   client.close();
 });
+
+test('scopes release children and effects once and fence late replies', async () => {
+  const sent = [], log = [];
+  const port = {postMessage:m=>sent.push(m),close:()=>log.push('closed')};
+  const client = createClient(port);
+  const parent = client.scope();
+  parent.effect(signal => () => log.push(signal.aborted ? 'parent' : 'live'));
+  const child = parent.child();
+  child.effect(() => () => log.push('child'));
+  child.onEvent(() => log.push('unexpected'));
+  const pending = child.call('read');
+  parent.dispose();
+  parent.dispose();
+  port.onmessage({data:{type:'theme'}});
+  port.onmessage({data:{type:'result',id:sent[0].id,value:'late'}});
+  await assert.rejects(pending,/disposed/);
+  await assert.rejects(child.call('read'),/disposed/);
+  client.scope().effect(() => () => log.push('second'));
+  client.close();
+  assert.deepEqual(log,['child','parent','second','closed']);
+});
+
+test('scope associates early events and releases a late subscription after disposal', async () => {
+  const sent = [], seen = [];
+  const port = {postMessage:m=>sent.push(m),close(){}};
+  const client = createClient(port);
+  const scope = client.scope();
+  const event = (subscription,handle='h') => port.onmessage({data:{type:'hostState',field:'sessionEvent',
+    value:{subscription,handle,event:{kind:'turn_start',cursor:2,runId:'r'}}}});
+  const reply = (i, value) => port.onmessage({data:{type:'result',id:sent[i].id,value}});
+  const pending = scope.subscribe('turns','off',{handle:'h'},e=>seen.push(e.cursor));
+  event('other'); event('sub','other'); event('sub');
+  reply(0,{subscription:'sub',cursor:1});
+  const registration = await pending;
+  registration.dispose(); registration.dispose(); event('sub');
+  reply(1,{removed:true});
+  assert.deepEqual(seen,[2]);
+  const late = scope.subscribe('tools','off',{handle:'h'},()=>assert.fail());
+  scope.dispose();
+  reply(2,{subscription:'late',cursor:2});
+  await Promise.resolve();
+  reply(3,{removed:true});
+  await assert.rejects(late,/disposed/);
+  assert.deepEqual(sent.map(m=>[m.action,m.arguments.subscription]),[
+    ['turns',undefined], ['off','sub'], ['tools',undefined], ['off','late']]);
+  client.close();
+});

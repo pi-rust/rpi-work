@@ -84,11 +84,14 @@ const canStop = session.stop && actions.stop?.capability === 'desktop.sessions.s
 | --- | --- | --- |
 | `desktop.sessions.create` | `{tools}` | 原生确认后在绑定项目中新建本机会话，返回 `{handle}`。`none` 禁用工具，`read` 仅允许 `read`，`edit` 允许 `read`、`edit` 和 `write`。创建后及发送前检查实际工具。 |
 | `desktop.sessions.open` | `{}` | 用户先选中项目中的会话，确认后返回 `{handle}`。保留原会话的模型和工具配置。 |
+| `desktop.sessions.release` | `{handle}` | 返回 `{released}`。释放本面板的句柄和该句柄的订阅。仍有独立工具调用时拒绝。会话本身保持运行。 |
 | `desktop.sessions.observe` | `{handle}` | 返回 `{activity,cursor,runId}`，当前没有主运行时 `runId` 为 `null`。 |
 | `desktop.sessions.resources` | `{handle}` | 返回 `readiness`、`executable`、`tools`、`skills`、`extensions` 和 `truncated`。只读实际状态。每类最多 64 个名称，未报告时返回 `null`。 |
 | `desktop.sessions.send` | `{handle,text}` | 每次原生确认后发送至空闲会话。只收普通文本，最多 4096 UTF-8 字节。返回 `{accepted:true,runId}`。支持的运行时在受理时分配 `runId`。旧版未提供时返回 `null`。`observe` 只表示当前状态，无法证明当前运行由刚才的消息启动。 |
 | `desktop.sessions.stop` | `{handle,runId}` | 原生确认后，运行时在同一把锁内核对主会话运行 ID 并发出停止信号，保留等待队列。返回 `{requested:true,runId}`。运行已切换、已结束、属于独立工具调用或运行时缺少 `stop_run_if_current` 时拒绝。以结算事件或新的状态为准。 |
 | `desktop.events.subscribe` | `{handle,after?}` | 返回 `{subscription,cursor}`。缺省从当前游标开始。仅转发主会话的 `agent_start`、`agent_end`、`agent_settled`，不含文本、工具参数或结果。 |
+| `desktop.events.turns` | `{handle,after?}` | 订阅 `turn_start`、`turn_end`。结束时 `pendingMessages` 为待处理数量或 `null`。 |
+| `desktop.events.tools` | `{handle,after?}` | 订阅 `tool_execution_start`、`tool_execution_end`，只提供名称、工具调用 ID 和结束时的错误标志。不可用字段为 `null`。此处的 `toolCallId` 不能用于取消面板直接调用。 |
 | `desktop.events.unsubscribe` | `{subscription}` | 取消本面板的订阅，返回 `{removed}`。 |
 
 插件如需停止自己发送的消息，请保存 `send` 原始回执中的 `runId`，并与同一个 `handle` 一起传给 `stop`。如果 `runId` 为 `null`，请让用户在会话中手动停止。公开版 rpi 1.4.0 仍支持发送和状态查询，插件按 ID 停止需要升级运行时。取消独立工具调用请使用 `desktop.tools.cancel`。
@@ -126,6 +129,24 @@ async function watchSelected(work, onChange) {
 ```
 
 事件位于 `hostState` 的 `sessionEvent` 字段。`value` 包含 `subscription`、`handle`、`event`。普通事件含 `kind`、`cursor`、`runId`。同一会话断线后可通过 `after` 从最后已处理的游标继续。收到 `kind: "reset"` 或游标失效时，释放旧订阅，重新读取状态后订阅。事件可能在订阅响应前到达，先注册监听器。
+
+### 挂载和清理
+
+`work.scope()` 创建一个独立的客户端作用域。`scope.effect(signal => disposer)` 注册同步初始化和清理。`scope.child()` 的生命周期跟随父级。`scope.dispose()` 中止信号，按注册的逆序释放监听器、子作用域和订阅，可以重复调用。`scope.call()` 在释放后丢弃迟到的响应。已经交给宿主的写操作仍可能完成。关闭面板后宿主也会释放挂载。
+
+`scope.subscribe` 的前两个参数是订阅和取消订阅的动作 ID。每个事件类别分别授权。宿主只投递主会话事件。SDK 按句柄和订阅 ID 匹配，最多暂存 64 条先于回执到达的通知。收到 `reset` 时，旧流结束，应重新读取快照，再用新游标订阅。三个类别共用 8 个订阅名额。
+
+```js
+const scope = work.scope();
+const {handle} = await scope.call('bind');
+const {cursor} = await scope.call('status', {handle});
+const turns = await scope.subscribe('turns', 'unwatch', {handle, after:cursor}, event => {
+  if (event.kind === 'turn_end') console.log(event.pendingMessages);
+});
+// 页面切换时可先 turns.dispose()，或统一执行 scope.dispose()
+```
+
+此例另需声明 `"turns":{"capability":"desktop.events.turns","localOnly":true}`。工具及回合事件都不带消息正文、参数、完整结果和错误原文。解绑会话时可在作用域外调用已授权的 `desktop.sessions.release` 动作。
 
 ## 直接调用本机会话工具
 

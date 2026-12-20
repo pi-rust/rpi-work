@@ -2,6 +2,7 @@
 export function createClient(port) {
   const pending = new Map();
   const listeners = new Set();
+  const scopes = new Set();
   let sequence = 0;
   let closed = false;
   port.onmessage = ({data}) => {
@@ -17,7 +18,14 @@ export function createClient(port) {
     if (typeof data.error === 'string') call.reject(new Error(data.error));
     else call.resolve(data.value);
   };
-  return Object.freeze({
+  const client = Object.freeze({
+    scope() {
+      if (closed) throw new Error('Panel closed');
+      return panelScope(client, dispose => {
+        scopes.add(dispose);
+        return () => scopes.delete(dispose);
+      });
+    },
     call(action, args = {}, timeout = 240000) {
       return new Promise((resolve, reject) => {
         if (closed) throw new Error('Panel closed');
@@ -33,11 +41,16 @@ export function createClient(port) {
       });
     },
     onEvent(listener) {
+      if (closed) throw new Error('Panel closed');
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
     close() {
+      if (closed) return;
       closed = true;
+      for (const dispose of [...scopes]) {
+        try { dispose(); } catch (error) { console.error(error); }
+      }
       for (const item of pending.values()) {
         clearTimeout(item.timer);
         item.reject(new Error('Panel closed'));
@@ -45,6 +58,100 @@ export function createClient(port) {
       pending.clear();
       listeners.clear();
       port.close();
+    }
+  });
+  return client;
+}
+
+// A scope owns only in-panel effects. All host operations still use the granted port.
+function panelScope(client, attach) {
+  const controller = new AbortController();
+  const effects = new Set();
+  const {signal} = controller;
+  function check() {
+    if (signal.aborted) throw new Error('Scope disposed');
+  }
+  function own(cleanup) {
+    const stop = () => {
+      if (effects.delete(stop)) cleanup();
+    };
+    effects.add(stop);
+    if (signal.aborted) stop();
+    return stop;
+  }
+  function dispose() {
+    if (signal.aborted) return;
+    controller.abort();
+    const errors = [];
+    for (const stop of [...effects].reverse()) {
+      try { stop(); } catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError(errors, 'Panel cleanup failed');
+  }
+  own(attach(dispose));
+  function onEvent(listener) {
+    check();
+    return own(client.onEvent(listener));
+  }
+  async function subscribe(action, unsubscribe, args, listener) {
+    check();
+    const early = [];
+    let id, overflow = false, ended = false;
+    const handle = args.handle;
+    function emit(value) {
+      if (ended || signal.aborted || value.subscription !== id) return;
+      if (value.event.kind === 'reset') {
+        ended = true;
+        stop();
+      }
+      listener(value.event);
+    }
+    const off = onEvent(message => {
+      if (message.type !== 'hostState' || message.field !== 'sessionEvent' ||
+          message.value?.handle !== handle) return;
+      if (id) emit(message.value);
+      else if (early.length < 64) early.push(message.value);
+      else overflow = true;
+    });
+    const stop = own(() => {
+      off();
+      if (id) client.call(unsubscribe, {subscription:id}).catch(() => {});
+    });
+    try {
+      const reply = await client.call(action, args);
+      if (!reply?.subscription) throw new Error('Invalid subscription response');
+      id = reply.subscription;
+      if (signal.aborted) {
+        await client.call(unsubscribe, {subscription:id});
+        check();
+      }
+      if (overflow) emit({subscription:id,event:{kind:'reset'}});
+      else for (const value of early) emit(value);
+      early.length = 0;
+      if (ended) stop();
+      return Object.freeze({...reply, dispose:stop});
+    } catch (error) {
+      stop();
+      throw error;
+    }
+  }
+  return Object.freeze({
+    signal, dispose, onEvent, subscribe,
+    effect(setup) {
+      check();
+      const cleanup = setup(signal);
+      if (typeof cleanup !== 'function') throw new TypeError('An effect must return a disposer');
+      return own(cleanup);
+    },
+    child() {
+      check();
+      return panelScope(client, disposeChild => own(disposeChild));
+    },
+    async call(action, args, timeout) {
+      check();
+      const result = await client.call(action, args, timeout);
+      check();
+      return result;
     }
   });
 }

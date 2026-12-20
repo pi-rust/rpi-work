@@ -44,6 +44,8 @@ pub(crate) enum Request {
     Create { tools: Policy },
     #[serde(rename = "desktop.sessions.open")]
     Open {},
+    #[serde(rename = "desktop.sessions.release")]
+    Release { handle: String },
     #[serde(rename = "desktop.sessions.observe")]
     Observe { handle: String },
     #[serde(rename = "desktop.sessions.resources")]
@@ -54,6 +56,10 @@ pub(crate) enum Request {
     Stop { handle: String, run_id: String },
     #[serde(rename = "desktop.events.subscribe")]
     Subscribe { handle: String, after: Option<u64> },
+    #[serde(rename = "desktop.events.turns")]
+    Turns { handle: String, after: Option<u64> },
+    #[serde(rename = "desktop.events.tools")]
+    Tools { handle: String, after: Option<u64> },
     #[serde(rename = "desktop.events.unsubscribe")]
     Unsubscribe { subscription: String },
 }
@@ -120,6 +126,14 @@ impl Request {
             Self::Subscribe {
                 after: Some(cursor),
                 ..
+            }
+            | Self::Turns {
+                after: Some(cursor),
+                ..
+            }
+            | Self::Tools {
+                after: Some(cursor),
+                ..
             } if *cursor > 9_007_199_254_740_991 => return Err(invalid.into()),
             _ => {}
         }
@@ -137,7 +151,19 @@ impl Request {
             | Self::Resources { handle }
             | Self::Send { handle, .. }
             | Self::Stop { handle, .. }
+            | Self::Release { handle }
+            | Self::Turns { handle, .. }
+            | Self::Tools { handle, .. }
             | Self::Subscribe { handle, .. } => Some(handle),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn topic(&self) -> Option<Topic> {
+        match self {
+            Self::Subscribe { .. } => Some(Topic::Run),
+            Self::Turns { .. } => Some(Topic::Turn),
+            Self::Tools { .. } => Some(Topic::Tool),
             _ => None,
         }
     }
@@ -179,6 +205,7 @@ pub(crate) enum Reply {
     ToolStatus,
     Value(Value),
     Events {
+        topic: Topic,
         after: u64,
         stream: work_client::EventStream,
     },
@@ -355,7 +382,9 @@ async fn execute(
             }
             json!({"requested":true,"runId":run_id})
         }
-        Request::Subscribe { after, .. } => {
+        Request::Subscribe { after, .. }
+        | Request::Tools { after, .. }
+        | Request::Turns { after, .. } => {
             let after = after.unwrap_or(session.last_seq);
             if after > session.last_seq {
                 return Err("会话游标已失效，请重新读取状态。".into());
@@ -364,25 +393,64 @@ async fn execute(
                 .subscribe(id, after)
                 .await
                 .map_err(|_| "无法订阅会话，请重新读取状态。")?;
-            return Ok(Reply::Events { after, stream });
+            return Ok(Reply::Events {
+                topic: request.topic().ok_or("无效事件类型。")?,
+                after,
+                stream,
+            });
         }
-        Request::Create { .. } | Request::Unsubscribe { .. } => return Err("无效会话请求。".into()),
+        Request::Release { .. } | Request::Create { .. } | Request::Unsubscribe { .. } => {
+            return Err("无效会话请求。".into());
+        }
     };
     Ok(Reply::Value(value))
 }
 
-fn project_event(event: &WireEvent) -> Option<Value> {
-    if !matches!(
-        event.event_type.as_str(),
-        "agent_start" | "agent_end" | "agent_settled"
-    ) || event.data["lane"]
-        .as_str()
-        .is_some_and(|lane| lane != "main")
-    {
-        return None;
+#[derive(Clone, Copy)]
+pub(crate) enum Topic {
+    Run,
+    Turn,
+    Tool,
+}
+
+impl Topic {
+    pub(crate) fn grant(self) -> &'static str {
+        match self {
+            Self::Run => "desktop.events.subscribe",
+            Self::Turn => "desktop.events.turns",
+            Self::Tool => "desktop.events.tools",
+        }
     }
-    let run = event.data["runId"].as_str().filter(|id| valid_id(id));
-    Some(json!({"kind":event.event_type,"cursor":event.seq?,"runId":run}))
+
+    fn project(self, event: &WireEvent) -> Option<Value> {
+        if event.data.get("lane").is_some_and(|lane| lane != "main") {
+            return None;
+        }
+        let run = event.data["runId"].as_str().filter(|id| valid_id(id));
+        let cursor = event.seq.filter(|n| *n <= 9_007_199_254_740_991)?;
+        let mut value = json!({"kind":event.event_type,"cursor":cursor,"runId":run});
+        match (self, event.event_type.as_str()) {
+            (Self::Run, "agent_start" | "agent_end" | "agent_settled")
+            | (Self::Turn, "turn_start") => (),
+            (Self::Turn, "turn_end") => {
+                value["pendingMessages"] = json!(
+                    event.data["pendingMessages"]
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                );
+            }
+            (Self::Tool, "tool_execution_start" | "tool_execution_end") => {
+                value["name"] = json!(event.data["toolName"].as_str().filter(|id| valid_id(id))?);
+                value["toolCallId"] =
+                    json!(event.data["toolCallId"].as_str().filter(|id| valid_id(id)));
+                if event.event_type == "tool_execution_end" {
+                    value["isError"] = json!(event.data["isError"].as_bool());
+                }
+            }
+            _ => return None,
+        }
+        Some(value)
+    }
 }
 
 impl Node {
@@ -407,6 +475,7 @@ impl Node {
 
     pub(crate) fn panel_events(
         &self,
+        topic: Topic,
         mut stream: work_client::EventStream,
         sender: mpsc::Sender<Value>,
     ) -> JoinHandle<()> {
@@ -418,7 +487,7 @@ impl Node {
                 ) {
                     break;
                 }
-                if let Some(value) = project_event(&event)
+                if let Some(value) = topic.project(&event)
                     && sender.send(value).await.is_err()
                 {
                     return;
@@ -542,6 +611,43 @@ mod tests {
     }
 
     #[test]
+    fn event_topics_are_separately_granted_and_never_forward_payloads() {
+        let mut event = WireEvent {
+            id: None,
+            seq: Some(3),
+            event_type: "tool_execution_end".into(),
+            data: json!({"runId":"r","toolName":"read","toolCallId":"t","isError":true,
+                "lane":"main","result":"private","args":{"path":"secret"},"message":"private","pendingMessages":2}),
+        };
+        for topic in [Topic::Run, Topic::Tool, Topic::Turn] {
+            let request = Request::parse(topic.grant(), json!({"handle":"h","after":0})).unwrap();
+            assert_eq!(request.topic().unwrap().grant(), topic.grant());
+            assert!(
+                Request::parse(
+                    topic.grant(),
+                    json!({"handle":"h","after":9007199254740992_u64})
+                )
+                .is_err()
+            );
+        }
+        assert!(Topic::Run.project(&event).is_none() && Topic::Turn.project(&event).is_none());
+        assert_eq!(
+            Topic::Tool.project(&event).unwrap(),
+            json!({"kind":"tool_execution_end","cursor":3,"runId":"r","name":"read","toolCallId":"t","isError":true})
+        );
+        event.data["lane"] = json!("child");
+        assert!(Topic::Tool.project(&event).is_none());
+        event.event_type = "turn_end".into();
+        assert!(Topic::Turn.project(&event).is_none());
+        event.data["lane"] = json!("main");
+        assert_eq!(
+            Topic::Turn.project(&event).unwrap(),
+            json!({"kind":"turn_end","cursor":3,"runId":"r","pendingMessages":2})
+        );
+        assert!(Topic::Run.project(&event).is_none() && Topic::Tool.project(&event).is_none());
+    }
+
+    #[test]
     fn only_main_lifecycle_and_resource_names_cross_the_bridge() {
         let mut event = WireEvent {
             id: None,
@@ -550,14 +656,14 @@ mod tests {
             data: json!({"runId":"a","finalText":"private","lane":"main","arguments":{}}),
         };
         assert_eq!(
-            project_event(&event),
+            Topic::Run.project(&event),
             Some(json!({"kind":"agent_settled","cursor":12,"runId":"a"}))
         );
         event.data["lane"] = json!("child");
-        assert!(project_event(&event).is_none());
+        assert!(Topic::Run.project(&event).is_none());
         event.event_type = "tool_execution_start".into();
         event.data = Value::Null;
-        assert!(project_event(&event).is_none());
+        assert!(Topic::Run.project(&event).is_none());
         let state=serde_json::from_value(json!({"readiness":"verified","operations":[],"actual":{
             "modelEffectiveTools":["read"],"registeredTools":["bash"],"loadedSkills":[{"name":"test","path":"private"}],"loadedExtensions":["/private/path"],"content":"private"
         }})).unwrap();
@@ -706,6 +812,19 @@ mod tests {
             .unwrap() else {
                 panic!()
             };
+            let Reply::Events {
+                stream: mut turns,
+                topic,
+                ..
+            } = call(Request::Turns {
+                handle: "x".into(),
+                after: None,
+            })
+            .await
+            .unwrap()
+            else {
+                panic!()
+            };
             // A revocation during asynchronous project and resource checks must
             // win before the write. The provider fixture counts actual requests.
             assert!(
@@ -743,6 +862,17 @@ mod tests {
                     }
                     tokio::time::sleep(Duration::from_millis(40)).await;
                 }
+            })
+            .await
+            .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while let Some(event) = turns.next().await {
+                    if let Some(projected) = topic.project(&event.unwrap()) {
+                        assert_eq!(projected["kind"], "turn_start");
+                        return;
+                    }
+                }
+                panic!("missing turn start")
             })
             .await
             .unwrap();
@@ -802,7 +932,9 @@ mod tests {
             }
             tokio::time::timeout(Duration::from_secs(10), async {
                 while let Some(event) = stream.next().await {
-                    if project_event(&event.unwrap()).is_some_and(|e| e["kind"] == "agent_settled")
+                    if Topic::Run
+                        .project(&event.unwrap())
+                        .is_some_and(|e| e["kind"] == "agent_settled")
                     {
                         return;
                     }

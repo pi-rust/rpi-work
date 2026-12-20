@@ -6,7 +6,7 @@ use super::{
 };
 use crate::data::{
     Node,
-    plugin_sessions::{Reply, Request, Target},
+    plugin_sessions::{Reply, Request, Target, Topic},
 };
 use gpui::{AsyncWindowContext, PromptButton, PromptLevel, Task, WeakEntity, Window};
 use receipts::{Key, Receipts};
@@ -23,9 +23,15 @@ pub(super) struct Handles {
     navigation: Option<u64>,
     bound: Option<Scope>,
     sessions: HashMap<String, Target>,
-    subscriptions: HashMap<String, Task<()>>,
+    subscriptions: HashMap<String, Subscription>,
     calls: HashMap<String, ToolCall>,
     receipts: Receipts,
+}
+
+struct Subscription {
+    handle: String,
+    _task: Task<()>,
+    done: std::rc::Weak<()>,
 }
 
 struct ToolCall {
@@ -139,15 +145,20 @@ impl Scope {
         self,
         shell: WeakEntity<Shell>,
         cx: &AsyncWindowContext,
+        topic: Topic,
         stream: work_client::EventStream,
         subscription: String,
         handle: String,
-    ) -> Task<()> {
+    ) -> Subscription {
         let mut changed = self.changed.clone();
         let (tx, mut rx) = tokio::sync::mpsc::channel(16);
-        let worker = self.node.panel_events(stream, tx);
+        let worker = self.node.panel_events(topic, stream, tx);
         let cancel = AbortOnDrop(worker.abort_handle());
-        cx.spawn(async move |cx| {
+        let alive = std::rc::Rc::new(());
+        let done = std::rc::Rc::downgrade(&alive);
+        let owner = handle.clone();
+        let task = cx.spawn(async move |cx| {
+            let _alive = alive;
             let _worker = cancel;
             loop {
                 let event = tokio::select! {
@@ -156,7 +167,7 @@ impl Scope {
                     event = rx.recv() => event,
                 };
                 let terminal = event.is_none();
-                let Ok(_grant) = self.admit(cx, "desktop.events.subscribe").await else {
+                let Ok(_grant) = self.admit(cx, topic.grant()).await else {
                     break;
                 };
                 let delivered = cx.update(|window, cx| {
@@ -185,11 +196,24 @@ impl Scope {
                     break;
                 }
             }
-        })
+        });
+        Subscription {
+            handle: owner,
+            _task: task,
+            done,
+        }
     }
 }
 
 impl Handles {
+    fn release(&mut self, handle: &str) -> Result<Value, String> {
+        if self.calls.values().any(|call| call.handle == handle) {
+            return Err("仍有未结束的工具调用，请先等待结果或取消调用。".into());
+        }
+        self.subscriptions.retain(|_, sub| sub.handle != handle);
+        Ok(json!({"released":self.sessions.remove(handle).is_some()}))
+    }
+
     fn enter(&mut self, navigation: u64) {
         if self.navigation != Some(navigation) {
             self.bound = None;
@@ -217,7 +241,12 @@ impl Handles {
         if let Request::Unsubscribe { subscription } = &request {
             return Ok(json!({"removed":self.subscriptions.remove(subscription).is_some()}));
         }
-        if matches!(request, Request::Subscribe { .. }) && self.subscriptions.len() >= LIMIT {
+        if let Request::Release { handle } = &request {
+            return self.release(handle);
+        }
+        self.subscriptions
+            .retain(|_, sub| sub.done.upgrade().is_some());
+        if request.topic().is_some() && self.subscriptions.len() >= LIMIT {
             return Err("面板订阅已达上限。".into());
         }
         let mut target = request
@@ -469,11 +498,16 @@ impl Handles {
                 self.calls.insert(id.clone(), call);
                 Ok(json!({"callId":id}))
             }
-            Reply::Events { after, stream } => {
+            Reply::Events {
+                topic,
+                after,
+                stream,
+            } => {
                 let subscription = Uuid::new_v4().to_string();
                 let task = scope.watch(
                     shell.clone(),
                     cx,
+                    topic,
                     stream,
                     subscription.clone(),
                     handle.ok_or(STALE)?,
@@ -488,6 +522,46 @@ impl Handles {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn releasing_a_handle_ends_only_its_own_subscriptions_and_guards_pending_tools() {
+        let mut panel = Handles::default();
+        let live = std::rc::Rc::new(());
+        for key in ["first", "second"] {
+            panel.sessions.insert(
+                key.into(),
+                Target {
+                    id: key.into(),
+                    policy: None,
+                },
+            );
+            panel.subscriptions.insert(
+                key.into(),
+                Subscription {
+                    handle: key.into(),
+                    _task: Task::ready(()),
+                    done: std::rc::Rc::downgrade(&live),
+                },
+            );
+        }
+        panel.calls.insert(
+            "tool".into(),
+            ToolCall {
+                handle: "first".into(),
+                cancel: None,
+                _delivery: Task::ready(()),
+                done: std::rc::Rc::downgrade(&live),
+            },
+        );
+        assert!(panel.release("first").is_err());
+        assert_eq!(panel.subscriptions.len(), 2);
+        panel.calls.clear();
+        assert_eq!(panel.release("first").unwrap()["released"], true);
+        assert_eq!(panel.release("first").unwrap()["released"], false);
+        assert!(panel.sessions.contains_key("second"));
+        assert!(panel.subscriptions.contains_key("second"));
+        assert!(!panel.subscriptions.contains_key("first"));
+    }
+
     #[test]
     fn handles_expire_on_navigation_and_do_not_transfer_between_panels() {
         let mut panel = Handles::default();

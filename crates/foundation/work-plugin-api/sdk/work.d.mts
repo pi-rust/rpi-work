@@ -3,6 +3,7 @@ export type HostEvent = {type:'theme', id:string, mode:'dark'|'light', values:Re
 export interface PanelClient {
   call<T=unknown>(action:string, args?:object, timeoutMs?:number):Promise<T>;
   onEvent(listener:(event:HostEvent)=>void):()=>void;
+  scope():PanelScope;
   close():void;
 }
 export function createClient(port:MessagePort):PanelClient;
@@ -18,10 +19,24 @@ export type SessionResources = {
   readiness:'legacy'|'verified'|'closed'|'applying'|'blocked'|'unknown',executable:boolean|null,
   tools:string[]|null,skills:string[]|null,extensions:string[]|null,truncated:boolean
 };
+export type SessionUpdate = {kind:'reset'} | ({cursor:number,runId:string|null} & (
+  {kind:'agent_start'|'agent_end'|'agent_settled'|'turn_start'} |
+  {kind:'turn_end',pendingMessages:number|null} |
+  {kind:'tool_execution_start',name:string,toolCallId:string|null} |
+  {kind:'tool_execution_end',name:string,toolCallId:string|null,isError:boolean|null}
+));
 export type SessionEvent = {type:'hostState',field:'sessionEvent',value:SessionHandle & {
-  subscription:string,
-  event:{kind:'agent_start'|'agent_end'|'agent_settled',cursor:number,runId:string|null}|{kind:'reset'}
+  subscription:string,event:SessionUpdate
 }};
+export type SubscribeArgs = SessionHandle & {after?:number};
+export type Subscription = {subscription:string,cursor:number};
+export interface PanelScope extends Pick<PanelClient,'call'|'onEvent'> {
+  readonly signal:AbortSignal;
+  effect(setup:(signal:AbortSignal)=>()=>void):()=>void;
+  child():PanelScope;
+  subscribe(action:string,unsubscribe:string,args:SubscribeArgs,listener:(event:SessionUpdate)=>void):Promise<Subscription & {dispose():void}>;
+  dispose():void;
+}
 export type SessionTool = {name:string,description:string,parameters:object,schemaId:string};
 export type ToolCatalog = {supported:false,tools:[],truncated:false} |
   {supported:true,generation:string,tools:SessionTool[],truncated:boolean};
@@ -46,12 +61,15 @@ export type ProjectOperations = {
   'desktop.tools.status': [ToolLookup,ToolStatus];
   'desktop.tools.cancel': [SessionHandle & {callId:string},{requested:boolean}];
   'desktop.sessions.create': [{tools:'none'|'read'|'edit'},SessionHandle];
+  'desktop.sessions.release': [SessionHandle,{released:boolean}];
   'desktop.sessions.open': [Record<string,never>,SessionHandle];
   'desktop.sessions.observe': [SessionHandle,SessionState];
   'desktop.sessions.resources': [SessionHandle,SessionResources];
   'desktop.sessions.send': [SessionHandle & {text:string},{accepted:true,runId:string|null}];
   'desktop.sessions.stop': [SessionHandle & {runId:string},{requested:true,runId:string}];
-  'desktop.events.subscribe': [SessionHandle & {after?:number},{subscription:string,cursor:number}];
+  'desktop.events.subscribe': [SubscribeArgs,Subscription];
+  'desktop.events.tools': [SubscribeArgs,Subscription];
+  'desktop.events.turns': [SubscribeArgs,Subscription];
   'desktop.events.unsubscribe': [{subscription:string},{removed:boolean}];
   'desktop.files.list': [{path:string,cursor?:string}, {path:string,entries:{name:string,path:string,kind:string,size:number}[],pagination?:{complete:boolean,nextCursor?:string}}];
   'desktop.files.read': [{path:string,offset?:number},TextPage];

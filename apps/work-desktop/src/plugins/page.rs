@@ -1652,6 +1652,10 @@ impl Shell {
                 ("创建受限的项目会话", "Create restricted project sessions")
             }
             "desktop.sessions.open" => ("关联用户选中的会话", "Bind the selected session"),
+            "desktop.sessions.release" => (
+                "释放本面板的会话句柄及订阅",
+                "Release this panel’s session handles and subscriptions",
+            ),
             "desktop.sessions.observe" => ("读取已关联会话的状态", "Read bound session status"),
             "desktop.sessions.resources" => (
                 "读取已关联会话的资源名称",
@@ -1668,6 +1672,14 @@ impl Shell {
             "desktop.events.subscribe" => (
                 "订阅已关联会话的运行事件",
                 "Subscribe to bound session lifecycle events",
+            ),
+            "desktop.events.turns" => (
+                "订阅回合边界和排队数量",
+                "Observe turn boundaries and queue counts",
+            ),
+            "desktop.events.tools" => (
+                "订阅工具名称和执行状态",
+                "Observe tool names and execution status",
             ),
             "desktop.events.unsubscribe" => (
                 "取消本面板的事件订阅",
