@@ -1,4 +1,5 @@
 //! A handle is meaningful only inside one live panel mount and navigation.
+mod receipts;
 use super::{
     AbortOnDrop, InspectorDocument, Shell,
     project::{self, ProjectPanel},
@@ -8,6 +9,7 @@ use crate::data::{
     plugin_sessions::{Reply, Request, Target},
 };
 use gpui::{AsyncWindowContext, PromptButton, PromptLevel, Task, WeakEntity, Window};
+use receipts::{Key, Receipts};
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc};
 use uuid::Uuid;
@@ -23,6 +25,7 @@ pub(super) struct Handles {
     sessions: HashMap<String, Target>,
     subscriptions: HashMap<String, Task<()>>,
     calls: HashMap<String, ToolCall>,
+    receipts: Receipts,
 }
 
 struct ToolCall {
@@ -77,6 +80,7 @@ impl Scope {
         cx: &AsyncWindowContext,
         handle: String,
         pending: crate::data::plugin_sessions::tools::Pending,
+        receipt: std::rc::Rc<std::cell::OnceCell<Value>>,
     ) -> ToolCall {
         let mut changed = self.changed.clone();
         let alive = std::rc::Rc::new(());
@@ -108,6 +112,7 @@ impl Scope {
                     if !self.live(shell, window) {
                         return;
                     }
+                    let _ = receipt.set(value.clone());
                     if let Some(mount) = shell
                         .plugin_ui
                         .document_for_mut(&self.token)
@@ -191,6 +196,7 @@ impl Handles {
             self.sessions.clear();
             self.subscriptions.clear();
             self.calls.clear();
+            self.receipts = Receipts::default();
             self.navigation = Some(navigation);
         }
     }
@@ -208,9 +214,6 @@ impl Handles {
         self.enter(navigation);
         self.calls.retain(|_, call| call.done.upgrade().is_some());
         let mut request = Request::parse(capability, args)?;
-        if matches!(request, Request::CallTool(_)) && self.calls.len() >= LIMIT {
-            return Err("面板工具调用已达上限。".into());
-        }
         if let Request::Unsubscribe { subscription } = &request {
             return Ok(json!({"removed":self.subscriptions.remove(subscription).is_some()}));
         }
@@ -277,8 +280,38 @@ impl Handles {
             })
             .map_err(|_| STALE)?
             .map_err(|_| STALE)??;
-        // Catalogs describe only tools the panel can actually invoke.
-        let catalog_grant = if matches!(request, Request::ListTools { .. }) {
+        // This mount processes actions serially. Resolve retries before
+        // confirmation and before counting pending calls against the limit.
+        let mut key = None;
+        let mut replay = None;
+        if let Request::CallTool(call) = &request {
+            key = Key::for_call(call);
+            if let Some(k) = &key
+                && let Some(id) = self.receipts.check(k)?
+            {
+                replay = Some(id.clone());
+                request = Request::ToolStatus {
+                    handle: call.handle.clone(),
+                    call_id: Some(id),
+                    request_id: None,
+                };
+            } else if self.calls.len() >= LIMIT {
+                return Err("面板工具调用已达上限。".into());
+            }
+        }
+        let query = match &request {
+            Request::ToolStatus {
+                call_id,
+                request_id,
+                ..
+            } => Some((call_id.clone(), request_id.clone())),
+            _ => None,
+        };
+        // Querying results and listing schemas also require the call grant.
+        let call_grant = if matches!(
+            request,
+            Request::ListTools { .. } | Request::ToolStatus { .. }
+        ) {
             Some(scope.admit(cx, "desktop.tools.call").await?)
         } else {
             None
@@ -350,7 +383,7 @@ impl Handles {
             .map_err(|_| STALE)?
             .map_err(|_| STALE)?
             .ok_or(STALE)?;
-        drop(catalog_grant);
+        drop(call_grant);
         drop(grant);
         let _cancel = AbortOnDrop(job.abort_handle());
         let mut changed = scope.changed.clone();
@@ -358,6 +391,16 @@ impl Handles {
             biased;
             _ = changed.changed() => return Err(STALE.into()),
             reply = job => reply.map_err(|_| "操作中断，请检查会话状态。")??,
+        };
+        // Record accepted operations before a delayed grant check can lose
+        // the receipt. A dropped delivery leaves an unknown, non-retryable ID.
+        let receipt = if let Reply::Tool(pending) = &reply {
+            Some(
+                self.receipts
+                    .record(handle.clone().ok_or(STALE)?, pending.id.clone(), key),
+            )
+        } else {
+            None
         };
         let _delivery = scope.admit(cx, capability).await?;
         let valid = cx.update(|window, cx| {
@@ -382,9 +425,26 @@ impl Handles {
                 Ok(json!({"handle":handle}))
             }
             Reply::Value(value) => Ok(value),
+            Reply::ToolStatus => {
+                if let Some(id) = replay {
+                    return Ok(json!({"callId":id}));
+                }
+                let (call_id, request_id) = query.ok_or(STALE)?;
+                Ok(self.receipts.status(
+                    &handle.ok_or(STALE)?,
+                    call_id.as_deref(),
+                    request_id.as_deref(),
+                ))
+            }
             Reply::Tool(pending) => {
                 let id = pending.id.clone();
-                let call = scope.deliver_tool(shell.clone(), cx, handle.ok_or(STALE)?, pending);
+                let call = scope.deliver_tool(
+                    shell.clone(),
+                    cx,
+                    handle.ok_or(STALE)?,
+                    pending,
+                    receipt.ok_or(STALE)?,
+                );
                 self.calls.insert(id.clone(), call);
                 Ok(json!({"callId":id}))
             }
@@ -419,9 +479,21 @@ mod tests {
             },
         );
         assert!(!Handles::default().sessions.contains_key("one"));
+        let receipt = panel.receipts.record("one".into(), "call".into(), None);
+        receipt
+            .set(json!({"callId":"call","cancelled":true}))
+            .unwrap();
         panel.enter(1);
+        assert_eq!(
+            panel.receipts.status("one", Some("call"), None)["state"],
+            "cancelled"
+        );
         assert!(panel.sessions.contains_key("one"));
         panel.enter(2);
         assert!(!panel.sessions.contains_key("one"));
+        assert_eq!(
+            panel.receipts.status("one", Some("call"), None)["state"],
+            "notFound"
+        );
     }
 }

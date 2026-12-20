@@ -1576,6 +1576,10 @@ impl Shell {
                 "经确认执行与动作 ID 同名的工具并读取结果",
                 "Run the tool named by the action ID with confirmation and read its result",
             ),
+            "desktop.tools.status" => (
+                "查询本面板的工具调用状态和结果",
+                "Read this panel’s tool call status and results",
+            ),
             "desktop.tools.cancel" => {
                 ("取消本面板发起的工具调用", "Cancel this panel’s tool calls")
             }

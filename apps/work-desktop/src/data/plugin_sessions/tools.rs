@@ -12,10 +12,25 @@ use work_core::api::SessionToolRequest as Op;
 pub(crate) struct Call {
     #[serde(skip)]
     pub name: String,
+    #[serde(default, deserialize_with = "request_id")]
+    pub request_id: Option<String>,
     pub handle: String,
     pub arguments: serde_json::Map<String, Value>,
     pub schema_id: String,
     pub generation: String,
+}
+
+// A present but invalid key (including null) must never silently disable deduplication.
+fn request_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let value = String::deserialize(d)?;
+    if !is_id(&value) {
+        return Err(serde::de::Error::custom("expected a canonical UUID"));
+    }
+    Ok(Some(value))
+}
+
+pub(super) fn is_id(value: &str) -> bool {
+    uuid::Uuid::parse_str(value).is_ok_and(|id| id.to_string() == value && !id.is_nil())
 }
 
 pub(crate) struct Pending {

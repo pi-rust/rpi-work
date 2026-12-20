@@ -30,6 +30,12 @@ pub(crate) enum Request {
     },
     #[serde(rename = "desktop.tools.call")]
     CallTool(tools::Call),
+    #[serde(rename = "desktop.tools.status")]
+    ToolStatus {
+        handle: String,
+        call_id: Option<String>,
+        request_id: Option<String>,
+    },
     #[serde(rename = "desktop.tools.cancel")]
     CancelTool { handle: String, call_id: String },
     #[serde(rename = "desktop.sessions.create")]
@@ -86,6 +92,18 @@ impl Request {
             {
                 return Err(invalid.into());
             }
+            Self::ToolStatus {
+                call_id,
+                request_id,
+                ..
+            } if call_id.is_some() == request_id.is_some()
+                || !call_id
+                    .as_deref()
+                    .or(request_id.as_deref())
+                    .is_some_and(tools::is_id) =>
+            {
+                return Err(invalid.into());
+            }
             Self::Send { text, .. }
                 if text.trim().is_empty()
                     || text.len() > 4096
@@ -111,6 +129,7 @@ impl Request {
             Self::CallTool(call) => Some(&call.handle),
             Self::ListTools { handle, .. }
             | Self::CancelTool { handle, .. }
+            | Self::ToolStatus { handle, .. }
             | Self::Observe { handle }
             | Self::Resources { handle }
             | Self::Send { handle, .. }
@@ -154,6 +173,7 @@ pub(crate) struct Target {
 pub(crate) enum Reply {
     Bound(Target),
     Tool(tools::Pending),
+    ToolStatus,
     Value(Value),
     Events {
         after: u64,
@@ -253,6 +273,9 @@ async fn execute(
                 .await
                 .map(Reply::Tool);
         }
+        // Only the owning mount retains results. Reach this branch after the
+        // normal project, archive and live session checks on every lookup.
+        Request::ToolStatus { .. } => return Ok(Reply::ToolStatus),
         Request::CancelTool { .. } => return Err("无效工具取消请求。".into()),
         Request::Open {} => return Ok(Reply::Bound(target)),
         Request::Observe { .. } => {
@@ -430,6 +453,38 @@ mod tests {
     }
 
     #[test]
+    fn tool_receipt_keys_are_strict_and_queries_have_one_selector() {
+        let key = uuid::Uuid::new_v4().to_string();
+        let mut args =
+            json!({"handle":"h","generation":key,"schemaId":"a".repeat(64),"arguments":{}});
+        for invalid in [
+            Value::Null,
+            json!(""),
+            json!("other"),
+            json!(uuid::Uuid::nil().to_string()),
+        ] {
+            args["requestId"] = invalid;
+            assert!(Request::parse("desktop.tools.call", args.clone()).is_err());
+        }
+        args["requestId"] = json!(key);
+        assert!(Request::parse("desktop.tools.call", args).is_ok());
+        for selector in ["requestId", "callId"] {
+            assert!(
+                Request::parse("desktop.tools.status", json!({"handle":"h",(selector):key}))
+                    .is_ok()
+            );
+        }
+        for invalid in [
+            json!({"handle":"h"}),
+            json!({"handle":"h","callId":key,"requestId":key}),
+            json!({"handle":"h","requestId":"not-a-key"}),
+            json!({"handle":"h","requestId":key,"sessionId":"foreign"}),
+        ] {
+            assert!(Request::parse("desktop.tools.status", invalid).is_err());
+        }
+    }
+
+    #[test]
     fn bound_requests_reject_routing_overrides_and_unreviewed_input() {
         for (name, args) in [
             ("create", json!({"tools":"read"})),
@@ -546,6 +601,23 @@ mod tests {
                     "other",
                     Some(target.clone()),
                     Request::Open {},
+                    std::future::ready(Ok(()))
+                )
+                .await
+                .is_err()
+            );
+            let lookup = || Request::ToolStatus {
+                handle: "h".into(),
+                call_id: Some(uuid::Uuid::new_v4().to_string()),
+                request_id: None,
+            };
+            assert!(matches!(call(lookup()).await, Ok(Reply::ToolStatus)));
+            assert!(
+                execute(
+                    &client,
+                    "other",
+                    Some(target.clone()),
+                    lookup(),
                     std::future::ready(Ok(()))
                 )
                 .await
@@ -722,6 +794,7 @@ mod tests {
                 .await
                 .unwrap();
             assert!(call(Request::Observe { handle: "x".into() }).await.is_err());
+            assert!(call(lookup()).await.is_err());
         });
     }
 }

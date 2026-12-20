@@ -72,3 +72,19 @@ test('early tool results and cancellation receipts keep their separate identitie
   assert.deepEqual(await cancel, {requested:false});
   client.close();
 });
+
+test('a lost submission reply is recovered by requestId without sending a second write', async () => {
+  const sent = [];
+  const port = {postMessage: message => sent.push(message), close() {}};
+  const client = createClient(port);
+  const key = {handle:'h', requestId:'6c158371-6ab9-45ea-8589-b82800f6fd9f'};
+  await assert.rejects(client.call('write', {...key, arguments:{path:'note'}}, 1), /timed out/);
+  const pending = client.call('receipt', key);
+  port.onmessage({data:{type:'result', id:sent[0].id, value:{callId:'late'}}});
+  const receipt = {state:'completed',callId:'c',result:{callId:'c',isError:false,text:'ok',truncated:false}};
+  port.onmessage({data:{type:'result', id:sent[1].id, value:receipt}});
+  assert.deepEqual(await pending, receipt);
+  assert.deepEqual(sent.map(m => m.action), ['write','receipt']);
+  assert.deepEqual(sent[1].arguments, key);
+  client.close();
+});

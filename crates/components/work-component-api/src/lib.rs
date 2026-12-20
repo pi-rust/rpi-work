@@ -24,6 +24,7 @@ pub const SESSION_OPERATIONS: &[&str] = &[
     "desktop.tools.list",
     "desktop.tools.call",
     "desktop.tools.cancel",
+    "desktop.tools.status",
     "desktop.sessions.create",
     "desktop.sessions.open",
     "desktop.sessions.observe",

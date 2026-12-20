@@ -118,12 +118,13 @@ async function watchSelected(work, onChange) {
 
 ## 直接调用本机会话工具
 
-会话句柄来自 `desktop.sessions.open` 或 `desktop.sessions.create`。以下示例沿用前面的 `bind` 动作，再向 `actions` 添加三个动作。调用动作的 ID 必须等于工具名，每个工具各声明一次。宿主按插件包摘要和能力授权，增加工具会改变包摘要。每次执行还需要用户在原生窗口核对工具名称和参数并确认。工具遵循本机会话自身的访问权限，某些工具可访问项目外文件、联网或启动进程。
+会话句柄来自 `desktop.sessions.open` 或 `desktop.sessions.create`。以下示例沿用前面的 `bind` 动作，再向 `actions` 添加以下动作。调用动作的 ID 必须等于工具名，每个工具各声明一次。宿主按插件包摘要和能力授权，增加工具会改变包摘要。每次执行还需要用户在原生窗口核对工具名称和参数并确认。工具遵循本机会话自身的访问权限，某些工具可访问项目外文件、联网或启动进程。
 
 ```json
 {
   "catalog": {"capability":"desktop.tools.list","localOnly":true},
   "read": {"capability":"desktop.tools.call","localOnly":true},
+  "receipt": {"capability":"desktop.tools.status","localOnly":true},
   "cancel": {"capability":"desktop.tools.cancel","localOnly":true}
 }
 ```
@@ -131,7 +132,8 @@ async function watchSelected(work, onChange) {
 | 能力 | 参数 | 结果与限制 |
 | --- | --- | --- |
 | `desktop.tools.list` | `{handle}` | 需同时授权 `desktop.tools.call`。返回 `{supported,generation,tools,truncated}`。只列出面板声明且当前会话启用的工具，包含 `name`、`description`、`parameters` 和 `schemaId`。旧版 rpi 返回 `supported:false`、空列表且无 `generation`。 |
-| `desktop.tools.call` | `{handle,generation,schemaId,arguments}` | 从目录原样带回代次和结构标识。`arguments` 是最多 8192 字节的 JSON 对象。返回 `{callId}` 表示已提交，执行结果另行通知。每面板最多 8 个未完成调用，每会话同一时间只能执行一项操作。 |
+| `desktop.tools.call` | `{handle,generation,schemaId,arguments,requestId?}` | 从目录原样带回代次和结构标识。`arguments` 是最多 8192 字节的 JSON 对象。返回 `{callId}` 表示已提交，执行结果另行通知。每面板最多 8 个未完成调用，每会话同一时间只能执行一项操作。 |
+| `desktop.tools.status` | `{handle,callId}` 或 `{handle,requestId}` | 独立授权，另需 `desktop.tools.call`。只读本面板在当前会话句柄下的回执。返回 `state`，命中时带 `callId`，结束时带 `result`。 |
 | `desktop.tools.cancel` | `{handle,callId}` | 只请求取消本面板同一句柄的调用，返回 `{requested}`。以最终结果为准。 |
 
 先监听 `toolResult` 再提交调用，结果可能先于回执到达。按 `handle` 和 `result.callId` 关联，输出只含最多 8192 字节的文本。省略图片或超长文本时 `truncated` 为真。工具执行不会启动模型或向对话添加消息。
@@ -146,11 +148,28 @@ const off = work.onEvent(({type, field, value}) => {
     console.log(value.result.callId, value.result);
   }
 });
-const {callId} = await work.call('read', {
-  handle, generation:catalog.generation, schemaId:read.schemaId, arguments:{path:'README.md'}
-});
+const requestId = crypto.randomUUID();
+const input = {handle, requestId, generation:catalog.generation,
+  schemaId:read.schemaId, arguments:{path:'README.md'}};
+try {
+  const {callId} = await work.call('read', input);
+  console.log(callId);
+} catch (error) {
+  // 回执丢失时使用提交前保存的 requestId 查询，避免再次执行。
+  const receipt = await work.call('receipt', {handle, requestId});
+  if (receipt.state === 'notFound') throw error;
+  console.log(receipt);
+}
 // 用户取消时调用 await work.call('cancel', {handle, callId})
 // 面板结束监听时调用 off()
 ```
 
 调用超出 180 秒时宿主会尝试取消。`cancelled:true` 表示取消已生效，`unknown:true` 表示结果无法确认。撤权、切换会话或关闭面板后宿主丢弃过期结果并尝试取消。已经产生的副作用可能保留，请核实后再决定是否重试。公开版 rpi 1.4.0 缺少这组 RPC，使用时以 `supported` 为准。
+
+### 回执恢复与重复请求
+
+每次新操作使用新的小写连字符 UUID 作为 `requestId`。同一面板挂载和导航内，重复提交同一 ID、会话句柄、工具、代次、结构和参数时，宿主返回原 `callId`，不会重新审批、执行或重放事件。对象键顺序不影响匹配。请求 ID 相同而内容不同会报错。未带 `requestId` 的旧调用仍可通过 `callId` 查询，但重复提交会发起新调用。
+
+`pending` 表示还在等待。`completed` 和 `failed` 分别表示已返回成功或错误结果。`cancelled` 表示已取消。`unknown` 表示执行结果无法确认，该 ID 仍受去重保护。`notFound` 可能表示记录已失效，不能据此推断操作从未执行。
+
+每次挂载最多保留 128 条带键回执，达到上限后拒绝新键，仍可查旧键。未带键的调用另保留最近 32 条，优先移除最早的已结束记录。切换导航、面板关闭、撤权或宿主退出后无法恢复。不要在新面板自动重试旧操作。以上状态指宿主收到的最终结果，无法撤销已发生的外部操作。

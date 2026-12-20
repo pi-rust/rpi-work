@@ -29,9 +29,16 @@ export type ToolResult = {callId:string} & (
   {cancelled:true} | {unknown:true} | {isError:boolean,text:string,truncated:boolean}
 );
 export type ToolResultEvent = {type:'hostState',field:'toolResult',value:SessionHandle & {result:ToolResult}};
+export type ToolInvocation = SessionHandle & {
+  generation:string,schemaId:string,arguments:Record<string,unknown>,requestId?:string
+};
+export type ToolStatus = {state:'notFound'} | {state:'pending',callId:string} |
+  {state:'completed'|'failed'|'unknown'|'cancelled',callId:string,result:ToolResult};
+export type ToolLookup = SessionHandle & ({callId:string,requestId?:never}|{requestId:string,callId?:never});
 export type ProjectOperations = {
   'desktop.tools.list': [SessionHandle,ToolCatalog];
-  'desktop.tools.call': [SessionHandle & {generation:string,schemaId:string,arguments:Record<string,unknown>},{callId:string}];
+  'desktop.tools.call': [ToolInvocation,{callId:string}];
+  'desktop.tools.status': [ToolLookup,ToolStatus];
   'desktop.tools.cancel': [SessionHandle & {callId:string},{requested:boolean}];
   'desktop.sessions.create': [{tools:'none'|'read'|'edit'},SessionHandle];
   'desktop.sessions.open': [Record<string,never>,SessionHandle];

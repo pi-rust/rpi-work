@@ -573,9 +573,18 @@ fn storage_is_bound_to_the_admitted_archive_and_survives_an_update() {
 
 #[test]
 fn session_grants_do_not_inherit_other_actions_or_survive_revocation() {
+    for capability in [
+        "desktop.sessions.observe",
+        "desktop.tools.status",
+        "desktop.tools.call",
+    ] {
+        check_session_grant(capability);
+    }
+}
+
+fn check_session_grant(capability: &str) {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    let capability = "desktop.sessions.observe";
     let archive = inspector_archive(
         "1.0.0",
         "<p>Panel</p>",
