@@ -351,7 +351,7 @@ jobs:
           persist-credentials: false
       - name: Check repository structure and workflow script paths
         run: |
-          node --test tests/structure/check-structure.test.cjs
+          node --test tests/structure/check-structure.test.cjs crates/foundation/work-plugin-api/sdk/*.test.mjs
           node tools/review/check-structure.cjs
           node tools/review/check-node-boundaries.cjs
           python3 tests/unit/test_relay_access.py

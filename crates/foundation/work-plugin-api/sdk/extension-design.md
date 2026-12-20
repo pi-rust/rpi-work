@@ -10,6 +10,19 @@ WorkrPi 借鉴 DeepSeek Harness 的模块组合、作用域隔离和生命周期
 - **原生扩展**通过 [WorkrPi 原生资源约定](../../../../docs/guides/native-resource-authoring.zh-CN.md)安装，在 rpi 进程内注册。下面的 `PluginApi`、`EventTag` 和 `RuntimeActionId` 指 pi-rust 的 `crates/rpi-plugin-sdk/src/lib.rs`，核对版本为本地 `feat/session-tool-rpc` 的 `689110e0e` 及 `integration/workrpi-dsh-sdk` 的 `c95d25aae`。原生库拥有进程权限，安装、启用和会话加载范围需单独确认。面板不能把这些符号当作 RPC 调用。
 - **独立插件**负责业务。扩展示例名称按 rpi-extension 的 `d76d2051` 目录核对。桌面定时任务示例按 rpi-plugins 的 `549e6ab` 核对。列出实现位置不代表这些插件已安装，也不代表本次运行了它们的全部业务流程。
 
+## WorkrPi 通用能力与验证入口
+
+| 能力 | 实现与验收 |
+|---|---|
+| 后台脚本、服务和事件 | [后台 SDK](background.md)和[双插件示例](../../../../examples/work-plugin-workers/README.md)。[子进程测试](../../../host/work-host/tests/plugin_workers.rs)验证双向授权、签名校验、异常恢复和调用中撤权。 |
+| 会话和控制权 | [会话接口](README.md)发放限时控制权，允许用户接管。目录引用、队列回执和订阅随面板作用域失效。[控制权回归](../../../../apps/work-desktop/src/data/plugin_sessions/control.rs)覆盖多个调用者和用户接管。 |
+| 工作树和会话资源 | [工作树回归](../../../../apps/work-desktop/src/data/plugin_sessions/workspaces/tests.rs)使用真实 Git 仓库验证隔离、摘要、快进和回收。[原生资源用例](../../../../apps/work-desktop/src/data/plugin_sessions/resources.rs)验证版本匹配和配置切换。 |
+| 持久任务、状态与恢复 | [任务进程用例](../../../../tests/e2e/plugin-jobs.py)覆盖中断、恢复、取消、重启去重和撤权。任务策略、调度顺序及外部副作用的幂等处理归插件所有。 |
+| 执行钩子和动态工具 | [原生钩子示例](../../../../examples/work-plugin-native-hooks/README.md)、[真实工具调用](../../../../tests/e2e/plugin-session-live.py)和工作台 `plugins.tools`。后台脚本只变换本插件获准的操作，可信原生扩展可参与原生执行。 |
+| 模型和权限 | [流式用例](../../../transport/work-node-service/tests/provider_management/generation.rs)验证本机及私有控制端口的增量、费用预检和取消。[权限限制](../src/limits.rs)和[沙箱探针](../../../host/work-host/tests/worker_sandbox.rs)分别检查面板动作与子进程。系统凭据只通过原生入口管理。 |
+| 工作台、配置与监听 | [工作区示例](../../../../examples/work-plugin-workspace/README.md)、[实际安装的双面板](../../../../tests/e2e/plugin-workspace.py)、[目录与 Git 监听测试](../../../../apps/work-desktop/src/data/plugin_sessions/feed.rs)。 |
+| 插件开发工具 | [调试器与模拟宿主](devtools.mjs)、[测试](devtools.test.mjs)、`desktop.runtime.metrics` 和独立日志授权。 |
+
 ## 27 个扩展场景
 
 | 序号 | 参考场景 | WorkrPi 的接入点 | 使用范围与限制 |
@@ -24,7 +37,7 @@ WorkrPi 借鉴 DeepSeek Harness 的模块组合、作用域隔离和生命周期
 | 08 | AGENTS.md（根目录） | rpi 会话启动的上下文发现，原生 `GetSystemPrompt` | 服从当前会话资源和信任配置。面板不自动得到指令正文。 |
 | 09 | AGENTS.md（子目录，按需触发）+ 文件变更通知 | 原生 `Context`、`AppendEntry`，面板 `desktop.files.read` 的 SHA-256 与 `resources` 流 | 目录策略、监听或轮询由提供方实现。无通用的任意路径监控权限。 |
 | 10 | 内置工具 | 原生 `register_tool`、`register_tool_with_wake`，面板 `desktop.tools.list/call` | 模型可见工具由原生注册。面板只调用清单中与动作 ID 同名的已启用工具。 |
-| 11 | ToolSearch / 渐进式披露 | `GetActiveTools`、`SetActiveTools`、`desktop.sessions.resources`、`desktop.tools.list` | 面板目录取声明和可用工具的交集。动态注册需宿主提供 `register_tool_live`，不可假定所有构建可用。 |
+| 11 | ToolSearch / 渐进式披露 | `GetActiveTools`、`SetActiveTools`、`desktop.sessions.resources`、`desktop.tools.list` | 面板目录取声明和可用工具的交集。原生动态注册需 `register_tool_live`，后台工具通过 `plugins.tools` 独立发现。 |
 | 12 | 工具截止时间 / 重试 / 指标 | `desktop.tools.status/cancel`、`requestId`、面板 `serial`、`waterfall` | 单次执行限时并尝试取消。超时仅查回执，写操作不自动重发。面板中间件不能替换原生策略。 |
 | 13 | 最终工具结果指标 / 审计 / 捕获 | 原生 `ToolExecutionEnd`、`register_tool_result`，面板 `toolResult` 和 `desktop.tools.status` | 面板仅能恢复自身调用的有限文本。`desktop.events.tools` 不返回其他调用的结果。 |
 | 14 | 单调终端轮次策略 | 原生 `StopRound`、工具调用否决，面板 `desktop.sessions.stop` | 原生可请求在回合边界停止。面板按 ID 停止属于协作取消，无法保证回滚同一响应中已执行的工具。 |
@@ -33,9 +46,9 @@ WorkrPi 借鉴 DeepSeek Harness 的模块组合、作用域隔离和生命周期
 | 17 | Plan mode | 原生 `rpi-plan-mode`、命令注册、工具钩子 | 模式状态与审批流程属于插件，不扩大工具范围。 |
 | 18 | subagent 委派 | 原生 `IndependentRun`、`rpi-subagents`，面板受限会话 | 角色、分工、工作树和接管策略由插件实现。子会话事件不进入面板的主会话订阅。 |
 | 19 | MCP | 原生 `rpi-mcp-adapter`、`rpi-mcp-core` | MCP 的服务发现与鉴权属于适配器。面板不能读取服务器密钥或任选命令。 |
-| 20 | skill（技能） | 归档资源及依赖、`register_resources_discover`、`desktop.sessions.resources` | 会话按配置加载，面板只能读取有限名称。 |
-| 21 | 记忆 | `desktop.storage.get/set/delete`、原生 `AppendEntry`、`Context` | 存储按插件隔离，同插件的不同项目共用设备存储。插件需自行区分项目，记忆提取和注入策略独立。 |
-| 22 | 定时任务（cron） | rpi-plugins 的 `job-scheduler`、原生后台任务 | 周期、重试和持久化由独立插件提供。面板关闭后本地 JS 定时器不能承担持久调度。 |
+| 20 | skill（技能） | 归档资源及依赖、`register_resources_discover`、`desktop.sessions.resources` | `desktop.resources.list/resolve/apply` 读取已核验资源并在用户确认后切换空闲会话的精确选择。 |
+| 21 | 记忆 | `desktop.storage.get/set/delete`、原生 `AppendEntry`、`Context` | 存储按插件隔离，设备存储由同一插件跨项目共享。`desktop.state.*` 则按归档和项目隔离，记忆提取和注入策略独立。 |
+| 22 | 定时任务（cron） | rpi-plugins 的 `job-scheduler`、原生后台任务 | 插件定义周期和重试策略。`desktop.jobs.*` 持久化回执与步骤检查点，`work.after` 计时器只在当前后台实例生效。 |
 | 23 | UI（GUI；CLI（命令行界面）输出 JSONL） | `desktop.events.assistant/turns/tools/subscribe`、原生 JSONL RPC | 正文流需另行授权并逐次确认，只投递正文增量。运行和工具元数据的授权不会自动扩大。 |
 | 24 | Web Client Chat 业务节点 | `conversation.turn.after`、`conversation.tool.result`、`markdown.code.*`、`scope.slots` | 可按消息、工具或代码语言挂载。面板不能插入任意原生会话记录，React 组件需改写为适合目标挂载点的渲染器。 |
 | 25 | 遥测 / 可回放 trace | `desktop.readSessionTrace`、`desktop.readLangfuseTrace`、`desktop.queryUsageEntries`、事件游标 | 会话级只读分页和有界事件回放。不能把任意日志当作种子写入新会话。 |
@@ -64,7 +77,9 @@ WorkrPi 借鉴 DeepSeek Harness 的模块组合、作用域隔离和生命周期
 ```sh
 sdk=crates/foundation/work-plugin-api/sdk
 node --test "$sdk"/*.test.mjs tests/structure/*.test.cjs
-tsc --strict --noEmit --module nodenext --target es2022 "$sdk/contract.test.mts"
+tsc --strict --noEmit --module nodenext --target es2022 "$sdk/contract.test.mts" "$sdk/devtools.d.mts" "$sdk/background.d.ts"
+cargo test --locked -p work-host --features background --test plugin_workers --test worker_sandbox
+cargo test --locked --manifest-path apps/work-desktop/Cargo.toml --features ui-tests --bin work-desktop plugin
 cargo test --locked -p work-plugin-api -p work-component-api -p work-host -p work-node-runtime --lib --tests
 cargo test --locked -p work-plugin-api --features agent-flow-preview
 cargo test --locked --manifest-path apps/work-desktop/Cargo.toml --bin work-desktop
