@@ -9,20 +9,32 @@ import tempfile
 import threading
 
 
-class RejectPrompt(BaseHTTPRequestHandler):
+class FixtureProvider(BaseHTTPRequestHandler):
     def do_POST(self):
         self.server.prompts += 1
+        if self.server.panel:
+            request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            assert 'panel-test' in str(request['messages'][-1])
+            assert [tool['function']['name'] for tool in request['tools']] == ['read']
+            self.server.waiting.set()
+            self.server.finished.wait(timeout=20)
+            return
         self.send_error(400, 'No model request expected')
 
 
 if __name__ == '__main__':
-    test = ('restricted_session_with_native_ipc' if sys.argv[3:] == ['--ipc']
-            else 'data::project_session::tests::project_session_reuse')
-    with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), RejectPrompt) as server:
+    panel = sys.argv[3:] == ['--panel']
+    test = ('data::plugin_sessions::tests::native_lifecycle' if panel else
+            'restricted_session_with_native_ipc' if sys.argv[3:] == ['--ipc'] else
+            'data::project_session::tests::project_session_reuse')
+    with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), FixtureProvider) as server:
         root = Path(tmp).resolve()
         agent = root / 'agent'
         agent.mkdir()
         server.prompts = 0
+        server.panel = panel
+        server.waiting = threading.Event()
+        server.finished = threading.Event()
         threading.Thread(target=server.serve_forever, daemon=True).start()
         provider = {'api': 'openai-completions', 'baseUrl': f'http://127.0.0.1:{server.server_port}/v1',
                     'apiKey': 'fixture', 'models': [{'id': key, 'name': key} for key in ('fixture', 'analyst')]}
@@ -35,8 +47,10 @@ if __name__ == '__main__':
         result = subprocess.run([str(Path(sys.argv[1]).resolve(strict=True)),
                                  test, '--exact', '--ignored'],
                                 cwd=root, env=env, text=True, stdout=subprocess.PIPE, timeout=60)
+        server.finished.set()
         print(result.stdout)
         result.check_returncode()
-        assert '1 passed' in result.stdout and server.prompts == 0
+        assert '1 passed' in result.stdout and server.prompts == int(panel)
+        assert server.waiting.is_set() == panel
         assert json.loads(settings.read_text())['defaultModel'] == 'fixture'
         server.shutdown()

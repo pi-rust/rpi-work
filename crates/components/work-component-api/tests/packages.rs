@@ -173,7 +173,10 @@ fn project_session_actions_require_local_grants() {
         "desktop.listProjectModels",
         "desktop.openProjectSession",
         "desktop.unknownProjectCommand",
-    ] {
+    ]
+    .into_iter()
+    .chain(work_component_api::SESSION_OPERATIONS.iter().copied())
+    {
         for local_only in [false, true] {
             example.manifest.actions.insert(
                 "run".into(),

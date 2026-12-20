@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 mod agent_flow;
 mod completions;
 mod project;
+mod sessions;
 mod state;
 use state::{StateField, Subscription};
 
@@ -361,6 +362,7 @@ impl Shell {
         );
         let requests = cx.spawn_in(window, async move |this, cx| {
             let mut trace_cursor = None;
+            let mut sessions = sessions::Handles::default();
             while let Some(message) = incoming.recv().await {
                 if message.is_empty() {
                     let _ = this.update(cx, |shell, cx| {
@@ -400,6 +402,10 @@ impl Shell {
                     match authorized {
                         Ok(_) if trace_read && !valid_trace_cursor(&request.arguments, trace_cursor.as_ref()) => {
                             Err("The session trace cursor expired. Refresh the trace.".into())
+                        }
+                        Ok(admission) if work_plugin_api::SESSION_OPERATIONS.contains(&action.capability.as_str()) => {
+                            drop(admission);
+                            sessions.invoke(&this, cx, &token_for_calls, &action.capability, request.arguments, navigation).await
                         }
                         Ok(admission) if work_plugin_api::PROJECT_OPERATIONS.contains(&action.capability.as_str()) => {
                             drop(admission);

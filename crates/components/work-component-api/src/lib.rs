@@ -19,6 +19,18 @@ pub const BROWSER_OPERATIONS: &[&str] = &[
     "desktop.browser.download",
 ];
 
+/// Bound local session operations. Each name is a separate archive grant.
+pub const SESSION_OPERATIONS: &[&str] = &[
+    "desktop.sessions.create",
+    "desktop.sessions.open",
+    "desktop.sessions.observe",
+    "desktop.sessions.resources",
+    "desktop.sessions.send",
+    "desktop.sessions.stop",
+    "desktop.events.subscribe",
+    "desktop.events.unsubscribe",
+];
+
 mod project;
 pub use project::{ProjectCapability, ProjectQuery, PROJECT_OPERATIONS};
 
@@ -164,6 +176,7 @@ impl Bundle {
             action.capability.starts_with("desktop.")
                 && !BROWSER_OPERATIONS.contains(&action.capability.as_str())
                 && !PROJECT_OPERATIONS.contains(&action.capability.as_str())
+                && !SESSION_OPERATIONS.contains(&action.capability.as_str())
                 && !matches!(
                     action.capability.as_str(),
                     "desktop.insertDraft"
@@ -196,6 +209,7 @@ impl Bundle {
         if self.manifest.actions.values().any(|a| {
             !a.local_only
                 && (PROJECT_OPERATIONS.contains(&a.capability.as_str())
+                    || SESSION_OPERATIONS.contains(&a.capability.as_str())
                     || matches!(
                         a.capability.as_str(),
                         "desktop.openProjectSession" | "desktop.listProjectModels"

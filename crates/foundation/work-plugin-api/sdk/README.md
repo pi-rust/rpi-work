@@ -64,3 +64,52 @@ window.addEventListener('work-ready', async ({detail}) => {
 
 - `desktop.notify` 接收 `{text}`。显示带插件 ID 的工作台提示，限单行 256 字节，单个面板 4 秒内再次调用返回 `{shown:false}`。
 - `desktop.observeTools` 接收 `{subscribe:true}` 或 `{subscribe:false}`，字段为 `tools`。当前会话最近最多 12 项工具的 `id`、`name`、`status` 通过 `hostState` 更新，不含参数和结果。无选中会话时值为 `null`。这是当前状态快照，短时间内的变化可能合并。
+
+## 本机项目的会话和事件
+
+以下能力供 `scope: "project"` 交互面板使用。每个动作都要在 `panels/component.json` 声明 `localOnly: true` 并单独授权。旧的 `desktop.openProjectSession` 或 `desktop.observeSession` 授权不会增加权限。旧版宿主会拒绝无法识别的能力，请为使用新能力的插件设置相应的最低宿主版本。
+
+| 能力 | 参数 | 结果与限制 |
+| --- | --- | --- |
+| `desktop.sessions.create` | `{tools}` | 原生确认后在绑定项目中新建本机会话，返回 `{handle}`。`none` 禁用工具，`read` 仅允许 `read`，`edit` 允许 `read`、`edit` 和 `write`。创建后及发送前检查实际工具。 |
+| `desktop.sessions.open` | `{}` | 用户先选中项目中的会话，确认后返回 `{handle}`。保留原会话的模型和工具配置。 |
+| `desktop.sessions.observe` | `{handle}` | 返回 `{activity,cursor,runId}`，当前没有主运行时 `runId` 为 `null`。 |
+| `desktop.sessions.resources` | `{handle}` | 返回 `readiness`、`executable`、`tools`、`skills`、`extensions` 和 `truncated`。只读实际状态。每类最多 64 个名称，未报告时返回 `null`。 |
+| `desktop.sessions.send` | `{handle,text}` | 每次原生确认后发送至空闲会话。只收普通文本，最多 4096 UTF-8 字节。返回 `{accepted:true,runId}`。`runId` 来自受理后的实时查询，运行已结束或查询失败时可为 `null`。请用 `observe` 核对当前状态。 |
+| `desktop.sessions.stop` | `{handle,runId}` | 原生确认后重新读取当前主运行，标识匹配才请求 `stop_run`。返回 `{requested:true,runId}`。原生协议分两步查询和停止，期间存在切换运行的时间窗口。以结算事件或新的状态为准。 |
+| `desktop.events.subscribe` | `{handle,after?}` | 返回 `{subscription,cursor}`。缺省从当前游标开始。仅转发主会话的 `agent_start`、`agent_end`、`agent_settled`，不含文本、工具参数或结果。 |
+| `desktop.events.unsubscribe` | `{subscription}` | 取消本面板的订阅，返回 `{removed}`。 |
+
+每个面板最多保留 8 个会话句柄及 8 个订阅。切换会话、项目、节点，关闭面板或撤权后，旧句柄及订阅失效。已由节点接受的消息仍可能执行。取消订阅不会停止会话。写请求超时或未收到回包时，先查看会话，避免重复执行。
+
+下面的面板只关联用户选中的会话并监听运行状态。先在 `actions` 声明需要的权限。
+
+```json
+{
+  "bind": {"capability":"desktop.sessions.open","localOnly":true},
+  "status": {"capability":"desktop.sessions.observe","localOnly":true},
+  "watch": {"capability":"desktop.events.subscribe","localOnly":true},
+  "unwatch": {"capability":"desktop.events.unsubscribe","localOnly":true}
+}
+```
+
+```js
+async function watchSelected(work, onChange) {
+  const {handle} = await work.call('bind');
+  const initial = await work.call('status', {handle});
+  onChange(initial);
+  const off = work.onEvent(message => {
+    if (message.type === 'hostState' && message.field === 'sessionEvent' &&
+        message.value.handle === handle) onChange(message.value.event);
+  });
+  try {
+    const {subscription} = await work.call('watch', {handle, after: initial.cursor});
+    return () => { off(); return work.call('unwatch', {subscription}); };
+  } catch (error) {
+    off();
+    throw error;
+  }
+}
+```
+
+事件位于 `hostState` 的 `sessionEvent` 字段。`value` 包含 `subscription`、`handle`、`event`。普通事件含 `kind`、`cursor`、`runId`。同一会话断线后可通过 `after` 从最后已处理的游标继续。收到 `kind: "reset"` 或游标失效时，释放旧订阅，重新读取状态后订阅。事件可能在订阅响应前到达，先注册监听器。

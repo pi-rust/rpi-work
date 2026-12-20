@@ -148,7 +148,11 @@ impl Operation {
     }
 }
 
-async fn verify_project(client: &WorkspaceClient, project: &str, root: &str) -> Result<(), String> {
+pub(super) async fn verify_project(
+    client: &WorkspaceClient,
+    project: &str,
+    root: &str,
+) -> Result<(), String> {
     // Supervised IPC uses the transport client with a local-control credential.
     if !client.is_local() {
         return Err("Local project required".into());

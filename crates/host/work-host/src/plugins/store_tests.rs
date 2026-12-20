@@ -570,3 +570,38 @@ fn storage_is_bound_to_the_admitted_archive_and_survives_an_update() {
     );
     assert_eq!(read().storage(key).unwrap()["found"], false);
 }
+
+#[test]
+fn session_grants_do_not_inherit_other_actions_or_survive_revocation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let capability = "desktop.sessions.observe";
+    let archive = inspector_archive(
+        "1.0.0",
+        "<p>Panel</p>",
+        json!({
+            "status": {"capability": capability, "localOnly": true}
+        }),
+    );
+    let id = &archive.manifest().id;
+    let grants = BTreeSet::from([capability.to_owned()]);
+    let installed = Store::install_archive_at(dir, &archive, None, None, grants)
+        .unwrap()
+        .commit()
+        .unwrap();
+    let admit = |revision, action| {
+        Store::admit_inspector_call_at(dir, revision, id, archive.sha256(), action)
+    };
+    drop(admit(installed.revision, capability).unwrap());
+    for op in work_plugin_api::SESSION_OPERATIONS {
+        if *op != capability {
+            assert!(admit(installed.revision, op).is_err());
+        }
+    }
+    let revoked = Store::edit_record_at(dir, &installed.records()[0], |records, i| {
+        records[i].inspector_grants.clear();
+    })
+    .unwrap();
+    assert!(admit(installed.revision, capability).is_err());
+    assert!(admit(revoked.revision, capability).is_err());
+}

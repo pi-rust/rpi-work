@@ -37,3 +37,19 @@ test('late responses cannot complete newer calls and queue pressure is bounded',
   client.close();
   await assert.rejects(client.call('status'), /closed/);
 });
+
+test('session events retain subscription identity without resolving a pending operation', async () => {
+  const sent = [];
+  const port = {postMessage: message => sent.push(message), close() {}};
+  const client = createClient(port);
+  const events = [];
+  const off = client.onEvent(event => events.push(event));
+  const pending = client.call('watch', {handle:'h', after:3});
+  const value = {subscription:'s', handle:'h', event:{kind:'agent_settled', cursor:7, runId:'r'}};
+  port.onmessage({data:{type:'hostState', field:'sessionEvent', value}});
+  assert.deepEqual(events.map(item => item.value), [value]);
+  port.onmessage({data:{type:'result', id:sent[0].id, value:{subscription:'s', cursor:3}}});
+  assert.deepEqual(await pending, {subscription:'s', cursor:3});
+  off();
+  client.close();
+});

@@ -15,9 +15,13 @@ pub use ui::{
     ToolProgressStyle, UiAction, UiCondition, UiField, UiIcon, UiMetric, UiScope, UiSlot,
 };
 pub use work_component_api::{
-    BROWSER_OPERATIONS, PROJECT_OPERATIONS, ProjectCapability, ProjectQuery,
+    BROWSER_OPERATIONS, PROJECT_OPERATIONS, ProjectCapability, ProjectQuery, SESSION_OPERATIONS,
 };
 pub use work_node_api::api::NativeKind;
+
+fn is_project_operation(name: &str) -> bool {
+    PROJECT_OPERATIONS.contains(&name) || SESSION_OPERATIONS.contains(&name)
+}
 
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 

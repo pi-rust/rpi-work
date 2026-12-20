@@ -9,11 +9,11 @@ use work_plugin_api::UiScope;
 
 #[derive(PartialEq, Clone)]
 pub(super) struct ProjectPanel {
-    plugin: String,
+    pub(super) plugin: String,
     pub(super) digest: String,
-    revision: u64,
-    project: String,
-    root: String,
+    pub(super) revision: u64,
+    pub(super) project: String,
+    pub(super) root: String,
 }
 
 pub(super) fn binding(shell: &Shell) -> Result<ProjectPanel, String> {
@@ -44,6 +44,18 @@ pub(super) fn binding(shell: &Shell) -> Result<ProjectPanel, String> {
         project: project.id.clone(),
         root: project.path.clone(),
     })
+}
+
+pub(super) fn binding_for(shell: &Shell, token: &Arc<()>) -> Result<ProjectPanel, String> {
+    if !shell
+        .plugin_ui
+        .inspector_document
+        .as_ref()
+        .is_some_and(|doc| Arc::ptr_eq(&doc.request, token))
+    {
+        return Err("面板已改变。".into());
+    }
+    binding(shell)
 }
 
 pub(super) async fn confirm(

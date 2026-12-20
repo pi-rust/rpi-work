@@ -243,6 +243,14 @@ fn desktop_inspector_bundle_is_bound_to_the_archive_and_only_claims_its_entries(
         .is_err()
     );
 
+    for capability in work_plugin_api::SESSION_OPERATIONS {
+        let mut panel: serde_json::Value = serde_json::from_slice(component).unwrap();
+        panel["actions"] = serde_json::json!({"action":{"capability":capability,"localOnly":true}});
+        let panel = serde_json::to_vec(&panel).unwrap();
+        assert!(Archive::parse(&build(plugin, &panel, html, false), host).is_ok());
+        assert!(Archive::parse(&build(&wrong_scope, &panel, html, false), host).is_err());
+    }
+
     let mut with_actions: serde_json::Value = serde_json::from_slice(component).unwrap();
     with_actions["actions"] = serde_json::json!({
         "draft": {"capability": "desktop.insertDraft"},

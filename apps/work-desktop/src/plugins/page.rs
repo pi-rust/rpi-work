@@ -1568,6 +1568,31 @@ impl Shell {
                 "设置项目菜单中的插件入口",
                 "Set plugin entries in project menus",
             ),
+            "desktop.sessions.create" => {
+                ("创建受限的项目会话", "Create restricted project sessions")
+            }
+            "desktop.sessions.open" => ("关联用户选中的会话", "Bind the selected session"),
+            "desktop.sessions.observe" => ("读取已关联会话的状态", "Read bound session status"),
+            "desktop.sessions.resources" => (
+                "读取已关联会话的资源名称",
+                "Read bound session resource names",
+            ),
+            "desktop.sessions.send" => (
+                "确认后向已关联会话发送消息",
+                "Send messages to bound sessions with confirmation",
+            ),
+            "desktop.sessions.stop" => (
+                "确认后停止已关联会话的运行",
+                "Stop bound runs with confirmation",
+            ),
+            "desktop.events.subscribe" => (
+                "订阅已关联会话的运行事件",
+                "Subscribe to bound session lifecycle events",
+            ),
+            "desktop.events.unsubscribe" => (
+                "取消本面板的事件订阅",
+                "End this panel's event subscriptions",
+            ),
             "desktop.openProjectSession" => ("打开项目会话", "Open project conversations"),
             "desktop.listProjectModels" => ("查看项目可用的模型", "List available project models"),
             "desktop.observeSession" => ("查看当前会话状态", "View current session state"),

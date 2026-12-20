@@ -1,0 +1,549 @@
+//! Native session operations for an approved local project panel. Raw RPC, paths,
+//! conversation IDs and resource configuration are never accepted from a panel.
+use super::{
+    Node, SessionSummary,
+    plugin_project::verify_project,
+    project_session::{self, Tools},
+};
+use futures_util::StreamExt;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::time::Duration;
+use tokio::{sync::mpsc, task::JoinHandle};
+use work_client::WorkspaceClient;
+use work_core::api::{NativeSessionResources, WireEvent};
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "capability",
+    content = "arguments",
+    deny_unknown_fields,
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum Request {
+    #[serde(rename = "desktop.sessions.create")]
+    Create { tools: Policy },
+    #[serde(rename = "desktop.sessions.open")]
+    Open {},
+    #[serde(rename = "desktop.sessions.observe")]
+    Observe { handle: String },
+    #[serde(rename = "desktop.sessions.resources")]
+    Resources { handle: String },
+    #[serde(rename = "desktop.sessions.send")]
+    Send { handle: String, text: String },
+    #[serde(rename = "desktop.sessions.stop")]
+    Stop { handle: String, run_id: String },
+    #[serde(rename = "desktop.events.subscribe")]
+    Subscribe { handle: String, after: Option<u64> },
+    #[serde(rename = "desktop.events.unsubscribe")]
+    Unsubscribe { subscription: String },
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Policy {
+    None,
+    Read,
+    Edit,
+}
+
+impl Policy {
+    fn tools(self) -> Tools {
+        match self {
+            Self::None => Tools::None,
+            Self::Read => Tools::Read,
+            Self::Edit => Tools::Edit,
+        }
+    }
+}
+
+impl Request {
+    pub(crate) fn parse(capability: &str, arguments: Value) -> Result<Self, String> {
+        let invalid = "会话操作参数无效。";
+        if !arguments.is_object() {
+            return Err(invalid.into());
+        }
+        let request: Self =
+            serde_json::from_value(json!({"capability": capability, "arguments": arguments}))
+                .map_err(|_| invalid)?;
+        match &request {
+            Self::Send { text, .. }
+                if text.trim().is_empty()
+                    || text.len() > 4096
+                    || text.trim_start().starts_with('/')
+                    || text
+                        .chars()
+                        .any(|c| c.is_control() && !matches!(c, '\n' | '\t')) =>
+            {
+                return Err(invalid.into());
+            }
+            Self::Stop { run_id, .. } if !valid_id(run_id) => return Err(invalid.into()),
+            Self::Subscribe {
+                after: Some(cursor),
+                ..
+            } if *cursor > 9_007_199_254_740_991 => return Err(invalid.into()),
+            _ => {}
+        }
+        Ok(request)
+    }
+
+    pub(crate) fn handle(&self) -> Option<&str> {
+        match self {
+            Self::Observe { handle }
+            | Self::Resources { handle }
+            | Self::Send { handle, .. }
+            | Self::Stop { handle, .. }
+            | Self::Subscribe { handle, .. } => Some(handle),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn review(&self) -> Option<String> {
+        Some(match self {
+            Self::Create { tools } => format!("新建本机项目会话。{}", tools.tools().summary(None)),
+            Self::Open {} => "允许此面板关联当前选中的项目会话。".into(),
+            Self::Send { text, .. } => {
+                format!("向此会话发送消息，模型可使用会话已启用的工具，可能产生费用。\n\n{text}")
+            }
+            Self::Stop { run_id, .. } => format!("请求停止此会话的运行 {run_id}。"),
+            _ => return None,
+        })
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b':'))
+}
+
+#[derive(Clone)]
+pub(crate) struct Target {
+    pub id: String,
+    pub policy: Option<Policy>,
+}
+
+pub(crate) enum Reply {
+    Bound(Target),
+    Value(Value),
+    Events {
+        after: u64,
+        stream: work_client::EventStream,
+    },
+}
+
+async fn summary(
+    client: &WorkspaceClient,
+    project: &str,
+    id: &str,
+) -> Result<SessionSummary, String> {
+    let s = client.get_session(id).await.map_err(|_| "会话不可用。")?;
+    if s.session_id != id
+        || s.project_id.as_deref() != Some(project)
+        || s.archived
+        || s.pending_resume
+    {
+        return Err("会话已切换、归档或待恢复。".into());
+    }
+    Ok(s)
+}
+
+fn resource_names(state: &NativeSessionResources) -> Value {
+    let mut truncated = false;
+    let mut names = |key: &str| {
+        let items = state.actual.as_ref()?.get(key)?.as_array()?;
+        truncated |= items.len() > 64;
+        let mut output = Vec::new();
+        for item in items.iter().take(64) {
+            if let Some(name) = item
+                .as_str()
+                .or_else(|| item["name"].as_str())
+                .filter(|name| {
+                    name.len() <= 128
+                        && !name.contains(['/', '\\'])
+                        && !name.contains(char::is_control)
+                })
+            {
+                output.push(name);
+            } else {
+                truncated = true;
+            }
+        }
+        Some(output)
+    };
+    json!({"readiness":state.readiness,"executable":state.executable,
+        "tools":names("modelEffectiveTools"),"skills":names("loadedSkills"),"extensions":names("loadedExtensions"),"truncated":truncated})
+}
+
+async fn active_run(client: &WorkspaceClient, id: &str) -> Result<Option<String>, String> {
+    let state = client
+        .runtime_state(id)
+        .await
+        .map_err(|_| "无法核对当前运行。")?;
+    let Some(active) = state.active_operation else {
+        return Ok(None);
+    };
+    let run = active["runId"]
+        .as_str()
+        .filter(|id| valid_id(id) && active["lane"].as_str().is_none_or(|lane| lane == "main"));
+    run.map(|id| Some(id.to_owned()))
+        .ok_or_else(|| "无法确认主会话运行标识。".into())
+}
+
+async fn execute(
+    client: &WorkspaceClient,
+    project: &str,
+    target: Option<Target>,
+    request: Request,
+    admit_write: impl Future<Output = Result<(), String>>,
+) -> Result<Reply, String> {
+    if let Request::Create { tools } = request {
+        let policy = tools.tools();
+        admit_write.await?;
+        let id = client
+            .create_restricted_session(project, policy.names().ok_or("工具范围不可用。")?)
+            .await
+            .map_err(|_| "未确认会话已创建，请先检查项目。")?;
+        summary(client, project, &id).await?;
+        project_session::configure(client, &id, None, policy).await?;
+        return Ok(Reply::Bound(Target {
+            id,
+            policy: Some(tools),
+        }));
+    }
+    let target = target.ok_or("缺少已授权的会话。")?;
+    let id = &target.id;
+    let session = summary(client, project, id).await?;
+    let value = match request {
+        Request::Open {} => return Ok(Reply::Bound(target)),
+        Request::Observe { .. } => {
+            let run_id = active_run(client, id).await?;
+            json!({"activity":session.activity, "cursor":session.last_seq,"runId":run_id})
+        }
+        Request::Resources { .. } => {
+            let state = client
+                .native_session_resources(id)
+                .await
+                .map_err(|_| "无法读取会话资源。")?;
+            resource_names(&state)
+        }
+        Request::Send { text, .. } => {
+            if let Some(policy) = target.policy {
+                project_session::configure(client, id, None, policy.tools()).await?;
+            }
+            if active_run(client, id).await?.is_some() {
+                return Err("会话正在运行，未发送。".into());
+            }
+            admit_write.await?;
+            let receipt = client
+                .prompt(id, &text)
+                .await
+                .map_err(|_| "发送状态未知，请先检查会话，勿重复发送。")?;
+            if !receipt.success {
+                return Err("节点拒绝了此消息。".into());
+            }
+            // A quick turn can settle before the post-admission read. Never
+            // invent a native run identifier from the RPC request identifier.
+            let run_id = active_run(client, id).await.ok().flatten();
+            json!({"accepted":true,"runId":run_id})
+        }
+        Request::Stop { run_id, .. } => {
+            if active_run(client, id).await?.as_ref() != Some(&run_id) {
+                return Err("运行已结束或已切换，未发送停止请求。".into());
+            }
+            admit_write.await?;
+            let reply: Value = client
+                .command_data(id, "stop_run", json!({}))
+                .await
+                .map_err(|_| "停止请求未确认，请查看会话。")?;
+            if reply["stopped"] != true {
+                return Err("节点未确认停止请求。".into());
+            }
+            json!({"requested":true,"runId":run_id})
+        }
+        Request::Subscribe { after, .. } => {
+            let after = after.unwrap_or(session.last_seq);
+            if after > session.last_seq {
+                return Err("会话游标已失效，请重新读取状态。".into());
+            }
+            let stream = client
+                .subscribe(id, after)
+                .await
+                .map_err(|_| "无法订阅会话，请重新读取状态。")?;
+            return Ok(Reply::Events { after, stream });
+        }
+        Request::Create { .. } | Request::Unsubscribe { .. } => return Err("无效会话请求。".into()),
+    };
+    Ok(Reply::Value(value))
+}
+
+fn project_event(event: &WireEvent) -> Option<Value> {
+    if !matches!(
+        event.event_type.as_str(),
+        "agent_start" | "agent_end" | "agent_settled"
+    ) || event.data["lane"]
+        .as_str()
+        .is_some_and(|lane| lane != "main")
+    {
+        return None;
+    }
+    let run = event.data["runId"].as_str().filter(|id| valid_id(id));
+    Some(json!({"kind":event.event_type,"cursor":event.seq?,"runId":run}))
+}
+
+impl Node {
+    pub(crate) fn panel_session(
+        &self,
+        project: String,
+        root: String,
+        target: Option<Target>,
+        request: Request,
+        admit_write: impl Future<Output = Result<(), String>> + Send + 'static,
+    ) -> JoinHandle<Result<Reply, String>> {
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            tokio::time::timeout(Duration::from_secs(90), async {
+                verify_project(&client, &project, &root).await?;
+                execute(&client, &project, target, request, admit_write).await
+            })
+            .await
+            .map_err(|_| "会话操作超时，请先核对结果。")?
+        })
+    }
+
+    pub(crate) fn panel_events(
+        &self,
+        mut stream: work_client::EventStream,
+        sender: mpsc::Sender<Value>,
+    ) -> JoinHandle<()> {
+        self.runtime.spawn(async move {
+            while let Some(Ok(event)) = stream.next().await {
+                if matches!(
+                    event.event_type.as_str(),
+                    "resync" | "resync_required" | "session_closed"
+                ) {
+                    break;
+                }
+                if let Some(value) = project_event(&event)
+                    && sender.send(value).await.is_err()
+                {
+                    return;
+                }
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bound_requests_reject_routing_overrides_and_unreviewed_input() {
+        for (name, args) in [
+            ("create", json!({"tools":"read"})),
+            ("open", json!({})),
+            ("observe", json!({"handle":"example"})),
+            ("resources", json!({"handle":"example"})),
+            ("send", json!({"handle":"example","text":"hello"})),
+            ("stop", json!({"handle":"example","runId":"run-1"})),
+        ] {
+            let cap = format!("desktop.sessions.{name}");
+            let request = Request::parse(&cap, args.clone()).unwrap();
+            assert_eq!(
+                request.review().is_some(),
+                matches!(name, "create" | "open" | "send" | "stop")
+            );
+            for field in [
+                "sessionId",
+                "projectId",
+                "path",
+                "node",
+                "bypass",
+                "command",
+            ] {
+                let mut extra = args.clone();
+                extra[field] = json!("foreign");
+                assert!(Request::parse(&cap, extra).is_err());
+            }
+        }
+        for text in ["".into(), "  /run".into(), "x".repeat(4097), "x\0y".into()] {
+            assert!(
+                Request::parse("desktop.sessions.send", json!({"handle":"x","text":text})).is_err()
+            );
+        }
+        assert!(Request::parse("desktop.sessions.create", json!({"tools":"develop"})).is_err());
+        assert!(Request::parse("desktop.sessions.stop", json!({"handle":"x"})).is_err());
+        assert!(
+            Request::parse("desktop.events.subscribe", json!({"handle":"x","after":-1})).is_err()
+        );
+        assert!(Request::parse("desktop.events.unsubscribe", json!({"subscription":"s"})).is_ok());
+    }
+
+    #[test]
+    fn only_main_lifecycle_and_resource_names_cross_the_bridge() {
+        let mut event = WireEvent {
+            id: None,
+            seq: Some(12),
+            event_type: "agent_settled".into(),
+            data: json!({"runId":"a","finalText":"private","lane":"main","arguments":{}}),
+        };
+        assert_eq!(
+            project_event(&event),
+            Some(json!({"kind":"agent_settled","cursor":12,"runId":"a"}))
+        );
+        event.data["lane"] = json!("child");
+        assert!(project_event(&event).is_none());
+        event.event_type = "tool_execution_start".into();
+        event.data = Value::Null;
+        assert!(project_event(&event).is_none());
+        let state=serde_json::from_value(json!({"readiness":"verified","operations":[],"actual":{
+            "modelEffectiveTools":["read"],"registeredTools":["bash"],"loadedSkills":[{"name":"test","path":"private"}],"loadedExtensions":["/private/path"],"content":"private"
+        }})).unwrap();
+        assert_eq!(
+            resource_names(&state),
+            json!({"readiness":"verified","tools":["read"],"skills":["test"],"extensions":[],"executable":null,"truncated":true})
+        );
+    }
+
+    #[test]
+    #[ignore = "run via tests/e2e/project-sessions.py --panel with a loopback provider"]
+    fn native_lifecycle() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        let rt = Node::runtime().unwrap();
+        rt.block_on(async {
+            let local = work_client::LocalWorkspace::with_session_dir(
+                std::env::var_os("PROJECT_FIXTURE_RPI").unwrap().into(),
+                base.join("node"),
+                Some(base.join("history")),
+            )
+            .unwrap();
+            let client = WorkspaceClient::Local(std::sync::Arc::new(local));
+            let project = client
+                .create_project("test", root.to_str(), false)
+                .await
+                .unwrap()
+                .id;
+            let Reply::Bound(target) = execute(
+                &client,
+                &project,
+                None,
+                Request::Create {
+                    tools: Policy::Read,
+                },
+                std::future::ready(Ok(())),
+            )
+            .await
+            .unwrap() else {
+                panic!()
+            };
+            let call = |req| {
+                execute(
+                    &client,
+                    &project,
+                    Some(target.clone()),
+                    req,
+                    std::future::ready(Ok(())),
+                )
+            };
+            assert!(
+                execute(
+                    &client,
+                    "other",
+                    Some(target.clone()),
+                    Request::Open {},
+                    std::future::ready(Ok(()))
+                )
+                .await
+                .is_err()
+            );
+            let Reply::Value(resources) = call(Request::Resources { handle: "x".into() })
+                .await
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(resources["tools"], json!(["read"]));
+            let Reply::Events { mut stream, .. } = call(Request::Subscribe {
+                handle: "x".into(),
+                after: None,
+            })
+            .await
+            .unwrap() else {
+                panic!()
+            };
+            // A revocation during asynchronous project and resource checks must
+            // win before the write. The provider fixture counts actual requests.
+            assert!(
+                execute(
+                    &client,
+                    &project,
+                    Some(target.clone()),
+                    Request::Send {
+                        handle: "x".into(),
+                        text: "must not be sent".into()
+                    },
+                    std::future::ready(Err("revoked".into()))
+                )
+                .await
+                .is_err()
+            );
+            let Reply::Value(receipt) = call(Request::Send {
+                handle: "x".into(),
+                text: "panel-test".into(),
+            })
+            .await
+            .unwrap() else {
+                panic!()
+            };
+            assert_eq!(receipt["accepted"], true);
+            let run_id = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let Reply::Value(state) =
+                        call(Request::Observe { handle: "x".into() }).await.unwrap()
+                    else {
+                        panic!()
+                    };
+                    if let Some(id) = state["runId"].as_str() {
+                        break id.to_owned();
+                    }
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                }
+            })
+            .await
+            .unwrap();
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let stop = |run_id| Request::Stop {
+                handle: "x".into(),
+                run_id,
+            };
+            assert!(call(stop("stale".into())).await.is_err());
+            let Reply::Value(receipt) = call(stop(run_id.clone())).await.unwrap() else {
+                panic!()
+            };
+            assert_eq!(receipt["requested"], true);
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while let Some(event) = stream.next().await {
+                    if project_event(&event.unwrap()).is_some_and(|e| e["kind"] == "agent_settled")
+                    {
+                        return;
+                    }
+                }
+                panic!("missing settlement");
+            })
+            .await
+            .unwrap();
+            assert!(call(stop(run_id)).await.is_err());
+            client
+                .session_preferences(&target.id, Some(true), None)
+                .await
+                .unwrap();
+            assert!(call(Request::Observe { handle: "x".into() }).await.is_err());
+        });
+    }
+}

@@ -218,6 +218,7 @@ pub(in crate::shell) struct State {
     // Closing a tab only affects this workbench. Keep its openPanel target registered.
     closed_tabs: HashSet<Key>,
     inspector_document: Option<InspectorDocument>,
+    session_change: Option<tokio::sync::watch::Sender<()>>,
     pub settings: Option<Surface>,
     menu: Option<(Binding, String)>,
     view_trigger: OnceCell<FocusHandle>,
@@ -270,7 +271,20 @@ impl State {
         }
     }
 
+    fn document_for_mut(&mut self, token: &Arc<()>) -> Option<&mut InspectorDocument> {
+        self.inspector_document
+            .as_mut()
+            .filter(|doc| Arc::ptr_eq(token, &doc.request))
+    }
+
+    fn session_changes(&mut self) -> tokio::sync::watch::Receiver<()> {
+        self.session_change
+            .get_or_insert_with(|| tokio::sync::watch::channel(()).0)
+            .subscribe()
+    }
+
     pub(in crate::shell) fn suspend_scoped_inspector(&mut self, project_changed: bool) {
+        self.session_change = None;
         if project_changed {
             self.project_entries = Default::default();
             self.project_action = None;

@@ -124,7 +124,7 @@ impl InspectorBundle {
         if component
             .actions
             .values()
-            .any(|action| crate::PROJECT_OPERATIONS.contains(&action.capability.as_str()))
+            .any(|action| crate::is_project_operation(&action.capability))
             && !manifest.contributions.iter().any(|item| {
                 matches!(item, Contribution::Ui {
                 slot: UiSlot::InspectorTabs, scope: crate::UiScope::Project, id, ..

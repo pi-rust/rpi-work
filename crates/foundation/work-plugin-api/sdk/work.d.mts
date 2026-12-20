@@ -12,7 +12,25 @@ export type TextPage = {content:string, sha256:string, nextOffset:number|null};
 export type Model = {provider:string, id:string};
 export type TaskState = {status:'idle'} | {status:'running'|'interrupted', id:string} |
   {status:'passed'|'failed'|'timeout'|'error', id:string, code:number|null, log:string};
+export type SessionHandle = {handle:string};
+export type SessionState = {activity:'inactive'|'running'|'awaitingApproval'|'unknown'|null,cursor:number,runId:string|null};
+export type SessionResources = {
+  readiness:'legacy'|'verified'|'closed'|'applying'|'blocked'|'unknown',executable:boolean|null,
+  tools:string[]|null,skills:string[]|null,extensions:string[]|null,truncated:boolean
+};
+export type SessionEvent = {type:'hostState',field:'sessionEvent',value:SessionHandle & {
+  subscription:string,
+  event:{kind:'agent_start'|'agent_end'|'agent_settled',cursor:number,runId:string|null}|{kind:'reset'}
+}};
 export type ProjectOperations = {
+  'desktop.sessions.create': [{tools:'none'|'read'|'edit'},SessionHandle];
+  'desktop.sessions.open': [Record<string,never>,SessionHandle];
+  'desktop.sessions.observe': [SessionHandle,SessionState];
+  'desktop.sessions.resources': [SessionHandle,SessionResources];
+  'desktop.sessions.send': [SessionHandle & {text:string},{accepted:true,runId:string|null}];
+  'desktop.sessions.stop': [SessionHandle & {runId:string},{requested:true,runId:string}];
+  'desktop.events.subscribe': [SessionHandle & {after?:number},{subscription:string,cursor:number}];
+  'desktop.events.unsubscribe': [{subscription:string},{removed:boolean}];
   'desktop.files.list': [{path:string,cursor?:string}, {path:string,entries:{name:string,path:string,kind:string,size:number}[],pagination?:{complete:boolean,nextCursor?:string}}];
   'desktop.files.read': [{path:string,offset?:number},TextPage];
   'desktop.files.search': [{mode:'fileName'|'text',directory:string,query:string},{hits:{path:string,line:number|null,preview:string}[],truncated:boolean}];
