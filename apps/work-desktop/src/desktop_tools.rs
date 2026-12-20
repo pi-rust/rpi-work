@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::Path, time::Duration};
 use work_host::setup::DesktopSetup;
 
+#[path = "desktop_tools/plugin_tools.rs"]
+mod plugin_tools;
 #[path = "desktop_project_queries.rs"]
 mod project_queries;
 
@@ -122,6 +124,8 @@ actions! {
     Refresh => ("resources.refresh", "kind?", "刷新资源目录", "Refresh the resource catalog"),
     Install => ("resources.install", "name, kind?, source?, version?", "打开官方资源安装预览，或按本机路径预填安装表单", "Open an installation preview or prefill a local install form"),
     ResourceChange => ("resources.change", "operation, reference, kind?", "为已安装资源打开 update、reinstall、copy 或 remove 确认页；reference 来自 resources.list", "Open confirmation for updating, reinstalling, copying or removing a resource"),
+    PluginTools => ("plugins.tools", "plugin?", "列出已授权工具提供者，传入插件 ID 读取工具签名和当前注册标识", "List authorized providers or pass a plugin ID to get tool signatures and current registrations"),
+    PluginCallTool => ("plugins.call_tool", "plugin, name, registration, input", "确认后调用 plugins.tools 返回的当前工具，input 为对象", "Call an approved current registration from plugins.tools with an input object"),
     PluginPanels => ("plugins.panels", "", "列出当前可用插件面板的插件 ID、面板 ID 和选中状态", "List available plugin panels, their IDs, scope and selection"),
     PluginOpen => ("plugins.open_panel", "plugin, panel", "用 plugins.panels 返回的 plugin 和 panel 打开右栏插件面板", "Open an inspector panel using plugin and panel from plugins.panels"),
     PluginGrants => ("plugins.permissions", "id", "查看指定插件当前版本登记的面板授权，不修改权限", "Read recorded panel grants for an installed plugin version"),
@@ -178,6 +182,15 @@ impl Action {
                 continue;
             };
             let valid = match name {
+                "input" if self == Self::PluginCallTool => {
+                    value.is_object() && value.to_string().len() <= 8192
+                }
+                "registration" if self == Self::PluginCallTool => {
+                    value.as_str().is_some_and(work_plugin_api::is_digest)
+                }
+                "plugin" | "name" if matches!(self, Self::PluginCallTool | Self::PluginTools) => {
+                    value.as_str().is_some_and(work_plugin_api::is_plugin_id)
+                }
                 "changes" | "definition" => value.is_object(),
                 "headers" => value
                     .as_object()
@@ -398,6 +411,14 @@ impl Shell {
                 return;
             }
         };
+        if matches!(action, Action::PluginTools | Action::PluginCallTool) {
+            if panel.is_some() || request.expired() {
+                respond(Err("Plugin tool request unavailable".into()));
+                return;
+            }
+            self.dispatch_plugin_tool(request, action, respond, window, cx);
+            return;
+        }
         if let Some(query) = action.project_query(&request.arguments) {
             if panel.is_some() {
                 respond(Err("Project queries are not browser panel actions".into()));
@@ -720,6 +741,7 @@ impl Shell {
             | GitHistory => {
                 return Err("Project queries require asynchronous dispatch".into());
             }
+            PluginTools | PluginCallTool => return Err("Use asynchronous tool dispatch".into()),
             PluginPanels => self.desktop_plugin_panels(),
             PluginOpen => {
                 let target = self

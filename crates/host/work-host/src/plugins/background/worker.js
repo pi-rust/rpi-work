@@ -2,6 +2,7 @@
 (bridge, id) => {
   'use strict'
   const handlers = new Map(), services = new Map(), listeners = new Map(), timers = new Map()
+  const tools = new Map()
   let counter = 0
   function send(op, args) {
     const reply = JSON.parse(bridge(JSON.stringify({op, ...args})))
@@ -30,6 +31,18 @@
       return counter
     },
     cancel(timer) { timers.delete(timer) },
+    tools: Object.freeze({
+      register({name, version, description, signature}, handler) {
+        check(handler)
+        const registration = send('provide', {name, version, description, signature})
+        tools.set(name, {registration, handler})
+        return () => {
+          if (tools.get(name)?.registration !== registration) return
+          send('withdraw', {name, registration})
+          tools.delete(name)
+        }
+      }
+    }),
     services: Object.freeze({
       register(name, version, handler, signature = {}) {
         check(handler)
@@ -64,6 +77,7 @@
     const {kind, caller, name, input} = JSON.parse(raw)
     let value = null
     switch (kind) {
+      case 'tool': value = invoke(tools.get(name)?.handler, input); break
       case 'service': value = invoke(services.get(name), input, caller); break
       case 'event': invoke(listeners.get(`${caller}/${name}`), input, caller); break
       case 'tick': {

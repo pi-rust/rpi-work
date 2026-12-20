@@ -8,7 +8,9 @@ use work_host::plugins::{
 use work_plugin_api::Archive;
 const VERSION: &str = "0.1.72";
 const PROVIDER: &str = r#"
+let withdraw
 work.on('activate', () => {
+    withdraw=work.tools.register({name:'double',description:'Double x',version:'1.0.0',signature:{input:'object',fields:{x:'number'},output:'number'}},({x})=>2*x)
     work.services.register('sum','1.0.0',(input,caller) => {
         if (input.a === 42) { const until = Date.now()+500; while (Date.now() < until) {} }
         work.events.publish('answer',input.a + input.b)
@@ -16,6 +18,7 @@ work.on('activate', () => {
     }, {input:'object', fields:{a:'number', b:'number'}, output:'object'})
     work.services.register('wrong','1.0.0',()=>false, {output:'number'})
 })
+work.on('message', () => withdraw())
 work.on('deactivate', () => work.log('deactivate'))
 work.on('dispose', () => work.log('dispose'))
 "#;
@@ -118,6 +121,7 @@ async fn check() {
             "background.run",
             "background.connect.consumer",
             "background.services.provide",
+            "background.tools.provide",
             "background.events.publish",
         ],
         PROVIDER,
@@ -204,6 +208,32 @@ async fn check() {
         message("ungranted").await.unwrap(),
         "Inspector capability grant changed"
     );
+    let listing = control(Command::ListTools).await.unwrap();
+    let registration = listing["tools"][0]["registration"].as_str().unwrap();
+    let invoke = |input| Command::CallTool {
+        name: "double".into(),
+        registration: registration.into(),
+        input,
+    };
+    assert_eq!(control(invoke(json!({"x":3}))).await.unwrap(), 6);
+    assert!(control(invoke(json!({"x":"3"}))).await.is_err());
+    assert!(
+        client
+            .invoke(
+                "consumer",
+                store.revision,
+                &consumer.sha256,
+                Command::ListTools
+            )
+            .await
+            .is_err()
+    );
+    control(Command::Message(Value::Null)).await.unwrap();
+    assert!(control(invoke(json!({"x":3}))).await.is_err());
+    assert_eq!(
+        control(Command::ListTools).await.unwrap()["tools"],
+        json!([])
+    );
     control(Command::Stop).await.unwrap();
     assert_eq!(
         control(Command::Logs).await.unwrap(),
@@ -212,6 +242,11 @@ async fn check() {
     assert_eq!(message("discover").await.unwrap(), "Peer connection denied");
     control(Command::Start).await.unwrap();
     control(Command::Reload).await.unwrap();
+    assert_ne!(
+        control(Command::ListTools).await.unwrap()["tools"][0]["registration"],
+        registration
+    );
+    assert!(control(invoke(json!({"x":3}))).await.is_err());
     assert_eq!(message("1.0.0").await.unwrap()["sum"], 7);
     assert!(message("hang").await.is_err());
     assert_eq!(control(Command::Status).await.unwrap()["running"], true);

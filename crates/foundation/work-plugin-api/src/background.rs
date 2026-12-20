@@ -29,6 +29,7 @@ impl Background {
                 !matches!(
                     *name,
                     "background.run"
+                        | "background.tools.provide"
                         | "background.services.provide"
                         | "background.services.call"
                         | "background.events.publish"

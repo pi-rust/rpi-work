@@ -12,6 +12,12 @@ pub enum Command {
     Logs,
     Message(Value),
     Job(Value),
+    ListTools,
+    CallTool {
+        name: String,
+        registration: String,
+        input: Value,
+    },
 }
 impl Command {
     pub fn from_panel(capability: &str, args: Value) -> Result<Self, String> {
@@ -275,6 +281,16 @@ impl Manager {
             }
             Action::Tick => {
                 self.dispatch(id, json!({"kind":"tick"})).await?;
+            }
+            Action::User(Command::ListTools) => {
+                value = self.list_tools(id).await?;
+            }
+            Action::User(Command::CallTool {
+                name,
+                registration,
+                input,
+            }) => {
+                value = self.call_tool(id, &name, &registration, input).await?;
             }
             Action::User(Command::Job(input)) => {
                 self.activate(id).await?;

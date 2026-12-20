@@ -10,6 +10,9 @@ interface WorkBackground {
   log(message:string): void;
   after(ms:number, handler:()=>void): number;
   cancel(timer:number): void;
+  readonly tools: {
+    register(descriptor:{name:string,version:string,description:string,signature:{input:'object',fields:Record<string,WorkerKind>,output?:WorkerKind}},handler:(input:Record<string,WorkerJson>)=>WorkerJson):()=>void;
+  };
   readonly services: {
     register(name:string, version:string, handler:(input:WorkerJson, caller:string)=>WorkerJson, signature?:WorkerSignature): ()=>void;
     discover(provider:string): Record<string,string>;

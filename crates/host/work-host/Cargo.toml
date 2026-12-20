@@ -14,7 +14,7 @@ all = "warn"
 pedantic = "warn"
 
 [features]
-background = ["dep:rquickjs"]
+background = ["dep:rquickjs", "dep:getrandom"]
 test-fixtures = []
 
 [[bin]]
@@ -25,6 +25,7 @@ test = false
 doc = false
 
 [dependencies]
+getrandom = { version = "0.3", optional = true }
 rquickjs = { version = "0.8.1", optional = true, default-features = false }
 fs2 = "0.4"
 futures-util = "0.3"

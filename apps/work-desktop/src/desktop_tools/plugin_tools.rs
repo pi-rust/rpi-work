@@ -1,0 +1,147 @@
+//! Dynamic tools can be discovered by an agent only in the active local workbench.
+use super::{Action, Reply, Request, Shell, Workbench};
+use gpui::{Context, PromptButton, PromptLevel, Window, prelude::*};
+use serde_json::json;
+use work_host::plugins::background::{Command, TOOL_GRANT};
+
+impl Shell {
+    pub(super) fn dispatch_plugin_tool(
+        &self,
+        request: Request,
+        action: Action,
+        respond: impl FnOnce(Reply) + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let eligible = |record: &&work_host::plugins::Record| {
+            record.enabled
+                && record.manifest.background.is_some()
+                && record.inspector_grants.contains(TOOL_GRANT)
+        };
+        let registry = &self.desktop_plugins.archives;
+        let Some(plugin) = request.arguments["plugin"].as_str() else {
+            let providers = registry
+                .records()
+                .iter()
+                .filter(eligible)
+                .map(|r| &r.manifest.id)
+                .collect::<Vec<_>>();
+            respond(Ok(json!({"providers":providers})));
+            return;
+        };
+        let Some(record) = registry
+            .records()
+            .iter()
+            .filter(eligible)
+            .find(|r| r.manifest.id == plugin)
+        else {
+            respond(Err("Tool provider unavailable".into()));
+            return;
+        };
+        let Some(client) = cx
+            .try_global::<crate::PluginWorkers>()
+            .map(|w| w.0.client.clone())
+        else {
+            respond(Err("Worker runtime unavailable".into()));
+            return;
+        };
+        let plugin = plugin.to_owned();
+        let digest = record.sha256.clone();
+        let revision = registry.revision;
+        let navigation = self.navigation_revision;
+        let entity = cx.entity_id();
+        let args = &request.arguments;
+        let (command, answer) = if action == Action::PluginCallTool {
+            let input = args["input"].clone();
+            let name = args["name"].as_str().unwrap_or_default().to_owned();
+            let registration = args["registration"].as_str().unwrap_or_default().to_owned();
+            let title = self.tr(
+                "允许调用后台插件工具？",
+                "Allow this background plugin tool?",
+            );
+            let summary = self.tr(
+                "参数将交给插件，结果会返回当前智能体。",
+                "The plugin receives the arguments. The active agent receives the result.",
+            );
+            let detail = format!("{plugin} · {name}\n{summary}\n\n{input}");
+            let prompt = window.prompt(
+                PromptLevel::Warning,
+                title,
+                Some(&detail),
+                &[
+                    PromptButton::ok(self.tr("允许一次", "Allow once")),
+                    PromptButton::cancel(self.tr("取消", "Cancel")),
+                ],
+                cx,
+            );
+            (
+                Command::CallTool {
+                    name,
+                    registration,
+                    input,
+                },
+                Some(prompt),
+            )
+        } else {
+            (Command::ListTools, None)
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let result = async {
+                if let Some(prompt) = answer
+                    && prompt.await != Ok(0)
+                {
+                    return Err("Tool request declined".into());
+                }
+                let check =
+                    |shell: &Shell, window: &Window, cx: &gpui::App| -> Result<(), String> {
+                        if request.expired()
+                            || !Workbench::shows(entity, window, cx)
+                            || shell.navigation_revision != navigation
+                            || shell.desktop_plugins.archives.revision != revision
+                        {
+                            return Err("Plugin tool request expired".into());
+                        }
+                        shell.validated_request(&request)?;
+                        Ok(())
+                    };
+                let task = this
+                    .update_in(cx, |shell, window, cx| {
+                        check(shell, window, cx)?;
+                        let runtime = shell
+                            .node
+                            .as_ref()
+                            .ok_or("Node unavailable")?
+                            .provider_request_runtime();
+                        Ok::<_, String>(runtime.spawn(async move {
+                            client.invoke(&plugin, revision, &digest, command).await
+                        }))
+                    })
+                    .map_err(|_| "Workbench closed")??;
+                let result = task.await.map_err(|_| "Plugin request interrupted")??;
+                this.update_in(cx, |shell, window, cx| check(shell, window, cx))
+                    .map_err(|_| "Workbench closed")??;
+                Ok(result)
+            }
+            .await;
+            cx.background_spawn(async move { respond(result) }).await;
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn structured_tool_call_requires_registration_and_rejects_identity_overrides() {
+        let mut args =
+            json!({"plugin":"demo","name":"count","registration":"f".repeat(64),"input":{"x":1}});
+        assert!(Action::PluginCallTool.validate(&args).is_ok());
+        args["session"] = json!("foreign");
+        assert!(Action::PluginCallTool.validate(&args).is_err());
+        args.as_object_mut().unwrap().remove("session");
+        args["registration"] = json!("old");
+        assert!(Action::PluginCallTool.validate(&args).is_err());
+        assert!(Action::PluginTools.validate(&json!({})).is_ok());
+    }
+}

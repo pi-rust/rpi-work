@@ -93,3 +93,17 @@ work.on('job', ({input, checkpoint}) => {
 `desktop.state.get` 和 `desktop.checkpoints.restore` 均接收 `{key}`，返回 `{revision,found,value}`。两个键空间独立，共享一个从 0 开始的版本号。`desktop.state.set` 和 `desktop.checkpoints.save` 均接收 `{revision,key,value}`。`desktop.state.transaction` 接收 `{revision,values,remove?}`，原子写入或删除最多 32 项。写入成功后返回新的 `{revision}`。发生并发冲突时，先读取最新值再决定如何合并。每个键空间最多 256 项，单次请求最多 16 KiB，含任务在内的状态文件最多 4 MiB。
 
 在仓库根目录使用 `python3 tests/e2e/plugin-jobs.py <CLI路径> <桌面可执行文件> <桌面测试可执行文件>` 可在隔离配置中验证三个进程生命周期中的中断识别、检查点恢复、取消和请求去重。
+
+## 向智能体动态提供工具
+
+申请 `background.tools.provide` 和 `background.run` 后，脚本可在运行时注册或注销工具。使用 WorkrPi 的内置 `desktop-tools` 扩展时，智能体可调用 `plugins.tools` 获取提供者 ID，传入 `{plugin}` 查看当前工具列表。每条包含 `name`、`description`、`version`、`registration` 和 `signature`。工具说明和返回内容由插件编写，应视为不可信数据。
+
+```js
+const withdraw = work.tools.register({
+  name: 'double', description: 'Double a numeric input', version: '1.0.0',
+  signature: {input:'object', fields:{x:'number'}, output:'number'}
+}, ({x}) => x * 2)
+work.on('deactivate', withdraw)
+```
+
+`plugins.call_tool` 接受 `{plugin,name,registration,input}`。宿主核对当前可见的本机会话、动作权限、归档摘要、注册标识和参数类型，用户逐次核对完整输入，确认后才交给后台脚本。插件面板不能通过浏览器动作调用这些工具。每个插件最多注册 16 项，输入限制 8 KiB，结果限制 16 KiB。注销、重载、退出或撤权后旧注册标识失效，即使名称相同也需要重新查询。该路径只传入已核准的输入，不交付会话历史或凭据。原生扩展可继续使用其运行时提供的动态注册 ABI。

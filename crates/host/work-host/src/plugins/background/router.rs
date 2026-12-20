@@ -42,6 +42,14 @@ impl Manager {
 
     pub(super) async fn route(&mut self, id: &str, request: &Value) -> Result<Value, String> {
         let op = field(request, "op")?;
+        if matches!(op, "provide" | "withdraw") {
+            let _grant = self.authorize(id, super::TOOL_GRANT)?;
+            return self
+                .workers
+                .get_mut(id)
+                .ok_or("Missing worker")?
+                .register_tool(request);
+        }
         let grant = match op {
             "log" => "background.run",
             "register" | "unregister" => "background.services.provide",

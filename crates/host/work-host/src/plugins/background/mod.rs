@@ -4,6 +4,7 @@ mod router;
 mod sandbox;
 mod service;
 mod supervisor;
+mod tools;
 mod worker;
 use super::{Archive, InspectorAdmission, Record, Store, archive_path, validate_inspector_grants};
 use process::Process;
@@ -14,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub use supervisor::{Client, Command, Supervisor};
+pub use tools::GRANT as TOOL_GRANT;
 use work_plugin_api::Activation;
 use worker::FRAME;
 pub use worker::{WORKER_FLAG, run_worker};
@@ -22,6 +24,7 @@ struct Worker {
     record: Record,
     process: Option<Process>,
     services: BTreeMap<String, service::Service>,
+    tools: BTreeMap<String, tools::Tool>,
     subscriptions: BTreeSet<(String, String)>,
     logs: VecDeque<String>,
     retry: Instant,
@@ -34,6 +37,7 @@ impl Worker {
             record,
             process: None,
             services: BTreeMap::new(),
+            tools: BTreeMap::new(),
             subscriptions: BTreeSet::new(),
             logs: VecDeque::new(),
             retry: Instant::now(),
@@ -50,6 +54,7 @@ impl Worker {
     fn clear(&mut self) {
         self.process = None;
         self.services.clear();
+        self.tools.clear();
         self.subscriptions.clear();
     }
     fn fail(&mut self, error: &str) {
@@ -218,7 +223,7 @@ impl Manager {
             if shutdown
                 && !matches!(
                     request["op"].as_str(),
-                    Some("unregister" | "unsubscribe" | "log")
+                    Some("unregister" | "unsubscribe" | "withdraw" | "log")
                 )
             {
                 return Err("Worker is shutting down".into());

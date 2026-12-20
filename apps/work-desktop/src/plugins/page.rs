@@ -1628,6 +1628,10 @@ impl Shell {
                 "允许桌面启动后台脚本，关闭面板后仍可运行",
                 "Run a worker in the desktop app even after the panel closes",
             ),
+            "background.tools.provide" => (
+                "向本机智能体公布工具，逐次确认后执行并返回结果",
+                "Expose tools to local agents and run them after individual confirmation",
+            ),
             "background.services.call" => (
                 "发现和调用获准的后台服务",
                 "Discover and call permitted background services",
