@@ -1037,6 +1037,115 @@ async fn device_invitations_enforce_expiry_scope_and_revocation_over_tls() {
     sleep_until_denied(&client, &origin, &expiring).await;
 }
 
+#[tokio::test]
+async fn desktop_redeems_a_shared_invitation_through_the_bridge() {
+    use work_client::WorkClient;
+    use work_node_service::{InvitationBridge, InvitationEndpoint, InvitationRequest};
+    use work_pair_bridge::{ClientTunnel, Connector, DEFAULT_PATH, serve};
+
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    let (owner, mut config) = test_node(&root, &data);
+    // A reserved local port with no listener makes the direct route fail without DNS.
+    let unused = tokio::net::TcpSocket::new_v4().unwrap();
+    unused.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let authority = unused.local_addr().unwrap();
+    let port = authority.port();
+    let origin = format!("https://{authority}");
+    config.allowed_hosts.push(authority.to_string());
+    let identity = MobileTlsIdentity::load_or_create(&data).unwrap();
+    let pin = identity.certificate_sha256().to_owned();
+    let sharing = work_node_service::SharingControl::new(true);
+    let mobile = HttpServer::start_mobile_tls(owner, config, None, sharing, identity).unwrap();
+    mobile.set_device_registry(DeviceRegistry::open(&data).unwrap());
+
+    let broker = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bridge_url = format!("ws://{}{DEFAULT_PATH}", broker.local_addr().unwrap());
+    let _broker = tokio::spawn(serve(broker, DEFAULT_PATH));
+    let stable_channel = "b".repeat(64);
+    let _stable_route = Connector::start(&bridge_url, &stable_channel, mobile.address()).unwrap();
+    let manage = mobile.configure_invitations(InvitationEndpoint {
+        address: origin.clone(),
+        certificate_sha256: pin.clone(),
+        bridge: InvitationBridge {
+            url: bridge_url.clone(),
+            channel: stable_channel.clone(),
+        },
+    });
+    let invite = manage(InvitationRequest::Create {
+        invite_seconds: Some(3600),
+        access_seconds: None,
+    })
+    .unwrap();
+    let fragment = invite["link"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("workrpi://pair#")
+        .unwrap();
+    let body: Value = serde_json::from_slice(
+        &data_encoding::BASE64URL_NOPAD
+            .decode(fragment.as_bytes())
+            .unwrap(),
+    )
+    .unwrap();
+    let channel = body["bridge"]["channel"].as_str().unwrap();
+    let temporary_route = Connector::start(&bridge_url, channel, mobile.address()).unwrap();
+    let temporary = ClientTunnel::start("127.0.0.1", port, &bridge_url, channel)
+        .await
+        .unwrap();
+    let (proxy, token) = temporary.proxy();
+    let client =
+        WorkClient::via_node_extension(&origin, Some(&pin), proxy, token.to_owned()).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        match timeout(Duration::from_secs(5), client.qr_authorization_node()).await {
+            Ok(Ok(id)) => {
+                assert_eq!(id.as_deref(), body["nodeId"].as_str());
+                break;
+            }
+            error if tokio::time::Instant::now() >= deadline => {
+                panic!("invitation health through the relay: {error:?}");
+            }
+            _ => tokio::time::sleep(Duration::from_millis(25)).await,
+        }
+    }
+    let wrong_pin =
+        WorkClient::via_node_extension(&origin, Some(&"f".repeat(64)), proxy, token.to_owned())
+            .unwrap();
+    assert!(wrong_pin.qr_authorization_node().await.is_err());
+
+    let key = SigningKey::from_bytes(&[71; 32]);
+    let ticket = body["ticket"].as_str().unwrap();
+    let verifying_key = key.verifying_key();
+    let public_key = verifying_key.as_bytes();
+    let stable = client
+        .redeem_device_invitation(ticket, public_key)
+        .await
+        .unwrap();
+    assert_eq!(stable.channel, stable_channel);
+    assert_eq!(stable.url, bridge_url);
+    drop(temporary_route);
+    drop(temporary);
+    let stable = ClientTunnel::start("127.0.0.1", port, &stable.url, &stable.channel)
+        .await
+        .unwrap();
+    let (proxy, token) = stable.proxy();
+    let client = client.with_node_proxy(proxy, token.to_owned()).unwrap();
+    assert!(client.auth().await.unwrap().authenticated);
+    assert!(client.projects().await.is_ok());
+    assert!(
+        client
+            .redeem_device_invitation(ticket, public_key)
+            .await
+            .is_err()
+    );
+    manage(InvitationRequest::RevokeDevice {
+        id: hex(&Sha256::digest(key.verifying_key().as_bytes())),
+    })
+    .unwrap();
+    assert!(client.projects().await.is_err());
+}
+
 async fn sleep_until_denied(client: &Client, origin: &str, cookie: &str) {
     timeout(Duration::from_secs(4), async {
         loop {

@@ -5,7 +5,7 @@ mod broker;
 mod connector;
 
 pub use broker::serve;
-pub use connector::{Connector, validate_endpoint};
+pub use connector::{ClientTunnel, Connector, validate_endpoint};
 
 use futures_util::{SinkExt, StreamExt};
 use std::time::Duration;

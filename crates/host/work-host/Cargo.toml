@@ -34,6 +34,7 @@ work-node-host = { path = "../work-node-host" }
 work-node-runtime = { path = "../../node/work-node-runtime" }
 work-update = { path = "../../update/work-update" }
 work-http-runtime = { path = "../../transport/work-http-runtime" }
+work-pair-bridge = { path = "../../transport/work-pair-bridge" }
 work-client = { path = "../../client/work-client" }
 rpi-node = "0.1.0"
 rpi-node-core = "0.1.0"

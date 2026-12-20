@@ -12,7 +12,8 @@ use tokio::{
     process::{Child, Command},
     time::timeout,
 };
-use work_client::{NodeProbe, WorkClient};
+use work_client::{InvitationBridge, NodeProbe, WorkClient};
+use work_pair_bridge::ClientTunnel;
 
 use crate::{local_node, setup};
 
@@ -85,9 +86,46 @@ fn command(mode: &str) -> Result<Command, String> {
     Ok(process)
 }
 
-/// Owns the extension process, TCP listener and private stdin control pipe.
-pub struct Connection {
-    _process: Child,
+/// Owns the authenticated loopback transport for a remote node.
+pub enum Connection {
+    Extension { _process: Child },
+    Invitation { _tunnel: ClientTunnel },
+}
+
+pub fn validate_invitation_bridge(bridge: &InvitationBridge) -> Result<(), String> {
+    if bridge.url.len() > 2048
+        || !bridge.url.starts_with("wss://")
+        || bridge.channel.len() != 64
+        || !bridge
+            .channel
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err("邀请的中继地址无效。".into());
+    }
+    work_pair_bridge::validate_endpoint(&bridge.url).map_err(|_| "邀请的中继地址无效。".into())
+}
+
+/// Route an existing pinned client through the invitation or the node's stable
+/// bridge, keeping its cookie jar and using the same TLS identity on both paths.
+pub async fn connect_invitation(
+    client: WorkClient,
+    origin: &str,
+    bridge: &InvitationBridge,
+) -> Result<(WorkClient, Connection), String> {
+    validate_invitation_bridge(bridge)?;
+    let endpoint = url::Url::parse(origin).map_err(|_| "邀请的节点地址无效。")?;
+    let host = endpoint.host_str().ok_or("邀请的节点地址无效。")?;
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let port = endpoint
+        .port_or_known_default()
+        .ok_or("邀请的节点地址无效。")?;
+    let tunnel = ClientTunnel::start(host, port, &bridge.url, &bridge.channel).await?;
+    let (proxy_port, token) = tunnel.proxy();
+    let client = client
+        .with_node_proxy(proxy_port, token.to_owned())
+        .map_err(|_| "无法打开邀请连接。")?;
+    Ok((client, Connection::Invitation { _tunnel: tunnel }))
 }
 
 /// Create an HTTP(S)/WebSocket client whose TCP connections all go through rpi-node.
@@ -132,7 +170,7 @@ pub async fn connect(origin: &str, pin: Option<&str>) -> Result<(WorkClient, Con
         .ok_or(UPDATE_REQUIRED)?;
     let client = WorkClient::via_node_extension(origin, pin, port, token)
         .map_err(|_| "节点地址或授权证书指纹无效。")?;
-    Ok((client, Connection { _process: process }))
+    Ok((client, Connection::Extension { _process: process }))
 }
 
 pub struct DiscoveredNode {

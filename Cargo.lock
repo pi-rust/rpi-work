@@ -2789,6 +2789,7 @@ dependencies = [
  "work-node-host",
  "work-node-runtime",
  "work-node-service",
+ "work-pair-bridge",
  "work-plugin-api",
  "work-update",
 ]

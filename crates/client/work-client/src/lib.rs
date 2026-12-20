@@ -305,6 +305,14 @@ fn reported_active_tools(state: &Value) -> Result<Vec<String>, ClientError> {
         .collect()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InvitationBridge {
+    pub url: String,
+    pub channel: String,
+}
+
 #[derive(Clone)]
 pub struct WorkClient {
     http: reqwest::Client,
@@ -434,19 +442,26 @@ impl WorkClient {
     ) -> Result<Self, ClientError> {
         let endpoint = native_session::root_endpoint(origin)
             .ok_or_else(|| ClientError::ProtocolMismatch("Invalid node endpoint".into()))?;
-        let mut client = match pin {
+        let client = match pin {
             Some(pin) => Self::new_with_certificate_pin(endpoint.as_str(), pin)?,
             None => Self::new(endpoint.as_str())?,
         };
+        client.with_node_proxy(port, token)
+    }
+
+    /// Set a new authenticated loopback route for this client before using it
+    /// for requests or realtime subscriptions, retaining the session cookies.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn with_node_proxy(mut self, port: u16, token: String) -> Result<Self, ClientError> {
         let address = std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, port);
         let mut http =
-            Self::node_proxy_http(address, &token)?.cookie_provider(client.cookie_jar.clone());
-        if let Some(tls) = &client.pinned_tls {
+            Self::node_proxy_http(address, &token)?.cookie_provider(self.cookie_jar.clone());
+        if let Some(tls) = &self.pinned_tls {
             http = http.https_only(true).use_preconfigured_tls((**tls).clone());
         }
-        client.http = http.build()?;
-        client.node_proxy = Some((address, token));
-        Ok(client)
+        self.http = http.build()?;
+        self.node_proxy = Some((address, token));
+        Ok(self)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -629,6 +644,49 @@ impl WorkClient {
             return Err(ClientError::AuthenticationNotConfirmed);
         }
         Ok(state)
+    }
+
+    /// Redeem a device invitation on the pinned node. The returned route replaces
+    /// the temporary invitation route before authenticated reads begin.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn redeem_device_invitation(
+        &self,
+        ticket: &str,
+        device_key: &[u8; 32],
+    ) -> Result<InvitationBridge, ClientError> {
+        use sha2::{Digest, Sha256};
+
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Redemption {
+            authenticated: bool,
+            device_id: String,
+            bridge: InvitationBridge,
+        }
+        if self.pinned_tls.is_none() {
+            return Err(ClientError::ProtocolMismatch(
+                "Invitation requires pinned TLS".into(),
+            ));
+        }
+        let device_id = format!("{:x}", Sha256::digest(device_key));
+        let device_key: String = device_key
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let _auth_change = self.realtime_auth_change();
+        let response = self
+            .http
+            .post(self.url("api/v1/auth/invitations/redeem")?)
+            .header("x-rpi-web", "1")
+            .header("x-work-device-model", "WorkrPi Desktop")
+            .json(&json!({"ticket": ticket, "deviceKey": device_key, "easyTier": false}))
+            .send()
+            .await?;
+        let redemption: Redemption = self.decode(response).await?;
+        if !redemption.authenticated || redemption.device_id != device_id {
+            return Err(ClientError::AuthenticationNotConfirmed);
+        }
+        Ok(redemption.bridge)
     }
 
     pub async fn logout(&self) -> Result<AuthState, ClientError> {

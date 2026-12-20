@@ -7,9 +7,9 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 use work_client::{
-    ClientError, MessagePage, MessagePageInfo, MessageSummaryPage, MessageSummaryQuery,
-    MessageWindowPage, MessageWindowQuery, Project, ProjectFolders, SessionAccess,
-    SessionConnection, SessionEvent, WorkspaceClient, canonical_entry_id,
+    ClientError, InvitationBridge, MessagePage, MessagePageInfo, MessageSummaryPage,
+    MessageSummaryQuery, MessageWindowPage, MessageWindowQuery, Project, ProjectFolders,
+    SessionAccess, SessionConnection, SessionEvent, WorkspaceClient, canonical_entry_id,
 };
 use work_core::api::realtime::{OperationRef, OperationStatus};
 use work_core::api::{
@@ -448,8 +448,67 @@ fn relay_device_details_require_explicit_metadata() {
 pub(crate) struct NodeAuthorization {
     pub(crate) ticket: String,
     pub(crate) node_id: String,
-    pub(crate) expires_at: u64,
+    pub(crate) expires_at: Option<u64>,
     pub(crate) certificate_pin: Option<String>,
+    pub(crate) invitation: Option<InvitationBridge>,
+}
+
+impl NodeAuthorization {
+    fn expired(&self) -> bool {
+        self.expires_at.is_some_and(|expiry| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(true, |elapsed| expiry <= elapsed.as_secs())
+        })
+    }
+}
+
+async fn redeem_node_invitation(
+    origin: &str,
+    pin: &str,
+    code: &NodeAuthorization,
+    bridge: &InvitationBridge,
+) -> Result<(work_client::WorkClient, work_host::node_client::Connection), String> {
+    use ring::{
+        rand::SystemRandom,
+        signature::{Ed25519KeyPair, KeyPair},
+    };
+    use work_viewmodel::connection::with_timeout;
+
+    if code.expired() {
+        return Err("邀请已过期，请获取新的邀请。".into());
+    }
+    let client = work_client::WorkClient::new_with_certificate_pin(origin, pin)
+        .map_err(|_| "邀请的节点地址或证书指纹无效。")?;
+    let (client, _temporary) =
+        work_host::node_client::connect_invitation(client, origin, bridge).await?;
+    if with_timeout(client.qr_authorization_node())
+        .await?
+        .ok()
+        .flatten()
+        .as_deref()
+        != Some(code.node_id.as_str())
+    {
+        return Err("无法核对受邀节点的身份，请检查连接和邀请。".into());
+    }
+    let document =
+        Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).map_err(|_| "无法生成设备凭据。")?;
+    let key = Ed25519KeyPair::from_pkcs8(document.as_ref()).map_err(|_| "无法读取设备凭据。")?;
+    let public_key = key
+        .public_key()
+        .as_ref()
+        .try_into()
+        .map_err(|_| "设备公钥无效。")?;
+    if code.expired() {
+        return Err("邀请已过期，请获取新的邀请。".into());
+    }
+    let stable = with_timeout(client.redeem_device_invitation(&code.ticket, public_key))
+        .await?
+        .map_err(|_| "邀请授权失败，可能已使用、过期或撤销。")?;
+    if stable.channel == bridge.channel {
+        return Err("节点未返回有效的邀请连接。".into());
+    }
+    work_host::node_client::connect_invitation(client, origin, &stable).await
 }
 
 #[derive(Clone)]
@@ -631,8 +690,15 @@ impl Node {
             .as_ref()
             .and_then(|code| code.certificate_pin.clone())
             .or(certificate_pin);
-        let (client, connection) =
-            runtime.block_on(work_host::node_client::connect(&origin, pin.as_deref()))?;
+        let using_invitation = authorization
+            .as_ref()
+            .is_some_and(|code| code.invitation.is_some());
+        let (client, connection) = match (authorization.as_ref(), pin.as_deref()) {
+            (Some(code), Some(pin)) if let Some(bridge) = &code.invitation => {
+                runtime.block_on(redeem_node_invitation(&origin, pin, code, bridge))?
+            }
+            _ => runtime.block_on(work_host::node_client::connect(&origin, pin.as_deref()))?,
+        };
         let client = WorkspaceClient::Remote(client);
         let using_authorization = authorization.is_some();
         let expected = authorization
@@ -640,18 +706,13 @@ impl Node {
             .map(|code| code.node_id.clone())
             .or(expected);
         let opened = runtime.block_on(async {
-            if let Some(code) = authorization {
-                let expired = || {
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(true, |elapsed| code.expires_at <= elapsed.as_secs())
-                };
-                if expired() {
+            if let Some(code) = authorization.filter(|_| !using_invitation) {
+                if code.expired() {
                     return Err("授权已过期，请重新扫码。".into());
                 }
                 let authorized = with_timeout(async {
                     if client.qr_authorization_node().await?.as_deref() != Some(&code.node_id)
-                        || expired()
+                        || code.expired()
                     {
                         return Ok(false);
                     }
@@ -664,7 +725,7 @@ impl Node {
                 if !matches!(authorized, Ok(Ok(true))) {
                     return Err("授权失败，请生成新的二维码后重试。".into());
                 }
-            } else if let Some(expected) = expected.as_deref() {
+            } else if !using_invitation && let Some(expected) = expected.as_deref() {
                 let observed = with_timeout(client.node_identity()).await?.ok();
                 if observed.as_deref() != Some(expected) {
                     return Err("发现的节点身份已变化，请刷新附近节点。".into());

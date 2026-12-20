@@ -10341,6 +10341,7 @@ dependencies = [
  "work-http-runtime",
  "work-node-host",
  "work-node-runtime",
+ "work-pair-bridge",
  "work-plugin-api",
  "work-update",
 ]

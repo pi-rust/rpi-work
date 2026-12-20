@@ -1,4 +1,7 @@
 use super::{Outcome, Peer, Rate, SETUP, STREAMS, config, valid_key};
+
+mod client;
+pub use client::ClientTunnel;
 use rustls::{ClientConfig, RootCertStore, crypto::ring, pki_types::ServerName};
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -242,6 +245,13 @@ async fn forward(endpoint: Arc<Endpoint>, ticket: String, target: SocketAddr) ->
     })
     .await
     .map_err(|_| ())??;
+    forward_stream(&mut peer, &mut tcp).await
+}
+
+async fn forward_stream(
+    peer: &mut Peer<MaybeTlsStream<TcpStream>>,
+    tcp: &mut TcpStream,
+) -> Outcome {
     let mut buf = [0; 16 * 1024];
     loop {
         tokio::select! {

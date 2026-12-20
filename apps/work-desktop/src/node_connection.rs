@@ -413,6 +413,29 @@ impl Shell {
         cx.notify();
     }
 
+    fn paste_node_invitation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.node_connection_busy() {
+            return;
+        }
+        let raw = cx.read_from_clipboard().and_then(|item| item.text());
+        let result = raw
+            .as_deref()
+            .ok_or_else(|| "请先复制 WorkrPi 邀请链接。".to_owned())
+            .and_then(super::node_share::parse_invitation_link);
+        match result {
+            Ok((address, code)) => {
+                self.search.clear();
+                self.node_connection.reset_credential();
+                self.node_connection.target = Some((address, None));
+                self.node_connection.authorization = Some(code);
+                self.node_connection.notice = None;
+                self.node_connection.settings_focus.focus(window);
+            }
+            Err(error) => self.node_connection.notice = Some(error),
+        }
+        cx.notify();
+    }
+
     pub(super) fn reset_node_connection(&mut self) {
         self.node_connection.open = false;
         self.node_connection.dialog = None;
@@ -542,8 +565,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let invitation = self
+            .node_connection
+            .authorization
+            .as_ref()
+            .is_some_and(|code| code.invitation.is_some());
         if !self.node_connection.open
-            || (!quick_connect && !self.node_client_ready())
+            || (!quick_connect && !invitation && !self.node_client_ready())
             || self.node_connection.pending.is_some()
             || !self.search.buffer.is_committed()
             || !self.node_connection.credential.buffer.is_committed()
@@ -896,7 +924,11 @@ impl Shell {
         let form = &self.node_connection;
         let busy = form.pending.is_some();
         let has_authorization = form.authorization.is_some();
-        let needs_install = !self.node_client_ready() && !busy;
+        let invitation = form
+            .authorization
+            .as_ref()
+            .is_some_and(|code| code.invitation.is_some());
+        let needs_install = !invitation && !self.node_client_ready() && !busy;
         div()
             .flex()
             .flex_col()
@@ -914,7 +946,11 @@ impl Shell {
             })
             .when(has_authorization, |body| {
                 body.child(self.text(
-                    self.tr("确认一次性授权", "Confirm One-Time Authorization"),
+                    if invitation {
+                        self.tr("确认接受设备邀请", "Confirm Device Invitation")
+                    } else {
+                        self.tr("确认一次性授权", "Confirm One-Time Authorization")
+                    },
                     14.0,
                     palette.text,
                 ))
@@ -1036,6 +1072,24 @@ impl Shell {
                         .on_click(cx.listener(|shell, _, window, cx| {
                             shell.cancel_node_connection(window, cx)
                         })),
+                    )
+                    .when(
+                        !busy && !has_authorization && form.reconnect.is_none(),
+                        |actions| {
+                            actions.child(
+                                self.dialog_button(
+                                    "paste-node-invitation",
+                                    self.tr("粘贴邀请链接", "Paste Invitation Link"),
+                                    true,
+                                    false,
+                                )
+                                .h(Self::FORM_ACTION_HEIGHT)
+                                .tab_index(0)
+                                .on_click(cx.listener(
+                                    |shell, _, window, cx| shell.paste_node_invitation(window, cx),
+                                )),
+                            )
+                        },
                     )
                     .when(needs_install, |actions| {
                         actions.child(

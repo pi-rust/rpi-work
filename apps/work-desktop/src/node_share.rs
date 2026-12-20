@@ -96,7 +96,11 @@ pub(super) fn scan_node_code(path: std::path::PathBuf) -> Result<NodeCode, Strin
     if image.len() as u64 > MAX_IMAGE {
         return Err("图片不能超过 20 MB。".into());
     }
-    let raw = decode_qr(&image).ok_or("请选择含有一个清晰二维码的图片。")?;
+    #[cfg(target_os = "macos")]
+    let decoded = decode_qr(&image).or_else(|| decode_image_qr(&image));
+    #[cfg(not(target_os = "macos"))]
+    let decoded = decode_image_qr(&image);
+    let raw = decoded.ok_or("请选择含有一个清晰二维码的图片。")?;
     parse_node_code(&raw, unix_seconds())
 }
 
@@ -112,10 +116,6 @@ fn decode_qr(image: &[u8]) -> Option<String> {
     (!raw.is_empty()).then(|| raw.to_owned())
 }
 
-#[cfg(not(target_os = "macos"))]
-use decode_image_qr as decode_qr;
-
-#[cfg(any(not(target_os = "macos"), test))]
 fn decode_image_qr(image: &[u8]) -> Option<String> {
     use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 
@@ -127,22 +127,66 @@ fn decode_image_qr(image: &[u8]) -> Option<String> {
     reader.limits(limits);
     let decoder = reader.into_decoder().ok()?;
     let (width, height) = decoder.dimensions();
-    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 24_000_000 {
+    if width.min(height) < 21 || u64::from(width) * u64::from(height) > 24_000_000 {
         return None;
     }
     let gray = DynamicImage::from_decoder(decoder).ok()?.into_luma8();
     let mut scanner = quircs::Quirc::default();
-    let mut codes = scanner
-        .identify(width as usize, height as usize, gray.as_raw())
-        .filter_map(|code| code.ok()?.decode().ok());
-    let code = codes.next()?;
-    if codes.next().is_some() || code.payload.is_empty() || code.payload.len() > 8192 {
-        return None;
+    let mut found = None;
+    let mut scan = |image: &image::GrayImage| {
+        let mut count = 0;
+        for code in scanner
+            .identify(
+                image.width() as usize,
+                image.height() as usize,
+                image.as_raw(),
+            )
+            .filter_map(|code| code.ok()?.decode().ok())
+        {
+            count += 1;
+            if count > 1 || code.payload.is_empty() || code.payload.len() > 8192 {
+                return None;
+            }
+            let text = String::from_utf8(code.payload).ok()?;
+            if found.as_ref().is_some_and(|previous| previous != &text) {
+                return None;
+            }
+            found = Some(text);
+        }
+        Some(count)
+    };
+    let short = width.min(height);
+    let long = width.max(height);
+    if long <= short.saturating_mul(2) {
+        scan(&gray)?;
+    } else {
+        // Keep each QR at its original resolution even in a long screenshot.
+        // A one-side overlap keeps a QR whole across two neighboring crops.
+        let window = short.saturating_mul(2);
+        let mut start = 0;
+        loop {
+            let tile = if height > width {
+                image::imageops::crop_imm(&gray, 0, start, short, window)
+            } else {
+                image::imageops::crop_imm(&gray, start, 0, window, short)
+            };
+            scan(&tile.to_image())?;
+            if start == long - window {
+                break;
+            }
+            start = (start + short).min(long - window);
+        }
     }
-    String::from_utf8(code.payload).ok()
+    found
 }
 
+pub(super) const INVITATION_PREFIX: &str = "workrpi://pair#";
+
 fn parse_node_code(raw: &str, now: u64) -> Result<NodeCode, String> {
+    if let Some(payload) = raw.trim().strip_prefix(INVITATION_PREFIX) {
+        return parse_invitation(payload, now)
+            .map(|(address, code)| NodeCode::Authorization(address, code));
+    }
     let decoded = work_viewmodel::qr::open(raw)?;
     if !decoded.starts_with('{') {
         return normalize_address(&decoded, true).map(NodeCode::Address);
@@ -197,13 +241,78 @@ fn parse_node_code(raw: &str, now: u64) -> Result<NodeCode, String> {
                 NodeAuthorization {
                     ticket: ticket.into(),
                     node_id: node_id.into(),
-                    expires_at,
+                    expires_at: Some(expires_at),
                     certificate_pin,
+                    invitation: None,
                 },
             ))
         }
         _ => Err("请选择 WorkrPi 节点地址或授权二维码。".into()),
     }
+}
+
+pub(super) fn parse_invitation_link(raw: &str) -> Result<(String, NodeAuthorization), String> {
+    let payload = raw
+        .trim()
+        .strip_prefix(INVITATION_PREFIX)
+        .ok_or("请复制完整的 WorkrPi 邀请链接。")?;
+    parse_invitation(payload, unix_seconds())
+}
+
+fn parse_invitation(payload: &str, now: u64) -> Result<(String, NodeAuthorization), String> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    const INVALID: &str = "WorkrPi 邀请链接无效。";
+    if payload.len() > 8192 - INVITATION_PREFIX.len() {
+        return Err(INVALID.into());
+    }
+    let bytes = URL_SAFE_NO_PAD.decode(payload).map_err(|_| INVALID)?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+    if value.as_object().map(|fields| fields.len()) != Some(8)
+        || value["v"].as_u64() != Some(1)
+        || value["type"].as_str() != Some("workrpi-invitation")
+    {
+        return Err(INVALID.into());
+    }
+    let address = normalize_address(value["address"].as_str().ok_or(INVALID)?, true)?;
+    if !address.starts_with("https://") {
+        return Err(INVALID.into());
+    }
+    let ticket = authorization_hex(&value["ticket"])
+        .ok_or(INVALID)?
+        .to_owned();
+    let certificate_pin = authorization_hex(&value["certSha256"])
+        .ok_or(INVALID)?
+        .to_owned();
+    let node_id = value["nodeId"]
+        .as_str()
+        .filter(|id| id.len() <= 256 && !id.trim().is_empty() && !id.chars().any(char::is_control))
+        .ok_or(INVALID)?
+        .to_owned();
+    let expires_at = match value.get("expiresAt") {
+        Some(serde_json::Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .filter(|time| *time <= 253_402_300_799)
+                .ok_or(INVALID)?,
+        ),
+        None => return Err(INVALID.into()),
+    };
+    if expires_at.is_some_and(|time| time <= now) {
+        return Err("邀请已过期，请获取新的邀请。".into());
+    }
+    let bridge = serde_json::from_value(value["bridge"].clone()).map_err(|_| INVALID)?;
+    work_host::node_client::validate_invitation_bridge(&bridge)?;
+    Ok((
+        address,
+        NodeAuthorization {
+            ticket,
+            node_id,
+            expires_at,
+            certificate_pin: Some(certificate_pin),
+            invitation: Some(bridge),
+        },
+    ))
 }
 
 fn authorization_hex(value: &serde_json::Value) -> Option<&str> {
@@ -1031,6 +1140,55 @@ mod tests {
     }
 
     #[test]
+    fn desktop_imports_a_mobile_invitation_from_a_long_screenshot() {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        let address = "https://192.0.2.5:13033";
+        let mut payload = serde_json::json!({
+            "v": 1, "type": "workrpi-invitation", "address": address,
+            "nodeId": "node-a", "ticket": "a".repeat(64),
+            "certSha256": "b".repeat(64), "expiresAt": 3600,
+            "bridge": {"url": "wss://relay.example.invalid/workrpi/v1/bridge", "channel": "c".repeat(64)},
+        });
+        let link = |payload: &serde_json::Value| {
+            format!(
+                "{}{}",
+                super::INVITATION_PREFIX,
+                URL_SAFE_NO_PAD.encode(payload.to_string()),
+            )
+        };
+        let invitation = link(&payload);
+        let code = Qr::encode(&invitation).unwrap();
+        let pixels = 6 * code.0.size() as u32;
+        let qr = image::GrayImage::from_fn(pixels, pixels, |x, y| {
+            image::Luma([if code.0.get_module((x / 6) as i32, (y / 6) as i32) {
+                0
+            } else {
+                255
+            }])
+        });
+        let mut screenshot = image::GrayImage::from_pixel(900, 7300, image::Luma([255]));
+        image::imageops::overlay(&mut screenshot, &qr, 154, 3387);
+        let mut png = std::io::Cursor::new(Vec::new());
+        screenshot
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let raw = super::decode_image_qr(png.get_ref()).unwrap();
+        assert!(raw == invitation);
+        let Ok(NodeCode::Authorization(scanned, authorization)) = parse_node_code(&raw, 60) else {
+            panic!("expected a device invitation");
+        };
+        assert_eq!(scanned, address);
+        assert_eq!(authorization.node_id, "node-a");
+        assert_eq!(authorization.expires_at, Some(3600));
+        assert!(authorization.invitation.is_some());
+        assert!(parse_node_code(&raw, 3600).is_err());
+        payload["expiresAt"] = serde_json::Value::Null;
+        assert!(parse_node_code(&link(&payload), 3600).is_ok());
+        payload["bridge"]["url"] = "ws://relay.example.invalid".into();
+        assert!(parse_node_code(&link(&payload), 3600).is_err());
+    }
+
+    #[test]
     fn app_authorization_qr_includes_the_pin_and_requires_a_matching_node_and_short_expiry() {
         let grant = |node: &str, expires_at| MobileAuthorization {
             ticket: "a".repeat(64),
@@ -1074,7 +1232,7 @@ mod tests {
                 value["certSha256"].as_str()
             );
             assert_eq!(code.node_id, "node-a");
-            assert_eq!(code.expires_at, 120);
+            assert_eq!(code.expires_at, Some(120));
             assert!(parse_node_code(raw, 120).is_err());
         }
         let mut remote = grant("node-a", 120);
@@ -1164,7 +1322,7 @@ mod tests {
             };
             assert_eq!(scanned, address);
             assert_eq!(code.node_id, "node-a");
-            assert_eq!(code.expires_at, 120);
+            assert_eq!(code.expires_at, Some(120));
             assert_eq!(code.ticket, "a".repeat(64));
             assert_eq!(code.certificate_pin, None);
             assert!(parse_node_code(raw, 120).is_err());
