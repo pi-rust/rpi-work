@@ -345,6 +345,7 @@ impl Shell {
         }
         let goal_command = matches!(&input, Prompt::Command { kind: "execute_command", payload }
             if payload["command"] == "goal");
+        crate::data::plugin_sessions::control::take_over(&id);
         let request = node.prompt(id, input);
         cx.spawn(async move |this, cx| {
             let outcome = Acknowledgement::response(kind, request.await.ok());

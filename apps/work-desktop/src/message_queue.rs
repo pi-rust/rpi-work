@@ -1631,6 +1631,7 @@ impl Shell {
             self.drafts
                 .persist(super::DraftKey::Session(index), &self.queue);
         }
+        crate::data::plugin_sessions::control::take_over(&session.id);
         let task = start(node, session.id.clone());
         cx.spawn(async move |this, cx| {
             let reply = task.await;

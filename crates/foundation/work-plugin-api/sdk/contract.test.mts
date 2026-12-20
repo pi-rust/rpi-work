@@ -4,6 +4,7 @@ import {newRequestId} from './work.mjs';
 
 export async function usePanel(client: PanelClient) {
   const panel = client as ProjectClient<{
+    directory:'desktop.sessions.list', attach:'desktop.sessions.attach', acquire:'desktop.sessions.acquire',
     runtime:'desktop.runtime.status', message:'desktop.runtime.message',
     tools:'desktop.tools.list', read:'desktop.tools.call', receipt:'desktop.tools.status',
     steer:'desktop.sessions.steer', inspect:'desktop.capabilities.get', browser:'desktop.browser.read'
@@ -11,6 +12,11 @@ export async function usePanel(client: PanelClient) {
   if ((await panel.call('runtime',{})).running) await panel.call('message',{input:'latest'});
   // @ts-expect-error Runtime commands cannot redirect to a different plugin.
   await panel.call('message',{input:1,plugin:'other'});
+  const {sessions} = await panel.call('directory',{});
+  const selected = await panel.call('attach',{reference:sessions[0].reference});
+  await panel.call('acquire',{...selected,seconds:30});
+  // @ts-expect-error Attachment accepts only panel-issued references.
+  await panel.call('attach',{sessionId:'unbound'});
   const handle = 'fixture';
   const requestId = newRequestId();
   const capabilities = await panel.call('inspect',{handle});

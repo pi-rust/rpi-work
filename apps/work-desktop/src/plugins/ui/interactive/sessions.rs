@@ -6,7 +6,10 @@ use super::{
 };
 use crate::data::{
     Node,
-    plugin_sessions::{Reply, Request, Target, Topic},
+    plugin_sessions::{
+        Reply, Request, Target, Topic,
+        control::{Lease, Permit},
+    },
 };
 use gpui::{AsyncWindowContext, PromptButton, PromptLevel, Task, WeakEntity, Window};
 use receipts::{Key, Receipts};
@@ -23,6 +26,8 @@ pub(super) struct Handles {
     navigation: Option<u64>,
     bound: Option<Scope>,
     sessions: HashMap<String, Target>,
+    references: HashMap<String, Target>,
+    leases: HashMap<String, Arc<Lease>>,
     subscriptions: HashMap<String, Subscription>,
     calls: HashMap<String, ToolCall>,
     receipts: Receipts,
@@ -212,6 +217,7 @@ impl Handles {
         if self.calls.values().any(|call| call.handle == handle) {
             return Err("仍有未结束的工具调用，请先等待结果或取消调用。".into());
         }
+        self.leases.remove(handle);
         self.subscriptions.retain(|_, sub| sub.handle != handle);
         Ok(json!({"released":self.sessions.remove(handle).is_some()}))
     }
@@ -220,6 +226,8 @@ impl Handles {
         if self.navigation != Some(navigation) {
             self.bound = None;
             self.sessions.clear();
+            self.references.clear();
+            self.leases.clear();
             self.subscriptions.clear();
             self.calls.clear();
             self.receipts = Receipts::default();
@@ -255,10 +263,22 @@ impl Handles {
             .handle()
             .map(|handle| self.sessions.get(handle).cloned().ok_or(STALE))
             .transpose()?;
+        if let Request::Attach { reference } | Request::Resume { reference } = &request {
+            target = Some(self.references.get(reference).cloned().ok_or(STALE)?);
+        }
+        if let Request::ReleaseControl { handle } = &request {
+            return Ok(json!({"released":self.leases.remove(handle).is_some()}));
+        }
         let mut directory = None;
-        if target.is_none()
-            && self.sessions.len() >= LIMIT
-            && !matches!(request, Request::Capabilities { .. })
+        if self.sessions.len() >= LIMIT
+            && matches!(
+                request,
+                Request::Create { .. }
+                    | Request::Open {}
+                    | Request::Resume { .. }
+                    | Request::Attach { .. }
+                    | Request::Fork { .. }
+            )
         {
             return Err("面板会话已达上限。".into());
         }
@@ -386,6 +406,33 @@ impl Handles {
                 .is_some_and(|cancel| cancel.send(()).is_ok());
             return Ok(json!({"requested":requested}));
         }
+        let acquire = if let Request::Acquire { seconds, .. } = &request {
+            Some(*seconds)
+        } else {
+            None
+        };
+        let archive = matches!(request, Request::Archive { .. });
+        let permit = if Permit::needed(&request) {
+            let id = &target.as_ref().ok_or(STALE)?.id;
+            if archive
+                && self
+                    .calls
+                    .values()
+                    .any(|call| self.sessions.get(&call.handle).is_some_and(|s| s.id == *id))
+            {
+                return Err("请先等待工具执行结束。".into());
+            }
+            let handle = request.handle().unwrap_or_default();
+            Some(Arc::new(Permit::begin(
+                id,
+                handle,
+                scope.owner.revision,
+                self.leases.get(handle),
+                acquire.is_some(),
+            )?))
+        } else {
+            None
+        };
         if let Some(review) = request.review(action) {
             let id = target
                 .as_ref()
@@ -405,14 +452,25 @@ impl Handles {
             }
         }
         let grant = scope.admit(cx, capability).await?;
-        let created = matches!(request, Request::Create { .. });
+        let created = matches!(
+            request,
+            Request::Create { .. }
+                | Request::Fork { .. }
+                | Request::Resume { .. }
+                | Request::Archive { .. }
+                | Request::Configure { .. }
+        );
         let handle = request.handle().map(str::to_owned);
         // Node reads may outlive the initial admission. Check the grant again
         // directly before dispatch, without holding a file lock across RPC.
         let owner = scope.owner.clone();
         let changed = scope.changed.clone();
         let action = capability.to_owned();
+        let permission = permit.clone();
         let admit_write = async move {
+            if let Some(permit) = permission.as_ref() {
+                permit.check()?;
+            }
             let _guard = tokio::task::spawn_blocking(move || {
                 Store::admit_inspector_call(owner.revision, &owner.plugin, &owner.digest, &action)
             })
@@ -420,6 +478,9 @@ impl Handles {
             .map_err(|_| STALE)??;
             if !matches!(changed.has_changed(), Ok(false)) {
                 return Err(STALE.into());
+            }
+            if let Some(permit) = permission.as_ref() {
+                permit.check()?;
             }
             Ok(())
         };
@@ -476,7 +537,50 @@ impl Handles {
         if !matches!(valid, Ok(Ok(true))) {
             return Err(STALE.into());
         }
+        if let Some(seconds) = acquire {
+            let handle = handle.ok_or(STALE)?;
+            let lease = permit.as_ref().ok_or(STALE)?.acquire(
+                scope.owner.plugin.clone(),
+                handle.clone(),
+                seconds,
+                scope.changed.clone(),
+            )?;
+            self.leases.insert(handle, lease);
+            return Ok(json!({"acquired":true,"seconds":seconds}));
+        }
+        if archive {
+            let id = self
+                .sessions
+                .get(handle.as_deref().ok_or(STALE)?)
+                .ok_or(STALE)?
+                .id
+                .clone();
+            self.references.retain(|_, target| target.id != id);
+            let aliases = self
+                .sessions
+                .iter()
+                .filter(|(_, target)| target.id == id)
+                .map(|(key, _)| key.clone())
+                .collect::<Vec<_>>();
+            for alias in aliases {
+                self.release(&alias)?;
+            }
+        }
         match reply {
+            Reply::Catalog(entries, next) => {
+                self.references.clear();
+                self.bound = Some(scope);
+                let sessions = entries
+                    .into_iter()
+                    .map(|mut entry| {
+                        let reference = Uuid::new_v4().to_string();
+                        entry.metadata["reference"] = json!(reference);
+                        self.references.insert(reference, entry.target);
+                        entry.metadata
+                    })
+                    .collect::<Vec<_>>();
+                Ok(json!({"sessions":sessions,"nextOffset":next}))
+            }
             Reply::Bound(target) => {
                 let handle = Uuid::new_v4().to_string();
                 self.bound = Some(scope);
@@ -590,6 +694,19 @@ mod tests {
                 policy: None,
             },
         );
+        panel
+            .references
+            .insert("r".into(), panel.sessions["one"].clone());
+        let (_nav, changed) = tokio::sync::watch::channel(());
+        let permit = Permit::begin("s", "one", 1, None, true).unwrap();
+        panel.leases.insert(
+            "one".into(),
+            permit
+                .acquire("example".into(), "one".into(), 1, changed)
+                .unwrap(),
+        );
+        drop(permit);
+        assert!(Permit::begin("s", "two", 1, None, false).is_err());
         assert!(!Handles::default().sessions.contains_key("one"));
         let receipt = panel
             .receipts
@@ -605,6 +722,9 @@ mod tests {
         assert!(panel.sessions.contains_key("one"));
         panel.enter(2);
         assert!(!panel.sessions.contains_key("one"));
+        assert!(panel.references.is_empty());
+        assert!(panel.leases.is_empty());
+        assert!(Permit::begin("s", "two", 1, None, false).is_ok());
         assert_eq!(
             panel.receipts.status("one", Some("call"), None)["state"],
             "notFound"

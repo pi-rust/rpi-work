@@ -332,6 +332,7 @@ impl Shell {
             return;
         }
         if matches!(action, Action::Abort) {
+            crate::data::plugin_sessions::control::take_over(&frame.session_id);
             self.queue.pause_deferred(index);
         }
         self.runtime.next_action = self.runtime.next_action.wrapping_add(1);

@@ -1699,6 +1699,37 @@ impl Shell {
             "desktop.tools.cancel" => {
                 ("取消本面板发起的工具调用", "Cancel this panel’s tool calls")
             }
+            "desktop.sessions.list" => (
+                "查看当前项目的会话目录",
+                "List sessions in the current project",
+            ),
+            "desktop.sessions.get" => ("读取关联会话的元数据", "Read bound session metadata"),
+            "desktop.sessions.attach" => (
+                "确认后关联目录中的会话",
+                "Attach a listed session with confirmation",
+            ),
+            "desktop.sessions.resume" => (
+                "确认后恢复归档或中断的会话",
+                "Restore an archived session or resume pending work with confirmation",
+            ),
+            "desktop.sessions.fork" => ("确认后创建会话分支", "Fork a session with confirmation"),
+            "desktop.sessions.history" => (
+                "确认后读取历史消息正文",
+                "Read user and assistant text with confirmation",
+            ),
+            "desktop.sessions.configure" => (
+                "确认后更改会话模型",
+                "Change the bound model with confirmation",
+            ),
+            "desktop.sessions.archive" => ("确认后归档会话", "Archive a session with confirmation"),
+            "desktop.sessions.acquire" => (
+                "确认后取得限时的插件独占执行权",
+                "Request exclusive plugin control for a limited time",
+            ),
+            "desktop.sessions.releaseControl" => (
+                "释放本面板的会话控制权",
+                "Release this panel’s session control",
+            ),
             "desktop.sessions.create" => {
                 ("创建受限的项目会话", "Create restricted project sessions")
             }

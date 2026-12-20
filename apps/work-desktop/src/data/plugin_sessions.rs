@@ -1,5 +1,7 @@
 //! Native session operations for an approved local project panel. Raw RPC, paths,
 //! conversation IDs and resource configuration are never accepted from a panel.
+pub(crate) mod catalog;
+pub(crate) mod control;
 pub(crate) mod tools;
 use super::{
     Node, SessionSummary,
@@ -42,6 +44,32 @@ pub(crate) enum Request {
     },
     #[serde(rename = "desktop.tools.cancel")]
     CancelTool { handle: String, call_id: String },
+    #[serde(rename = "desktop.sessions.list")]
+    List {
+        #[serde(default)]
+        offset: usize,
+    },
+    #[serde(rename = "desktop.sessions.get")]
+    Get { handle: String },
+    #[serde(rename = "desktop.sessions.attach")]
+    Attach { reference: String },
+    #[serde(rename = "desktop.sessions.resume")]
+    Resume { reference: String },
+    #[serde(rename = "desktop.sessions.fork")]
+    Fork { handle: String, title: String },
+    #[serde(rename = "desktop.sessions.history")]
+    History { handle: String, limit: u64 },
+    #[serde(rename = "desktop.sessions.configure")]
+    Configure {
+        handle: String,
+        model: project_session::Model,
+    },
+    #[serde(rename = "desktop.sessions.archive")]
+    Archive { handle: String },
+    #[serde(rename = "desktop.sessions.acquire")]
+    Acquire { handle: String, seconds: u64 },
+    #[serde(rename = "desktop.sessions.releaseControl")]
+    ReleaseControl { handle: String },
     #[serde(rename = "desktop.sessions.create")]
     Create { tools: Policy },
     #[serde(rename = "desktop.sessions.open")]
@@ -108,6 +136,22 @@ impl Request {
             serde_json::from_value(json!({"capability": capability, "arguments": arguments}))
                 .map_err(|_| invalid)?;
         match &request {
+            Self::List { offset } if *offset > 1_000_000 => return Err(invalid.into()),
+            Self::Attach { reference } | Self::Resume { reference } if !tools::is_id(reference) => {
+                return Err(invalid.into());
+            }
+            Self::Fork { title, .. }
+                if title.trim().is_empty()
+                    || title.len() > 120
+                    || title.contains(char::is_control) =>
+            {
+                return Err(invalid.into());
+            }
+            Self::History { limit, .. } if !(1..=32).contains(limit) => return Err(invalid.into()),
+            Self::Configure { model, .. } if !model.valid() => return Err(invalid.into()),
+            Self::Acquire { seconds, .. } if !(1..=300).contains(seconds) => {
+                return Err(invalid.into());
+            }
             Self::CallTool(call)
                 if uuid::Uuid::parse_str(&call.generation).is_err()
                     || call.schema_id.len() != 64
@@ -173,6 +217,13 @@ impl Request {
             Self::ListTools { handle, .. }
             | Self::CancelTool { handle, .. }
             | Self::ToolStatus { handle, .. }
+            | Self::Get { handle }
+            | Self::Fork { handle, .. }
+            | Self::History { handle, .. }
+            | Self::Configure { handle, .. }
+            | Self::Archive { handle }
+            | Self::Acquire { handle, .. }
+            | Self::ReleaseControl { handle }
             | Self::Observe { handle }
             | Self::Resources { handle }
             | Self::Steer { handle, .. }
@@ -210,6 +261,25 @@ impl Request {
                 ),
                 None => "向此面板实时提供助手正文。内容可能包含敏感信息。".into(),
             },
+            Self::List { .. } => "向插件提供本项目的会话标题、活动状态、归档和更新时间。".into(),
+            Self::Attach { .. } => "关联此项目会话，保留原有工具和模型配置。".into(),
+            Self::Resume { .. } => {
+                "恢复归档或继续中断的会话。继续执行可能使用工具和产生模型费用。".into()
+            }
+            Self::Fork { title, .. } => {
+                format!("从此会话创建分支并关联到面板。分支标题为 {title}。")
+            }
+            Self::History { limit, .. } => {
+                format!("将最近 {limit} 条消息中的用户和助手正文交给插件，可能包含敏感信息。")
+            }
+            Self::Configure { model, .. } => format!(
+                "将本会话的模型改为 {}，不更改全局默认值。",
+                project_session::label(Some(model))
+            ),
+            Self::Archive { .. } => "归档此项目会话。".into(),
+            Self::Acquire { seconds, .. } => format!(
+                "授予该面板 {seconds} 秒的独占插件执行权。敏感操作仍需审批。手动发送、停止或切换会话会收回控制权。"
+            ),
             Self::Create { tools } => format!("新建本机项目会话。{}", tools.tools().summary(None)),
             Self::Open {} => "允许此面板关联当前选中的项目会话。".into(),
             Self::Send { text, .. } => {
@@ -242,6 +312,7 @@ pub(crate) struct Target {
 }
 
 pub(crate) enum Reply {
+    Catalog(Vec<catalog::Entry>, Option<usize>),
     Bound(Target),
     Tool(tools::Pending),
     ToolStatus(Option<Value>),
@@ -318,6 +389,9 @@ async fn execute(
     request: Request,
     admit_write: impl Future<Output = Result<(), String>>,
 ) -> Result<Reply, String> {
+    if let Request::List { offset } = request {
+        return catalog::list(client, project, offset).await;
+    }
     if let Request::Create { tools } = request {
         let policy = tools.tools();
         admit_write.await?;
@@ -336,6 +410,9 @@ async fn execute(
         return Ok(Reply::Value(Value::Null));
     }
     let target = target.ok_or("缺少已授权的会话。")?;
+    if matches!(request, Request::Resume { .. }) {
+        return catalog::resume(client, project, target, admit_write).await;
+    }
     let id = &target.id;
     let session = summary(client, project, id).await?;
     let steer = matches!(request, Request::Steer { .. });
@@ -367,7 +444,96 @@ async fn execute(
             ));
         }
         Request::CancelTool { .. } => return Err("无效工具取消请求。".into()),
-        Request::Open {} => return Ok(Reply::Bound(target)),
+        Request::Open {} | Request::Attach { .. } => return Ok(Reply::Bound(target)),
+        Request::Get { .. } => catalog::metadata(&session),
+        Request::History { limit, .. } => {
+            let page = client
+                .snapshot_with_limit(id, limit)
+                .await
+                .map_err(|_| "读取历史失败。")?;
+            if page.session_id != *id || page.pending_resume {
+                return Err("会话已切换。".into());
+            }
+            let start = page
+                .messages
+                .len()
+                .saturating_sub(usize::try_from(limit).map_err(|_| "无效条数。")?);
+            catalog::history(
+                &page.messages[start..],
+                page.truncated || page.has_more || start > 0,
+            )
+        }
+        Request::Fork { title, .. } => {
+            if active_run(client, id).await?.is_some() {
+                return Err("请等待会话空闲再创建分支。".into());
+            }
+            admit_write.await?;
+            let branch = client
+                .fork_session(id, None, Some(&title))
+                .await
+                .map_err(|_| "未确认分支已创建，请先检查项目。")?;
+            if branch.source_session_id.as_ref() != Some(id) || branch.session_id == *id {
+                return Err("会话分支来源不匹配。".into());
+            }
+            summary(client, project, &branch.session_id).await?;
+            if let Some(policy) = target.policy {
+                project_session::configure(client, &branch.session_id, None, policy.tools())
+                    .await?;
+            }
+            return Ok(Reply::Bound(Target {
+                id: branch.session_id,
+                policy: target.policy,
+            }));
+        }
+        Request::Configure { model, .. } => {
+            if active_run(client, id).await?.is_some() {
+                return Err("请等待会话空闲再切换模型。".into());
+            }
+            let available = client.models(id).await.map_err(|_| "无法核对模型。")?;
+            if !available
+                .iter()
+                .any(|m| m.id == model.id && m.provider == model.provider)
+            {
+                return Err("此会话不支持所选模型。".into());
+            }
+            admit_write.await?;
+            client
+                .command_data::<Value>(
+                    id,
+                    "set_model",
+                    json!({"modelId":model.id,"provider":model.provider,"rememberDefault":false}),
+                )
+                .await
+                .map_err(|_| "模型设置状态未知，请先检查会话。")?;
+            let state = client
+                .runtime_state(id)
+                .await
+                .map_err(|_| "无法核对模型设置。")?;
+            if state.model_id.as_ref() != Some(&model.id)
+                || state.provider.as_ref() != Some(&model.provider)
+            {
+                return Err("模型设置未生效。".into());
+            }
+            json!({"model":model})
+        }
+        Request::Archive { .. } => {
+            if active_run(client, id).await?.is_some() {
+                return Err("请等待会话空闲再归档。".into());
+            }
+            admit_write.await?;
+            let row = client
+                .session_preferences(id, Some(true), None)
+                .await
+                .map_err(|_| "归档状态未知，请核对会话。")?;
+            if !row.archived || row.session_id != *id {
+                return Err("未确认归档。".into());
+            }
+            json!({"archived":true})
+        }
+        Request::Acquire { .. } => Value::Null,
+        Request::List { .. } | Request::ReleaseControl { .. } | Request::Resume { .. } => {
+            return Err("无效会话管理请求。".into());
+        }
         Request::Observe { .. } => {
             let run_id = active_run(client, id).await?;
             json!({"activity":session.activity, "cursor":session.last_seq,"runId":run_id})
@@ -733,6 +899,51 @@ mod tests {
     }
 
     #[test]
+    fn management_requests_are_typed_and_never_choose_a_node_or_session() {
+        for (name, input) in [
+            ("list", json!({})),
+            ("get", json!({"handle":"h"})),
+            (
+                "attach",
+                json!({"reference":uuid::Uuid::new_v4().to_string()}),
+            ),
+            (
+                "resume",
+                json!({"reference":uuid::Uuid::new_v4().to_string()}),
+            ),
+            ("fork", json!({"handle":"h","title":"branch"})),
+            ("history", json!({"handle":"h","limit":4})),
+            ("archive", json!({"handle":"h"})),
+            ("acquire", json!({"handle":"h","seconds":20})),
+            ("releaseControl", json!({"handle":"h"})),
+            (
+                "configure",
+                json!({"handle":"h","model":{"provider":"local","id":"model"}}),
+            ),
+        ] {
+            let action = format!("desktop.sessions.{name}");
+            let request = Request::parse(&action, input.clone()).unwrap();
+            assert_eq!(
+                request.review(name).is_some(),
+                !matches!(name, "get" | "releaseControl")
+            );
+            for field in ["sessionId", "nodeId", "path", "projectId", "tools", "force"] {
+                let mut attempt = input.clone();
+                attempt[field] = json!("other");
+                assert!(Request::parse(&action, attempt).is_err());
+            }
+        }
+        for (name, input) in [
+            ("acquire", json!({"handle":"h","seconds":301})),
+            ("history", json!({"handle":"h","limit":33})),
+            ("attach", json!({"reference":"raw-id"})),
+            ("fork", json!({"handle":"h","title":"\nunsafe"})),
+        ] {
+            assert!(Request::parse(&format!("desktop.sessions.{name}"), input).is_err());
+        }
+    }
+
+    #[test]
     fn text_stream_is_opt_in_and_excludes_reasoning_tool_input_and_snapshots() {
         let request =
             Request::parse(Topic::Assistant.grant(), json!({"handle":"h","after":3})).unwrap();
@@ -882,6 +1093,45 @@ mod tests {
                 .await
                 .is_err()
             );
+            let Reply::Catalog(rows, None) = execute(
+                &client,
+                &project,
+                None,
+                Request::List { offset: 0 },
+                std::future::ready(Ok(())),
+            )
+            .await
+            .unwrap() else {
+                panic!()
+            };
+            let row = rows.iter().find(|row| row.target.id == target.id).unwrap();
+            assert!(!row.metadata.to_string().contains(&target.id));
+            assert!(matches!(
+                call(Request::Attach {
+                    reference: uuid::Uuid::new_v4().to_string()
+                })
+                .await,
+                Ok(Reply::Bound(_))
+            ));
+            let Reply::Value(meta) = call(Request::Get { handle: "h".into() }).await.unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(meta["archived"], false);
+            let configure = |id: &str| Request::Configure {
+                handle: "h".into(),
+                model: project_session::Model {
+                    provider: "fixture".into(),
+                    id: id.into(),
+                },
+            };
+            assert!(call(configure("unavailable")).await.is_err());
+            for id in ["analyst", "fixture"] {
+                let Reply::Value(updated) = call(configure(id)).await.unwrap() else {
+                    panic!()
+                };
+                assert_eq!(updated["model"]["id"], id);
+            }
             let lookup = || Request::ToolStatus {
                 lookup: None,
                 handle: "h".into(),
@@ -1172,12 +1422,77 @@ mod tests {
             .await
             .unwrap();
             assert!(call(stop(run_id)).await.is_err());
-            client
-                .session_preferences(&target.id, Some(true), None)
+            let Reply::Value(history) = call(Request::History {
+                handle: "h".into(),
+                limit: 10,
+            })
+            .await
+            .unwrap() else {
+                panic!()
+            };
+            assert!(
+                history["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|message| message["role"] == "user"
+                        && message["text"].as_str().unwrap().contains("panel-test"))
+            );
+            let Reply::Bound(fork) = call(Request::Fork {
+                handle: "h".into(),
+                title: "branch".into(),
+            })
+            .await
+            .unwrap() else {
+                panic!()
+            };
+            assert_ne!(fork.id, target.id);
+            assert_eq!(
+                summary(&client, &project, &fork.id)
+                    .await
+                    .unwrap()
+                    .title
+                    .as_deref(),
+                Some("branch")
+            );
+            let archive = || Request::Archive { handle: "h".into() };
+            assert!(
+                execute(
+                    &client,
+                    &project,
+                    Some(target.clone()),
+                    archive(),
+                    std::future::ready(Err("revoked".into()))
+                )
                 .await
-                .unwrap();
+                .is_err()
+            );
+            assert!(!client.get_session(&target.id).await.unwrap().archived);
+            let Reply::Value(result) = call(archive()).await.unwrap() else {
+                panic!()
+            };
+            assert_eq!(result["archived"], true);
             assert!(call(Request::Observe { handle: "x".into() }).await.is_err());
             assert!(call(lookup()).await.is_err());
+            let resume = || Request::Resume {
+                reference: uuid::Uuid::new_v4().to_string(),
+            };
+            assert!(
+                execute(
+                    &client,
+                    "foreign",
+                    Some(target.clone()),
+                    resume(),
+                    std::future::ready(Ok(()))
+                )
+                .await
+                .is_err()
+            );
+            let Reply::Bound(restored) = call(resume()).await.unwrap() else {
+                panic!()
+            };
+            assert_eq!(restored.id, target.id);
+            assert!(!client.get_session(&target.id).await.unwrap().archived);
         });
     }
 }

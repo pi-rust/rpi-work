@@ -86,6 +86,16 @@ const canStop = session.stop && actions.stop?.capability === 'desktop.sessions.s
 
 | 能力 | 参数 | 结果与限制 |
 | --- | --- | --- |
+| `desktop.sessions.list` | `{offset?}` | 确认后仅列出本机当前项目的会话。每页最多 32 条，返回 `{sessions,nextOffset}`。每条包含 `reference`、标题、活动状态、更新时间、归档和待恢复标志。新页替换旧引用。 |
+| `desktop.sessions.attach` | `{reference}` | 再次确认后关联目录中的会话，返回 `{handle}`。不接受原始会话 ID。 |
+| `desktop.sessions.get` | `{handle}` | 返回关联会话的目录元数据，不含引用。 |
+| `desktop.sessions.resume` | `{reference}` | 确认后取消归档，或继续中断的运行并返回 `{handle}`。两个标志均为真时拒绝，请用户手动处理。 |
+| `desktop.sessions.fork` | `{handle,title}` | 确认后从空闲会话当前分支末尾创建新会话，返回新句柄。核验项目和受限工具。 |
+| `desktop.sessions.history` | `{handle,limit}` | 逐次确认后读取最近 1 至 32 条中的用户及助手正文，返回 `{messages,truncated}`。每条最多 4096 字节，总计约 40 KiB。过滤推理、工具消息和附件。 |
+| `desktop.sessions.configure` | `{handle,model:{provider,id}}` | 逐次确认后从该会话可用模型中选择，设置后回读验证，不改默认模型和工具。 |
+| `desktop.sessions.archive` | `{handle}` | 确认后归档空闲会话，返回 `{archived:true}`，释放本面板对它的所有句柄。 |
+| `desktop.sessions.acquire` | `{handle,seconds}` | 原生确认后取得 1 至 300 秒的插件独占写入权，返回 `{acquired:true,seconds}`。其他面板仍可按各自授权观察。不会跳过单次操作审批。 |
+| `desktop.sessions.releaseControl` | `{handle}` | 解除本面板的执行权，返回 `{released}`，保留会话句柄。 |
 | `desktop.sessions.create` | `{tools}` | 原生确认后在绑定项目中新建本机会话，返回 `{handle}`。`none` 禁用工具，`read` 仅允许 `read`，`edit` 允许 `read`、`edit` 和 `write`。创建后及发送前检查实际工具。 |
 | `desktop.sessions.open` | `{}` | 用户先选中项目中的会话，确认后返回 `{handle}`。保留原会话的模型和工具配置。 |
 | `desktop.sessions.release` | `{handle}` | 返回 `{released}`。释放本面板的句柄和该句柄的订阅。仍有独立工具调用时拒绝。会话本身保持运行。 |
@@ -104,6 +114,8 @@ const canStop = session.stop && actions.stop?.capability === 'desktop.sessions.s
 引导和跟进分别授权，文本限制同 `send`。通过 `desktop.capabilities.get` 的 `session.queue` 查看支持情况。仅 `queue_prompt_if_current` 可用时接受请求。排队回执表示原生层已受理，未保证模型一定收到。引导在下一个可接收引导的边界交付，跟进在当前回答结束后尝试交付。若当前运行尝试提前结束，未交付的消息随之失效，不会在后续运行中自动发送。普通用户队列仍按原规则保留。
 
 插件如需停止自己发送的消息，请保存 `send` 原始回执中的 `runId`，并与同一个 `handle` 一起传给 `stop`。如果 `runId` 为 `null`，请让用户在会话中手动停止。公开版 rpi 1.4.0 仍支持发送和状态查询，插件按 ID 停止需要升级运行时。取消独立工具调用请使用 `desktop.tools.cancel`。
+
+在会话操作或状态窗口可查看当前控制插件并收回执行权。手动发送、操作消息队列、停止、切换会话、关闭面板或撤权也会使旧控制权失效。失效后原句柄需重新申请或显式释放控制权才能再次写入。已由节点接受的操作仍需单独停止。没有持有者时，原有插件仍按逐次确认规则提交操作。
 
 每个面板最多保留 8 个会话句柄及 8 个订阅。切换会话、项目、节点，关闭面板或撤权后，旧句柄及订阅失效。已由节点接受的消息仍可能执行。取消订阅不会停止会话。写请求超时或未收到回包时，先查看会话，避免重复执行。
 

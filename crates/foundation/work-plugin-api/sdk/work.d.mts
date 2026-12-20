@@ -14,6 +14,7 @@ export type TextPage = {content:string, sha256:string, nextOffset:number|null};
 export type Model = {provider:string, id:string};
 export type TaskState = {status:'idle'} | {status:'running'|'interrupted', id:string} |
   {status:'passed'|'failed'|'timeout'|'error', id:string, code:number|null, log:string};
+export type SessionMetadata = {title:string|null,activity:SessionState['activity'],updatedAt:number,archived:boolean,pendingResume:boolean};
 export type SessionHandle = {handle:string};
 export type SessionState = {activity:'inactive'|'running'|'awaitingApproval'|'unknown'|null,cursor:number,runId:string|null};
 export type SessionResources = {
@@ -146,6 +147,16 @@ export type ProjectOperations = {
   'desktop.tools.call': [ToolInvocation,{callId:string}];
   'desktop.tools.status': [ToolLookup,ToolStatus];
   'desktop.tools.cancel': [SessionHandle & {callId:string},{requested:boolean}];
+  'desktop.sessions.list': [{offset?:number},{sessions:(SessionMetadata & {reference:string})[],nextOffset:number|null}];
+  'desktop.sessions.get': [SessionHandle,SessionMetadata];
+  'desktop.sessions.attach': [{reference:string},SessionHandle];
+  'desktop.sessions.resume': [{reference:string},SessionHandle];
+  'desktop.sessions.fork': [SessionHandle & {title:string},SessionHandle];
+  'desktop.sessions.history': [SessionHandle & {limit:number},{messages:{role:'user'|'assistant',text:string}[],truncated:boolean}];
+  'desktop.sessions.configure': [SessionHandle & {model:Model},{model:Model}];
+  'desktop.sessions.archive': [SessionHandle,{archived:true}];
+  'desktop.sessions.acquire': [SessionHandle & {seconds:number},{acquired:true,seconds:number}];
+  'desktop.sessions.releaseControl': [SessionHandle,{released:boolean}];
   'desktop.sessions.create': [{tools:'none'|'read'|'edit'},SessionHandle];
   'desktop.sessions.release': [SessionHandle,{released:boolean}];
   'desktop.sessions.open': [Record<string,never>,SessionHandle];

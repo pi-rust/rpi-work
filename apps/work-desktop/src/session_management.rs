@@ -1055,6 +1055,37 @@ impl Shell {
                     }),
             );
         if let Dialog::Actions(index) | Dialog::Status(index) = dialog {
+            let session_id = &self.snapshot.sessions[index].id;
+            if self.node.as_ref().is_some_and(crate::data::Node::is_local)
+                && let Some(owner) = crate::data::plugin_sessions::control::owner(
+                    session_id,
+                    self.desktop_plugins.archives.revision,
+                )
+            {
+                let session_id = session_id.clone();
+                content = content.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            self.text(
+                                format!("{} · {owner}", self.tr("插件控制中", "Plugin in control")),
+                                13.0,
+                                palette.text,
+                            )
+                            .truncate(),
+                        )
+                        .child(
+                            self.button("take-back-session", self.tr("收回控制权", "Take control"))
+                                .tab_index(0)
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    crate::data::plugin_sessions::control::take_over(&session_id);
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
             let activity = self.live_session_activity(index).or(panel.status);
             let (label, color) = match activity {
                 Some(SessionActivity::Running) => ("运行中", palette.success),
