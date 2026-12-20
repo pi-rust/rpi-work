@@ -256,6 +256,32 @@ impl WorkspaceClient {
             }
         }
     }
+    /// Operation on one live local session. Never expose this route on remote clients.
+    pub async fn session_tool(
+        &self,
+        project: &str,
+        session: &str,
+        request: work_core::api::SessionToolRequest,
+    ) -> Result<Value, ClientError> {
+        match self {
+            Self::Remote(client) if client.is_local_control() => {
+                client
+                    .post(
+                        "api/v1/local/session-tool",
+                        serde_json::json!({"project":project,"session":session,"request":request}),
+                    )
+                    .await
+            }
+            Self::Remote(_) => Err(unsupported("session_tool", "remote node")),
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(client) => client
+                .node_owner()
+                .session_tool(project, session, request)
+                .await
+                .map_err(Into::into),
+        }
+    }
+
     /// Create a native session with a fixed tool policy on the local owner.
     pub async fn create_restricted_session(
         &self,

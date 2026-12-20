@@ -22,6 +22,14 @@ pub(super) struct Handles {
     bound: Option<Scope>,
     sessions: HashMap<String, Target>,
     subscriptions: HashMap<String, Task<()>>,
+    calls: HashMap<String, ToolCall>,
+}
+
+struct ToolCall {
+    handle: String,
+    cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    _delivery: Task<()>,
+    done: std::rc::Weak<()>,
 }
 
 #[derive(Clone)]
@@ -61,6 +69,65 @@ impl Scope {
                 )
             })
             .await
+    }
+
+    fn deliver_tool(
+        self,
+        shell: WeakEntity<Shell>,
+        cx: &AsyncWindowContext,
+        handle: String,
+        pending: crate::data::plugin_sessions::tools::Pending,
+    ) -> ToolCall {
+        let mut changed = self.changed.clone();
+        let alive = std::rc::Rc::new(());
+        let done = std::rc::Rc::downgrade(&alive);
+        let target = handle.clone();
+        let task = cx.spawn(async move |cx| {
+            let _alive = alive;
+            let mut result = pending.result;
+            let value = loop {
+                let timer = cx
+                    .background_executor()
+                    .timer(std::time::Duration::from_secs(1));
+                tokio::select! {
+                    biased;
+                    _ = changed.changed() => return,
+                    response = &mut result => break response.unwrap_or_else(|_| {
+                        json!({"callId":pending.id,"unknown":true})
+                    }),
+                    _ = timer => {
+                        if self.admit(cx, "desktop.tools.call").await.is_err() { return; }
+                    }
+                }
+            };
+            let Ok(_grant) = self.admit(cx, "desktop.tools.call").await else {
+                return;
+            };
+            let _ = cx.update(|window, cx| {
+                shell.update(cx, |shell, _| {
+                    if !self.live(shell, window) {
+                        return;
+                    }
+                    if let Some(mount) = shell
+                        .plugin_ui
+                        .document_for_mut(&self.token)
+                        .and_then(InspectorDocument::interactive)
+                        .and_then(|panel| panel.mount.as_ref())
+                    {
+                        mount.view.event(&json!({
+                            "type":"hostState", "field":"toolResult",
+                            "value":{"handle":target,"result":value}
+                        }));
+                    }
+                })
+            });
+        });
+        ToolCall {
+            handle,
+            cancel: Some(pending.cancel),
+            _delivery: task,
+            done,
+        }
     }
 
     fn watch(
@@ -123,6 +190,7 @@ impl Handles {
             self.bound = None;
             self.sessions.clear();
             self.subscriptions.clear();
+            self.calls.clear();
             self.navigation = Some(navigation);
         }
     }
@@ -132,13 +200,17 @@ impl Handles {
         shell: &WeakEntity<Shell>,
         cx: &mut AsyncWindowContext,
         token: &Arc<()>,
-        capability: &str,
+        (capability, action): (&str, &str),
         args: Value,
         navigation: Option<u64>,
     ) -> Result<Value, String> {
         let navigation = navigation.ok_or(STALE)?;
         self.enter(navigation);
-        let request = Request::parse(capability, args)?;
+        self.calls.retain(|_, call| call.done.upgrade().is_some());
+        let mut request = Request::parse(capability, args)?;
+        if matches!(request, Request::CallTool(_)) && self.calls.len() >= LIMIT {
+            return Err("面板工具调用已达上限。".into());
+        }
         if let Request::Unsubscribe { subscription } = &request {
             return Ok(json!({"removed":self.subscriptions.remove(subscription).is_some()}));
         }
@@ -170,6 +242,25 @@ impl Handles {
                     {
                         return Err(STALE.into());
                     }
+                    if let Request::ListTools { names, .. } = &mut request {
+                        let panel = shell
+                            .plugin_ui
+                            .document_for_mut(token)
+                            .and_then(InspectorDocument::interactive)
+                            .ok_or(STALE)?;
+                        names.extend(
+                            panel
+                                .actions
+                                .iter()
+                                .filter(|(_, a)| {
+                                    a.capability == "desktop.tools.call" && a.local_only
+                                })
+                                .map(|(name, _)| name.clone()),
+                        );
+                    }
+                    if let Request::CallTool(call) = &mut request {
+                        call.name = action.to_owned();
+                    }
                     if matches!(request, Request::Open { .. }) {
                         let item = shell
                             .session
@@ -186,7 +277,26 @@ impl Handles {
             })
             .map_err(|_| STALE)?
             .map_err(|_| STALE)??;
-        if let Some(review) = request.review() {
+        // Catalogs describe only tools the panel can actually invoke.
+        let catalog_grant = if matches!(request, Request::ListTools { .. }) {
+            Some(scope.admit(cx, "desktop.tools.call").await?)
+        } else {
+            None
+        };
+        if let Request::CancelTool { handle, call_id } = request {
+            let _grant = scope.admit(cx, capability).await?;
+            if !matches!(scope.changed.has_changed(), Ok(false)) {
+                return Err(STALE.into());
+            }
+            let requested = self
+                .calls
+                .get_mut(&call_id)
+                .filter(|op| op.handle == handle)
+                .and_then(|op| op.cancel.take())
+                .is_some_and(|cancel| cancel.send(()).is_ok());
+            return Ok(json!({"requested":requested}));
+        }
+        if let Some(review) = request.review(action) {
             let id = target
                 .as_ref()
                 .map_or("新会话", |target| target.id.as_str());
@@ -240,6 +350,7 @@ impl Handles {
             .map_err(|_| STALE)?
             .map_err(|_| STALE)?
             .ok_or(STALE)?;
+        drop(catalog_grant);
         drop(grant);
         let _cancel = AbortOnDrop(job.abort_handle());
         let mut changed = scope.changed.clone();
@@ -271,6 +382,12 @@ impl Handles {
                 Ok(json!({"handle":handle}))
             }
             Reply::Value(value) => Ok(value),
+            Reply::Tool(pending) => {
+                let id = pending.id.clone();
+                let call = scope.deliver_tool(shell.clone(), cx, handle.ok_or(STALE)?, pending);
+                self.calls.insert(id.clone(), call);
+                Ok(json!({"callId":id}))
+            }
             Reply::Events { after, stream } => {
                 let subscription = Uuid::new_v4().to_string();
                 let task = scope.watch(

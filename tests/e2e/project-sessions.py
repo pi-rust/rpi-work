@@ -44,6 +44,8 @@ if __name__ == '__main__':
         env = dict(PATH=os.environ['PATH'], HOME=str(root), TMPDIR=str(root),
                    RPI_WORK_CONFIG_DIR=str(root / 'config'), RPI_CODING_AGENT_DIR=str(agent),
                    PROJECT_FIXTURE_RPI=str(Path(sys.argv[2]).resolve(strict=True)))
+        if 'SESSION_TOOLS_EXPECTED' in os.environ:
+            env['SESSION_TOOLS_EXPECTED'] = os.environ['SESSION_TOOLS_EXPECTED']
         result = subprocess.run([str(Path(sys.argv[1]).resolve(strict=True)),
                                  test, '--exact', '--ignored'],
                                 cwd=root, env=env, text=True, stdout=subprocess.PIPE, timeout=60)

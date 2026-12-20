@@ -405,7 +405,7 @@ impl Shell {
                         }
                         Ok(admission) if work_plugin_api::SESSION_OPERATIONS.contains(&action.capability.as_str()) => {
                             drop(admission);
-                            sessions.invoke(&this, cx, &token_for_calls, &action.capability, request.arguments, navigation).await
+                            sessions.invoke(&this, cx, &token_for_calls, (&action.capability, &request.action), request.arguments, navigation).await
                         }
                         Ok(admission) if work_plugin_api::PROJECT_OPERATIONS.contains(&action.capability.as_str()) => {
                             drop(admission);

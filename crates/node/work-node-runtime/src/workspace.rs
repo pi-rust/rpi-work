@@ -53,6 +53,7 @@ pub(crate) mod providers;
 mod resources;
 mod saved_sessions;
 mod session_selection;
+mod session_tools;
 mod slash;
 mod usage;
 mod user_activity;

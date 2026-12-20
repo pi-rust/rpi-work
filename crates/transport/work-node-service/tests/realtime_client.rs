@@ -402,6 +402,7 @@ async fn check_desktop_history_access(
         "saved-conversations/open",
         "saved-conversations/preview",
         "close-agent",
+        "session-tool",
     ] {
         let status = reqwest::Client::new()
             .post(format!("http://{}/api/v1/local/{path}", f.server.address()))
@@ -722,7 +723,123 @@ async fn restricted_session_with_native_ipc() {
         let names = actual["modelEffectiveTools"].as_array().unwrap();
         assert_eq!(names.len(), tools.len());
         assert!(tools.iter().all(|t| names.iter().any(|v| v == *t)));
+        if let Ok(expected) = std::env::var("SESSION_TOOLS_EXPECTED") {
+            use work_core::api::SessionToolRequest as Op;
+            let list = || Op::List {
+                names: vec!["read".into(), "bash".into()],
+            };
+            let catalog = client.session_tool(&p.id, &id, list()).await.unwrap();
+            assert_eq!(catalog["supported"], expected == "1");
+            if expected == "1" && tools.contains(&"read") {
+                assert_eq!(catalog["tools"].as_array().unwrap().len(), 1);
+                let tool = &catalog["tools"][0];
+                assert_eq!(tool["name"], "read");
+                assert!(tool["parameters"].is_object());
+                std::fs::write(root.join("project/note.txt"), b"tool receipt").unwrap();
+                let invoke = |name: &str, generation: &str| Op::Call {
+                    generation: generation.into(),
+                    call_id: "541fb234-b8cc-4585-a957-041443bcab78".into(),
+                    name: name.into(),
+                    schema_id: tool["schemaId"].as_str().unwrap().into(),
+                    arguments: json!({"path":"note.txt"}),
+                };
+                let generation = catalog["generation"].as_str().unwrap();
+                assert!(
+                    client
+                        .session_tool(&p.id, &id, invoke("read", "stale"))
+                        .await
+                        .is_err()
+                );
+                assert!(
+                    client
+                        .session_tool(&p.id, &id, invoke("bash", generation))
+                        .await
+                        .is_err()
+                );
+                let mut changed = invoke("read", generation);
+                if let Op::Call { schema_id, .. } = &mut changed {
+                    *schema_id = "0".repeat(64);
+                }
+                assert!(client.session_tool(&p.id, &id, changed).await.is_err());
+                let result = client
+                    .session_tool(&p.id, &id, invoke("read", generation))
+                    .await
+                    .unwrap();
+                assert_eq!(result["isError"], false, "{result}");
+                assert!(result["text"].as_str().unwrap().contains("tool receipt"));
+                assert!(
+                    client
+                        .connect_session(id.clone())
+                        .await
+                        .unwrap()
+                        .messages()
+                        .is_empty()
+                );
+            } else {
+                assert_eq!(catalog["tools"], json!([]));
+            }
+        }
         client.rename_session(&id, "Review").await.unwrap();
+    }
+    if std::env::var("SESSION_TOOLS_EXPECTED").as_deref() == Ok("1") {
+        use work_core::api::SessionToolRequest as Op;
+        let id = client.create_session(Some(&p.id)).await.unwrap();
+        let _conn = client.connect_session(id.clone()).await.unwrap();
+        let catalog = client
+            .session_tool(
+                &p.id,
+                &id,
+                Op::List {
+                    names: vec!["bash".into()],
+                },
+            )
+            .await
+            .unwrap();
+        let tool = &catalog["tools"][0];
+        assert_eq!(tool["name"], "bash", "{catalog}");
+        let generation = catalog["generation"].as_str().unwrap();
+        let call_id = "ff3f132c-48a4-4a54-9f36-9544a086681a";
+        let run = client.session_tool(
+            &p.id,
+            &id,
+            Op::Call {
+                generation: generation.into(),
+                call_id: call_id.into(),
+                name: "bash".into(),
+                schema_id: tool["schemaId"].as_str().unwrap().into(),
+                arguments: json!({"command":"echo started > started.txt && sleep 20"}),
+            },
+        );
+        let cancel = async {
+            while !root.join("project/started.txt").exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            for (key, expected) in [
+                ("541fb234-b8cc-4585-a957-041443bcab78", false),
+                (call_id, true),
+            ] {
+                let result = client
+                    .session_tool(
+                        &p.id,
+                        &id,
+                        Op::Cancel {
+                            generation: generation.into(),
+                            call_id: key.into(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(result["requested"], expected);
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (response, ()) = tokio::join!(run, cancel);
+            let result = response.unwrap();
+            assert_eq!(result["cancelled"], true, "{result}");
+            assert_eq!(result["callId"], call_id);
+        })
+        .await
+        .unwrap();
     }
     private.drain().await.unwrap();
     owner.shutdown().await;

@@ -619,6 +619,18 @@ async fn perform(
             w.close_idle_session(text(&body, "id")?).await?;
             Value::Null
         }
+        ("POST", ["local", "session-tool"]) if desktop => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Tool {
+                project: String,
+                session: String,
+                request: work_node_api::api::SessionToolRequest,
+            }
+            let tool: Tool = typed_body(&body)?;
+            w.session_tool(&tool.project, &tool.session, tool.request)
+                .await?
+        }
         ("POST", ["local", "restricted-session"]) if state.security.is_control() => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]

@@ -680,3 +680,28 @@ pub struct WireEvent {
     pub event_type: String,
     pub data: Value,
 }
+
+/// Private desktop control only. The node supplies the live generation on list.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(
+    tag = "operation",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum SessionToolRequest {
+    List {
+        names: Vec<String>,
+    },
+    Call {
+        generation: String,
+        call_id: String,
+        name: String,
+        schema_id: String,
+        arguments: Value,
+    },
+    Cancel {
+        generation: String,
+        call_id: String,
+    },
+}

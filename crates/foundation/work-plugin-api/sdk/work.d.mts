@@ -22,7 +22,17 @@ export type SessionEvent = {type:'hostState',field:'sessionEvent',value:SessionH
   subscription:string,
   event:{kind:'agent_start'|'agent_end'|'agent_settled',cursor:number,runId:string|null}|{kind:'reset'}
 }};
+export type SessionTool = {name:string,description:string,parameters:object,schemaId:string};
+export type ToolCatalog = {supported:false,tools:[],truncated:false} |
+  {supported:true,generation:string,tools:SessionTool[],truncated:boolean};
+export type ToolResult = {callId:string} & (
+  {cancelled:true} | {unknown:true} | {isError:boolean,text:string,truncated:boolean}
+);
+export type ToolResultEvent = {type:'hostState',field:'toolResult',value:SessionHandle & {result:ToolResult}};
 export type ProjectOperations = {
+  'desktop.tools.list': [SessionHandle,ToolCatalog];
+  'desktop.tools.call': [SessionHandle & {generation:string,schemaId:string,arguments:Record<string,unknown>},{callId:string}];
+  'desktop.tools.cancel': [SessionHandle & {callId:string},{requested:boolean}];
   'desktop.sessions.create': [{tools:'none'|'read'|'edit'},SessionHandle];
   'desktop.sessions.open': [Record<string,never>,SessionHandle];
   'desktop.sessions.observe': [SessionHandle,SessionState];

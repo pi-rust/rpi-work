@@ -1,5 +1,6 @@
 //! Native session operations for an approved local project panel. Raw RPC, paths,
 //! conversation IDs and resource configuration are never accepted from a panel.
+pub(crate) mod tools;
 use super::{
     Node, SessionSummary,
     plugin_project::verify_project,
@@ -21,6 +22,16 @@ use work_core::api::{NativeSessionResources, WireEvent};
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum Request {
+    #[serde(rename = "desktop.tools.list")]
+    ListTools {
+        handle: String,
+        #[serde(skip)]
+        names: Vec<String>,
+    },
+    #[serde(rename = "desktop.tools.call")]
+    CallTool(tools::Call),
+    #[serde(rename = "desktop.tools.cancel")]
+    CancelTool { handle: String, call_id: String },
     #[serde(rename = "desktop.sessions.create")]
     Create { tools: Policy },
     #[serde(rename = "desktop.sessions.open")]
@@ -67,6 +78,14 @@ impl Request {
             serde_json::from_value(json!({"capability": capability, "arguments": arguments}))
                 .map_err(|_| invalid)?;
         match &request {
+            Self::CallTool(call)
+                if uuid::Uuid::parse_str(&call.generation).is_err()
+                    || call.schema_id.len() != 64
+                    || !call.schema_id.bytes().all(|b| b.is_ascii_hexdigit())
+                    || json!(call.arguments).to_string().len() > 8192 =>
+            {
+                return Err(invalid.into());
+            }
             Self::Send { text, .. }
                 if text.trim().is_empty()
                     || text.len() > 4096
@@ -89,7 +108,10 @@ impl Request {
 
     pub(crate) fn handle(&self) -> Option<&str> {
         match self {
-            Self::Observe { handle }
+            Self::CallTool(call) => Some(&call.handle),
+            Self::ListTools { handle, .. }
+            | Self::CancelTool { handle, .. }
+            | Self::Observe { handle }
             | Self::Resources { handle }
             | Self::Send { handle, .. }
             | Self::Stop { handle, .. }
@@ -98,8 +120,12 @@ impl Request {
         }
     }
 
-    pub(crate) fn review(&self) -> Option<String> {
+    pub(crate) fn review(&self, action: &str) -> Option<String> {
         Some(match self {
+            Self::CallTool(call) => format!(
+                "执行本机会话工具 {action}，结果将返回插件。工具可能读写文件、联网或启动程序。请核对完整参数。\n\n{}",
+                json!(call.arguments)
+            ),
             Self::Create { tools } => format!("新建本机项目会话。{}", tools.tools().summary(None)),
             Self::Open {} => "允许此面板关联当前选中的项目会话。".into(),
             Self::Send { text, .. } => {
@@ -127,6 +153,7 @@ pub(crate) struct Target {
 
 pub(crate) enum Reply {
     Bound(Target),
+    Tool(tools::Pending),
     Value(Value),
     Events {
         after: u64,
@@ -217,6 +244,16 @@ async fn execute(
     let id = &target.id;
     let session = summary(client, project, id).await?;
     let value = match request {
+        Request::ListTools { names, .. } => tools::list(client, project, &target, names).await?,
+        Request::CallTool(call) => {
+            if let Some(policy) = target.policy {
+                project_session::configure(client, id, None, policy.tools()).await?;
+            }
+            return tools::start(client, project, target, call, admit_write)
+                .await
+                .map(Reply::Tool);
+        }
+        Request::CancelTool { .. } => return Err("无效工具取消请求。".into()),
         Request::Open {} => return Ok(Reply::Bound(target)),
         Request::Observe { .. } => {
             let run_id = active_run(client, id).await?;
@@ -341,6 +378,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tool_names_and_routing_come_only_from_the_panel() {
+        let args = json!({"handle":"h", "generation":uuid::Uuid::new_v4().to_string(),
+            "schemaId":"a".repeat(64),"arguments":{"path":"note.txt"}});
+        let request = Request::parse("desktop.tools.call", args.clone()).unwrap();
+        let review = request.review("read").unwrap();
+        assert!(review.contains("read") && review.contains("note.txt"));
+        for (key, value) in [
+            ("name", json!("bash")),
+            ("command", json!("stop")),
+            ("callId", json!("other")),
+            ("schemaId", json!("")),
+            ("generation", json!("stale")),
+            ("arguments", json!([])),
+            ("arguments", json!({"x":"a".repeat(8192)})),
+        ] {
+            let mut altered = args.clone();
+            altered[key] = value;
+            assert!(
+                Request::parse("desktop.tools.call", altered).is_err(),
+                "{key}"
+            );
+        }
+        assert!(
+            Request::parse("desktop.tools.list", json!({"handle":"h","names":["bash"]})).is_err()
+        );
+        assert!(
+            Request::parse(
+                "desktop.tools.cancel",
+                json!({"handle":"h","callId":"c","sessionId":"other"})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn bound_requests_reject_routing_overrides_and_unreviewed_input() {
         for (name, args) in [
             ("create", json!({"tools":"read"})),
@@ -353,7 +425,7 @@ mod tests {
             let cap = format!("desktop.sessions.{name}");
             let request = Request::parse(&cap, args.clone()).unwrap();
             assert_eq!(
-                request.review().is_some(),
+                request.review("test").is_some(),
                 matches!(name, "create" | "open" | "send" | "stop")
             );
             for field in [
@@ -469,6 +541,59 @@ mod tests {
                 panic!()
             };
             assert_eq!(resources["tools"], json!(["read"]));
+            if let Ok(expected) = std::env::var("SESSION_TOOLS_EXPECTED") {
+                let Reply::Value(catalog) = call(Request::ListTools {
+                    handle: "h".into(),
+                    names: vec!["read".into(), "bash".into()],
+                })
+                .await
+                .unwrap() else {
+                    panic!()
+                };
+                assert_eq!(catalog["supported"], expected == "1");
+                if expected == "1" {
+                    assert_eq!(catalog["tools"].as_array().unwrap().len(), 1);
+                    let tool = &catalog["tools"][0];
+                    assert_eq!(tool["name"], "read");
+                    std::fs::write(root.join("note.txt"), "panel tool receipt").unwrap();
+                    let request = || {
+                        let mut req = Request::parse(
+                            "desktop.tools.call",
+                            json!({
+                                "handle":"h","generation":catalog["generation"],
+                                "schemaId":tool["schemaId"],"arguments":{"path":"note.txt"}
+                            }),
+                        )
+                        .unwrap();
+                        let Request::CallTool(input) = &mut req else {
+                            panic!()
+                        };
+                        input.name = "read".into();
+                        req
+                    };
+                    let denied = execute(
+                        &client,
+                        &project,
+                        Some(target.clone()),
+                        request(),
+                        std::future::ready(Err("revoked".into())),
+                    )
+                    .await;
+                    assert!(matches!(denied,Err(reason) if reason == "revoked"));
+                    let Reply::Tool(pending) = call(request()).await.unwrap() else {
+                        panic!()
+                    };
+                    let result = pending.result.await.unwrap();
+                    assert_eq!(result["callId"], pending.id);
+                    assert_eq!(result["isError"], false, "{result}");
+                    assert!(
+                        result["text"]
+                            .as_str()
+                            .unwrap()
+                            .contains("panel tool receipt")
+                    );
+                }
+            }
             let Reply::Events { mut stream, .. } = call(Request::Subscribe {
                 handle: "x".into(),
                 after: None,

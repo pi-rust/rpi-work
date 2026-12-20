@@ -53,3 +53,22 @@ test('session events retain subscription identity without resolving a pending op
   off();
   client.close();
 });
+
+test('early tool results and cancellation receipts keep their separate identities', async () => {
+  const sent = [];
+  const port = {postMessage: message => sent.push(message), close() {}};
+  const client = createClient(port);
+  const events = [];
+  client.onEvent(event => events.push(event));
+  const pending = client.call('read', {handle:'h', generation:'g', schemaId:'s', arguments:{path:'note.txt'}});
+  const value = {handle:'h', result:{callId:'c', text:'ok', isError:false, truncated:false}};
+  port.onmessage({data:{type:'hostState', field:'toolResult', value}});
+  port.onmessage({data:{type:'result', id:sent[0].id, value:{callId:'c'}}});
+  const {callId} = await pending;
+  assert.equal(events[0].value.result.callId, callId);
+  const cancel = client.call('cancel', {handle:'h', callId});
+  assert.deepEqual(sent[1].arguments, {handle:'h', callId:'c'});
+  port.onmessage({data:{type:'result', id:sent[1].id, value:{requested:false}}});
+  assert.deepEqual(await cancel, {requested:false});
+  client.close();
+});

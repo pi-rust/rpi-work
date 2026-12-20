@@ -113,3 +113,42 @@ async function watchSelected(work, onChange) {
 ```
 
 事件位于 `hostState` 的 `sessionEvent` 字段。`value` 包含 `subscription`、`handle`、`event`。普通事件含 `kind`、`cursor`、`runId`。同一会话断线后可通过 `after` 从最后已处理的游标继续。收到 `kind: "reset"` 或游标失效时，释放旧订阅，重新读取状态后订阅。事件可能在订阅响应前到达，先注册监听器。
+
+## 直接调用本机会话工具
+
+会话句柄来自 `desktop.sessions.open` 或 `desktop.sessions.create`。以下示例沿用前面的 `bind` 动作，再向 `actions` 添加三个动作。调用动作的 ID 必须等于工具名，每个工具各声明一次。宿主按插件包摘要和能力授权，增加工具会改变包摘要。每次执行还需要用户在原生窗口核对工具名称和参数并确认。工具遵循本机会话自身的访问权限，某些工具可访问项目外文件、联网或启动进程。
+
+```json
+{
+  "catalog": {"capability":"desktop.tools.list","localOnly":true},
+  "read": {"capability":"desktop.tools.call","localOnly":true},
+  "cancel": {"capability":"desktop.tools.cancel","localOnly":true}
+}
+```
+
+| 能力 | 参数 | 结果与限制 |
+| --- | --- | --- |
+| `desktop.tools.list` | `{handle}` | 需同时授权 `desktop.tools.call`。返回 `{supported,generation,tools,truncated}`。只列出面板声明且当前会话启用的工具，包含 `name`、`description`、`parameters` 和 `schemaId`。旧版 rpi 返回 `supported:false`、空列表且无 `generation`。 |
+| `desktop.tools.call` | `{handle,generation,schemaId,arguments}` | 从目录原样带回代次和结构标识。`arguments` 是最多 8192 字节的 JSON 对象。返回 `{callId}` 表示已提交，执行结果另行通知。每面板最多 8 个未完成调用，每会话同一时间只能执行一项操作。 |
+| `desktop.tools.cancel` | `{handle,callId}` | 只请求取消本面板同一句柄的调用，返回 `{requested}`。以最终结果为准。 |
+
+先监听 `toolResult` 再提交调用，结果可能先于回执到达。按 `handle` 和 `result.callId` 关联，输出只含最多 8192 字节的文本。省略图片或超长文本时 `truncated` 为真。工具执行不会启动模型或向对话添加消息。
+
+```js
+const {handle} = await work.call('bind');
+const catalog = await work.call('catalog', {handle});
+const read = catalog.tools.find(tool => tool.name === 'read');
+if (!catalog.supported || !read) throw new Error('当前会话无法调用 read');
+const off = work.onEvent(({type, field, value}) => {
+  if (type === 'hostState' && field === 'toolResult' && value.handle === handle) {
+    console.log(value.result.callId, value.result);
+  }
+});
+const {callId} = await work.call('read', {
+  handle, generation:catalog.generation, schemaId:read.schemaId, arguments:{path:'README.md'}
+});
+// 用户取消时调用 await work.call('cancel', {handle, callId})
+// 面板结束监听时调用 off()
+```
+
+调用超出 180 秒时宿主会尝试取消。`cancelled:true` 表示取消已生效，`unknown:true` 表示结果无法确认。撤权、切换会话或关闭面板后宿主丢弃过期结果并尝试取消。已经产生的副作用可能保留，请核实后再决定是否重试。公开版 rpi 1.4.0 缺少这组 RPC，使用时以 `supported` 为准。

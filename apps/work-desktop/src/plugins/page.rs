@@ -1568,6 +1568,17 @@ impl Shell {
                 "设置项目菜单中的插件入口",
                 "Set plugin entries in project menus",
             ),
+            "desktop.tools.list" => (
+                "列出已声明的可用工具和参数结构",
+                "List declared session tools and schemas",
+            ),
+            "desktop.tools.call" => (
+                "经确认执行与动作 ID 同名的工具并读取结果",
+                "Run the tool named by the action ID with confirmation and read its result",
+            ),
+            "desktop.tools.cancel" => {
+                ("取消本面板发起的工具调用", "Cancel this panel’s tool calls")
+            }
             "desktop.sessions.create" => {
                 ("创建受限的项目会话", "Create restricted project sessions")
             }
