@@ -791,6 +791,32 @@ async fn restricted_session_with_native_ipc() {
                     .await
                     .unwrap();
                 assert_eq!(result["isError"], false, "{result}");
+                if std::env::var("SESSION_RECEIPT_EXPECTED").as_deref() == Ok("1") {
+                    let status = |epoch: &str| Op::Status {
+                        generation: epoch.into(),
+                        call_id: result["callId"].as_str().unwrap().into(),
+                    };
+                    assert!(
+                        client
+                            .session_tool(&p.id, &id, status("stale"))
+                            .await
+                            .is_err()
+                    );
+                    std::fs::write(root.join("project/note.txt"), b"must not be read again")
+                        .unwrap();
+                    assert!(
+                        client
+                            .session_tool(&p.id, &id, invoke("read", generation))
+                            .await
+                            .is_err()
+                    );
+                    let recovered = client
+                        .session_tool(&p.id, &id, status(generation))
+                        .await
+                        .unwrap();
+                    assert_eq!(recovered["state"], "settled");
+                    assert_eq!(recovered["result"], result);
+                }
                 assert!(result["text"].as_str().unwrap().contains("tool receipt"));
                 assert!(
                     client

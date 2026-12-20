@@ -13,6 +13,7 @@ pub(super) struct Receipts(VecDeque<Receipt>);
 struct Receipt {
     handle: String,
     id: String,
+    generation: String,
     key: Option<Key>,
     result: Rc<OnceCell<Value>>,
 }
@@ -62,7 +63,13 @@ impl Receipts {
         Ok(None)
     }
 
-    pub fn record(&mut self, handle: String, id: String, key: Option<Key>) -> Rc<OnceCell<Value>> {
+    pub fn record(
+        &mut self,
+        handle: String,
+        id: String,
+        generation: String,
+        key: Option<Key>,
+    ) -> Rc<OnceCell<Value>> {
         if key.is_none()
             && self.0.iter().filter(|r| r.key.is_none()).count() >= RECENT
             && let Some(index) = self
@@ -76,29 +83,57 @@ impl Receipts {
         self.0.push_back(Receipt {
             handle,
             id,
+            generation,
             key,
             result: result.clone(),
         });
         result
     }
 
-    pub fn status(&self, handle: &str, by_call: Option<&str>, by_request: Option<&str>) -> Value {
-        let Some(receipt) = self.0.iter().find(|r| {
+    fn find(
+        &self,
+        handle: &str,
+        by_call: Option<&str>,
+        by_request: Option<&str>,
+    ) -> Option<&Receipt> {
+        self.0.iter().find(|r| {
             r.handle == handle
                 && match (by_call, by_request) {
                     (Some(id), None) => r.id == id,
                     (None, Some(id)) => r.key.as_ref().is_some_and(|k| k.request == id),
                     _ => false,
                 }
-        }) else {
+        })
+    }
+
+    pub fn recovery(
+        &self,
+        handle: &str,
+        by_call: Option<&str>,
+        by_request: Option<&str>,
+    ) -> Option<(String, String)> {
+        let item = self.find(handle, by_call, by_request)?;
+        (Rc::strong_count(&item.result) == 1 && item.result.get().is_none())
+            .then(|| (item.id.clone(), item.generation.clone()))
+    }
+
+    pub fn restore(&self, handle: &str, value: Value) {
+        if let Some(item) = value["callId"]
+            .as_str()
+            .and_then(|id| self.find(handle, Some(id), None))
+        {
+            let _ = item.result.set(value);
+        }
+    }
+
+    pub fn status(&self, handle: &str, by_call: Option<&str>, by_request: Option<&str>) -> Value {
+        let Some(receipt) = self.find(handle, by_call, by_request) else {
             return json!({"state":"notFound"});
         };
-        if Rc::strong_count(&receipt.result) == 1 {
-            receipt
-                .result
-                .get_or_init(|| json!({"callId":receipt.id,"unknown":true}));
-        }
         let Some(value) = receipt.result.get() else {
+            if Rc::strong_count(&receipt.result) == 1 {
+                return json!({"callId":receipt.id,"state":"unknown","result":{"callId":receipt.id,"unknown":true}});
+            }
             return json!({"callId":receipt.id,"state":"pending"});
         };
         let state = if value["unknown"] == true {
@@ -135,7 +170,7 @@ mod tests {
         let mut call = sample();
         let key = Key::for_call(&call).unwrap();
         assert_eq!(calls.check(&key).unwrap(), None);
-        let result = calls.record("h".into(), "call".into(), Some(key));
+        let result = calls.record("h".into(), "call".into(), "g".into(), Some(key));
         let request = call.request_id.clone().unwrap();
         assert_eq!(calls.status("h", None, Some(&request))["state"], "pending");
         result
@@ -176,12 +211,22 @@ mod tests {
     fn bounded_retention_never_reexecutes_an_unknown_key() {
         let mut calls = Receipts::default();
         let original = sample();
-        drop(calls.record("h".into(), "original".into(), Key::for_call(&original)));
+        drop(calls.record(
+            "h".into(),
+            "original".into(),
+            "g".into(),
+            Key::for_call(&original),
+        ));
         for i in 1..KEYED {
-            drop(calls.record("h".into(), i.to_string(), Key::for_call(&sample())));
+            drop(calls.record(
+                "h".into(),
+                i.to_string(),
+                "g".into(),
+                Key::for_call(&sample()),
+            ));
         }
         for i in 0..RECENT * 2 {
-            drop(calls.record("h".into(), format!("legacy{i}"), None));
+            drop(calls.record("h".into(), format!("legacy{i}"), "g".into(), None));
         }
         assert_eq!(calls.0.len(), KEYED + RECENT);
         assert_eq!(
@@ -195,6 +240,17 @@ mod tests {
                 .as_deref(),
             Some("original")
         );
+        assert!(calls.recovery("other", Some("original"), None).is_none());
+        assert_eq!(
+            calls.recovery("h", None, original.request_id.as_deref()),
+            Some(("original".into(), "g".into()))
+        );
+        calls.restore(
+            "h",
+            json!({"callId":"original","isError":true,"text":"error"}),
+        );
+        assert_eq!(calls.status("h", Some("original"), None)["state"], "failed");
+        assert!(calls.recovery("h", Some("original"), None).is_none());
         assert!(calls.check(&Key::for_call(&sample()).unwrap()).is_err());
     }
 }

@@ -118,7 +118,9 @@ impl Scope {
                     if !self.live(shell, window) {
                         return;
                     }
-                    let _ = receipt.set(value.clone());
+                    if value["unknown"] != true {
+                        let _ = receipt.set(value.clone());
+                    }
                     if let Some(mount) = shell
                         .plugin_ui
                         .document_for_mut(&self.token)
@@ -337,6 +339,7 @@ impl Handles {
             {
                 replay = Some(id.clone());
                 request = Request::ToolStatus {
+                    lookup: None,
                     handle: call.handle.clone(),
                     call_id: Some(id),
                     request_id: None,
@@ -345,12 +348,20 @@ impl Handles {
                 return Err("面板工具调用已达上限。".into());
             }
         }
-        let query = match &request {
+        let query = match &mut request {
             Request::ToolStatus {
                 call_id,
                 request_id,
-                ..
-            } => Some((call_id.clone(), request_id.clone())),
+                handle,
+                lookup,
+            } => {
+                if replay.is_none() {
+                    *lookup =
+                        self.receipts
+                            .recovery(handle, call_id.as_deref(), request_id.as_deref());
+                }
+                Some((call_id.clone(), request_id.clone()))
+            }
             _ => None,
         };
         // Querying results and listing schemas also require the call grant.
@@ -441,10 +452,12 @@ impl Handles {
         // Record accepted operations before a delayed grant check can lose
         // the receipt. A dropped delivery leaves an unknown, non-retryable ID.
         let receipt = if let Reply::Tool(pending) = &reply {
-            Some(
-                self.receipts
-                    .record(handle.clone().ok_or(STALE)?, pending.id.clone(), key),
-            )
+            Some(self.receipts.record(
+                handle.clone().ok_or(STALE)?,
+                pending.id.clone(),
+                pending.generation.clone(),
+                key,
+            ))
         } else {
             None
         };
@@ -475,7 +488,11 @@ impl Handles {
                     "actions":actions,"session":value,"limits":{"handles":LIMIT,"subscriptions":LIMIT,"pendingTools":LIMIT}})),
                 None => Ok(value),
             },
-            Reply::ToolStatus => {
+            Reply::ToolStatus(recovered) => {
+                if let Some(result) = recovered {
+                    self.receipts
+                        .restore(handle.as_deref().ok_or(STALE)?, result);
+                }
                 if let Some(id) = replay {
                     return Ok(json!({"callId":id}));
                 }
@@ -574,7 +591,9 @@ mod tests {
             },
         );
         assert!(!Handles::default().sessions.contains_key("one"));
-        let receipt = panel.receipts.record("one".into(), "call".into(), None);
+        let receipt = panel
+            .receipts
+            .record("one".into(), "call".into(), "g".into(), None);
         receipt
             .set(json!({"callId":"call","cancelled":true}))
             .unwrap();

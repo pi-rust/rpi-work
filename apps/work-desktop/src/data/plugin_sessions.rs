@@ -34,6 +34,8 @@ pub(crate) enum Request {
     CallTool(tools::Call),
     #[serde(rename = "desktop.tools.status")]
     ToolStatus {
+        #[serde(skip)]
+        lookup: Option<(String, String)>,
         handle: String,
         call_id: Option<String>,
         request_id: Option<String>,
@@ -228,7 +230,7 @@ pub(crate) struct Target {
 pub(crate) enum Reply {
     Bound(Target),
     Tool(tools::Pending),
-    ToolStatus,
+    ToolStatus(Option<Value>),
     Value(Value),
     Events {
         topic: Topic,
@@ -343,9 +345,13 @@ async fn execute(
                 .await
                 .map(Reply::Tool);
         }
-        // Only the owning mount retains results. Reach this branch after the
-        // normal project, archive and live session checks on every lookup.
-        Request::ToolStatus { .. } => return Ok(Reply::ToolStatus),
+        // Only the owning mount supplies the original generation and ID.
+        // Recover after the project and session checks, never by replaying a call.
+        Request::ToolStatus { lookup, .. } => {
+            return Ok(Reply::ToolStatus(
+                tools::recover(client, project, id, lookup).await,
+            ));
+        }
         Request::CancelTool { .. } => return Err("无效工具取消请求。".into()),
         Request::Open {} => return Ok(Reply::Bound(target)),
         Request::Observe { .. } => {
@@ -627,6 +633,7 @@ mod tests {
             json!({"handle":"h","callId":key,"requestId":key}),
             json!({"handle":"h","requestId":"not-a-key"}),
             json!({"handle":"h","requestId":key,"sessionId":"foreign"}),
+            json!({"handle":"h","callId":key,"lookup":[key,key]}),
         ] {
             assert!(Request::parse("desktop.tools.status", invalid).is_err());
         }
@@ -800,11 +807,12 @@ mod tests {
                 .is_err()
             );
             let lookup = || Request::ToolStatus {
+                lookup: None,
                 handle: "h".into(),
                 call_id: Some(uuid::Uuid::new_v4().to_string()),
                 request_id: None,
             };
-            assert!(matches!(call(lookup()).await, Ok(Reply::ToolStatus)));
+            assert!(matches!(call(lookup()).await, Ok(Reply::ToolStatus(None))));
             assert!(
                 execute(
                     &client,
@@ -866,6 +874,19 @@ mod tests {
                         panic!()
                     };
                     let result = pending.result.await.unwrap();
+                    if std::env::var("SESSION_RECEIPT_EXPECTED").as_deref() == Ok("1") {
+                        let recovery = Request::ToolStatus {
+                            handle: "h".into(),
+                            call_id: Some(pending.id.clone()),
+                            request_id: None,
+                            lookup: Some((pending.id.clone(), pending.generation.clone())),
+                        };
+                        let Reply::ToolStatus(Some(recovered)) = call(recovery).await.unwrap()
+                        else {
+                            panic!("lost tool result")
+                        };
+                        assert_eq!(result, recovered);
+                    }
                     assert_eq!(result["callId"], pending.id);
                     assert_eq!(result["isError"], false, "{result}");
                     assert!(

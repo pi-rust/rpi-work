@@ -34,6 +34,7 @@ pub(super) fn is_id(value: &str) -> bool {
 }
 
 pub(crate) struct Pending {
+    pub generation: String,
     pub id: String,
     pub cancel: oneshot::Sender<()>,
     pub result: oneshot::Receiver<Value>,
@@ -88,6 +89,7 @@ pub(super) async fn start(
     let client = client.clone();
     let project = project.to_owned();
     let session = target.id;
+    let generation = call.generation.clone();
     let stop = Op::Cancel {
         generation: call.generation.clone(),
         call_id: call_id.clone(),
@@ -156,5 +158,40 @@ pub(super) async fn start(
         };
         let _ = send.send(value);
     });
-    Ok(Pending { id, cancel, result })
+    Ok(Pending {
+        id,
+        generation,
+        cancel,
+        result,
+    })
+}
+
+// The selector is populated by the owning mount only. Never retry the operation.
+pub(super) async fn recover(
+    client: &WorkspaceClient,
+    project: &str,
+    id: &str,
+    lookup: Option<(String, String)>,
+) -> Option<Value> {
+    let (call_id, generation) = lookup?;
+    let op = Op::Status {
+        generation,
+        call_id: call_id.clone(),
+    };
+    let reply = tokio::time::timeout(Duration::from_secs(5), client.session_tool(project, id, op))
+        .await
+        .ok()?
+        .ok()?;
+    if reply["state"] != "settled" || reply["result"]["callId"] != call_id {
+        return None;
+    }
+    summary(client, project, id).await.ok()?;
+    let result = &reply["result"];
+    if result["cancelled"] == true {
+        return Some(json!({"callId":call_id,"cancelled":true}));
+    }
+    Some(
+        json!({"callId":call_id,"isError":result["isError"].as_bool()?,
+        "text":result["text"].as_str().filter(|s|s.len()<=8192)?,"truncated":result["truncated"].as_bool()?}),
+    )
 }

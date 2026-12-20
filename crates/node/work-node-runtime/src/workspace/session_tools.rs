@@ -74,6 +74,15 @@ impl LocalWorkspace {
                     json!({"callId":call_id,"name":name,"schemaId":schema_id,"arguments":arguments}),
                 )
             }
+            SessionToolRequest::Status {
+                generation: expected,
+                call_id,
+            } => {
+                if generation != expected || !host.supports_command("get_session_tool_call") {
+                    return Err(invalid().into());
+                }
+                ("get_session_tool_call", json!({"callId":call_id}))
+            }
             SessionToolRequest::Cancel {
                 generation: expected,
                 call_id,
@@ -111,6 +120,7 @@ fn panel_tools_are_never_public_session_commands() {
         "call_session_tool",
         "cancel_session_tool",
         "list_session_tools",
+        "get_session_tool_call",
     ] {
         assert!(!super::command_allowlist::allowed_commands().any(|cmd| cmd == name));
     }

@@ -700,6 +700,10 @@ pub enum SessionToolRequest {
         schema_id: String,
         arguments: Value,
     },
+    Status {
+        generation: String,
+        call_id: String,
+    },
     Cancel {
         generation: String,
         call_id: String,
