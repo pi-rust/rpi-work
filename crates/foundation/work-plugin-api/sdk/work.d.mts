@@ -150,6 +150,9 @@ export type ProjectOperations = {
   'desktop.tools.call': [ToolInvocation,{callId:string}];
   'desktop.tools.status': [ToolLookup,ToolStatus];
   'desktop.tools.cancel': [SessionHandle & {callId:string},{requested:boolean}];
+  'desktop.secrets.request': [{alias:string,url:string},{stored:true}];
+  'desktop.secrets.use': [{alias:string,url:string},{status:number}];
+  'desktop.secrets.revoke': [{alias:string,url:string},{revoked:true}];
   'desktop.state.get': [{key:string},StateValue];
   'desktop.state.set': [{revision:number,key:string,value:unknown},{revision:number}];
   'desktop.state.transaction': [{revision:number,values:Record<string,unknown>,remove?:string[]},{revision:number}];

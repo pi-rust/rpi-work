@@ -258,8 +258,27 @@ fn desktop_inspector_bundle_is_bound_to_the_archive_and_only_claims_its_entries(
         let mut panel: serde_json::Value = serde_json::from_slice(component).unwrap();
         panel["actions"] = serde_json::json!({"action":{"capability":capability,"localOnly":true}});
         let panel = serde_json::to_vec(&panel).unwrap();
-        assert!(Archive::parse(&build(plugin, &panel, html, false), host).is_ok());
-        assert!(Archive::parse(&build(&wrong_scope, &panel, html, false), host).is_err());
+        let mut declared: serde_json::Value = serde_json::from_slice(plugin).unwrap();
+        let mut wrong: serde_json::Value = serde_json::from_slice(&wrong_scope).unwrap();
+        if capability.starts_with("desktop.secrets.") {
+            assert!(Archive::parse(&build(plugin, &panel, html, false), host).is_err());
+            declared["limits"] = serde_json::json!({"domains":["api.example.org"]});
+            wrong["limits"] = declared["limits"].clone();
+        }
+        assert!(
+            Archive::parse(
+                &build(&serde_json::to_vec(&declared).unwrap(), &panel, html, false),
+                host
+            )
+            .is_ok()
+        );
+        assert!(
+            Archive::parse(
+                &build(&serde_json::to_vec(&wrong).unwrap(), &panel, html, false),
+                host
+            )
+            .is_err()
+        );
     }
 
     let mut with_actions: serde_json::Value = serde_json::from_slice(component).unwrap();

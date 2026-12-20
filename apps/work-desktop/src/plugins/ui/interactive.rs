@@ -573,12 +573,24 @@ impl Shell {
         }
         let document = self.plugin_ui.document_for_mut(token)?;
         let slot = document.slot;
+        let plugin = &document.surface.key.plugin;
+        let record = self
+            .desktop_plugins
+            .archives
+            .records()
+            .iter()
+            .find(|r| r.manifest.id == *plugin)?;
         let panel = document.interactive()?;
         if panel.error.is_some() || panel.mount.is_none() {
             return None;
         }
         let action = panel.actions.get(&call.action)?.clone();
-        if !action_in_slot(slot, &action) {
+        if record.sha256 != panel.sha256
+            || record.manifest.limits.as_ref().is_some_and(|limits| {
+                !limits.allows(&action.capability, &call.action, &call.arguments)
+            })
+            || !action_in_slot(slot, &action)
+        {
             return None;
         }
         let navigation = (StateField::from_capability(&action.capability).is_none()

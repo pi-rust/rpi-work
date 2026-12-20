@@ -64,7 +64,7 @@ impl State {
 }
 #[derive(Clone)]
 pub(super) struct Store(PathBuf);
-fn lock(path: &Path) -> Result<File, String> {
+fn lock(path: &Path) -> Result<crate::file_lock::FileLock, String> {
     if path.symlink_metadata().is_ok_and(|meta| !meta.is_file()) {
         return Err("无效插件锁路径。".into());
     }
@@ -75,8 +75,7 @@ fn lock(path: &Path) -> Result<File, String> {
         .create(true)
         .open(path)
         .map_err(|_| "无法打开插件状态锁。")?;
-    file.try_lock().map_err(|_| "插件状态忙，请稍后重试。")?;
-    Ok(file)
+    crate::file_lock::FileLock::acquire(file).map_err(|_| "插件状态忙，请稍后重试。".into())
 }
 impl Store {
     pub fn open(config: &Path, digest: &str, project: &str, root: &str) -> Result<Self, String> {
@@ -89,7 +88,7 @@ impl Store {
         }
         Ok(Self(dir))
     }
-    pub fn reserve(&self) -> Result<File, String> {
+    pub fn reserve(&self) -> Result<crate::file_lock::FileLock, String> {
         lock(&self.0.join("execution.lock"))
     }
     fn read(&self) -> Result<State, String> {

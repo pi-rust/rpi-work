@@ -317,6 +317,13 @@ impl Handles {
                         );
                     }
                     if let Request::ListTools { names, .. } = &mut request {
+                        let limits = shell
+                            .desktop_plugins
+                            .archives
+                            .records()
+                            .iter()
+                            .find(|record| record.manifest.id == scope.owner.plugin)
+                            .and_then(|record| record.manifest.limits.as_ref());
                         let panel = shell
                             .plugin_ui
                             .document_for_mut(token)
@@ -328,6 +335,11 @@ impl Handles {
                                 .iter()
                                 .filter(|(_, a)| {
                                     a.capability == "desktop.tools.call" && a.local_only
+                                })
+                                .filter(|(name, _)| {
+                                    limits.is_none_or(|l| {
+                                        l.allows("desktop.tools.call", name, &Value::Null)
+                                    })
                                 })
                                 .map(|(name, _)| name.clone()),
                         );
@@ -459,6 +471,25 @@ impl Handles {
             if answer.await != Ok(0) {
                 return Err("已取消。".into());
             }
+        }
+        if let Request::StoreSecret(credential) = &mut request {
+            let picker = cx
+                .update(|_, cx| {
+                    cx.prompt_for_paths(gpui::PathPromptOptions {
+                        files: true,
+                        directories: false,
+                        multiple: false,
+                        prompt: Some("选择单行令牌文件".into()),
+                    })
+                })
+                .map_err(|_| STALE)?;
+            let Ok(Ok(Some(mut paths))) = picker.await else {
+                return Err("已取消凭据导入。".into());
+            };
+            if paths.len() != 1 {
+                return Err("只能选择一个凭据文件。".into());
+            }
+            credential.file = paths.pop();
         }
         let grant = scope.admit(cx, capability).await?;
         let created = matches!(

@@ -10,7 +10,7 @@ use work_core::api::ProjectFileSave;
 use work_plugin_api::ProjectCapability;
 mod agent;
 mod jobs;
-mod network;
+pub(super) mod network;
 mod query;
 pub(crate) use query::Query;
 

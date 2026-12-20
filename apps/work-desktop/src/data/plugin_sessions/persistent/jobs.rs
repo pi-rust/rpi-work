@@ -1,8 +1,9 @@
 use super::{Access, Store, Suite};
 use crate::data::project_task;
+use crate::file_lock::FileLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs::File, path::Path, time::Duration};
+use std::{path::Path, time::Duration};
 use work_host::plugins::background::Command;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
@@ -60,7 +61,7 @@ impl Job {
         task: Task,
         key: &str,
         resume: Option<u32>,
-    ) -> Result<(Job, Option<File>), String> {
+    ) -> Result<(Job, Option<FileLock>), String> {
         store.transact(true, |state| {
             if let Some(attempt) = resume {
                 let job = state.job(key)?;

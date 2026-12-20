@@ -3,7 +3,7 @@ use reqwest::Url;
 use serde_json::{Value, json};
 use std::{net::Ipv4Addr, time::Duration};
 
-pub(super) fn parse(raw: &str) -> Result<Url, String> {
+pub(in crate::data) fn parse(raw: &str) -> Result<Url, String> {
     let url = Url::parse(raw).map_err(|_| "Invalid URL")?;
     if raw.len() > 1024
         || url.as_str() != raw
@@ -36,7 +36,7 @@ fn public(ip: Ipv4Addr) -> bool {
             | [203, 0, 113, _]
     )
 }
-pub(super) async fn get(raw: &str) -> Result<Value, String> {
+pub(in crate::data) async fn request(raw: &str) -> Result<reqwest::RequestBuilder, String> {
     let url = parse(raw)?;
     let host = url.domain().ok_or("Missing domain")?;
     let addr = tokio::net::lookup_host((host, 443))
@@ -51,8 +51,11 @@ pub(super) async fn get(raw: &str) -> Result<Value, String> {
         .timeout(Duration::from_secs(12))
         .build()
         .map_err(|_| "HTTPS unavailable")?;
-    let mut response = client
-        .get(url)
+    Ok(client.get(url))
+}
+pub(super) async fn get(raw: &str) -> Result<Value, String> {
+    let mut response = request(raw)
+        .await?
         .send()
         .await
         .map_err(|_| "HTTPS request failed")?;

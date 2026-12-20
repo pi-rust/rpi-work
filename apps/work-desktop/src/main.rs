@@ -8,6 +8,7 @@
 mod agent;
 mod background;
 mod data;
+mod file_lock;
 #[path = "rpi_hosts/control.rs"]
 mod host_mode;
 mod icons;

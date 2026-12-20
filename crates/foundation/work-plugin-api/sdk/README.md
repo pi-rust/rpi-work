@@ -307,3 +307,36 @@ if (page.content && page.nextOffset === null && page.projectHead === projectHead
   await panel.call('applyTree', {workspace, expectedHead:projectHead, sha256:page.sha256})
 }
 ```
+
+## 缩小面板动作授权范围
+
+schema 2 插件可在 `plugin.json` 声明 `limits`。每个列表最多 32 项。缺省字段沿用原动作的边界，空列表拒绝该类请求。范围清单只缩小已授予的动作，不增加授权。安装、更新和查看权限时会显示这些约束。变更归档摘要后必须重新授权。
+
+```json
+{
+  "limits": {
+    "readRoots": ["src", "docs"],
+    "writeRoots": ["docs"],
+    "domains": ["api.example.org"],
+    "directTools": ["read"],
+    "models": [{"provider": "local", "id": "review"}],
+    "commands": ["git"]
+  }
+}
+```
+
+- `readRoots`、`writeRoots` 使用项目相对路径，按完整路径段匹配。限制直接读取时，拒绝无法限定到目录的整个仓库状态和工作树差异。限制直接写入时，拒绝跨目录的工作树应用和合并。
+- `domains` 使用准确的小写 HTTPS 主机名。网络 GET 和凭据接口均禁止指定端口、重定向和私网地址，解析后固定公网地址。凭据操作必须显式声明非空域名列表。
+- `directTools` 限制面板直接调用的工具和列举结果。`models` 限制面板直接选择的供应商和模型组合。`commands` 限制可发起的项目测试套件。会话中的模型自主调用工具仍受会话资源与原生审批约束。项目命令、原生扩展可以有独立文件和网络访问能力，目录列表只约束直接文件动作。
+
+### 系统凭据库
+
+以下三项是独立的本机项目面板权限，每次调用时均需用户确认。参数统一为 `{alias,url}`。`alias` 遵循插件 ID 字符规则，`url` 是不含查询字符串的完整 HTTPS 端点。凭据按插件归档摘要、项目、根目录、别名和完整端点隔离。换路径不能使用旧凭据。
+
+| 能力 | 行为 |
+|---|---|
+| `desktop.secrets.request` | 原生文件选择器由用户选取只含 Bearer 令牌的常规文件，单行可打印 ASCII，最多 4096 字节。将令牌存入系统凭据库，返回 `{stored:true}` |
+| `desktop.secrets.use` | 宿主将令牌放入授权头，向已确认端点发送 GET。仅返回 `{status}`，不传递响应正文、令牌或请求头 |
+| `desktop.secrets.revoke` | 删除指定凭据，返回 `{revoked:true}`。条目已不存在也视为成功 |
+
+凭据库不可用时直接拒绝。用户撤销插件授权后不能再访问原凭据。需要彻底清除时请先使用 `revoke`，或在系统凭据库中移除服务 `com.pirust.workrpi.plugin-bearer.v1` 下的相关条目。插件无法指定密钥文件路径，请勿在 URL、日志或面板参数中写入令牌。

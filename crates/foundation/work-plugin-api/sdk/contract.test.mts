@@ -4,6 +4,7 @@ import {newRequestId} from './work.mjs';
 
 export async function usePanel(client: PanelClient) {
   const panel = client as ProjectClient<{
+    authorize:'desktop.secrets.request', useSecret:'desktop.secrets.use',
     job:'desktop.jobs.create', resumeJob:'desktop.jobs.resume', state:'desktop.state.get', setState:'desktop.state.set',
     make:'desktop.workspaces.create', bindTree:'desktop.workspaces.session', applyTree:'desktop.workspaces.apply',
     directory:'desktop.sessions.list', attach:'desktop.sessions.attach', acquire:'desktop.sessions.acquire',
@@ -24,6 +25,13 @@ export async function usePanel(client: PanelClient) {
   // @ts-expect-error Application requires the reviewed digest and expected project head.
   await panel.call('applyTree',{workspace,patch:'arbitrary'});
   const handle = 'fixture';
+  const endpoint = {alias:'demo',url:'https://api.example.org/ping'};
+  await panel.call('authorize',endpoint);
+  const response = await panel.call('useSecret',endpoint);
+  // @ts-expect-error A credential never crosses the bridge.
+  void response.token;
+  // @ts-expect-error Only the user can choose a credential file.
+  await panel.call('authorize',{...endpoint,file:'not-allowed'});
   const requestId = newRequestId();
   const task = {kind:'worker' as const,input:[1,2,3]};
   const job = await panel.call('job',{requestId,task});

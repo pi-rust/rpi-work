@@ -782,6 +782,7 @@ impl Shell {
                                                     shell.plugin_permission_description(permission)
                                                 }),
                                         )
+                                        .chain(shell.plugin_limits(preview.archive.manifest()))
                                         .collect::<Vec<_>>()
                                         .join("\n");
                                     let title = format!(
@@ -1544,6 +1545,7 @@ impl Shell {
                 .inspector_grants
                 .iter()
                 .map(|grant| format!("• {}", shell.plugin_permission_description(grant)))
+                .chain(shell.plugin_limits(&record.manifest))
                 .collect::<Vec<_>>()
                 .join("\n");
             let detail = format!(
@@ -1569,6 +1571,55 @@ impl Shell {
             })
             .detach();
         }))
+    }
+
+    fn plugin_limits(&self, manifest: &work_plugin_api::Manifest) -> Vec<String> {
+        let Some(limits) = &manifest.limits else {
+            return vec![];
+        };
+        let models = limits.models.as_ref().map(|items| {
+            items
+                .iter()
+                .map(|m| format!("{} / {}", m.provider, m.id))
+                .collect()
+        });
+        [
+            (
+                self.tr("直接读取路径", "Direct read paths"),
+                &limits.read_roots,
+            ),
+            (
+                self.tr("直接保存路径", "Direct save paths"),
+                &limits.write_roots,
+            ),
+            (self.tr("HTTPS 域名", "HTTPS domains"), &limits.domains),
+            (
+                self.tr("直接调用工具", "Direct tool calls"),
+                &limits.direct_tools,
+            ),
+            (
+                self.tr("允许选择的模型", "Allowed model selections"),
+                &models,
+            ),
+            (
+                self.tr("项目测试命令", "Project test commands"),
+                &limits.commands,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(title, items)| {
+            items.as_ref().map(|items| {
+                format!(
+                    "{title} · {}",
+                    if items.is_empty() {
+                        self.tr("全部拒绝", "None").to_string()
+                    } else {
+                        items.join(", ")
+                    }
+                )
+            })
+        })
+        .collect()
     }
 
     fn plugin_permission_description(&self, grant: &str) -> String {
@@ -1699,6 +1750,18 @@ impl Shell {
             "desktop.tools.cancel" => {
                 ("取消本面板发起的工具调用", "Cancel this panel’s tool calls")
             }
+            "desktop.secrets.request" => (
+                "确认后从所选文件导入指定端点的令牌",
+                "Import a token for a specific endpoint from the selected file after confirmation",
+            ),
+            "desktop.secrets.use" => (
+                "确认后使用令牌请求指定 HTTPS 端点，只返回状态码",
+                "Send an approved authenticated HTTPS request and return only the status code",
+            ),
+            "desktop.secrets.revoke" => (
+                "确认后删除本插件指定端点的令牌",
+                "Delete this plugin’s endpoint token after confirmation",
+            ),
             "desktop.state.get" => ("读取本项目的插件状态", "Read plugin state for this project"),
             "desktop.state.set" => ("写入本项目的插件状态", "Save plugin state for this project"),
             "desktop.state.transaction" => {
@@ -2472,6 +2535,7 @@ impl Shell {
                     .children(manifest.background.iter().flat_map(|bg| &bg.permissions).map(|permission| {
                         self.plugin_review_row(self.plugin_permission_description(permission), self.tr("后台", "Background"))
                     }))
+                    .children(self.plugin_limits(manifest).into_iter().map(|label|self.text(label,13.0,palette.text)))
                     .children(panel_permissions))
             })
             .when(!manifest.contributions.is_empty(), |body| {

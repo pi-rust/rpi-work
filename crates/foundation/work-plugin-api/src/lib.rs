@@ -2,7 +2,9 @@
 mod archive;
 mod background;
 pub use background::{Activation, Background};
+mod limits;
 mod panels;
+pub use limits::Limits;
 pub mod slots;
 mod ui;
 
@@ -56,6 +58,8 @@ pub struct Manifest {
     pub onboarding: Option<Onboarding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<Background>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<Limits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub navigation_icons: Option<work_node_api::api::NavigationIcons>,
 }
@@ -219,6 +223,13 @@ impl Manifest {
             return Err(format!(
                 "Unsupported plugin schema or Work requirement ({host_version})"
             ));
+        }
+        if self
+            .limits
+            .as_ref()
+            .is_some_and(|limits| self.schema_version != 2 || !limits.validate())
+        {
+            return Err("Invalid desktop action limits".into());
         }
         if let Some(background) = &self.background {
             if self.schema_version != 2 {

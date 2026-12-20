@@ -99,7 +99,7 @@ pub(super) fn save(
         .truncate(false)
         .open(path.with_extension("json.lock"))
         .map_err(|_| ConfigError::Write)?;
-    lock.try_lock().map_err(|_| ConfigError::Write)?;
+    let _guard = crate::file_lock::FileLock::acquire(lock).map_err(|_| ConfigError::Write)?;
     if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink()) {
         return Err(ConfigError::Link);
     }

@@ -3,6 +3,7 @@
 pub(crate) mod catalog;
 pub(crate) mod control;
 pub(crate) mod persistent;
+pub(crate) mod secrets;
 pub(crate) mod tools;
 pub(crate) mod workspaces;
 use super::{
@@ -26,6 +27,12 @@ use work_core::api::{NativeSessionResources, WireEvent};
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum Request {
+    #[serde(rename = "desktop.secrets.request")]
+    StoreSecret(secrets::Credential),
+    #[serde(rename = "desktop.secrets.use")]
+    UseSecret(secrets::Credential),
+    #[serde(rename = "desktop.secrets.revoke")]
+    RevokeSecret(secrets::Credential),
     #[serde(skip)]
     Persistent(persistent::Op),
     #[serde(skip)]
@@ -151,6 +158,9 @@ impl Request {
             serde_json::from_value(json!({"capability": capability, "arguments": arguments}))
                 .map_err(|_| invalid)?;
         match &request {
+            Self::StoreSecret(c) | Self::UseSecret(c) | Self::RevokeSecret(c) if !c.valid() => {
+                return Err(invalid.into());
+            }
             Self::List { offset } if *offset > 1_000_000 => return Err(invalid.into()),
             Self::Attach { reference } | Self::Resume { reference } if !tools::is_id(reference) => {
                 return Err(invalid.into());
@@ -266,6 +276,13 @@ impl Request {
 
     pub(crate) fn review(&self, action: &str) -> Option<String> {
         Some(match self {
+            Self::StoreSecret(c) => {
+                c.review("选择仅含令牌的本机文件并存入系统凭据库。若已存在则替换。")
+            }
+            Self::UseSecret(c) => {
+                c.review("使用系统凭据发送 HTTPS GET。仅向插件返回 HTTP 状态码。")
+            }
+            Self::RevokeSecret(c) => c.review("从系统凭据库删除此插件的指定令牌。"),
             Self::Persistent(op) => return op.review(),
             Self::Workspace(op) => return op.review(),
             Self::CallTool(call) => format!(
@@ -551,7 +568,10 @@ async fn execute(
             json!({"archived":true})
         }
         Request::Acquire { .. } => Value::Null,
-        Request::Persistent(_)
+        Request::StoreSecret(_)
+        | Request::UseSecret(_)
+        | Request::RevokeSecret(_)
+        | Request::Persistent(_)
         | Request::Workspace(_)
         | Request::List { .. }
         | Request::ReleaseControl { .. }
@@ -770,6 +790,12 @@ impl Node {
         self.runtime.spawn(async move {
             tokio::time::timeout(Duration::from_secs(90), async {
                 verify_project(&client, &project, &root).await?;
+                if let Request::StoreSecret(c) | Request::UseSecret(c) | Request::RevokeSecret(c) =
+                    request
+                {
+                    admit_write().await?;
+                    return c.perform(access, admit_write).await.map(Reply::Value);
+                }
                 if let Request::Persistent(op) = request {
                     admit_write().await?;
                     return tokio::task::spawn_blocking(move || op.run(access).map(Reply::Value))

@@ -148,6 +148,13 @@ fn inspector_archive(version: &str, content: &str, actions: Value) -> Archive {
     ))
     .unwrap();
     component["version"] = json!(version);
+    let plugin = if actions.to_string().contains("desktop.secrets.") {
+        let mut manifest: Value = serde_json::from_str(&plugin).unwrap();
+        manifest["limits"] = json!({"domains":["api.example.org"]});
+        manifest.to_string()
+    } else {
+        plugin
+    };
     component["actions"] = actions;
     let component = component.to_string();
     let mut tar = tar::Builder::new(Vec::new());

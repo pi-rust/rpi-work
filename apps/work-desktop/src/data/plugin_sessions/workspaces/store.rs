@@ -9,7 +9,7 @@ use std::{
 pub(super) struct Owner {
     pub root: PathBuf,
     pub directory: PathBuf,
-    _lock: fs::File,
+    _lock: crate::file_lock::FileLock,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -47,7 +47,7 @@ impl Owner {
             .read(true)
             .open(directory.join("registry.lock"))
             .map_err(|_| "无法打开工作树锁。")?;
-        lock.try_lock().map_err(|_| "工作树正在使用中。")?;
+        let lock = crate::file_lock::FileLock::acquire(lock).map_err(|_| "工作树正在使用中。")?;
         Ok(Self {
             root,
             directory,

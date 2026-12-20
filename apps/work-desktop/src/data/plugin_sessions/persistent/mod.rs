@@ -69,7 +69,7 @@ pub(crate) struct Access {
     pub capability: String,
 }
 impl Access {
-    fn grant(&self) -> Result<InspectorAdmission, String> {
+    pub(super) fn grant(&self) -> Result<InspectorAdmission, String> {
         work_host::plugins::Store::admit_inspector_call(
             self.revision,
             &self.plugin,
