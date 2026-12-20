@@ -3040,6 +3040,16 @@ impl Shell {
                         self.tr("从二维码图片连接", "Connect from a QR Image"),
                     )
                     .on_click(cx.listener(|shell, _, window, cx| shell.choose_node_qr(window, cx))),
+                )
+                .child(
+                    self.connection_method(
+                        "paste-node-invitation-from-settings",
+                        "link",
+                        self.tr("粘贴邀请链接", "Paste Invitation Link"),
+                    )
+                    .on_click(
+                        cx.listener(|shell, _, window, cx| shell.open_node_invitation(window, cx)),
+                    ),
                 );
         div()
             .flex()

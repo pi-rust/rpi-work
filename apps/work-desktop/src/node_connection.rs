@@ -413,6 +413,14 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn open_node_invitation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.node_connection_busy() {
+            return;
+        }
+        self.show_node_connection(None, window, cx);
+        self.paste_node_invitation(window, cx);
+    }
+
     fn paste_node_invitation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.node_connection_busy() {
             return;
@@ -429,7 +437,11 @@ impl Shell {
                 self.node_connection.target = Some((address, None));
                 self.node_connection.authorization = Some(code);
                 self.node_connection.notice = None;
-                self.node_connection.settings_focus.focus(window);
+                self.node_connection
+                    .dialog
+                    .as_ref()
+                    .map_or(&self.node_connection.settings_focus, |dialog| &dialog.focus)
+                    .focus(window);
             }
             Err(error) => self.node_connection.notice = Some(error),
         }

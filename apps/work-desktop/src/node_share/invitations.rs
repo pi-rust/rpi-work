@@ -378,8 +378,8 @@ impl Shell {
             .gap_2()
             .child(self.text(
                 self.tr(
-                    "用手机 WorkrPi 扫码或复制邀请链接。",
-                    "Scan in WorkrPi on your phone or copy the invitation link.",
+                    "手机可扫码，桌面可导入二维码图片或粘贴邀请链接。",
+                    "Scan with your phone, or import the QR image or paste the link on Desktop.",
                 ),
                 13.0,
                 palette.text,

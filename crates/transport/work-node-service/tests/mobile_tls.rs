@@ -1055,8 +1055,15 @@ async fn desktop_redeems_a_shared_invitation_through_the_bridge() {
     config.allowed_hosts.push(authority.to_string());
     let identity = MobileTlsIdentity::load_or_create(&data).unwrap();
     let pin = identity.certificate_sha256().to_owned();
+    let project = owner
+        .create_project("invited desktop", None, false)
+        .await
+        .unwrap();
+    let session = legacy_fixture::seed_legacy(&data, &project.id, "desktop-invitation");
+    owner.open_session(&session).await.unwrap();
     let sharing = work_node_service::SharingControl::new(true);
-    let mobile = HttpServer::start_mobile_tls(owner, config, None, sharing, identity).unwrap();
+    let mobile =
+        HttpServer::start_mobile_tls(owner.clone(), config, None, sharing, identity).unwrap();
     mobile.set_device_registry(DeviceRegistry::open(&data).unwrap());
 
     let broker = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1132,7 +1139,29 @@ async fn desktop_redeems_a_shared_invitation_through_the_bridge() {
     let (proxy, token) = stable.proxy();
     let client = client.with_node_proxy(proxy, token.to_owned()).unwrap();
     assert!(client.auth().await.unwrap().authenticated);
-    assert!(client.projects().await.is_ok());
+    assert_eq!(client.projects().await.unwrap(), vec![project]);
+    let mut events = timeout(Duration::from_secs(4), client.subscribe(&session, 0))
+        .await
+        .unwrap()
+        .unwrap();
+    let response = owner
+        .command::<Value>(
+            &session,
+            json!({"type":"prompt","message":"desktop-invitation"}),
+        )
+        .await
+        .unwrap();
+    assert!(response.success);
+    timeout(Duration::from_secs(5), async {
+        while let Some(event) = events.next().await {
+            if event.unwrap().event_type == "agent_settled" {
+                return;
+            }
+        }
+        panic!("expected realtime settlement over the stable invitation route");
+    })
+    .await
+    .unwrap();
     assert!(
         client
             .redeem_device_invitation(ticket, public_key)

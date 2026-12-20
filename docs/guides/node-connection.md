@@ -6,7 +6,7 @@ A node owns its projects, sessions and history. Clients on the same node see the
 
 ## Desktop connections
 
-Run `task desktop` for the local workspace or `task desktop -- --connect HTTP(S)_ORIGIN` with `RPI_WORK_PASSWORD` for a running node. Install `rpi-node` when prompted. Nearby, manual, recent, QR and command-line connections all require it. Client-side sharing may stay off. Only verified LAN announcements appear nearby. Successful addresses enter local recents. Choose the node when adding a project. Resolve unsaved edits before removing a node. Remote tasks continue.
+Run `task desktop` for the local workspace or `task desktop -- --connect HTTP(S)_ORIGIN` with `RPI_WORK_PASSWORD` for a running node. Install `rpi-node` when prompted. Nearby, manual, recent, ordinary authorization QR and command-line connections require it. Client-side sharing may stay off. Only verified LAN announcements appear nearby. Successful addresses enter local recents. Choose the node when adding a project. Resolve unsaved edits before removing a node. Remote tasks continue.
 
 ## Connect a computer or phone
 
@@ -28,9 +28,15 @@ Get an authorization QR code directly from the target computer or through a trus
 
 ## One-time QR authorization
 
-Use the phone camera or photo picker. On macOS, Windows or Linux import the QR image under Connect to Another Computer. Confirm the address. Clients check the TLS fingerprint and node identity before exchanging the ticket. Click **Generate New Code** for another device or after expiry. Desktop image import requires direct access to the computer. A plain address QR only fills the address.
+Use the phone camera or photo picker. On macOS, Windows or Linux import the QR image under Connect to Another Computer. Confirm the address. Clients check the TLS fingerprint and node identity before exchanging the ticket. Click **Generate New Code** for another device or after expiry. Ordinary authorization codes require a reachable node address. A plain address QR only fills the address.
 
 Desktop authorization lasts for this node window. After closing it, scan again or use the normal collaboration address and password. [Mobile](../../apps/work-mobile/README.md) can reopen cached sessions and resync. HTTPS defaults to `13033`. Set `RPI_WORK_APP_TLS_PUBLIC_URL` to a reachable HTTPS origin for forwarding or multiple interfaces. [HTTP settings](desktop-http.md)
+
+## Desktop invitations across networks
+
+Enable collaboration and **Allow Remote Pairing and Reconnection** on the host. With the pairing service available, create an invitation under **Show QR Code → Share Invitations**. On the other computer, open **Settings → Collaboration → Connect to Another Computer** and choose **Paste Invitation Link** or import the invitation QR image. Check the node and choose **Authorize and Open**. The receiving desktop can use an invitation without installing `rpi-node`.
+
+The desktop tries the node’s HTTPS address first and uses the invitation’s WSS bridge if the direct dial fails. It verifies the node’s certificate fingerprint and identity on either path. The desktop keeps this authorization for the current node window. After closing it, use a fresh invitation to reconnect.
 
 ## Shared password and two-factor authentication
 
