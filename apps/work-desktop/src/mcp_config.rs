@@ -65,6 +65,7 @@ pub(super) enum Exposure {
     Fixed,
     Direct,
     Deferred,
+    CodeMode,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -81,6 +82,7 @@ impl Discovery {
         let exposure = match server["exposure"].as_str() {
             Some("direct") => Exposure::Direct,
             Some("deferred") => Exposure::Deferred,
+            Some("codemode") => Exposure::CodeMode,
             _ => Exposure::Fixed,
         };
         Self {
@@ -93,11 +95,17 @@ impl Discovery {
         if Self::read(Some(server)) == self {
             return;
         }
-        server["exposure"] = json!(match self.exposure {
-            Exposure::Fixed => "codemode",
-            Exposure::Direct => "direct",
-            Exposure::Deferred => "deferred",
-        });
+        match self.exposure {
+            Exposure::Fixed => {
+                // Omission works on old MCP clients too. Never encode fixed as codemode.
+                if let Some(map) = server.as_object_mut() {
+                    map.remove("exposure");
+                }
+            }
+            Exposure::CodeMode => server["exposure"] = json!("codemode"),
+            Exposure::Direct => server["exposure"] = json!("direct"),
+            Exposure::Deferred => server["exposure"] = json!("deferred"),
+        }
         server["autoDiscover"] = json!(self.automatic && self.exposure != Exposure::Fixed);
     }
 }
@@ -202,6 +210,22 @@ pub(super) fn http_url(server: &Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_mode_never_enrolls_a_server_in_code_execution() {
+        let mut server = json!({"url":"https://example.org/mcp"});
+        assert_eq!(Discovery::read(Some(&server)), Discovery::default());
+        let code = Discovery {
+            exposure: Exposure::CodeMode,
+            automatic: true,
+        };
+        code.apply(&mut server);
+        assert_eq!(server["exposure"], "codemode");
+        assert_eq!(Discovery::read(Some(&server)), code);
+        Discovery::default().apply(&mut server);
+        assert!(server.get("exposure").is_none());
+        assert_eq!(server["autoDiscover"], false);
+    }
 
     #[test]
     fn discovery_requires_opt_in_and_preserves_unrelated_settings() {

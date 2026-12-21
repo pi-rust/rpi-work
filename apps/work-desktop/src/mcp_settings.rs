@@ -383,6 +383,7 @@ impl Shell {
                     let discovery = Discovery::read(Some(server));
                     label.push_str(match discovery.exposure {
                         Exposure::Fixed => "",
+                        Exposure::CodeMode => " · CodeMode",
                         Exposure::Direct => self.tr(" · 直接暴露", " · Direct"),
                         Exposure::Deferred => self.tr(" · 按需搜索", " · Deferred"),
                     });
@@ -456,6 +457,7 @@ impl Shell {
                 "mcp-deferred",
                 self.tr("按需搜索", "Deferred"),
             ),
+            (Exposure::CodeMode, "mcp-codemode", "CodeMode"),
         ] {
             options = options.child(
                 self.setting_choice(key, label, selected.exposure == mode)
@@ -480,6 +482,12 @@ impl Shell {
                 self.palette.text,
             ))
             .child(options);
+        if selected.exposure == Exposure::CodeMode {
+            fields = fields.child(self.text(self.tr(
+                "需启用配套的 rpi-codemode 扩展。动态工具通过代码调用，固定入口仍按工具策略授权。",
+                "Enable the matching rpi-codemode extension. Code can call the live tools. The fixed dispatcher still follows tool policy.",
+            ),12.,self.palette.muted));
+        }
         if selected.exposure != Exposure::Fixed {
             let toggle = if selected.automatic {
                 self.tr(
