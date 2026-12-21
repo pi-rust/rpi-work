@@ -147,7 +147,7 @@ void main() {
   });
 
   testWidgets(
-    'reading layout shows only supplied times and folds independently',
+    'reading layout shows only supplied times and keeps long replies complete',
     (t) async {
       await showContent(
         t,
@@ -179,12 +179,14 @@ void main() {
       expect(find.byIcon(Icons.star_outline), findsOneWidget);
       expect(find.byIcon(Icons.terminal), findsNWidgets(2));
       expect(find.text('You'), findsOneWidget);
-      await t.tap(find.text('Collapse reply').first);
-      await t.pumpAndSettle();
-      expect(find.byType(MarkdownBody), findsOneWidget);
-      await t.tap(find.text('Expand reply'));
-      await t.pumpAndSettle();
-      expect(find.byType(MarkdownBody), findsNWidgets(2));
+      expect(find.text('Collapse reply'), findsNothing);
+      expect(find.text('Expand reply'), findsNothing);
+      expect(
+        t
+            .widgetList<MarkdownBody>(find.byType(MarkdownBody))
+            .map((body) => body.data),
+        ['a' * 1200, 'b' * 1200],
+      );
     },
   );
 

@@ -226,55 +226,6 @@ IconData? _avatar(String value) => switch (value) {
   _ => null,
 };
 
-class _FoldableReply extends StatefulWidget {
-  const _FoldableReply({
-    super.key,
-    required this.onExpansionChanged,
-    required this.message,
-    required this.text,
-    required this.child,
-  });
-  final ChatMessage message;
-  final String text;
-  final void Function(BuildContext, bool)? onExpansionChanged;
-  final Widget child;
-  @override
-  State<_FoldableReply> createState() => _FoldableReplyState();
-}
-
-class _FoldableReplyState extends State<_FoldableReply> {
-  bool collapsed = false;
-  @override
-  Widget build(BuildContext context) {
-    if (!widget.message._complete ||
-        (widget.text.length < 1200 &&
-            '\n'.allMatches(widget.text).length < 24)) {
-      return widget.child;
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        TextButton.icon(
-          onPressed: () {
-            widget.onExpansionChanged?.call(context, collapsed);
-            setState(() => collapsed = !collapsed);
-          },
-          icon: WorkDisclosureChevron(expanded: !collapsed),
-          label: Text(
-            collapsed
-                ? context.tr('展开回复', 'Expand reply')
-                : context.tr('折叠回复', 'Collapse reply'),
-          ),
-        ),
-        if (collapsed)
-          Text(widget.text, maxLines: 3, overflow: TextOverflow.ellipsis)
-        else
-          widget.child,
-      ],
-    );
-  }
-}
-
 // Flutter can recreate equal localized themes while building a long list.
 // Reuse only the last matching style without keeping a theme alive.
 // No message content, callbacks or build contexts are shared across tiles.

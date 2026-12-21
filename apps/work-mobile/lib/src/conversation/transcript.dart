@@ -1552,34 +1552,28 @@ class ChatMessageTile extends StatelessWidget {
               children: [
                 ?thinking,
                 if (showMetadata) metadata,
-                _FoldableReply(
-                  key: message._complete ? ObjectKey(message) : null,
-                  onExpansionChanged: onToolExpansionChanged,
-                  message: message,
-                  text: text,
-                  child:
-                      // Keep text selectable without competing with code and table swipes.
-                      actions.region(
-                        context,
-                        SelectionArea(
-                          contextMenuBuilder: actions.items.isEmpty
-                              ? workReadOnlyMenu
-                              : (context, region) => actions.selectionMenu(
-                                  context,
-                                  region.contextMenuAnchors,
-                                  region.contextMenuButtonItems,
-                                  region.hideToolbar,
-                                ),
-                          child: _ReplyMarkdown(
-                            text: text,
-                            styleSheet: styles.markdown,
-                            preferences: preferences,
-                            openProjectLink: openProjectLink,
-                            loadProjectImage: loadProjectImage,
-                            allowLanImages: message.role == 'assistant',
+                // Keep text selectable without competing with code and table swipes.
+                actions.region(
+                  context,
+                  SelectionArea(
+                    key: message._complete ? ObjectKey(message) : null,
+                    contextMenuBuilder: actions.items.isEmpty
+                        ? workReadOnlyMenu
+                        : (context, region) => actions.selectionMenu(
+                            context,
+                            region.contextMenuAnchors,
+                            region.contextMenuButtonItems,
+                            region.hideToolbar,
                           ),
-                        ),
-                      ),
+                    child: _ReplyMarkdown(
+                      text: text,
+                      styleSheet: styles.markdown,
+                      preferences: preferences,
+                      openProjectLink: openProjectLink,
+                      loadProjectImage: loadProjectImage,
+                      allowLanImages: message.role == 'assistant',
+                    ),
+                  ),
                 ),
                 ?error,
                 if (message._complete) shortcuts,

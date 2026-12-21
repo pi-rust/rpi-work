@@ -1379,7 +1379,9 @@ void main() {
     });
   }
 
-  testWidgets('reveal a folded long reply from its heading', (t) async {
+  testWidgets('long replies show their ending without a fold control', (
+    t,
+  ) async {
     _display(t, const Size(390, 780), scale: 1);
     final node = _Node()
       ..frame = _snapshot(
@@ -1391,38 +1393,9 @@ void main() {
       );
     await _open(t, node);
     await t.pumpAndSettle();
-    final title = find.text('折叠回复');
-    await t.dragUntilVisible(
-      title.hitTestable(),
-      find.byType(ListView),
-      const Offset(0, 240),
-    );
-    await t.pumpAndSettle();
-    await t.tap(title);
-    await t.pumpAndSettle();
-    final folded = find.widgetWithText(TextButton, '展开回复');
-    expect(folded.hitTestable(), findsOneWidget);
-    expect(
-      find.descendant(
-        of: folded,
-        matching: find.byIcon(LucideIcons300.chevronRight),
-      ),
-      findsOneWidget,
-    );
-    await t.tap(folded);
-    await t.pumpAndSettle();
-    expect(title.hitTestable(), findsOneWidget);
-    expect(
-      find.descendant(
-        of: find.widgetWithText(TextButton, '折叠回复'),
-        matching: find.byIcon(LucideIcons300.chevronDown),
-      ),
-      findsOneWidget,
-    );
-    expect(
-      t.getBottomLeft(title).dy,
-      lessThan(t.getTopLeft(find.byType(ListView)).dy + 80),
-    );
+    expect(find.text('end', findRichText: true), findsOneWidget);
+    expect(find.text('折叠回复'), findsNothing);
+    expect(find.text('展开回复'), findsNothing);
   });
 
   testWidgets('reveal a long tool result in centered history', (t) async {
