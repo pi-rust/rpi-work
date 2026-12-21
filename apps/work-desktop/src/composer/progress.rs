@@ -55,7 +55,6 @@ impl Shell {
                                 dot.opacity(0.55 + 0.45 * angle.cos())
                             },
                         )
-                        .settle_at(phase_offset)
                         .into_any_element()
                     } else {
                         dot.into_any_element()
@@ -128,14 +127,11 @@ impl Shell {
                 self.navigation_tooltip(
                     badge
                         .child(icon(tool_glyph(name), 14.0, palette.muted))
-                        .child(
-                            self.status_spinner(
-                                "composer-tool-spinner",
-                                Duration::from_millis(800),
-                                icon("spinner", 12.0, palette.info),
-                            )
-                            .settle_at(0.0),
-                        ),
+                        .child(self.status_spinner(
+                            "composer-tool-spinner",
+                            Duration::from_millis(800),
+                            icon("spinner", 12.0, palette.info),
+                        )),
                     format!("{name} · {state}"),
                 ),
             );

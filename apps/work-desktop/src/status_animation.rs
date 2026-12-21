@@ -30,16 +30,10 @@ fn interval(active: bool, streaming: bool) -> Duration {
     }
 }
 
-// A conversation status can stay visible for minutes. Two cycles acknowledge
-// its appearance, then the steady mark can ride on ordinary content paints.
-fn animation_phase(elapsed: Duration, period: Duration, steady: Option<f32>) -> (f32, bool) {
-    if let Some(phase) = steady.filter(|_| elapsed >= period * 2) {
-        return (phase, false);
-    }
-    (
-        (elapsed.as_secs_f64() / period.as_secs_f64()).fract() as f32,
-        true,
-    )
+// Only visible indicators request another frame. Their lifetime follows the
+// operation, even when no stream events arrive for several minutes.
+fn animation_phase(elapsed: Duration, period: Duration) -> f32 {
+    (elapsed.as_secs_f64() / period.as_secs_f64()).fract() as f32
 }
 
 impl Clock {
@@ -114,8 +108,6 @@ impl Shell {
             clock: self.status_clock.clone(),
             transcript: self.transcript.view.entity_id(),
             period,
-            steady: None,
-            animating: false,
             render: Some(Box::new(move |phase| render(phase).into_any_element())),
         }
     }
@@ -126,16 +118,7 @@ pub(super) struct Indicator {
     clock: Entity<Clock>,
     transcript: EntityId,
     period: Duration,
-    steady: Option<f32>,
-    animating: bool,
     render: Option<Box<dyn FnOnce(f32) -> AnyElement>>,
-}
-
-impl Indicator {
-    pub(super) fn settle_at(mut self, phase: f32) -> Self {
-        self.steady = Some(phase);
-        self
-    }
 }
 
 impl IntoElement for Indicator {
@@ -170,8 +153,7 @@ impl Element for Indicator {
             let start = start.unwrap_or(now);
             (start, start)
         });
-        let (phase, animating) = animation_phase(now - start, self.period, self.steady);
-        self.animating = animating;
+        let phase = animation_phase(now - start, self.period);
         let mut element = self.render.take().unwrap()(phase);
         (element.request_layout(window, cx), element)
     }
@@ -199,7 +181,7 @@ impl Element for Indicator {
         cx: &mut App,
     ) {
         element.paint(window, cx);
-        if self.animating && bounds.intersects(&window.content_mask().bounds) {
+        if bounds.intersects(&window.content_mask().bounds) {
             self.clock.update(cx, |clock, cx| {
                 clock.request(
                     (window.current_view() == self.transcript).then_some(self.transcript),
@@ -261,23 +243,16 @@ fn sidebar_ticks_leave_the_transcript_cached(cx: &mut gpui::TestAppContext) {
         assert_eq!(invalidations.get(), 0);
     }
 
-    executor.advance_clock(Duration::from_secs(2));
+    // A long-running session must continue animating even without new events.
+    executor.advance_clock(Duration::from_secs(30));
     cx.run_until_parked();
-    let settled_ticks = ticks.get();
-    for _ in 0..3 {
+    let active_ticks = ticks.get();
+    for expected in 1..=3 {
         executor.advance_clock(Duration::from_millis(105));
         cx.run_until_parked();
+        assert_eq!(ticks.get(), active_ticks + expected);
+        assert_eq!(invalidations.get(), 0);
     }
-    cx.update(|_, cx| {
-        let shell = view.read(cx);
-        assert!(shell.status_clock.read(cx).tick.is_none());
-        assert_eq!(
-            shell.snapshot.sessions[3].activity,
-            Some(SessionActivity::Running)
-        );
-    });
-    assert_eq!(ticks.get(), settled_ticks);
-    assert_eq!(invalidations.get(), 0);
 
     cx.update(|_, cx| {
         view.update(cx, |shell, cx| {
@@ -448,7 +423,7 @@ fn tool_ticks_reuse_the_transcript(cx: &mut gpui::TestAppContext) {
     cx.update(|_, cx| {
         let shell = shell.read(cx);
         assert!(shell.reply_progress().is_some());
-        assert!(shell.status_clock.read(cx).tick.is_none());
+        assert!(shell.status_clock.read(cx).tick.is_some());
     });
 }
 

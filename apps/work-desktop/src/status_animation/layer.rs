@@ -34,17 +34,13 @@ struct Slot {
 }
 
 impl Slot {
-    fn paint(&self, now: Instant, window: &mut Window, cx: &App) -> bool {
-        let (millis, steady) = match self.mark {
-            Mark::SessionSpinner => (900, 0.0),
-            Mark::ToolSpinner => (800, 0.0),
-            Mark::ProgressDot => (1500, 0.5),
+    fn paint(&self, now: Instant, window: &mut Window, cx: &App) {
+        let millis = match self.mark {
+            Mark::SessionSpinner => 900,
+            Mark::ToolSpinner => 800,
+            Mark::ProgressDot => 1500,
         };
-        let (phase, animating) = animation_phase(
-            now - self.start,
-            Duration::from_millis(millis),
-            Some(steady),
-        );
+        let phase = animation_phase(now - self.start, Duration::from_millis(millis));
         window.with_content_mask(Some(self.clip.clone()), |window| {
             if matches!(self.mark, Mark::ProgressDot) {
                 window.paint_quad(
@@ -60,7 +56,6 @@ impl Slot {
                 let _ = window.paint_svg(self.bounds, "spinner".into(), rotation, self.color, cx);
             }
         });
-        animating
     }
 }
 
@@ -119,13 +114,10 @@ impl Layer {
                 #[cfg(all(test, feature = "ui-tests"))]
                 layer.paints.set(layer.paints.get() + 1);
                 let now = cx.background_executor().now();
-                let mut animating = false;
                 for slot in slots.iter() {
-                    animating |= slot.paint(now, window, cx);
+                    slot.paint(now, window, cx);
                 }
-                if animating {
-                    clock.update(cx, |clock, cx| clock.request(None, window, cx));
-                }
+                clock.update(cx, |clock, cx| clock.request(None, window, cx));
             },
         )
         .absolute()

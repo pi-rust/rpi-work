@@ -255,14 +255,11 @@ impl Shell {
                 .debug_selector(|| "live-process".into())
                 .mb_1()
                 .max_w_full()
-                .child(
-                    self.status_spinner(
-                        "process-spinner",
-                        Duration::from_millis(800),
-                        icon("spinner", 13., self.palette.info),
-                    )
-                    .settle_at(0.),
-                )
+                .child(self.status_spinner(
+                    "process-spinner",
+                    Duration::from_millis(800),
+                    icon("spinner", 13., self.palette.info),
+                ))
                 .child(
                     self.text(label, 12., self.palette.muted)
                         .min_w_0()
