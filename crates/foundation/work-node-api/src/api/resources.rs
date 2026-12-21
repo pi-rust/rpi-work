@@ -410,3 +410,41 @@ pub struct AuthoringState {
 
 #[cfg(test)]
 mod tests;
+
+/// Private local desktop request. Grants apply only to the running native host.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LiveAccessRequest {
+    pub project: String,
+    pub session: String,
+    pub host_id: String,
+    pub change: Option<LiveAccessChange>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LiveAccessChange {
+    pub owner_id: u64,
+    pub expected_revision: u64,
+    pub names: Vec<String>,
+    pub allow: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveAccessState {
+    pub host_id: String,
+    pub session_id: String,
+    pub revision: u64,
+    pub requests: Vec<LiveAccessEntry>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveAccessEntry {
+    pub owner_id: u64,
+    pub extension_index: usize,
+    pub name: String,
+    pub allowed: bool,
+    pub registered: bool,
+}

@@ -41,7 +41,7 @@ class Provider(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def exercise(proc, live):
+def exercise(proc, live, catalog=False):
     output = Queue()
     events = []
 
@@ -53,7 +53,7 @@ def exercise(proc, live):
     threading.Thread(target=collect, daemon=True).start()
     ready = output.get(timeout=12)
     assert ready['type'] == 'ready'
-    if live:
+    if live and not catalog:
         assert ready.get('sessionToolsVersion') == 1
 
     def command(kind, *, success=True, **args):
@@ -80,11 +80,17 @@ def exercise(proc, live):
         deadline = time.monotonic() + 5
         while True:
             if live:
-                items = command('list_session_tools', names=[TOOL])['tools']
+                if catalog:
+                    items = [item for item in command('get_available_tools', includeMetadata=True,
+                             liveOnly=True, includeSchemas=True)['catalog'] if item['name'] == TOOL]
+                    if items:
+                        assert items[0]['active'] and items[0]['source'] == 'live'
+                else:
+                    items = command('list_session_tools', names=[TOOL])['tools']
                 if not items and limit is None:
                     return None
                 if items and items[0]['parameters']['properties']['text']['maxLength'] == limit:
-                    return items[0]['schemaId']
+                    return limit if catalog else items[0]['schemaId']
             else:
                 assert TOOL not in command('get_available_tools')['tools']
                 return None
@@ -96,18 +102,18 @@ def exercise(proc, live):
                        schemaId=version, arguments={'text': text}, success=success)
 
     first = schema(256)
-    if live:
+    if live and not catalog:
         assert invoke(first, 'Rust中文')['text'] == '6'
     command('prompt', message='first fixture request')
     second = schema(32)
-    if live:
+    if live and not catalog:
         assert first != second
         invoke(first, 'stale', False)
         assert invoke(second, 'x' * 33)['isError']
         assert invoke(second, 'ok')['text'] == '2'
     command('prompt', message='second fixture request')
     schema(None)
-    if live:
+    if live and not catalog:
         invoke(second, 'retired', False)
     command('prompt', message='third fixture request')
     command('compact')
@@ -122,6 +128,7 @@ def main():
         parser.add_argument(name, type=lambda s: Path(s).resolve(strict=True))
     parser.add_argument('--legacy', action='store_true')
     parser.add_argument('--restricted', action='store_true')
+    parser.add_argument('--catalog', action='store_true', help='verify via native tool metadata without the optional panel RPC')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Provider) as server:
         root = Path(tmp).resolve()
@@ -143,7 +150,7 @@ def main():
         with log.open('w') as trace, subprocess.Popen(command, cwd=root, env=env, text=True,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=trace) as proc:
             try:
-                result = exercise(proc, server.invoke)
+                result = exercise(proc, server.invoke, args.catalog)
             finally:
                 if proc.poll() is None:
                     proc.kill()

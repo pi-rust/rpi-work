@@ -640,6 +640,9 @@ async fn perform(
             let call: Control = typed_body(&body)?;
             Box::pin(w.plugin_control(&call.project, &call.session, call.request)).await?
         }
+        ("POST", ["local", "live-tool-access"]) if desktop => {
+            json!(w.live_tool_access(typed_body(&body)?).await?)
+        }
         ("POST", ["local", "session-tool"]) if desktop => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]

@@ -1,8 +1,8 @@
 //! A single live tool owned by one registration. Include only with a native SDK
-//! exposing register_tool_live and unregister_tool_live. No vtable casts.
+//! exposing register_tool_live, update_tool_live and unregister_tool_live.
 use rpi_plugin_sdk::{
-    register_tool_live, unregister_tool_live, LiveToolSchema, PluginApi, ToolCancelFn,
-    ToolDestroyFn, ToolExecuteFn, ToolPollFn, REGISTER_TOOL_LIVE_UNKNOWN_TOKEN,
+    register_tool_live, unregister_tool_live, update_tool_live, LiveToolSchema, PluginApi,
+    ToolCancelFn, ToolDestroyFn, ToolExecuteFn, ToolPollFn, REGISTER_TOOL_LIVE_UNKNOWN_TOKEN,
     REGISTER_TOOL_LIVE_UNSUPPORTED,
 };
 
@@ -34,10 +34,22 @@ impl LiveTool {
             callbacks,
         })
     }
-    /// Retire the old token before republishing. Failure leaves the tool absent
-    /// if retirement succeeded. No fallback to a stale implementation.
+    /// Replace the same name in one operation. Keep the last receipt if the
+    /// host rejects the update or lacks its optional ABI slot.
     pub fn publish(&mut self, schema: LiveToolSchema<'_>) -> Result<(), i32> {
-        self.withdraw()?;
+        if let Some(previous) = self.token {
+            let next = update_tool_live(&self.api, previous, schema);
+            if next > 0 {
+                self.token = Some(next);
+                return Ok(());
+            }
+            if next != REGISTER_TOOL_LIVE_UNKNOWN_TOKEN {
+                return Err(next);
+            }
+            // A host revocation invalidates the old receipt. A fresh publication
+            // goes through the current grant policy, including any new denial.
+            self.token = None;
+        }
         let c = self.callbacks;
         let token = register_tool_live(&self.api, schema, c.execute, c.poll, c.cancel, c.destroy);
         if token <= 0 {

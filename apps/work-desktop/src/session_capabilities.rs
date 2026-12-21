@@ -2,6 +2,7 @@
 use super::*;
 use crate::shell::mcp_config;
 use serde_json::Value;
+use work_core::api::{LiveAccessChange, LiveAccessEntry, LiveAccessRequest, LiveAccessState};
 
 #[derive(Default)]
 pub(super) struct Overview {
@@ -13,6 +14,9 @@ pub(super) struct Overview {
     model: Option<String>,
     active_tools: Option<Vec<Value>>,
     mcp: Option<usize>,
+    access: Option<LiveAccessState>,
+    confirm_access: Option<LiveAccessEntry>,
+    access_failed: bool,
 }
 
 impl Overview {
@@ -130,6 +134,7 @@ impl Shell {
             return;
         };
         form.capabilities.visible = visible;
+        form.capabilities.confirm_access = None;
         form.capabilities.confirming = false;
         self.resource_settings
             .scroll
@@ -163,6 +168,21 @@ impl Shell {
                 || (s.readiness == NativeReadiness::Legacy
                     && online_session.as_ref() == Some(&form.session))
         });
+        let access = live_state(form).and_then(|state| {
+            let host_id = state.generation.clone()?;
+            (node.is_local()
+                && state.readiness == NativeReadiness::Verified
+                && state.actual.as_ref()?["liveToolReview"] == true)
+                .then(|| {
+                    node.live_tool_access(LiveAccessRequest {
+                        project: form.target.project.clone(),
+                        session: form.session.clone(),
+                        host_id,
+                        change: None,
+                    })
+                })
+        });
+        let cancel_access = access.as_ref().map(|read| AbortRead(read.abort_handle()));
         let model = live.then(|| node.read_runtime_state(form.session.clone(), true, false));
         let cancel_model = model.as_ref().map(|read| AbortRead(read.abort_handle()));
         form.capabilities.mcp = node
@@ -173,7 +193,12 @@ impl Shell {
             })
             .flatten();
         form.capabilities.read = Some(cx.spawn(async move |this, cx| {
-            let _cancel = (cancel, cancel_model);
+            let _cancel = (cancel, cancel_model, cancel_access);
+            let requested = access.is_some();
+            let access = match access {
+                Some(read) => read.await.ok().and_then(Result::ok),
+                None => None,
+            };
             let defaults = defaults.await.ok().and_then(Result::ok);
             let runtime = match model {
                 Some(read) => read.await.ok().and_then(Result::ok),
@@ -191,6 +216,9 @@ impl Shell {
                 }
                 form.capabilities.read = None;
                 form.capabilities.defaults = defaults;
+                form.capabilities.access = access.filter(|snapshot| access_matches(form, snapshot));
+                form.capabilities.access_failed = requested && form.capabilities.access.is_none();
+                form.capabilities.confirm_access = None;
                 // Older get_state responses may omit activeTools; the typed fallback
                 // cannot distinguish an absent list from an explicitly empty one.
                 form.capabilities.active_tools = runtime
@@ -544,6 +572,7 @@ impl Shell {
                 },
             ))
             .child(card)
+            .child(self.live_access_controls(form, cx))
             .when(dirty, |b| {
                 b.child(self.text(
                     self.tr(
@@ -643,6 +672,225 @@ impl Shell {
         .when_some(blocked, |body, reason| {
             body.child(self.text(reason, 12., palette.muted))
         })
+    }
+}
+
+fn access_matches(form: &Form, access: &LiveAccessState) -> bool {
+    form.session == access.session_id
+        && live_state(form).is_some_and(|state| {
+            state.readiness == NativeReadiness::Verified
+                && state.generation.as_deref() == Some(access.host_id.as_str())
+        })
+}
+
+fn extension_path<'a>(
+    state: &'a NativeSessionResources,
+    entry: &LiveAccessEntry,
+) -> Option<&'a str> {
+    state.actual.as_ref()?["loadedExtensions"].get(entry.extension_index)?["path"].as_str()
+}
+
+impl Shell {
+    fn live_access_controls(&self, form: &Form, cx: &mut Context<Self>) -> Div {
+        let view = &form.capabilities;
+        let mut body = div().flex().flex_col().gap_1();
+        if view.access_failed {
+            return body
+                .child(
+                    self.configuration_button(
+                        "retry-read-live-access",
+                        self.tr("重新核对", "Refresh access"),
+                    )
+                    .on_click(cx.listener(|shell, _, _, cx| shell.read_resource_configuration(cx))),
+                )
+                .child(self.text(
+                    self.tr(
+                        "动态工具授权状态未知，请刷新会话资源。",
+                        "Tool access unavailable. Refresh session resources.",
+                    ),
+                    12.,
+                    self.palette.danger,
+                ));
+        }
+        let Some(access) = view.access.as_ref().filter(|s| access_matches(form, s)) else {
+            return body;
+        };
+        let Some(state) = live_state(form) else {
+            return body;
+        };
+        let refresh = self
+            .configuration_button(
+                "refresh-live-access",
+                self.tr("刷新申请", "Refresh requests"),
+            )
+            .on_click(cx.listener(|shell, _, _, cx| shell.read_resource_configuration(cx)));
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(self.text(
+                    self.tr("动态工具授权", "Live tool access"),
+                    13.,
+                    self.palette.text,
+                ))
+                .child(refresh),
+        );
+        if access.requests.is_empty() {
+            return body.child(self.text(
+                self.tr(
+                    "暂无申请。发现工具后可刷新此列表。",
+                    "No requests yet. Refresh after discovering tools.",
+                ),
+                12.,
+                self.palette.muted,
+            ));
+        }
+        let hint = self.tr(
+            "授权仅对当前宿主有效。允许后，请让扩展重新发现工具。撤销会阻止新调用，已开始的调用可能完成。",
+            "Access lasts until the host exits. Rediscover tools after allowing them. Revocation blocks new calls. In-flight calls may finish.",
+        );
+        body = body.child(self.text(hint, 12., self.palette.muted));
+        for (i, entry) in access.requests.iter().enumerate() {
+            let Some(path) = extension_path(state, entry) else {
+                continue;
+            };
+            let confirming = view.confirm_access.as_ref() == Some(entry);
+            let label = match (entry.allowed, confirming) {
+                (true, true) => self.tr("确认撤销", "Confirm revocation"),
+                (true, false) => self.tr("撤销", "Revoke"),
+                (false, true) => self.tr("确认允许", "Confirm access"),
+                (false, false) => self.tr("允许", "Allow"),
+            };
+            if confirming && !entry.allowed {
+                body = body.child(self.text(self.tr(
+                    "授权范围是此扩展下的这个工具名。扩展可更新参数和描述。固定工具权限保持不变。",
+                    "This extension may update this tool’s parameters and description. Fixed tools keep their existing permissions.",
+                ),12.,self.palette.muted));
+            }
+            let key = form.key();
+            let host = access.host_id.clone();
+            let revision = access.revision;
+            let selected = entry.clone();
+            let button = self
+                .configuration_button(("live-access", i), label)
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    shell.change_live_access(&key, &host, revision, &selected, confirming, cx)
+                }));
+            let status = if entry.registered {
+                self.tr("已注册", "Registered")
+            } else if entry.allowed {
+                self.tr("待重新发现", "Awaiting discovery")
+            } else {
+                self.tr("未授权", "Not allowed")
+            };
+            let mut row = div().flex().gap_1().items_center().child(
+                self.text(format!("{} · {status}", entry.name), 13., self.palette.text)
+                    .flex_1()
+                    .min_w_0(),
+            );
+            if confirming {
+                row = row.child(
+                    self.configuration_button(("cancel-live-access", i), self.tr("取消", "Cancel"))
+                        .on_click(cx.listener(|shell, _, _, cx| {
+                            if let Some(Editor::Session(f)) = &mut shell.resource_settings.editor {
+                                f.capabilities.confirm_access = None;
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            body = body.child(row.child(button)).child(self.text(
+                path.to_owned(),
+                11.,
+                self.palette.muted,
+            ));
+        }
+        body
+    }
+
+    fn change_live_access(
+        &mut self,
+        key: &(String, String),
+        host: &str,
+        revision: u64,
+        entry: &LiveAccessEntry,
+        confirming: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.navigation_node_key() != key.0 {
+            return;
+        }
+        let (Some(node), Some(Editor::Session(form))) =
+            (&self.node, &mut self.resource_settings.editor)
+        else {
+            return;
+        };
+        if !node.is_local()
+            || form.key() != *key
+            || !form.capabilities.visible
+            || form.pending.is_some()
+            || form.capabilities.read.is_some()
+        {
+            return;
+        }
+        let Some(access) = form
+            .capabilities
+            .access
+            .as_ref()
+            .filter(|s| access_matches(form, s))
+        else {
+            return;
+        };
+        if access.host_id != host || access.revision != revision || !access.requests.contains(entry)
+        {
+            return;
+        }
+        if !confirming {
+            form.capabilities.confirm_access = Some(entry.clone());
+            cx.notify();
+            return;
+        }
+        if form.capabilities.confirm_access.as_ref() != Some(entry) {
+            return;
+        }
+        let write = node.live_tool_access(LiveAccessRequest {
+            project: form.target.project.clone(),
+            session: form.session.clone(),
+            host_id: host.to_owned(),
+            change: Some(LiveAccessChange {
+                owner_id: entry.owner_id,
+                expected_revision: revision,
+                names: vec![entry.name.clone()],
+                allow: !entry.allowed,
+            }),
+        });
+        let key = key.clone();
+        let focus = form.back.clone();
+        form.capabilities.confirm_access = None;
+        form.pending = Some(cx.spawn(async move |this, cx| {
+            let result = write.await.ok().and_then(Result::ok);
+            let _ = this.update(cx, |shell, cx| {
+                if shell.navigation_node_key() != key.0 {
+                    return;
+                }
+                let Some(Editor::Session(f)) = &mut shell.resource_settings.editor else {
+                    return;
+                };
+                if f.key() != key || f.back != focus {
+                    return;
+                }
+                f.pending = None;
+                if result.as_ref().is_some_and(|s| access_matches(f, s)) {
+                    shell.read_resource_configuration(cx);
+                } else {
+                    f.capabilities.access = None;
+                    f.capabilities.access_failed = true;
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 }
 

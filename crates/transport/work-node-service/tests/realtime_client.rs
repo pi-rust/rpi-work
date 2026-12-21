@@ -403,6 +403,7 @@ async fn check_desktop_history_access(
         "saved-conversations/preview",
         "close-agent",
         "session-tool",
+        "live-tool-access",
         "session-control",
         "model-stream",
     ] {
@@ -698,6 +699,9 @@ async fn restricted_session_with_native_ipc() {
         .create_project_directory("local", root.join("project"), false)
         .await
         .unwrap();
+    if let Some(source) = std::env::var_os("LIVE_ACCESS_FIXTURE") {
+        verify_live_access_ipc(&client, &p.id, &root, source).await;
+    }
     for tools in [&["read"][..], &[], &["read", "edit", "write"]] {
         let id = client
             .create_restricted_session(&p.id, tools)
@@ -722,6 +726,17 @@ async fn restricted_session_with_native_ipc() {
         let resources = client.native_session_resources(&id).await.unwrap();
         assert_eq!(resources.executable, Some(true));
         let actual = resources.actual.unwrap();
+        assert!(
+            client
+                .live_tool_access(work_core::api::LiveAccessRequest {
+                    project: p.id.clone(),
+                    session: id.clone(),
+                    host_id: resources.generation.unwrap(),
+                    change: None,
+                })
+                .await
+                .is_err()
+        );
         let names = actual["modelEffectiveTools"].as_array().unwrap();
         assert_eq!(names.len(), tools.len());
         assert!(tools.iter().all(|t| names.iter().any(|v| v == *t)));
@@ -1041,4 +1056,109 @@ fn plugin_controller(f: &Fixture) -> (HttpServer, work_client::WorkspaceClient) 
         WorkClient::local_control(&format!("http://{}/", private.address()), &capability).unwrap(),
     );
     (private, desktop)
+}
+
+#[cfg(unix)]
+async fn verify_live_access_ipc(
+    client: &work_client::WorkspaceClient,
+    project: &str,
+    root: &std::path::Path,
+    source: std::ffi::OsString,
+) {
+    use work_core::api::{
+        LiveAccessChange, LiveAccessRequest, NativeCreate, NativeKind, NativeManagement,
+        NativeReadiness, NativeScope, NativeSelection,
+    };
+    let plugin = root
+        .join("project")
+        .join("counter")
+        .with_extension(std::env::consts::DLL_EXTENSION);
+    std::fs::copy(source, &plugin).unwrap();
+    // Provision the shipped project package before selecting a separate extension.
+    let base = client
+        .native_create(
+            project,
+            NativeCreate {
+                developer: false,
+                selection: None,
+            },
+        )
+        .await
+        .unwrap();
+    client.close_idle_session(&base).await.unwrap();
+    client
+        .native_manage(
+            project,
+            NativeManagement::Install {
+                scope: NativeScope::Project,
+                kind: NativeKind::Extension,
+                name: "counter".into(),
+                source: plugin.display().to_string(),
+                version: None,
+                trusted: true,
+            },
+        )
+        .await
+        .unwrap();
+    let catalog = client.native_catalog(project).await.unwrap();
+    let reference = |name: &str| {
+        catalog
+            .resources
+            .iter()
+            .find(|r| r.scope == NativeScope::Project && r.name == name)
+            .unwrap()
+            .reference
+            .clone()
+    };
+    let target = NativeSelection {
+        main_package: reference("rpi-work-base"),
+        extensions: vec![reference("counter")],
+        ..NativeSelection::empty()
+    };
+    let session = client
+        .native_create(
+            project,
+            NativeCreate {
+                developer: false,
+                selection: Some(target),
+            },
+        )
+        .await
+        .unwrap();
+    let observed = client.native_session_resources(&session).await.unwrap();
+    assert_eq!(observed.readiness, NativeReadiness::Verified);
+    let request = LiveAccessRequest {
+        project: project.into(),
+        session: session.clone(),
+        host_id: observed.generation.unwrap(),
+        change: None,
+    };
+    let access = client.live_tool_access(request.clone()).await.unwrap();
+    assert_eq!(access.requests.len(), 1);
+    let entry = &access.requests[0];
+    assert_eq!(entry.name, "work_text_count");
+    assert!(!entry.allowed && !entry.registered);
+    let mut grant = request.clone();
+    grant.change = Some(LiveAccessChange {
+        owner_id: entry.owner_id,
+        expected_revision: access.revision,
+        names: vec![entry.name.clone()],
+        allow: true,
+    });
+    let mut stale = grant.clone();
+    stale.host_id = "wrong-generation".into();
+    assert!(client.live_tool_access(stale).await.is_err());
+    let granted = client.live_tool_access(grant.clone()).await.unwrap();
+    assert!(granted.requests[0].allowed);
+    assert!(client.live_tool_access(grant.clone()).await.is_err());
+    let change = grant.change.as_mut().unwrap();
+    change.expected_revision = granted.revision;
+    change.allow = false;
+    assert!(!client.live_tool_access(grant).await.unwrap().requests[0].allowed);
+    client.close_idle_session(&session).await.unwrap();
+    assert!(client.live_tool_access(request).await.is_err());
+    assert_eq!(
+        client.get_session(&session).await.unwrap().status,
+        "offline"
+    );
 }

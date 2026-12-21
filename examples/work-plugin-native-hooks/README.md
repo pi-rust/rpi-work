@@ -1,6 +1,6 @@
 # Rust 原生插件和动态工具
 
-这里有两个独立的 Rust 动态库。常规示例使用已发布的 `rpi-plugin-sdk 0.31.0` 构建。动态工具示例需要带 `register_tool_live` 和 `unregister_tool_live` 的配套 SDK 和原生运行时。已在 pi-rust 集成提交 `c95d25aae` 上验证。公开版 rpi 1.4.0 缺少这两个槽位，加载时会跳过动态工具示例，常规钩子仍能工作。
+这里有两个独立的 Rust 动态库。常规示例使用已发布的 `rpi-plugin-sdk 0.31.0` 构建。动态工具示例需要带 `register_tool_live`、`update_tool_live` 和 `unregister_tool_live` 的配套 SDK 和原生运行时。公开版 rpi 1.4.0 缺少这些槽位，加载时会跳过动态工具示例，常规钩子仍能工作。
 
 通过目标会话的原生扩展资源加载用户信任的构建。动态库具有所在进程的系统权限。安装面板或为后台脚本授权不会自动加载原生库。下列测试仅在临时目录内用 `--extension` 加载示例。
 
@@ -30,9 +30,9 @@ python3 tests/e2e/plugin-native-hooks.py "$rpi" "$hooks"
 
 ## 运行中注册和撤销工具
 
-支持范围见[原生工具动态注册需求与 Pi 能力对照](../../docs/architecture/rpi-live-tool-registration.md)。上游当前方案封闭精确资源会话的动态工具表，示例使用允许动态注册的普通 RPC 会话。
+支持范围见[原生工具动态注册需求与 Pi 能力对照](../../docs/architecture/rpi-live-tool-registration.md)。普通 RPC 会话可直接验证更新。支持审核的精确资源会话默认拒绝动态工具，首次申请后需用户确认授权，随后插件才可再次发布。
 
-[动态工具示例](src/live.rs) 使用 [LiveTool](../../crates/foundation/work-plugin-api/sdk/native_live.rs)。每个实例持有自己的原生注册令牌和 `execute`、`poll`、`cancel`、`destroy` 回调，工具调用使用独立的 `ToolHandles`。`publish` 首次注册工具，再次调用时先撤销旧令牌再重新注册。更新有短暂空档，重新注册失败时旧工具不会自动恢复。`withdraw` 可以重复调用。宿主已经受理的调用仍需单独取消。会话清理时由运行时封闭该实例的工具表。
+[动态工具示例](src/live.rs) 使用 [LiveTool](../../crates/foundation/work-plugin-api/sdk/native_live.rs)。每个实例持有自己的原生注册令牌和 `execute`、`poll`、`cancel`、`destroy` 回调，工具调用使用独立的 `ToolHandles`。`publish` 首次注册工具，再次调用时通过 `update_tool_live` 原子更新。更新失败时保留原绑定。若宿主已撤销该令牌，再次发布需要重新通过授权检查。`withdraw` 可以重复调用。宿主已经受理的调用仍需单独取消。会话清理时由运行时封闭该实例的工具表。
 
 示例在会话启动时发布 `work_text_count`，统计文本中的 Unicode 标量数。第一轮运行结算后将输入上限从 256 调整到 32，第二轮结算后注销。模型只能看到会话已允许的工具。示例在调用前重新检查长度，旧签名不会自动转为新签名。
 
@@ -42,9 +42,16 @@ python3 tests/e2e/plugin-native-hooks.py "$rpi" "$hooks"
 out=$(mktemp -d "${TMPDIR%/}/work-native.XXXXXX")
 python3 examples/work-plugin-native-hooks/build-live.py "$native" "$out/live"
 live="$out/live/target/debug/libwork_native_live.dylib"
-python3 tests/e2e/plugin-native-agent.py "$rpi" "$hooks" "$live"
+python3 tests/e2e/plugin-native-agent.py "$rpi" "$hooks" "$live" --catalog
+python3 tests/e2e/plugin-live-access.py "$rpi" "$live"
 python3 tests/e2e/plugin-native-agent.py "$rpi" "$hooks" "$live" --restricted
 python3 tests/e2e/plugin-native-agent.py "$legacy_rpi" "$hooks" "$live" --legacy
 ```
 
 联调仅使用本机回环地址上的模拟模型服务。它检查真正发出的请求、模型发起的工具调用、工具结果、旧签名拒绝、撤销、压缩及关闭。`--restricted` 只允许 `read`，`--legacy` 用公开版 1.4.0 检查缺少动态接口时的行为。
+
+`--catalog` 通过 `get_available_tools` 的可选元数据检查参数变化。省略它的完整面板测试还要求 `sessionToolsVersion: 1`。`plugin-live-access.py` 使用独立配置验证 `only`、`none` 和同一会话重开时的授权隔离。通过桌面私有 IPC 复测时，可先构建 `work-node-service` 的 `realtime_client` 测试目标，然后运行下列命令，`test_binary` 指 Cargo 输出的测试程序。
+
+```sh
+LIVE_ACCESS_FIXTURE="$live" python3 tests/e2e/project-sessions.py "$test_binary" "$rpi" --ipc
+```

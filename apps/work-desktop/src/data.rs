@@ -2145,6 +2145,20 @@ impl Node {
         })
     }
 
+    pub(super) fn live_tool_access(
+        &self,
+        request: work_core::api::LiveAccessRequest,
+    ) -> JoinHandle<Result<work_core::api::LiveAccessState, ClientError>> {
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            work_viewmodel::config_requests::bounded(
+                "核对动态工具授权",
+                client.live_tool_access(request),
+            )
+            .await
+        })
+    }
+
     pub(super) fn read_runtime_state(
         &self,
         id: String,

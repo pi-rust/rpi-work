@@ -2,7 +2,7 @@
 //! session command or plugin-selected transport is forwarded.
 use super::{LocalError, LocalWorkspace, WorkspaceError, local, unsupported};
 use serde_json::{Value, json};
-use work_node_api::api::SessionToolRequest;
+use work_node_api::api::{LiveAccessRequest, LiveAccessState, SessionToolRequest};
 
 // Receipt lookup is additive. Version 1 hosts can expose the original
 // three operations without implementing recovery.
@@ -125,9 +125,111 @@ impl LocalWorkspace {
     }
 }
 
+impl LocalWorkspace {
+    /// Private desktop authority only. Never open a session to answer this request.
+    pub async fn live_tool_access(
+        &self,
+        request: LiveAccessRequest,
+    ) -> Result<LiveAccessState, WorkspaceError> {
+        let id = &request.session;
+        let invalid = || LocalError::InvalidInput("unverified or stale live tool access".into());
+        let lease = self.inner.lifecycle.read().await;
+        let _read = self.native_read(id).await?;
+        let service = self.project_service(&request.project)?;
+        let row = self.get_session(id).await?;
+        if row.session_id != *id
+            || row.project_id.as_deref() != Some(request.project.as_str())
+            || row.archived
+            || row.pending_resume
+            || self.contains_agent_session(id)?
+        {
+            return Err(invalid().into());
+        }
+        let host = service.live_session(id).await.ok_or_else(invalid)?;
+        let command = if request.change.is_some() {
+            "set_live_tool_access"
+        } else {
+            "get_live_tool_access"
+        };
+        if !host.supports_command(command) {
+            return Err(unsupported(command, "native runtime"));
+        }
+        let saved = service
+            .resource_configuration(id)
+            .await
+            .map_err(super::resources::resource_error)?
+            .ok_or_else(invalid)?;
+        let observed = host
+            .resource_state()
+            .await
+            .map_err(super::resources::resource_error)?;
+        observed
+            .verify(id, &saved.selection)
+            .map_err(super::resources::resource_error)?;
+        if observed.generation != request.host_id
+            || !matches!(
+                saved.selection.tools,
+                rpi_extcore::resources::ResourceTools::Default {}
+            )
+            || !saved.observation.as_ref().is_some_and(|o| {
+                o.generation == observed.generation
+                    && o.binding == observed.binding
+                    && o.session_id == *id
+            })
+            || service
+                .resource_operations(id)
+                .await
+                .map_err(super::resources::resource_error)?
+                .last()
+                .is_some_and(|o| {
+                    matches!(
+                        o.status,
+                        rpi_extcore::resources::ResourceOperationStatus::Blocked
+                            | rpi_extcore::resources::ResourceOperationStatus::Pending
+                    )
+                })
+        {
+            return Err(invalid().into());
+        }
+        let _command = self.track_native_command(&service.config.project)?;
+        let mut payload = json!({"type":command,"hostId":request.host_id,"sessionId":id});
+        let _control = if let Some(change) = request.change {
+            if change.names.is_empty()
+                || change.names.len() > 128
+                || change.names.iter().any(|n| n.is_empty() || n.len() > 128)
+            {
+                return Err(invalid().into());
+            }
+            payload["change"] = json!(change);
+            self.inner.controls.admit(id)?
+        } else {
+            None
+        };
+        drop(lease);
+        let response = host.send(payload).await.map_err(|_| {
+            LocalError::Initialization(
+                "live access outcome unknown, refresh before retrying".into(),
+            )
+        })?;
+        let result: LiveAccessState = Self::command_result(
+            command,
+            local(serde_json::from_value(response).map_err(LocalError::from))?,
+        )?;
+        if result.host_id != request.host_id
+            || result.session_id != *id
+            || result.requests.len() > 128
+        {
+            return Err(invalid().into());
+        }
+        Ok(result)
+    }
+}
+
 #[test]
 fn panel_tools_are_never_public_session_commands() {
     for name in [
+        "get_live_tool_access",
+        "set_live_tool_access",
         "call_session_tool",
         "cancel_session_tool",
         "list_session_tools",

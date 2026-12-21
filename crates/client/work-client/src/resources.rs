@@ -5,6 +5,26 @@ use serde_json::{Value, json};
 use work_core::api::PortalApi;
 
 impl WorkspaceClient {
+    pub async fn live_tool_access(
+        &self,
+        request: work_core::api::LiveAccessRequest,
+    ) -> Result<work_core::api::LiveAccessState, ClientError> {
+        match self {
+            Self::Remote(client) if client.is_local_control() => {
+                client
+                    .post("api/v1/local/live-tool-access", json!(request))
+                    .await
+            }
+            Self::Remote(_) => Err(crate::unsupported("live tool grants", "remote node")),
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(client) => client
+                .node_owner()
+                .live_tool_access(request)
+                .await
+                .map_err(Into::into),
+        }
+    }
+
     #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
     pub async fn install_local_plugin_resources(
         &self,

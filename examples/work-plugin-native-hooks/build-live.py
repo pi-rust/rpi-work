@@ -7,6 +7,8 @@ import sys
 if len(sys.argv) != 3:
     raise SystemExit('usage: build-live.py <pi-rust checkout> <new output directory>')
 sdk = (Path(sys.argv[1]) / 'crates/rpi-plugin-sdk').resolve(strict=True)
+if 'pub fn update_tool_live(' not in (sdk / 'src/lib.rs').read_text(encoding='utf-8'):
+    raise SystemExit('This example needs a pi-rust checkout with update_tool_live')
 source = Path(__file__).resolve().parent / 'src/live.rs'
 output = Path(sys.argv[2]).resolve()
 output.mkdir(parents=True, exist_ok=False)

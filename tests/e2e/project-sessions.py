@@ -53,6 +53,8 @@ if __name__ == '__main__':
         env = dict(PATH=os.environ['PATH'], HOME=str(root), TMPDIR=str(root),
                    RPI_WORK_CONFIG_DIR=str(root / 'config'), RPI_CODING_AGENT_DIR=str(agent),
                    PROJECT_FIXTURE_RPI=str(Path(sys.argv[2]).resolve(strict=True)))
+        if sys.argv[3:] == ['--ipc'] and 'LIVE_ACCESS_FIXTURE' in os.environ:
+            env['LIVE_ACCESS_FIXTURE'] = str(Path(os.environ['LIVE_ACCESS_FIXTURE']).resolve(strict=True))
         for flag in ('SESSION_TOOLS_EXPECTED', 'SESSION_RUN_ID_EXPECTED', 'SESSION_QUEUE_EXPECTED', 'SESSION_RECEIPT_EXPECTED'):
             if flag in os.environ:
                 env[flag] = os.environ[flag]
