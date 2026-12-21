@@ -17,6 +17,7 @@ import '../work_content_actions.dart';
 import '../work_preferences.dart';
 import '../work_language.dart';
 import '../work_notice.dart';
+import '../work_selection.dart';
 import '../work_theme.dart';
 import 'chat_previews.dart';
 import 'draft_attachment.dart';
@@ -125,6 +126,49 @@ class Transcript {
   bool _hasUserMessages = false;
   bool get hasUserMessages => _hasUserMessages;
   int get toolCount => _toolPositions.length;
+
+  // Reuse only an image already visible in this turn. Never guess by basename
+  // or fetch the absolute path supplied by a tool.
+  Uint8List? readImageBefore(
+    ChatMessage reply,
+    String path,
+    String? projectRoot,
+  ) {
+    if (!isProjectRelativePath(path) || reply.role != 'assistant') return null;
+    final index =
+        _messagePositions[(reply.role, reply.id)] ?? _messages.indexOf(reply);
+    if (index < 0 || !identical(_messages[index], reply)) return null;
+    final root = projectRoot?.replaceAll(r'\', '/');
+    final absolute = root == null || root.isEmpty
+        ? null
+        : root.endsWith('/')
+        ? '$root$path'
+        : '$root/$path';
+    for (var i = index - 1; i >= 0; i--) {
+      final tool = _messages[i];
+      if (tool.startsTurn || tool.role == 'compaction') break;
+      if (!tool.isTool || toolKind(tool.toolName) != ToolKind.read) continue;
+      final args = _structuredArgs(tool);
+      if (args == null || args['redacted'] == true) continue;
+      final source = _toolField(args, const [
+        'path',
+        'filePath',
+        'file_path',
+        'file',
+      ]);
+      if (source == null ||
+          (source != path &&
+              source != './$path' &&
+              source.replaceAll(r'\', '/') != absolute)) {
+        continue;
+      }
+      if (tool.toolStatus != 'Completed' || tool._images.length != 1) {
+        return null;
+      }
+      return tool._images.single.bytes;
+    }
+    return null;
+  }
 
   // The map follows transcript insertion order. Materialize its positions
   // only when tool history opens, and read the latest version of each card.
@@ -1189,6 +1233,8 @@ class ChatMessageTile extends StatelessWidget {
     this.synthesizeReply,
     this.openProjectLink,
     this.loadProjectImage,
+    this.projectRoot,
+    this.readImage,
     this.durationLabel,
     this.compactDurationLabel,
     this.hideThinking = false,
@@ -1211,6 +1257,8 @@ class ChatMessageTile extends StatelessWidget {
   final SynthesizeReply? synthesizeReply;
   final bool Function(String? href)? openProjectLink;
   final Future<Uint8List> Function(String)? loadProjectImage;
+  final String? projectRoot;
+  final Uint8List? Function(String)? readImage;
   final String? durationLabel;
   final String? compactDurationLabel;
   final bool hideThinking;
@@ -1577,6 +1625,8 @@ class ChatMessageTile extends StatelessWidget {
                       preferences: preferences,
                       openProjectLink: openProjectLink,
                       loadProjectImage: loadProjectImage,
+                      projectRoot: projectRoot,
+                      readImage: readImage,
                       allowLanImages: message.role == 'assistant',
                     ),
                   ),

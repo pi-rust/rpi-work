@@ -116,7 +116,12 @@ ThemeData workTheme(
     textSelectionTheme: TextSelectionThemeData(
       cursorColor: scheme.primary,
       selectionHandleColor: scheme.primary,
-      selectionColor: scheme.primary.withValues(alpha: dark ? 0.30 : 0.40),
+      // The Codex dark surface is lighter than the seeded dark surfaces.
+      selectionColor: switch (brightness) {
+        Brightness.light => const Color(0xff909090),
+        Brightness.dark when seed == null => const Color(0xff6b6b6b),
+        Brightness.dark => const Color(0xff646464),
+      },
     ),
     dividerTheme: DividerThemeData(color: line, space: 1, thickness: 1),
     appBarTheme: AppBarTheme(

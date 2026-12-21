@@ -12,6 +12,7 @@ import '../project_browser.dart';
 import '../work_language.dart';
 import '../work_content_actions.dart';
 import '../work_controls.dart' show workReadOnlyMenu;
+import '../work_selection.dart';
 import '../work_preferences.dart';
 import 'lan_image.dart';
 import 'message_images.dart';
@@ -27,12 +28,15 @@ Map<String, MarkdownElementBuilder> chatPreviewBuilders({
   bool Function(String?)? openProjectLink,
   Future<Uint8List> Function(String)? loadProjectImage,
   String? Function(String?)? resolveProjectImage,
+  String? projectRoot,
+  Uint8List? Function(String)? readImage,
 }) => {
   'code': _ChatCodeBuilder(openProjectLink, showLineNumbers),
   'img': _ChatImageBuilder(
     loadProjectImage,
     allowLanImages,
-    resolveProjectImage,
+    resolveProjectImage ?? (source) => _projectRaster(source, projectRoot),
+    readImage,
   ),
 };
 
@@ -287,7 +291,7 @@ class _FencedCodeState extends State<_FencedCode> {
                   padding: const EdgeInsets.all(12),
                   child: SelectionArea(
                     contextMenuBuilder: workReadOnlyMenu,
-                    child: content(wrap),
+                    child: WorkReplySelection(child: content(wrap)),
                   ),
                 ),
               ),
@@ -364,17 +368,23 @@ final _rasterPath = RegExp(
   caseSensitive: false,
 );
 
-String? _projectRaster(String? source) {
+String? _projectRaster(String? source, String? projectRoot) {
   if (source == null || source.length > 2048 || source.contains('#')) {
     return null;
   }
-  final path = projectFileLink(source)?.path;
+  final path = projectFileLink(source, projectRoot: projectRoot)?.path;
   return path != null && _rasterPath.hasMatch(path) ? path : null;
 }
 
 class _ChatImageBuilder extends MarkdownElementBuilder {
-  _ChatImageBuilder(this.load, this.allowLanImages, this.resolvePath);
-  final String? Function(String?)? resolvePath;
+  _ChatImageBuilder(
+    this.load,
+    this.allowLanImages,
+    this.resolvePath,
+    this.readImage,
+  );
+  final String? Function(String?) resolvePath;
+  final Uint8List? Function(String)? readImage;
   final bool allowLanImages;
 
   final Future<Uint8List> Function(String)? load;
@@ -388,17 +398,25 @@ class _ChatImageBuilder extends MarkdownElementBuilder {
   ) {
     final alt = element.attributes['alt'] ?? '';
     final source = element.attributes['src'];
-    final path = resolvePath == null
-        ? _projectRaster(source)
-        : resolvePath!(source);
-    final loader = load;
-    if (path != null && _rasterPath.hasMatch(path) && loader != null) {
-      return _RasterPreview(
-        key: ValueKey(path),
-        path: path,
-        alt: alt,
-        load: loader,
-      );
+    final path = resolvePath(source);
+    if (path != null && _rasterPath.hasMatch(path)) {
+      final bytes = readImage?.call(path);
+      if (bytes != null) {
+        return MessageImage(
+          bytes: bytes,
+          index: 0,
+          multiple: false,
+          label: alt.isEmpty ? path : alt,
+        );
+      }
+      if (load case final loader?) {
+        return _RasterPreview(
+          key: ValueKey(path),
+          path: path,
+          alt: alt,
+          load: loader,
+        );
+      }
     }
     final uri = allowLanImages ? lanImageUri(source) : null;
     if (uri != null) {
@@ -441,7 +459,7 @@ class _RasterPreview extends StatefulWidget {
 
 class _RasterPreviewState extends State<_RasterPreview> {
   ui.Image? _image;
-  Uint8List? _lanBytes;
+  Uint8List? _bytes;
   bool _loading = false;
   bool _failed = false;
   int _request = 0;
@@ -453,7 +471,7 @@ class _RasterPreviewState extends State<_RasterPreview> {
       _request++;
       _image?.dispose();
       _image = null;
-      _lanBytes = null;
+      _bytes = null;
       _loading = false;
       _failed = false;
     }
@@ -482,7 +500,7 @@ class _RasterPreviewState extends State<_RasterPreview> {
       }
       setState(() {
         _image = image;
-        if (widget.origin != null) _lanBytes = bytes;
+        _bytes = bytes;
         _loading = false;
       });
     } on Exception {
@@ -504,16 +522,15 @@ class _RasterPreviewState extends State<_RasterPreview> {
         constraints: const BoxConstraints(maxWidth: 480, maxHeight: 320),
         child: RawImage(image: image, fit: BoxFit.contain),
       );
-      final bytes = _lanBytes;
+      final bytes = _bytes!;
       return Semantics(
         image: true,
+        button: true,
         label: label,
-        child: bytes == null
-            ? preview
-            : GestureDetector(
-                onTap: () => MessageImage.showPreview(context, bytes),
-                child: preview,
-              ),
+        child: GestureDetector(
+          onTap: () => MessageImage.showPreview(context, bytes),
+          child: preview,
+        ),
       );
     }
     final action = _loading

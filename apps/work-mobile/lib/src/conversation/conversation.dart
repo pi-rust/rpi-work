@@ -19,6 +19,7 @@ import '../work_language.dart';
 import '../work_notice.dart';
 import '../work_preferences.dart';
 import '../work_settings.dart';
+import '../work_selection.dart';
 import '../work_theme.dart';
 import '../workspace_welcome.dart' show WorkComposerKeyboard;
 import 'delivery_window.dart';
@@ -478,6 +479,7 @@ class ConversationScreen extends StatefulWidget {
     this.previewChanged,
     this.openProject,
     this.openProjectLink,
+    this.projectRoot,
     this.forkFromQuestion,
     required this.authorizationLost,
     this.authorizationRevision = 0,
@@ -504,6 +506,7 @@ class ConversationScreen extends StatefulWidget {
   final ValueChanged<String>? previewChanged;
   final VoidCallback? openProject;
   final bool Function(String? href)? openProjectLink;
+  final String? projectRoot;
   final Future<void> Function(String entryId)? forkFromQuestion;
   final VoidCallback authorizationLost;
   final int authorizationRevision;
@@ -528,7 +531,7 @@ class _TimelineItems {
 
 class _ConversationScreenState extends State<ConversationScreen>
     with WidgetsBindingObserver {
-  late final _draft = TextEditingController(text: _submission._editorText);
+  late final _draft = WorkDraftController(text: _submission._editorText);
   final _draftFocus = FocusNode();
   final _scroll = ScrollController(keepScrollOffset: false);
   final _replyUpdates = ValueNotifier(0);
@@ -4879,6 +4882,14 @@ class _ConversationScreenState extends State<ConversationScreen>
           synthesizeReply: widget.node.synthesizeReply,
           openProjectLink: widget.openProjectLink,
           loadProjectImage: _loadProjectImage,
+          projectRoot: widget.projectRoot,
+          readImage: message.role == 'assistant'
+              ? (path) => transcript.readImageBefore(
+                  message,
+                  path,
+                  widget.projectRoot,
+                )
+              : null,
           durationLabel: _trace.toolDurationLabel(message.id, context: context),
           compactDurationLabel: _trace
               .toolDuration(message.id)

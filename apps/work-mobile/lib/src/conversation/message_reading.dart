@@ -275,6 +275,8 @@ class _ReplyMarkdown extends StatefulWidget {
     required WorkPreferences preferences,
     required this.openProjectLink,
     required this.loadProjectImage,
+    this.projectRoot,
+    this.readImage,
     this.allowLanImages = false,
   }) : showLineNumbers = preferences.showCodeLineNumbers,
        super(
@@ -284,6 +286,7 @@ class _ReplyMarkdown extends StatefulWidget {
            preferences.codeFontSize,
            openProjectLink != null,
            loadProjectImage,
+           projectRoot,
            allowLanImages,
          )),
        );
@@ -293,6 +296,8 @@ class _ReplyMarkdown extends StatefulWidget {
   final bool showLineNumbers;
   final bool Function(String?)? openProjectLink;
   final Future<Uint8List> Function(String)? loadProjectImage;
+  final String? projectRoot;
+  final Uint8List? Function(String)? readImage;
   final bool allowLanImages;
 
   @override
@@ -306,6 +311,8 @@ class _ReplyMarkdownState extends State<_ReplyMarkdown> {
     showLineNumbers: widget.showLineNumbers,
     openProjectLink: widget.openProjectLink == null ? null : _openProjectLink,
     loadProjectImage: widget.loadProjectImage,
+    projectRoot: widget.projectRoot,
+    readImage: (path) => widget.readImage?.call(path),
     allowLanImages: widget.allowLanImages,
   );
   MarkdownBody? _body;
@@ -323,16 +330,18 @@ class _ReplyMarkdownState extends State<_ReplyMarkdown> {
   }
 
   @override
-  Widget build(BuildContext context) => _body ??= MarkdownBody(
-    data: widget.text,
-    builders: _builders,
-    inlineSyntaxes: widget.openProjectLink == null
-        ? null
-        : chatFileLinkSyntaxes,
-    onTapLink: (_, href, _) {
-      if (!_openProjectLink(href)) openWorkWebLink(context, href);
-    },
-    styleSheet: widget.styleSheet,
+  Widget build(BuildContext context) => WorkReplySelection(
+    child: _body ??= MarkdownBody(
+      data: widget.text,
+      builders: _builders,
+      inlineSyntaxes: widget.openProjectLink == null
+          ? null
+          : chatFileLinkSyntaxes,
+      onTapLink: (_, href, _) {
+        if (!_openProjectLink(href)) openWorkWebLink(context, href);
+      },
+      styleSheet: widget.styleSheet,
+    ),
   );
 }
 
@@ -355,7 +364,8 @@ MarkdownStyleSheet _replyStyle(ThemeData theme) {
       fontFamily: 'monospace',
       fontSize: theme.textTheme.bodySmall!.fontSize,
       height: reading.height,
-      backgroundColor: colors.surfaceContainer,
+      // Flutter paints inline backgrounds on top of the selection.
+      backgroundColor: colors.onSurface.withValues(alpha: 0.06),
     ),
     codeblockDecoration: BoxDecoration(
       color: colors.surfaceContainer,

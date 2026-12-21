@@ -1833,6 +1833,40 @@ void main() {
   });
 
   testWidgets(
+    'reply shows both previously read project images and opens zoom',
+    (t) async {
+      final node = _Node()
+        ..frame = _snapshot(
+          messages: [
+            for (final mode in ['light', 'dark'])
+              {
+                ..._toolResult(mode, 'read'),
+                'arguments': {'path': '/project/rpi-attachments/$mode.png'},
+                'content': [
+                  {'type': 'image', 'mimeType': 'image/png', 'data': _pixel},
+                ],
+              },
+            {
+              'role': 'assistant',
+              'content': '![日间](rpi-attachments/light.png)\n\n![夜间](/project/rpi-attachments/dark.png)',
+            },
+          ],
+        );
+      await _open(t, node, projectRoot: '/project');
+      await t.pumpAndSettle();
+      expect(find.bySemanticsLabel('日间'), findsOneWidget);
+      final preview = find.bySemanticsLabel('夜间');
+      expect(preview, findsOneWidget);
+      await t.tap(preview);
+      await t.pumpAndSettle();
+      expect(find.byType(InteractiveViewer), findsOneWidget);
+      await t.tap(find.byTooltip('关闭图片'));
+      await t.pumpAndSettle();
+      expect(preview, findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'only public image results open their group and expose thumbnails',
     (t) async {
       const image = {'type': 'image', 'mimeType': 'image/png', 'data': _pixel};
@@ -5400,6 +5434,7 @@ Future<SessionSubmission> _open(
   _Node node, {
   String draft = '',
   Widget? drawer,
+  String? projectRoot,
   ValueNotifier<bool>? aggregateTools,
   ValueNotifier<WorkPreferences>? preferences,
   DraftWriter? writer,
@@ -5441,6 +5476,7 @@ Future<SessionSubmission> _open(
           node: node,
           session: node.summary,
           submission: submission,
+          projectRoot: projectRoot,
           close: () {},
           drawer: drawer,
           aggregateTools: aggregate,

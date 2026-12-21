@@ -2125,6 +2125,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             scaffoldKey: _narrowDrawer,
             node: node,
             session: current,
+            projectRoot: current.projectId == null
+                ? null
+                : _projectPath(current.projectId!),
             submission: _submission(current.projectId, current.id),
             close: _closeConversation,
             previewChanged: (preview) {

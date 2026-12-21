@@ -19,6 +19,7 @@ import 'src/work_controls.dart';
 import 'src/work_language.dart';
 import 'src/work_notice.dart';
 import 'src/work_preferences.dart';
+import 'src/work_selection.dart';
 import 'src/work_theme.dart';
 import 'src/workspace.dart';
 
@@ -160,7 +161,7 @@ class WorkHome extends StatefulWidget {
 class _WorkHomeState extends State<WorkHome> {
   WorkNode? _node;
   late final _recent = widget.recentNodes ?? RecentNodes();
-  var _welcomeDraft = TextEditingController();
+  var _welcomeDraft = WorkDraftController();
   final _draftStores = <String, DraftStore>{};
   List<RecentNode> _connections = const [];
   Future<List<NearbyNode>>? _startupDiscovery;
@@ -429,7 +430,7 @@ class _WorkHomeState extends State<WorkHome> {
     _switchGeneration++;
     if (_node != null) {
       final previous = _welcomeDraft;
-      _welcomeDraft = TextEditingController();
+      _welcomeDraft = WorkDraftController();
       WidgetsBinding.instance.addPostFrameCallback((_) => previous.dispose());
     }
     _node?.close();

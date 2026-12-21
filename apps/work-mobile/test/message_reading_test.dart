@@ -232,9 +232,11 @@ void main() {
     final spaced = larger.copyWith(messageLineHeight: 2);
     final updated = await render(light, spaced);
     expect(updated.p!.height, 2);
-    expect(updated.code!.backgroundColor, light.colorScheme.surfaceContainer);
     final night = await render(dark, spaced);
-    expect(night.code!.backgroundColor, dark.colorScheme.surfaceContainer);
+    for (final style in [updated, night]) {
+      expect(style.code!.backgroundColor!.a, inExclusiveRange(0, 1));
+    }
+    expect(night.code!.backgroundColor, isNot(updated.code!.backgroundColor));
     expect(night.p!.fontSize, 20);
     expect(night.p!.height, 2);
     expect((await render(light, initial)).p, original.p);

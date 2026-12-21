@@ -1,5 +1,8 @@
+import 'dart:ui' as ui;
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart';
@@ -484,6 +487,48 @@ void main() {
       'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR4nGMwXvUOjhiQOQC0ug5ZNh9CuQAAAABJRU5ErkJggg==';
   const image = {'type': 'image', 'mimeType': 'image/png', 'data': pixel};
 
+  test('reply images stay scoped to the matching public read in this turn', () {
+    const path = 'rpi-attachments/sample.png';
+    const root = '/host/project';
+    final read = <String, Object?>{
+      'role': 'toolResult',
+      'toolCallId': 'read-file',
+      'toolName': 'read',
+      'arguments': {'path': '$root/$path'},
+      'isError': false,
+      'content': [image],
+    };
+    final reply = _assistant('![预览]($path)');
+    final transcript = _snapshot(messages: [read, reply]);
+    final answer = transcript.messages.last;
+    expect(transcript.readImageBefore(answer, path, root), isNotNull);
+    expect(transcript.readImageBefore(answer, path, '/host/other'), isNull);
+    expect(transcript.readImageBefore(answer, 'sample.png', root), isNull);
+    expect(transcript.readImageBefore(answer, '../$path', root), isNull);
+    for (final messages in [
+      [read, _user('另一个问题'), reply],
+      [
+        {...read, 'redacted': true},
+        reply,
+      ],
+      [
+        {...read, 'isError': true},
+        reply,
+      ],
+      [
+        read,
+        {...read, 'toolCallId': 'new-read', 'truncated': true},
+        reply,
+      ],
+    ]) {
+      final history = _snapshot(messages: messages);
+      expect(
+        history.readImageBefore(history.messages.last, path, root),
+        isNull,
+      );
+    }
+  });
+
   testWidgets('history renders the caption and image with a zoomable preview', (
     tester,
   ) async {
@@ -648,44 +693,67 @@ void main() {
     expect(find.text('Copy'), findsOneWidget);
   });
 
-  testWidgets('selected reply text has a visible background in both modes', (
-    tester,
-  ) async {
-    for (final brightness in Brightness.values) {
-      await _render(
-        tester,
-        _snapshot(messages: [_assistant('检查选中文字')]),
-        brightness: brightness,
-      );
-      final text = tester.widget<RichText>(
-        find.descendant(
-          of: _styledText('检查选中文字'),
-          matching: find.byType(RichText),
+  for (final brightness in Brightness.values) {
+    testWidgets('selection stays visible through inline code in $brightness', (
+      tester,
+    ) async {
+      final theme = workTheme(brightness);
+      final key = GlobalKey();
+      final reply = _snapshot(messages: [_assistant('A B `C D`')]);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          home: Scaffold(
+            body: RepaintBoundary(
+              key: key,
+              child: ChatMessageTile(message: reply.messages.single),
+            ),
+          ),
         ),
       );
-      final theme = workTheme(brightness);
-      final colors = theme.colorScheme;
-      final selection = text.selectionColor!;
-      final background = Color.alphaBlend(selection, colors.surface);
-      expect(selection, theme.textSelectionTheme.selectionColor);
-      final surfaceLuminance = colors.surface.computeLuminance() + 0.05;
-      final selectionLuminance = background.computeLuminance() + 0.05;
-      final foregroundLuminance = colors.onSurface.computeLuminance() + 0.05;
-      final dark = brightness == Brightness.dark;
-      expect(
-        dark
-            ? selectionLuminance / surfaceLuminance
-            : surfaceLuminance / selectionLuminance,
-        greaterThanOrEqualTo(1.7),
+      await tester.pumpAndSettle();
+      tester
+          .state<SelectableRegionState>(find.byType(SelectableRegion))
+          .selectAll();
+      await tester.pumpAndSettle();
+      final boundary = tester.renderObject<RenderRepaintBoundary>(
+        find.byKey(key),
       );
-      expect(
-        dark
-            ? foregroundLuminance / selectionLuminance
-            : selectionLuminance / foregroundLuminance,
-        greaterThanOrEqualTo(4.5),
+      final paragraph = tester.renderObject<RenderParagraph>(_text('A B C D'));
+      final image = boundary.toImageSync();
+      addTearDown(image.dispose);
+      final pixels = await tester.runAsync(
+        () => image.toByteData(format: ui.ImageByteFormat.rawRgba),
       );
-    }
-  });
+      // The test font paints solid glyphs. Sample the text and the gaps in both runs.
+      for (final offset in [0, 1, 4, 5]) {
+        final box = paragraph
+            .getBoxesForSelection(
+              TextSelection(baseOffset: offset, extentOffset: offset + 1),
+            )
+            .single;
+        final point = paragraph.localToGlobal(
+          box.toRect().center,
+          ancestor: boundary,
+        );
+        final index = 4 * (point.dy.floor() * image.width + point.dx.floor());
+        final dark = brightness == Brightness.dark;
+        final selected = offset.isEven
+            ? (dark ? 0xff000000 : 0xffffffff)
+            : (dark ? 0xffd0d0d0 : 0xff505050);
+        for (var channel = 0; channel < 3; channel++) {
+          expect(
+            pixels!.getUint8(index + channel),
+            closeTo(
+              (selected >> (16 - 8 * channel)) & 255,
+              offset == 5 ? 14 : 2,
+            ),
+            reason: '$brightness at $offset',
+          );
+        }
+      }
+    });
+  }
 
   testWidgets(
     '076 assistant image alt uses muted inline text in both palettes',

@@ -13,11 +13,13 @@ class MessageImage extends StatelessWidget {
     required this.bytes,
     required this.index,
     required this.multiple,
+    this.label,
   });
 
   final Uint8List bytes;
   final int index;
   final bool multiple;
+  final String? label;
 
   static Widget _image(
     Uint8List bytes, {
@@ -86,7 +88,7 @@ class MessageImage extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Semantics(
     button: true,
-    label: context.tr('查看图片 ${index + 1}', 'View image ${index + 1}'),
+    label: label ?? context.tr('查看图片 ${index + 1}', 'View image ${index + 1}'),
     child: GestureDetector(
       onTap: () => showPreview(context, bytes),
       child: ClipRRect(

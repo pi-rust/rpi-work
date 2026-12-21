@@ -200,7 +200,7 @@ class _NoticeMarkdownState extends State<_NoticeMarkdown> {
       h3: theme.textTheme.titleSmall,
       code: body.copyWith(
         fontFamily: 'monospace',
-        backgroundColor: colors.surfaceContainer,
+        backgroundColor: colors.onSurface.withValues(alpha: 0.06),
       ),
       codeblockDecoration: BoxDecoration(
         color: colors.surfaceContainer,

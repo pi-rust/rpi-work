@@ -133,6 +133,16 @@ src/main.ts:99
       }
     });
     expect(find.byType(RawImage), findsOneWidget);
+    await tester.tap(find.byType(RawImage));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<InteractiveViewer>(find.byType(InteractiveViewer)).maxScale,
+      greaterThan(1),
+    );
+    await tester.tap(find.byTooltip('关闭图片'));
+    await tester.pumpAndSettle();
+    expect(find.byType(InteractiveViewer), findsNothing);
+    expect(find.byType(RawImage), findsOneWidget);
     expect(paths, hasLength(1));
     expect(tester.takeException(), isNull);
   });

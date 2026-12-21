@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:work_mobile/main.dart';
 import 'package:work_mobile/src/work_controls.dart';
+import 'package:work_mobile/src/work_selection.dart';
 import 'package:work_mobile/src/work_theme.dart';
 
 import 'support/empty_recent_nodes.dart';
@@ -119,6 +120,56 @@ void main() {
       expect(TextSelectionTheme.of(context).selectionHandleColor, foreground);
     },
   );
+
+  for (final brightness in Brightness.values) {
+    testWidgets('composer reverses only selected text in $brightness', (
+      tester,
+    ) async {
+      final controller = WorkDraftController(text: '保留这段文字');
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: workTheme(brightness),
+          home: Scaffold(body: TextField(controller: controller)),
+        ),
+      );
+      await tester.showKeyboard(find.byType(TextField));
+      controller.selection = const TextSelection(
+        baseOffset: 4,
+        extentOffset: 2,
+      );
+      await tester.pump();
+      final editor = tester.state<EditableTextState>(find.byType(EditableText));
+      final span = editor.renderEditable.text! as TextSpan;
+      expect(span.toPlainText(), controller.text);
+      final selected = span.children![1] as TextSpan;
+      expect(selected.text, '这段');
+      final dark = brightness == Brightness.dark;
+      expect(selected.style!.color, dark ? Colors.black : Colors.white);
+      expect(
+        selected.style!.backgroundColor,
+        Color(dark ? 0xffd0d0d0 : 0xff505050),
+      );
+    });
+  }
+
+  test('selection contrasts with both the page and the selected text', () {
+    for (final brightness in Brightness.values) {
+      for (final scheme in ['codex', 'ocean', 'sand', 'forest']) {
+        final theme = workTheme(brightness, themeScheme: scheme);
+        final colors = theme.colorScheme;
+        final highlight = Color.alphaBlend(
+          theme.textSelectionTheme.selectionColor!,
+          colors.surface,
+        );
+        expect(_contrast(highlight, colors.surface), greaterThanOrEqualTo(3));
+        expect(
+          _contrast(highlight, colors.onSurface),
+          greaterThanOrEqualTo(4.5),
+        );
+      }
+    }
+  });
 
   testWidgets('096 selected text stays legible in the dark prompt surface', (
     tester,
