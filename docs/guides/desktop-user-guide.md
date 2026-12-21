@@ -56,6 +56,8 @@ The title shows the project and session, prefixed by the node for remote or mult
 
 ## Drafts, follow-ups and approvals
 
+Choose **Minimal** under **Settings → Appearance → Execution display** or use **⋯** beside the conversation title. Click the progress line above the composer to inspect reasoning, tools and progress replies. After the turn ends, click **Activity** to expand that turn. Final replies, changed files, approvals and errors remain visible. This preference applies to the current device.
+
 Enter sends and Shift+Enter inserts a line break. Let the input method finish composing first. Use `@` to reference project files or **+** to attach. Supported sessions also accept files pasted from the system file manager, dragged files and pasted screenshots. Copy images and files from messages using their copy buttons. Link-only attachments copy as URLs.
 
 By default, pasting at least 24 KiB of text adds `pasted-text.txt` to the draft. If typed text reaches the same threshold, choose **Convert Draft Text to Attachment** below the editor to move the message into `draft-text.txt`. To move only part of a message, select it and right-click **Convert Selection to Attachment**. Small text attachments can travel inline. A local node can read larger attachments from a file reference up to 24 MiB. Choose a threshold under **Settings → General → Chat → Long text attachment threshold**, or set `pasteTextAttachmentKiB` to an integer from 1 to 32 in Advanced Edit.

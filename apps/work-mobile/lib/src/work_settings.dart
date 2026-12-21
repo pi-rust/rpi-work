@@ -248,31 +248,58 @@ class _SettingsPageState extends State<_SettingsPage> {
             ),
         if (widget.aggregateTools case final tools?)
           (
-            tr('工具消息展示 合并展示 平铺', 'Tool message display Grouped Flat'),
+            tr(
+              '执行过程展示 工具消息展示 思考 极简 分组摘要 全部展开',
+              'Execution display Tool message display Reasoning Minimal Grouped Expanded',
+            ),
             ListTile(
               leading: const Icon(LucideIcons300.layers, size: 20),
-              title: Text(tr('工具消息展示', 'Tool message display')),
+              title: Text(tr('执行过程展示', 'Execution display')),
               subtitle: Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: ValueListenableBuilder(
                   valueListenable: tools,
-                  builder: (context, value, _) => SegmentedButton<bool>(
-                    segments: [
-                      ButtonSegment(
-                        value: true,
-                        label: Text(tr('合并展示', 'Grouped')),
+                  builder: (context, grouped, _) =>
+                      SegmentedButton<ActivityDisplay>(
+                        showSelectedIcon: false,
+                        segments: [
+                          for (final (mode, label) in [
+                            (ActivityDisplay.minimal, tr('极简', 'Minimal')),
+                            (ActivityDisplay.grouped, tr('分组摘要', 'Grouped')),
+                            (ActivityDisplay.expanded, tr('全部展开', 'Expanded')),
+                          ])
+                            ButtonSegment(
+                              value: mode,
+                              enabled:
+                                  mode != ActivityDisplay.minimal ||
+                                  update != null,
+                              label: Text(label, textAlign: TextAlign.center),
+                            ),
+                        ],
+                        selected: {
+                          values.minimalActivity
+                              ? ActivityDisplay.minimal
+                              : grouped
+                              ? ActivityDisplay.grouped
+                              : ActivityDisplay.expanded,
+                        },
+                        onSelectionChanged: widget.setAggregateTools == null
+                            ? null
+                            : (selected) {
+                                final mode = selected.single;
+                                final minimal = mode == ActivityDisplay.minimal;
+                                if (!minimal) {
+                                  widget.setAggregateTools!(
+                                    mode == ActivityDisplay.grouped,
+                                  );
+                                }
+                                if (minimal != values.minimalActivity) {
+                                  save(
+                                    (p) => p.copyWith(minimalActivity: minimal),
+                                  );
+                                }
+                              },
                       ),
-                      ButtonSegment(
-                        value: false,
-                        label: Text(tr('平铺', 'Flat')),
-                      ),
-                    ],
-                    selected: {value},
-                    onSelectionChanged: widget.setAggregateTools == null
-                        ? null
-                        : (selected) =>
-                              widget.setAggregateTools!(selected.single),
-                  ),
                 ),
               ),
             ),

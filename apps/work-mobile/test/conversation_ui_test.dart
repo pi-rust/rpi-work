@@ -15,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 import 'package:work_mobile/src/work_controls.dart';
 import 'package:work_mobile/src/work_theme.dart';
+import 'package:work_mobile/src/work_preferences.dart';
 import 'package:work_mobile/src/conversation/agent_model_picker.dart';
 import 'package:work_mobile/src/conversation/conversation.dart';
 import 'package:work_mobile/src/conversation/transcript.dart';
@@ -510,6 +511,123 @@ void main() {
     node.emit('agent_settled', 23, {'outcome': 'completed'});
     await t.pumpAndSettle();
   });
+
+  testWidgets(
+    'minimal mode keeps answers and file changes and toggles each turn',
+    (t) async {
+      _display(t, const Size(390, 844), scale: 1);
+      final prefs = ValueNotifier(const WorkPreferences(minimalActivity: true));
+      addTearDown(prefs.dispose);
+      final node = _Node()
+        ..frame = _snapshot(
+          messages: [
+            {
+              'role': 'user',
+              'entryId': 'q',
+              'content': '修改文件',
+              'timestamp': 1000,
+            },
+            {'role': 'assistant', 'entryId': 'interim', 'content': '开始修改'},
+            {
+              ..._toolResult('a', 'edit'),
+              'arguments': {'path': 'demo.dart'},
+              'details': {
+                'patch': '--- a/demo.dart\n+++ b/demo.dart\n@@ -1 +1 @@\n-old\n+new\n',
+              },
+            },
+            {
+              'role': 'assistant',
+              'entryId': 'final',
+              'timestamp': 7600,
+              'content': [
+                {'type': 'thinking', 'thinking': '正在复核'},
+                {'type': 'text', 'text': '修改完成'},
+              ],
+            },
+            {'role': 'user', 'entryId': 'q2', 'content': '下一步'},
+            _toolResult('b', 'bash', failed: true),
+            {'role': 'assistant', 'entryId': 'final2', 'content': '第二条回答'},
+          ],
+        );
+      await _open(t, node, preferences: prefs);
+      await t.pumpAndSettle();
+      List<String> visible() => t
+          .widgetList<ChatMessageTile>(find.byType(ChatMessageTile))
+          .map((w) => w.message.text)
+          .toList();
+      expect(visible(), containsAll(['修改文件', '修改完成', '下一步', '第二条回答']));
+      expect(visible(), isNot(contains('开始修改')));
+      expect(find.text('执行过程'), findsNWidgets(2));
+      expect(find.text('6 s'), findsOneWidget);
+      expect(find.text('已修改 1 个文件'), findsOneWidget);
+      expect(find.text('+1 −1'), findsOneWidget);
+      expect(find.byTooltip('有未成功的工具'), findsOneWidget);
+      expect(find.text('思考过程'), findsNothing);
+      final first = find.byKey(
+        const ValueKey<(String, Object)>(('process-summary', 'q')),
+      );
+      await t.tap(first);
+      await t.pumpAndSettle();
+      expect(visible(), contains('开始修改'));
+      expect(find.text('思考过程'), findsOneWidget);
+      expect(find.text('bash'), findsNothing);
+      await t.ensureVisible(first);
+      await t.pumpAndSettle();
+      await t.tap(first);
+      await t.pumpAndSettle();
+      expect(visible(), isNot(contains('开始修改')));
+      await t.tap(_icon('会话操作'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('退出极简模式'));
+      await t.pumpAndSettle();
+      expect(prefs.value.minimalActivity, isFalse);
+      expect(visible(), contains('开始修改'));
+    },
+  );
+
+  testWidgets(
+    'minimal live bar opens the current turn and folds it on settlement',
+    (t) async {
+      _display(t, const Size(360, 740), scale: 1);
+      final prefs = ValueNotifier(const WorkPreferences(minimalActivity: true));
+      addTearDown(prefs.dispose);
+      final node = _Node()..frame = _snapshot(messages: [_saved]);
+      await _open(t, node, preferences: prefs);
+      await t.pumpAndSettle();
+      node.emit('agent_start', 8);
+      node.emit('tool_execution_start', 9, {
+        'toolCallId': 'a',
+        'toolName': 'bash',
+      });
+      await t.pump();
+      await t.pump();
+      expect(find.text('正在运行命令'), findsOneWidget);
+      expect(find.text('1 次调用'), findsOneWidget);
+      expect(find.text('bash'), findsNothing);
+      await t.tap(find.text('正在运行命令'));
+      await t.pump();
+      await t.pump();
+      expect(find.text('bash'), findsOneWidget);
+      node.emit('tool_execution_end', 10, {
+        'toolCallId': 'a',
+        'isError': false,
+      });
+      node.emit('message_end', 11, {
+        'message': {'role': 'assistant', 'entryId': 'done', 'content': '任务已结束'},
+      });
+      node.emit('agent_settled', 12, {'outcome': 'completed'});
+      await t.pumpAndSettle();
+      expect(find.text('bash'), findsNothing);
+      expect(find.text('执行过程'), findsOneWidget);
+      expect(
+        t
+            .widgetList<ChatMessageTile>(find.byType(ChatMessageTile))
+            .any((w) => w.message.text == '任务已结束'),
+        isTrue,
+      );
+      expect(t.takeException(), isNull);
+    },
+  );
 
   testWidgets('parallel tool updates leave other active cards intact', (
     t,
@@ -5283,6 +5401,7 @@ Future<SessionSubmission> _open(
   String draft = '',
   Widget? drawer,
   ValueNotifier<bool>? aggregateTools,
+  ValueNotifier<WorkPreferences>? preferences,
   DraftWriter? writer,
   bool restore = false,
 }) async {
@@ -5303,6 +5422,19 @@ Future<SessionSubmission> _open(
       // ignore: deprecated_member_use
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       theme: workTheme(Brightness.light),
+      builder: preferences == null
+          ? null
+          : (context, child) => ValueListenableBuilder(
+              valueListenable: preferences,
+              builder: (context, value, _) => WorkPreferencesScope(
+                preferences: value,
+                update: (change) async {
+                  preferences.value = change(preferences.value);
+                  return true;
+                },
+                child: child!,
+              ),
+            ),
       home: ValueListenableBuilder(
         valueListenable: aggregateTools ?? const AlwaysStoppedAnimation(true),
         builder: (context, aggregate, _) => ConversationScreen(

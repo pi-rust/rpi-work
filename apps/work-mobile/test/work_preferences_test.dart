@@ -41,6 +41,7 @@ void main() {
           accentColor: 'green',
           showMessageTime: true,
           readingLayout: true,
+          minimalActivity: true,
           userAvatar: 'person',
           assistantAvatar: 'sparkles',
           wrapCode: true,
@@ -70,6 +71,7 @@ void main() {
       expect(restored.accentColor, 'green');
       expect(restored.showMessageTime, true);
       expect(restored.readingLayout, true);
+      expect(restored.minimalActivity, true);
       expect(restored.userAvatar, 'person');
       expect(restored.assistantAvatar, 'sparkles');
       expect(restored.wrapCode, true);
@@ -349,6 +351,48 @@ void main() {
       await tester.tap(history);
       await tester.pumpAndSettle();
       expect(opened, 'https://github.com/pi-rust/rpi-work/releases');
+    },
+  );
+
+  testWidgets(
+    'minimal activity is selectable on a phone and preserves the previous tool layout',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 740);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final store = _MemoryStore();
+      final grouped = ValueNotifier(true);
+      addTearDown(grouped.dispose);
+      await tester.pumpWidget(
+        WorkMobileApp(
+          preferenceStore: store,
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showWorkSettings(
+                context,
+                aggregateTools: grouped,
+                setAggregateTools: (enabled) => grouped.value = enabled,
+              ),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('极简'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('极简'));
+      await tester.pumpAndSettle();
+      expect(store.saved.minimalActivity, isTrue);
+      expect(grouped.value, isTrue);
+      await tester.tap(find.text('全部展开'));
+      await tester.pumpAndSettle();
+      expect(store.saved.minimalActivity, isFalse);
+      expect(grouped.value, isFalse);
+      expect(tester.takeException(), isNull);
     },
   );
 

@@ -184,7 +184,7 @@ Answer questions above the composer. Choose an option or enter a custom response
 
 With `rpi-btw` loaded, use `/btw question` for a separate answer while work continues. Open with `/btw` and stop with `/btw cancel`.
 
-Type `/` in an empty draft for commands including `/new`, `/status` and `/review`. Under Appearance choose narrow, standard, wide or full message width and grouped or expanded tool activity. About shows the local host path and updates.
+Type `/` in an empty draft for commands including `/new`, `/status` and `/review`. Under Appearance choose narrow, standard, wide or full message width. Use Execution display or ⋯ beside the conversation title to choose Minimal, Grouped or Expanded. In Minimal mode, open the progress line above the composer or the Activity line of a finished turn for details. About shows the local host path and updates.
 
 ## Files, Git and review
 

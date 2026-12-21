@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 
+enum ActivityDisplay { minimal, grouped, expanded }
+
 @immutable
 class WorkPreferences {
   const WorkPreferences({
@@ -19,6 +21,7 @@ class WorkPreferences {
     this.accentColor = 'default',
     this.showMessageTime = false,
     this.readingLayout = false,
+    this.minimalActivity = false,
     this.userAvatar = 'none',
     this.assistantAvatar = 'none',
     this.wrapCode = false,
@@ -47,6 +50,7 @@ class WorkPreferences {
   final String accentColor;
   final bool showMessageTime;
   final bool readingLayout;
+  final bool minimalActivity;
   final String userAvatar;
   final String assistantAvatar;
   final bool wrapCode;
@@ -97,6 +101,7 @@ class WorkPreferences {
     String? accentColor,
     bool? showMessageTime,
     bool? readingLayout,
+    bool? minimalActivity,
     String? userAvatar,
     String? assistantAvatar,
     bool? wrapCode,
@@ -124,6 +129,7 @@ class WorkPreferences {
     accentColor: accentColor ?? this.accentColor,
     showMessageTime: showMessageTime ?? this.showMessageTime,
     readingLayout: readingLayout ?? this.readingLayout,
+    minimalActivity: minimalActivity ?? this.minimalActivity,
     userAvatar: userAvatar ?? this.userAvatar,
     assistantAvatar: assistantAvatar ?? this.assistantAvatar,
     wrapCode: wrapCode ?? this.wrapCode,
@@ -159,6 +165,7 @@ class WorkPreferences {
       accentColor: choice('accentColor', accentColors),
       showMessageTime: flag('showMessageTime'),
       readingLayout: flag('readingLayout'),
+      minimalActivity: flag('minimalActivity'),
       userAvatar: choice('userAvatar', avatars),
       assistantAvatar: choice('assistantAvatar', avatars),
       wrapCode: flag('wrapCode'),
@@ -192,6 +199,7 @@ class WorkPreferences {
     'accentColor': accentColor,
     'showMessageTime': showMessageTime,
     'readingLayout': readingLayout,
+    'minimalActivity': minimalActivity,
     'userAvatar': userAvatar,
     'assistantAvatar': assistantAvatar,
     'wrapCode': wrapCode,

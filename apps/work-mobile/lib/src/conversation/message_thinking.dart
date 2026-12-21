@@ -108,7 +108,13 @@ final _thinkingPrefix = RegExp(r'^[\r\n]* {0,3}<(think|thinking|reasoning)>');
 }
 
 class _ThinkingSection extends StatelessWidget {
-  const _ThinkingSection({required this.message, this.onExpansionChanged});
+  const _ThinkingSection({
+    required this.message,
+    required this.expanded,
+    this.onExpansionChanged,
+  });
+
+  final bool expanded;
 
   final ChatMessage message;
   final void Function(BuildContext, bool)? onExpansionChanged;
@@ -123,10 +129,11 @@ class _ThinkingSection extends StatelessWidget {
       child: ExpansionTile(
         // Show the first live fragment immediately. PageStorage keeps a
         // manual collapse in effect as more fragments and the answer arrive.
-        initiallyExpanded: !message._complete,
+        initiallyExpanded: expanded || !message._complete,
         key: PageStorageKey((
           message._sessionId,
           'thinking',
+          expanded,
           message._displayIdentity,
         )),
         onExpansionChanged: (open) => onExpansionChanged?.call(context, open),

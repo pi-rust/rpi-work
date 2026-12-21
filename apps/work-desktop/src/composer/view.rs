@@ -22,7 +22,7 @@ struct Toolbar {
 
 // A tick invalidates only this metric. Schedule the next tick from render so
 // hidden windows and unmounted footers do not keep a clock running.
-struct TurnClock {
+pub(super) struct TurnClock {
     shell: WeakEntity<Shell>,
     tick: Option<(Option<usize>, Task<()>)>,
 }
@@ -77,7 +77,7 @@ impl Render for TurnClock {
 }
 
 pub(super) struct State {
-    turn_clock: Entity<TurnClock>,
+    pub(super) turn_clock: Entity<TurnClock>,
     pub(super) config: super::composer_config::Panel,
     pub(super) commands: super::composer_commands::Menu,
     pub(super) slash_catalog: super::composer_commands::SessionCatalog,
@@ -228,9 +228,10 @@ impl Shell {
             })
         })
         .map(|row| self.footer_context(row, context, cx))
-        .when(self.session.is_some(), |row| {
-            row.child(self.composer.turn_clock.clone())
-        })
+        .when(
+            self.session.is_some() && !self.minimal_run_active(),
+            |row| row.child(self.composer.turn_clock.clone()),
+        )
     }
 
     fn footer_context(
@@ -568,6 +569,7 @@ impl Shell {
                     .children(self.btw_panel(cx))
                     .child(self.approvals(&controls, cx))
                     .children(self.composer_wait_indicator(cx))
+                    .children(self.minimal_progress(cx))
                     .children(self.composer_activity(&controls, reading_width, cx))
                     .children(self.file_reference_menu(cx))
                     .children(self.composer_command_menu(cx))

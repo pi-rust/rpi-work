@@ -1,5 +1,7 @@
 //! Select a page and virtualize the conversation while preserving reading anchors.
 
+#[path = "minimal.rs"]
+mod minimal;
 #[path = "render.rs"]
 mod render;
 
@@ -132,6 +134,7 @@ impl TurnActions {
 
 struct Messages<'a> {
     page: Page<'a>,
+    folds: Vec<minimal::Fold>,
     actions: TurnActions,
     reading_width: f32,
     prompt_width: f32,
@@ -258,6 +261,7 @@ impl Shell {
             (!browsing).then(|| self.reply_progress()).flatten()
         };
         let messages = Messages {
+            folds: self.process_folds(&page),
             page,
             actions: TurnActions {
                 summaries,
@@ -446,6 +450,13 @@ impl Shell {
                 .iter()
                 .enumerate()
                 .map(|(index, row)| match row {
+                    _ if messages
+                        .folds
+                        .get(index)
+                        .is_some_and(|fold| fold.hidden || fold.header.is_some()) =>
+                    {
+                        None
+                    }
                     // Search previews add height and only exist on the active hit.
                     _ if self.transcript.search.active_row() == Some(index) => None,
                     Row::User {
@@ -488,7 +499,10 @@ impl Shell {
                             }
                         }) =>
                     {
-                        Some(reading.activity_measurement(self.preferences.expand_tool_activity))
+                        Some(reading.activity_measurement(
+                            self.preferences.expand_tool_activity
+                                || self.preferences.minimal_activity,
+                        ))
                     }
                     _ => None,
                 })

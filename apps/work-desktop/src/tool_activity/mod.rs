@@ -125,7 +125,7 @@ impl Shell {
         history: &[serde_json::Value],
         cx: &Context<Self>,
     ) -> AnyElement {
-        let expanded = self.preferences.expand_tool_activity;
+        let expanded = self.preferences.expand_tool_activity || self.preferences.minimal_activity;
         let mut group = div()
             .id(SharedString::from(key.to_owned()))
             .w_full()
@@ -207,7 +207,7 @@ impl Shell {
         let open = self.transcript.reading.is_open(
             self.session,
             key,
-            self.preferences.expand_tool_activity,
+            self.preferences.expand_tool_activity || self.preferences.minimal_activity,
         );
         div()
             .id(SharedString::from(key.to_owned()))

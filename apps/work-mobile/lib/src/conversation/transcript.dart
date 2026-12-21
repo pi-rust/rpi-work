@@ -28,6 +28,7 @@ import 'runtime_usage.dart';
 import 'skill_prompt.dart';
 import 'tool_icons.dart';
 
+part 'minimal_turn.dart';
 part 'message_goal.dart';
 part 'message_reading.dart';
 part 'message_thinking.dart';
@@ -1190,6 +1191,8 @@ class ChatMessageTile extends StatelessWidget {
     this.loadProjectImage,
     this.durationLabel,
     this.compactDurationLabel,
+    this.hideThinking = false,
+    this.expandActivity = false,
     this.earlierTodoUpdates = const [],
     this.onToolExpansionChanged,
   });
@@ -1210,6 +1213,8 @@ class ChatMessageTile extends StatelessWidget {
   final Future<Uint8List> Function(String)? loadProjectImage;
   final String? durationLabel;
   final String? compactDurationLabel;
+  final bool hideThinking;
+  final bool expandActivity;
   final List<ChatMessage> earlierTodoUpdates;
   final void Function(BuildContext, bool)? onToolExpansionChanged;
 
@@ -1262,9 +1267,10 @@ class ChatMessageTile extends StatelessWidget {
     if (message.isGoal) return _GoalSection(message, onToolExpansionChanged);
     if (message.isTool) return _toolTile(context, theme);
     final text = message.textFor(context: context);
-    final thinking = message._hasThinking
+    final thinking = !hideThinking && message._hasThinking
         ? _ThinkingSection(
             message: message,
+            expanded: expandActivity,
             onExpansionChanged: onToolExpansionChanged,
           )
         : null;
@@ -1622,7 +1628,8 @@ class ChatMessageTile extends StatelessWidget {
       minLeadingWidth: 16,
       horizontalTitleGap: 8,
       child: ExpansionTile(
-        key: ValueKey((message._sessionId, message.id)),
+        key: ValueKey((message._sessionId, message.id, expandActivity)),
+        initiallyExpanded: expandActivity,
         onExpansionChanged: onToolExpansionChanged == null
             ? null
             : (expanded) => onToolExpansionChanged!(context, expanded),

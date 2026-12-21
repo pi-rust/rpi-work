@@ -40,6 +40,7 @@ import 'tool_icons.dart';
 import 'transcript.dart';
 
 part 'goal_strip.dart';
+part 'minimal_activity.dart';
 
 typedef _ConversationText = (String, String);
 typedef _ToolCardKey = (ChatMessage, ExecutionDuration?, WorkLanguage?);
@@ -135,6 +136,7 @@ class SessionSubmission extends ChangeNotifier {
   final _reclaimedImages = <ReclaimedQueueImage>[];
   bool? _expandActivities;
   final _activityOverrides = <String, bool>{};
+  final _openTurns = <Object>{};
   Object _activityRevision = Object();
 
   void _setActivities(bool open, {String? id}) {
@@ -470,6 +472,7 @@ class ConversationScreen extends StatefulWidget {
     this.toggleSidebar,
     this.scaffoldKey,
     this.aggregateTools = true,
+    this.expandToolDetails = false,
     this.sessionStatusChanged,
     this.turnCompleted,
     this.previewChanged,
@@ -495,6 +498,7 @@ class ConversationScreen extends StatefulWidget {
   final VoidCallback? toggleSidebar;
   final GlobalKey<ScaffoldState>? scaffoldKey;
   final bool aggregateTools;
+  final bool expandToolDetails;
   final ValueChanged<String?>? sessionStatusChanged;
   final VoidCallback? turnCompleted;
   final ValueChanged<String>? previewChanged;
@@ -510,6 +514,7 @@ class ConversationScreen extends StatefulWidget {
 }
 
 class _TimelineItems {
+  MinimalTurn? liveTurn;
   final items = <({Key key, WidgetBuilder builder})>[];
   final indices = <Key, int>{};
   final questions = <HistoryMark>[];
@@ -530,6 +535,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   final _toolUpdates = ValueNotifier(0);
   final _toolRowUpdates = <String, ValueNotifier<int>>{};
   bool _scrollScheduled = false;
+  bool _liveTurnOpen = false;
   final _queueUpdates = ValueNotifier(0);
   final _goalUpdates = ValueNotifier(0);
   late final _trace = ExecutionTrace(timing: _submission._turnTiming);
@@ -1173,6 +1179,7 @@ class _ConversationScreenState extends State<ConversationScreen>
         }
         _settledThrough(snapshot);
         if (!projection.running) {
+          _liveTurnOpen = false;
           _submission._settlements++;
           _submission._awaitingStop = false;
           _cancelRequested = false;
@@ -1520,6 +1527,7 @@ class _ConversationScreenState extends State<ConversationScreen>
           _runtimeStatus = projection.running ? 'running' : 'idle';
         }
         if (event.type == 'agent_settled') {
+          _liveTurnOpen = false;
           _submission._settlements++;
           _submission._awaitingStop = false;
           _canReadState = true;
@@ -3998,17 +4006,19 @@ class _ConversationScreenState extends State<ConversationScreen>
                             '$estimate${_compactTokens(usage.tokens)} / ${_compactTokens(usage.window)} ($percent)',
                         onTap: _hasRuntime ? _showRuntime : null,
                       ),
-                    _TurnClock(
-                      trace: _trace,
-                      running: _online && _trace.runningDuration != null,
-                      finished: _transcript?.running == false
-                          ? _submission._turnTiming.finishedFor(
-                              _transcript?.latestReplyEntry,
-                            )
-                          : null,
-                      metric: (detail, value) =>
-                          metric(LucideIcons300.timer, detail, value: value),
-                    ),
+                    if (!WorkPreferences.of(context).minimalActivity ||
+                        _transcript?.running != true)
+                      _TurnClock(
+                        trace: _trace,
+                        running: _online && _trace.runningDuration != null,
+                        finished: _transcript?.running == false
+                            ? _submission._turnTiming.finishedFor(
+                                _transcript?.latestReplyEntry,
+                              )
+                            : null,
+                        metric: (detail, value) =>
+                            metric(LucideIcons300.timer, detail, value: value),
+                      ),
                   ],
                 ),
               ),
@@ -4138,6 +4148,8 @@ class _ConversationScreenState extends State<ConversationScreen>
       VoidCallback open, {
       bool enabled = true,
     }) => (icon: icon, label: label, open: enabled ? open : null);
+    final minimal = WorkPreferences.of(context).minimalActivity;
+    final changeDisplay = WorkPreferencesScope.maybeOf(context)?.update;
     final shortcuts = [
       if (nodeInMenu)
         shortcut(workNodeIcon, sessionNodeLabel, _showSessionNode),
@@ -4166,7 +4178,28 @@ class _ConversationScreenState extends State<ConversationScreen>
           context.tr('执行轨迹', 'Execution trace'),
           _showTrace,
         ),
-      if (widget.aggregateTools && hasTools)
+      if (changeDisplay != null)
+        shortcut(
+          minimal ? Icons.unfold_more : Icons.unfold_less,
+          minimal
+              ? context.tr('退出极简模式', 'Exit minimal mode')
+              : context.tr('极简模式', 'Minimal mode'),
+          () async {
+            if (!await changeDisplay(
+                  (p) => p.copyWith(minimalActivity: !minimal),
+                ) &&
+                context.mounted) {
+              showWorkNotice(
+                context,
+                context.tr(
+                  '未能保存显示偏好。',
+                  'Could not save the display preference.',
+                ),
+              );
+            }
+          },
+        ),
+      if (!minimal && widget.aggregateTools && hasTools)
         for (final expand in [true, false])
           shortcut(
             expand ? Icons.unfold_more : Icons.unfold_less,
@@ -4540,6 +4573,21 @@ class _ConversationScreenState extends State<ConversationScreen>
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final tight = constraints.maxHeight < 180;
+                final showProgress =
+                    !tight &&
+                    !_reading &&
+                    _connectionError == null &&
+                    (stopping || running && dialogs.isEmpty);
+                final layout = transcript == null
+                    ? null
+                    : _timelineItems(
+                        transcript,
+                        dialogs,
+                        tight: tight,
+                        railVisible: !_reading && _showHistoryRail,
+                        minimal: minimal,
+                        liveBar: showProgress && !stopping,
+                      );
                 return Column(
                   children: [
                     if (!showConnection && _loading && transcript != null)
@@ -4555,7 +4603,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                               }
                               return false;
                             },
-                            child: _timeline(transcript, dialogs, tight: tight),
+                            child: _timeline(transcript, layout, tight: tight),
                           ),
                           if (_showLatest &&
                               (_submission._localPrompts.isNotEmpty ||
@@ -4580,10 +4628,21 @@ class _ConversationScreenState extends State<ConversationScreen>
                         ],
                       ),
                       below: [
-                        if (!tight &&
-                            !_reading &&
-                            _connectionError == null &&
-                            (stopping || running && dialogs.isEmpty))
+                        if (layout?.liveTurn case final turn?)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 18),
+                            child: _MinimalActivity(
+                              turn: turn,
+                              trace: _trace,
+                              finished: null,
+                              live: true,
+                              open: _liveTurnOpen,
+                              toggle: () => setState(
+                                () => _liveTurnOpen = !_liveTurnOpen,
+                              ),
+                            ),
+                          )
+                        else if (showProgress)
                           Padding(
                             padding: const EdgeInsetsDirectional.only(
                               start: 18,
@@ -4733,6 +4792,8 @@ class _ConversationScreenState extends State<ConversationScreen>
     List<PendingDialog> dialogs, {
     required bool tight,
     required bool railVisible,
+    required bool minimal,
+    required bool liveBar,
   }) {
     // Local echoes can move as receipts arrive. Build transient layouts fresh.
     final streamingReply = transcript.streamingReply;
@@ -4744,6 +4805,11 @@ class _ConversationScreenState extends State<ConversationScreen>
             liveGoal,
             streamingReply,
             widget.aggregateTools,
+            widget.expandToolDetails,
+            minimal,
+            minimal && liveBar,
+            minimal && transcript.running,
+            minimal && _liveTurnOpen,
             _submission._activityRevision,
             tight,
             railVisible,
@@ -4775,7 +4841,11 @@ class _ConversationScreenState extends State<ConversationScreen>
     }
     final hasMore = transcript.hasMore;
     final layout = _TimelineItems();
-    void addRow(TranscriptRow row, {bool nested = false}) {
+    void addRow(
+      TranscriptRow row, {
+      bool nested = false,
+      bool processOpen = false,
+    }) {
       final message = row.message;
       if (message.isAutoGoal && !identical(message, liveGoal)) return;
       final key = ValueKey((
@@ -4794,6 +4864,8 @@ class _ConversationScreenState extends State<ConversationScreen>
         final tile = ChatMessageTile(
           message: message,
           compact: tight,
+          hideThinking: minimal && !processOpen,
+          expandActivity: minimal ? processOpen : widget.expandToolDetails,
           onQuoteInComposer: _submission.sending ? null : _quoteInComposer,
           onRestoreInComposer:
               _submission.sending || _submission._readingAttachments
@@ -4865,7 +4937,17 @@ class _ConversationScreenState extends State<ConversationScreen>
         ),
       );
     }
-    if (widget.aggregateTools) {
+    if (minimal) {
+      for (final turn in MinimalTurn.split(rows, running: transcript.running)) {
+        _addMinimalTurn(layout, turn, liveBar, (row, open) {
+          addRow(
+            row,
+            processOpen: open,
+            nested: open && turn.hides(row.message),
+          );
+        });
+      }
+    } else if (widget.aggregateTools) {
       for (final group in transcriptActivityGroups(rows)) {
         if (!group.first.message.groupWithTools) {
           addRow(group.single);
@@ -4925,9 +5007,89 @@ class _ConversationScreenState extends State<ConversationScreen>
     return layout;
   }
 
+  void _addMinimalTurn(
+    _TimelineItems layout,
+    MinimalTurn turn,
+    bool liveBar,
+    void Function(TranscriptRow, bool) addRow,
+  ) {
+    final open = turn.live
+        ? _liveTurnOpen
+        : _submission._openTurns.contains(turn.key);
+    if (turn.live && liveBar) layout.liveTurn = turn;
+    void toggle() {
+      setState(() {
+        if (turn.live) {
+          _liveTurnOpen = !open;
+        } else if (open) {
+          _submission._openTurns.remove(turn.key);
+        } else {
+          _submission._openTurns.add(turn.key);
+        }
+        _cachedTimeline = null;
+      });
+    }
+
+    var needsHeader = (!turn.live || !liveBar) && turn.hasProcess;
+    for (final row in turn.rows) {
+      final message = row.message;
+      if (needsHeader && (message.role == 'assistant' || message.isTool)) {
+        needsHeader = false;
+        layout.add(ValueKey(('process', turn.key)), (context) {
+          final entry = turn.answer?.entryId ?? turn.answer?.id;
+          return Builder(
+            builder: (context) => _MinimalActivity(
+              turn: turn,
+              trace: _trace,
+              live: false,
+              open: open,
+              finished: entry == null
+                  ? null
+                  : _submission._turnTiming.finishedFor(entry)?.elapsed,
+              toggle: () {
+                _revealExpansion(context, !open, groupRows: turn.rows.length);
+                toggle();
+              },
+            ),
+          );
+        });
+      }
+      if (open || !turn.hides(message)) addRow(row, open);
+    }
+    if (!turn.live && turn.files.isNotEmpty) {
+      layout.add(ValueKey(('turn-files', turn.key)), (context) {
+        final count = turn.files.length;
+        return ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(LucideIcons300.fileCode, size: 16),
+          title: Text(
+            context.tr(
+              '已修改 $count 个文件',
+              count == 1 ? '1 file changed' : '$count files changed',
+            ),
+          ),
+          subtitle: Text(
+            turn.files.join(' · '),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          trailing:
+              turn.completeCounts && (turn.added != 0 || turn.removed != 0)
+              ? Text(
+                  '+${turn.added} −${turn.removed}',
+                  style: Theme.of(context).textTheme.labelSmall,
+                )
+              : null,
+          onTap: widget.openProject ?? toggle,
+        );
+      });
+    }
+  }
+
   Widget _timeline(
     Transcript? transcript,
-    List<PendingDialog> dialogs, {
+    _TimelineItems? layout, {
     required bool tight,
   }) {
     _toolRowUpdates.removeWhere((id, updates) {
@@ -4935,7 +5097,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       updates.dispose();
       return true;
     });
-    if (transcript == null) {
+    if (transcript == null || layout == null) {
       return Center(
         child: _loading
             ? const CircularProgressIndicator()
@@ -4948,14 +5110,9 @@ class _ConversationScreenState extends State<ConversationScreen>
       );
     }
     final railVisible = !_reading && _showHistoryRail;
-    final layout = _timelineItems(
-      transcript,
-      dialogs,
-      tight: tight,
-      railVisible: railVisible,
-    );
     final items = layout.items;
     if (items.isEmpty) {
+      if (layout.liveTurn != null) return const SizedBox.shrink();
       return Center(
         child: Text(
           context.tr('此会话暂无消息', 'There are no messages in this session'),

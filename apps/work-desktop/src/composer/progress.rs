@@ -98,7 +98,7 @@ impl Shell {
             return Some(self.pending_dialog_badge(badge, cx));
         }
 
-        if self.session_is_compacting() {
+        if self.session_is_compacting() || self.minimal_run_active() {
             return None;
         }
         let label = self.reply_progress()?;

@@ -2155,6 +2155,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             projectPane: _projectPane(node, current),
             sessionTabs: wide ? _tabBar(node, current) : null,
             aggregateTools: _aggregateTools.value,
+            expandToolDetails: !_aggregateTools.value,
             sessionStatusChanged: (status) =>
                 _sessionStatusChanged(selected.id, status),
             turnCompleted: () => unawaited(_refresh(afterCompletion: true)),

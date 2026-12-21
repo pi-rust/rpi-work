@@ -211,6 +211,7 @@ pub(super) struct Preferences {
     message_width: MessageWidth,
     large_text: bool,
     pub(super) compact: bool,
+    pub(super) minimal_activity: bool,
     pub(super) expand_tool_activity: bool,
     pub(super) code_numbers: bool,
     pub(super) wrap_code: bool,
@@ -250,6 +251,7 @@ impl Default for Preferences {
             message_width: MessageWidth::default(),
             large_text: false,
             compact: false,
+            minimal_activity: false,
             expand_tool_activity: false,
             code_numbers: true,
             wrap_code: true,
@@ -323,6 +325,7 @@ impl Preferences {
                 .unwrap_or_default(),
             large_text: value["largeText"].as_bool().unwrap_or(default.large_text),
             compact: value["compact"].as_bool().unwrap_or(default.compact),
+            minimal_activity: value["minimalActivity"].as_bool().unwrap_or_default(),
             expand_tool_activity: value["expandToolActivity"].as_bool().unwrap_or_default(),
             code_numbers: value["codeNumbers"]
                 .as_bool()
@@ -396,6 +399,7 @@ impl Preferences {
             "messageWidth": self.message_width.id(),
             "largeText": self.large_text,
             "compact": self.compact,
+            "minimalActivity": self.minimal_activity,
             "expandToolActivity": self.expand_tool_activity,
             "codeNumbers": self.code_numbers,
             "wrapCode": self.wrap_code,
@@ -991,12 +995,12 @@ settings_fields! {
     },
     ToolActivity {
         section: Appearance,
-        labels: ("工具活动展示", "Tool activity"),
+        labels: ("执行过程展示", "Execution display"),
         description: (
-            "「分组摘要」默认收起思考过程和工具活动。点击各自的标题可单独展开或收起。",
-            "Grouped mode collapses reasoning and tool activity by default. Click either heading to expand or collapse it independently.",
+            "极简模式把思考、工具和阶段性回复收成一行。点击执行过程可展开查看。",
+            "Minimal mode folds reasoning, tools and progress replies into one expandable line per turn.",
         ),
-        terms: "思考 工具调用 分组摘要 全部展开 tool activity",
+        terms: "思考 工具活动展示 工具调用 极简 分组摘要 全部展开 tool activity minimal grouped expanded",
         control: ("settings-tool-activity", 0usize),
     },
     GitTreeView {
@@ -1983,6 +1987,7 @@ impl Shell {
             "classic",
             "largeText",
             "compact",
+            "minimalActivity",
             "expandToolActivity",
             "codeNumbers",
             "wrapCode",
@@ -4375,6 +4380,36 @@ impl Shell {
             })
     }
 
+    pub(super) fn activity_display_options(&self, cx: &Context<Self>) -> Div {
+        let active = if self.preferences.minimal_activity {
+            0
+        } else if self.preferences.expand_tool_activity {
+            2
+        } else {
+            1
+        };
+        let labels = [
+            self.tr("极简", "Minimal"),
+            self.tr("分组摘要", "Grouped"),
+            self.tr("全部展开", "Expanded"),
+        ];
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .children(labels.into_iter().enumerate().map(|(i, label)| {
+                self.setting_option(("settings-tool-activity", i), label, active == i, 84.)
+                    .debug_selector(move || format!("activity-display-{i}"))
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.preferences.minimal_activity = i == 0;
+                        shell.preferences.expand_tool_activity = i == 2;
+                        shell.save_device_preferences();
+                        shell.repaint_transcript(cx);
+                        cx.notify();
+                    }))
+            }))
+    }
+
     fn appearance_settings(&self, cx: &mut Context<Self>) -> Vec<SettingsRow> {
         let (default_font, larger_font, font_button_width) =
             if self.preferences.theme_definition().design.is_some() {
@@ -4498,15 +4533,6 @@ impl Shell {
                     self.preferences.compact,
                     |p, v| p.compact = v,
                 ),
-                (
-                    "settings-tool-activity",
-                    Field::ToolActivity,
-                    self.tr("分组摘要", "Grouped"),
-                    self.tr("全部展开", "Expanded"),
-                    84.0,
-                    self.preferences.expand_tool_activity,
-                    |p, v| p.expand_tool_activity = v,
-                ),
             ]
             .map(|(id, title, first, second, width, active, apply)| {
                 self.settings_row(
@@ -4530,6 +4556,7 @@ impl Shell {
                 )
             }),
         );
+        rows.push(self.settings_row(Field::ToolActivity, self.activity_display_options(cx)));
         rows.push(
             self.settings_row(
                 Field::MessageWidth,
@@ -5283,6 +5310,61 @@ mod tests {
         let (_, prefs) = SettingsFile::load(Some(path));
         assert!(!prefs.wrap_code);
         assert!(file::validate(&json!({"wrapCode": "false"})).is_err());
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn session_actions_switch_display_and_restore_legacy_preferences(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        std::fs::write(&path, br#"{"expandToolActivity":true}"#).unwrap();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut shell = Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    None,
+                    window.appearance(),
+                    cx,
+                );
+                (shell.settings.file, shell.preferences) = SettingsFile::load(Some(path.clone()));
+                assert!(shell.preferences.expand_tool_activity);
+                assert!(!shell.preferences.minimal_activity);
+                shell
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1200.), px(920.)));
+        cx.update(|window, cx| {
+            let view = crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            view.update(cx, |shell, cx| {
+                shell.open_session_actions(shell.session.unwrap(), window, cx)
+            });
+        });
+        cx.run_until_parked();
+        for (selector, minimal, expanded) in [
+            ("activity-display-0", true, false),
+            ("activity-display-1", false, false),
+            ("activity-display-2", false, true),
+        ] {
+            let button = cx.debug_bounds(selector).unwrap();
+            cx.simulate_click(button.center(), Default::default());
+            cx.run_until_parked();
+            let (_, saved) = SettingsFile::load(Some(path.clone()));
+            assert_eq!(
+                (saved.minimal_activity, saved.expand_tool_activity),
+                (minimal, expanded)
+            );
+        }
     }
 
     #[cfg(feature = "ui-tests")]

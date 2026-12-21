@@ -194,6 +194,7 @@ pub(super) fn validate(value: &Value) -> io::Result<()> {
         "classic",
         "largeText",
         "compact",
+        "minimalActivity",
         "expandToolActivity",
         "codeNumbers",
         "wrapCode",
@@ -996,6 +997,13 @@ mod tests {
     fn settings_accept_partial_documents_and_report_mistyped_fields() {
         let defaults = parse(Some(b"\xef\xbb\xbf{}\n")).unwrap();
         assert!(!Preferences::from_value(&defaults).expand_tool_activity);
+        assert!(!Preferences::from_value(&defaults).minimal_activity);
+        let minimal = parse(Some(br#"{"minimalActivity":true}"#)).unwrap();
+        assert_eq!(
+            Preferences::from_value(&minimal).value()["minimalActivity"],
+            true
+        );
+        assert!(parse(Some(br#"{"minimalActivity":42}"#)).is_err());
         assert!(!Preferences::from_value(&defaults).open_sessions_in_new_tabs);
         let tabs = parse(Some(br#"{"openSessionsInNewTabs":true}"#)).unwrap();
         assert_eq!(

@@ -1104,6 +1104,22 @@ impl Shell {
                     .child(self.text(label, 13.0, color)),
             );
         }
+        if matches!(dialog, Dialog::Actions(_)) {
+            content = content.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(self.text(
+                        self.tr("执行过程展示", "Execution display"),
+                        13.,
+                        palette.text,
+                    ))
+                    .child(self.activity_display_options(cx)),
+            );
+        }
         match dialog {
             Dialog::Status(index) => {
                 let session = &self.snapshot.sessions[index];

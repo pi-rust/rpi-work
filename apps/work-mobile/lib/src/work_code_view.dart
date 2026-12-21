@@ -80,6 +80,17 @@ class WorkCodeContent {
   int get added => _added;
   int get removed => _removed;
 
+  /// Paths of changed rows in a complete patch supplied by a tool result.
+  Set<String> get changedFiles {
+    if (completePatch == null) return const {};
+    return {
+      for (final row in _diff)
+        if (row != null &&
+            (row.kind == _LineKind.added || row.kind == _LineKind.removed))
+          ?(row.path ?? row.oldPath),
+    };
+  }
+
   // A diff uses source line numbers as dense, zero-based indices.
   late final _diff = List<_DiffLine?>.filled(lines.length, null);
   _DiffLine? _row(int? index) =>

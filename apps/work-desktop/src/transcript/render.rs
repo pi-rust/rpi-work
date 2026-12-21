@@ -29,6 +29,14 @@ impl Shell {
         } = *messages;
         let palette = self.palette;
         let active_find_row = self.transcript.search.active_row();
+        let fold = messages.folds.get(index);
+        let hidden = fold.is_some_and(|fold| fold.hidden);
+        let header = fold.and_then(|fold| fold.header.as_ref());
+        let spacing = if hidden && header.is_none() {
+            px(0.)
+        } else {
+            spacing
+        };
         let outer = div()
             .id(SharedString::from(row.key().to_owned()))
             .when(matches!(row, Row::User { .. }), |row| {
@@ -36,7 +44,23 @@ impl Shell {
             })
             .flex_none()
             .min_w_0()
-            .mt(spacing);
+            .mt(spacing)
+            .when_some(header, |outer, summary| {
+                outer.child(self.process_header(summary, cx))
+            });
+        if hidden {
+            let outer = if let Row::Activity { items, .. } = row {
+                outer.children(items.iter().filter_map(|item| {
+                    let super::ActivityItem::Tool { key, block } = item else {
+                        return None;
+                    };
+                    self.recorded_question(key, block, page.history, cx)
+                }))
+            } else {
+                outer
+            };
+            return self.message_actions_and_plugins(outer, messages, index, row, cx);
+        }
         let user_avatar = matches!(row, Row::User { .. })
             .then(|| self.conversation_avatar(settings::AvatarRole::User))
             .flatten();
@@ -325,21 +349,29 @@ impl Shell {
             ..
         } = messages.actions;
         let compact = self.preferences.compact;
-        outer
-            .when_some(summaries.rows.get(&index), |outer, summary| {
-                let fork = summary
-                    .fork_reply_index
-                    .filter(|_| can_fork_replies)
-                    .and_then(|index| rows[index].reply_target())
-                    .and_then(|(key, reply)| reply.entry_id.as_deref().map(|entry| (key, entry)));
-                let copy = summary
-                    .copy_reply_index
-                    .and_then(|index| rows[index].reply_target());
-                outer.child(self.turn_changes_panel(summary, cx)).children(
+        let outer = outer.when_some(summaries.rows.get(&index), |outer, summary| {
+            let fork = summary
+                .fork_reply_index
+                .filter(|_| can_fork_replies)
+                .and_then(|index| rows[index].reply_target())
+                .and_then(|(key, reply)| reply.entry_id.as_deref().map(|entry| (key, entry)));
+            let copy = summary
+                .copy_reply_index
+                .and_then(|index| rows[index].reply_target());
+            outer
+                .child(
+                    self.turn_changes_panel(summary, cx)
+                        .debug_selector(|| "minimal-file-changes".into()),
+                )
+                .children(
                     self.reply_actions(fork, copy, false, cx)
                         .map(|actions| actions.mt(px(if compact { 4.0 } else { 6.0 }))),
                 )
-            })
+        });
+        if messages.folds.get(index).is_some_and(|fold| fold.hidden) {
+            return outer;
+        }
+        outer
             .children(match row {
                 Row::User { text, .. } => self.plugin_items(
                     UiSlot::MessageRenderer,

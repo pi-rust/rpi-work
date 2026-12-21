@@ -1412,10 +1412,12 @@ void main() {
       ];
     final session = find.text('Tool session');
     final group = find.text('读取文件 1 次 · 编辑文件 1 次');
-    final flat = find.text('平铺');
-    final grouped = find.text('合并展示');
-    Set<bool> selection() => tester
-        .widget<SegmentedButton<bool>>(find.byType(SegmentedButton<bool>))
+    final flat = find.text('全部展开');
+    final grouped = find.text('分组摘要');
+    Set<ActivityDisplay> selection() => tester
+        .widget<SegmentedButton<ActivityDisplay>>(
+          find.byType(SegmentedButton<ActivityDisplay>),
+        )
         .selected;
     await _mount(tester, node, showUpdates: () => updates++);
     await tester.pumpAndSettle();
@@ -1430,15 +1432,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('节点连接'), findsOneWidget);
     expect(find.text('回复朗读'), findsOneWidget);
-    expect(find.text('工具消息展示'), findsOneWidget);
+    expect(find.text('执行过程展示'), findsOneWidget);
     await tester.tap(find.text('应用更新'));
     expect(updates, 1);
-    expect(selection(), {true});
+    expect(selection(), {ActivityDisplay.grouped});
     await tester.ensureVisible(flat);
     await tester.tap(flat);
     await tester.pumpAndSettle();
     expect(saved, isFalse);
-    expect(selection(), {false});
+    expect(selection(), {ActivityDisplay.expanded});
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
     expect(group, findsNothing);
@@ -1449,12 +1451,12 @@ void main() {
     await _show(tester, node);
     await tester.tap(find.text('设置'));
     await tester.pumpAndSettle();
-    expect(selection(), {false});
+    expect(selection(), {ActivityDisplay.expanded});
     await tester.ensureVisible(grouped);
     await tester.tap(grouped);
     await tester.pumpAndSettle();
     expect(saved, isTrue);
-    expect(selection(), {true});
+    expect(selection(), {ActivityDisplay.grouped});
   });
 
   testWidgets('language changes live and restores after app restart', (
@@ -1503,10 +1505,10 @@ void main() {
     expect(saved, 'en');
     expect(find.text('Settings'), findsOneWidget);
     expect(find.text('Language'), findsOneWidget);
-    expect(find.text('Tool message display'), findsOneWidget);
+    expect(find.text('Execution display'), findsOneWidget);
     final grouped = find.text('Grouped');
-    final flat = find.text('Flat');
-    await tester.ensureVisible(find.byType(SegmentedButton<bool>));
+    final flat = find.text('Expanded');
+    await tester.ensureVisible(find.byType(SegmentedButton<ActivityDisplay>));
     await tester.pumpAndSettle();
     expect(grouped.hitTestable(), findsOneWidget);
     expect(flat.hitTestable(), findsOneWidget);
@@ -3368,7 +3370,7 @@ void main() {
     expect(find.widgetWithText(AppBar, '设置'), findsOneWidget);
     expect(find.text('节点连接'), findsOneWidget);
     expect(find.text('回复朗读'), findsOneWidget);
-    expect(find.text('工具消息展示'), findsOneWidget);
+    expect(find.text('执行过程展示'), findsOneWidget);
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
 

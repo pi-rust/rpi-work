@@ -83,7 +83,7 @@ Use right-click, long press or row menus. Hover over messages or files to copy o
 
 ### Reading and preferences
 
-Copy text or Markdown, quote, edit or ask again. Confirm before replacing drafts and reattach unreadable files. Drag files from the system file manager and send manually. Collapse long replies or grouped tools. Wrap or maximize code, compare unified or side-by-side diffs and copy complete patches. Streaming, stopping, questions and approvals depend on session capabilities.
+Copy text or Markdown, quote, edit or ask again. Confirm before replacing drafts and reattach unreadable files. Drag files from the system file manager and send manually. Use **Settings → Conversation → Execution display** to choose Minimal, Grouped or Expanded. Turn Minimal mode on or off from Session actions. Tap the live progress line above the composer or **Activity** after a turn ends to see reasoning, tools and progress replies. Final replies, file changes, approvals and errors stay visible. Wrap or maximize code, compare unified or side-by-side diffs and copy complete patches. Streaming, stopping, questions and approvals depend on session capabilities.
 
 Search settings for themes, accents, avatars, timestamps, fonts, spacing, width, line numbers and context. Manage node caches under offline storage and check version and changes under About. Configure completion, failure and approval alerts separately. Grant notification access manually. OS sound, vibration and suspension rules apply. Opening or resuming checks status. Delivery during suspension is best effort.
 
