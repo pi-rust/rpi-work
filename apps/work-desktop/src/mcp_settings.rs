@@ -1,7 +1,7 @@
 //! Local HTTP server configuration for the rpi-mcp-adapter extension.
 
 #[cfg(test)]
-use super::session_storage;
+use super::{mcp_config::save, session_storage};
 #[cfg(test)]
 use std::fs;
 use std::path::PathBuf;
@@ -14,7 +14,10 @@ use serde_json::{Map, Value, json};
 
 use super::{
     Shell,
-    mcp_config::{ConfigError, config_path, http_url, load, parse_endpoint, save},
+    mcp_config::{
+        ConfigError, Discovery, Exposure, config_path, http_url, load, parse_endpoint,
+        save_settings,
+    },
 };
 
 #[derive(Default)]
@@ -60,6 +63,7 @@ impl Panel {
             let name = editor.name.read(cx).value();
             let url = editor.url.read(cx).value();
             !mcp_draft_changed(editor.original.as_ref(), &name, &url)
+                && editor.discovery == Discovery::read(editor.original.as_ref().map(|(_, s)| s))
                 && matches!(editor.header_changes(cx), Ok(None))
         });
     }
@@ -71,6 +75,7 @@ struct Editor {
     name: Entity<InputState>,
     url: Entity<InputState>,
     headers: Vec<HeaderRow>,
+    discovery: Discovery,
 }
 
 impl Editor {
@@ -257,6 +262,7 @@ impl Shell {
         }
         self.mcp_settings.editor = Some(Editor {
             path: path.clone(),
+            discovery: Discovery::read(original.as_ref().map(|(_, s)| s)),
             original,
             name,
             url,
@@ -279,9 +285,16 @@ impl Shell {
             |(name, value)| (name.clone(), Some(value)),
         );
         let url = editor.url.read(cx).value();
-        let result = editor
-            .header_changes(cx)
-            .and_then(|headers| save(&path, &name, &url, original, headers.as_ref()));
+        let result = editor.header_changes(cx).and_then(|headers| {
+            save_settings(
+                &path,
+                &name,
+                &url,
+                original,
+                headers.as_ref(),
+                editor.discovery,
+            )
+        });
         match result {
             Ok(config) => {
                 self.mcp_settings.config = Some((path, config));
@@ -367,6 +380,13 @@ impl Shell {
                     } else {
                         self.tr("无效的服务器配置", "Invalid server configuration").into()
                     };
+                    let discovery = Discovery::read(Some(server));
+                    label.push_str(match discovery.exposure {
+                        Exposure::Fixed => "",
+                        Exposure::Direct => self.tr(" · 直接暴露", " · Direct"),
+                        Exposure::Deferred => self.tr(" · 按需搜索", " · Deferred"),
+                    });
+                    if discovery.automatic {label.push_str(self.tr(" · 自动发现", " · Auto-discovery"));}
                     if !enabled {
                         label.push_str(self.tr(" · 已停用", " · Disabled"));
                     }
@@ -400,6 +420,7 @@ impl Shell {
                 .child(Input::new(&editor.name).disabled(editor.original.is_some()))
                 .child(self.text(self.tr("Streamable HTTP URL", "Streamable HTTP URL"), 13.0, palette.text))
                 .child(Input::new(&editor.url))
+                .child(self.mcp_discovery_fields(editor, cx))
                 .child(self.mcp_header_fields(editor, cx))
                 .child(div().flex().gap_2()
                     .child(self.setting_choice("mcp-save", self.tr("保存", "Save"), true)
@@ -414,6 +435,82 @@ impl Shell {
                 card.children(self.extension_guide(super::settings::Integration::Mcp, cx))
             })
             .when_some(panel.notice.as_ref(), |card, (message, error)| card.child(self.text(message.clone(), 13.0, if *error { palette.danger } else { palette.muted })))
+    }
+
+    fn mcp_discovery_fields(&self, editor: &Editor, cx: &mut Context<Self>) -> Div {
+        let selected = editor.discovery;
+        let mut options = div().flex().flex_wrap().gap_2();
+        for (mode, key, label) in [
+            (
+                Exposure::Fixed,
+                "mcp-fixed",
+                self.tr("固定入口", "Fixed tools"),
+            ),
+            (
+                Exposure::Direct,
+                "mcp-direct",
+                self.tr("直接暴露", "Direct"),
+            ),
+            (
+                Exposure::Deferred,
+                "mcp-deferred",
+                self.tr("按需搜索", "Deferred"),
+            ),
+        ] {
+            options = options.child(
+                self.setting_choice(key, label, selected.exposure == mode)
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        if let Some(edit) = &mut shell.mcp_settings.editor {
+                            edit.discovery.exposure = mode;
+                            if mode == Exposure::Fixed {
+                                edit.discovery.automatic = false;
+                            }
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        let mut fields = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(self.text(
+                self.tr("工具提供方式", "Tool exposure"),
+                13.,
+                self.palette.text,
+            ))
+            .child(options);
+        if selected.exposure != Exposure::Fixed {
+            let toggle = if selected.automatic {
+                self.tr(
+                    "自动发现与重连已开启",
+                    "Automatic discovery and reconnect on",
+                )
+            } else {
+                self.tr(
+                    "开启自动发现与重连",
+                    "Enable automatic discovery and reconnect",
+                )
+            };
+            let hint=self.tr(
+                "需配套运行时与扩展。开启后，允许发现的会话会在后台连接此地址并发送配置的请求头。精确资源会话仍需逐项授权。",
+                "Requires a compatible runtime and adapter. Eligible sessions connect in the background with the configured headers. Exact sessions still require tool approval.",
+            );
+            fields = fields
+                .child(
+                    div().child(
+                        self.setting_choice("mcp-auto-discover", toggle, selected.automatic)
+                            .on_click(cx.listener(|shell, _, _, cx| {
+                                if let Some(edit) = &mut shell.mcp_settings.editor {
+                                    edit.discovery.automatic = !edit.discovery.automatic;
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+                )
+                .child(self.text(hint, 12., self.palette.muted));
+        }
+        fields
     }
 
     fn mcp_header_fields(&self, editor: &Editor, cx: &mut Context<Self>) -> Div {

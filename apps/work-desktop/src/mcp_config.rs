@@ -59,12 +59,72 @@ pub(super) fn parse_endpoint(input: &str) -> Option<reqwest::Url> {
     .then_some(url)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Exposure {
+    #[default]
+    Fixed,
+    Direct,
+    Deferred,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Discovery {
+    pub exposure: Exposure,
+    pub automatic: bool,
+}
+
+impl Discovery {
+    pub fn read(server: Option<&Value>) -> Self {
+        let Some(server) = server else {
+            return Self::default();
+        };
+        let exposure = match server["exposure"].as_str() {
+            Some("direct") => Exposure::Direct,
+            Some("deferred") => Exposure::Deferred,
+            _ => Exposure::Fixed,
+        };
+        Self {
+            exposure,
+            automatic: exposure != Exposure::Fixed && server["autoDiscover"] == true,
+        }
+    }
+
+    fn apply(self, server: &mut Value) {
+        if Self::read(Some(server)) == self {
+            return;
+        }
+        server["exposure"] = json!(match self.exposure {
+            Exposure::Fixed => "codemode",
+            Exposure::Direct => "direct",
+            Exposure::Deferred => "deferred",
+        });
+        server["autoDiscover"] = json!(self.automatic && self.exposure != Exposure::Fixed);
+    }
+}
+
 pub(super) fn save(
     path: &Path,
     name: &str,
     input: &str,
     original: Option<&Value>,
     headers: Option<&Map<String, Value>>,
+) -> Result<Value, ConfigError> {
+    // The automation API cannot opt a server into background connections or
+    // transfer an existing automatic connection to a changed endpoint.
+    let mut policy = Discovery::read(original);
+    if original.and_then(http_url) != Some(input.trim()) {
+        policy.automatic = false;
+    }
+    save_settings(path, name, input, original, headers, policy)
+}
+
+pub(super) fn save_settings(
+    path: &Path,
+    name: &str,
+    input: &str,
+    original: Option<&Value>,
+    headers: Option<&Map<String, Value>>,
+    discovery: Discovery,
 ) -> Result<Value, ConfigError> {
     if name.is_empty()
         || name.len() > 64
@@ -126,6 +186,7 @@ pub(super) fn save(
             server["headers"] = json!(headers);
         }
     }
+    discovery.apply(&mut server);
     servers.insert(name.into(), server);
     session_storage::write(path, &config).map_err(|_| ConfigError::Write)?;
     Ok(config)
@@ -141,6 +202,42 @@ pub(super) fn http_url(server: &Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_requires_opt_in_and_preserves_unrelated_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp.json");
+        let url = "https://docs.example/mcp";
+        let initial = json!({"mcpServers":{"docs":{"url":url,"headers":{"X-Test":"value"},"exposure":"hidden","toolPolicy":{"deny":["write"]}}}});
+        session_storage::write(&path, &initial).unwrap();
+        let original = &initial["mcpServers"]["docs"];
+        assert_eq!(
+            save(&path, "docs", url, Some(original), None).unwrap(),
+            initial
+        );
+        let policy = Discovery {
+            exposure: Exposure::Deferred,
+            automatic: true,
+        };
+        let saved = save_settings(&path, "docs", url, Some(original), None, policy).unwrap();
+        let server = &saved["mcpServers"]["docs"];
+        assert_eq!(Discovery::read(Some(server)), policy);
+        assert_eq!(server["headers"], original["headers"]);
+        assert_eq!(server["toolPolicy"], original["toolPolicy"]);
+        assert_eq!(
+            save_settings(&path, "docs", url, Some(original), None, policy),
+            Err(ConfigError::Changed)
+        );
+        let updated = save(
+            &path,
+            "docs",
+            "https://elsewhere.example/mcp",
+            Some(server),
+            None,
+        )
+        .unwrap();
+        assert_eq!(updated["mcpServers"]["docs"]["autoDiscover"], false);
+    }
 
     #[test]
     fn invalid_or_duplicate_headers_leave_the_configuration_untouched() {

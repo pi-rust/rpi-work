@@ -23,6 +23,8 @@ Managed local Pi supports its own login or a supported local custom provider. Co
 
 Click **Install Extension** to review the release. Check its source, choose the node and scope, then click **Trust and Install**. After the download, return to the feature to recheck installation. Alternatively, copy the install command, run it on the execution node and click **Recheck**. For Goal Mode and MCP, enable the extension in **Resource Configuration** and test in a new RPI chat.
 
+In the local **MCP Servers** editor, select **Fixed tools**, **Direct** or **Deferred** for an HTTP endpoint. Direct and Deferred offer **Enable automatic discovery and reconnect**, off by default. After saving, a compatible runtime and live adapter can contact the endpoint in the background with your configured headers. Exact sessions still require individual grants. Turning it off retires the automatic connection. Recovery restores the catalog without replaying calls.
+
 ## Models and reasoning
 
 In **Settings → Models**, check the node first. Search by provider, model ID or display name. Click the count to expand a provider. Each provider shows up to 5 models per page. Filter by **Recent** or **Favorites**.
