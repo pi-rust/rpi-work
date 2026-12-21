@@ -30,6 +30,8 @@ python3 tests/e2e/plugin-native-hooks.py "$rpi" "$hooks"
 
 ## 运行中注册和撤销工具
 
+支持范围见[原生工具动态注册需求与 Pi 能力对照](../../docs/architecture/rpi-live-tool-registration.md)。上游当前方案封闭精确资源会话的动态工具表，示例使用允许动态注册的普通 RPC 会话。
+
 [动态工具示例](src/live.rs) 使用 [LiveTool](../../crates/foundation/work-plugin-api/sdk/native_live.rs)。每个实例持有自己的原生注册令牌和 `execute`、`poll`、`cancel`、`destroy` 回调，工具调用使用独立的 `ToolHandles`。`publish` 首次注册工具，再次调用时先撤销旧令牌再重新注册。更新有短暂空档，重新注册失败时旧工具不会自动恢复。`withdraw` 可以重复调用。宿主已经受理的调用仍需单独取消。会话清理时由运行时封闭该实例的工具表。
 
 示例在会话启动时发布 `work_text_count`，统计文本中的 Unicode 标量数。第一轮运行结算后将输入上限从 256 调整到 32，第二轮结算后注销。模型只能看到会话已允许的工具。示例在调用前重新检查长度，旧签名不会自动转为新签名。
