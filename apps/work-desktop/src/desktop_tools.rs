@@ -412,7 +412,7 @@ impl Shell {
             }
         };
         if matches!(action, Action::PluginTools | Action::PluginCallTool) {
-            if panel.is_some() || request.expired() {
+            if panel.is_some() {
                 respond(Err("Plugin tool request unavailable".into()));
                 return;
             }
@@ -542,6 +542,9 @@ impl Shell {
     }
 
     fn validated_request(&self, request: &Request) -> Result<(usize, Action), String> {
+        if request.expired() {
+            return Err("Desktop request expired or cancelled".into());
+        }
         if !self.node.as_ref().is_some_and(crate::data::Node::is_local) {
             return Err("This window is not connected to the supervised local node".into());
         }

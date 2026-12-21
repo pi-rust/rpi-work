@@ -375,6 +375,10 @@ jobs:
         run: cargo test --workspace --locked
       - name: Verify isolated plugin workers and revocation
         run: cargo test --locked -p work-host --features background --test plugin_workers --test worker_sandbox
+      - name: Check Rust native plugin callbacks and desktop tool cancellation
+        run: |
+          cargo test --locked --manifest-path examples/work-plugin-native-hooks/Cargo.toml
+          cargo test --locked --manifest-path apps/work-desktop/Cargo.toml -p desktop-tools-protocol -p desktop-tools
       - name: Verify desktop runtime setup and recovery
         run: cargo test --locked -p work-host --features test-fixtures --test setup_flow
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings

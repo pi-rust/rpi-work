@@ -18,7 +18,7 @@ WorkrPi 借鉴 DeepSeek Harness 的模块组合、作用域隔离和生命周期
 | 会话和控制权 | [会话接口](README.md)发放限时控制权，允许用户接管。目录引用、队列回执和订阅随面板作用域失效。[控制权回归](../../../../apps/work-desktop/src/data/plugin_sessions/control.rs)覆盖多个调用者和用户接管。 |
 | 工作树和会话资源 | [工作树回归](../../../../apps/work-desktop/src/data/plugin_sessions/workspaces/tests.rs)使用真实 Git 仓库验证隔离、摘要、快进和回收。[原生资源用例](../../../../apps/work-desktop/src/data/plugin_sessions/resources.rs)验证版本匹配和配置切换。 |
 | 持久任务、状态与恢复 | [任务进程用例](../../../../tests/e2e/plugin-jobs.py)覆盖中断、恢复、取消、重启去重和撤权。任务策略、调度顺序及外部副作用的幂等处理归插件所有。 |
-| 执行钩子和动态工具 | [原生钩子示例](../../../../examples/work-plugin-native-hooks/README.md)、[真实工具调用](../../../../tests/e2e/plugin-session-live.py)和工作台 `plugins.tools`。后台脚本只变换本插件获准的操作，可信原生扩展可参与原生执行。 |
+| 执行钩子和动态工具 | [Rust 原生钩子与动态工具](../../../../examples/work-plugin-native-hooks/README.md)、[模型及压缩联调](../../../../tests/e2e/plugin-native-agent.py)、[真实工具调用](../../../../tests/e2e/plugin-session-live.py)和工作台 `plugins.tools`。后台脚本只变换本插件获准的操作，可信原生扩展可参与原生执行。 |
 | 模型和权限 | [流式用例](../../../transport/work-node-service/tests/provider_management/generation.rs)验证本机及私有控制端口的增量、费用预检和取消。[权限限制](../src/limits.rs)和[沙箱探针](../../../host/work-host/tests/worker_sandbox.rs)分别检查面板动作与子进程。系统凭据只通过原生入口管理。 |
 | 工作台、配置与监听 | [工作区示例](../../../../examples/work-plugin-workspace/README.md)、[实际安装的双面板](../../../../tests/e2e/plugin-workspace.py)、[目录与 Git 监听测试](../../../../apps/work-desktop/src/data/plugin_sessions/feed.rs)。 |
 | 插件开发工具 | [调试器与模拟宿主](devtools.mjs)、[测试](devtools.test.mjs)、`desktop.runtime.metrics` 和独立日志授权。 |

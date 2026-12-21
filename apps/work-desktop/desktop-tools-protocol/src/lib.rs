@@ -21,6 +21,9 @@ pub struct Request {
     pub action: String,
     pub arguments: Value,
     expires: SystemTime,
+    // Only serve() can bind this path. Never accept it from a serialized request.
+    #[serde(skip)]
+    claimed: Option<PathBuf>,
 }
 
 impl Request {
@@ -30,10 +33,12 @@ impl Request {
             action: action.into(),
             arguments,
             expires: SystemTime::now() + TIMEOUT,
+            claimed: None,
         }
     }
     pub fn expired(&self) -> bool {
         SystemTime::now() >= self.expires
+            || self.claimed.as_ref().is_some_and(|path| !path.is_file())
     }
 }
 pub type Reply = Result<Value, String>;
@@ -140,8 +145,14 @@ pub fn serve(root: &Path, mut dispatch: impl FnMut(Request, Response)) -> io::Re
         }
         let response = Response(dir);
         match read::<Request>(&claimed, REQUEST_LIMIT) {
-            Ok(request) if !request.expired() => dispatch(request, response),
-            Ok(_) => response.send(Err("Desktop request expired".into())),
+            Ok(mut request) => {
+                request.claimed = Some(claimed);
+                if request.expired() {
+                    response.send(Err("Desktop request expired or cancelled".into()));
+                } else {
+                    dispatch(request, response);
+                }
+            }
             Err(_) => response.send(Err("Invalid desktop request".into())),
         }
     }
@@ -176,6 +187,41 @@ mod tests {
         drop(cancelled);
         pending.unwrap().send(Ok(Value::Null));
         assert!(!dir.exists());
+    }
+    #[test]
+    fn pending_approval_expires_with_its_own_caller_only() {
+        let root = tempfile::tempdir().unwrap();
+        prepare(root.path()).unwrap();
+        let submit = |session| {
+            Call::submit(
+                root.path(),
+                &Request::new(session, "plugins.call_tool", Value::Null),
+            )
+            .unwrap()
+        };
+        let cancelled = submit("first");
+        let live = submit("second");
+        let mut requests = Vec::new();
+        serve(root.path(), |request, response| {
+            assert!(!request.expired());
+            assert!(
+                serde_json::to_value(&request)
+                    .unwrap()
+                    .get("claimed")
+                    .is_none()
+            );
+            requests.push((request, response));
+        })
+        .unwrap();
+        assert_eq!(requests.len(), 2);
+        drop(cancelled);
+        for (request, response) in requests {
+            assert_eq!(request.expired(), request.session == "first");
+            if !request.expired() {
+                response.send(Ok(Value::Bool(true)));
+            }
+        }
+        assert_eq!(live.reply().unwrap(), Some(Ok(Value::Bool(true))));
     }
     #[test]
     fn requests_are_at_most_once_and_cancelled_or_expired_calls_do_not_run() {

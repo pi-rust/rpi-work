@@ -302,6 +302,21 @@ impl Fixture {
                 .await
                 .is_err()
         );
+        // This message would unregister the tool. A cancelled caller must
+        // never reach the worker, even after its request joined the queue.
+        let cancelled = self
+            .supervisor
+            .client
+            .invoke_if(
+                "provider",
+                self.store.revision,
+                &self.provider().sha256,
+                Command::Message(Value::Null),
+                || Err("cancelled".into()),
+            )
+            .await;
+        assert_eq!(cancelled.unwrap_err(), "cancelled");
+        assert_eq!(self.control(invoke(json!({"x":4}))).await.unwrap(), 8);
         self.control(Command::Message(Value::Null)).await.unwrap();
         assert!(self.control(invoke(json!({"x":3}))).await.is_err());
         assert_eq!(

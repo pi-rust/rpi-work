@@ -6,7 +6,7 @@ use work_host::plugins::background::{Command, TOOL_GRANT};
 
 impl Shell {
     pub(super) fn dispatch_plugin_tool(
-        &self,
+        &mut self,
         request: Request,
         action: Action,
         respond: impl FnOnce(Reply) + Send + 'static,
@@ -85,6 +85,8 @@ impl Shell {
         } else {
             (Command::ListTools, None)
         };
+        let changed = self.plugin_ui.session_changes();
+        let request = std::sync::Arc::new(request);
         cx.spawn_in(window, async move |this, cx| {
             let result = async {
                 if let Some(prompt) = answer
@@ -94,8 +96,7 @@ impl Shell {
                 }
                 let check =
                     |shell: &Shell, window: &Window, cx: &gpui::App| -> Result<(), String> {
-                        if request.expired()
-                            || !Workbench::shows(entity, window, cx)
+                        if !Workbench::shows(entity, window, cx)
                             || shell.navigation_revision != navigation
                             || shell.desktop_plugins.archives.revision != revision
                         {
@@ -112,8 +113,18 @@ impl Shell {
                             .as_ref()
                             .ok_or("Node unavailable")?
                             .provider_request_runtime();
+                        let caller = request.clone();
                         Ok::<_, String>(runtime.spawn(async move {
-                            client.invoke(&plugin, revision, &digest, command).await
+                            client
+                                .invoke_if(&plugin, revision, &digest, command, move || {
+                                    if caller.expired()
+                                        || !matches!(changed.has_changed(), Ok(false))
+                                    {
+                                        return Err("Plugin tool request cancelled".into());
+                                    }
+                                    Ok(())
+                                })
+                                .await
                         }))
                     })
                     .map_err(|_| "Workbench closed")??;

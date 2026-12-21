@@ -334,7 +334,7 @@ impl State {
         }
     }
 
-    fn session_changes(&mut self) -> tokio::sync::watch::Receiver<()> {
+    pub(in crate::shell) fn session_changes(&mut self) -> tokio::sync::watch::Receiver<()> {
         self.session_change
             .get_or_insert_with(|| tokio::sync::watch::channel(()).0)
             .subscribe()

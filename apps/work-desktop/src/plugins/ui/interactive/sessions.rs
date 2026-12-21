@@ -83,27 +83,32 @@ impl Scope {
                 .is_some_and(|node| node.same_connection(&self.node))
     }
 
+    fn admission(
+        &self,
+        capability: &str,
+    ) -> impl Fn() -> Result<InspectorAdmission, String> + Clone + Send + 'static {
+        let owner = self.owner.clone();
+        let capability = capability.to_owned();
+        let worker = self.background.as_ref().map(|b| b.record.clone());
+        let changed = self.changed.clone();
+        move || {
+            if !matches!(changed.has_changed(), Ok(false)) {
+                return Err(STALE.into());
+            }
+            if let Some(record) = &worker {
+                return Store::admit_project_call(record, &capability);
+            }
+            Store::admit_inspector_call(owner.revision, &owner.plugin, &owner.digest, &capability)
+        }
+    }
+
     async fn admit(
         &self,
         cx: &AsyncWindowContext,
         capability: &str,
     ) -> Result<InspectorAdmission, String> {
-        let owner = self.owner.clone();
-        let capability = capability.to_owned();
-        let worker = self.background.as_ref().map(|b| b.record.clone());
-        cx.background_executor()
-            .spawn(async move {
-                if let Some(record) = worker {
-                    return Store::admit_project_call(&record, &capability);
-                }
-                Store::admit_inspector_call(
-                    owner.revision,
-                    &owner.plugin,
-                    &owner.digest,
-                    &capability,
-                )
-            })
-            .await
+        let admit = self.admission(capability);
+        cx.background_executor().spawn(async move { admit() }).await
     }
 
     fn deliver_tool(
@@ -654,34 +659,20 @@ impl Handles {
         let handle = request.handle().map(str::to_owned);
         // Node reads may outlive the initial admission. Check the grant again
         // directly before dispatch, without holding a file lock across RPC.
-        let owner = scope.owner.clone();
+        let admit = scope.admission(capability);
         let changed = scope.changed.clone();
-        let checked_action = capability.to_owned();
-        let worker = scope.background.as_ref().map(|b| b.record.clone());
         let permission = permit.clone();
         let admit_write = move || {
             let permission = permission.clone();
             let changed = changed.clone();
-            let owner = owner.clone();
-            let action = checked_action.clone();
-            let worker = worker.clone();
+            let admit = admit.clone();
             async move {
                 if let Some(permit) = permission.as_ref() {
                     permit.check()?;
                 }
-                let _guard = tokio::task::spawn_blocking(move || {
-                    if let Some(record) = worker {
-                        return Store::admit_project_call(&record, &action);
-                    }
-                    Store::admit_inspector_call(
-                        owner.revision,
-                        &owner.plugin,
-                        &owner.digest,
-                        &action,
-                    )
-                })
-                .await
-                .map_err(|_| STALE)??;
+                let _guard = tokio::task::spawn_blocking(admit)
+                    .await
+                    .map_err(|_| STALE)??;
                 if !matches!(changed.has_changed(), Ok(false)) {
                     return Err(STALE.into());
                 }

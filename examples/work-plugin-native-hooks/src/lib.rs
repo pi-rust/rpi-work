@@ -1,16 +1,21 @@
-//! A stateless example. No application-specific decisions are compiled into the desktop.
+//! Trusted Rust extension. Each registration owns its callbacks.
+#[path = "../../../crates/foundation/work-plugin-api/sdk/native_agent.rs"]
+mod native_agent;
 #[path = "../../../crates/foundation/work-plugin-api/sdk/native_hooks.rs"]
 mod native_hooks;
+use native_agent::{Agent, Event};
 use native_hooks::Hooks;
-use rpi_plugin_sdk::{EventTag, EVENT_HANDLER_ABORT, EVENT_HANDLER_CONTINUE};
 use serde_json::{json, Value};
 
-rpi_plugin_sdk::event_handler! {
-    fn before(event,_data) {
-        let Some(call)=event.tool_call() else {return EVENT_HANDLER_ABORT;};
-        if call.tool_name!="read" {return EVENT_HANDLER_CONTINUE;}
-        let Ok(input)=serde_json::from_str::<Value>(&call.params) else {return EVENT_HANDLER_ABORT;};
-        if input["path"]=="blocked.txt" {EVENT_HANDLER_ABORT} else {EVENT_HANDLER_CONTINUE}
+struct Review;
+impl Agent for Review {
+    fn observe(&self, event: Event) {
+        if std::env::var_os("WORKRPI_EXAMPLE_TRACE").is_some() {
+            eprintln!("review: {event:?}");
+        }
+    }
+    fn approve(&self, name: &str, input: &Value) -> bool {
+        name != "read" || input["path"] != "blocked.txt"
     }
 }
 rpi_plugin_sdk::string_handler! {
@@ -31,11 +36,15 @@ rpi_plugin_sdk::string_handler! {
     }
 }
 rpi_plugin_sdk::export_shared_plugin!(|api| {
-    Hooks {
+    let status = Hooks {
         priority: 50,
-        events: &[(EventTag::ToolCall, before)],
+        events: &[],
         prompt: Some(prompt),
         result: Some(result),
     }
-    .register(api)
+    .register(api);
+    if status != 0 {
+        return status;
+    }
+    native_agent::register(api, Review)
 });

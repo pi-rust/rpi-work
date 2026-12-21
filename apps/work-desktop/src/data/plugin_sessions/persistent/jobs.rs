@@ -249,12 +249,30 @@ impl Job {
                         return Ok((Status::Cancelled, Value::Null));
                     }
                     let message = json!({"id":self.id,"attempt":self.attempt,"step":step,"input":input,"checkpoint":self.checkpoint});
+                    let scope = access.clone();
+                    let state = store.clone();
+                    let id = self.id.clone();
+                    let attempt = self.attempt;
                     let output = worker
-                        .invoke(
+                        .invoke_if(
                             &access.plugin,
                             access.revision,
                             &access.digest,
                             Command::Job(message),
+                            move || {
+                                let _grant = scope.grant()?;
+                                state.transact(false, |state| {
+                                    let job = state.job(&id)?;
+                                    if job.attempt != attempt
+                                        || job.status != Status::Running
+                                        || job.cancelled
+                                        || job.paused
+                                    {
+                                        return Err("排队中的任务已停止。".into());
+                                    }
+                                    Ok(())
+                                })
+                            },
                         )
                         .await?;
                     if output.to_string().len() > 12 * 1024 {

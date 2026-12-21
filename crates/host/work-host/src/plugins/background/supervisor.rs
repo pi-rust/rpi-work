@@ -57,6 +57,7 @@ struct Request {
     digest: String,
     command: Command,
     reply: oneshot::Sender<Result<Value, String>>,
+    admit: Box<dyn FnOnce() -> Result<(), String> + Send>,
 }
 
 #[derive(Clone)]
@@ -68,6 +69,20 @@ impl Client {
         revision: u64,
         digest: &str,
         command: Command,
+    ) -> Result<Value, String> {
+        self.invoke_if(id, revision, digest, command, || Ok(()))
+            .await
+    }
+
+    /// Apply a host-only cancellation check on the supervisor after queueing.
+    /// The check must be short and cannot replace registry or operation grants.
+    pub async fn invoke_if(
+        &self,
+        id: &str,
+        revision: u64,
+        digest: &str,
+        command: Command,
+        admit: impl FnOnce() -> Result<(), String> + Send + 'static,
     ) -> Result<Value, String> {
         if let Command::Message(input) = &command
             && input.to_string().len() > 16384
@@ -81,6 +96,7 @@ impl Client {
                 revision,
                 digest: digest.into(),
                 command,
+                admit: Box::new(admit),
                 reply,
             })
             .map_err(|_| "Worker queue unavailable")?;
@@ -168,7 +184,11 @@ impl Manager {
                 },
                 Some(request) = rx.recv() => {
                     if request.reply.is_closed() {continue;}
-                    let result = self.handle(&request.id,request.revision,&request.digest,request.command).await;
+                    let result = match (request.admit)() {
+                        Ok(()) if request.reply.is_closed() => continue,
+                        Ok(()) => self.handle(&request.id,request.revision,&request.digest,request.command).await,
+                        Err(reason) => Err(reason),
+                    };
                     let _ = request.reply.send(result);
                 }
             }
