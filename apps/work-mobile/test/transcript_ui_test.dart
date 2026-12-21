@@ -648,6 +648,45 @@ void main() {
     expect(find.text('Copy'), findsOneWidget);
   });
 
+  testWidgets('selected reply text has a visible background in both modes', (
+    tester,
+  ) async {
+    for (final brightness in Brightness.values) {
+      await _render(
+        tester,
+        _snapshot(messages: [_assistant('检查选中文字')]),
+        brightness: brightness,
+      );
+      final text = tester.widget<RichText>(
+        find.descendant(
+          of: _styledText('检查选中文字'),
+          matching: find.byType(RichText),
+        ),
+      );
+      final theme = workTheme(brightness);
+      final colors = theme.colorScheme;
+      final selection = text.selectionColor!;
+      final background = Color.alphaBlend(selection, colors.surface);
+      expect(selection, theme.textSelectionTheme.selectionColor);
+      final surfaceLuminance = colors.surface.computeLuminance() + 0.05;
+      final selectionLuminance = background.computeLuminance() + 0.05;
+      final foregroundLuminance = colors.onSurface.computeLuminance() + 0.05;
+      final dark = brightness == Brightness.dark;
+      expect(
+        dark
+            ? selectionLuminance / surfaceLuminance
+            : surfaceLuminance / selectionLuminance,
+        greaterThanOrEqualTo(1.7),
+      );
+      expect(
+        dark
+            ? foregroundLuminance / selectionLuminance
+            : selectionLuminance / foregroundLuminance,
+        greaterThanOrEqualTo(4.5),
+      );
+    }
+  });
+
   testWidgets(
     '076 assistant image alt uses muted inline text in both palettes',
     (tester) async {

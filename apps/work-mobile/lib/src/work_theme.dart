@@ -116,7 +116,7 @@ ThemeData workTheme(
     textSelectionTheme: TextSelectionThemeData(
       cursorColor: scheme.primary,
       selectionHandleColor: scheme.primary,
-      selectionColor: scheme.primary.withValues(alpha: 0.25),
+      selectionColor: scheme.primary.withValues(alpha: dark ? 0.30 : 0.40),
     ),
     dividerTheme: DividerThemeData(color: line, space: 1, thickness: 1),
     appBarTheme: AppBarTheme(
