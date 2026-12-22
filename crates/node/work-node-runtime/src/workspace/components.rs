@@ -3,6 +3,26 @@ use super::{LocalError, LocalWorkspace, WorkspaceError};
 use work_component_api::{Call, InstallRequest, Installed};
 
 impl LocalWorkspace {
+    pub(crate) fn register_job_capabilities(&self) -> Result<(), LocalError> {
+        for capability in [
+            "node.jobs.list",
+            "node.jobs.get",
+            "node.jobs.create",
+            "node.jobs.update",
+            "node.jobs.enable",
+            "node.jobs.run",
+            "node.jobs.cancel",
+            "node.jobs.delete",
+            "node.jobs.subscribe",
+        ] {
+            self.inner
+                .components
+                .register_capability(capability, true, self.inner.jobs.handler(capability))
+                .map_err(LocalError::Initialization)?;
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn component_host(&self) -> &work_component_api::host::Host {
         &self.inner.components

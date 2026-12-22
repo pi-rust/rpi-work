@@ -38,6 +38,7 @@ mod components;
 mod configuration;
 mod directory;
 mod file_location;
+mod jobs;
 mod langfuse;
 mod migration;
 mod navigation;
@@ -205,6 +206,7 @@ struct Inner {
     remote_operations: operations::RemoteOperations,
     model_streams: providers::probe::generation::Streams,
     components: work_component_api::host::Host,
+    jobs: Arc<jobs::JobService>,
 }
 
 /// A cloneable native backend. No listener, HTTP client, or realtime transport is used.
@@ -411,10 +413,12 @@ impl LocalWorkspace {
             let control_root = data.join("rpc").join("control");
             std::fs::create_dir_all(&control_root)?;
             let control_root = std::fs::canonicalize(control_root)?;
-            Ok(Self {
+            let jobs = jobs::JobService::open(&data)?;
+            let workspace = Self {
                 inner: Arc::new(Inner {
                     components: work_component_api::host::Host::open(data.join("components"))
                         .map_err(LocalError::Initialization)?,
+                    jobs: Arc::clone(&jobs),
                     agents: Arc::new(agents::Manager::new(&data)?),
                     authoring: tokio::sync::Mutex::new(()),
                     resource_workers: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -449,7 +453,11 @@ impl LocalWorkspace {
                     lifecycle: Arc::new(tokio::sync::RwLock::new(())),
                     session_dir,
                 }),
-            })
+            };
+            jobs.bind(Arc::downgrade(&workspace.inner))
+                .map_err(LocalError::Initialization)?;
+            workspace.register_job_capabilities()?;
+            Ok(workspace)
         })())
     }
 
