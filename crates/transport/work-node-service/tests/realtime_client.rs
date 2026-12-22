@@ -740,37 +740,42 @@ async fn restricted_session_with_native_ipc() {
         let names = actual["modelEffectiveTools"].as_array().unwrap();
         assert_eq!(names.len(), tools.len());
         assert!(tools.iter().all(|t| names.iter().any(|v| v == *t)));
-        if let Ok(expected) = std::env::var("SESSION_RUN_ID_EXPECTED") {
-            let cmd = "stop_run_if_current";
-            assert_eq!(
-                client
-                    .session_access(&id)
-                    .await
-                    .unwrap()
-                    .supports_command(cmd),
-                expected == "1"
-            );
-            let stale = client
-                .command_data::<Value>(&id, cmd, json!({"runId":"stale"}))
-                .await;
-            if expected == "1" {
-                assert_eq!(stale.unwrap(), json!({"stopped":false,"runId":"stale"}));
-                assert!(
-                    client
-                        .command_data::<Value>(&id, cmd, json!({}))
-                        .await
-                        .is_err()
-                );
-            } else {
-                assert!(stale.is_err());
-            }
-        }
+        verify_ipc_stop_control(&client, &id).await;
         verify_ipc_read_receipts(&client, &p.id, &id, &root, tools).await;
         client.rename_session(&id, "Review").await.unwrap();
     }
     verify_ipc_cancellation(&client, &p.id, &root).await;
     private.drain().await.unwrap();
     owner.shutdown().await;
+}
+
+#[cfg(unix)]
+async fn verify_ipc_stop_control(client: &work_client::WorkspaceClient, id: &str) {
+    if let Ok(expected) = std::env::var("SESSION_RUN_ID_EXPECTED") {
+        let cmd = "stop_run_if_current";
+        assert_eq!(
+            client
+                .session_access(id)
+                .await
+                .unwrap()
+                .supports_command(cmd),
+            expected == "1"
+        );
+        let stale = client
+            .command_data::<Value>(id, cmd, json!({"runId":"stale"}))
+            .await;
+        if expected == "1" {
+            assert_eq!(stale.unwrap(), json!({"stopped":false,"runId":"stale"}));
+            assert!(
+                client
+                    .command_data::<Value>(id, cmd, json!({}))
+                    .await
+                    .is_err()
+            );
+        } else {
+            assert!(stale.is_err());
+        }
+    }
 }
 
 #[cfg(unix)]

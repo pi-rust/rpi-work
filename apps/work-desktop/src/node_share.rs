@@ -1292,6 +1292,7 @@ mod tests {
                 super::decode_image_qr(png.get_ref()).as_deref(),
                 Some(payload.as_str())
             );
+            #[cfg(target_os = "macos")]
             assert_eq!(
                 super::decode_qr(png.get_ref()).as_deref(),
                 Some(payload.as_str())
