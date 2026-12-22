@@ -40,6 +40,8 @@ impl Render for TurnClock {
                 .unwrap_or_default();
             shell
                 .text(text, 12., shell.palette.muted)
+                .whitespace_nowrap()
+                .font_family(super::rich_text::CODE_FONT)
                 .into_any_element()
         } else {
             let (elapsed, detail) = shell.turn_duration_metric().unwrap_or_else(|| {
@@ -51,6 +53,11 @@ impl Render for TurnClock {
             let tooltip = format!("{detail} · {elapsed}");
             shell
                 .composer_metric("footer-turn-time", "timer", elapsed, tooltip)
+                // The footer wraps. Reserve the clock's widest common label
+                // (59.9 s or 999:59) so a tick never moves the transcript.
+                .min_w(px(60.))
+                .whitespace_nowrap()
+                .font_family(super::rich_text::CODE_FONT)
                 .into_any_element()
         };
         if let Some(running) = running.filter(|_| crate::background::can_animate(window)) {
