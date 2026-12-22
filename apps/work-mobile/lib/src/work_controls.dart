@@ -863,6 +863,7 @@ class WorkPanelAction extends StatelessWidget {
     super.key,
     required this.icon,
     required this.label,
+    this.labelStyle,
     this.description,
     this.descriptionWidget,
     this.indicators = const [],
@@ -873,6 +874,7 @@ class WorkPanelAction extends StatelessWidget {
 
   final IconData icon;
   final String label;
+  final TextStyle? labelStyle;
   final String? description;
   final Widget? descriptionWidget;
   final List<Widget> indicators;
@@ -906,7 +908,12 @@ class WorkPanelAction extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(label, maxLines: 2, overflow: TextOverflow.ellipsis),
+                      Text(
+                        label,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: labelStyle,
+                      ),
                       if (descriptionWidget case final content?)
                         content
                       else if (description case final detail?

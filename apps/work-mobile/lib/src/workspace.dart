@@ -454,13 +454,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     final sidebar = _sidebar;
     await sidebar.ready;
     if (!mounted || sidebar != _sidebar || sidebar.values[key] == value) return;
-    setState(() {
-      if (value == null) {
-        sidebar.values.remove(key);
-      } else {
-        sidebar.values[key] = value;
-      }
-    });
+    setState(() => sidebar.setValue(key, value));
     if (!await sidebar.save() &&
         mounted &&
         sidebar == _sidebar &&
@@ -1710,30 +1704,47 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     );
   }
 
+  TextStyle? _sessionTitleStyle(
+    ThemeData theme, {
+    required bool emphasized,
+    required bool unread,
+  }) => theme.textTheme.titleSmall?.copyWith(
+    fontSize: 15,
+    fontWeight: emphasized || unread ? FontWeight.w700 : FontWeight.w500,
+    color: unread ? theme.colorScheme.primary : null,
+  );
+
   Widget _switcherAction(
     SessionSummary session,
     String? projectName,
     VoidCallback onPressed, {
     required String keyPrefix,
   }) {
-    Widget action() => WorkPanelAction(
-      key: ValueKey('$keyPrefix-${session.id}'),
-      icon:
-          _sidebar.icon('session:${session.id}') ??
-          (session.pinned ? LucideIcons300.pin : LucideIcons300.messageSquare),
-      label: session.title,
-      descriptionWidget: _sessionLocation(session, projectName),
-      indicators: _sessionIndicators(session),
-      selected: session.id == _selected?.id,
-      onPressed: onPressed,
-    );
     final submission = _submissions[(session.projectId, session.id)];
-    return submission == null
-        ? action()
-        : ListenableBuilder(
-            listenable: submission,
-            builder: (_, _) => action(),
-          );
+    return ListenableBuilder(
+      listenable: Listenable.merge([_sidebar, submission]),
+      builder: (context, _) {
+        final selected = session.id == _selected?.id;
+        return WorkPanelAction(
+          key: ValueKey('$keyPrefix-${session.id}'),
+          icon:
+              _sidebar.icon('session:${session.id}') ??
+              (session.pinned
+                  ? LucideIcons300.pin
+                  : LucideIcons300.messageSquare),
+          label: session.title,
+          labelStyle: _sessionTitleStyle(
+            Theme.of(context),
+            emphasized: selected,
+            unread: _sidebar.has('unread:${session.id}'),
+          ),
+          descriptionWidget: _sessionLocation(session, projectName),
+          indicators: _sessionIndicators(session),
+          selected: selected,
+          onPressed: onPressed,
+        );
+      },
+    );
   }
 
   Widget _sessionDrawer() => Drawer(
@@ -2931,17 +2942,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                       session.title,
                                       maxLines: 2,
                                       overflow: TextOverflow.ellipsis,
-                                      style: theme.textTheme.titleSmall
-                                          ?.copyWith(
-                                            fontSize: 15,
-                                            fontWeight:
-                                                compact && !selected && !unread
-                                                ? FontWeight.w500
-                                                : FontWeight.w700,
-                                            color: unread
-                                                ? colors.primary
-                                                : null,
-                                          ),
+                                      style: _sessionTitleStyle(
+                                        theme,
+                                        emphasized: !compact || selected,
+                                        unread: unread,
+                                      ),
                                     ),
                                   ),
                                   if (compact && indicators.isNotEmpty) ...[

@@ -9,7 +9,7 @@ const _sidebarIcons = <String, (IconData, String, String)>{
   'folder': (LucideIcons300.folder, '文件夹', 'Folder'),
 };
 
-class _SidebarPreferences {
+class _SidebarPreferences extends ChangeNotifier {
   _SidebarPreferences(WorkNode? node)
     : _key = node == null
           ? null
@@ -23,7 +23,12 @@ class _SidebarPreferences {
   static final _writes = <String, Future<void>>{};
   static const _storageTimeout = Duration(seconds: 3);
   final _disposed = Completer<String?>();
-  void dispose() => _disposed.complete(null);
+
+  @override
+  void dispose() {
+    _disposed.complete(null);
+    super.dispose();
+  }
 
   bool _canPersist = false;
   final values = <String, String>{};
@@ -73,6 +78,15 @@ class _SidebarPreferences {
       }),
     );
     return saved.timeout(_storageTimeout, onTimeout: () => false);
+  }
+
+  void setValue(String key, String? value) {
+    if (value == null) {
+      values.remove(key);
+    } else {
+      values[key] = value;
+    }
+    notifyListeners();
   }
 
   bool has(String key) => values[key] == '1';

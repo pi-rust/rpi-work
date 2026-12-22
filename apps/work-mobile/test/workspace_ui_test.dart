@@ -221,7 +221,7 @@ void main() {
   });
 
   testWidgets(
-    'the open conversation marks completion unread until its row is tapped',
+    'the sidebar and session switcher share unread state and title style',
     (t) async {
       _setViewport(t, const Size(390, 820));
       final node = _Node(_catalog(sessions: [_session('a', 'Current work')]));
@@ -238,8 +238,22 @@ void main() {
         of: row,
         matching: find.text('Current work'),
       );
+      final switcher = find.byTooltip('切换会话');
+      final switchRow = find.byKey(const ValueKey('switch-a'));
+      final switchTitle = find.descendant(
+        of: switchRow,
+        matching: find.text('Current work'),
+      );
+      final switchUnread = find.descendant(
+        of: switchRow,
+        matching: _statusIcon('未读'),
+      );
       node.emit('agent_start', 1);
       await t.pump();
+      await t.tap(switcher);
+      await t.pumpAndSettle();
+      expect(switchRow, findsOneWidget);
+      expect(switchUnread, findsNothing);
       node.data = _catalog(
         sessions: [
           _session(
@@ -253,9 +267,19 @@ void main() {
       node.snapshotCursor = 2;
       node.emit('agent_settled', 2, const {'outcome': 'completed'});
       await t.pumpAndSettle();
+      expect(switchUnread, findsOneWidget);
+      final switchStyle = t.widget<Text>(switchTitle).style!;
+      expect(
+        switchStyle.color,
+        Theme.of(t.element(switchTitle)).colorScheme.primary,
+      );
+      expect(switchStyle.fontWeight, FontWeight.w700);
+      await t.tap(find.byTooltip('关闭'));
+      await t.pumpAndSettle();
       await t.tap(toggle);
       await t.pumpAndSettle();
       expect(unread, findsOneWidget);
+      expect(t.widget<Text>(title).style, switchStyle);
       expect(
         t
             .widget<Icon>(
@@ -268,7 +292,11 @@ void main() {
         Theme.of(t.element(title)).colorScheme.primary,
       );
       expect(find.byType(WorkNotice), findsNothing);
-      await t.tap(row);
+      await t.tap(find.byTooltip('关闭会话侧栏'));
+      await t.pumpAndSettle();
+      await t.tap(switcher);
+      await t.pumpAndSettle();
+      await t.tap(switchRow);
       await t.pumpAndSettle();
       await t.pump(const Duration(seconds: 30));
       await t.pumpAndSettle();
