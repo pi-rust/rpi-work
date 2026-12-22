@@ -75,6 +75,153 @@ class _CountedMarks extends UnmodifiableListView<HistoryMark> {
 
 void main() {
   testWidgets(
+    'BTW bypasses the running prompt queue, polls and cancels only the side task',
+    (t) async {
+      final node = _BtwNode()
+        ..frame = _snapshot(status: 'running', messages: [_saved]);
+      final submission = await _open(t, node);
+      await t.pumpAndSettle();
+      await t.enterText(_input, '/bt');
+      await t.pump();
+      expect(_icon('加入消息队列'), findsOneWidget);
+      await t.enterText(_input, ' /btw 问题\n第二行 ');
+      await t.pump();
+      expect(_icon('加入消息队列'), findsNothing);
+      await t.tap(_icon('发送旁问'));
+      await t.pumpAndSettle();
+      expect(node.btwCalls, ['问题\n第二行']);
+      expect(submission.draft, isEmpty);
+      await t.pump(const Duration(seconds: 1));
+      await t.pump();
+      expect(node.btwCalls.last, 'status');
+      expect(find.text('部分回答', findRichText: true), findsOneWidget);
+      await t.enterText(_input, '还有呢');
+      await t.tap(_icon('提交旁问'));
+      await t.pumpAndSettle();
+      expect(node.btwCalls, contains('还有呢'));
+      await t.tap(_icon('停止旁问'));
+      await t.pumpAndSettle();
+      expect(node.btwCalls.last, 'cancel');
+      expect(node.aborts, 0);
+      expect(node.prompts, isEmpty);
+      expect(node.queuedTexts, isEmpty);
+      await t.tap(_icon('关闭旁问'));
+      await t.pumpAndSettle();
+      expect(_stop, findsOneWidget);
+      expect(find.text('部分回答', findRichText: true), findsNothing);
+      await t.pump(const Duration(seconds: 3));
+      expect(node.btwCalls.last, 'cancel');
+    },
+  );
+
+  testWidgets(
+    'BTW menu preserves the main draft and stops polling when the answer is done',
+    (t) async {
+      final node = _BtwNode()
+        ..status = 'BTW · done · queued 0\n\n问题\n\n**running**';
+      final submission = await _open(t, node, draft: '原草稿');
+      await t.pumpAndSettle();
+      await t.tap(_icon('会话操作'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('旁问'));
+      await t.pumpAndSettle();
+      expect(find.text('running', findRichText: true), findsOneWidget);
+      expect(_icon('停止旁问'), findsNothing);
+      await t.pump(const Duration(seconds: 3));
+      expect(node.btwCalls, ['status']);
+      await t.tap(_icon('关闭旁问'));
+      await t.pumpAndSettle();
+      expect(submission.draft, '原草稿');
+      await t.enterText(_input, '/btw-other 普通消息');
+      await t.pump();
+      await t.tap(_send);
+      await t.pumpAndSettle();
+      expect(node.prompts, ['/btw-other 普通消息']);
+    },
+  );
+
+  testWidgets(
+    'BTW with no arguments reopens status and hides without cancelling',
+    (t) async {
+      final node = _BtwNode()
+        ..status = 'BTW · done · queued 1 · recent history only\n\n第一条';
+      final submission = await _open(t, node, draft: '/btw');
+      await t.pumpAndSettle();
+      await t.tap(_icon('发送旁问'));
+      await t.pumpAndSettle();
+      expect(node.btwCalls, ['', 'status']);
+      expect(find.textContaining('1 条排队'), findsOneWidget);
+      expect(submission.draft, isEmpty);
+      node.status = 'BTW · running · queued 0\n\n下一条';
+      await t.pump(const Duration(seconds: 1));
+      await t.pump();
+      expect(find.text('下一条', findRichText: true), findsOneWidget);
+      await t.tap(_icon('关闭旁问'));
+      await t.pumpAndSettle();
+      await t.pump(const Duration(seconds: 3));
+      expect(node.btwCalls, ['', 'status', 'status']);
+      expect(node.aborts, 0);
+      expect(node.prompts, isEmpty);
+    },
+  );
+
+  testWidgets('BTW keeps attachments and does not submit to the main session', (
+    t,
+  ) async {
+    final node = _BtwNode();
+    final submission = await _open(t, node, draft: '/btw 解释一下');
+    await t.pumpAndSettle();
+    _picker('note.txt', 'hello');
+    await t.tap(_icon('添加附件'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('选择文件'));
+    await t.pumpAndSettle();
+    await t.tap(_icon('发送旁问'));
+    await t.pump();
+    expect(find.textContaining('旁问只支持文字'), findsOneWidget);
+    expect(find.text('note.txt'), findsOneWidget);
+    expect(submission.draft, '/btw 解释一下');
+    expect(node.btwCalls, isEmpty);
+    expect(node.prompts, isEmpty);
+  });
+
+  testWidgets('BTW unavailable never sends the question as a prompt', (
+    t,
+  ) async {
+    final node = _BtwNode()..supported = false;
+    final submission = await _open(t, node, draft: '/btw 私下询问');
+    await t.pumpAndSettle();
+    await t.tap(_icon('发送旁问'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('rpi-btw'), findsOneWidget);
+    expect(submission.draft, '/btw 私下询问');
+    expect(node.btwCalls, isEmpty);
+    expect(node.prompts, isEmpty);
+    await t.tap(_icon('关闭旁问'));
+    await t.pumpAndSettle();
+  });
+
+  testWidgets(
+    'BTW late acknowledgement cannot erase a newer draft or resume polling after close',
+    (t) async {
+      final gate = Completer<String>();
+      final node = _BtwNode()..pending = gate;
+      final submission = await _open(t, node, draft: '/btw 示例');
+      await t.pumpAndSettle();
+      await t.tap(_icon('发送旁问'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+      submission.changeDraft('编辑后的正文');
+      await t.tap(_icon('关闭旁问'));
+      await t.pumpAndSettle();
+      gate.complete('BTW started');
+      await t.pump(const Duration(seconds: 2));
+      expect(node.btwCalls, ['示例']);
+      expect(submission.draft, '编辑后的正文');
+    },
+  );
+
+  testWidgets(
     'Goal ignores stale dialog confirmations and follows remote replacements',
     (t) async {
       final node = _GoalNode();
@@ -5679,6 +5826,34 @@ class _RuntimeConfiguration extends Fake implements RuntimeConfiguration {
   final Set<String> commands;
   @override
   String get protocol => 'rpi';
+}
+
+class _BtwNode extends _Node {
+  _BtwNode() {
+    commands.addAll({'execute_command', 'queue_message'});
+  }
+  bool supported = true;
+  final btwCalls = <String>[];
+  String status = 'BTW · running · queued 0\n\n问题\n\n部分回答';
+  Completer<String>? pending;
+  @override
+  Future<bool> hasBtwCommand(String id) async => supported;
+  @override
+  Future<String> btw(
+    String id,
+    String args, {
+    required bool Function() isCurrent,
+  }) async {
+    expect(id, 'conversation');
+    expect(isCurrent(), isTrue);
+    btwCalls.add(args);
+    if (pending != null) return pending!.future;
+    return switch (args) {
+      'status' => status,
+      'cancel' => 'BTW · cancelled · queued 0\n\n已取消',
+      _ => 'BTW started',
+    };
+  }
 }
 
 class _Node extends Fake implements WorkNode {

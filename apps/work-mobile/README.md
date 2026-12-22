@@ -49,6 +49,12 @@ Goal notices show Started, Continuing, Auto-continued or Status update. Tap the 
 
 When a session supports Goal and has an unfinished objective, the Goal bar sits between the follow-up queue and the composer. Tap the title to read the objective and notes. Pause, resume, edit or clear the goal from the bar. Editing opens a separate dialog and keeps the current draft and attachments. Replacement restarts the timer, preserves the token budget and resets turn and time limits. The queue collapses independently. Goal actions never become follow-up messages.
 
+### Side questions
+
+In a native session with `rpi-btw` loaded, choose **Session actions → Side question** or send `/btw your question`. Use the separate text field for follow-ups. The main task keeps running. Side questions stay out of the main transcript and queue. Follow-ups submitted while an answer is running wait in the side queue.
+
+Close the panel and use `/btw` to reopen the latest answer. **Stop side question** or `/btw cancel` cancels side generation and its queue. `/btw new question` replaces the current side thread and `/btw clear` clears it. The node keeps the side thread in memory.
+
 ### Offline and reconnecting
 
 During reconnection, the welcome screen shows when the app is connecting to your computer or updating conversations. An open conversation shows when the app is loading messages or catching up on missed messages. The notice clears when the conversation is ready.

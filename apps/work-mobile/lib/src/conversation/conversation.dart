@@ -9,6 +9,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
     show RenderAbstractViewport, ScrollDirection;
 import 'package:flutter/services.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart'
+    show MarkdownBody;
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
 import '../node/work_node.dart';
@@ -16,6 +18,7 @@ import '../runtime_defaults.dart';
 import '../session_status.dart';
 import '../work_controls.dart';
 import '../work_code_view.dart';
+import '../work_content_actions.dart' show copyWorkContent;
 import '../work_language.dart';
 import '../work_notice.dart';
 import '../work_preferences.dart';
@@ -23,6 +26,7 @@ import '../work_settings.dart';
 import '../work_selection.dart';
 import '../work_theme.dart';
 import '../workspace_welcome.dart' show WorkComposerKeyboard;
+import 'chat_previews.dart' show chatPreviewBuilders;
 import 'delivery_window.dart';
 import 'draft_attachment.dart';
 import 'attachment_tile.dart';
@@ -41,6 +45,7 @@ import 'skill_prompt.dart';
 import 'tool_icons.dart';
 import 'transcript.dart';
 
+part 'btw.dart';
 part 'goal_strip.dart';
 part 'minimal_activity.dart';
 
@@ -606,6 +611,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   bool _cancelRequested = false;
   bool _canReadState = false;
   bool _composerFocused = false;
+  MaterialPageRoute<void>? _btwRoute;
   bool _nodeSupportsFork = false;
   int? _firstPromptRevision;
   int _generation = 0;
@@ -636,6 +642,11 @@ class _ConversationScreenState extends State<ConversationScreen>
   @override
   void didUpdateWidget(covariant ConversationScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.node != oldWidget.node ||
+        widget.session.id != oldWidget.session.id ||
+        widget.authorizationRevision != oldWidget.authorizationRevision) {
+      _dismissBtw();
+    }
     if (widget.authorizationRevision != oldWidget.authorizationRevision) {
       _epoch = null;
       _cancelLive();
@@ -679,6 +690,8 @@ class _ConversationScreenState extends State<ConversationScreen>
     // The controller already updates the editor. Only content transitions
     // affect the surrounding controls. Keep checkpointing every edit.
     _editingTextOnly =
+        (_btwArgs(text) == null) ==
+            (_btwArgs(_submission._editorText) == null) &&
         _deliveryStatus == null &&
         _submission._hasContent ==
             (text.trim().isNotEmpty || _submission._attachments.isNotEmpty);
@@ -718,6 +731,7 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   @override
   void dispose() {
+    _dismissBtw();
     final readingEntry = _readingEntry;
     if (readingEntry != null) {
       _readingEntry = null;
@@ -1977,6 +1991,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   }
 
   Future<void> _enqueue() async {
+    if (_btwArgs(_draft.text) != null) return _submitBtw();
     if (!_canQueue) return;
     final route = _draftAction;
     if (_submission._needsConfirmation &&
@@ -2234,6 +2249,10 @@ class _ConversationScreenState extends State<ConversationScreen>
     final revision = _firstPromptRevision;
     if (revision == null) return;
     _firstPromptRevision = null;
+    if (_sameFirstDraft(revision) && _btwArgs(_draft.text) != null) {
+      unawaited(_submitBtw());
+      return;
+    }
     if (!_sameFirstDraft(revision) || _draftAction != DraftAction.send) {
       _submission._failedRevision = revision;
       return;
@@ -2369,6 +2388,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   }
 
   Future<void> _send({bool continueRun = false}) async {
+    if (!continueRun && _btwArgs(_draft.text) != null) return _submitBtw();
     final submission = _submission;
     if (!_canSend ||
         (!continueRun && _draftAction != DraftAction.send) ||
@@ -4166,6 +4186,13 @@ class _ConversationScreenState extends State<ConversationScreen>
           _searchMessages,
           enabled: canSearch,
         ),
+      if (_btwCapable)
+        shortcut(
+          LucideIcons300.circleHelp,
+          context.tr('旁问', 'Side question'),
+          () => _openBtw('status'),
+          enabled: _caughtUp,
+        ),
       if (widget.openProject case final openProject?)
         shortcut(
           LucideIcons300.folderOpen,
@@ -5412,7 +5439,9 @@ class _ConversationScreenState extends State<ConversationScreen>
     final colors = theme.colorScheme;
     final offline = widget.node.keepsHistory && !_caughtUp;
     final hasContent = _submission._hasContent;
+    final btw = _btwArgs(_draft.text) != null;
     final showQueue =
+        !btw &&
         !offline &&
         running &&
         !_cancelling &&
@@ -5432,11 +5461,17 @@ class _ConversationScreenState extends State<ConversationScreen>
         !_submission.hasDraft &&
         (_pendingResume || _canContinueRun);
     final delivery = _deliveryStatus;
-    final VoidCallback? action =
-        delivery == DraftDelivery.failed &&
-            !running &&
-            !_cancelling &&
-            (_draftAction == DraftAction.send || !_caughtUp)
+    final VoidCallback? action = btw
+        ? (_composing ||
+                  _submission._restoring ||
+                  _submission._readingAttachments ||
+                  _submission.sending
+              ? null
+              : _submitBtw)
+        : delivery == DraftDelivery.failed &&
+              !running &&
+              !_cancelling &&
+              (_draftAction == DraftAction.send || !_caughtUp)
         ? _retryDraft
         : offline && _submission.hasDraft && !_submission.sending
         ? _showOfflineSend
@@ -5575,7 +5610,9 @@ class _ConversationScreenState extends State<ConversationScreen>
             ],
           ),
         WorkComposerAction(
-          tooltip: showQueue
+          tooltip: btw
+              ? context.tr('发送旁问', 'Send side question')
+              : showQueue
               ? _draftAction == DraftAction.defer
                     ? context.tr(
                         '保存在本机，空闲后发送',
@@ -5593,7 +5630,9 @@ class _ConversationScreenState extends State<ConversationScreen>
           primary: primary,
           loading: !showAbort && _submission.sending,
           stopping: stopping,
-          icon: showAbort
+          icon: btw
+              ? LucideIcons300.circleHelp
+              : showAbort
               ? LucideIcons300.square
               : showContinue
               ? LucideIcons300.play
