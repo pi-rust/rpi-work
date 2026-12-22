@@ -406,6 +406,7 @@ class _ChatImageBuilder extends MarkdownElementBuilder {
           bytes: bytes,
           index: 0,
           multiple: false,
+          inline: true,
           label: alt.isEmpty ? path : alt,
         );
       }
@@ -528,7 +529,8 @@ class _RasterPreviewState extends State<_RasterPreview> {
         button: true,
         label: label,
         child: GestureDetector(
-          onTap: () => MessageImage.showPreview(context, bytes),
+          behavior: HitTestBehavior.opaque,
+          onTap: () => MessageImage.showPreview(context, bytes, inline: true),
           child: preview,
         ),
       );

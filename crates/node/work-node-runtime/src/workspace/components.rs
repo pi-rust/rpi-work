@@ -23,6 +23,25 @@ impl LocalWorkspace {
         Ok(())
     }
 
+    pub(crate) fn register_rpidive_capabilities(&self) -> Result<(), LocalError> {
+        for capability in [
+            "node.rpidive.providers.list",
+            "node.rpidive.status",
+            "node.rpidive.session.create",
+            "node.rpidive.session.get",
+            "node.rpidive.session.stop",
+            "node.rpidive.observe",
+            "node.rpidive.act",
+            "node.rpidive.events.subscribe",
+        ] {
+            self.inner
+                .components
+                .register_capability(capability, true, self.inner.rpidive.handler(capability))
+                .map_err(LocalError::Initialization)?;
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn component_host(&self) -> &work_component_api::host::Host {
         &self.inner.components

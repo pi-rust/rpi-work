@@ -53,6 +53,7 @@ mod project_git;
 mod project_search;
 pub(crate) mod providers;
 mod resources;
+mod rpidive;
 mod saved_sessions;
 mod session_selection;
 mod session_tools;
@@ -207,6 +208,7 @@ struct Inner {
     model_streams: providers::probe::generation::Streams,
     components: work_component_api::host::Host,
     jobs: Arc<jobs::JobService>,
+    rpidive: Arc<rpidive::RpiDiveService>,
 }
 
 /// A cloneable native backend. No listener, HTTP client, or realtime transport is used.
@@ -414,11 +416,13 @@ impl LocalWorkspace {
             std::fs::create_dir_all(&control_root)?;
             let control_root = std::fs::canonicalize(control_root)?;
             let jobs = jobs::JobService::open(&data)?;
+            let rpidive = rpidive::RpiDiveService::open();
             let workspace = Self {
                 inner: Arc::new(Inner {
                     components: work_component_api::host::Host::open(data.join("components"))
                         .map_err(LocalError::Initialization)?,
                     jobs: Arc::clone(&jobs),
+                    rpidive: Arc::clone(&rpidive),
                     agents: Arc::new(agents::Manager::new(&data)?),
                     authoring: tokio::sync::Mutex::new(()),
                     resource_workers: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -457,6 +461,7 @@ impl LocalWorkspace {
             jobs.bind(Arc::downgrade(&workspace.inner))
                 .map_err(LocalError::Initialization)?;
             workspace.register_job_capabilities()?;
+            workspace.register_rpidive_capabilities()?;
             Ok(workspace)
         })())
     }

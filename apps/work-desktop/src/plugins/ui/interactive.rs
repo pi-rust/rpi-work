@@ -912,7 +912,9 @@ async fn invoke(
                             );
                         }
                         let node = shell.node.as_ref().ok_or("No node is connected")?;
-                        let arguments = if action.capability.starts_with("node.jobs.") {
+                        let arguments = if action.capability.starts_with("node.jobs.")
+                            || action.capability.starts_with("node.rpidive.")
+                        {
                             let project = surface
                                 .binding
                                 .project
