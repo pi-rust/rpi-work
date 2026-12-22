@@ -1,13 +1,16 @@
 //! Read-only previews owned by the workbench that opened the attachment.
-use super::{OpenAttachment, PreviewContent, PreviewFiles, Shell, action};
+use super::{
+    OpenAttachment, PreviewContent, PreviewFiles, PreviewLink, Shell, action,
+    image_viewer::{ImageEntry, Viewer},
+};
 use crate::shell::{
     Overlay, desktop_plugins,
     project_files::{Contents, Route, Tab},
     tool_files::{FileButton, FileLocation},
 };
 use gpui::{
-    AnyElement, Context, Div, FocusHandle, ObjectFit, WeakFocusHandle, Window, div, img,
-    prelude::*, px,
+    AnyElement, Context, Div, FocusHandle, ObjectFit, RenderImage, WeakFocusHandle, Window, div,
+    img, prelude::*, px,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -24,6 +27,7 @@ pub(in crate::shell) struct Panel {
     revision: u64,
     return_to: ReturnTo,
     pub(super) preview_link_focus: Option<(String, FocusHandle)>,
+    pub(super) viewer: Option<Viewer>,
 }
 
 #[derive(Default)]
@@ -186,6 +190,7 @@ impl Shell {
 
     pub(in crate::shell) fn clear_attachment_preview(&mut self) {
         self.attachment_panel.current = None;
+        self.attachment_panel.viewer = None;
         self.attachment_panel.return_to = ReturnTo::default();
         self.attachment_panel.preview_link_focus = None;
         if self.files.tab == Tab::Attachment {
@@ -194,6 +199,39 @@ impl Shell {
     }
 
     pub(super) fn show_attachment(
+        &mut self,
+        label: String,
+        content: OpenAttachment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        if let OpenAttachment::Preview(PreviewContent::Image(image)) = content {
+            return self.show_image_attachment(label, image, None, window, cx);
+        }
+        self.show_attachment_in_inspector(label, content, window, cx)
+    }
+
+    pub(super) fn show_image_attachment(
+        &mut self,
+        label: String,
+        image: Arc<RenderImage>,
+        gallery: Option<(Arc<[ImageEntry]>, usize)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let (entries, index) =
+            gallery.unwrap_or_else(|| (Arc::from([ImageEntry::rendered(label.clone())]), 0));
+        let revision = self.show_attachment_in_inspector(
+            label,
+            OpenAttachment::Preview(PreviewContent::Image(image.clone())),
+            window,
+            cx,
+        );
+        self.open_image_viewer(entries, index, image, true, window, cx);
+        revision
+    }
+
+    fn show_attachment_in_inspector(
         &mut self,
         label: String,
         content: OpenAttachment,
@@ -257,7 +295,7 @@ impl Shell {
         true
     }
 
-    fn close_attachment_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_attachment_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A background tab can be closed without restoring its previous view or focus.
         if self.files.tab != Tab::Attachment || self.plugin_ui.inspector.is_some() {
             self.clear_attachment_preview();
@@ -457,18 +495,33 @@ impl Shell {
                         .into_any_element()
                 }
             }
-            OpenAttachment::Preview(PreviewContent::Image(image)) => div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .p_2()
-                .child(
-                    img(image.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Contain),
-                )
-                .into_any_element(),
+            OpenAttachment::Preview(PreviewContent::Image(image)) => {
+                let image = image.clone();
+                let label = item.label.clone();
+                PreviewLink {
+                    button: self.navigation_tooltip(
+                        div()
+                            .id("enlarge-attachment-image")
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .p_2()
+                            .cursor_pointer()
+                            .child(
+                                img(image.clone())
+                                    .size_full()
+                                    .object_fit(ObjectFit::Contain),
+                            ),
+                        self.tr("放大图片", "Enlarge Image"),
+                    ),
+                    keyboard,
+                    open: move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                        let entries = Arc::from([ImageEntry::rendered(label.clone())]);
+                        shell.open_image_viewer(entries, 0, image.clone(), false, window, cx);
+                    },
+                }
+                .into_any_element()
+            }
             OpenAttachment::Preview(PreviewContent::File(path)) => div()
                 .p_3()
                 .child(note(self.tr(

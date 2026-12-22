@@ -62,6 +62,8 @@ Enter sends and Shift+Enter inserts a line break. Let the input method finish co
 
 By default, pasting at least 24 KiB of text adds `pasted-text.txt` to the draft. If typed text reaches the same threshold, choose **Convert Draft Text to Attachment** below the editor to move the message into `draft-text.txt`. To move only part of a message, select it and right-click **Convert Selection to Attachment**. Small text attachments can travel inline. A local node can read larger attachments from a file reference up to 24 MiB. Choose a threshold under **Settings → General → Chat → Long text attachment threshold**, or set `pasteTextAttachmentKiB` to an integer from 1 to 32 in Advanced Edit.
 
+Click an image attachment to enlarge it. Scroll to zoom, drag to move around and double-click to toggle fit and actual size. Use the left and right arrow keys to switch between images in the same attachment group. Press Esc or click outside the preview to close it.
+
 Desktop restores drafts by node, project and session, including attachment copies, references, inline feedback and web annotations. New conversations have separate project drafts. Remote nodes without stable identity keep drafts in the window only. Recheck changed references and diffs. Remove invalid attachments and add them again. To send an updated file, replace the saved copy.
 
 | During a run | What happens |

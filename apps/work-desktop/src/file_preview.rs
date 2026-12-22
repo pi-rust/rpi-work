@@ -19,7 +19,10 @@ use image::ImageFormat;
 use work_viewmodel::conversation::markdown::{self, MarkdownView};
 
 use super::{Contents, Route, Shell, split_source_path};
-use crate::shell::static_html;
+use crate::shell::{
+    message_attachments::{PreviewLink, image_viewer::ImageEntry, original_raster},
+    static_html,
+};
 
 #[derive(Clone, Copy)]
 pub(super) enum TextPreview {
@@ -258,20 +261,39 @@ impl Shell {
                 true,
             );
         };
-        div()
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .items_center()
-            .justify_center()
-            .p_3()
-            .child(
-                img(raster.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Contain),
-            )
-            .into_any_element()
+        let raster = raster.clone();
+        let bytes = image.bytes.clone();
+        let label = self
+            .active_document_id()
+            .map(|id| id.path)
+            .unwrap_or_else(|| self.tr("图片", "Image").into());
+        PreviewLink {
+            button: self.navigation_tooltip(
+                div()
+                    .id("enlarge-project-image")
+                    .debug_selector(|| "enlarge-project-image".into())
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .p_3()
+                    .cursor_pointer()
+                    .child(
+                        img(raster.clone())
+                            .size_full()
+                            .object_fit(ObjectFit::Contain),
+                    ),
+                self.tr("放大图片", "Enlarge Image"),
+            ),
+            keyboard: self.project_keyboard_enabled(),
+            open: move |shell: &mut Shell, window, cx| {
+                let bytes = bytes.clone();
+                let entries = Arc::from([ImageEntry::new(label.clone(), move || {
+                    original_raster(&bytes)
+                })]);
+                shell.open_image_viewer(entries, 0, raster.clone(), false, window, cx);
+            },
+        }
+        .into_any_element()
     }
 
     pub(super) fn file_open_menu(&self, path: &str, cx: &Context<Self>) -> impl IntoElement {

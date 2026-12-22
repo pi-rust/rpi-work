@@ -318,6 +318,9 @@ impl Shell {
             })
             .when_some(self.navigation_icon_menu(cx), |body, menu| {
                 body.child(gpui::deferred(menu).with_priority(5))
+            })
+            .when_some(self.image_viewer_overlay(window, cx), |body, viewer| {
+                body.child(gpui::deferred(viewer).with_priority(90))
             });
         let workbench = self.workbench_dialogs(workbench, &geometry, window, cx);
         workbench.when_some(self.agent_navigation_notice(cx), |body, notice| {

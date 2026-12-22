@@ -22,4 +22,7 @@ Thumbs.db
 # Generated prototype review screenshots
 design/clarity-workbench/screenshots/
 
+# Local preview attachments and generated screenshots.
+/rpi-attachments/
+
 # Workbench production/test build output (never shipped together)

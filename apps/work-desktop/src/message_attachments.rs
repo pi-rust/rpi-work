@@ -32,6 +32,8 @@ use super::{
 };
 use crate::{icons::icon, theme::Palette};
 
+#[path = "image_viewer.rs"]
+pub(super) mod image_viewer;
 #[path = "attachment_inspector.rs"]
 mod inspector;
 #[path = "remote_image.rs"]
@@ -395,6 +397,10 @@ fn decode_image(encoded: &str, format: Option<ImageFormat>, side: u32) -> Option
 
 pub(super) fn raster_bytes(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     scaled_raster_bytes(bytes, PREVIEW_IMAGE_SIDE)
+}
+
+pub(in crate::shell) fn original_raster(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    scaled_raster_bytes(bytes, u32::MAX)
 }
 
 fn scaled_raster_bytes(bytes: &[u8], side: u32) -> Option<Arc<RenderImage>> {
@@ -1132,6 +1138,7 @@ struct BlockCard {
     max_width: f32,
     fallback_name: Option<SharedString>,
     snapshot_label: Option<&'static str>,
+    gallery: Option<(Arc<[image_viewer::ImageEntry]>, usize)>,
 }
 
 impl RenderOnce for BlockCard {
@@ -1141,22 +1148,8 @@ impl RenderOnce for BlockCard {
         };
         let mime = block_mime(value);
         let project_file = project_file_block(value);
-        let filename = project_file
-            .or_else(|| legacy_text_file(value))
-            .map(|(name, _)| name)
-            .or_else(|| value["name"].as_str())
-            .or_else(|| value["filename"].as_str())
-            .map(name)
-            .filter(|name| !name.is_empty());
+        let (filename, kind) = block_display(value);
         let url = value["url"].as_str().and_then(markdown::safe_href);
-        let kind = block_kind(value).unwrap_or_else(|| {
-            let filename = filename.as_deref().unwrap_or_default();
-            if project_file.is_some() {
-                attachment_link_kind(filename).unwrap_or(Kind::File(FileFormat::Generic))
-            } else {
-                Kind::File(FileFormat::detect(filename, mime))
-            }
-        });
         let label = filename
             .as_deref()
             .or(self.fallback_name.as_ref().map(SharedString::as_str))
@@ -1230,6 +1223,7 @@ impl BlockCard {
         };
         let title = label.to_owned();
         let image = image.clone();
+        let gallery = self.gallery.clone();
         let palette = self.palette;
         let preview = PreviewLink {
             button: super::navigation::tooltip(
@@ -1254,9 +1248,10 @@ impl BlockCard {
             ),
             keyboard: self.keyboard,
             open: move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
-                shell.show_attachment(
+                shell.show_image_attachment(
                     title.clone(),
-                    OpenAttachment::Preview(PreviewContent::Image(image.clone())),
+                    image.clone(),
+                    gallery.clone(),
                     window,
                     cx,
                 );
@@ -1782,6 +1777,62 @@ pub(super) fn live_tool_has_images(output: &str) -> bool {
     live_image_result(output).is_some()
 }
 
+fn block_display(value: &Value) -> (Option<String>, Kind) {
+    let project_file = project_file_block(value);
+    let filename = project_file
+        .or_else(|| legacy_text_file(value))
+        .map(|(name, _)| name)
+        .or_else(|| value["name"].as_str())
+        .or_else(|| value["filename"].as_str())
+        .map(name)
+        .filter(|name| !name.is_empty());
+    let kind = block_kind(value).unwrap_or_else(|| {
+        let filename = filename.as_deref().unwrap_or_default();
+        if project_file.is_some() {
+            attachment_link_kind(filename).unwrap_or(Kind::File(FileFormat::Generic))
+        } else {
+            Kind::File(FileFormat::detect(filename, block_mime(value)))
+        }
+    });
+    (filename, kind)
+}
+
+fn gallery_image(
+    source: &Block,
+    project: Option<&Arc<Path>>,
+    fallback: Option<&str>,
+) -> Option<image_viewer::ImageEntry> {
+    use image_viewer::ImageEntry;
+
+    let value = source.value()?;
+    let (filename, kind) = block_display(value);
+    if kind != Kind::Image {
+        return None;
+    }
+    let label = filename
+        .or_else(|| fallback.map(str::to_owned))
+        .unwrap_or_else(|| kind.label("").into());
+    if let Some((_, path)) = project_file_block(value) {
+        let root = project?.clone();
+        if !is_raster_filename(&label) {
+            return None;
+        }
+        let path = path.to_owned();
+        return Some(ImageEntry::new(label, move || {
+            scaled_staged_raster(&root, &path, u32::MAX)
+        }));
+    }
+    let encoded = source.encoded()?;
+    let format = preview_format(block_mime(value))?;
+    if encoded.is_empty() || encoded.len() > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
+        return None;
+    }
+    let source = source.clone();
+    Some(ImageEntry::new(label, move || {
+        decode_image(source.encoded()?, format, u32::MAX)
+    }))
+}
+
 impl Shell {
     pub(super) fn local_image_project(&self) -> Option<Arc<Path>> {
         self.node.as_ref().filter(|node| node.is_local())?;
@@ -1867,6 +1918,24 @@ impl Shell {
         let (images, fallback_name, snapshot_label) = tool.unwrap_or_default();
         let tiled = attachments.len() + images.len() > 1;
         let keyboard = self.navigation_keyboard_enabled() && self.layout.overlay.is_none();
+        let mut gallery = Vec::new();
+        let cards = attachments
+            .chain(
+                images
+                    .into_iter()
+                    .map(|block| Block::Inline(Arc::new(block))),
+            )
+            .map(|source| {
+                let fallback = fallback_name.as_ref().map(SharedString::as_str);
+                let index = gallery_image(&source, project.as_ref(), fallback).map(|entry| {
+                    let index = gallery.len();
+                    gallery.push(entry);
+                    index
+                });
+                (source, index)
+            })
+            .collect::<Vec<_>>();
+        let gallery: Arc<[_]> = gallery.into();
         div()
             .flex()
             .flex_wrap()
@@ -1875,14 +1944,10 @@ impl Shell {
             .min_w_0()
             .max_w(px(max_width))
             .children(
-                attachments
-                    .chain(
-                        images
-                            .into_iter()
-                            .map(|block| Block::Inline(Arc::new(block))),
-                    )
+                cards
+                    .into_iter()
                     .enumerate()
-                    .map(|(index, source)| {
+                    .map(|(index, (source, image_index))| {
                         let inline_text = inline_read
                             && source
                                 .value()
@@ -1905,6 +1970,7 @@ impl Shell {
                                 max_width,
                                 fallback_name: fallback_name.clone(),
                                 snapshot_label,
+                                gallery: image_index.map(|index| (gallery.clone(), index)),
                             })
                     }),
             )
