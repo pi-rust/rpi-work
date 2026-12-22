@@ -56,7 +56,7 @@ The title shows the project and session, prefixed by the node for remote or mult
 
 ## Drafts, follow-ups and approvals
 
-Choose **Minimal** under **Settings → Appearance → Execution display** or use **⋯** beside the conversation title. Click the progress line above the composer to inspect reasoning, tools and progress replies. After the turn ends, click **Activity** to expand that turn. Final replies, changed files, approvals and errors remain visible. This preference applies to the current device.
+Choose **Minimal** under **Settings → Appearance → Execution display** or use **⋯** beside the conversation title. The current reply streams below the question. Click the progress line or the elapsed time after completion to inspect reasoning, tools and earlier steps. Final replies, changed files, approvals and errors remain visible. This preference applies to the current device.
 
 Enter sends and Shift+Enter inserts a line break. Let the input method finish composing first. Use `@` to reference project files or **+** to attach. Supported sessions also accept files pasted from the system file manager, dragged files and pasted screenshots. Copy images and files from messages using their copy buttons. Link-only attachments copy as URLs.
 

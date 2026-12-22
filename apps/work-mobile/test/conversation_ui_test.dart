@@ -14,6 +14,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 import 'package:work_mobile/src/work_controls.dart';
+import 'package:work_mobile/src/work_code_view.dart';
 import 'package:work_mobile/src/work_theme.dart';
 import 'package:work_mobile/src/work_preferences.dart';
 import 'package:work_mobile/src/conversation/agent_model_picker.dart';
@@ -512,6 +513,22 @@ void main() {
     await t.pumpAndSettle();
   });
 
+  test('per-file change counts respect hunk lines resembling headers', () {
+    const patch =
+        '--- a/x.dart\n+++ b/x.dart\n@@ -1 +1 @@\n--- a/fake\n+++ b/fake\n'
+        '--- a/y.dart\n+++ b/y.dart\n@@ -1 +1,2 @@\n-old\n+first\n+second\n';
+    final code = WorkCodeContent(
+      patch,
+      isDiff: true,
+      completePatchSource: true,
+    );
+    expect(code.changedFiles, {'x.dart', 'y.dart'});
+    expect(code.filePatches['x.dart']!.added, 1);
+    expect(code.filePatches['y.dart']!.added, 2);
+    expect(code.filePatches['y.dart']!.removed, 1);
+    expect(code.filePatches['x.dart']!.lines, isNot(contains('+second')));
+  });
+
   testWidgets(
     'minimal mode keeps answers and file changes and toggles each turn',
     (t) async {
@@ -557,11 +574,26 @@ void main() {
           .toList();
       expect(visible(), containsAll(['修改文件', '修改完成', '下一步', '第二条回答']));
       expect(visible(), isNot(contains('开始修改')));
-      expect(find.text('执行过程'), findsNWidgets(2));
-      expect(find.text('6 s'), findsOneWidget);
-      expect(find.text('已修改 1 个文件'), findsOneWidget);
-      expect(find.text('+1 −1'), findsOneWidget);
-      expect(find.byTooltip('有未成功的工具'), findsOneWidget);
+      expect(find.text('执行过程'), findsOneWidget);
+      expect(find.text('已用时 6 s'), findsOneWidget);
+      final changes = find.text('已更改 1 个文件');
+      expect(changes, findsOneWidget);
+      expect(find.text('+1 −1', findRichText: true), findsNWidgets(2));
+      expect(find.byTooltip('执行过程 · 1 次工具调用 · 有工具失败'), findsOneWidget);
+      expect(find.text('1 次调用'), findsNothing);
+      await t.tap(changes);
+      await t.pumpAndSettle();
+      expect(find.text('demo.dart'), findsNothing);
+      await t.tap(changes);
+      await t.pumpAndSettle();
+      await t.tap(find.text('demo.dart'));
+      await t.pumpAndSettle();
+      expect(
+        t.widget<WorkCodeView>(find.byType(WorkCodeView)).code.completePatch,
+        contains('-old\n+new'),
+      );
+      await t.tap(find.byTooltip('关闭'));
+      await t.pumpAndSettle();
       expect(find.text('思考过程'), findsNothing);
       final first = find.byKey(
         const ValueKey<(String, Object)>(('process-summary', 'q')),
@@ -586,7 +618,7 @@ void main() {
   );
 
   testWidgets(
-    'minimal live bar opens the current turn and folds it on settlement',
+    'minimal inline activity opens the current turn and folds it on settlement',
     (t) async {
       _display(t, const Size(360, 740), scale: 1);
       final prefs = ValueNotifier(const WorkPreferences(minimalActivity: true));
@@ -602,7 +634,14 @@ void main() {
       await t.pump();
       await t.pump();
       expect(find.text('正在运行命令'), findsOneWidget);
-      expect(find.text('1 次调用'), findsOneWidget);
+      expect(find.text('1 次调用'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(ListView),
+          matching: find.text('正在运行命令'),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('bash'), findsNothing);
       await t.tap(find.text('正在运行命令'));
       await t.pump();
@@ -618,7 +657,7 @@ void main() {
       node.emit('agent_settled', 12, {'outcome': 'completed'});
       await t.pumpAndSettle();
       expect(find.text('bash'), findsNothing);
-      expect(find.text('执行过程'), findsOneWidget);
+      expect(find.byTooltip('执行过程 · 1 次工具调用'), findsOneWidget);
       expect(
         t
             .widgetList<ChatMessageTile>(find.byType(ChatMessageTile))
@@ -626,6 +665,68 @@ void main() {
         isTrue,
       );
       expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'minimal mode shows streaming text after thinking and folds previous steps',
+    (t) async {
+      final prefs = ValueNotifier(const WorkPreferences(minimalActivity: true));
+      addTearDown(prefs.dispose);
+      final node = _Node()..frame = _snapshot(messages: [_saved]);
+      await _open(t, node, preferences: prefs);
+      await t.pumpAndSettle();
+      node.emit('agent_start', 8);
+      node.emit('message_update', 9, {
+        'messageId': 'a',
+        'eventType': 'thinking_delta',
+        'contentIndex': 0,
+        'delta': '推理内容',
+      });
+      await t.pump();
+      await t.pump();
+      expect(find.text('正在思考'), findsOneWidget);
+      expect(find.text('推理内容', findRichText: true), findsNothing);
+      node.emit('message_update', 10, {
+        'messageId': 'a',
+        'eventType': 'text_delta',
+        'contentIndex': 1,
+        'delta': '我先检查',
+      });
+      await t.pump();
+      await t.pump();
+      expect(find.text('我先检查', findRichText: true), findsOneWidget);
+      node.emit('message_end', 11, {
+        'message': {'role': 'assistant', 'id': 'a', 'content': '我先检查'},
+      });
+      node.emit('tool_execution_start', 12, {
+        'toolCallId': 'tool',
+        'toolName': 'read',
+      });
+      await t.pump();
+      await t.pump();
+      expect(find.text('我先检查', findRichText: true), findsNothing);
+      node.emit('tool_execution_end', 13, {
+        'toolCallId': 'tool',
+        'isError': true,
+      });
+      node.emit('message_update', 14, {
+        'messageId': 'b',
+        'eventType': 'text_delta',
+        'delta': '已找到',
+      });
+      await t.pump();
+      await t.pump();
+      expect(find.text('已找到', findRichText: true), findsOneWidget);
+      expect(find.text('正在回复'), findsOneWidget);
+      node.emit('message_end', 15, {
+        'message': {'role': 'assistant', 'id': 'b', 'content': '已找到原因'},
+      });
+      node.emit('agent_settled', 16, {'outcome': 'completed'});
+      await t.pumpAndSettle();
+      expect(find.text('已找到原因', findRichText: true), findsOneWidget);
+      expect(find.text('正在回复'), findsNothing);
+      expect(find.byTooltip('执行过程 · 1 次工具调用 · 有工具失败'), findsOneWidget);
     },
   );
 
