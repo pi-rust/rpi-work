@@ -7,7 +7,7 @@ WorkrPi 借鉴 DeepSeek Harness 的模块组合、作用域隔离和生命周期
 ## 如何选接口
 
 - **桌面面板**用 [work.mjs](work.mjs) 和 [类型声明](work.d.mts)。本机项目会话操作需要 `scope: "project"`、`localOnly: true`、当前归档摘要下的独立授权和有效句柄。`desktop.capabilities.get` 返回当前挂载点的动作声明和可选的会话支持标记。每次调用仍独立核权。用户没有打开目标网页、会话已归档、资源未就绪等情况都可能使调用失败。
-- **原生扩展**通过 [WorkrPi 原生资源约定](../../../../docs/guides/native-resource-authoring.zh-CN.md)安装，在 rpi 进程内注册。下面的 `PluginApi`、`EventTag` 和 `RuntimeActionId` 指 pi-rust 的 `crates/rpi-plugin-sdk/src/lib.rs`，核对版本为本地 `feat/session-tool-rpc` 的 `689110e0e` 及 `integration/workrpi-dsh-sdk` 的 `c95d25aae`。原生库拥有进程权限，安装、启用和会话加载范围需单独确认。面板不能把这些符号当作 RPC 调用。
+- **原生扩展**通过 [WorkrPi 原生资源约定](../../../../docs/guides/native-resource-authoring.zh-CN.md)安装，在 rpi 进程内注册。下面的 `PluginApi`、`EventTag` 和 `RuntimeActionId` 指 pi-rust 的 `crates/rpi-plugin-sdk/src/lib.rs`。动态工具能力以包含 #705、#706、#707 和 #721 的 pi-rust 主线为准，公开版 rpi 1.4.0 会回退到固定工具路径。原生库拥有进程权限，安装、启用和会话加载范围需单独确认。面板不能把这些符号当作 RPC 调用。
 - **独立插件**负责业务。扩展示例名称按 rpi-extension 的 `d76d2051` 目录核对。桌面定时任务示例按 rpi-plugins 的 `549e6ab` 核对。列出实现位置不代表这些插件已安装，也不代表本次运行了它们的全部业务流程。
 
 ## WorkrPi 通用能力与验证入口
@@ -68,10 +68,10 @@ WorkrPi 借鉴 DeepSeek Harness 的模块组合、作用域隔离和生命周期
 
 ## WorkrPi 运行时要求与验收
 
-公开版 rpi 1.4.0 支持会话发送和事件读取，缺少单工具调用、原始运行 ID 回执、精确停止和按运行排队。工具目录返回 `supported:false`。只支持早期工具协议的构建仍可调用，但在原生结果丢失时不能恢复。桌面和原生独立升级，按运行时声明判断，不能仅比较版本号。
+公开版 rpi 1.4.0 仍按旧能力协商运行，工具目录可能返回 `supported:false`，动态 Rust 工具会回退到固定入口。当前 pi-rust 主线已加入 live tool、会话工具、执行钩子、事件、服务、命令刷新和精确资源审核。WorkrPi 当前主线已接入普通会话动态更新、`default` 精确资源审核、`only`/`none` 封闭策略、撤销和重启隔离。桌面和原生独立升级，按运行时能力声明判断，不能只比较版本号。
 
 - 面板回执只对当前挂载、导航和句柄有效。128 个请求键耗尽后拒绝新键，旧键仍可查。原生记录仅限同一连接，最近 32 个结果可以恢复，4096 个已受理 ID 去重。两端都不承诺跨进程重启的恰好一次执行。
-- 完整动态工具联调使用 pi-rust 本地分支 `integration/workrpi-dsh-sdk` 的 `c95d25aae`。它组合 `689110e0e` 和上游 [PR 707](https://github.com/bigfish1913/pi-rust/pull/707) 的 `fcd8ca12a`。实测原生 `plugin-stub` 注册、直接调用、重复拒绝、回执恢复、撤销、旧引用失效和重载。集成分支独立于原生主分支。单独构建 `689110e0e` 时 `register_tool_live` 仍不可用。
+- 动态工具联调用主线 pi-rust 构建验证，覆盖原生注册、更新、撤销、旧引用失效、重载、`only`、`none`、`default` 审核、MCP direct/deferred、自动发现和 CodeMode。公开版 1.4.0 只验证固定工具回退。
 - [JS 场景测试](context.test.mjs)、[消息测试](work.test.mjs)、[类型正反例](contract.test.mts)、[归档测试](../tests/session_reader.rs)和[协议白名单测试](../tests/ui_contract.rs)分别检查不同层。示例端口使用模拟应答。WebKit 沙箱另用真实桥验收。原生联调用真实二进制与回环模拟模型，不访问外部模型。
 
 ```sh
@@ -97,10 +97,11 @@ python3 tests/e2e/project-sessions.py "$ipc_tests" "$rpi" --ipc
 检查公开版 1.4.0 时把四个标记都设为 `0`，使用对应二进制重复两条命令。详见[插件 SDK](README.md)和[可打包示例](../../../../examples/work-plugin-session-reader/README.md)。
 
 
-在 pi-rust 的 `integration/workrpi-dsh-sdk` 工作树运行 `cargo build --locked -p rpi-cli --bin rpi` 和 `cargo build --locked -p plugin-stub`。然后回到 WorkrPi 根目录，用 [动态工具联调脚本](../../../../tests/e2e/plugin-session-live.py) 检查实际 RPC。`native` 指该工作树的绝对路径，下例使用 macOS 产物。
+在 pi-rust 主线工作树运行 `cargo build --locked -p rpi-cli --bin rpi` 和 `cargo build --locked -p plugin-stub`。然后回到 WorkrPi 根目录，用 [动态工具联调脚本](../../../../tests/e2e/plugin-native-agent.py)、[精确资源授权脚本](../../../../tests/e2e/plugin-live-access.py) 和 `tests/e2e/plugin-session-live.py` 检查实际运行时。MCP 动态工具使用 rpi-extension 主线的 `packages/rpi-mcp-adapter/build-live.py` 和 `tests/live_native_smoke.py`。`native` 指原生工作树的绝对路径，下例使用 macOS 产物。
 
 ```sh
-python3 tests/e2e/plugin-session-live.py "$native/target/debug/rpi" "$native/target/debug/libplugin_stub.dylib"
+python3 tests/e2e/plugin-native-agent.py "$native/target/debug/rpi" "$hooks" "$live" --catalog
+python3 tests/e2e/plugin-live-access.py "$native/target/debug/rpi" "$live"
 ```
 
-脚本只加载显式指定的原生测试库。它会在临时目录中执行该库，使用时请确认二进制和库来自同一可信构建。
+MCP 动态工具另用 rpi-extension 的 `packages/rpi-mcp-adapter/build-live.py` 和 `tests/live_native_smoke.py`，覆盖 direct、deferred、exact、automatic、restricted、legacy 和 CodeMode。所有脚本只加载显式指定的原生测试库，并在临时目录和回环模型服务中运行。
