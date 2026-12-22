@@ -1,13 +1,13 @@
 //! Launch WorkrPi sessions through rpi's existing local Host RPC.
 use super::Preferences;
+use crate::file_lock::FileLock;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::{self, Read as _, Write as _},
     os::unix::{
         fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
-        io::AsRawFd,
         net::{SocketAddr, UnixStream},
         process::CommandExt,
     },
@@ -48,7 +48,7 @@ fn private_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn lock(path: &Path, nonblocking: bool) -> io::Result<File> {
+fn lock(path: &Path, nonblocking: bool) -> io::Result<FileLock> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -70,12 +70,11 @@ fn lock(path: &Path, nonblocking: bool) -> io::Result<File> {
             "Host lock is not private",
         ));
     }
-    let action = libc::LOCK_EX | if nonblocking { libc::LOCK_NB } else { 0 };
-    // SAFETY: The descriptor remains owned by `file` throughout the call.
-    if unsafe { libc::flock(file.as_raw_fd(), action) } != 0 {
-        return Err(io::Error::last_os_error());
+    if nonblocking {
+        FileLock::acquire(file).map_err(Into::into)
+    } else {
+        FileLock::blocking(file)
     }
-    Ok(file)
 }
 
 fn short_hash(bytes: &[u8]) -> String {
@@ -322,7 +321,7 @@ pub(super) fn connect(
     runtime: &Path,
     extension: &Path,
     exact: bool,
-) -> io::Result<(UnixStream, File)> {
+) -> io::Result<(UnixStream, FileLock)> {
     let home = agent_home()?;
     fs::create_dir_all(&home)?;
     let home = home.canonicalize()?;

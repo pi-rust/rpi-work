@@ -149,7 +149,7 @@ impl Owner {
         if path.symlink_metadata().is_ok() {
             return Err("目标路径已存在。".into());
         }
-        let path = path.to_str().ok_or("路径无法编码。")?;
+        let path = git::sibling(&path)?;
         let branch = format!("workrpi/{id}");
         admit.await?;
         self.save(
@@ -162,7 +162,7 @@ impl Owner {
         git::text(
             &self.root,
             &[
-                "worktree", "add", "--quiet", "-b", &branch, "--", path, &base,
+                "worktree", "add", "--quiet", "-b", &branch, "--", &path, &base,
             ],
         )
         .await?;
@@ -273,7 +273,7 @@ impl Owner {
     ) -> Result<Value, String> {
         let record = self.record(id)?;
         let path = self.path(id)?;
-        let path_str = path.to_str().ok_or("工作树路径无法编码。")?;
+        let path_str = store::project_path(&path)?;
         let projects = client
             .projects()
             .await
@@ -310,7 +310,11 @@ impl Owner {
                 return Err("工作树含有未提交、未跟踪或忽略文件，未移除。".into());
             }
             admit.await?;
-            git::text(&self.root, &["worktree", "remove", "--", path_str]).await?;
+            git::text(
+                &self.root,
+                &["worktree", "remove", "--", &git::sibling(&path)?],
+            )
+            .await?;
         } else {
             admit.await?;
         }
@@ -326,7 +330,7 @@ impl Owner {
         admit: impl Fn() -> F,
     ) -> Result<Reply, String> {
         let (mut record, path) = self.verify(&id).await?;
-        let root = path.to_str().ok_or("无效工作树路径。")?;
+        let root = store::project_path(&path)?;
         let project = if let Some(project) = record.project.as_ref() {
             project.clone()
         } else {
@@ -341,7 +345,7 @@ impl Owner {
             }
             admit().await?;
             let result = client
-                .create_project(&format!("Workspace {}", &id[..8]), Some(root), false)
+                .create_project(&format!("Workspace {}", &id[..8]), path.to_str(), false)
                 .await
                 .map_err(|_| "工作树项目注册失败。")?;
             if result.path != root {

@@ -10,6 +10,16 @@ use tokio::{
 
 const MAX: u64 = 1024 * 1024;
 
+// Git runs in the verified project root. Its worktrees are always siblings.
+// Avoid passing Rust's verbatim Windows prefix to Git for Windows.
+pub(super) fn sibling(path: &Path) -> Result<String, String> {
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("工作树路径无法编码。")?;
+    Ok(format!("../{name}"))
+}
+
 pub(in crate::data::plugin_sessions) async fn run(
     root: &Path,
     args: &[&str],
@@ -52,6 +62,8 @@ pub(in crate::data::plugin_sessions) async fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
+    #[cfg(test)]
+    cmd.stderr(Stdio::inherit());
     if let Some(path) = index {
         cmd.env("GIT_INDEX_FILE", path);
     }

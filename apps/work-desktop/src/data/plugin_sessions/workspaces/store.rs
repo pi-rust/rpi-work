@@ -19,6 +19,15 @@ pub(super) struct Record {
     pub project: Option<String>,
 }
 
+// Match the project identity returned by rpi-extcore while keeping native
+// canonical paths for filesystem checks and worktree ownership.
+pub(super) fn project_path(path: &Path) -> Result<&str, String> {
+    let value = path.to_str().ok_or("工作树路径无法编码。")?;
+    #[cfg(windows)]
+    let value = value.trim_start_matches(r"\\?\");
+    Ok(value)
+}
+
 impl Owner {
     pub async fn open(
         config: &Path,
@@ -140,8 +149,6 @@ impl Owner {
         if record.project.as_deref() != Some(&workspace.project) {
             return Err("工作树项目已改变。".into());
         }
-        path.into_os_string()
-            .into_string()
-            .map_err(|_| "无法编码工作树路径。".into())
+        Ok(project_path(&path)?.to_owned())
     }
 }

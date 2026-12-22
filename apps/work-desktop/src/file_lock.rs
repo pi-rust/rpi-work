@@ -4,6 +4,11 @@ use std::fs::File;
 
 pub(crate) struct FileLock(File);
 impl FileLock {
+    #[cfg(unix)]
+    pub(crate) fn blocking(file: File) -> std::io::Result<Self> {
+        file.lock()?;
+        Ok(Self(file))
+    }
     pub(crate) fn shared(file: File) -> Result<Self, std::fs::TryLockError> {
         file.try_lock_shared()?;
         Ok(Self(file))
@@ -39,7 +44,7 @@ mod tests {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let first = tmp.reopen().unwrap();
         let _duplicate = first.try_clone().unwrap();
-        let owner = FileLock::acquire(first).unwrap();
+        let owner = FileLock::blocking(first).unwrap();
         assert!(FileLock::acquire(tmp.reopen().unwrap()).is_err());
         drop(owner);
         assert!(FileLock::acquire(tmp.reopen().unwrap()).is_ok());

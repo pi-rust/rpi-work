@@ -42,11 +42,22 @@ fn typed_operations_reject_paths_refs_and_unknown_fields() {
     }
 }
 
+async fn check_linked_project(owner: &Owner, client: &WorkspaceClient, path: &Path, id: &str) {
+    assert_eq!(git::sibling(path).unwrap(), format!("../workrpi-{id}"));
+    let registered = client
+        .create_project("linked", path.to_str(), false)
+        .await
+        .unwrap();
+    assert_eq!(registered.path, store::project_path(path).unwrap());
+    assert!(owner.remove(client, id, ready(Ok(()))).await.is_err());
+    client.remove_project(&registered.id).await.unwrap();
+}
+
 #[tokio::test]
 async fn isolation_diff_apply_merge_and_safe_removal() {
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path().canonicalize().unwrap();
-    let root = base.join("project");
+    let root = base.join("project with spaces");
     fs::create_dir(&root).unwrap();
     init(&root).await;
     let client = WorkspaceClient::Local(Arc::new(
@@ -73,6 +84,7 @@ async fn isolation_diff_apply_merge_and_safe_removal() {
         .unwrap();
     let id = created["workspace"].as_str().unwrap();
     let path = owner.path(id).unwrap();
+    check_linked_project(&owner, &client, &path, id).await;
     assert!(open("a").await.is_err());
     assert!(open("b").await.unwrap().verify(id).await.is_err());
     drop(owner);
