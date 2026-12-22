@@ -1021,13 +1021,15 @@ impl Shell {
         let scope = panel.scope.as_ref()?;
         let mut content = div()
             .id("session-management")
+            .debug_selector(|| "session-management-dialog".into())
             .flex()
             .flex_col()
             .gap_3()
             .w_full()
             .max_w(px(450.0))
             .max_h_full()
-            .overflow_y_scroll()
+            .when(!confirming_delete, |dialog| dialog.overflow_y_scroll())
+            .when(confirming_delete, |dialog| dialog.overflow_hidden())
             .p_4()
             .bg(palette.bg)
             .border_1()
@@ -1042,6 +1044,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .when(confirming_delete, |heading| heading.flex_none())
                     .child(self.text(title, 16.0, palette.text))
                     .when(!confirming_delete, |heading| {
                         heading.child(
@@ -1279,10 +1282,27 @@ impl Shell {
             Dialog::Delete(index) => {
                 let session = &self.snapshot.sessions[index];
                 let enabled = self.can_delete_session(index);
-                content = content
-                    .child(self.confirmation_target(&session.project_id).child(self.confirmation_field(
-                        "delete-session-title", self.tr("会话", "Session"), self.session_title(session).to_owned(),
-                    )))
+                // Only the details scroll. Keep progress and both actions in view.
+                let details = div()
+                    .id("delete-session-details")
+                    .debug_selector(|| "delete-session-details".into())
+                    .w_full()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .when(panel.pending.is_none() && (panel.error.is_some() || panel.has_request()), |details| {
+                        details.child(self.session_management_feedback(None, cx).flex_none().w_full())
+                    })
+                    .child(self.confirmation_target(&session.project_id).flex_none().child(
+                        div().flex().items_start().gap_3().w_full().flex_none()
+                            .child(self.text(self.tr("会话", "Session"), 13., palette.muted).w(px(56.)).flex_none())
+                            .child(self.text(self.session_title(session).to_owned(), 14., palette.text)
+                                .id("delete-session-title")
+                                .debug_selector(|| "delete-session-title".into())
+                                .min_w_0().flex_1().whitespace_normal()),
+                    ))
                     .child(self.text(
                         self.tr(
                             "如果会话仍打开，节点会先关闭会话，再永久删除记录。所有设备都将无法访问此会话。此操作无法撤销。",
@@ -1290,55 +1310,73 @@ impl Shell {
                         ),
                         13.0,
                         palette.muted,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap_2()
-                            .child(
-                                self.button(
-                                    "cancel-session-deletion",
-                                    if panel.has_request() {
-                                        self.tr("关闭", "Close")
-                                    } else {
-                                        self.tr("取消", "Cancel")
-                                    },
+                    ).w_full().flex_none().debug_selector(|| "delete-session-warning".into()));
+                content = content.child(details).child(
+                    div()
+                        .debug_selector(|| "delete-session-footer".into())
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .flex_wrap()
+                        .justify_end()
+                        .gap_2()
+                        .when(panel.pending.is_some(), |footer| {
+                            footer.child(
+                                self.text(
+                                    self.tr("正在处理删除请求…", "Processing deletion…"),
+                                    12.,
+                                    palette.muted,
                                 )
-                                .when_some(panel.delete_focus.as_ref(), |button, focus| {
-                                    button.track_focus(focus)
-                                })
-                                .tab_index(0)
-                                .focus(|button| button.bg(palette.hover))
-                                .on_click(cx.listener(
-                                    |shell, _, window, cx| {
-                                        shell.dismiss_session_management(window, cx);
-                                    },
-                                )),
+                                .debug_selector(|| "delete-session-progress".into())
+                                .mr_auto()
+                                .flex_none(),
                             )
-                            .child(
-                                self.button("confirm-session-deletion", "")
-                                    .child(self.text(
-                                        self.tr("永久删除", "Delete Permanently"),
-                                        13.0,
-                                        palette.danger,
-                                    ))
-                                    .when(!enabled, |button| button.opacity(0.45).cursor_default())
-                                    .when(enabled, |button| {
-                                        button
-                                            .tab_index(0)
-                                            .focus(|button| button.bg(palette.hover))
-                                            .on_click(cx.listener(move |shell, _, window, cx| {
-                                                if let Some(cancel) =
-                                                    &shell.session_management.delete_focus
-                                                {
-                                                    cancel.focus(window);
-                                                }
-                                                shell.delete_from_dialog(index, cx)
-                                            }))
-                                    }),
-                            ),
-                    );
+                        })
+                        .child(
+                            self.button(
+                                "cancel-session-deletion",
+                                if panel.has_request() {
+                                    self.tr("关闭", "Close")
+                                } else {
+                                    self.tr("取消", "Cancel")
+                                },
+                            )
+                            .debug_selector(|| "delete-session-cancel".into())
+                            .when_some(panel.delete_focus.as_ref(), |button, focus| {
+                                button.track_focus(focus)
+                            })
+                            .tab_index(0)
+                            .focus(|button| button.bg(palette.hover))
+                            .on_click(cx.listener(
+                                |shell, _, window, cx| {
+                                    shell.dismiss_session_management(window, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            self.button("confirm-session-deletion", "")
+                                .debug_selector(|| "delete-session-confirm".into())
+                                .child(self.text(
+                                    self.tr("永久删除", "Delete Permanently"),
+                                    13.0,
+                                    palette.danger,
+                                ))
+                                .when(!enabled, |button| button.opacity(0.45).cursor_default())
+                                .when(enabled, |button| {
+                                    button
+                                        .tab_index(0)
+                                        .focus(|button| button.bg(palette.hover))
+                                        .on_click(cx.listener(move |shell, _, window, cx| {
+                                            if let Some(cancel) =
+                                                &shell.session_management.delete_focus
+                                            {
+                                                cancel.focus(window);
+                                            }
+                                            shell.delete_from_dialog(index, cx)
+                                        }))
+                                }),
+                        ),
+                );
             }
             Dialog::Archives => {
                 content = content
@@ -1383,11 +1421,11 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .px_4()
-                .child(
-                    content.when(!matches!(dialog, Dialog::Status(_)), |content| {
-                        content.child(self.session_management_feedback(None, cx))
-                    }),
-                ),
+                .when(confirming_delete, |scrim| scrim.py_4())
+                .child(content.when(
+                    !matches!(dialog, Dialog::Status(_) | Dialog::Delete(_)),
+                    |content| content.child(self.session_management_feedback(None, cx)),
+                )),
         )
     }
 
@@ -1577,6 +1615,119 @@ impl Shell {
 mod tests {
     use super::{ConnectionState, RunPhase, RunProjection, SessionActivity, live_activity};
     use work_core::SettlementOutcome;
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn delete_dialog_keeps_progress_and_actions_inside_while_details_scroll(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::{Edit, Request, Shell, Task};
+        use crate::shell::settings::Locale;
+        use gpui::{AppContext, px, size};
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut shell = Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    None,
+                    window.appearance(),
+                    cx,
+                );
+                shell.node = Some(crate::data::Node::column_test_node());
+                shell.snapshot.sessions[1].title =
+                    "看下当前是 host 模式 但是为什么 rpi 进程这么多，work-desktop 是否仍在运行？"
+                        .repeat(2);
+                shell
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        let view = cx.update(|window, cx| {
+            let view = crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            view.update(cx, |shell, cx| {
+                shell.confirm_session_deletion(1, window, cx);
+                let session = &shell.snapshot.sessions[1];
+                shell.session_management.request = Some(Request {
+                    index: 1,
+                    id: session.id.clone(),
+                    project: session.project_id.clone(),
+                    edit: Edit::Delete,
+                    quick: true,
+                    check_idle: false,
+                });
+                // Only simulate a pending request. Never contact a node.
+                shell.session_management.pending = Some(Task::ready(()));
+                cx.notify();
+            });
+            view
+        });
+        for (width, height, locale) in [(1120., 760., Locale::ZhCn), (360., 270., Locale::EnUs)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.update(|_, cx| {
+                view.update(cx, |shell, cx| {
+                    shell.preferences.locale = locale;
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            let dialog = cx.debug_bounds("session-management-dialog").unwrap();
+            let body = cx.debug_bounds("delete-session-details").unwrap();
+            let title = cx.debug_bounds("delete-session-title").unwrap();
+            let footer = cx.debug_bounds("delete-session-footer").unwrap();
+            assert!(
+                dialog.top() >= px(0.) && dialog.bottom() <= px(height),
+                "{dialog:?}"
+            );
+            assert!(title.size.height > px(30.), "title did not wrap: {title:?}");
+            assert!(
+                body.size.height > px(0.) && body.bottom() <= footer.top(),
+                "{body:?} vs {footer:?}"
+            );
+            for id in [
+                "delete-session-progress",
+                "delete-session-cancel",
+                "delete-session-confirm",
+            ] {
+                let child = cx.debug_bounds(id).unwrap();
+                assert!(
+                    child.bottom() <= dialog.bottom() - px(12.)
+                        && child.top() >= footer.top()
+                        && child.left() >= dialog.left()
+                        && child.right() <= dialog.right(),
+                    "{id} {child:?} vs {dialog:?}"
+                );
+            }
+            let warning = cx.debug_bounds("delete-session-warning").unwrap();
+            if height > 500. {
+                assert!(
+                    warning.bottom() <= body.bottom() + px(1.),
+                    "{warning:?} vs {body:?}"
+                );
+            } else {
+                assert!(warning.bottom() > body.bottom());
+                let position = body.center();
+                cx.simulate_mouse_move(position, None, Default::default());
+                cx.simulate_event(gpui::ScrollWheelEvent {
+                    position,
+                    delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-1200.))),
+                    ..Default::default()
+                });
+                cx.run_until_parked();
+                assert_eq!(cx.debug_bounds("delete-session-footer").unwrap(), footer);
+                assert!(
+                    cx.debug_bounds("delete-session-warning").unwrap().bottom()
+                        <= body.bottom() + px(1.)
+                );
+            }
+        }
+    }
 
     async fn session_reply(
         listener: &tokio::net::TcpListener,
