@@ -4,6 +4,10 @@
 
 Open **Settings → Integrations → Resource Catalog → Discover**. The executing node queries rpi-portal. Filter by type, category, keyword, sort and page size. Localized fields supply English and Chinese. `lang` currently leaves the response unchanged. Popularity uses stars even for `sort=downloads`.
 
+Resource cards show **TUI**, **Web**, **Desktop** and **Mobile** where the catalog lists a dedicated interface. **Universal** marks tools and services that need no dedicated interface. Compatibility is unknown for untagged resources.
+
+If the only tag is **TUI**, the review warns that the resource’s interface works only in the terminal. You can still install or update it for terminal use. The batch update prompt shows how many updates are TUI-only.
+
 ## Install and use
 
 1. Choose an exact version, HTTPS GitHub source, node and project or global scope. **Trust and Install** authorizes native code. Prebuilt extensions must have one dynamic library. Installers reject runtime sidecars. Versioned releases supply packages and official skill bundles registered as packages. Individual local skills support directory installation.

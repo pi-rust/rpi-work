@@ -2,8 +2,8 @@ use super::{
     ManagementTarget, ResourceTab, Shell, install::resource_install_rejected,
     installed_catalog_rows,
 };
-use crate::shell::InstallFeedback;
 use crate::shell::feature_entries::matches_extension_name;
+use crate::shell::{InstallFeedback, settings::Locale};
 use gpui::prelude::*;
 use gpui::{
     Context, Div, FocusHandle, FontWeight, Pixels, Point, PromptButton, PromptLevel, Task, Window,
@@ -14,6 +14,32 @@ use work_core::api::{
     PortalDownloadCancel, PortalDownloadProgress as Progress, PortalInstall, PortalOrigin,
     PortalPackage, PortalQuery, PortalUpdate, newer_resource_version,
 };
+
+fn compatibility_labels(tags: &[String], locale: Locale) -> Vec<&'static str> {
+    let mut labels = Vec::new();
+    for tag in tags {
+        let label = match tag.trim().to_ascii_lowercase().as_str() {
+            "tui" => "TUI",
+            "web" => "Web",
+            "桌面" | "desktop" => locale.text("桌面", "Desktop"),
+            "手机" | "移动端" | "mobile" => locale.text("手机", "Mobile"),
+            "桌面 / 手机" | "workrpi" => locale.text("桌面 / 手机", "Desktop / Mobile"),
+            "通用" | "无专属界面" | "universal" => locale.text("通用", "Universal"),
+            _ => continue,
+        };
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    labels
+}
+
+fn tui_only(tags: &[String]) -> bool {
+    !tags.is_empty()
+        && tags
+            .iter()
+            .all(|tag| tag.trim().eq_ignore_ascii_case("TUI"))
+}
 
 fn acquisition_detail(error: &work_client::ClientError, chinese: bool) -> String {
     use work_client::{ClientError, LocalError};
@@ -406,6 +432,28 @@ impl Shell {
         }));
     }
 
+    pub(super) fn compatibility_badges(&self, tags: &[String]) -> Option<Div> {
+        let labels = compatibility_labels(tags, self.preferences.locale);
+        if labels.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_1()
+                .children(labels.into_iter().map(|label| {
+                    self.text(label, 12., self.palette.text)
+                        .debug_selector(|| format!("resource-tag-{label}"))
+                        .bg(self.palette.subtle)
+                        .rounded(px(4.))
+                        .px_2()
+                        .py(px(1.))
+                        .flex_none()
+                })),
+        )
+    }
+
     pub(super) fn resource_description<'a>(
         &'a self,
         resource: &'a NativeResource,
@@ -778,7 +826,8 @@ impl Shell {
         if updates.is_empty() {
             return;
         }
-        let detail = if self.tr("zh", "en") == "zh" {
+        let chinese = self.preferences.locale == Locale::ZhCn;
+        let mut detail = if chinese {
             format!(
                 "将在 {} 更新 {} 项资源，各资源将保留原安装位置。",
                 self.navigation_node_label(),
@@ -791,6 +840,22 @@ impl Shell {
                 self.navigation_node_label()
             )
         };
+        let tui_count = updates
+            .iter()
+            .filter(|update| tui_only(&update.entry.tags))
+            .count();
+        if tui_count > 0 {
+            let warning = if chinese {
+                format!(
+                    "\n\n其中 {tui_count} 项的专属界面仅在终端（TUI）中生效，WorkrPi 桌面端不会显示这些界面。"
+                )
+            } else {
+                format!(
+                    "\n\nThis batch includes {tui_count} terminal-only interfaces (TUI). They won’t appear in WorkrPi Desktop."
+                )
+            };
+            detail.push_str(&warning);
+        }
         let answer = window.prompt(
             PromptLevel::Warning,
             self.tr("信任并更新这些资源？", "Trust and update these resources?"),
@@ -1095,6 +1160,7 @@ impl Shell {
                     },
                     can_install,
                 )
+                .debug_selector(|| format!("portal-install-{}", entry.name))
                 .when(can_install, |button| {
                     button.on_click(cx.listener(move |shell, _, window, cx| {
                         shell.review_portal(entry.clone(), false, window, cx);
@@ -1144,6 +1210,7 @@ impl Shell {
             installed.map(|resource| resource.facts["version"].as_str().unwrap_or_default()),
             actions,
         )
+        .children(self.compatibility_badges(&entry.tags))
         .when_some(active, |card, job| {
             card.child(self.portal_progress(job, "card"))
         })
@@ -1446,6 +1513,15 @@ impl Shell {
                 .when(!form.entry.author.trim().is_empty(), |row| {
                     row.child(self.text(format!("{} · {}", self.tr("作者", "Author"), form.entry.author.trim()), 13., palette.muted))
                 }))
+            .children(self.compatibility_badges(&form.entry.tags))
+            .when(editing && tui_only(&form.entry.tags), |body| {
+                body.child(self.text(self.tr(
+                    "此资源的专属界面仅在终端（TUI）中生效。安装后，WorkrPi 桌面端不会显示该界面。",
+                    "This resource’s interface only works in the terminal (TUI). It won’t appear in WorkrPi Desktop after installation.",
+                ), 14., palette.warning)
+                    .debug_selector(|| "portal-tui-warning".into())
+                    .bg(palette.warning_bg).rounded(px(6.)).p_2())
+            })
             .when_some(portal_description(&form.entry, self.tr("zh", "en") == "zh"), |body, description| {
                 body.child(self.text(description.to_owned(), 14., palette.text).line_clamp(3))
             })
@@ -2360,15 +2436,28 @@ fn available_updates<'a>(
         })
 }
 
-fn can_update(resource: &NativeResource, entry: &PortalPackage) -> bool {
-    resource.facts["installed"] == true
-        && entry.build_mode == "prebuilt"
-        && resource.portal_name() == Some(entry.name.as_str())
+fn matches_catalog_entry(resource: &NativeResource, entry: &PortalPackage) -> bool {
+    resource.portal_name() == Some(entry.name.as_str())
         && portal_origin(resource).is_some_and(|origin| {
             resource.kind == origin.installed_kind()
                 && origin.catalog_kind() == entry.kind
                 && origin.repository == entry.repository
         })
+}
+
+pub(super) fn installed_catalog_entry<'a>(
+    resource: &NativeResource,
+    entries: &'a [PortalPackage],
+) -> Option<&'a PortalPackage> {
+    entries
+        .iter()
+        .find(|entry| matches_catalog_entry(resource, entry))
+}
+
+fn can_update(resource: &NativeResource, entry: &PortalPackage) -> bool {
+    resource.facts["installed"] == true
+        && entry.build_mode == "prebuilt"
+        && matches_catalog_entry(resource, entry)
         && resource.facts["version"]
             .as_str()
             .is_some_and(|version| newer_resource_version(&entry.version, version))
@@ -2384,14 +2473,7 @@ fn resource_description<'a>(
         .map(str::trim)
         .filter(|description| !description.is_empty())
         .or_else(|| {
-            let origin = portal_origin(resource)?;
-            entries
-                .iter()
-                .find(|entry| {
-                    entry.name == resource.name
-                        && entry.kind == origin.catalog_kind()
-                        && entry.repository == origin.repository
-                })
+            installed_catalog_entry(resource, entries)
                 .and_then(|entry| portal_description(entry, chinese))
         })
         .or_else(|| {
@@ -2486,6 +2568,29 @@ fn matches_release(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn compatibility_badges_are_localized_and_only_explicit_tui_tags_warn() {
+        let tags = [" tui ", "Web", "桌面", "手机", "TUI", "other"].map(String::from);
+        assert_eq!(
+            compatibility_labels(&tags, Locale::ZhCn),
+            ["TUI", "Web", "桌面", "手机"]
+        );
+        assert_eq!(
+            compatibility_labels(&tags, Locale::EnUs),
+            ["TUI", "Web", "Desktop", "Mobile"]
+        );
+        let aliases = ["通用", "无专属界面", "universal"].map(String::from);
+        assert_eq!(compatibility_labels(&aliases, Locale::ZhCn), ["通用"]);
+        assert_eq!(compatibility_labels(&aliases, Locale::EnUs), ["Universal"]);
+        assert!(compatibility_labels(&[], Locale::ZhCn).is_empty());
+        assert!(!tui_only(&[]));
+        assert!(tui_only(&[" tui ".into(), "TUI".into()]));
+        for other in ["Web", "桌面", "手机", "通用", "workrpi", "unknown"] {
+            assert!(!tui_only(&[other.into()]));
+            assert!(!tui_only(&["TUI".into(), other.into()]));
+        }
+    }
 
     #[test]
     fn transfer_percent_requires_real_byte_counts() {
@@ -2595,6 +2700,67 @@ mod tests {
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
+    fn tui_warning_is_visible_before_confirming_a_download(cx: &mut gpui::TestAppContext) {
+        use crate::shell::workbench::Workbench;
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    Some(crate::data::Node::column_test_node()),
+                    window.appearance(),
+                    cx,
+                )
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            Workbench::root(view, window, cx)
+        });
+        let viewport = gpui::size(px(580.), px(760.));
+        cx.simulate_resize(viewport);
+        cx.run_until_parked();
+        let view = cx.update(|window, cx| {
+            let view = Workbench::from_window(window, cx).unwrap().read(cx).active();
+            view.update(cx, |shell, cx| {
+                shell.open_resource_catalog_settings(window, cx);
+                shell.change_catalog_view(ResourceTab::Extensions, true, false, cx);
+                let portal = &mut shell.resource_settings.portal;
+                portal.read = None;
+                portal.catalog = Some(Ok(serde_json::from_value(json!({
+                    "items": [{"name":"example", "type":"extension", "version":"1.0.0",
+                        "repository":"https://github.com/example/extensions", "buildMode":"prebuilt", "tags":["TUI"]}],
+                    "meta":{"page":1,"perPage":24,"total":1}
+                })).unwrap()));
+                cx.notify();
+            });
+            view
+        });
+        cx.run_until_parked();
+        let badge = cx.debug_bounds("resource-tag-TUI").unwrap();
+        assert!(badge.right() <= viewport.width && badge.bottom() < viewport.height);
+        assert!(cx.debug_bounds("portal-tui-warning").is_none());
+        let install = cx.debug_bounds("portal-install-example").unwrap();
+        cx.simulate_click(install.center(), Default::default());
+        cx.run_until_parked();
+        let warning = cx.debug_bounds("portal-tui-warning").unwrap();
+        assert!(
+            warning.top() >= px(0.)
+                && warning.bottom() < viewport.height
+                && warning.right() <= viewport.width
+        );
+        cx.update(|_, cx| {
+            let shell = view.read(cx);
+            assert!(
+                shell.resource_settings.portal.form.as_ref().unwrap().state == ReviewState::Ready
+            );
+            assert_eq!(shell.resource_download_count(), 0);
+        });
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
     fn guided_review_round_trip(cx: &mut gpui::TestAppContext) {
         use crate::shell::{feature_entries::Entry, workbench::Workbench};
         cx.update(|cx| {
@@ -2667,7 +2833,7 @@ mod tests {
                 portal.read = None;
                 portal.catalog = Some(Ok(serde_json::from_value(json!({
                     "items": [{"name":"rpi-goal", "type":"extension", "version":"1.0.0",
-                    "repository":"https://github.com/example/extension", "buildMode":"prebuilt"}],
+                    "tags":["TUI", "Web", "桌面", "手机"], "repository":"https://github.com/example/extension", "buildMode":"prebuilt"}],
                     "meta":{"page":1,"perPage":24,"total":1}
                 }))
                 .unwrap()));
@@ -2684,6 +2850,8 @@ mod tests {
             });
         });
         cx.run_until_parked();
+        assert!(cx.debug_bounds("resource-tag-Web").is_some());
+        assert!(cx.debug_bounds("portal-tui-warning").is_none());
         let back = cx.debug_bounds("integration-return").unwrap().center();
         cx.simulate_click(back, Default::default());
         cx.run_until_parked();
@@ -2858,8 +3026,10 @@ mod tests {
             }),
         };
         assert!(can_update(&resource, &entry));
+        assert!(installed_catalog_entry(&resource, std::slice::from_ref(&entry)).is_some());
         entry.repository = "https://github.com/example/other".into();
         assert!(!can_update(&resource, &entry));
+        assert!(installed_catalog_entry(&resource, std::slice::from_ref(&entry)).is_none());
         resource.facts["version"] = json!("0.2.28");
         assert!(matches_release(
             &resource,

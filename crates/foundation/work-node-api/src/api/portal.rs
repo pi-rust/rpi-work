@@ -122,6 +122,8 @@ pub struct PortalPackage {
     pub author: String,
     #[serde(default)]
     pub category: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -242,6 +244,20 @@ pub struct PortalInstallReceipt {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn catalog_preserves_tags_and_accepts_older_nodes_without_them() {
+        let mut item = serde_json::json!({
+            "name": "example", "type": "extension", "version": "1.0.0",
+            "repository": "https://github.com/example/extensions"
+        });
+        let legacy: PortalPackage = serde_json::from_value(item.clone()).unwrap();
+        assert!(legacy.tags.is_empty());
+        assert!(serde_json::to_value(legacy).unwrap().get("tags").is_none());
+        item["tags"] = serde_json::json!(["TUI", "Web", "桌面", "手机"]);
+        let entry: PortalPackage = serde_json::from_value(item.clone()).unwrap();
+        assert_eq!(serde_json::to_value(entry).unwrap()["tags"], item["tags"]);
+    }
+
     #[test]
     fn accepts_real_portal_snake_case_meta_and_camel_case_node_wire() {
         let catalog: PortalCatalog = serde_json::from_value(serde_json::json!({

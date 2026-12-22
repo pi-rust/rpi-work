@@ -1661,6 +1661,10 @@ impl Shell {
                             )
                         })
                     }),
+            )
+            .children(
+                portal::installed_catalog_entry(resource, self.resource_settings.offers())
+                    .and_then(|entry| self.compatibility_badges(&entry.tags)),
             );
         let select = self
             .button("select-installed-resource", "")
