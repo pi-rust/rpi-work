@@ -1,13 +1,15 @@
-## WorkrPi v0.1.74
+## WorkrPi v0.1.75
 
-- 桌面端可放大、缩小和平移查看图片附件，移动端也可在回复中打开项目图片查看细节。
-- 桌面和移动端新增精简活动显示，可按回合查看任务进度。桌面状态指示器在任务运行时持续更新。
-- 移动端完整显示长回复，提高选中文字的对比度，并同步不同视图中的会话未读状态。
-- 桌面插件可在独立侧边栏和工作区面板中运行。项目后台支持持久任务、检查点恢复、暂停和重试，插件升级后可确认导入旧版项目数据。
-- 桌面 MCP 设置新增工具展示方式和自动发现选项。动态工具审核、按需加载和 CodeMode 需要支持这些能力的 rpi 运行时和配套扩展。现有 rpi 1.4.0 用户可以继续使用固定工具入口。
-- 修复桌面删除确认窗口中的操作按钮可能超出可见区域的问题。
-- 修复 Linux 和 Windows 桌面端的二维码测试构建问题，补齐 Windows ARM64 后台插件运行所需的 QuickJS 绑定。
-- 资源目录新增客户端兼容性标签，下载或更新仅提供终端界面的资源前会显示提示。
-- 修复 Windows 下创建和移除插件工作树的路径问题，改善本机宿主在会话关闭后释放占用的可靠性。
+- Fix narrow rich text list layout
+- docs\(resources\): document Agent Package resource isolation
+- Add generic rpidive provider and duplex sessions
+- Integrate pending desktop and mobile changes
+- Fix plugin portal and download task views
+- Add native node job scheduling service
+- Persist crash reports and offer GitHub feedback on next launch
+- Support independent /btw side questions in mobile conversations
+- Reserve the turn clock width to keep streaming transcripts steady at footer wrap boundaries
+- Keep desktop UI fixtures before the data test module
+- Align minimal turn progress and file changes across desktop and mobile
 
-[查看完整变更](https://github.com/pi-rust/rpi-work/compare/v0.1.71...v0.1.74)
+[查看完整变更](https://github.com/pi-rust/rpi-work/compare/v0.1.74...b38ea096c225ba563f6f04517571ece6ce9c5aaa)
