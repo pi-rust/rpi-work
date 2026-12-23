@@ -110,7 +110,7 @@ void main() {
       final first = bridge.request;
       bridge.pending!.complete();
       await tester.pumpAndSettle();
-      expect(find.text('签名不匹配。'), findsOneWidget);
+      expect(find.textContaining('更新包签名与当前安装不一致'), findsOneWidget);
       expect(find.textContaining('75%'), findsNothing);
       bridge
         ..pending = Completer<void>()
@@ -173,7 +173,7 @@ void main() {
       bridge.failDownload = true;
       await tester.tap(find.text('下载更新'));
       await tester.pumpAndSettle();
-      expect(find.text('签名不匹配。'), findsOneWidget);
+      expect(find.textContaining('更新包签名与当前安装不一致'), findsOneWidget);
       expect(find.text('安装更新'), findsNothing);
 
       bridge.failDownload = false;
@@ -310,7 +310,7 @@ class _UpdateBridge {
         if (failDownload) {
           throw PlatformException(
             code: 'update',
-            message: saved == null ? '签名不匹配。' : '下载中断。',
+            message: saved == null ? 'signature_mismatch' : 'update_failed',
             details: saved,
           );
         }
