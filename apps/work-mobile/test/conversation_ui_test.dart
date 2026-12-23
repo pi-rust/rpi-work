@@ -81,6 +81,21 @@ void main() {
         ..frame = _snapshot(status: 'running', messages: [_saved]);
       final submission = await _open(t, node);
       await t.pumpAndSettle();
+      await t.enterText(_input, '/');
+      await t.pump();
+      expect(find.text('/btw '), findsOneWidget);
+      await t.tap(find.text('/btw '));
+      await t.pump();
+      expect(_input, findsOneWidget);
+      expect(
+        t
+            .widget<EditableText>(
+              find.descendant(of: _input, matching: find.byType(EditableText)),
+            )
+            .controller
+            .text,
+        '/btw ',
+      );
       await t.enterText(_input, '/bt');
       await t.pump();
       expect(_icon('加入消息队列'), findsOneWidget);
