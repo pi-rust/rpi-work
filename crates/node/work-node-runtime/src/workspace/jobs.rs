@@ -15,9 +15,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use work_component_api::jobs::{Operation, PROJECT_FIELD};
+
 const MAX_JOBS: usize = 128;
 const MAX_OUTPUT: usize = 64 * 1024;
-const PROJECT_FIELD: &str = "__workProject";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -149,13 +150,13 @@ impl JobService {
 
     pub(crate) fn handler(
         self: &Arc<Self>,
-        capability: &'static str,
+        operation: Operation,
     ) -> work_component_api::host::Handler {
         let service = Arc::clone(self);
-        Arc::new(move |args, local| service.call(capability, args, local))
+        Arc::new(move |args, local| service.call(operation, args, local))
     }
 
-    fn call(&self, capability: &str, mut args: Value, local: bool) -> Result<Value, String> {
+    fn call(&self, operation: Operation, mut args: Value, local: bool) -> Result<Value, String> {
         if !local {
             return Err("任务服务只允许本机节点调用。".into());
         }
@@ -164,16 +165,20 @@ impl JobService {
             .and_then(|map| map.remove(PROJECT_FIELD))
             .and_then(|value| value.as_str().map(str::to_owned))
             .ok_or("缺少已绑定的项目上下文。")?;
-        match capability {
-            "node.jobs.list" => self.list(&project),
-            "node.jobs.get" => self.get(&project, &args),
-            "node.jobs.create" | "node.jobs.update" => self.save(&project, &args),
-            "node.jobs.enable" => self.enable(&project, &args),
-            "node.jobs.run" => self.run(&project, &args),
-            "node.jobs.cancel" => self.cancel(&project, &args),
-            "node.jobs.delete" => self.delete(&project, &args),
-            "node.jobs.subscribe" => Ok(json!({"subscription": "node-jobs"})),
-            _ => Err("未知的节点任务能力。".into()),
+        if let Some(inner) = self.owner().and_then(|owner| owner.upgrade()) {
+            LocalWorkspace { inner }
+                .project_root(&project)
+                .map_err(|error| error.to_string())?;
+        }
+        match operation {
+            Operation::List => self.list(&project),
+            Operation::Get => self.get(&project, &args),
+            Operation::Save => self.save(&project, &args),
+            Operation::Enable => self.enable(&project, &args),
+            Operation::Run => self.run(&project, &args),
+            Operation::Cancel => self.cancel(&project, &args),
+            Operation::Delete => self.delete(&project, &args),
+            Operation::Subscribe => Ok(json!({"subscription": "node-jobs"})),
         }
     }
 
@@ -837,23 +842,15 @@ mod tests {
             "schedule": {"type": "manual"},
             "action": {"type": "command", "argv": ["git", "status", "--short"]}
         });
-        let receipt = service.call("node.jobs.create", create, true).unwrap();
+        let receipt = service.call(Operation::Save, create, true).unwrap();
         let id = receipt["id"].as_str().unwrap().to_owned();
         let list = service
-            .call(
-                "node.jobs.list",
-                json!({"__workProject": "project-a"}),
-                true,
-            )
+            .call(Operation::List, json!({"__workProject": "project-a"}), true)
             .unwrap();
         assert_eq!(list["jobs"].as_array().unwrap().len(), 1);
         assert_eq!(
             service
-                .call(
-                    "node.jobs.list",
-                    json!({"__workProject": "project-b"}),
-                    true
-                )
+                .call(Operation::List, json!({"__workProject": "project-b"}), true)
                 .unwrap()["jobs"]
                 .as_array()
                 .unwrap()
@@ -862,7 +859,7 @@ mod tests {
         );
         let detail = service
             .call(
-                "node.jobs.get",
+                Operation::Get,
                 json!({"__workProject": "project-a", "id": id}),
                 true,
             )
@@ -870,7 +867,7 @@ mod tests {
         assert_eq!(detail["job"]["title"], "Git status");
         let error = service
             .call(
-                "node.jobs.create",
+                Operation::Save,
                 json!({
                     "__workProject": "project-a", "id": detail["job"]["id"],
                     "revision": 0, "title": "Changed",
