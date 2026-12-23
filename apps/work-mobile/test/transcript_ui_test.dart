@@ -425,6 +425,23 @@ void main() {
     expect(find.widgetWithText(SelectableText, shown), findsOneWidget);
   });
 
+  testWidgets('text attachments render as separate file cards', (tester) async {
+    const name = '4HOqm7UsQ9.txt';
+    const content = '2b5aa6d2d964b02da760b1442abe2700';
+    const sent = '把这个放到 https://gateway.168bao.cn 这个域名下面。\n\n[附件：$name]\n$content';
+    final transcript = _snapshot(messages: [_user(sent)]);
+    await _render(tester, transcript);
+    expect(find.widgetWithText(SelectableText, contains('把这个放到')), findsOneWidget);
+    expect(find.widgetWithText(Card, name), findsOneWidget);
+    expect(find.text('文本附件 · 点击查看'), findsOneWidget);
+    expect(find.text(content), findsNothing);
+    expect(transcript.messages.single.text, sent);
+    await tester.tap(find.text(name));
+    await tester.pumpAndSettle();
+    expect(find.byType(WorkPanel), findsOneWidget);
+    expect(find.text(content), findsOneWidget);
+  });
+
   testWidgets(
     'HTML attachments open offline preview without changing the sent text',
     (tester) async {
