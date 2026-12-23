@@ -465,3 +465,55 @@ async fn scheduled_jobs_work_through_both_generations_of_the_panel() {
     }
     owner.shutdown().await;
 }
+
+#[tokio::test]
+async fn prompt_job_returns_main_agent_result_instead_of_acceptance() {
+    use serde_json::json;
+    use std::time::Duration;
+    let root = tempfile::tempdir().unwrap();
+    // The creation fixture advertises the native resource query used during session startup.
+    let executable = root.path().join(format!(
+        "creation-native-queries-fixture{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    std::fs::copy(env!("CARGO_BIN_EXE_work-server-rpc-fixture"), &executable).unwrap();
+    let owner = Arc::new(
+        LocalWorkspace::with_session_dir(
+            executable,
+            root.path().join("data"),
+            Some(root.path().join("sessions")),
+        )
+        .unwrap(),
+    );
+    let project = owner.create_project("jobs", None, false).await.unwrap();
+    let local = WorkspaceClient::Local(Arc::new(work_client::LocalWorkspace::from_node_owner(
+        owner.clone(),
+    )));
+    let saved = local.component_capability_bound("node.scheduler.save",json!({
+        "__workProject":project.id, "revision":0,"title":"Agent test","schedule":{"type":"manual"},
+        "action":{"type":"prompt","text":"job-settlement-fixture"}
+    })).await.unwrap();
+    let args = json!({"__workProject":project.id,"id":saved["id"],"revision":saved["revision"]});
+    local
+        .component_capability_bound("node.scheduler.run", args.clone())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let detail = local
+                .component_capability_bound("node.scheduler.get", args.clone())
+                .await
+                .unwrap();
+            let run = &detail["lastRun"];
+            if !matches!(run["status"].as_str(), Some("queued" | "running")) {
+                assert_eq!(run["status"], "succeeded", "{run}");
+                assert_eq!(run["stdout"], "job answer");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    owner.shutdown().await;
+}
