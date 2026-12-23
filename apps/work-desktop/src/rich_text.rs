@@ -1801,10 +1801,19 @@ mod tests {
             let first = cx.debug_bounds("markdown-list-item-0").unwrap();
             let second = cx.debug_bounds("markdown-list-item-1").unwrap();
             let following = cx.debug_bounds("markdown-block-2").unwrap();
-            assert!(first.size.width > px(120.), "first row collapsed at {width}: {first:?}");
-            assert!(second.size.width > px(120.), "second row collapsed at {width}: {second:?}");
+            assert!(
+                first.size.width > px(120.),
+                "first row collapsed at {width}: {first:?}"
+            );
+            assert!(
+                second.size.width > px(120.),
+                "second row collapsed at {width}: {second:?}"
+            );
             assert!(first.right() <= quote.right() && second.right() <= quote.right());
-            assert!(following.top() > quote.bottom(), "following block overlaps at {width}");
+            assert!(
+                following.top() > quote.bottom(),
+                "following block overlaps at {width}"
+            );
         }
     }
 
