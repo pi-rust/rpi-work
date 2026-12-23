@@ -171,7 +171,7 @@ class AndroidUpdates extends ChangeNotifier with WidgetsBindingObserver {
         'available' => _UpdatePhase.available,
         'unpublished' => _UpdatePhase.unpublished,
         'current' => _UpdatePhase.current,
-        _ => throw const PlatformException(
+        _ => throw PlatformException(
           code: 'update',
           message: _unknownUpdateStatus,
         ),

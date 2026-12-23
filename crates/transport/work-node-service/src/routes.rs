@@ -291,13 +291,16 @@ async fn scope_allows_path(state: &Arc<ServerState>, path: &str) -> bool {
     let parts = path.split('/').collect::<Vec<_>>();
     match parts.as_slice() {
         ["projects", project, ..] => scope.allows_project(project),
-        ["sessions", session, ..] => state.workspace.get_session(session).await.is_ok_and(|row| {
-            scope.allows_session(session)
-                && row
-                    .project_id
-                    .as_deref()
-                    .is_none_or(|project| scope.allows_project(project))
-        }),
+        ["sessions", session, ..] => match state.workspace.get_session(session).await {
+            Ok(row) => {
+                scope.allows_session(session)
+                    && row
+                        .project_id
+                        .as_deref()
+                        .is_none_or(|project| scope.allows_project(project))
+            }
+            Err(_) => true,
+        },
         _ => true,
     }
 }
