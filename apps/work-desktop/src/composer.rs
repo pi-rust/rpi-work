@@ -1499,22 +1499,6 @@ impl MeasuredInput {
         lines
     }
 
-    fn height(
-        &self,
-        revision: u64,
-        text: &SharedString,
-        width: Option<Pixels>,
-        font_size: Pixels,
-        line_height: Pixels,
-        runs: &[TextRun],
-        measure: impl FnOnce() -> Vec<WrappedLine>,
-    ) -> Pixels {
-        text_height(
-            &self.lines(revision, text, width, font_size, runs, measure),
-            line_height,
-        )
-    }
-
     fn clear(&self) {
         self.layout.borrow_mut().take();
     }
@@ -1732,15 +1716,11 @@ impl Element for InputElement {
                 } else if path_form {
                     px(24.0)
                 } else {
-                    let height = measured.height(
-                        revision,
-                        &text,
-                        width,
-                        font_size,
-                        line_height,
-                        &cache_runs,
-                        || shape(window, text.clone(), font_size, &shape_runs, width),
-                    );
+                    let lines =
+                        measured.lines(revision, &text, width, font_size, &cache_runs, || {
+                            shape(window, text.clone(), font_size, &shape_runs, width)
+                        });
+                    let height = text_height(&lines, line_height);
                     if session_name {
                         height.clamp(px(24.0), px(66.0))
                     } else {
