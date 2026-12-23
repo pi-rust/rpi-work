@@ -2709,6 +2709,15 @@ impl Shell {
             |record| format!("v{} → v{}", record.manifest.version, manifest.version),
         );
         let panel = archive.inspector_bundle();
+        let rpidive_provider_labels: Vec<_> = panel
+            .map(|panel| {
+                panel
+                    .rpidive_providers()
+                    .iter()
+                    .map(|provider| format!("{} · {}", provider.name, provider.id))
+                    .collect()
+            })
+            .unwrap_or_default();
         let grants =
             manifest.background.is_some() || panel.is_some_and(|panel| !panel.actions().is_empty());
         let confirm = match (prior.is_some(), grants) {
@@ -2826,6 +2835,19 @@ impl Shell {
             .when(!manifest.resources.is_empty() || !manifest.dependencies.is_empty(), |body| {
                 body.child(self.plugin_review_section(self.tr("本机资源", "Local resources"))
                     .children(resources).children(dependencies))
+            })
+            .when(!rpidive_provider_labels.is_empty(), |body| {
+                let reminder = self.tr(
+                    "此插件包含 rpidive Provider。安装 Provider 程序后，仍需在系统设置中授予屏幕录制、辅助功能和输入监控权限。请在确认前核对 Provider 来源和当前节点 PATH。",
+                    "This plugin declares rpidive Providers. After installing the Provider program, grant Screen Recording, Accessibility and Input Monitoring in system settings. Verify the Provider source and the current node PATH before confirming.",
+                );
+                body.child(
+                    self.plugin_review_section(self.tr("rpidive Provider", "rpidive Providers"))
+                        .child(self.text(reminder, 13.0, palette.warning))
+                        .children(rpidive_provider_labels.iter().map(|label| {
+                            self.plugin_review_row(label.clone(), self.tr("安装后由本机节点加载", "Loaded by the local node after installation"))
+                        })),
+                )
             })
             .when(native_code || manifest.background.is_some() || panel_permissions.is_some(), |body| {
                 let warning = self.tr(

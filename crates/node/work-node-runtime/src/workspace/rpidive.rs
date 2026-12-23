@@ -1,34 +1,84 @@
 //! Generic node-owned computer-use sessions and provider adapters.
+use super::rpidive_mcp::McpSession;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     env,
-    io::{BufRead, BufReader, Write},
     process::{Command, Stdio},
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 const PROJECT_FIELD: &str = "__workProject";
-const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
 pub(crate) trait Provider: Send + Sync {
     fn descriptor(&self) -> Value;
-    fn create(&self, arguments: &Value) -> Result<Value, String>;
-    fn status(&self, arguments: &Value) -> Result<Value, String>;
-    fn observe(&self, arguments: &Value) -> Result<Value, String>;
-    fn act(&self, arguments: &Value) -> Result<Value, String>;
-    fn stop(&self, arguments: &Value) -> Result<Value, String>;
+    fn open_session(&self) -> Result<Arc<dyn ProviderSession>, String>;
+    fn tool(&self, kind: &str) -> Option<&str>;
 }
 
-struct DeskDiveProvider {
+pub(crate) trait ProviderSession: Send + Sync {
+    fn call(&self, tool: &str, arguments: Value) -> Result<Value, String>;
+    fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Value>;
+}
+
+impl ProviderSession for McpSession {
+    fn call(&self, tool: &str, arguments: Value) -> Result<Value, String> {
+        McpSession::call(
+            self,
+            "tools/call",
+            &json!({"name":tool,"arguments":arguments}),
+        )
+    }
+
+    fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Value> {
+        self.subscribe()
+    }
+}
+
+struct McpProvider {
+    id: String,
+    name: String,
     command: String,
+    create_tool: String,
+    status_tool: String,
+    observe_tool: String,
+    act_tool: String,
+    stop_tool: String,
 }
 
-impl DeskDiveProvider {
-    fn configured() -> Self {
+impl McpProvider {
+    fn from_descriptor(provider: &work_component_api::RpiDiveProvider) -> Self {
+        let tool = |kind: &str, fallback: &str| {
+            provider
+                .tools
+                .get(kind)
+                .cloned()
+                .unwrap_or_else(|| fallback.into())
+        };
         Self {
-            command: env::var("RPI_DESKDIVE_COMMAND").unwrap_or_else(|_| "deskdive".into()),
+            id: provider.id.clone(),
+            name: provider.name.clone(),
+            command: provider.command.clone(),
+            create_tool: tool("create", "session_resume"),
+            status_tool: tool("status", "session_status"),
+            observe_tool: tool("observe", "desktop_observe"),
+            act_tool: tool("act", "desktop_act"),
+            stop_tool: tool("stop", "session_stop"),
+        }
+    }
+
+    fn configured() -> Self {
+        let value = |name: &str, default: &str| env::var(name).unwrap_or_else(|_| default.into());
+        Self {
+            id: value("RPI_RPIDIVE_PROVIDER_ID", "external-mcp"),
+            name: value("RPI_RPIDIVE_PROVIDER_NAME", "External MCP Provider"),
+            command: value("RPI_RPIDIVE_PROVIDER_COMMAND", "rpidive-provider"),
+            create_tool: value("RPI_RPIDIVE_CREATE_TOOL", "session_resume"),
+            status_tool: value("RPI_RPIDIVE_STATUS_TOOL", "session_status"),
+            observe_tool: value("RPI_RPIDIVE_OBSERVE_TOOL", "desktop_observe"),
+            act_tool: value("RPI_RPIDIVE_ACT_TOOL", "desktop_act"),
+            stop_tool: value("RPI_RPIDIVE_STOP_TOOL", "session_stop"),
         }
     }
 
@@ -40,129 +90,71 @@ impl DeskDiveProvider {
             .status()
             .is_ok_and(|status| status.success())
     }
-
-    fn mcp(&self, method: &str, arguments: &Value) -> Result<Value, String> {
-        let mut child = Command::new(&self.command)
-            .arg("mcp")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| format!("无法启动 DeskDive MCP：{error}"))?;
-        let mut input = child.stdin.take().ok_or("DeskDive MCP 没有 stdin。")?;
-        let mut output = BufReader::new(child.stdout.take().ok_or("DeskDive MCP 没有 stdout。")?);
-        write_json_line(
-            &mut input,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2025-06-18",
-                    "capabilities": {},
-                    "clientInfo": {"name": "WorkrPi", "version": env!("CARGO_PKG_VERSION")}
-                }
-            }),
-        )?;
-        let _ = read_json_response(&mut output, 1)?;
-        write_json_line(
-            &mut input,
-            &json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}}),
-        )?;
-        write_json_line(
-            &mut input,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": {"name": method, "arguments": arguments}
-            }),
-        )?;
-        let result = read_json_response(&mut output, 2)?;
-        let _ = child.kill();
-        let _ = child.wait();
-        Ok(result)
-    }
 }
 
-impl Provider for DeskDiveProvider {
+impl Provider for McpProvider {
     fn descriptor(&self) -> Value {
         let available = self.available();
         json!({
-            "id": "deskdive",
-            "name": "DeskDive",
+            "id": self.id,
+            "name": self.name,
             "version": "external",
             "platforms": ["macos", "windows", "linux"],
             "capabilities": ["screen", "mouse", "keyboard", "voice", "mcp"],
             "available": available,
-            "reason": if available { Value::Null } else { json!(format!("未找到可运行的 DeskDive：{}", self.command)) }
+            "reason": if available { Value::Null } else { json!(format!("未找到可运行的 rpidive Provider：{}", self.command)) }
         })
     }
 
-    fn create(&self, arguments: &Value) -> Result<Value, String> {
-        if !self.available() {
-            return Err(self.descriptor()["reason"]
-                .as_str()
-                .unwrap_or("DeskDive 不可用")
-                .into());
-        }
-        self.mcp("session_resume", arguments)
+    fn open_session(&self) -> Result<Arc<dyn ProviderSession>, String> {
+        Ok(McpSession::open(&self.command)?)
     }
 
-    fn status(&self, arguments: &Value) -> Result<Value, String> {
-        if !self.available() {
-            return Ok(self.descriptor());
-        }
-        self.mcp("session_status", arguments)
-    }
-
-    fn observe(&self, arguments: &Value) -> Result<Value, String> {
-        if !self.available() {
-            return Err(self.descriptor()["reason"]
-                .as_str()
-                .unwrap_or("DeskDive 不可用")
-                .into());
-        }
-        self.mcp("desktop_observe", arguments)
-    }
-
-    fn act(&self, arguments: &Value) -> Result<Value, String> {
-        if !self.available() {
-            return Err(self.descriptor()["reason"]
-                .as_str()
-                .unwrap_or("DeskDive 不可用")
-                .into());
-        }
-        self.mcp("desktop_act", arguments)
-    }
-
-    fn stop(&self, arguments: &Value) -> Result<Value, String> {
-        if !self.available() {
-            return Ok(json!({"stopped": true, "providerAvailable": false}));
-        }
-        self.mcp("session_stop", arguments)
+    fn tool(&self, kind: &str) -> Option<&str> {
+        Some(match kind {
+            "create" => &self.create_tool,
+            "status" => &self.status_tool,
+            "observe" => &self.observe_tool,
+            "act" => &self.act_tool,
+            "stop" => &self.stop_tool,
+            _ => return None,
+        })
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Session {
     project: String,
     provider: String,
     mode: String,
     provider_handle: String,
+    backend: Arc<dyn ProviderSession>,
 }
 
 pub(crate) struct RpiDiveService {
-    providers: Vec<Arc<dyn Provider>>,
+    providers: Mutex<Vec<Arc<dyn Provider>>>,
     sessions: Mutex<HashMap<String, Session>>,
+    subscriptions: Mutex<HashMap<String, (String, tokio::sync::broadcast::Receiver<Value>)>>,
 }
 
 impl RpiDiveService {
-    pub(crate) fn open() -> Arc<Self> {
+    pub(crate) fn open(descriptors: &[work_component_api::RpiDiveProvider]) -> Arc<Self> {
         Arc::new(Self {
-            providers: vec![Arc::new(DeskDiveProvider::configured())],
+            providers: Mutex::new(build_providers(descriptors)),
             sessions: Mutex::new(HashMap::new()),
+            subscriptions: Mutex::new(HashMap::new()),
         })
+    }
+
+    pub(crate) fn reload(
+        &self,
+        descriptors: &[work_component_api::RpiDiveProvider],
+    ) -> Result<(), String> {
+        *self
+            .providers
+            .lock()
+            .map_err(|_| "rpidive Provider 服务已失效。")? = build_providers(descriptors);
+        Ok(())
     }
 
     pub(crate) fn handler(
@@ -189,21 +181,69 @@ impl RpiDiveService {
             "node.rpidive.session.stop" => self.stop(&project, &args),
             "node.rpidive.observe" => self.observe(&project, &args),
             "node.rpidive.act" => self.act(&project, &args),
-            "node.rpidive.events.subscribe" => {
-                Ok(json!({"subscription": format!("rpidive-{}", new_id())}))
-            }
+            "node.rpidive.events.subscribe" => self.subscribe(&project, &args),
+            "node.rpidive.events.poll" => self.poll_events(&project, &args),
             _ => Err("未知的 rpidive 能力。".into()),
         }
     }
 
-    fn providers_list(&self) -> Value {
-        json!({"providers": self.providers.iter().map(|provider| provider.descriptor()).collect::<Vec<_>>() })
+    fn subscribe(&self, project: &str, args: &Value) -> Result<Value, String> {
+        let (_, session) = self.session(project, args)?;
+        let id = format!("rpidive-{}", new_id());
+        self.subscriptions
+            .lock()
+            .map_err(|_| "rpidive 订阅服务已失效。")?
+            .insert(
+                id.clone(),
+                (project.to_owned(), session.backend.subscribe()),
+            );
+        Ok(json!({"subscription": id}))
     }
 
-    fn provider(&self, id: &str) -> Result<&Arc<dyn Provider>, String> {
+    fn poll_events(&self, project: &str, args: &Value) -> Result<Value, String> {
+        let id = args
+            .get("subscription")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or("缺少 rpidive subscription。")?;
+        let mut subscriptions = self
+            .subscriptions
+            .lock()
+            .map_err(|_| "rpidive 订阅服务已失效。")?;
+        let (owner, receiver) = subscriptions
+            .get_mut(id)
+            .ok_or("rpidive subscription 不存在。")?;
+        if owner != project {
+            return Err("rpidive subscription 不属于当前项目。".into());
+        }
+        let mut events = Vec::new();
+        for _ in 0..32 {
+            match receiver.try_recv() {
+                Ok(event) => events.push(event),
+                Err(
+                    tokio::sync::broadcast::error::TryRecvError::Empty
+                    | tokio::sync::broadcast::error::TryRecvError::Closed,
+                ) => break,
+                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
+                    events.push(json!({"kind":"reset","reason":"events_lagged"}));
+                }
+            }
+        }
+        Ok(json!({"events":events,"subscription":id}))
+    }
+
+    fn providers_list(&self) -> Value {
+        let providers = self.providers.lock().ok();
+        json!({"providers": providers.as_ref().map_or_else(Vec::new, |providers| providers.iter().map(|provider| provider.descriptor()).collect())})
+    }
+
+    fn provider(&self, id: &str) -> Result<Arc<dyn Provider>, String> {
         self.providers
+            .lock()
+            .map_err(|_| "rpidive Provider 服务已失效。")?
             .iter()
             .find(|provider| provider.descriptor()["id"] == id)
+            .cloned()
             .ok_or_else(|| format!("Provider 不存在：{id}"))
     }
 
@@ -214,7 +254,7 @@ impl RpiDiveService {
             .filter(|id| !id.is_empty())
             .map(str::to_owned)
             .or_else(|| {
-                self.providers.iter().find_map(|provider| {
+                self.providers.lock().ok()?.iter().find_map(|provider| {
                     let descriptor = provider.descriptor();
                     (descriptor["available"] == true)
                         .then(|| descriptor["id"].as_str().map(str::to_owned))
@@ -229,7 +269,11 @@ impl RpiDiveService {
                 .unwrap_or("Provider 不可用")
                 .into());
         }
-        let provider_result = provider.create(args)?;
+        let backend = provider.open_session()?;
+        let create_tool = provider
+            .tool("create")
+            .ok_or("Provider 缺少 create 工具映射。")?;
+        let provider_result = backend.call(create_tool, args.clone())?;
         let provider_handle = provider_result
             .get("sessionId")
             .or_else(|| provider_result.get("id"))
@@ -252,6 +296,7 @@ impl RpiDiveService {
                     provider: provider_id.clone(),
                     mode: mode.clone(),
                     provider_handle: provider_handle.clone(),
+                    backend,
                 },
             );
         Ok(
@@ -280,21 +325,22 @@ impl RpiDiveService {
 
     fn status(&self, project: &str, args: &Value) -> Result<Value, String> {
         let Some(session_id) = args.get("sessionId").and_then(Value::as_str) else {
-            return Ok(
-                json!({"project":project,"providers":self.providers.iter().map(|provider| provider.descriptor()).collect::<Vec<_>>() }),
-            );
+            return Ok(json!({"project":project,"providers":self.providers_list()["providers"]}));
         };
         let (_, session) = self.session(project, args)?;
         Ok(
-            json!({"sessionId":session_id,"providerId":session.provider,"mode":session.mode,"status":self.provider(&session.provider)?.status(&json!({"sessionId":session.provider_handle}))?}),
+            json!({"sessionId":session_id,"providerId":session.provider,"mode":session.mode,"status":session.backend.call(self.provider(&session.provider)?.tool("status").ok_or("Provider 缺少 status 工具映射。")?, json!({"sessionId":session.provider_handle}))?}),
         )
     }
 
     fn stop(&self, project: &str, args: &Value) -> Result<Value, String> {
         let (id, session) = self.session(project, args)?;
-        let result = self
-            .provider(&session.provider)?
-            .stop(&json!({"sessionId":session.provider_handle}))?;
+        let result = session.backend.call(
+            self.provider(&session.provider)?
+                .tool("stop")
+                .ok_or("Provider 缺少 stop 工具映射。")?,
+            json!({"sessionId":session.provider_handle}),
+        )?;
         self.sessions
             .lock()
             .map_err(|_| "rpidive 会话服务已失效。")?
@@ -312,7 +358,7 @@ impl RpiDiveService {
             object.insert("sessionId".into(), json!(session.provider_handle));
         }
         Ok(
-            json!({"providerId":session.provider,"sessionId":args["sessionId"],"result":self.provider(&session.provider)?.observe(&arguments)?}),
+            json!({"providerId":session.provider,"sessionId":args["sessionId"],"result":session.backend.call(self.provider(&session.provider)?.tool("observe").ok_or("Provider 缺少 observe 工具映射。")?, arguments)?}),
         )
     }
 
@@ -329,41 +375,21 @@ impl RpiDiveService {
             object.insert("sessionId".into(), json!(session.provider_handle));
         }
         Ok(
-            json!({"providerId":session.provider,"sessionId":args["sessionId"],"dryRun":true,"result":self.provider(&session.provider)?.act(&arguments)?}),
+            json!({"providerId":session.provider,"sessionId":args["sessionId"],"dryRun":true,"result":session.backend.call(self.provider(&session.provider)?.tool("act").ok_or("Provider 缺少 act 工具映射。")?, arguments)?}),
         )
     }
 }
 
-fn write_json_line(input: &mut impl Write, value: &Value) -> Result<(), String> {
-    serde_json::to_writer(&mut *input, value).map_err(|error| error.to_string())?;
-    input.write_all(b"\n").map_err(|error| error.to_string())?;
-    input.flush().map_err(|error| error.to_string())
-}
-
-fn read_json_response(reader: &mut impl BufRead, id: u64) -> Result<Value, String> {
-    let mut line = String::new();
-    loop {
-        line.clear();
-        if reader
-            .read_line(&mut line)
-            .map_err(|error| error.to_string())?
-            == 0
-        {
-            return Err("DeskDive MCP 提前结束。".into());
-        }
-        if line.len() > MAX_RESPONSE_BYTES {
-            return Err("DeskDive MCP 响应过大。".into());
-        }
-        let value: Value = match serde_json::from_str(&line) {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        if value["id"] == id {
-            if let Some(error) = value.get("error") {
-                return Err(format!("DeskDive MCP 错误：{error}"));
-            }
-            return Ok(value.get("result").cloned().unwrap_or(Value::Null));
-        }
+fn build_providers(descriptors: &[work_component_api::RpiDiveProvider]) -> Vec<Arc<dyn Provider>> {
+    if descriptors.is_empty() && env::var_os("RPI_RPIDIVE_PROVIDER_COMMAND").is_some() {
+        vec![Arc::new(McpProvider::configured())]
+    } else {
+        descriptors
+            .iter()
+            .map(|descriptor| {
+                Arc::new(McpProvider::from_descriptor(descriptor)) as Arc<dyn Provider>
+            })
+            .collect()
     }
 }
 
@@ -383,31 +409,45 @@ mod tests {
     use super::*;
 
     struct FakeProvider;
+    struct FakeSession;
+    impl ProviderSession for FakeSession {
+        fn call(&self, tool: &str, arguments: Value) -> Result<Value, String> {
+            Ok(match tool {
+                "create" => json!({"sessionId":"fake-session"}),
+                "status" => json!({"ready":true}),
+                "stop" => json!({"stopped":true}),
+                _ => json!({"tool":tool,"arguments":arguments}),
+            })
+        }
+        fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Value> {
+            let (sender, _) = tokio::sync::broadcast::channel(1);
+            sender.subscribe()
+        }
+    }
     impl Provider for FakeProvider {
         fn descriptor(&self) -> Value {
             json!({"id":"fake","available":true,"capabilities":["screen"]})
         }
-        fn create(&self, _: &Value) -> Result<Value, String> {
-            Ok(json!({"sessionId":"fake-session"}))
+        fn open_session(&self) -> Result<Arc<dyn ProviderSession>, String> {
+            Ok(Arc::new(FakeSession))
         }
-        fn status(&self, _: &Value) -> Result<Value, String> {
-            Ok(json!({"ready":true}))
-        }
-        fn observe(&self, arguments: &Value) -> Result<Value, String> {
-            Ok(json!({"arguments":arguments}))
-        }
-        fn act(&self, arguments: &Value) -> Result<Value, String> {
-            Ok(json!({"arguments":arguments}))
-        }
-        fn stop(&self, _: &Value) -> Result<Value, String> {
-            Ok(json!({"stopped":true}))
+        fn tool(&self, kind: &str) -> Option<&str> {
+            Some(match kind {
+                "create" => "create",
+                "status" => "status",
+                "observe" => "observe",
+                "act" => "act",
+                "stop" => "stop",
+                _ => return None,
+            })
         }
     }
 
     fn service() -> RpiDiveService {
         RpiDiveService {
-            providers: vec![Arc::new(FakeProvider)],
+            providers: Mutex::new(vec![Arc::new(FakeProvider) as Arc<dyn Provider>]),
             sessions: Mutex::new(HashMap::new()),
+            subscriptions: Mutex::new(HashMap::new()),
         }
     }
 

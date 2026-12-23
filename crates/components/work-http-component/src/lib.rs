@@ -6,6 +6,7 @@ pub fn bundle() -> Result<Bundle, String> {
     Bundle::new(
         Manifest {
             schema_version: 1,
+            rpidive_providers: vec![],
             runtime: None,
             id: "rpi-http".into(),
             version: env!("CARGO_PKG_VERSION").into(),

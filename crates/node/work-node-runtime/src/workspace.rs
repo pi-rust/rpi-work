@@ -54,6 +54,7 @@ mod project_search;
 pub(crate) mod providers;
 mod resources;
 mod rpidive;
+mod rpidive_mcp;
 mod saved_sessions;
 mod session_selection;
 mod session_tools;
@@ -415,12 +416,16 @@ impl LocalWorkspace {
             let control_root = data.join("rpc").join("control");
             std::fs::create_dir_all(&control_root)?;
             let control_root = std::fs::canonicalize(control_root)?;
+            let components = work_component_api::host::Host::open(data.join("components"))
+                .map_err(LocalError::Initialization)?;
             let jobs = jobs::JobService::open(&data)?;
-            let rpidive = rpidive::RpiDiveService::open();
+            let provider_descriptors = components
+                .rpidive_providers()
+                .map_err(LocalError::Initialization)?;
+            let rpidive = rpidive::RpiDiveService::open(&provider_descriptors);
             let workspace = Self {
                 inner: Arc::new(Inner {
-                    components: work_component_api::host::Host::open(data.join("components"))
-                        .map_err(LocalError::Initialization)?,
+                    components,
                     jobs: Arc::clone(&jobs),
                     rpidive: Arc::clone(&rpidive),
                     agents: Arc::new(agents::Manager::new(&data)?),

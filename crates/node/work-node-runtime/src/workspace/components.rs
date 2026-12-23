@@ -33,6 +33,7 @@ impl LocalWorkspace {
             "node.rpidive.observe",
             "node.rpidive.act",
             "node.rpidive.events.subscribe",
+            "node.rpidive.events.poll",
         ] {
             self.inner
                 .components
@@ -75,16 +76,37 @@ impl LocalWorkspace {
     }
     pub fn component_install(&self, request: InstallRequest) -> Result<Installed, WorkspaceError> {
         drop(self.lock()?);
-        self.inner
+        let installed = self
+            .inner
             .components
             .install(request)
-            .map_err(|e| LocalError::InvalidInput(e).into())
+            .map_err(LocalError::InvalidInput)?;
+        let descriptors = self
+            .inner
+            .components
+            .rpidive_providers()
+            .map_err(LocalError::Initialization)?;
+        self.inner
+            .rpidive
+            .reload(&descriptors)
+            .map_err(LocalError::Initialization)?;
+        Ok(installed)
     }
     pub fn component_remove(&self, id: &str) -> Result<(), WorkspaceError> {
         drop(self.lock()?);
         self.inner
             .components
             .remove(id)
-            .map_err(|e| LocalError::InvalidInput(e).into())
+            .map_err(LocalError::InvalidInput)?;
+        let descriptors = self
+            .inner
+            .components
+            .rpidive_providers()
+            .map_err(LocalError::Initialization)?;
+        self.inner
+            .rpidive
+            .reload(&descriptors)
+            .map_err(LocalError::Initialization)
+            .map_err(Into::into)
     }
 }
