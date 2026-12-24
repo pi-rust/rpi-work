@@ -218,6 +218,14 @@ impl Shell {
         }
         self.runtime.turn_timings.observe(index, frame);
         self.runtime.tool_timings.observe(frame);
+        self.runtime.run_stats.entry(index).or_default().observe(
+            &frame.session_id,
+            &frame.event,
+            &frame.projection.phase,
+            frame.observed_at,
+            &frame.projection.blocks,
+            frame.projection.usage.as_ref(),
+        );
         self.refresh_activity_clock(cx);
         if let Some(outcome) = fresh_settlement(frame, self.runtime.frame.as_ref()) {
             self.request_session_catalog_refresh();

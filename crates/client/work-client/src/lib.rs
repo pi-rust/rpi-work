@@ -2634,6 +2634,7 @@ fn apply_live_message_event(
             thinking: Vec::new(),
             authoritative: true,
             failure: None,
+            usage: None,
         };
     }
     let retained_block = match &event.kind {
@@ -4298,6 +4299,7 @@ mod tests {
                         thinking: Vec::new(),
                         authoritative: true,
                         failure: None,
+                        usage: None,
                     }
                 );
             }

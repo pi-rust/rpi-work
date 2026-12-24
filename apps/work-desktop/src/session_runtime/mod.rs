@@ -25,6 +25,7 @@ pub(super) struct State {
     pub(super) error_view: Option<composer_error::ErrorView>,
     pub(super) turn_timings: turn_timing::TurnTimings,
     pub(super) tool_timings: tool_timing::ToolTimings,
+    pub(super) run_stats: HashMap<usize, work_viewmodel::observability::run_stats::RunStatsTracker>,
     pub(super) turn_changes: turn_changes::Cache,
 }
 
@@ -40,6 +41,7 @@ impl State {
         self.last_settlement_check = None;
         self.turn_timings.rebind();
         self.tool_timings = Default::default();
+        self.run_stats.clear();
         self.load_error = None;
         self.error_view = None;
         self.watcher.take();
