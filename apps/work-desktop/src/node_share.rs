@@ -488,6 +488,9 @@ impl Shell {
     }
 
     pub(super) fn open_share_invitations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.relay_available() {
+            return;
+        }
         self.show_node_share(window, cx);
         self.select_share_invitations(true, window, cx);
     }
@@ -649,10 +652,11 @@ impl Shell {
         let ready = share.ready.is_some();
         let background = share.is_background();
         let configurable = !background && self.is_local_workbench();
+        let invitations_available = configurable && self.relay_available();
         let invitations = share
             .invitations
             .as_ref()
-            .filter(|state| configurable && state.visible);
+            .filter(|state| invitations_available && state.visible);
         let target = self.app_authorization_target();
         let can_issue = target.is_some() && !busy;
         let qr_side = if background {
@@ -902,30 +906,33 @@ impl Shell {
                     .flex_none(),
             )
             .when(configurable, |dialog| {
-                dialog.child(
-                    div().flex().flex_wrap().flex_none().gap_2().children(
-                        [
-                            (
-                                "tab-legacy-pairing",
-                                self.tr("两分钟二维码", "Two-Minute QR Code"),
-                                false,
-                            ),
-                            (
-                                "tab-configurable-pairing",
-                                self.tr("分享邀请", "Share Invitations"),
-                                true,
-                            ),
-                        ]
-                        .into_iter()
-                        .map(|(id, label, show)| {
-                            self.dialog_button(id, label, true, show == invitations.is_some())
-                                .tab_index(0)
-                                .on_click(cx.listener(move |shell, _, window, cx| {
-                                    shell.select_share_invitations(show, window, cx)
-                                }))
-                        }),
-                    ),
-                )
+                let mut tabs = vec![
+                    self.dialog_button(
+                        "tab-legacy-pairing",
+                        self.tr("两分钟二维码", "Two-Minute QR Code"),
+                        true,
+                        invitations.is_none(),
+                    )
+                    .tab_index(0)
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        shell.select_share_invitations(false, window, cx)
+                    })),
+                ];
+                if invitations_available {
+                    tabs.push(
+                        self.dialog_button(
+                            "tab-configurable-pairing",
+                            self.tr("分享邀请", "Share Invitations"),
+                            true,
+                            invitations.is_some(),
+                        )
+                        .tab_index(0)
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.select_share_invitations(true, window, cx)
+                        })),
+                    );
+                }
+                dialog.child(div().flex().flex_wrap().flex_none().gap_2().children(tabs))
             })
             .child(
                 div()
