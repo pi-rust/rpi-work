@@ -2707,6 +2707,7 @@ mod tests {
             tool_call_id: None,
             thinking_boundary: None,
             compaction_active: None,
+            output_tokens: None,
             observed_at: std::time::Instant::now(),
         };
         panel.observe(0, &frame);
@@ -3432,6 +3433,7 @@ mod tests {
             tool_call_id: None,
             thinking_boundary: None,
             compaction_active: None,
+            output_tokens: None,
             observed_at: std::time::Instant::now(),
         };
         frame.projection.phase = RunPhase::Settled(SettlementOutcome::Interrupted);
@@ -3476,6 +3478,7 @@ mod tests {
             tool_call_id: None,
             thinking_boundary: None,
             compaction_active: None,
+            output_tokens: None,
             observed_at: std::time::Instant::now(),
         };
         frame.projection.cursor = Some(12);

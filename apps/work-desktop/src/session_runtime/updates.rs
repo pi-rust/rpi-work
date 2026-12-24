@@ -224,6 +224,7 @@ impl Shell {
             &frame.projection.phase,
             frame.observed_at,
             &frame.projection.blocks,
+            frame.output_tokens,
             frame.projection.usage.as_ref(),
         );
         self.refresh_activity_clock(cx);

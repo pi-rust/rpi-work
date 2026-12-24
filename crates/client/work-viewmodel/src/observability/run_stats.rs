@@ -36,7 +36,8 @@ pub struct RunStatsTracker {
     last: RunStatsSnapshot,
     block_lengths: HashMap<String, usize>,
     completed: Vec<(Instant, u64)>,
-    live_samples: Vec<(Instant, f64)>,
+    live_samples: Vec<(Instant, f64, bool)>,
+    last_stream_output_tokens: Option<u64>,
 }
 
 impl RunStatsTracker {
@@ -47,6 +48,7 @@ impl RunStatsTracker {
         phase: &RunPhase,
         observed_at: Instant,
         blocks: &[MessageBlock],
+        stream_output_tokens: Option<u64>,
         usage: Option<&Usage>,
     ) {
         if self.session_id.as_deref() != Some(session_id) {
@@ -63,14 +65,25 @@ impl RunStatsTracker {
         }
 
         if active && self.started_at.is_some() {
-            let delta_chars = self.output_delta_chars(event, blocks);
-            if delta_chars > 0 {
+            let exact_delta = stream_output_tokens.and_then(|current| {
+                let previous = self.last_stream_output_tokens.replace(current).unwrap_or(0);
+                current.checked_sub(previous).filter(|tokens| *tokens > 0)
+            });
+            let estimated_delta = exact_delta
+                .is_none()
+                .then(|| self.output_delta_chars(event, blocks) as f64 / ESTIMATED_CHARS_PER_TOKEN);
+            if let Some(tokens) = exact_delta {
+                self.first_output_at.get_or_insert(observed_at);
+                self.live_samples.push((observed_at, tokens as f64, false));
+            } else if estimated_delta.is_some_and(|tokens| tokens > 0.0) {
                 self.first_output_at.get_or_insert(observed_at);
                 self.live_samples
-                    .push((observed_at, delta_chars as f64 / ESTIMATED_CHARS_PER_TOKEN));
-                self.prune_live(observed_at);
-                self.last.output_tps = self.live_output_tps(observed_at);
-                self.last.output_tps_estimated = self.last.output_tps.is_some();
+                    .push((observed_at, estimated_delta.unwrap_or_default(), true));
+            }
+            self.prune_live(observed_at);
+            if let Some((speed, estimated)) = self.live_output_tps(observed_at) {
+                self.last.output_tps = Some(speed);
+                self.last.output_tps_estimated = estimated;
             }
         }
 
@@ -113,6 +126,8 @@ impl RunStatsTracker {
         self.started_at = Some(observed_at);
         self.first_output_at = None;
         self.block_lengths.clear();
+        self.live_samples.clear();
+        self.last_stream_output_tokens = None;
         self.remember_blocks(blocks);
         self.last.running = true;
         self.last.ttft_ms = None;
@@ -193,18 +208,19 @@ impl RunStatsTracker {
 
     fn prune_live(&mut self, now: Instant) {
         self.live_samples
-            .retain(|(at, _)| now.saturating_duration_since(*at) <= LIVE_SPEED_WINDOW);
+            .retain(|(at, _, _)| now.saturating_duration_since(*at) <= LIVE_SPEED_WINDOW);
     }
 
-    fn live_output_tps(&self, now: Instant) -> Option<f64> {
+    fn live_output_tps(&self, now: Instant) -> Option<(f64, bool)> {
         let first = self.live_samples.first()?.0;
         let tokens = self
             .live_samples
             .iter()
-            .map(|(_, tokens)| *tokens)
+            .map(|(_, tokens, _)| *tokens)
             .sum::<f64>();
+        let estimated = self.live_samples.iter().any(|(_, _, estimated)| *estimated);
         let elapsed = now.saturating_duration_since(first).as_secs_f64().max(1.0);
-        Some(tokens / elapsed)
+        Some((tokens / elapsed, estimated))
     }
 
     fn rolling_tpm(&self) -> Option<f64> {
@@ -254,7 +270,15 @@ mod tests {
     fn computes_ttft_speed_and_rolling_tpm_at_message_end() {
         let start = Instant::now();
         let mut tracker = RunStatsTracker::default();
-        tracker.observe("s", "agent_start", &RunPhase::Accepted, start, &[], None);
+        tracker.observe(
+            "s",
+            "agent_start",
+            &RunPhase::Accepted,
+            start,
+            &[],
+            None,
+            None,
+        );
         let block = MessageBlock::Text {
             id: "m".into(),
             text: "a".into(),
@@ -266,6 +290,7 @@ mod tests {
             start + Duration::from_millis(200),
             &[block],
             None,
+            None,
         );
         tracker.observe(
             "s",
@@ -273,6 +298,7 @@ mod tests {
             &RunPhase::Settled(work_core::SettlementOutcome::Completed),
             start + Duration::from_secs(2),
             &[],
+            None,
             Some(&usage(10, 20, 3, 30)),
         );
         let snapshot = tracker.snapshot();
@@ -289,7 +315,15 @@ mod tests {
     fn reasoning_only_output_starts_ttft() {
         let start = Instant::now();
         let mut tracker = RunStatsTracker::default();
-        tracker.observe("s", "agent_start", &RunPhase::Accepted, start, &[], None);
+        tracker.observe(
+            "s",
+            "agent_start",
+            &RunPhase::Accepted,
+            start,
+            &[],
+            None,
+            None,
+        );
         let block = MessageBlock::Thinking {
             id: "m".into(),
             text: "plan".into(),
@@ -300,6 +334,7 @@ mod tests {
             &RunPhase::Text,
             start + Duration::from_millis(50),
             &[block],
+            None,
             None,
         );
         tracker.observe(
@@ -312,6 +347,7 @@ mod tests {
                 text: "plan more".into(),
             }],
             None,
+            None,
         );
         let live = tracker.snapshot();
         assert!(live.output_tps.is_some());
@@ -322,11 +358,42 @@ mod tests {
             &RunPhase::Text,
             start + Duration::from_secs(3),
             &[],
+            None,
             Some(&usage(10, 4, 4, 14)),
         );
         let snapshot = tracker.snapshot();
         assert_eq!(snapshot.ttft_ms, Some(50.0));
         assert_eq!(snapshot.reasoning_tokens, Some(4.0));
         assert!(!snapshot.running);
+    }
+
+    #[test]
+    fn provider_reported_stream_tokens_are_exact() {
+        let start = Instant::now();
+        let mut tracker = RunStatsTracker::default();
+        tracker.observe(
+            "s",
+            "agent_start",
+            &RunPhase::Accepted,
+            start,
+            &[],
+            None,
+            None,
+        );
+        tracker.observe(
+            "s",
+            "message_update",
+            &RunPhase::Text,
+            start + Duration::from_secs(1),
+            &[MessageBlock::Text {
+                id: "m".into(),
+                text: "reply".into(),
+            }],
+            Some(12),
+            None,
+        );
+        let snapshot = tracker.snapshot();
+        assert_eq!(snapshot.output_tps, Some(12.0));
+        assert!(!snapshot.output_tps_estimated);
     }
 }

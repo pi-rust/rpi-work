@@ -1133,6 +1133,7 @@ mod tests {
                 tool_call_id: None,
                 thinking_boundary: None,
                 compaction_active: None,
+            output_tokens: None,
                 observed_at: std::time::Instant::now(),
             }
         }
@@ -1987,6 +1988,7 @@ mod tests {
                         tool_call_id: None,
                         thinking_boundary: None,
                         compaction_active: None,
+            output_tokens: None,
                         observed_at: std::time::Instant::now(),
                     },
                     cx,

@@ -2542,6 +2542,7 @@ pub struct SessionFrame {
     pub tool_call_id: Option<String>,
     pub(super) thinking_boundary: Option<ThinkingBoundary>,
     pub compaction_active: Option<bool>,
+    pub output_tokens: Option<u64>,
     pub observed_at: Instant,
 }
 
@@ -2598,6 +2599,7 @@ impl SessionFrame {
             tool_call_id: None,
             thinking_boundary: None,
             compaction_active: None,
+            output_tokens: None,
             session_id: connection.session_id().into(),
             history: connection.shared_messages(),
             message_page: connection.message_page_info().clone(),
@@ -2673,6 +2675,7 @@ async fn watch_session(
             refresh_session_access(|| bounded("读取会话能力", client.session_access(id)))
         });
         let mut frame = SessionFrame::capture(&connection, access.current.as_ref(), kind);
+        frame.output_tokens = event.wire.data["outputTokens"].as_u64();
         frame.thinking_boundary = ThinkingBoundary::from_event(&frame.event, &event.wire.data);
         if frame.event == "compaction_progress" {
             frame.compaction_active =
@@ -3009,6 +3012,7 @@ mod tests {
             tool_call_id: None,
             thinking_boundary: None,
             compaction_active: None,
+            output_tokens: None,
             observed_at: Instant::now(),
         }
     }
