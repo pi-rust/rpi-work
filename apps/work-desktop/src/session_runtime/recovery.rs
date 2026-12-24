@@ -221,7 +221,7 @@ fn settlement_after_reconnect_unblocks_the_next_message(cx: &mut gpui::TestAppCo
                 tool_call_id: None,
                 thinking_boundary: None,
                 compaction_active: None,
-            output_tokens: None,
+                output_tokens: None,
                 observed_at: Instant::now(),
             };
             shell.apply_frame(index, frame("old"), cx);
