@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, listEquals;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, listEquals, precisionErrorTolerance;
 // Keep the framework Material theme shared with the Markdown renderer.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -543,7 +544,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   final _toolUpdates = ValueNotifier(0);
   final _toolRowUpdates = <String, ValueNotifier<int>>{};
   bool _scrollScheduled = false;
-  bool _liveTurnOpen = false;
+  Object? _openLiveTurn;
   final _queueUpdates = ValueNotifier(0);
   final _goalUpdates = ValueNotifier(0);
   late final _trace = ExecutionTrace(timing: _submission._turnTiming);
@@ -566,6 +567,9 @@ class _ConversationScreenState extends State<ConversationScreen>
   bool _showHistoryRail = false;
   bool _loadingHistoryMarks = false;
   Key? _historyAnchor;
+  // The tapped row becomes the origin of two lazy slivers. Its screen position
+  // remains independent of how much content is inserted or removed below it.
+  ({Key key, double top})? _activityAnchor;
   ({Record key, _TimelineItems layout})? _cachedTimeline;
   int _historyLatestRevision = 0;
   final _olderQuestions = <QuestionSummary>[];
@@ -1196,7 +1200,7 @@ class _ConversationScreenState extends State<ConversationScreen>
         }
         _settledThrough(snapshot);
         if (!projection.running) {
-          _liveTurnOpen = false;
+          _openLiveTurn = null;
           _submission._settlements++;
           _submission._awaitingStop = false;
           _cancelRequested = false;
@@ -1547,7 +1551,7 @@ class _ConversationScreenState extends State<ConversationScreen>
           _runtimeStatus = projection.running ? 'running' : 'idle';
         }
         if (event.type == 'agent_settled') {
-          _liveTurnOpen = false;
+          _openLiveTurn = null;
           _submission._settlements++;
           _submission._awaitingStop = false;
           _canReadState = true;
@@ -2893,8 +2897,14 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   bool get _awayFromLatest {
     if (_historyAnchor != null) return true;
-    return _scroll.hasClients &&
-        _scroll.position.extentBefore >= _latestDistance;
+    if (!_scroll.hasClients || !_scroll.position.hasContentDimensions) {
+      return false;
+    }
+    final position = _scroll.position;
+    if (position.axisDirection == AxisDirection.down) {
+      return position.extentAfter > precisionErrorTolerance;
+    }
+    return position.extentBefore >= _latestDistance;
   }
 
   void _updateLatestShortcut() {
@@ -2915,8 +2925,9 @@ class _ConversationScreenState extends State<ConversationScreen>
   void _jumpToLatest() {
     if (!mounted || !_scroll.hasClients) return;
     _pendingExpansion = null;
-    if (_historyAnchor != null) {
+    if (_historyAnchor != null || _activityAnchor != null) {
       setState(() {
+        _activityAnchor = null;
         _historyAnchor = null;
         _showLatest = false;
       });
@@ -4831,7 +4842,7 @@ class _ConversationScreenState extends State<ConversationScreen>
             minimal,
             minimal && stopping,
             minimal && transcript.running,
-            minimal && _liveTurnOpen,
+            minimal ? _openLiveTurn : null,
             _submission._activityRevision,
             tight,
             railVisible,
@@ -4979,10 +4990,7 @@ class _ConversationScreenState extends State<ConversationScreen>
             row,
             processOpen: open,
             nested: open && turn.hides(row.message),
-            replyFooter:
-                !turn.live &&
-                    turn.files.isNotEmpty &&
-                    identical(row.message, turn.answer)
+            replyFooter: turn.showChanges && identical(row.message, turn.answer)
                 ? _TurnChanges(turn: turn, openFile: widget.openProjectLink)
                 : null,
           );
@@ -5056,12 +5064,25 @@ class _ConversationScreenState extends State<ConversationScreen>
     void Function(TranscriptRow, bool) addRow,
   ) {
     final open = turn.live
-        ? _liveTurnOpen
+        ? _openLiveTurn == turn.key
         : _submission._openTurns.contains(turn.key);
-    void toggle() {
+    final headerKey = ValueKey(('process', turn.key));
+    void toggle(BuildContext header) {
+      final box = header.findRenderObject();
+      final viewport = RenderAbstractViewport.maybeOf(box);
       setState(() {
+        if (box is RenderBox && viewport != null) {
+          final top = box.localToGlobal(Offset.zero, ancestor: viewport).dy;
+          _activityAnchor = (key: headerKey, top: top);
+          final pending = _pendingExpansion = Object();
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || _pendingExpansion != pending) return;
+            _pendingExpansion = null;
+            _updateLatestShortcut();
+          });
+        }
         if (turn.live) {
-          _liveTurnOpen = !open;
+          _openLiveTurn = open ? null : turn.key;
         } else if (open) {
           _submission._openTurns.remove(turn.key);
         } else {
@@ -5074,7 +5095,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     void addHeader() {
       final entry = turn.answer?.entryId ?? turn.answer?.id;
       layout.add(
-        ValueKey(('process', turn.key)),
+        headerKey,
         (_) => Builder(
           builder: (context) => _MinimalActivity(
             turn: turn,
@@ -5085,16 +5106,13 @@ class _ConversationScreenState extends State<ConversationScreen>
             finished: entry == null
                 ? null
                 : _submission._turnTiming.finishedFor(entry)?.elapsed,
-            toggle: () {
-              _revealExpansion(context, !open, groupRows: turn.rows.length);
-              toggle();
-            },
+            toggle: () => toggle(context),
           ),
         ),
       );
     }
 
-    var needsHeader = turn.live || turn.hasProcess;
+    var needsHeader = turn.showHeader;
     for (final row in turn.rows) {
       final message = row.message;
       if (needsHeader && (message.role == 'assistant' || message.isTool)) {
@@ -5104,7 +5122,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       if (open || !turn.hides(message)) addRow(row, open);
     }
     if (needsHeader) addHeader();
-    if (!turn.live && turn.answer == null && turn.files.isNotEmpty) {
+    if (turn.showChanges && turn.answer == null) {
       layout.add(
         ValueKey(('turn-files', turn.key)),
         (context) => _TurnChanges(turn: turn, openFile: widget.openProjectLink),
@@ -5148,7 +5166,10 @@ class _ConversationScreenState extends State<ConversationScreen>
     final questions = layout.questions;
     final loadedIds = layout.loadedIds;
     final indices = layout.indices;
-    final anchor = indices[_historyAnchor];
+    final activity = _activityAnchor;
+    final activityIndex = indices[activity?.key];
+    if (activityIndex == null) _activityAnchor = null;
+    final anchor = activityIndex ?? indices[_historyAnchor];
     final marks = !railVisible || _olderQuestions.isEmpty
         ? questions
         : [
@@ -5184,7 +5205,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     final historyPhysics = hasMore
         ? const AlwaysScrollableScrollPhysics()
         : null;
-    final timeline = anchor == null
+    Widget timeline(double height) => anchor == null
         ? ListView.builder(
             controller: _scroll,
             reverse: true,
@@ -5201,7 +5222,11 @@ class _ConversationScreenState extends State<ConversationScreen>
                 row(context, items.length - 1 - index),
           )
         : CustomScrollView(
+            key: ValueKey(activityIndex == null ? null : activity),
             controller: _scroll,
+            anchor: activityIndex == null || height <= 0
+                ? 0
+                : (activity!.top / height).clamp(0.0, 1.0),
             center: center,
             physics: historyPhysics,
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -5243,7 +5268,7 @@ class _ConversationScreenState extends State<ConversationScreen>
               builder: (_, bounds) => ToolDetailBounds(
                 timelineHeight: bounds.maxHeight,
                 showLatest: _showLatest,
-                child: timeline,
+                child: timeline(bounds.maxHeight),
               ),
             ),
           ),
@@ -5251,8 +5276,10 @@ class _ConversationScreenState extends State<ConversationScreen>
         if (showRail)
           ConversationHistoryRail(
             marks: marks,
-            active: anchor == null ? questions.lastOrNull?.id : _historyAnchor,
-            followingLatest: anchor == null,
+            active: _historyAnchor ?? questions.lastOrNull?.id,
+            followingLatest:
+                _historyAnchor == null &&
+                (activityIndex == null || !_showLatest),
             latestRevision: _historyLatestRevision,
             loadEarlier: canLoadEarlier
                 ? () => _loadHistoryMarks(loadedIds.firstOrNull)
@@ -5261,6 +5288,7 @@ class _ConversationScreenState extends State<ConversationScreen>
               if (mark.id case final Key key) {
                 if (_scroll.hasClients) _scroll.jumpTo(0);
                 setState(() {
+                  _activityAnchor = null;
                   _historyAnchor = key;
                   _showLatest = true;
                 });

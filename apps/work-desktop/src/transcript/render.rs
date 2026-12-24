@@ -290,7 +290,8 @@ impl Shell {
                 },
             )
             .when(!view.nodes.is_empty(), |row| {
-                row.child(self.rich_answer(key, view, cx))
+                row.debug_selector(|| "assistant-body".into())
+                    .child(self.rich_answer(key, view, cx))
             })
     }
 
@@ -302,8 +303,7 @@ impl Shell {
         row: &Row,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let rows = messages.page.rows;
-        let progress = row.is_progress_reply(&rows[index + 1..]);
+        let progress = messages.inline_progress(index);
         let actions = row.reply_target().and_then(|(key, reply)| {
             let fork = reply
                 .entry_id

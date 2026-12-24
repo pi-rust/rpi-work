@@ -692,6 +692,152 @@ void main() {
     expect(code.filePatches['x.dart']!.lines, isNot(contains('+second')));
   });
 
+  for (final scenario in (jsonDecode(
+    File('../../tests/fixtures/minimal-turns.json').readAsStringSync(),
+  ) as List).cast<Json>()) {
+    test('minimal turn contract: ${scenario['name']}', () {
+      final transcript = Transcript.fromSnapshot(
+        _snapshot(messages: (scenario['messages'] as List).cast<Json>()),
+      );
+      for (final live in [true, false]) {
+        final turn = MinimalTurn.split(
+          transcript.timelineRows,
+          running: live,
+        ).single;
+        expect(turn.hasProcess, scenario['activity']);
+        expect([
+          for (final row in turn.rows)
+            if (row.message.role == 'assistant' && !turn.hides(row.message))
+              ...row.message.text.split('\n\n'),
+        ], scenario['visible']);
+      }
+    });
+  }
+
+  testWidgets(
+    'minimal long activity keeps its tapped header fixed on open and close',
+    (t) async {
+      _display(t, const Size(390, 800), scale: 1);
+      final prefs = ValueNotifier(const WorkPreferences(minimalActivity: true));
+      addTearDown(prefs.dispose);
+      final node = _Node()
+        ..frame = _snapshot(
+          messages: [
+            for (var i = 0; i < 14; i++)
+              {'role': 'user', 'entryId': 'old-$i', 'content': 'Earlier $i'},
+            {
+              'role': 'user',
+              'entryId': 'anchor',
+              'content': 'Current question',
+            },
+            for (var i = 0; i < 18; i++)
+              {
+                ..._toolResult('tool-$i', 'read'),
+                'content': 'long result $i\n' * 40,
+              },
+            {
+              'role': 'assistant',
+              'entryId': 'reply',
+              'content': 'Final answer',
+            },
+            {'role': 'user', 'entryId': 'later', 'content': 'Another question'},
+            {
+              'role': 'assistant',
+              'entryId': 'later-a',
+              'content': 'Another answer',
+            },
+          ],
+        );
+      await _open(t, node, preferences: prefs);
+      await t.pumpAndSettle();
+      final header = find.byKey(
+        const ValueKey<(String, Object)>(('process-summary', 'anchor')),
+      );
+      final before = t.getTopLeft(header).dy;
+      expect(header.hitTestable(), findsOneWidget);
+      for (final expanded in [true, false]) {
+        await t.tap(header);
+        await t.pumpAndSettle();
+        expect(header.hitTestable(), findsOneWidget);
+        expect(t.getTopLeft(header).dy, closeTo(before, 1));
+        expect(
+          find.text('read').hitTestable(),
+          expanded ? findsWidgets : findsNothing,
+        );
+      }
+      expect(
+        find.text('Final answer', findRichText: true).hitTestable(),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'minimal open process stays anchored through new events and manual scrolling',
+    (t) async {
+      _display(t, const Size(360, 760), scale: 1);
+      final prefs = ValueNotifier(const WorkPreferences(minimalActivity: true));
+      addTearDown(prefs.dispose);
+      final node = _Node()
+        ..frame = _snapshot(
+          messages: [
+            for (var i = 0; i < 6; i++)
+              {'role': 'user', 'entryId': 'q$i', 'content': '问题 $i'},
+            for (var i = 0; i < 8; i++) _toolResult('r$i', 'read'),
+            {'role': 'assistant', 'entryId': 'answer', 'content': '最后的回答'},
+            {'role': 'user', 'entryId': 'q6', 'content': '下一个问题'},
+          ],
+        );
+      await _open(t, node, preferences: prefs);
+      await t.pumpAndSettle();
+      await t.tap(_icon('显示历史消息导航'));
+      await t.pumpAndSettle();
+      await t.tap(
+        find.byKey(
+          const ValueKey<(String, Object)>((
+            'history-mark',
+            ValueKey<(String, Object)>(('user', 'q5')),
+          )),
+        ),
+      );
+      await t.pumpAndSettle();
+      final header = find.byKey(
+        const ValueKey<(String, Object)>(('process-summary', 'q5')),
+      );
+      final top = t.getTopLeft(header).dy;
+      await t.tap(header);
+      await t.pumpAndSettle();
+      expect(t.getTopLeft(header).dy, closeTo(top, 1));
+      node.emit('agent_start', 8);
+      node.emit('message_update', 9, {
+        'eventType': 'text_delta',
+        'delta': '正在生成的内容',
+      });
+      await t.pump();
+      await t.pump();
+      expect(t.getTopLeft(header).dy, closeTo(top, 1));
+      final pos = t
+          .state<ScrollableState>(
+            find.ancestor(of: header, matching: find.byType(Scrollable)).first,
+          )
+          .position;
+      pos.jumpTo(pos.pixels + 30);
+      await t.pumpAndSettle();
+      final moved = t.getTopLeft(header).dy;
+      expect(moved, closeTo(top - 30, 1));
+      await t.tap(header);
+      await t.pumpAndSettle();
+      expect(t.getTopLeft(header).dy, closeTo(moved, 1));
+      await t.tap(_icon('回到最新消息'));
+      await t.pumpAndSettle();
+      expect(
+        find.text('正在生成的内容', findRichText: true).hitTestable(),
+        findsOneWidget,
+      );
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'minimal mode keeps answers and file changes and toggles each turn',
     (t) async {
@@ -743,7 +889,7 @@ void main() {
       expect(changes, findsOneWidget);
       expect(find.text('+1 −1', findRichText: true), findsNWidgets(2));
       expect(find.byTooltip('执行过程 · 1 次工具调用 · 有工具失败'), findsOneWidget);
-      expect(find.text('1 次调用'), findsNothing);
+      expect(find.text('· 1 次工具调用'), findsNWidgets(2));
       await t.tap(changes);
       await t.pumpAndSettle();
       expect(find.text('demo.dart'), findsNothing);
@@ -797,7 +943,7 @@ void main() {
       await t.pump();
       await t.pump();
       expect(find.text('正在运行命令'), findsOneWidget);
-      expect(find.text('1 次调用'), findsNothing);
+      expect(find.text('· 1 次工具调用'), findsOneWidget);
       expect(
         find.descendant(
           of: find.byType(ListView),
@@ -868,7 +1014,7 @@ void main() {
       });
       await t.pump();
       await t.pump();
-      expect(find.text('我先检查', findRichText: true), findsNothing);
+      expect(find.text('我先检查', findRichText: true), findsOneWidget);
       node.emit('tool_execution_end', 13, {
         'toolCallId': 'tool',
         'isError': true,
@@ -881,6 +1027,7 @@ void main() {
       await t.pump();
       await t.pump();
       expect(find.text('已找到', findRichText: true), findsOneWidget);
+      expect(find.text('我先检查', findRichText: true), findsNothing);
       expect(find.text('正在回复'), findsOneWidget);
       node.emit('message_end', 15, {
         'message': {'role': 'assistant', 'id': 'b', 'content': '已找到原因'},

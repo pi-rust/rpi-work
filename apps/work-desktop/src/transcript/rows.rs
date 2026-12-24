@@ -248,7 +248,7 @@ impl Row {
         matches!(self, Self::Activity { items, .. } if items.iter().all(|item| matches!(item, ActivityItem::Note { .. })))
     }
 
-    fn has_tools(&self) -> bool {
+    pub(super) fn has_tools(&self) -> bool {
         matches!(self, Self::Activity { items, .. } if items.iter().any(|item| matches!(item, ActivityItem::Tool { .. })))
     }
 

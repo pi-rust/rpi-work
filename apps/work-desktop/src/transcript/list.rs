@@ -145,6 +145,14 @@ struct Messages<'a> {
     compacting: bool,
 }
 
+impl Messages<'_> {
+    // Keep the public reply at full width when the following tools are folded.
+    fn inline_progress(&self, index: usize) -> bool {
+        let rows = self.page.rows;
+        self.folds.is_empty() && rows[index].is_progress_reply(&rows[index + 1..])
+    }
+}
+
 impl Shell {
     // Plugin outlets are mounted during the workbench render pass.
     pub(super) fn uses_transcript_cache(&self) -> bool {
@@ -477,7 +485,7 @@ impl Shell {
                         ..
                     } if attachments.is_empty() => Some(transcript::StableRow::Assistant {
                         view: Rc::downgrade(view),
-                        progress: row.is_progress_reply(&rows[index + 1..]),
+                        progress: messages.inline_progress(index),
                         actions: reply.as_ref().is_some_and(|reply| {
                             (actions.can_fork(index) && reply.entry_id.is_some())
                                 || (reply.can_copy() && actions.can_copy(index))

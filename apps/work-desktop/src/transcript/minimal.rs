@@ -39,32 +39,70 @@ fn tools(rows: &[Row]) -> impl DoubleEndedIterator<Item = &crate::shell::ToolVie
         })
 }
 
-// A reply can span several text blocks. The last one owns its copy/fork actions.
-fn final_start(rows: &[Row]) -> usize {
-    let mut start = rows.len();
-    for (i, row) in rows.iter().enumerate().rev() {
-        match row {
-            Row::Assistant { reply, .. } => {
-                if start < rows.len() && reply.is_some() {
-                    break;
-                }
-                start = i;
-            }
-            Row::Activity { .. } if tools(std::slice::from_ref(row)).next().is_some() => break,
-            _ => {}
-        }
-    }
-    start
+/// Logical slots for one turn. The header and visible answer do not depend on
+/// the disclosure state. Keep original indices for search and file actions.
+struct MinimalTurn {
+    answer: Option<usize>,
+    first_activity: Option<usize>,
+    calls: usize,
+    failed: bool,
 }
 
-fn process_row(row: &Row, index: usize, final_start: usize) -> bool {
-    match row {
-        // Recorded answers are part of the conversation, even in a mixed group.
-        Row::Activity { items, .. } => items.iter().any(|item| {
-            !matches!(item, ActivityItem::Tool { block, .. } if question::is_answer_result(block))
-        }),
-        Row::Assistant { attachments, .. } => index < final_start && attachments.is_empty(),
-        _ => false,
+impl MinimalTurn {
+    fn new(rows: &[Row]) -> Self {
+        // An entry can produce multiple text parts. Only its final part owns
+        // the reply actions. A trailing tool cannot replace visible text.
+        let mut answer = None;
+        for (index, row) in rows.iter().enumerate().rev() {
+            match row {
+                Row::Assistant { source, reply, .. } => {
+                    if answer.is_some() && reply.is_some() {
+                        break;
+                    }
+                    if !source.trim().is_empty() {
+                        answer = Some(index);
+                    }
+                }
+                _ if answer.is_some() && row.has_tools() => break,
+                _ => {}
+            }
+        }
+        let mut turn = Self {
+            answer,
+            first_activity: None,
+            calls: 0,
+            failed: false,
+        };
+        turn.first_activity = rows
+            .iter()
+            .enumerate()
+            .position(|(i, row)| turn.is_activity(i, row));
+        for tool in tools(rows) {
+            turn.calls += 1;
+            turn.failed |= tool.status == "failed";
+        }
+        turn
+    }
+
+    fn is_activity(&self, index: usize, row: &Row) -> bool {
+        match row {
+            Row::Activity { items, .. } => items.iter().any(|item| {
+                !matches!(item, ActivityItem::Tool { block, .. } if question::is_answer_result(block))
+            }),
+            Row::Assistant { attachments, .. } => {
+                self.answer.is_some_and(|start| index < start) && attachments.is_empty()
+            }
+            _ => false,
+        }
+    }
+
+    fn header(&self, live: bool) -> Option<usize> {
+        match (self.first_activity, self.answer) {
+            (Some(first), Some(answer)) => Some(first.min(answer)),
+            (Some(first), None) => Some(first),
+            (None, answer) if live => answer,
+            _ => None,
+        }
     }
 }
 
@@ -87,26 +125,18 @@ impl Shell {
             let end = offset + turn.len();
             let latest = end == rows.len() && page.show_live;
             let live = latest && self.minimal_run_active();
-            let answer = final_start(turn);
+            let model = MinimalTurn::new(turn);
             let key = turn_key(turn, live);
             let open = self.transcript.reading.is_open(self.session, &key, false);
-            let mut first = None;
             for (i, row) in turn.iter().enumerate() {
-                if process_row(row, i, answer) {
+                if model.is_activity(i, row) {
                     let index = offset + i;
-                    first.get_or_insert(index);
                     folds[index].hidden = !open
                         && self.transcript.search.active_row() != Some(index)
                         && page.highlight != Some(row.key());
                 }
             }
-            // Leave the current answer visible as it streams. Earlier progress
-            // messages fold into the same row as soon as another tool starts.
-            let expandable = first.is_some();
-            if live && !expandable && answer < turn.len() {
-                first = Some(offset + answer);
-            }
-            if let Some(first) = first {
+            if let Some(first) = model.header(live) {
                 let elapsed = (latest && !live)
                     .then(|| self.turn_duration_metric())
                     .flatten()
@@ -119,7 +149,7 @@ impl Shell {
                             return None;
                         };
                         let last = turn
-                            .get(answer..)?
+                            .get(model.answer?..)?
                             .iter()
                             .rev()
                             .find_map(Row::reply_target)?
@@ -131,14 +161,14 @@ impl Shell {
                             .checked_sub(*timestamps.get(id.as_str())?)?;
                         (ms > 0).then(|| tool_timing::format_elapsed(Duration::from_millis(ms)))
                     });
-                folds[first].header = Some(Summary {
+                folds[offset + first].header = Some(Summary {
                     key,
                     live,
-                    expandable,
+                    expandable: model.first_activity.is_some(),
                     open,
                     elapsed,
-                    calls: tools(turn).count(),
-                    failed: tools(turn).any(|tool| tool.status == "failed"),
+                    calls: model.calls,
+                    failed: model.failed,
                 });
             }
             offset = end;
@@ -160,8 +190,7 @@ impl Shell {
             })
     }
 
-    fn process_label(&self, calls: usize, failed: bool) -> String {
-        let mut label = self.tr("执行过程", "Activity").to_owned();
+    fn append_call_count(&self, label: &mut String, calls: usize) {
         if calls > 0 {
             let unit = if calls == 1 {
                 self.tr("次工具调用", "tool call")
@@ -170,6 +199,11 @@ impl Shell {
             };
             label.push_str(&format!(" · {calls} {unit}"));
         }
+    }
+
+    fn process_label(&self, calls: usize, failed: bool) -> String {
+        let mut label = self.tr("执行过程", "Activity").to_owned();
+        self.append_call_count(&mut label, calls);
         if failed {
             label.push_str(self.tr(" · 有工具失败", " · Tool failure"));
         }
@@ -180,10 +214,11 @@ impl Shell {
         if summary.live {
             return self.minimal_progress(Some(summary), cx);
         }
-        let label = summary.elapsed.as_ref().map_or_else(
+        let mut label = summary.elapsed.as_ref().map_or_else(
             || self.tr("执行过程", "Activity").to_owned(),
             |elapsed| format!("{} {elapsed}", self.tr("已用时", "Worked for")),
         );
+        self.append_call_count(&mut label, summary.calls);
         let color = self.palette.muted;
         let button = self
             .activity_disclosure("process-summary", &summary.key, summary.open, cx)
@@ -244,6 +279,10 @@ impl Shell {
                 _ => self.tr("正在处理", "Working"),
             }
         };
+        let mut label = title.to_owned();
+        if let Some(summary) = summary {
+            self.append_call_count(&mut label, summary.calls);
+        }
         let details = summary.filter(|s| s.expandable);
         let button = if let Some(s) = details {
             self.activity_disclosure("live-process", &s.key, s.open, cx)
@@ -260,7 +299,7 @@ impl Shell {
             .max_w_full()
             .child(self.activity_progress_dot(self.tr("运行中", "Running")))
             .child(
-                self.text(title.to_owned(), 12., self.palette.muted)
+                self.text(label, 12., self.palette.muted)
                     .min_w_0()
                     .truncate(),
             )
@@ -280,6 +319,53 @@ impl Shell {
             self.navigation_tooltip(button, self.process_label(s.calls, s.failed))
         } else {
             button
+        }
+    }
+}
+
+#[cfg(test)]
+mod contract {
+    use super::*;
+    use crate::shell::present_rows;
+    use serde_json::Value;
+
+    #[test]
+    fn minimal_turn_contract() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/minimal-turns.json"
+        ))
+        .unwrap();
+        for case in cases {
+            let rows = present_rows(
+                &mut Default::default(),
+                "fixture",
+                case["messages"].as_array().unwrap(),
+                &[],
+                None,
+                Default::default(),
+                &[],
+            );
+            let turn = MinimalTurn::new(&rows);
+            let visible = rows
+                .iter()
+                .enumerate()
+                .filter_map(|(index, row)| match row {
+                    Row::Assistant { source, .. } if !turn.is_activity(index, row) => {
+                        Some(source.as_str())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                serde_json::json!(visible),
+                case["visible"],
+                "{}",
+                case["name"]
+            );
+            assert_eq!(
+                turn.header(false).is_some(),
+                case["activity"].as_bool().unwrap()
+            );
         }
     }
 }
@@ -393,7 +479,9 @@ mod tests {
                 match row {
                     Row::User { .. } | Row::Failure { .. } => assert!(!fold.hidden),
                     Row::Assistant { source, .. }
-                        if source == "Updated demo.rs" || source == "Tests failed" =>
+                        if source == "Updated demo.rs"
+                            || source == "Tests failed"
+                            || source == "Running checks" =>
                     {
                         assert!(!fold.hidden)
                     }
@@ -409,12 +497,17 @@ mod tests {
         let scroll = cx.update(|_, cx| view.read(cx).transcript.scroll.clone());
         let collapsed = scroll.max_offset().height;
         let button = cx.debug_bounds("live-process").unwrap().center();
+        let answer = cx.debug_bounds("assistant-body").unwrap();
+        assert!(answer.size.height > px(0.) && answer.top() >= button.y);
+        assert!(answer.bottom() <= scroll.bounds().bottom());
         cx.simulate_click(button, Default::default());
         cx.run_until_parked();
         assert!(scroll.max_offset().height > collapsed + px(500.));
+        assert_eq!(cx.debug_bounds("live-process").unwrap().center(), button);
         cx.simulate_click(button, Default::default());
         cx.run_until_parked();
         assert_eq!(scroll.max_offset().height, collapsed);
+        assert_eq!(cx.debug_bounds("assistant-body"), Some(answer));
         cx.update(|_, cx| {
             view.update(cx, |shell, cx| {
                 let mut streaming = frame(true);

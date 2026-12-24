@@ -38,9 +38,9 @@ class MinimalTurn {
             files.putIfAbsent(entry.key, TurnFileChange.new).add(entry.value);
           }
         }
-        answer = null;
       } else if (message.role == 'assistant' &&
           message.text.trim().isNotEmpty) {
+        // Keep the latest public text through tool calls until a new reply arrives.
         answer = message;
       }
     }
@@ -70,11 +70,19 @@ class MinimalTurn {
   ChatMessage? answer;
   ChatMessage? activeTool;
 
-  Object get key => rows.first.message._displayIdentity;
+  Object get key {
+    final first = rows.first.message;
+    // An older-history window can begin in the middle of a running tool.
+    return first.isTool ? (first.role, first.id) : first._displayIdentity;
+  }
+
   bool get thinking =>
       rows.last.message._hasThinking && rows.last.message.text.isEmpty;
-  bool get hasProcess =>
-      rows.any((row) => row.message._hasThinking || hides(row.message));
+  late final bool hasProcess = rows.any(
+    (row) => row.message._hasThinking || hides(row.message),
+  );
+  bool get showHeader => live || hasProcess;
+  bool get showChanges => !live && files.isNotEmpty;
   bool hides(ChatMessage message) =>
       (message.isTool &&
           !(toolKind(message.toolName) == ToolKind.question &&

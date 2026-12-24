@@ -52,13 +52,15 @@ class _MinimalActivity extends StatelessWidget {
       color: theme.colorScheme.onSurfaceVariant,
     );
     final count = turn.calls;
+    final calls = count == 0
+        ? null
+        : context.tr(
+            '$count 次工具调用',
+            count == 1 ? '1 tool call' : '$count tool calls',
+          );
     final detail = [
       context.tr('执行过程', 'Activity'),
-      if (count > 0)
-        context.tr(
-          '$count 次工具调用',
-          count == 1 ? '1 tool call' : '$count tool calls',
-        ),
+      ?calls,
       if (turn.failed) context.tr('有工具失败', 'Some tools failed'),
     ].join(' · ');
     return Tooltip(
@@ -85,6 +87,15 @@ class _MinimalActivity extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
+                if (calls != null)
+                  Flexible(
+                    child: Text(
+                      '· $calls',
+                      style: style,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                 if (live)
                   _ElapsedLabel(
                     running: true,

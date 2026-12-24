@@ -101,11 +101,13 @@ impl Shell {
             .tab_stop(self.navigation_keyboard_enabled() && self.layout.overlay.is_none())
             .focus(|button| button.bg(palette.hover))
             .on_click(cx.listener(move |shell, _, _, cx| {
-                if !open && matches!(id, "live-process" | "process-summary" | "turn-changes") {
-                    shell
-                        .transcript
-                        .reading
-                        .preserve_offset(&shell.transcript.scroll);
+                if matches!(id, "live-process" | "process-summary" | "turn-changes") {
+                    let transcript = &shell.transcript;
+                    if let Some(page) = transcript.user_history.context.as_deref() {
+                        page.reading.preserve_offset(&page.scroll);
+                    } else {
+                        transcript.reading.preserve_offset(&transcript.scroll);
+                    }
                 }
                 shell
                     .transcript
