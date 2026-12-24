@@ -342,7 +342,6 @@ impl Shell {
             .skip(first)
             .filter_map(|(index, height)| height.map(|_| index - first))
             .collect::<Vec<_>>();
-        let virtualized = first > 0 || !placeholders.is_empty();
         let reading_layout = reading.layout(
             scroll.clone(),
             row_keys,
@@ -402,15 +401,13 @@ impl Shell {
         } else {
             column
         };
-        let mut transcript = self
-            .scroll_region(messages, has_messages, virtualized, cx)
+        let transcript = self
+            .scroll_region(messages, has_messages, cx)
             .pl(px(left_inset))
             .pr(px(inset))
             .pt(px(if self.preferences.compact { 24.0 } else { 36.0 }))
             .pb(px(if self.preferences.compact { 18.0 } else { 28.0 }))
             .child(column);
-        // Horizontal gestures over Markdown code and tables belong to their own scrollers.
-        transcript.style().restrict_scroll_to_axis = Some(true);
 
         (transcript, has_messages)
     }
@@ -606,12 +603,12 @@ impl Shell {
         &self,
         messages: &Messages<'_>,
         has_messages: bool,
-        virtualized: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let Page {
             browsing, scroll, ..
         } = messages.page;
+        let viewport = scroll.clone();
         let palette = self.palette;
         let keyboard = messages.keyboard;
         div()
@@ -632,21 +629,29 @@ impl Shell {
                     })
                     .on_key_down(cx.listener(Self::transcript_key_down))
             })
-            .overflow_y_scroll()
+            // GPUI's automatic wheel handler notifies before clamping in prepaint.
+            // Keep its layout/scroll handle, but clamp here after nested previews
+            // have had first chance to consume the gesture.
+            .overflow_y_hidden()
             .track_scroll(scroll)
-            .when(!browsing && has_messages, |region| {
-                region.on_scroll_wheel(cx.listener(
-                    move |shell, event: &gpui::ScrollWheelEvent, window, cx| {
-                        let delta = event.delta.pixel_delta(window.line_height()).y;
-                        if virtualized && delta != px(0.) {
-                            shell.repaint_transcript(cx);
-                        }
-                        if delta > px(0.) {
-                            shell.load_earlier_near_top(shell.transcript.scroll.offset().y, cx);
-                        }
-                    },
-                ))
-            })
+            .on_scroll_wheel(cx.listener(
+                move |shell, event: &gpui::ScrollWheelEvent, window, cx| {
+                    let delta = event.delta.pixel_delta(window.line_height()).y;
+                    if delta == px(0.) {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    let current = viewport.offset();
+                    let next = (current.y + delta).clamp(-viewport.max_offset().height, px(0.));
+                    if next != current.y {
+                        viewport.set_offset(gpui::point(current.x, next));
+                        shell.repaint_transcript(cx);
+                    }
+                    if !browsing && has_messages && delta > px(0.) {
+                        shell.load_earlier_near_top(next, cx);
+                    }
+                },
+            ))
     }
 
     fn transcript_status(

@@ -1651,6 +1651,76 @@ mod tests {
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
+    fn wheel_at_transcript_edges_does_not_repaint(cx: &mut gpui::TestAppContext) {
+        let (shell, cx) = live_window(cx);
+        let frame = streaming_frames();
+        let send = |text: &str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                shell.update(cx, |shell, cx| {
+                    shell.apply_frame(shell.session.unwrap(), frame(text), cx);
+                });
+            });
+            cx.run_until_parked();
+        };
+        send("streaming", cx);
+        let scroll = cx.update(|_, cx| shell.read(cx).transcript.scroll.clone());
+        let position = scroll.bounds().center();
+        cx.simulate_mouse_move(position, None, Default::default());
+        cx.run_until_parked();
+        let wheel = |dy, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position,
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(dy))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        };
+        let renders = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| shell.read(cx).transcript.view.read(cx).renders)
+        };
+        let bottom = -scroll.max_offset().height;
+        assert!(bottom < px(-100.));
+        assert_eq!(scroll.offset().y, bottom);
+        let before = renders(cx);
+        for delta in [-32., -8., -0.5, -0.1] {
+            wheel(delta, cx);
+            assert_eq!(scroll.offset().y, bottom);
+            assert_eq!(renders(cx), before, "outward wheel at bottom");
+        }
+        send(&"streaming\n\n".repeat(10), cx);
+        assert!(scroll.offset().y < bottom);
+        assert_eq!(scroll.offset().y, -scroll.max_offset().height);
+        let latest = scroll.offset().y;
+        wheel(24., cx);
+        assert_eq!(scroll.offset().y, latest + px(24.));
+        wheel(100_000., cx);
+        assert_eq!(scroll.offset().y, px(0.));
+        let before = renders(cx);
+        wheel(12., cx);
+        assert_eq!(renders(cx), before, "outward wheel at top");
+        wheel(-24., cx);
+        assert_eq!(scroll.offset().y, px(-24.));
+        wheel(-100_000., cx);
+        assert_eq!(scroll.offset().y, -scroll.max_offset().height);
+
+        // A short conversation has both edges at the same offset.
+        cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                let mut short = frame("short");
+                short.history = Arc::default();
+                shell.apply_frame(shell.session.unwrap(), short, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(scroll.max_offset().height, px(0.));
+        let before = renders(cx);
+        wheel(-12., cx);
+        wheel(12., cx);
+        assert_eq!(renders(cx), before, "all messages fit");
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
     fn scrolling_up_during_reflow_does_not_resume_live_follow(cx: &mut gpui::TestAppContext) {
         let (shell, cx) = live_window(cx);
         let frame = streaming_frames();
