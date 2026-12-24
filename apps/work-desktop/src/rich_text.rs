@@ -18,7 +18,8 @@ use super::{
     Shell,
     message_attachments::ImagePolicy,
     text_selection::{
-        LinkRef, LinkTarget, SelectableRegion, SelectionFragments, TextBlock, highlight_selection,
+        FileActionLabels, LinkRef, LinkTarget, SelectableRegion, SelectionFragments, TextBlock,
+        highlight_selection,
     },
 };
 use crate::{icons::icon, theme::Palette};
@@ -170,6 +171,11 @@ impl Shell {
             format!("markdown/{key}"),
             self.palette,
             self.tr("在默认浏览器中打开", "Open in Default Browser"),
+            FileActionLabels {
+                copy_path: self.tr("复制路径", "Copy Path").into(),
+                reveal: self.tr("在文件夹中显示", "Reveal in File Manager").into(),
+                open: self.tr("打开", "Open").into(),
+            },
             |fragments| {
                 let render = Markdown {
                     palette: self.palette,
@@ -332,6 +338,11 @@ impl Shell {
                             format!("code/{id}"),
                             palette,
                             self.tr("在默认浏览器中打开", "Open in Default Browser"),
+                            FileActionLabels {
+                                copy_path: self.tr("复制路径", "Copy Path").into(),
+                                reveal: self.tr("在文件夹中显示", "Reveal in File Manager").into(),
+                                open: self.tr("打开", "Open").into(),
+                            },
                             |fragments| {
                                 SelectableCode {
                                     text: display,
@@ -353,6 +364,11 @@ pub(super) fn selectable_plain(text: &str, palette: Palette) -> impl IntoElement
         format!("plain/{:x}", stable_text_key(text)),
         palette,
         "Open in Default Browser",
+        FileActionLabels {
+            copy_path: "Copy Path".into(),
+            reveal: "Reveal in File Manager".into(),
+            open: "Open".into(),
+        },
         |fragments| {
             SelectableCode {
                 text: text.to_owned().into(),
@@ -1560,11 +1576,39 @@ impl Inline {
         palette: Palette,
         enabled: bool,
     ) {
-        let mut written = 0;
-        if enabled && text.contains([':', '#']) {
-            let delimiter = |ch: char| {
-                ch.is_whitespace() || ",;()[]{}<>\"'`。，“”！？；：（）【】「」《》、".contains(ch)
-            };
+        if !enabled {
+            self.write(text, style);
+            return;
+        }
+        let delimiter = |ch: char| {
+            ch.is_whitespace() || ",;[]{}<>\"'`。，“”！？；：（）【】「」《》、".contains(ch)
+        };
+        let mut links = Vec::new();
+        let bytes = text.as_bytes();
+        for (start, ch) in text.char_indices() {
+            let drive = ch.is_ascii_alphabetic()
+                && bytes.get(start + 1) == Some(&b':')
+                && matches!(bytes.get(start + 2), Some(b'\\' | b'/'));
+            let unc = bytes.get(start) == Some(&b'\\') && bytes.get(start + 1) == Some(&b'\\');
+            if !(drive || unc)
+                || (start > 0
+                    && text[..start]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|previous| previous.is_ascii_alphanumeric()))
+            {
+                continue;
+            }
+            let rest = &text[start..];
+            let end = rest
+                .find(|value| value == '\n' || value == '\r' || delimiter(value))
+                .unwrap_or(rest.len());
+            let label = rest[..end].trim_end_matches(['.', '!', '?', ',']);
+            if let Some(file) = FileReference::infer(label).filter(FileReference::absolute) {
+                links.push((start, start + label.len(), file.target()));
+            }
+        }
+        if text.contains([':', '#']) {
             let mut start = 0;
             for token in text.split_inclusive(delimiter) {
                 let label = token
@@ -1574,12 +1618,20 @@ impl Inline {
                     && let Some(file) = FileReference::infer(label)
                     && file.line.is_some()
                 {
-                    self.write(&text[written..start], style);
-                    self.write_link(label, style, palette, LinkRef::File(file.target()));
-                    written = start + label.len();
+                    links.push((start, start + label.len(), file.target()));
                 }
                 start += token.len();
             }
+        }
+        links.sort_by_key(|(start, end, _)| (*start, *end));
+        let mut written = 0;
+        for (start, end, target) in links {
+            if start < written {
+                continue;
+            }
+            self.write(&text[written..start], style);
+            self.write_link(&text[start..end], style, palette, LinkRef::File(target));
+            written = end;
         }
         self.write(&text[written..], style);
     }

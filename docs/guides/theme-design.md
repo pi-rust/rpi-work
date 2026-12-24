@@ -29,7 +29,7 @@ The original renderer shares a `details` node across modes, preserving expansion
 
 | Field | Accepted values |
 | --- | --- |
-| `bodyFont`, `headingFont`, `codeFont` | `system`, `humanist`, `code`, `serif` |
+| `bodyFont`, `headingFont`, `codeFont` | A built-in stack or a validated comma-separated local font fallback chain |
 | `scale` | 0.85–1.5 |
 | `bodySize`, `navSize`, `assistSize` | Integer pixels 12–22, 11–20, 10–18 respectively |
 | `titleSize`, `messageSize`, `codeSize` | Integer pixels 16–32, 12–24, 10–20 |
@@ -56,3 +56,5 @@ Typed values map to CSS variables and `data-tool-rendering`. Reject raw CSS, sel
 Clear old tokens before switching. Version 2 derives `message-line-height` and `reading-line-height` from `messageLineHeight`. Legacy reading defaults are 1.55 and 1.7 for Codex. Layout and safe areas belong to components. Web uses `viewport-fit=cover`, `100dvh` and system safe-area insets. Android consumes bars, cutouts and IME insets once. Allow short composer scrolling. Tool icons use 12 px lines with accessible labels, feedback and full-size touch targets. Preserve readable parameters, commands and errors.
 
 [Historical guide](https://github.com/pi-rust/rpi-work/blob/2246984681e9185f04d7ac342f195f4b878b78c2/docs/guides/theme-design.md) · [Contract](../../crates/client/work-viewmodel/src/theme/theme_contract.rs) · [Desktop](../../apps/work-desktop/README.md) · [Flutter tests](../../apps/work-mobile/test/theme_ui_test.dart) · [Run checks](../../tests/README.md)
+
+Custom font stacks accept local family names and comma-separated fallbacks. CSS URLs, declarations, and control characters are rejected. Existing built-in stacks remain the fallback when an older theme omits a custom value.

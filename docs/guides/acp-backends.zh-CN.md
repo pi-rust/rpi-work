@@ -115,3 +115,21 @@ Codex 本机登录检查成功；OpenCode 未发现已保存的 provider 凭据�
 此前浏览器证据：`artifacts/agent-backends-validation.json`、`artifacts/agent-backends-320.png`、`artifacts/agent-backends-390.png`，以及 `artifacts/agent-backends-resource-tab-desktop.png`、`artifacts/agent-backends-resource-tab-390.png`、`artifacts/agent-backends-resource-tab-320.png`。这些本机产物只说明各次测试的范围，不构成当前功能或远程能力的完整清单。当前会话能力和配置边界以 `SessionAccess` / `SessionConfiguration` 及节点的真实响应为准；HTTP 隔离测试见 `crates/transport/work-node-service/tests/session_access_acp.rs`、`session_configuration.rs` 和 `session_services.rs`。fixture 通过不等于真实桌面 WebView、Android 或模型端到端验收。
 
 完整回归入口与此前消息/主题行为见 [项目、会话与消息交互](codex-interactions.zh-CN.md)、[功能面审阅](../archive/codex-visual-review.md)。源码、隔离验证与发布状态分别判断；已安装应用不会自动获得本地源码改动。
+
+
+## 自定义 ACP 可执行文件
+
+支持标准 ACP stdio 的第三方 Agent 可以在桌面设置文件的 `agentCliPaths` 中手动添加。使用稳定的 ID 和绝对路径，节点会发布这些 ID 并在创建会话时启动对应可执行文件。厂商 CLI 提供 ACP 时，可以用同一方式添加 `codebuddy`、`qoder` 或 `rush`。
+
+```json
+{
+  "agentCliPaths": {
+    "codebuddy": "C:\\Tools\\codebuddy-acp.exe",
+    "qoder": "/Users/me/bin/qoder-acp",
+    "rush": "/Users/me/bin/rush-acp"
+  },
+  "agentBackend": "codebuddy"
+}
+```
+
+节点只接受本机存在且可执行的路径。路径不可用时仍显示后端状态，但不能启动会话。

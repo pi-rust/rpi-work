@@ -98,8 +98,19 @@ pub(super) fn desktop_settings_path() -> Option<PathBuf> {
     std::env::var_os(work_downloads::DESKTOP_SETTINGS_ENV).map(PathBuf::from)
 }
 
-pub(super) fn require_backend(id: &str) -> Result<&'static BackendSpec, WorkspaceError> {
-    managed_acp::backend(id).ok_or_else(|| unsupported("unknown agent backend", id))
+pub(super) fn require_backend(id: &str) -> Result<(), WorkspaceError> {
+    if managed_acp::backend(id).is_some() {
+        return Ok(());
+    }
+    let configured = desktop_settings_path()
+        .as_deref()
+        .and_then(read_desktop_settings)
+        .and_then(|settings| settings.agent_cli_paths.get(id).cloned())
+        .filter(|path| executable(Path::new(path)));
+    configured
+        .is_some()
+        .then_some(())
+        .ok_or_else(|| unsupported("unknown agent backend", id))
 }
 
 fn from_settings(spec: &BackendSpec, path: Option<&Path>) -> Result<Command, String> {
@@ -191,6 +202,18 @@ pub(super) fn backends() -> Vec<AgentBackendOption> {
         let configured = settings.agent_cli_paths.get(spec.id).map(String::as_str);
         describe(spec, resolve_command(spec, configured, path.as_deref()))
     }))
+    .chain(settings.agent_cli_paths.iter().filter_map(|(id, configured)| {
+        if managed_acp::backend(id).is_some() || id == "rpi" {
+            return None;
+        }
+        let available = executable(Path::new(configured));
+        Some(AgentBackendOption {
+            id: id.clone(),
+            name: id.clone(),
+            available,
+            reason: (!available).then(|| "Configured ACP executable is unavailable".into()),
+        })
+    }))
     .collect()
 }
 
@@ -204,12 +227,27 @@ pub(super) async fn start(
     cwd: &Path,
     settings: Option<&Path>,
 ) -> Result<AcpClient, WorkspaceError> {
-    let spec = require_backend(id)?;
-    let command = from_settings(spec, settings).map_err(RuntimeError::Acp)?;
-    let shared = if spec.id == "pi" && command.managed {
-        settings.map(setup::pi_profile).transpose()?.flatten()
+    require_backend(id)?;
+    let (command, shared) = if let Some(spec) = managed_acp::backend(id) {
+        let command = from_settings(spec, settings).map_err(RuntimeError::Acp)?;
+        let shared = if spec.id == "pi" && command.managed {
+            settings.map(setup::pi_profile).transpose()?.flatten()
+        } else {
+            None
+        };
+        (command, shared)
     } else {
-        None
+        let path = settings
+            .and_then(read_desktop_settings)
+            .and_then(|settings| settings.agent_cli_paths.get(id).cloned())
+            .filter(|path| executable(Path::new(path)))
+            .ok_or_else(|| RuntimeError::Acp("Configured ACP executable is unavailable".into()))?;
+        (Command {
+            executable: PathBuf::from(path),
+            args: Vec::new(),
+            path: None,
+            managed: false,
+        }, None)
     };
     let env = shared.as_ref().map(setup::PiProfile::env);
     AcpClient::spawn_configured(
@@ -234,7 +272,7 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for option in advertised {
             assert!(seen.insert(option.id.clone()));
-            let spec = require_backend(&option.id).unwrap();
+            let spec = managed_acp::backend(&option.id).unwrap();
             let settings = desktop_settings_path();
             assert_eq!(
                 describe(spec, from_settings(spec, settings.as_deref())),
@@ -273,7 +311,7 @@ mod tests {
         .unwrap();
         let settings = read_desktop_settings(&settings_path).unwrap();
         let resolved = |id| {
-            let spec = require_backend(id).unwrap();
+            let spec = managed_acp::backend(id).unwrap();
             resolve_command(
                 spec,
                 settings.agent_cli_paths.get(id).map(String::as_str),
@@ -285,7 +323,7 @@ mod tests {
         assert!(resolved("opencode").is_err());
         assert_eq!(
             resolved("pi").ok().map(|command| command.executable),
-            resolve_command(require_backend("pi").unwrap(), None, None)
+            resolve_command(managed_acp::backend("pi").unwrap(), None, None)
                 .ok()
                 .map(|command| command.executable)
         );

@@ -182,7 +182,6 @@ use gpui::{
 use session_creation::{CreationError, SessionCreation};
 use work_client::ClientError;
 use work_viewmodel::conversation::transcript_view::{ActivityItem, ToolView};
-use work_viewmodel::observability::metrics::{percent, tokens};
 
 use crate::data::{Node, Snapshot};
 use crate::icons::icon;

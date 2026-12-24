@@ -186,13 +186,18 @@ impl FileReference {
         };
         let windows = path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
             && (path.get(1..3) == Some(":/") || path.get(1..3) == Some(":\\"));
+        let unc = path.starts_with(r"\\");
         let path = if windows {
             path.replace('\\', "/")
+        } else if unc {
+            format!("//{}", path.trim_start_matches('\\').replace('\\', "/"))
         } else {
             path.strip_prefix("./").unwrap_or(path).to_owned()
         };
         let relative = if windows {
             &path[3..]
+        } else if unc {
+            path.trim_start_matches('/')
         } else {
             path.strip_prefix('/').unwrap_or(&path)
         };
@@ -884,6 +889,11 @@ mod tests {
                 .target(),
             "C:/repo/src/a.rs:7"
         );
+        assert_eq!(
+            FileReference::infer(r"C:\reports\final report.pdf").unwrap().target(),
+            "C:/reports/final report.pdf"
+        );
+        assert!(FileReference::infer(r"\\server\share\report.pdf").unwrap().absolute());
         for path in [
             "./../x",
             "//host/x",

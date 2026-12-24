@@ -85,3 +85,21 @@ Restore automatic detection before using executable variables. Launch from this 
 An earlier no-tools `ACP_OK` smoke run initialized Claude, Codex and OpenCode. Claude returned `ACP_OK` with `end_turn`. Codex and OpenCode exceeded 60 seconds for unknown reasons. Codex login passed and OpenCode had no saved provider credentials. See local `artifacts/acp-live-handshake.json` and `artifacts/acp-live-prompt.json`.
 
 Build [acp-fixture](../../tests/README.md) for Rust and desktop checks. Use [smoke-acp-agents.mjs](../../tools/review/smoke-acp-agents.mjs) with explicit `--prompt` for a model call. Check `SessionAccess`, `SessionConfiguration` and actual node responses. Historical browser evidence and isolated HTTP tests do not establish current WebView, Android or model behavior. [Interactions](codex-interactions.md) · [Historical review](../archive/codex-visual-review.md)
+
+
+## Custom ACP executables
+
+Any standard ACP executable can be added to the desktop settings file under `agentCliPaths`. Use a stable ID and an absolute executable path. The node advertises configured IDs and starts them with the ACP stdio transport. For example, the same mechanism can register `codebuddy`, `qoder` or `rush` when the vendor CLI exposes ACP.
+
+```json
+{
+  "agentCliPaths": {
+    "codebuddy": "C:\\Tools\\codebuddy-acp.exe",
+    "qoder": "/Users/me/bin/qoder-acp",
+    "rush": "/Users/me/bin/rush-acp"
+  },
+  "agentBackend": "codebuddy"
+}
+```
+
+Configured paths are checked as local executable files. An unavailable path stays visible with an unavailable status and cannot start a session.

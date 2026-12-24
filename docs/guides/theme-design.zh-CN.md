@@ -47,7 +47,7 @@
 
 | 字段 | 含义 / 单位 | 允许范围 |
 | --- | --- | --- |
-| `bodyFont` / `headingFont` / `codeFont` | 正文、标题、代码的字体栈 | `system`、`humanist`、`code`、`serif` |
+| `bodyFont` / `headingFont` / `codeFont` | 正文、标题、代码的字体栈 | 内置字体栈或逗号分隔的本机字体回退链 |
 | `scale` | 全局字号倍率 | 0.85–1.5 |
 | `bodySize` | 正文基础字号，px | 整数 12–22 |
 | `navSize` | 导航基础字号，px | 整数 11–20 |
@@ -60,7 +60,7 @@
 
 `scale` 与角色字号相乘。其他已有组件的小字号经 `--type-scale` 统一缩放；独立业务语义强调（例如 Markdown strong）不强行变成正文或标题字重。
 
-字体栈为宿主固定值：`system` 使用系统 UI 字体（`system-ui` / macOS `-apple-system`）；`humanist` 优先本机 Inter；`code` 优先 Cascadia Code / SFMono / Menlo / Consolas；`serif` 优先 Georgia / 本机中文衬线字体。各栈均包含 PingFang SC / 微软雅黑等本机中文字体，Windows、macOS、Linux 均无需下载字体。不能填写任意 font-family 字符串或字体 URL。
+字体栈为宿主固定值：`system` 使用系统 UI 字体（`system-ui` / macOS `-apple-system`）；`humanist` 优先本机 Inter；`code` 优先 Cascadia Code / SFMono / Menlo / Consolas；`serif` 优先 Georgia / 本机中文衬线字体。各栈均包含 PingFang SC / 微软雅黑等本机中文字体，Windows、macOS、Linux 均无需下载字体。可以填写本机字体名和逗号分隔的回退链。CSS URL、声明和控制字符会被拒绝，旧主题仍使用内置字体栈。
 
 ### geometry
 
