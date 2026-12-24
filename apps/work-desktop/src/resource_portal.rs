@@ -2657,6 +2657,9 @@ mod tests {
             });
             view
         });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("catalog-type-all").is_some());
+        assert!(cx.debug_bounds("catalog-type-plugins").is_some());
         for (phase, cancel) in [
             (Some(Progress::Downloading), true),
             (
