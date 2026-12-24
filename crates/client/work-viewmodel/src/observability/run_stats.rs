@@ -166,7 +166,12 @@ impl RunStatsTracker {
         }
         blocks
             .iter()
-            .filter(|block| matches!(block, MessageBlock::Text { .. } | MessageBlock::Thinking { .. }))
+            .filter(|block| {
+                matches!(
+                    block,
+                    MessageBlock::Text { .. } | MessageBlock::Thinking { .. }
+                )
+            })
             .map(|block| {
                 block_length(block)
                     .saturating_sub(self.block_lengths.get(block.id()).copied().unwrap_or(0))

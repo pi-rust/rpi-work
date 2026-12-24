@@ -65,14 +65,13 @@ impl FontFamily {
         }
     }
     pub fn stack(&self) -> String {
-        let value = match self {
+        match self {
             Self::System => "system-ui,-apple-system,\"Segoe UI\",\"PingFang SC\",\"Hiragino Sans GB\",\"Microsoft YaHei\",sans-serif".to_owned(),
             Self::Humanist => "\"Inter\",system-ui,-apple-system,\"Segoe UI\",\"PingFang SC\",\"Hiragino Sans GB\",\"Microsoft YaHei\",sans-serif".to_owned(),
             Self::Code => "\"Cascadia Code\",\"SFMono-Regular\",Menlo,Consolas,\"PingFang SC\",\"Microsoft YaHei\",monospace".to_owned(),
             Self::Serif => "Georgia,\"Noto Serif SC\",\"Songti SC\",SimSun,serif".to_owned(),
             Self::Custom(value) => value.clone(),
-        };
-        value
+        }
     }
 }
 
@@ -285,10 +284,14 @@ impl ThemeDesign {
             ("shadow", self.shadow.css().to_owned()),
             (
                 "density-factor",
-                if compact { ".86".to_owned() } else { "1".to_owned() },
+                if compact {
+                    ".86".to_owned()
+                } else {
+                    "1".to_owned()
+                },
             ),
         ] {
-            out.insert(key.into(), value.into());
+            out.insert(key.into(), value);
         }
         for (key, value) in [
             ("type-scale", t.scale),
