@@ -167,6 +167,7 @@ impl Shell {
             )
         };
         let selection = SelectableRegion::new(
+            format!("markdown/{key}"),
             self.palette,
             self.tr("在默认浏览器中打开", "Open in Default Browser"),
             |fragments| {
@@ -328,6 +329,7 @@ impl Shell {
                         .when(wrap, |text| text.flex_1().min_w_0())
                         .when(!wrap, |text| text.flex_none())
                         .child(SelectableRegion::new(
+                            format!("code/{id}"),
                             palette,
                             self.tr("在默认浏览器中打开", "Open in Default Browser"),
                             |fragments| {
@@ -347,16 +349,29 @@ impl Shell {
 }
 
 pub(super) fn selectable_plain(text: &str, palette: Palette) -> impl IntoElement {
-    SelectableRegion::new(palette, "Open in Default Browser", |fragments| {
-        SelectableCode {
-            text: text.to_owned().into(),
-            block: TextBlock::Plain,
-            highlights: Vec::new(),
-            fragments,
-            wrapped_numbers: None,
-        }
-        .into_any_element()
-    })
+    SelectableRegion::new(
+        format!("plain/{:x}", stable_text_key(text)),
+        palette,
+        "Open in Default Browser",
+        |fragments| {
+            SelectableCode {
+                text: text.to_owned().into(),
+                block: TextBlock::Plain,
+                highlights: Vec::new(),
+                fragments,
+                wrapped_numbers: None,
+            }
+            .into_any_element()
+        },
+    )
+}
+
+fn stable_text_key(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
 }
 
 #[derive(Clone, Copy)]

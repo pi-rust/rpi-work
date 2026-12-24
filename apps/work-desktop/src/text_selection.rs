@@ -242,10 +242,12 @@ impl Selection {
 pub(super) struct SelectableRegion {
     contents: AnyElement,
     fragments: SelectionFragments,
+    state_key: SharedString,
 }
 
 impl SelectableRegion {
     pub(super) fn new(
+        state_key: impl Into<SharedString>,
         palette: Palette,
         open_external_label: impl Into<SharedString>,
         contents: impl FnOnce(SelectionFragments) -> AnyElement,
@@ -260,19 +262,24 @@ impl SelectableRegion {
         Self {
             contents: contents(fragments.clone()),
             fragments,
+            state_key: state_key.into(),
         }
     }
 }
 
 impl RenderOnce for SelectableRegion {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state("text-selection", cx, |_, cx| Selection {
-            focus: cx.focus_handle(),
-            endpoints: None,
-            drag: None,
-            pending_link: None,
-            hovered_link: None,
-        });
+        let state = window.use_keyed_state(
+            SharedString::from(format!("text-selection/{}", self.state_key)),
+            cx,
+            |_, cx| Selection {
+                focus: cx.focus_handle(),
+                endpoints: None,
+                drag: None,
+                pending_link: None,
+                hovered_link: None,
+            },
+        );
         let focus = state.read(cx).focus.clone();
         let _ = self.fragments.state.set(state.clone());
         let key_state = state.clone();
@@ -756,9 +763,12 @@ mod tests {
                     .text_size(px(16.))
                     .line_height(px(24.))
                     .child(div().debug_selector(|| "test-link".into()).child(
-                        SelectableRegion::new(palette, "Open externally", |fragments| {
-                            Link(fragments).into_any_element()
-                        }),
+                        SelectableRegion::new(
+                            "test-link",
+                            palette,
+                            "Open externally",
+                            |fragments| Link(fragments).into_any_element(),
+                        ),
                     ))
             }
         }
