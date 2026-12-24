@@ -98,6 +98,7 @@ impl StateField {
                             "ttftMs": stats.ttft_ms,
                             "latencyMs": stats.latency_ms,
                             "outputTps": stats.output_tps,
+                            "outputTpsEstimated": stats.output_tps_estimated,
                             "rollingTpm": stats.rolling_tpm,
                             "outputTokens": stats.output_tokens,
                             "reasoningTokens": stats.reasoning_tokens,

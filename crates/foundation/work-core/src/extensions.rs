@@ -173,6 +173,8 @@ pub struct RuntimeFooterSnapshot {
     pub latency_ms: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_tps: Option<f64>,
+    #[serde(default)]
+    pub output_tps_estimated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rolling_tpm: Option<f64>,
     #[serde(default)]

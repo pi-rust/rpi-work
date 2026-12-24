@@ -13,6 +13,8 @@ use std::{
 use work_core::{MessageBlock, RunPhase, Usage};
 
 const ROLLING_WINDOW: Duration = Duration::from_secs(60);
+const LIVE_SPEED_WINDOW: Duration = Duration::from_secs(5);
+const ESTIMATED_CHARS_PER_TOKEN: f64 = 4.0;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunStatsSnapshot {
@@ -20,6 +22,7 @@ pub struct RunStatsSnapshot {
     pub ttft_ms: Option<f64>,
     pub latency_ms: Option<f64>,
     pub output_tps: Option<f64>,
+    pub output_tps_estimated: bool,
     pub rolling_tpm: Option<f64>,
     pub output_tokens: Option<f64>,
     pub reasoning_tokens: Option<f64>,
@@ -33,6 +36,7 @@ pub struct RunStatsTracker {
     last: RunStatsSnapshot,
     block_lengths: HashMap<String, usize>,
     completed: Vec<(Instant, u64)>,
+    live_samples: Vec<(Instant, f64)>,
 }
 
 impl RunStatsTracker {
@@ -58,8 +62,16 @@ impl RunStatsTracker {
             self.begin(observed_at, blocks);
         }
 
-        if active && self.started_at.is_some() && self.has_output_delta(event, blocks) {
-            self.first_output_at.get_or_insert(observed_at);
+        if active && self.started_at.is_some() {
+            let delta_chars = self.output_delta_chars(event, blocks);
+            if delta_chars > 0 {
+                self.first_output_at.get_or_insert(observed_at);
+                self.live_samples
+                    .push((observed_at, delta_chars as f64 / ESTIMATED_CHARS_PER_TOKEN));
+                self.prune_live(observed_at);
+                self.last.output_tps = self.live_output_tps(observed_at);
+                self.last.output_tps_estimated = self.last.output_tps.is_some();
+            }
         }
 
         if event == "message_end" {
@@ -78,6 +90,7 @@ impl RunStatsTracker {
 
         self.remember_blocks(blocks);
         self.prune(observed_at);
+        self.prune_live(observed_at);
         self.last.rolling_tpm = self.rolling_tpm();
         if active && self.started_at.is_some() {
             self.last.running = true;
@@ -105,6 +118,7 @@ impl RunStatsTracker {
         self.last.ttft_ms = None;
         self.last.latency_ms = None;
         self.last.output_tps = None;
+        self.last.output_tps_estimated = false;
         self.last.output_tokens = None;
         self.last.reasoning_tokens = None;
     }
@@ -131,13 +145,14 @@ impl RunStatsTracker {
             ttft_ms,
             latency_ms: Some(latency_ms),
             output_tps,
+            output_tps_estimated: false,
             rolling_tpm: self.rolling_tpm(),
             output_tokens,
             reasoning_tokens: usage.reasoning_tokens.map(|value| value as f64),
         };
     }
 
-    fn has_output_delta(&self, event: &str, blocks: &[MessageBlock]) -> bool {
+    fn output_delta_chars(&self, event: &str, blocks: &[MessageBlock]) -> usize {
         let relevant = matches!(
             event,
             "message_update"
@@ -146,11 +161,17 @@ impl RunStatsTracker {
                 | "tool_execution_update"
                 | "tool_execution_end"
         );
-        relevant
-            && blocks.iter().any(|block| {
-                let length = block_length(block);
-                length > 0 && length > self.block_lengths.get(block.id()).copied().unwrap_or(0)
+        if !relevant {
+            return 0;
+        }
+        blocks
+            .iter()
+            .filter(|block| matches!(block, MessageBlock::Text { .. } | MessageBlock::Thinking { .. }))
+            .map(|block| {
+                block_length(block)
+                    .saturating_sub(self.block_lengths.get(block.id()).copied().unwrap_or(0))
             })
+            .sum()
     }
 
     fn remember_blocks(&mut self, blocks: &[MessageBlock]) {
@@ -163,6 +184,22 @@ impl RunStatsTracker {
     fn prune(&mut self, now: Instant) {
         self.completed
             .retain(|(at, _)| now.saturating_duration_since(*at) <= ROLLING_WINDOW);
+    }
+
+    fn prune_live(&mut self, now: Instant) {
+        self.live_samples
+            .retain(|(at, _)| now.saturating_duration_since(*at) <= LIVE_SPEED_WINDOW);
+    }
+
+    fn live_output_tps(&self, now: Instant) -> Option<f64> {
+        let first = self.live_samples.first()?.0;
+        let tokens = self
+            .live_samples
+            .iter()
+            .map(|(_, tokens)| *tokens)
+            .sum::<f64>();
+        let elapsed = now.saturating_duration_since(first).as_secs_f64().max(1.0);
+        Some(tokens / elapsed)
     }
 
     fn rolling_tpm(&self) -> Option<f64> {
@@ -237,6 +274,7 @@ mod tests {
         assert_eq!(snapshot.ttft_ms, Some(200.0));
         assert_eq!(snapshot.latency_ms, Some(2000.0));
         assert_eq!(snapshot.output_tps, Some(10.0));
+        assert!(!snapshot.output_tps_estimated);
         assert_eq!(snapshot.rolling_tpm, Some(30.0));
         assert_eq!(snapshot.reasoning_tokens, Some(3.0));
         assert!(!snapshot.running);
@@ -261,9 +299,23 @@ mod tests {
         );
         tracker.observe(
             "s",
+            "message_update",
+            &RunPhase::Text,
+            start + Duration::from_secs(2),
+            &[MessageBlock::Thinking {
+                id: "m".into(),
+                text: "plan more".into(),
+            }],
+            None,
+        );
+        let live = tracker.snapshot();
+        assert!(live.output_tps.is_some());
+        assert!(live.output_tps_estimated);
+        tracker.observe(
+            "s",
             "message_end",
             &RunPhase::Text,
-            start + Duration::from_secs(1),
+            start + Duration::from_secs(3),
             &[],
             Some(&usage(10, 4, 4, 14)),
         );

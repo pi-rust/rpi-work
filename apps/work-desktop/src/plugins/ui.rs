@@ -530,9 +530,16 @@ impl Shell {
             UiMetric::OutputTokens => metrics.output.map(|value| tokens(Some(value))),
             UiMetric::ContextPercent => context.percent.map(|value| percent(Some(value))),
             UiMetric::TtftMs => run_stats.ttft_ms.map(|value| format!("{value:.0} ms")),
-            UiMetric::Tps => run_stats
-                .output_tps
-                .map(|value| format!("{value:.1} tok/s")),
+            UiMetric::Tps => run_stats.output_tps.map(|value| {
+                format!(
+                    "{}{value:.1} tok/s",
+                    if run_stats.output_tps_estimated {
+                        "≈"
+                    } else {
+                        ""
+                    }
+                )
+            }),
             UiMetric::Tpm => run_stats.rolling_tpm.map(|value| tokens(Some(value))),
             UiMetric::ReasoningTokens => {
                 run_stats.reasoning_tokens.map(|value| tokens(Some(value)))

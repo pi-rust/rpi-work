@@ -39,6 +39,7 @@ impl FooterContext {
             ttft_ms: self.run_stats.ttft_ms,
             latency_ms: self.run_stats.latency_ms,
             output_tps: self.run_stats.output_tps,
+            output_tps_estimated: self.run_stats.output_tps_estimated,
             rolling_tpm: self.run_stats.rolling_tpm,
             running: self.run_stats.running,
             reasoning_tokens: self.run_stats.reasoning_tokens,
