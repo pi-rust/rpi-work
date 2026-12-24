@@ -890,10 +890,16 @@ mod tests {
             "C:/repo/src/a.rs:7"
         );
         assert_eq!(
-            FileReference::infer(r"C:\reports\final report.pdf").unwrap().target(),
+            FileReference::infer(r"C:\reports\final report.pdf")
+                .unwrap()
+                .target(),
             "C:/reports/final report.pdf"
         );
-        assert!(FileReference::infer(r"\\server\share\report.pdf").unwrap().absolute());
+        assert!(
+            FileReference::infer(r"\\server\share\report.pdf")
+                .unwrap()
+                .absolute()
+        );
         for path in [
             "./../x",
             "//host/x",

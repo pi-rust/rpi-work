@@ -202,18 +202,23 @@ pub(super) fn backends() -> Vec<AgentBackendOption> {
         let configured = settings.agent_cli_paths.get(spec.id).map(String::as_str);
         describe(spec, resolve_command(spec, configured, path.as_deref()))
     }))
-    .chain(settings.agent_cli_paths.iter().filter_map(|(id, configured)| {
-        if managed_acp::backend(id).is_some() || id == "rpi" {
-            return None;
-        }
-        let available = executable(Path::new(configured));
-        Some(AgentBackendOption {
-            id: id.clone(),
-            name: id.clone(),
-            available,
-            reason: (!available).then(|| "Configured ACP executable is unavailable".into()),
-        })
-    }))
+    .chain(
+        settings
+            .agent_cli_paths
+            .iter()
+            .filter_map(|(id, configured)| {
+                if managed_acp::backend(id).is_some() || id == "rpi" {
+                    return None;
+                }
+                let available = executable(Path::new(configured));
+                Some(AgentBackendOption {
+                    id: id.clone(),
+                    name: id.clone(),
+                    available,
+                    reason: (!available).then(|| "Configured ACP executable is unavailable".into()),
+                })
+            }),
+    )
     .collect()
 }
 
@@ -242,12 +247,15 @@ pub(super) async fn start(
             .and_then(|settings| settings.agent_cli_paths.get(id).cloned())
             .filter(|path| executable(Path::new(path)))
             .ok_or_else(|| RuntimeError::Acp("Configured ACP executable is unavailable".into()))?;
-        (Command {
-            executable: PathBuf::from(path),
-            args: Vec::new(),
-            path: None,
-            managed: false,
-        }, None)
+        (
+            Command {
+                executable: PathBuf::from(path),
+                args: Vec::new(),
+                path: None,
+                managed: false,
+            },
+            None,
+        )
     };
     let env = shared.as_ref().map(setup::PiProfile::env);
     AcpClient::spawn_configured(

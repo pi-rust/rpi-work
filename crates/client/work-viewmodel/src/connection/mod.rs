@@ -931,7 +931,12 @@ mod tests {
         );
         assert_eq!(current.recent[0], "https://entry.test:13031");
         assert_eq!(current.recent.len(), 8);
-        assert!(current.recent.iter().any(|item| item == "https://old-a.test"));
+        assert!(
+            current
+                .recent
+                .iter()
+                .any(|item| item == "https://old-a.test")
+        );
     }
 
     #[test]
