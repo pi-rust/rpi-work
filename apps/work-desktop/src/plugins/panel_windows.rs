@@ -19,11 +19,12 @@ use windows::{
         Foundation::{E_FAIL, E_POINTER, HWND, RECT},
         System::Com::IStream,
         UI::{
+            Input::KeyboardAndMouse::{GetFocus, SetFocus},
             Shell::SHCreateMemStream,
             WindowsAndMessaging::{
-                CreateWindowExW, DestroyWindow, KillTimer, SW_HIDE, SWP_NOACTIVATE, SWP_NOZORDER,
-                SWP_SHOWWINDOW, SetTimer, SetWindowPos, ShowWindow, WS_CHILD, WS_CLIPCHILDREN,
-                WS_CLIPSIBLINGS, WS_EX_NOPARENTNOTIFY,
+                CreateWindowExW, DestroyWindow, IsChild, KillTimer, SW_HIDE, SWP_NOACTIVATE,
+                SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer, SetWindowPos, ShowWindow, WS_CHILD,
+                WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOPARENTNOTIFY,
             },
         },
     },
@@ -222,6 +223,14 @@ impl View {
         }
     }
 
+    pub(crate) fn has_native_focus(&self) -> bool {
+        self.0.has_native_focus()
+    }
+
+    pub(crate) fn focus_workbench(&self) {
+        self.0.focus_workbench();
+    }
+
     pub(crate) fn set_theme(&self, theme: &Value) {
         let Some(message) = encode("theme", theme) else {
             return;
@@ -380,12 +389,28 @@ impl Host {
         unsafe { panel.page.Navigate(&HSTRING::from(ENTRY)) }
     }
 
+    fn has_native_focus(&self) -> bool {
+        // SAFETY: Query only this STA's focus and the owned WebView2 subtree.
+        unsafe {
+            let focused = GetFocus();
+            focused == self.child || IsChild(self.child, focused).as_bool()
+        }
+    }
+
+    fn focus_workbench(&self) {
+        if self.has_native_focus() {
+            // SAFETY: The GPUI window owns the child for its entire lifetime.
+            let _ = unsafe { SetFocus(Some(HWND(self.parent.get() as *mut _))) };
+        }
+    }
+
     fn apply_bounds(&self) -> ComResult<()> {
         let panel = self.panel.borrow().clone();
         // SAFETY: The child and controller belong to this STA. Position the
         // child in parent coordinates and size the controller within the child.
         unsafe {
             let Some((x, y, width, height)) = self.bounds.get() else {
+                self.focus_workbench();
                 let _ = ShowWindow(self.child, SW_HIDE);
                 if let Some(panel) = panel {
                     panel.controller.SetIsVisible(false)?;
@@ -439,6 +464,7 @@ impl Host {
             return false;
         }
         self.stop_timer();
+        self.focus_workbench();
         self.html.borrow_mut().take();
         self.theme.borrow_mut().take();
         let panel = self.panel.borrow_mut().take();
@@ -458,6 +484,49 @@ impl Host {
 
     fn deliver(&self, message: String) -> bool {
         catch_unwind(AssertUnwindSafe(|| (self.on_call)(message))).is_ok()
+    }
+}
+
+// WebView2 exposes invariant lowerCamelCase names independently of menu locale.
+// Only built-in leaf commands can be offered, never a submenu or a custom item.
+fn edit_command(kind: COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND, name: &str) -> bool {
+    kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND
+        && matches!(
+            name,
+            "undo"
+                | "redo"
+                | "cut"
+                | "copy"
+                | "paste"
+                | "pasteAsPlainText"
+                | "pasteAndMatchStyle"
+                | "selectAll"
+        )
+}
+
+fn filter_edit_menu(args: &ICoreWebView2ContextMenuRequestedEventArgs) -> ComResult<()> {
+    // SAFETY: The event and its item collection are used synchronously on their STA.
+    // Keep the menu suppressed until every non-editing item has been removed.
+    unsafe {
+        let items = args.MenuItems()?;
+        let mut count = 0;
+        items.Count(&mut count)?;
+        let mut show = false;
+        for index in (0..count).rev() {
+            let item = items.GetValueAtIndex(index)?;
+            let mut kind = COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND::default();
+            item.Kind(&mut kind)?;
+            // Limit the COM name scan to known short command identifiers.
+            if read_wide(64, |out| item.Name(out))?.is_some_and(|name| edit_command(kind, &name)) {
+                show = true;
+            } else {
+                items.RemoveValueAtIndex(index)?;
+            }
+        }
+        if show {
+            args.SetHandled(false)?;
+        }
+        Ok(())
     }
 }
 
@@ -489,6 +558,8 @@ impl Panel {
             settings.SetIsStatusBarEnabled(false)?;
             settings.SetIsZoomControlEnabled(false)?;
             settings.SetIsWebMessageEnabled(true)?;
+            // WebView2 keeps native Ctrl+C/X/V/A/Z and redo available with browser
+            // accelerators disabled. Let the focused child process those keys once.
             settings
                 .cast::<ICoreWebView2Settings3>()?
                 .SetAreBrowserAcceleratorKeysEnabled(false)?;
@@ -507,6 +578,26 @@ impl Panel {
                 w!("Cache-Control: no-store"),
             )?;
             let mut token = 0;
+            let weak = Rc::downgrade(self);
+            self.page
+                .cast::<ICoreWebView2_11>()?
+                .add_ContextMenuRequested(
+                    &ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
+                        let args = args.ok_or(E_POINTER)?;
+                        args.SetHandled(true)?;
+                        if let Some(panel) = weak.upgrade()
+                            && panel.stage.get() == Stage::Ready
+                            && panel.host.upgrade().is_some_and(|host| {
+                                !host.stopped.get() && host.bounds.get().is_some()
+                            })
+                        {
+                            filter_edit_menu(&args)?;
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                )?;
+            settings.SetAreDefaultContextMenusEnabled(true)?;
             let weak = Rc::downgrade(self);
             self.page.add_WebResourceRequested(
                 &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
@@ -1001,4 +1092,36 @@ fn encode(kind: &str, payload: &Value) -> Option<String> {
     let mut bytes = BoundedJson(Vec::new());
     serde_json::to_writer(&mut bytes, &Envelope { kind, payload }).ok()?;
     String::from_utf8(bytes.0).ok()
+}
+
+#[test]
+fn panel_menu_exposes_only_native_editing_commands() {
+    let command = COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND;
+    for name in [
+        "cut",
+        "copy",
+        "paste",
+        "selectAll",
+        "undo",
+        "redo",
+        "pasteAsPlainText",
+    ] {
+        assert!(edit_command(command, name));
+        assert!(!edit_command(
+            COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU,
+            name
+        ));
+    }
+    for name in [
+        "copyImage",
+        "saveAs",
+        "print",
+        "inspect",
+        "openLinkInNewWindow",
+        "custom",
+        "extension",
+        "",
+    ] {
+        assert!(!edit_command(command, name));
+    }
 }

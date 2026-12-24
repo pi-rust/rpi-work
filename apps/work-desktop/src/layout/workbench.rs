@@ -286,7 +286,7 @@ impl Shell {
             )
             .relative()
             .capture_any_mouse_down(cx.listener(|shell, _, _, cx| {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "windows"))]
                 shell.focus_workbench_from_plugin_panel();
                 if std::mem::take(&mut shell.transcript.reading_keyboard_focus) {
                     cx.notify();
