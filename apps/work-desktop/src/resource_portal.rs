@@ -2165,9 +2165,10 @@ impl Shell {
                     })),
                 );
             }
+            let dismiss_label = self.tr("移除记录", "Dismiss");
             actions = actions.child(
-                self.button(("dismiss-download", index), self.tr("移除记录", "Dismiss"))
-                    .tab_index(0)
+                self.catalog_action_button(("dismiss-download", index), dismiss_label, "x", true)
+                    .debug_selector(|| format!("dismiss-download-{index}"))
                     .on_click(cx.listener(move |shell, _, _, cx| {
                         let results = &mut shell.resource_settings.portal_install.results;
                         if index < results.len() {
@@ -2204,7 +2205,7 @@ impl Shell {
                 self.tr("已下载，等待安装", "Downloaded, waiting to install")
             }
             Progress::Installing => self.tr("正在安装", "Installing"),
-            Progress::Cancelled => self.tr("正在取消", "Cancelling"),
+            Progress::Cancelled => self.tr("已取消", "Cancelled"),
         }
     }
 
@@ -2339,16 +2340,33 @@ impl Shell {
                     return;
                 };
                 match result {
-                    Ok(Ok(PortalDownloadCancel::Cancelled)) => {}
-                    Ok(Ok(PortalDownloadCancel::Installing)) => {
-                        if job.phase.is_some() {
-                            job.phase = Some(Progress::Installing);
-                        }
+                    Ok(Ok(PortalDownloadCancel::Cancelled)) => {
+                        // The node accepted cancellation. Show the terminal state
+                        // immediately while its install task finishes cleanup.
+                        job.phase = Some(Progress::Cancelled);
                         job.cancelling = false;
+                        job.cancel_message = None;
                     }
-                    _ => {
+                    Ok(Ok(PortalDownloadCancel::Installing)) => {
+                        job.phase = Some(Progress::Installing);
                         job.cancelling = false;
-                        job.cancel_message = Some("节点未确认取消，请稍后重试。".into());
+                        job.cancel_message = Some("下载已进入安装阶段，无法再取消。".into());
+                    }
+                    Ok(Ok(PortalDownloadCancel::Missing)) => {
+                        // The node already retired the download. Do not leave
+                        // the desktop button spinning against a missing job.
+                        job.phase = Some(Progress::Cancelled);
+                        job.cancelling = false;
+                        job.cancel_message =
+                            Some("下载任务已结束或失效，请刷新资源目录核对结果。".into());
+                    }
+                    Err(error) => {
+                        job.cancelling = false;
+                        job.cancel_message = Some(format!("取消请求失败：{error}。请刷新后重试。"));
+                    }
+                    Ok(Err(error)) => {
+                        job.cancelling = false;
+                        job.cancel_message = Some(format!("取消请求失败：{error}。请刷新后重试。"));
                     }
                 }
                 cx.notify();
