@@ -3,6 +3,8 @@
 //! Token counts remain owned by the native usage ledger. This tracker only
 //! derives timing, speed, and rolling throughput from observed lifecycle data.
 
+#![allow(clippy::cast_precision_loss)]
+
 use std::{
     collections::HashMap,
     time::{Duration, Instant},
