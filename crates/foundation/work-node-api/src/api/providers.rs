@@ -278,6 +278,7 @@ pub enum ProviderExtensionStatus {
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::ProviderAction;
     use serde_json::json;
