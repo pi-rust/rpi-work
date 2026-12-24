@@ -41,6 +41,7 @@ pub struct RunStatsTracker {
 }
 
 impl RunStatsTracker {
+    #[allow(clippy::too_many_arguments)]
     pub fn observe(
         &mut self,
         session_id: &str,
