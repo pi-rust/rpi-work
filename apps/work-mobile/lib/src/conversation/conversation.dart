@@ -4900,7 +4900,8 @@ class _ConversationScreenState extends State<ConversationScreen>
           compact: tight,
           hideThinking: minimal && !processOpen,
           replyFooter: replyFooter,
-          expandActivity: minimal ? processOpen : widget.expandToolDetails,
+          expandActivity: minimal ? false : widget.expandToolDetails,
+          collapseActivity: minimal,
           onQuoteInComposer: _submission.sending ? null : _quoteInComposer,
           onRestoreInComposer:
               _submission.sending || _submission._readingAttachments

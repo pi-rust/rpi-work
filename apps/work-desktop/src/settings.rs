@@ -463,7 +463,7 @@ impl Preferences {
     }
 
     pub(super) fn activity_size(&self) -> f32 {
-        self.font_size() - 1.0
+        self.font_size()
     }
 
     pub(super) fn line_height(&self) -> f32 {

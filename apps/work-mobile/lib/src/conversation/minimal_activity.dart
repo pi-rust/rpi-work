@@ -48,7 +48,7 @@ class _MinimalActivity extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final style = theme.textTheme.bodySmall?.copyWith(
+    final style = theme.textTheme.bodyMedium?.copyWith(
       color: theme.colorScheme.onSurfaceVariant,
     );
     final count = turn.calls;
@@ -147,7 +147,7 @@ class _TurnChanges extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: ExpansionTile(
         key: PageStorageKey(('turn-files', turn.key)),
-        initiallyExpanded: count <= 3,
+        initiallyExpanded: false,
         tilePadding: const EdgeInsets.symmetric(horizontal: 12),
         minTileHeight: 44,
         shape: const Border(),

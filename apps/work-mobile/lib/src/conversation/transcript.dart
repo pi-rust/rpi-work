@@ -1322,6 +1322,7 @@ class ChatMessageTile extends StatelessWidget {
     this.replyFooter,
     this.hideThinking = false,
     this.expandActivity = false,
+    this.collapseActivity = false,
     this.earlierTodoUpdates = const [],
     this.onToolExpansionChanged,
   });
@@ -1347,6 +1348,7 @@ class ChatMessageTile extends StatelessWidget {
   final Widget? replyFooter;
   final bool hideThinking;
   final bool expandActivity;
+  final bool collapseActivity;
   final List<ChatMessage> earlierTodoUpdates;
   final void Function(BuildContext, bool)? onToolExpansionChanged;
 
@@ -1403,6 +1405,7 @@ class ChatMessageTile extends StatelessWidget {
         ? _ThinkingSection(
             message: message,
             expanded: expandActivity,
+            initiallyCollapsed: collapseActivity,
             onExpansionChanged: onToolExpansionChanged,
           )
         : null;
@@ -1732,7 +1735,12 @@ class ChatMessageTile extends StatelessWidget {
       minLeadingWidth: 16,
       horizontalTitleGap: 8,
       child: ExpansionTile(
-        key: ValueKey((message._sessionId, message.id, expandActivity)),
+        key: ValueKey((
+          message._sessionId,
+          message.id,
+          expandActivity,
+          collapseActivity,
+        )),
         initiallyExpanded: expandActivity,
         onExpansionChanged: onToolExpansionChanged == null
             ? null
@@ -1761,9 +1769,11 @@ class ChatMessageTile extends StatelessWidget {
                     title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
+                    style:
+                        (collapseActivity
+                                ? theme.textTheme.bodyMedium
+                                : theme.textTheme.bodySmall)
+                            ?.copyWith(fontWeight: FontWeight.w600),
                   ),
                   if (summary != null)
                     Tooltip(

@@ -372,7 +372,14 @@ impl Shell {
                 );
             }
         }
+        // A newly selected live session can have no history yet. Keep its
+        // single progress line above the composer instead of pinning it to
+        // the top of an otherwise empty transcript.
+        let bottom_align_empty_live = !has_messages && page.show_live && self.minimal_run_active();
         let column = div()
+            .when(bottom_align_empty_live, |column| {
+                column.h_full().justify_end()
+            })
             .on_children_prepainted(move |bounds, window, cx| {
                 reading_layout(Gap::expand(&gaps, bounds), window, cx)
             })
@@ -504,10 +511,7 @@ impl Shell {
                             }
                         }) =>
                     {
-                        Some(reading.activity_measurement(
-                            self.preferences.expand_tool_activity
-                                || self.preferences.minimal_activity,
-                        ))
+                        Some(reading.activity_measurement(self.preferences.expand_tool_activity))
                     }
                     _ => None,
                 })

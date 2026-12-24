@@ -129,7 +129,7 @@ impl Shell {
         history: &[serde_json::Value],
         cx: &Context<Self>,
     ) -> AnyElement {
-        let expanded = self.preferences.expand_tool_activity || self.preferences.minimal_activity;
+        let expanded = self.preferences.expand_tool_activity;
         let mut group = div()
             .id(SharedString::from(key.to_owned()))
             .w_full()
@@ -169,6 +169,8 @@ impl Shell {
                 ActivityItem::Note { key, .. } => {
                     let key = if expanded {
                         format!("expanded/thinking/{key}")
+                    } else if self.preferences.minimal_activity {
+                        format!("minimal/thinking/{key}")
                     } else {
                         format!("activity/{key}")
                     };
@@ -186,13 +188,20 @@ impl Shell {
                         Some(self.tool_card(None, &format!("expanded/tool/{key}"), block, cx))
                     }))
                 }
-                ActivityItem::Tool { key, .. } => group.child(self.tool_activity_group(
-                    &format!("activity/{key}"),
-                    section,
-                    progress.filter(|_| running),
-                    elapsed,
-                    cx,
-                )),
+                ActivityItem::Tool { key, .. } => {
+                    let key = if self.preferences.minimal_activity {
+                        format!("minimal/activity/{key}")
+                    } else {
+                        format!("activity/{key}")
+                    };
+                    group.child(self.tool_activity_group(
+                        &key,
+                        section,
+                        progress.filter(|_| running),
+                        elapsed,
+                        cx,
+                    ))
+                }
             };
         }
         group.into_any_element()
@@ -211,7 +220,7 @@ impl Shell {
         let open = self.transcript.reading.is_open(
             self.session,
             key,
-            self.preferences.expand_tool_activity || self.preferences.minimal_activity,
+            self.preferences.expand_tool_activity,
         );
         div()
             .id(SharedString::from(key.to_owned()))
@@ -308,13 +317,14 @@ impl Shell {
             .context
             .as_deref()
             .map_or(&self.transcript.history, |page| &page.messages);
-        let open = self.transcript.reading.is_open(
-            self.session,
-            key,
-            tools.iter().any(|tool| {
+        let default_open = !self.preferences.minimal_activity
+            && tools.iter().any(|tool| {
                 tool_result::show_read_preview(tool) || tool_result::has_tool_images(tool, history)
-            }),
-        );
+            });
+        let open = self
+            .transcript
+            .reading
+            .is_open(self.session, key, default_open);
         div()
             .id(SharedString::from(key.to_owned()))
             .w_full()

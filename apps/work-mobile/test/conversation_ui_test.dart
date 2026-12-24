@@ -755,14 +755,16 @@ void main() {
       );
       final before = t.getTopLeft(header).dy;
       expect(header.hitTestable(), findsOneWidget);
-      for (final expanded in [true, false]) {
+      for (var iteration = 0; iteration < 2; iteration++) {
         await t.tap(header);
         await t.pumpAndSettle();
         expect(header.hitTestable(), findsOneWidget);
         expect(t.getTopLeft(header).dy, closeTo(before, 1));
         expect(
-          find.text('read').hitTestable(),
-          expanded ? findsWidgets : findsNothing,
+          find
+              .textContaining('long result 0', findRichText: true)
+              .hitTestable(),
+          findsNothing,
         );
       }
       expect(
@@ -887,14 +889,13 @@ void main() {
       expect(find.text('已用时 6 s'), findsOneWidget);
       final changes = find.text('已更改 1 个文件');
       expect(changes, findsOneWidget);
-      expect(find.text('+1 −1', findRichText: true), findsNWidgets(2));
+      expect(find.text('+1 −1', findRichText: true), findsOneWidget);
       expect(find.byTooltip('执行过程 · 1 次工具调用 · 有工具失败'), findsOneWidget);
       expect(find.text('· 1 次工具调用'), findsNWidgets(2));
-      await t.tap(changes);
-      await t.pumpAndSettle();
       expect(find.text('demo.dart'), findsNothing);
       await t.tap(changes);
       await t.pumpAndSettle();
+      expect(find.text('demo.dart'), findsOneWidget);
       await t.tap(find.text('demo.dart'));
       await t.pumpAndSettle();
       expect(
@@ -911,6 +912,7 @@ void main() {
       await t.pumpAndSettle();
       expect(visible(), contains('开始修改'));
       expect(find.text('思考过程'), findsOneWidget);
+      expect(find.text('正在复核', findRichText: true), findsNothing);
       expect(find.text('bash'), findsNothing);
       await t.ensureVisible(first);
       await t.pumpAndSettle();
@@ -943,6 +945,7 @@ void main() {
       await t.pump();
       await t.pump();
       expect(find.text('正在运行命令'), findsOneWidget);
+      expect(t.widget<Text>(find.text('正在运行命令')).style?.fontSize, 15);
       expect(find.text('· 1 次工具调用'), findsOneWidget);
       expect(
         find.descendant(

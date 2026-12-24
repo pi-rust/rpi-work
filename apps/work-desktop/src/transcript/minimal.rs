@@ -380,6 +380,57 @@ mod tests {
     use work_core::{MessageBlock, RunProjection, SettlementOutcome, ToolStatus};
 
     #[gpui::test]
+    fn empty_live_minimal_progress_stays_above_the_composer(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| Shell::new(Snapshot::fixture(), None, window.appearance(), cx));
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1200.), px(840.)));
+        let view = cx.update(|window, cx| {
+            crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active()
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell.preferences.minimal_activity = true;
+                let mut projection = RunProjection::new("dark");
+                projection.phase = RunPhase::Tool;
+                shell.apply_frame(
+                    shell.session.unwrap(),
+                    SessionFrame {
+                        session_id: "dark".into(),
+                        history: Arc::new(Vec::new()),
+                        message_page: Default::default(),
+                        projection,
+                        settlement: None,
+                        access: None,
+                        dialogs: vec![],
+                        pending_resume: false,
+                        event: "agent_start".into(),
+                        tool_call_id: None,
+                        thinking_boundary: None,
+                        compaction_active: None,
+                        observed_at: Instant::now(),
+                    },
+                    cx,
+                );
+            })
+        });
+        cx.run_until_parked();
+        let progress = cx.debug_bounds("live-process").unwrap();
+        let composer = cx.update(|_, cx| view.read(cx).test_composer_bounds());
+        assert!(progress.bottom() <= composer.top());
+        assert!(composer.top() - progress.bottom() < px(96.));
+    }
+
+    #[gpui::test]
     fn minimal_turn_keeps_answers_and_file_changes_and_collapses_live_details(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -502,8 +553,9 @@ mod tests {
         assert!(answer.bottom() <= scroll.bounds().bottom());
         cx.simulate_click(button, Default::default());
         cx.run_until_parked();
-        assert!(scroll.max_offset().height > collapsed + px(500.));
+        assert!(scroll.max_offset().height >= collapsed);
         assert_eq!(cx.debug_bounds("live-process").unwrap().center(), button);
+        assert!(cx.debug_bounds("tool-viewport").is_none());
         cx.simulate_click(button, Default::default());
         cx.run_until_parked();
         assert_eq!(scroll.max_offset().height, collapsed);
