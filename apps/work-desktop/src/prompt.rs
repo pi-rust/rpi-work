@@ -487,10 +487,7 @@ impl Draft {
                     // Older hosts may report identical settlements without an ID.
                     None => return gap,
                 }
-            } else if !request.saw_activity
-                && !compact_settled
-                && !(event == "agent_settled" && gap.is_some())
-            {
+            } else if !request.saw_activity && !compact_settled && event != "agent_settled" {
                 // A reconnect snapshot can contain the previous turn's settlement.
                 // Verify a settlement inside the new cursor range before unlocking.
                 return gap;
@@ -624,6 +621,18 @@ mod tests {
         draft.observe("connection_online", &run(COMPLETED), None);
         assert!(draft.pending().awaiting_reply);
         draft.observe("agent_start", &run(RunPhase::Accepted), None);
+        draft.observe("agent_settled", &run(COMPLETED), None);
+        assert!(!draft.pending().awaiting_reply);
+        assert!(draft.input.text.is_empty());
+    }
+
+    #[test]
+    fn explicit_settlement_finishes_without_a_prior_activity_frame() {
+        let mut draft = Draft::default();
+        draft.input.replace(None, "hello");
+        draft.begin(true, "prompt", None, None);
+        draft.accept();
+        assert!(draft.pending().awaiting_reply);
         draft.observe("agent_settled", &run(COMPLETED), None);
         assert!(!draft.pending().awaiting_reply);
         assert!(draft.input.text.is_empty());
