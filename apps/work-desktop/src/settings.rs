@@ -20,6 +20,8 @@ mod download_security;
 mod theme_files;
 #[path = "settings/desktop_tools.rs"]
 mod tool_controls;
+#[path = "settings/typography.rs"]
+mod typography;
 #[path = "settings/version_controls.rs"]
 mod version_controls;
 pub(super) use version_controls::network_fields;
@@ -1259,6 +1261,7 @@ pub(super) struct Panel {
     agent_install_guide: Option<&'static str>,
     agent_install: Option<(&'static str, agent_cli::InstallStatus)>,
     agent_cli_error: Option<String>,
+    typography: typography::Controls,
     setup: agent_cli::Setup,
     download_security: download_security::Controls,
     pub(super) update_network_form: Option<version_controls::NetworkForm>,
@@ -1356,6 +1359,7 @@ impl Panel {
             agent_install_guide: None,
             agent_install: None,
             agent_cli_error: None,
+            typography: Default::default(),
             setup: Default::default(),
             download_security: Default::default(),
             update_network_form: None,
@@ -4493,7 +4497,8 @@ impl Shell {
                     .flex_col()
                     .gap_2()
                     .child(self.theme_choices(cx))
-                    .child(self.theme_file_controls(cx)),
+                    .child(self.theme_file_controls(cx))
+                    .child(self.typography_controls(cx)),
             ),
             self.settings_heading(self.tr("对话头像", "Conversation Avatars"), true),
             self.settings_row(
@@ -4694,6 +4699,7 @@ impl Shell {
                                 .text_center(),
                         )
                         .on_click(cx.listener(move |shell, _, window, cx| {
+                            shell.settings.typography.close();
                             shell.preferences.theme.clone_from(&id);
                             shell.save_preferences(window, cx);
                         }))

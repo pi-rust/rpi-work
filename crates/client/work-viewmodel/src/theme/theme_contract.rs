@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, fmt::Write as _};
 
 #[path = "theme_design.rs"]
 mod design;
-pub use design::{ThemeDesign, ToolRendering};
+pub use design::{FontFamily, ThemeDesign, ToolRendering};
 
 const THEME_SCHEMA_VERSION: u64 = 1;
 pub const THEME_KIND: &str = "rpi-work-theme";

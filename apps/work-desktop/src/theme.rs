@@ -54,6 +54,14 @@ impl CustomThemes {
         Ok(())
     }
 
+    pub fn replace(&mut self, theme: Theme) -> Result<(), String> {
+        let Some(existing) = self.0.iter_mut().find(|item| item.id == theme.id) else {
+            return self.insert(theme);
+        };
+        *existing = theme;
+        Ok(())
+    }
+
     pub fn get(&self, id: &str) -> Option<&Theme> {
         self.iter().find(|theme| theme.id == id)
     }
