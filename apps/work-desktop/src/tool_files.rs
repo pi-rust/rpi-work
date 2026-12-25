@@ -180,7 +180,7 @@ impl Shell {
                 .focus(|style| style.bg(palette.hover))
                 .children(label.map(|label| {
                     self.text(label.to_owned(), 12.0, palette.info)
-                        .font_family(super::rich_text::CODE_FONT)
+                        .font(self.preferences.code_font())
                         .min_w_0()
                         .line_clamp(1)
                         .truncate()

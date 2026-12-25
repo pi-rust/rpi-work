@@ -729,7 +729,7 @@ impl Shell {
                 input
                     .h_full()
                     .tab_index(0)
-                    .font_family(super::rich_text::CODE_FONT)
+                    .font(self.preferences.code_font())
             })
             .px(px(4.0))
             .when(field == InputField::SettingsJson, |input| input.px_3())

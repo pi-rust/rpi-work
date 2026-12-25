@@ -29,14 +29,13 @@ pub(super) use version_controls::network_fields;
 use std::{io, path::PathBuf, time::Duration};
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Corner, Div, ElementId, Entity, FocusHandle,
-    FontWeight, KeyBinding, ScrollHandle, Task, Window, WindowAppearance, WindowControlArea, div,
-    img, point, prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, Corner, Div, ElementId, FocusHandle, FontWeight,
+    KeyBinding, ScrollHandle, Task, Window, WindowAppearance, WindowControlArea, div, img, point,
+    prelude::*, px,
 };
 use gpui_component::{
     IconName, Sizable,
     button::{Button, ButtonVariants},
-    input::InputState,
     menu::{DropdownMenu, PopupMenuItem},
 };
 use serde_json::{Value, json};
@@ -486,6 +485,36 @@ impl Preferences {
             |design| f32::from(design.typography.code_size) * design.typography.scale as f32,
         )
     }
+
+    pub(super) fn body_font(&self) -> gpui::Font {
+        theme::gpui_font(
+            &self
+                .theme_definition()
+                .effective_design()
+                .typography
+                .body_font,
+        )
+    }
+
+    pub(super) fn heading_font(&self) -> gpui::Font {
+        theme::gpui_font(
+            &self
+                .theme_definition()
+                .effective_design()
+                .typography
+                .heading_font,
+        )
+    }
+
+    pub(super) fn code_font(&self) -> gpui::Font {
+        theme::gpui_font(
+            &self
+                .theme_definition()
+                .effective_design()
+                .typography
+                .code_font,
+        )
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -845,6 +874,16 @@ settings_fields! {
         ),
         terms: "配色 色板 导入主题 导出主题 theme color import export",
         control: ("settings-preset", 0usize),
+    },
+    CustomFonts {
+        section: Appearance,
+        labels: ("自定义字体", "Custom Fonts"),
+        description: (
+            "设置正文、标题和代码的本机字体及中文字体回退链。",
+            "Set local fonts and CJK fallback chains for body, headings, and code.",
+        ),
+        terms: "字体 中文字体 字体回退 自定义字体 Inter Noto Sans SC font family typography",
+        control: "settings-custom-typography",
     },
     UserAvatar {
         section: Appearance,
@@ -1254,10 +1293,7 @@ pub(super) struct Panel {
     agent_backends: Result<Vec<AgentBackendOption>, String>,
     agent_backends_request: Option<Task<()>>,
     choosing_agent_cli: Option<&'static str>,
-    custom_acp_id: Option<Entity<InputState>>,
-    custom_acp_path: Option<Entity<InputState>>,
-    custom_acp_picking: bool,
-    custom_acp_error: Option<String>,
+    custom_acp: agent_cli::CustomAcp,
     agent_install_guide: Option<&'static str>,
     agent_install: Option<(&'static str, agent_cli::InstallStatus)>,
     agent_cli_error: Option<String>,
@@ -1352,10 +1388,7 @@ impl Panel {
             agent_backends: Ok(Vec::new()),
             agent_backends_request: None,
             choosing_agent_cli: None,
-            custom_acp_id: None,
-            custom_acp_path: None,
-            custom_acp_picking: false,
-            custom_acp_error: None,
+            custom_acp: Default::default(),
             agent_install_guide: None,
             agent_install: None,
             agent_cli_error: None,
@@ -1970,6 +2003,8 @@ impl Shell {
         self.reset_collaboration_modal();
         self.stop_nearby_discovery();
         self.reset_rpi_host_modal();
+        self.settings.custom_acp.close();
+        self.settings.typography.close();
         if !self.close_resource_catalog() {
             self.reset_resource_catalog();
         }
@@ -2567,6 +2602,8 @@ impl Shell {
             self.provider_settings
                 .modal_focus
                 .as_ref()
+                .or_else(|| self.settings.custom_acp.modal_focus())
+                .or_else(|| self.settings.typography.modal_focus())
                 .or_else(|| self.settings_node_connection_focus())
                 .or_else(|| self.collaboration_modal_focus())
                 .or_else(|| self.rpi_host_modal_focus())
@@ -2633,7 +2670,9 @@ impl Shell {
                     // Keep provider search independent of the settings navigation search.
                 } else if self.provider_settings.editing() {
                     self.cancel_provider_edit(window, cx);
-                } else if self.close_settings_node_connection(window, cx)
+                } else if self.close_custom_acp_modal(window, cx)
+                    || self.close_typography_modal(window, cx)
+                    || self.close_settings_node_connection(window, cx)
                     || self.close_collaboration_modal(window, cx)
                     || self.close_rpi_host_modal(window, cx)
                     || (!self
@@ -3277,6 +3316,8 @@ impl Shell {
             .children(self.settings_node_connection_modal((width, height), cx))
             .children(self.collaboration_modal((width, height), window, cx))
             .children(self.rpi_host_modal((width, height), cx))
+            .children(self.custom_acp_modal((width, height), cx))
+            .children(self.typography_modal((width, height), cx))
             .into_any_element()
     }
 
@@ -4497,8 +4538,7 @@ impl Shell {
                     .flex_col()
                     .gap_2()
                     .child(self.theme_choices(cx))
-                    .child(self.theme_file_controls(cx))
-                    .child(self.typography_controls(cx)),
+                    .child(self.theme_file_controls(cx)),
             ),
             self.settings_heading(self.tr("对话头像", "Conversation Avatars"), true),
             self.settings_row(
@@ -4551,6 +4591,7 @@ impl Shell {
             self.settings_row(Field::GitCommitModel, self.git_model_controls(cx)),
             self.settings_heading(self.tr("字体与阅读", "Typography and Reading"), true),
         ]);
+        rows.push(self.settings_row(Field::CustomFonts, self.typography_controls(cx)));
         rows.extend(
             [
                 (

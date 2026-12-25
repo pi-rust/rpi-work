@@ -4,7 +4,7 @@
 mod detail;
 
 use super::{
-    Shell, desktop_plugins::Input as PluginInput, rich_text, tool_activity::tool_glyph, tool_files,
+    Shell, desktop_plugins::Input as PluginInput, tool_activity::tool_glyph, tool_files,
     tool_progress, tool_result, tool_timing,
 };
 use crate::icons::icon;
@@ -264,7 +264,7 @@ impl Shell {
         let label = self.navigation_tooltip(
             self.text(title, size, palette.text)
                 .id("tool-name")
-                .font_family(rich_text::CODE_FONT)
+                .font(self.preferences.code_font())
                 .line_clamp(1)
                 .truncate(),
             name.to_owned(),
@@ -304,7 +304,7 @@ impl Shell {
                             .id("tool-target")
                             .flex_1()
                             .min_w_0()
-                            .font_family(rich_text::CODE_FONT)
+                            .font(self.preferences.code_font())
                             .line_clamp(1)
                             .truncate(),
                         tooltip,
@@ -371,7 +371,7 @@ impl Shell {
                 )
             })
             .when_some(elapsed, |row, elapsed| {
-                row.child(elapsed.font_family(rich_text::CODE_FONT).flex_none())
+                row.child(elapsed.font(self.preferences.code_font()).flex_none())
             })
             .when(expandable, |row| {
                 row.child(

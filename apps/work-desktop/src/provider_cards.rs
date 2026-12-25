@@ -1140,7 +1140,7 @@ impl Shell {
             .child(self.text(protocol, 13.0, palette.text))
             .child(
                 self.text(definition.base_url.clone(), 12.0, palette.muted)
-                    .font_family(crate::shell::rich_text::CODE_FONT)
+                    .font(self.preferences.code_font())
                     .truncate(),
             )
     }

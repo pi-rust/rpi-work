@@ -27,12 +27,12 @@ use crate::{icons::icon, theme::Palette};
 #[path = "mermaid.rs"]
 mod mermaid;
 
-#[cfg(target_os = "macos")]
-pub(super) const CODE_FONT: &str = "Menlo";
-#[cfg(target_os = "windows")]
-pub(super) const CODE_FONT: &str = "Consolas";
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub(super) const CODE_FONT: &str = "DejaVu Sans Mono";
+#[cfg(all(test, target_os = "macos"))]
+const CODE_FONT: &str = "Menlo";
+#[cfg(all(test, target_os = "windows"))]
+const CODE_FONT: &str = "Consolas";
+#[cfg(all(test, not(any(target_os = "macos", target_os = "windows"))))]
+const CODE_FONT: &str = "DejaVu Sans Mono";
 
 enum MarkdownStyle {
     Answer,
@@ -167,6 +167,8 @@ impl Shell {
                 if self.preferences.compact { 10.0 } else { 15.0 },
             )
         };
+        let heading_font = self.preferences.heading_font();
+        let code_font = self.preferences.code_font();
         let selection = SelectableRegion::new(
             format!("markdown/{key}"),
             self.palette,
@@ -192,6 +194,8 @@ impl Shell {
                         .then_some(self.preferences.locale),
                     answer,
                     code_index: &index,
+                    heading_font: heading_font.clone(),
+                    code_font: code_font.clone(),
                 };
                 render
                     .blocks(&view.nodes, render.spacing)
@@ -208,6 +212,7 @@ impl Shell {
                 | MarkdownStyle::Preview => self.palette.text,
                 MarkdownStyle::Progress | MarkdownStyle::Reasoning => self.palette.muted,
             })
+            .font(self.preferences.body_font())
             .text_size(px(font_size))
             .line_height(px(line_height))
             .child(selection)
@@ -313,7 +318,7 @@ impl Shell {
                 .rounded(px(4.0))
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .font_family(CODE_FONT)
+                .font(self.preferences.code_font())
                 .text_color(palette.text)
                 .text_size(px(self.preferences.code_size()))
                 .line_height(px(self.preferences.code_size() * 1.5))
@@ -493,6 +498,8 @@ struct Markdown<'a> {
     fragments: SelectionFragments,
     answer: Option<Answer<'a>>,
     code_index: &'a std::cell::Cell<usize>,
+    heading_font: gpui::Font,
+    code_font: gpui::Font,
 }
 
 impl Markdown<'_> {
@@ -627,6 +634,7 @@ impl Markdown<'_> {
                     _ => self.font_size,
                 };
                 div()
+                    .font(self.heading_font.clone())
                     .text_size(px(size))
                     .line_height(px(size * 1.36))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -848,7 +856,7 @@ impl Markdown<'_> {
                 .border_color(gpui::transparent_black())
                 .px(px(12.0))
                 .py(px(10.0))
-                .font_family(CODE_FONT)
+                .font(self.code_font.clone())
                 .text_size(px(code_font_size))
                 .line_height(px(code_font_size * 1.65))
                 .when(self.wrap_code, |row| row.whitespace_normal())
@@ -948,6 +956,7 @@ impl Markdown<'_> {
         SelectableInline {
             inline,
             fragments: self.fragments.clone(),
+            code_font: self.code_font.clone(),
         }
     }
 }
@@ -1080,11 +1089,12 @@ fn block_gap(nodes: &[Node], index: usize, gap: f32) -> f32 {
 struct SelectableInline {
     inline: Inline,
     fragments: SelectionFragments,
+    code_font: gpui::Font,
 }
 
 impl RenderOnce for SelectableInline {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let runs = self.inline.text_runs(&window.text_style());
+        let runs = self.inline.text_runs(&window.text_style(), &self.code_font);
         let source = SharedString::from(self.inline.text);
         self.fragments.render_text(
             window,
@@ -1656,7 +1666,7 @@ impl Inline {
         }
     }
 
-    fn text_runs(&self, base: &TextStyle) -> Vec<TextRun> {
+    fn text_runs(&self, base: &TextStyle, code_font: &gpui::Font) -> Vec<TextRun> {
         let mut runs = Vec::new();
         let mut end = 0;
         for (range, style) in &self.highlights {
@@ -1665,7 +1675,11 @@ impl Inline {
             }
             let mut run = base.clone().highlight(style.highlight).to_run(range.len());
             if style.code {
-                run.font.family = CODE_FONT.into();
+                let weight = run.font.weight;
+                let font_style = run.font.style;
+                run.font = code_font.clone();
+                run.font.weight = weight;
+                run.font.style = font_style;
                 run.font.features = Default::default();
             }
             runs.push(run);
@@ -2272,7 +2286,7 @@ mod tests {
                 && style.highlight.font_weight == Some(FontWeight::SEMIBOLD)
         }));
         let base = TextStyle::default();
-        let runs = inline.text_runs(&base);
+        let runs = inline.text_runs(&base, &gpui::font(CODE_FONT));
         assert_eq!(
             runs.iter().map(|run| run.len).sum::<usize>(),
             inline.text.len()

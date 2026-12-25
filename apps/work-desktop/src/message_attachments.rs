@@ -1134,6 +1134,7 @@ struct BlockCard {
     project: Option<Arc<Path>>,
     inline_text: bool,
     wrap_code: bool,
+    code_font: gpui::Font,
     tiled: bool,
     max_width: f32,
     fallback_name: Option<SharedString>,
@@ -1475,7 +1476,7 @@ impl BlockCard {
                         .bg(palette.subtle)
                         .px_2()
                         .py_1()
-                        .font_family(super::rich_text::CODE_FONT)
+                        .font(self.code_font.clone())
                         .text_size(px(12.0))
                         .text_color(palette.text)
                         .when(self.wrap_code, |view| view.whitespace_normal())
@@ -1966,6 +1967,7 @@ impl Shell {
                                 project: project.clone(),
                                 inline_text,
                                 wrap_code: self.preferences.wrap_code,
+                                code_font: self.preferences.code_font(),
                                 tiled,
                                 max_width,
                                 fallback_name: fallback_name.clone(),

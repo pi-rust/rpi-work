@@ -275,8 +275,10 @@ impl Shell {
         let inspector_visible = geometry.inspector != Inspector::Closed;
         let palette = self.palette;
         let welcome = self.conversation_is_empty();
+        let body_font = self.preferences.body_font();
         let workbench = div()
             .id("workbench")
+            .font(body_font)
             .when(self.transcript.search.open, |body| {
                 body.track_focus(&self.transcript.search.workbench_scope)
             })

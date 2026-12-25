@@ -41,7 +41,7 @@ impl Render for TurnClock {
             shell
                 .text(text, 12., shell.palette.muted)
                 .whitespace_nowrap()
-                .font_family(super::rich_text::CODE_FONT)
+                .font(shell.preferences.code_font())
                 .into_any_element()
         } else {
             let (elapsed, detail) = shell.turn_duration_metric().unwrap_or_else(|| {
@@ -57,7 +57,7 @@ impl Render for TurnClock {
                 // (59.9 s or 999:59) so a tick never moves the transcript.
                 .min_w(px(60.))
                 .whitespace_nowrap()
-                .font_family(super::rich_text::CODE_FONT)
+                .font(shell.preferences.code_font())
                 .into_any_element()
         };
         if let Some(running) = running.filter(|_| crate::background::can_animate(window)) {

@@ -355,7 +355,7 @@ impl Shell {
             .flex()
             .flex_none()
             .gap_2()
-            .font_family(super::rich_text::CODE_FONT)
+            .font(self.preferences.code_font())
             .child(self.text(format!("+{}", counts.added), 12.0, self.palette.success))
             .child(self.text(format!("−{}", counts.removed), 12.0, self.palette.danger))
     }
