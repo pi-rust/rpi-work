@@ -130,7 +130,7 @@ For a visible password field, supply `text` only with explicit user authorizatio
 
 ### 网页截图和视口
 
-打开网页后，调用 `browser.screenshot` 获取当前可见网页的 JPEG 图片及宽高。在支持图片输入的模型中，可根据截图选择位置，用 `{"action":"browser.click","arguments":{"x":120,"y":80}}` 点击。原点位于截图左上角，工具栏不计入坐标。使用 `{"action":"browser.scroll","arguments":{"dy":480}}` 向下滚动，再次截图可看到新的位置。点击适用于普通网页元素，嵌套框架、系统对话框和要求真实用户手势的操作需手动处理。
+打开网页后，调用 `browser.screenshot` 获取图片及像素宽高，默认返回 JPEG。可选参数：`scale` 为 1–4 或 `width` 为 1–4096 像素（二选一），`format` 为 `jpeg` 或 `png`，`quality` 为 1–100（仅 JPEG），`full_page: true` 按当前宽度截取整页高度。输出最多 16 百万像素且不超过 4 MiB，超出时请降低倍率或宽度。在支持图片输入的模型中，可根据最近一次可见网页截图选择位置，用 `{"action":"browser.click","arguments":{"x":120,"y":80}}` 点击；缩放后的截图坐标同样适用。原点位于截图左上角，工具栏不计入坐标。使用 `{"action":"browser.scroll","arguments":{"dy":480}}` 向下滚动，再次截图可看到新的位置。点击适用于普通网页元素，嵌套框架、系统对话框和要求真实用户手势的操作需手动处理。
 
 `browser.viewport` 接受 `mode: "fit"`（填满右栏）或 `"mobile"`（最多 390 像素）。`browser.open_external` 用系统默认浏览器打开当前地址。macOS 支持用 `browser.annotate` 的 `enabled` 开关元素批注，用户点选后位置进入会话草稿。截图、点击、滚动和开始批注需要先选中标签并显示网页。Wayland 会话使用默认浏览器打开链接。
 

@@ -37,7 +37,7 @@ mod download;
 mod interaction;
 #[path = "browser_upload.rs"]
 mod upload;
-pub(super) use interaction::{Interaction, Pending};
+pub(super) use interaction::{Interaction, Pending, ScreenshotOptions};
 
 const CONSOLE_SCRIPT: &str = include_str!("browser_console.js");
 const READ_CONSOLE: &str = "window.__workrpiReadConsoleErrors?.() ?? null";
@@ -1433,7 +1433,15 @@ mod mac {
         fn work_browser_annotation(view: *mut c_void, enabled: bool, scope: u64) -> bool;
         fn work_browser_open_external(view: *mut c_void) -> bool;
         fn work_browser_page_size(view: *mut c_void, width: *mut u32, height: *mut u32) -> bool;
-        fn work_browser_snapshot(view: *mut c_void, context: *mut c_void, done: Completion);
+        fn work_browser_snapshot(
+            view: *mut c_void,
+            scale: f64,
+            full_page: bool,
+            max_pixels: u64,
+            max_dimension: u32,
+            context: *mut c_void,
+            done: Completion,
+        );
         fn work_browser_gesture(
             view: *mut c_void,
             script: *const c_char,
@@ -1501,6 +1509,7 @@ mod mac {
         profile: Profile,
         _sender: Box<Sender<Option<Selection>>>,
         _store: crate::file_lock::FileLock,
+        screenshot_scale: std::cell::Cell<f64>,
     }
 
     impl Surface {
@@ -1529,6 +1538,7 @@ mod mac {
                 profile,
                 _sender: sender,
                 _store: store,
+                screenshot_scale: std::cell::Cell::new(1.0),
             })))
         }
 
@@ -1644,10 +1654,26 @@ mod mac {
             Ok(())
         }
 
-        pub(super) fn screenshot(&self, tx: super::interaction::Sender) -> Result<(), String> {
+        pub(super) fn screenshot_scale(&self) -> f64 {
+            self.0.screenshot_scale.get()
+        }
+
+        pub(super) fn screenshot(
+            &self,
+            scale: f64,
+            full_page: bool,
+            max_pixels: u64,
+            max_dimension: u32,
+            tx: super::interaction::Sender,
+        ) -> Result<(), String> {
+            self.0.screenshot_scale.set(scale);
             unsafe {
                 work_browser_snapshot(
                     self.0.native.as_ptr(),
+                    scale,
+                    full_page,
+                    max_pixels,
+                    max_dimension,
                     Box::into_raw(Box::new(tx)).cast(),
                     completed,
                 )

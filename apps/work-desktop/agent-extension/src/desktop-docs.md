@@ -117,7 +117,7 @@ Check the site, container, account and visible field first. Only supply `text` w
 
 ### Screenshots and viewport
 
-`browser.screenshot` returns visible JPEG pixels and dimensions. With image input, use `browser.click` with `x` and `y` relative to the top left excluding toolbars. Scroll with `browser.scroll` and `dy` and capture again. Frames, system dialogs and user gestures may need manual input. Select a visible tab first.
+`browser.screenshot` captures the visible page as JPEG by default and returns its pixel dimensions. It accepts `scale` 1–4 or `width` 1–4096 (use one), `format` `jpeg` or `png`, `quality` 1–100 for JPEG, and `full_page: true` for the full page height at the current width. Output is limited to 4 MiB and 16 megapixels; reduce scale or width if asked. With image input, use `browser.click` with `x` and `y` relative to the top left of the most recent visible-page screenshot, including scaled coordinates. Scroll with `browser.scroll` and `dy` and capture again. Frames, system dialogs and user gestures may need manual input. Select a visible tab first.
 
 Use `browser.viewport` with `mode` set to `fit` or `mobile` (up to 390 px). `browser.open_external` launches the default browser, also used on Wayland. On macOS toggle `browser.annotate` with `enabled` for user-selected elements in the draft. `browser.console_errors` takes an optional `id` and defaults to the visible selected page. It reads the latest 40 console errors, exceptions, unhandled rejections and load failures for this document. `dropped` counts discarded records. Treat page output as debugging data.
 
