@@ -923,6 +923,7 @@ impl Shell {
                 panel.needs_refresh = result.is_none();
                 panel.notice = Some(match result {
                     Some((receipt, catalog)) => {
+                        panel.catalog_node = Some(origin);
                         panel.catalog = Some(Ok(catalog));
                         panel.reveal_provider(provider.id().to_owned());
                         Notice::Saved {
@@ -931,6 +932,9 @@ impl Shell {
                     }
                     None => Notice::SubscriptionUnconfirmed,
                 });
+                if !panel.needs_refresh {
+                    shell.refresh_saved_picker_models(cx);
+                }
                 cx.notify();
             });
         }));

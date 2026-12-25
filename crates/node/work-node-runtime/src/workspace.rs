@@ -1724,6 +1724,12 @@ impl LocalWorkspace {
         if command_allowlist::is_slash_invocation(&command.kind) {
             slash::validate_invocation(&command.kind, &payload)?;
         }
+        // Provider I/O takes its own lifecycle lease. Do it before command admission.
+        let stale_host = if remember_default && command.kind == "set_model" {
+            self.stale_model_host(session_id, &command).await
+        } else {
+            None
+        };
         let lease = self.inner.lifecycle.read().await;
         let service = self.session_service(session_id)?;
         let _read = if command_allowlist::is_native_read(&command.kind) {
@@ -1731,7 +1737,9 @@ impl LocalWorkspace {
         } else {
             None
         };
-        let (_, host, selection) = self.open_native_session(&service, session_id).await?;
+        let (_, host, selection) = self
+            .open_native_session_for_model(&service, session_id, stale_host)
+            .await?;
         selection.check_run(&command.kind)?;
         let selection = session_selection::changes_selection(&command.kind).then_some(selection);
         if !host.supports_command(&command.kind) {

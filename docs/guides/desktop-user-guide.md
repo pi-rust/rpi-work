@@ -34,7 +34,7 @@ In **Settings → Models**, check the node first. Search by provider, model ID o
 1. Open **Settings → Models → Add Provider**. In **Basic mode**, enter a preset provider's key or choose **Sign In to Subscription**. If prompted, select **Install rpi-provider**. Choose **Open Authorization Page**, authorize in the browser, paste the callback URL or code and click **Finish Sign-In**.
 2. In **Advanced mode**, choose **Add custom provider**. Enter its ID, URL, protocol and credentials. Select **Fetch Models**, check the models and click **Add to Draft**, or enter them manually. Each provider supports up to 128 custom models.
 3. Edit a model to check input types, reasoning and token limits. **Test connection and model** sends a short request that may incur charges. Select **Done Editing Model** or **Finish batch** to return to the form.
-4. **Save Changes** and **Save Only** write the configuration. **Save and switch this session** also requests a switch after verification and updates the node default. For reasoning alone, apply the change to the session. If a saved model is missing, choose **Reload Idle Hosts** after the task finishes.
+4. **Save Changes** and **Save Only** write the configuration. **Save and switch this session** also requests a switch after verification and updates the node default. For reasoning alone, apply the change to the session. The RPI composer lists both saved and loaded models. Selecting a new model reloads only the target session if it needs the new catalog and is idle. ACP sessions use their own agent’s model list.
 
 On the RPI welcome screen, selections stay with the new draft for this node and project. Browsing creates no session. Sending the first message creates one and verifies the model, then the reasoning level. If verification fails, keep the draft and use **Verify New Conversation** before retrying.
 
@@ -148,7 +148,7 @@ Open **Settings → General → Background Mode** in the local workbench on macO
 | --- | --- |
 | Check versions | Settings → About lists app and local host updates separately. New sessions use an updated host immediately. Restart idle sessions to migrate them. |
 | Slow downloads | In download network settings, choose `gh-proxy.org` (default), `gh-proxy.com`, direct or a custom HTTPS accelerator. You can also set a proxy. The target node downloads resources. |
-| Session still uses the old model | After saving, wait for idle and switch from the provider card. Reload idle hosts if necessary. |
+| Session still uses the old model | Select the saved model in the RPI composer. The switch waits for the current run to finish. On older nodes, use **Reload Idle Hosts** if needed. |
 | Resource installed but missing | Verify node, project scope and the session's resource selection. |
 | Unsupported `rpi-node` after launching v0.1.39 from Finder | Quit and launch the bundle's `Contents/MacOS/work-gpui` from your home directory in Terminal. Refresh Collaboration. Check the host path and version in About if it persists. |
 | Missing Chinese glyphs on Linux | Install a CJK font such as `fonts-noto-cjk` on Debian or Ubuntu and restart. |

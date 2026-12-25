@@ -80,12 +80,63 @@ fn native_writer_locked(reply: &ServiceReply) -> bool {
 }
 
 impl LocalWorkspace {
+    // Only refresh for a model the node can independently resolve. Do not hold
+    // selection or lifecycle locks during discovery, or retire a replacement host.
+    pub(super) async fn stale_model_host(
+        &self,
+        session: &str,
+        command: &ApiCommand,
+    ) -> Option<Weak<HostSession>> {
+        let provider = command.payload.get("provider")?.as_str()?;
+        let id = command.payload.get("modelId")?.as_str()?;
+        let host = {
+            let _lease = self.inner.lifecycle.read().await;
+            self.session_service(session)
+                .ok()?
+                .live_session(session)
+                .await?
+        };
+        if !host.supports_command("set_model") || !host.supports_command("get_available_models") {
+            return None;
+        }
+        let live = host.available_models().await.ok()?;
+        if live
+            .as_array()?
+            .iter()
+            .any(|m| m["provider"] == provider && m["id"] == id)
+        {
+            return None;
+        }
+        let saved = self.provider_catalog().await.ok()?;
+        let entry = saved.providers.iter().find(|p| p.id == provider)?;
+        let defined = entry
+            .definition
+            .as_ref()
+            .is_some_and(|d| d.models.iter().any(|m| m.id == id));
+        let discovered = saved
+            .available_models
+            .iter()
+            .any(|m| m.provider == provider && m.id == id);
+        (defined || discovered).then(|| Arc::downgrade(&host))
+    }
+
     pub(super) async fn open_native_session(
         &self,
         service: &Service,
         id: &str,
     ) -> Result<(SessionSummary, Arc<HostSession>, SelectionGuard), WorkspaceError> {
-        let (summary, host, mut selection) = self.open_native_host(service, id).await?;
+        self.open_native_session_for_model(service, id, None).await
+    }
+
+    pub(super) async fn open_native_session_for_model(
+        &self,
+        service: &Service,
+        id: &str,
+        stale_host: Option<Weak<HostSession>>,
+    ) -> Result<(SessionSummary, Arc<HostSession>, SelectionGuard), WorkspaceError> {
+        let (summary, host, mut selection) = self
+            .admit_native_host(service, id, false, None, stale_host)
+            .await?;
         selection.restore(&host, &selection_path(service, id)).await;
         Ok((summary, host, selection))
     }
@@ -95,7 +146,7 @@ impl LocalWorkspace {
         service: &Service,
         id: &str,
     ) -> Result<(SessionSummary, Arc<HostSession>, SelectionGuard), WorkspaceError> {
-        self.admit_native_host(service, id, false, None).await
+        self.admit_native_host(service, id, false, None, None).await
     }
 
     pub(super) async fn release_native_session(
@@ -116,8 +167,9 @@ impl LocalWorkspace {
         id: &str,
         project: Option<String>,
     ) -> Result<SessionSummary, WorkspaceError> {
-        let (summary, host, mut selection) =
-            self.admit_native_host(service, id, true, project).await?;
+        let (summary, host, mut selection) = self
+            .admit_native_host(service, id, true, project, None)
+            .await?;
         selection.restore(&host, &selection_path(service, id)).await;
         Ok(summary)
     }
@@ -128,6 +180,7 @@ impl LocalWorkspace {
         id: &str,
         explicit: bool,
         project: Option<String>,
+        stale_host: Option<Weak<HostSession>>,
     ) -> Result<(SessionSummary, Arc<HostSession>, SelectionGuard), WorkspaceError> {
         let mut selection = self.inner.session_selections.lock(id).await?;
         if selection.released && !explicit {
@@ -154,6 +207,14 @@ impl LocalWorkspace {
         // A cancelled caller must not drop the session lock while core's retained
         // open task is still able to publish a replacement host.
         tokio::spawn(async move {
+            // Native hosts load their catalog at startup. Keep the selection lock
+            // through the idle check and reopen, before dispatching set_model once.
+            if let Some(expected) = stale_host
+                && let Some(host) = service.live_session(&id).await
+                && expected.ptr_eq(&Arc::downgrade(&host))
+            {
+                let _: Value = decode(service::close_idle_session(&service, id.clone()).await)?;
+            }
             let summary = decode(match project {
                 Some(project) => {
                     service::open_saved_session(&service, id.clone(), Some(&project)).await

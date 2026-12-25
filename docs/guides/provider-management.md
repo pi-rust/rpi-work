@@ -11,7 +11,7 @@ In **Settings → Models**, check the node first. Search by provider, model ID o
 1. Open **Settings → Models → Add Provider**. In **Basic mode**, enter a preset provider's key or choose **Sign In to Subscription**. If prompted, select **Install rpi-provider**. Choose **Open Authorization Page**, authorize in the browser, paste the callback URL or code and click **Finish Sign-In**.
 2. In **Advanced mode**, choose **Add custom provider**. Enter its ID, URL, protocol and credentials. Select **Fetch Models**, check the models and click **Add to Draft**, or enter them manually. Each provider supports up to 128 custom models.
 3. Edit a model to check input types, reasoning and token limits. **Test connection and model** sends a short request that may incur charges. Select **Done Editing Model** or **Finish batch** to return to the form.
-4. **Save Changes** and **Save Only** write the configuration. **Save and switch this session** also requests a switch after verification and updates the node default. For reasoning alone, apply the change to the session. If a saved model is missing, choose **Reload Idle Hosts** after the task finishes.
+4. **Save Changes** and **Save Only** write the configuration. **Save and switch this session** also requests a switch after verification and updates the node default. For reasoning alone, apply the change to the session. The RPI composer lists both saved and loaded models. Selecting a new model reloads only the target session if it needs the new catalog and is idle. ACP sessions use their own agent’s model list.
 
 On the RPI welcome screen, selections stay with the new draft for this node and project. Browsing creates no session. Sending the first message creates one and verifies the model, then the reasoning level. If verification fails, keep the draft and use **Verify New Conversation** before retrying.
 
@@ -35,7 +35,7 @@ Filter by ID and selected or missing models, select across pages and opt into up
 
 ## Verify and remove
 
-Wait for readback of revision and fields. Refresh before retrying unknown writes. Credential status indicates source and type only. Check actual availability in the runtime menu after reloading idle hosts. Environment, launch arguments and built-ins can affect it. Confirm the intended session after switching.
+Wait for readback of revision and fields. Refresh before retrying unknown writes. Credential status indicates source and type only. For older nodes or changes to existing models and credentials, choose **Reload Idle Hosts** once runs and queues have cleared. Environment, launch arguments and built-ins can affect it. Confirm the intended session after switching.
 
 **Delete Configuration Credentials** clears only `models.json` / `apiKey`, keeping headers, models and settings. **Delete Authorization Credentials** clears the corresponding `auth.json` entry. Confirm the source first. Replacing an authorization key may overwrite subscription login. Revoke OAuth separately at the provider. Undo a pending model removal before saving. Removing a custom provider deletes its definition and embedded credentials while preserving independent authorization.
 

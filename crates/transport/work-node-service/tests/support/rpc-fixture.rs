@@ -82,6 +82,12 @@ fn main() {
     // tests retain their original advertisements, including get_commands.
     let native_queries = std::env::args().any(|arg| arg.contains("native-queries-fixture"));
     let selection_fixture = std::env::args().any(|arg| arg.contains("session-selection-fixture"));
+    // An already open native session keeps its startup catalog until reloaded.
+    let model_fixture =
+        std::env::var_os("WORK_TEST_MODEL_DEFAULT_ROOT").map(std::path::PathBuf::from);
+    let new_provider = model_fixture
+        .as_ref()
+        .is_some_and(|root| root.join("agent/models.json").exists());
     let mut provider = json!("provider-a");
     let mut model = json!("shared-model");
     let mut thinking = json!("low");
@@ -331,6 +337,7 @@ fn main() {
             }
             "set_model" if selection_fixture => {
                 if request["provider"] == "missing-provider"
+                    || (request["provider"] == "added" && !new_provider)
                     || (request["provider"] == "provider-b"
                         && std::path::Path::new("provider-b-disabled").exists())
                 {
@@ -388,7 +395,7 @@ fn main() {
                     data["provider"] = provider.clone();
                     data["thinkingLevel"] = thinking.clone();
                 }
-                if hosted_creation || deletion_fixture {
+                if hosted_creation || deletion_fixture || model_fixture.is_some() {
                     // Native facts used by the real owner's idle retirement check.
                     data["activeOperation"] = if held_run {
                         json!({"id":"headless-run"})
@@ -434,7 +441,7 @@ fn main() {
             }
             "get_history" => {
                 let mut data = json!({"records":[],"total":0,"hasMore":false});
-                if hosted_creation || deletion_fixture {
+                if hosted_creation || deletion_fixture || model_fixture.is_some() {
                     data["openOperations"] = if held_run {
                         json!([{"id":"headless-run"}])
                     } else {
@@ -458,6 +465,17 @@ fn main() {
                 emit(
                     &mut stdout,
                     json!({"type":"response","id":id,"command":"get_queue","success":true,"data":{"items":items,"count":items.len(),"includeCompleted":false}}),
+                );
+            }
+            "get_available_models" if model_fixture.is_some() => {
+                let mut models =
+                    vec![json!({"provider":"provider-a","id":"shared-model","name":"Existing"})];
+                if new_provider {
+                    models.push(json!({"provider":"added","id":"shared-model","name":"Added"}));
+                }
+                emit(
+                    &mut stdout,
+                    json!({"type":"response","id":id,"command":kind,"success":true,"data":{"models":models}}),
                 );
             }
             "get_available_models" => emit(
