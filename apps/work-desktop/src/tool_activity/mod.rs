@@ -101,7 +101,14 @@ impl Shell {
             .tab_stop(self.navigation_keyboard_enabled() && self.layout.overlay.is_none())
             .focus(|button| button.bg(palette.hover))
             .on_click(cx.listener(move |shell, _, _, cx| {
-                if matches!(id, "live-process" | "process-summary" | "turn-changes") {
+                if matches!(
+                    id,
+                    "live-process"
+                        | "process-summary"
+                        | "turn-changes"
+                        | "todo-summary"
+                        | "todo-calls"
+                ) {
                     let transcript = &shell.transcript;
                     if let Some(page) = transcript.user_history.context.as_deref() {
                         page.reading.preserve_offset(&page.scroll);
@@ -145,6 +152,10 @@ impl Shell {
                 matches!(item, ActivityItem::Tool { block, .. } if block.status == "running")
             });
             let progress = progress.filter(|_| running || (tail && last));
+            if is_todo(&section[0]) {
+                group = group.children(self.todo_activity(section, history, cx));
+                continue;
+            }
             let elapsed = (!expanded)
                 .then(|| {
                     self.runtime
@@ -518,6 +529,14 @@ pub(super) fn sole_running_tool<'a>(tools: &[&'a ToolView]) -> Option<&'a ToolVi
     running.next().is_none().then_some(only)
 }
 
+pub(super) fn is_todo_tool(name: &str) -> bool {
+    matches!(name, "todo" | "functions.todo")
+}
+
+fn is_todo(item: &ActivityItem) -> bool {
+    matches!(item, ActivityItem::Tool { block, .. } if is_todo_tool(&block.name))
+}
+
 pub(super) fn activity_sections(items: &[ActivityItem]) -> impl Iterator<Item = &[ActivityItem]> {
     let standalone = |item: &ActivityItem| {
         matches!(item, ActivityItem::Tool {block, ..}
@@ -526,6 +545,7 @@ pub(super) fn activity_sections(items: &[ActivityItem]) -> impl Iterator<Item = 
     items.chunk_by(move |a, b| {
         !standalone(a)
             && !standalone(b)
+            && is_todo(a) == is_todo(b)
             && matches!(a, ActivityItem::Note { .. }) == matches!(b, ActivityItem::Note { .. })
     })
 }

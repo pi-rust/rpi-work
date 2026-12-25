@@ -1141,6 +1141,162 @@ mod tests {
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
+    fn todo_updates_share_a_checklist_and_keep_original_calls(cx: &mut gpui::TestAppContext) {
+        let (shell, cx) = live_window(cx);
+        let frame = streaming_frames();
+        let send = |count: usize, expanded: bool, cx: &mut gpui::VisualTestContext| {
+            let mut history = vec![json!({"entryId":"question","role":"user","content":"Tasks"})];
+            let mut tasks = Vec::new();
+            for i in 0..count {
+                let id = format!("add-{i}");
+                tasks.push(json!({"id":i,"text":format!("Task {i}"),"status":"pending"}));
+                if i == 2 {
+                    tasks[0]["status"] = json!("completed");
+                    tasks[1]["status"] = json!("in_progress");
+                }
+                history.extend([
+                    json!({"entryId":format!("step-{i}"), "role":"assistant","content":[
+                        {"type":"toolCall","id":id,"name":"functions.todo","arguments":{"action":"add","text":format!("Task {i}")}}]}),
+                    json!({"entryId":format!("result-{i}"),"role":"toolResult","toolCallId":id,
+                        "toolName":"functions.todo","isError":false,"details":{"todos":tasks},"content":"raw result"}),
+                ]);
+            }
+            // The next call arrives before the assistant's reply, within the same activity.
+            let mut update = frame("");
+            update.projection.blocks.clear();
+            update.event.clear();
+            update.history = Arc::new(history);
+            cx.update(|_, cx| {
+                shell.update(cx, |shell, cx| {
+                    shell.preferences.expand_tool_activity = expanded;
+                    shell.preferences.minimal_activity = false;
+                    shell.apply_frame(shell.session.unwrap(), update, cx);
+                    shell.repaint_transcript(cx);
+                })
+            });
+            cx.run_until_parked();
+        };
+        let click = |selector, cx: &mut gpui::VisualTestContext| {
+            let button = cx.debug_bounds(selector).unwrap();
+            cx.simulate_click(button.center(), Default::default());
+            cx.run_until_parked();
+        };
+        send(2, true, cx);
+        let height = |cx: &mut gpui::VisualTestContext| {
+            cx.debug_bounds("todo-card-tool/add-0").unwrap().size.height
+        };
+        let expanded_height = height(cx);
+        assert!(cx.debug_bounds("todo-state-1-square").is_some());
+        click("todo-summary", cx);
+        let collapsed = height(cx);
+        assert!(
+            collapsed < expanded_height,
+            "{collapsed:?} vs {expanded_height:?}"
+        );
+        send(3, true, cx);
+        assert_eq!(height(cx), collapsed);
+        click("todo-summary", cx);
+        let latest = height(cx);
+        assert!(latest > expanded_height);
+        assert!(cx.debug_bounds("todo-card-tool/add-0").is_some());
+        assert!(cx.debug_bounds("todo-card-tool/add-1").is_none());
+        assert!(cx.debug_bounds("todo-card-tool/add-2").is_none());
+        assert!(cx.debug_bounds("todo-state-0-check").is_some());
+        assert!(cx.debug_bounds("todo-state-1-spinner").is_some());
+        assert!(cx.debug_bounds("todo-state-2-square").is_some());
+        assert!(cx.debug_bounds("tool-summary-tool/add-0").is_none());
+        click("todo-calls", cx);
+        let history = height(cx);
+        assert!(history > latest);
+        for i in [
+            "tool-summary-tool/add-0",
+            "tool-summary-tool/add-1",
+            "tool-summary-tool/add-2",
+        ] {
+            assert!(cx.debug_bounds(i).is_some());
+        }
+        click("tool-summary-tool/add-0", cx);
+        assert!(height(cx) > history);
+        click("tool-tab/arguments", cx);
+        assert!(cx.debug_bounds("tool-arguments").is_some());
+        click("tool-tab/raw", cx);
+        assert!(cx.debug_bounds("tool-raw-result").is_some());
+        click("todo-calls", cx);
+        send(3, false, cx);
+        assert_eq!(height(cx), latest);
+        assert!(cx.debug_bounds("todo-state-2-square").is_some());
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn todo_live_groups_respect_clears_other_tools_and_failures(cx: &mut gpui::TestAppContext) {
+        use work_core::{MessageBlock, ToolStatus};
+        let (shell, cx) = live_window(cx);
+        cx.simulate_resize(gpui::size(px(620.), px(1250.)));
+        let mut frame = streaming_frames()("");
+        frame.history = Arc::default();
+        frame.projection.phase = work_core::RunPhase::Tool;
+        let first = "0/1 completed\n[ ] #0: First";
+        let second = "1/2 completed\n[✓] #0: First\n[•] #1: Second";
+        frame.projection.blocks = [
+            ("a", "todo", first),
+            ("b", "functions.todo", second),
+            ("clear", "todo", "No todos"),
+            ("c", "todo", first),
+            ("other", "bash", "done"),
+            ("d", "todo", second),
+            ("error", "todo", "Failed to save"),
+            ("e", "todo", first),
+        ]
+        .into_iter()
+        .map(|(id, name, output)| MessageBlock::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments: "{}".into(),
+            output: output.into(),
+            status: if id == "error" {
+                ToolStatus::Failed
+            } else {
+                ToolStatus::Completed
+            },
+        })
+        .collect();
+        cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.preferences.locale = crate::shell::settings::Locale::EnUs;
+                shell.preferences.expand_tool_activity = true;
+                shell.preferences.minimal_activity = false;
+                shell.apply_frame(shell.session.unwrap(), frame, cx);
+                shell.repaint_transcript(cx);
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("todo-card-tool/b").is_none());
+        assert!(cx.debug_bounds("todo-state-1-spinner").is_some());
+        let mut bottom = px(0.);
+        for selector in [
+            "todo-card-tool/a",
+            "todo-card-tool/clear",
+            "todo-card-tool/c",
+            "tool-summary-expanded/tool/tool/other",
+            "todo-card-tool/d",
+            "tool-summary-tool/error",
+            "todo-card-tool/e",
+        ] {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("missing {selector}"));
+            assert!(bounds.top() >= bottom, "out of order: {selector}");
+            bottom = bounds.bottom();
+        }
+        assert!(
+            cx.debug_bounds("todo-summary").unwrap().right()
+                <= cx.debug_bounds("todo-calls").unwrap().left()
+        );
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
     fn long_tool_code_wraps_and_remains_scrollable_in_every_preview(cx: &mut gpui::TestAppContext) {
         let (shell, cx) = live_window(cx);
         cx.simulate_resize(gpui::size(px(620.), px(1100.)));

@@ -112,7 +112,8 @@ impl Shell {
             block.skill_name.is_none()
                 && (tool_result::show_read_preview(block)
                     || group.is_none()
-                    || result.prefers_open()),
+                    // Todo history already has a visible checklist above the calls.
+                    || result.prefers_open() && !super::tool_activity::is_todo_tool(name)),
         );
         let timing = context
             .is_none()
@@ -332,6 +333,7 @@ impl Shell {
         let palette = &self.palette;
         let size = self.preferences.activity_size();
         self.button("tool-summary", "")
+            .debug_selector(|| format!("tool-summary-{key}"))
             .w_full()
             .min_w_0()
             .justify_start()
