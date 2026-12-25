@@ -197,7 +197,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('question 1'), findsNothing);
 
-    await tester.drag(find.byType(CustomScrollView), const Offset(0, 6000));
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -6000));
     await tester.pumpAndSettle();
     expect(find.text('更早的消息'), findsNothing);
   });

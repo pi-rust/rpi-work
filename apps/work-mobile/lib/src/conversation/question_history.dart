@@ -105,7 +105,7 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
   int? _error;
   VoidCallback? _retry;
   bool _offerLoaded = false;
-  bool _userScrollingHistory = false;
+  ScrollDirection? _historyDirection;
 
   @override
   void initState() {
@@ -291,14 +291,24 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
   bool _onHistoryScroll(ScrollNotification notification) {
     if (notification.depth != 0 || _busy) return false;
     if (notification case UserScrollNotification(:final direction)) {
-      _userScrollingHistory = direction != ScrollDirection.idle;
+      _historyDirection = direction == ScrollDirection.idle ? null : direction;
+      if (direction == ScrollDirection.reverse &&
+          notification.metrics.extentAfter <= 48) {
+        _loadEarlierWindow();
+      } else if (direction == ScrollDirection.forward &&
+          notification.metrics.extentBefore <= 48) {
+        _loadEarlierWindow();
+      }
       return false;
     }
-    if (notification is! ScrollUpdateNotification || !_userScrollingHistory) {
+    if (notification is! ScrollUpdateNotification ||
+        _historyDirection == null) {
       return false;
     }
     final metrics = notification.metrics;
-    if (metrics.extentBefore <= 48) {
+    final scrollingUp = _historyDirection == ScrollDirection.reverse;
+    if ((scrollingUp && metrics.extentAfter <= 48) ||
+        (!scrollingUp && metrics.extentBefore <= 48)) {
       _loadEarlierWindow();
     } else if (metrics.extentAfter <= 48) {
       _loadLaterWindow();
