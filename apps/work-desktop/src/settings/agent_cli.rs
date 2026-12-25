@@ -1,7 +1,11 @@
 //! Local paths for the executables launched by the node.
 
 use crate::icons::icon;
-use gpui::{ClipboardItem, Context, Div, FontWeight, PathPromptOptions, div, prelude::*, px};
+use gpui::{
+    ClipboardItem, Context, Div, Focusable, FontWeight, PathPromptOptions, Window, div, prelude::*,
+    px,
+};
+use gpui_component::input::Input;
 
 use super::{
     Destination, Field, InstallFeedback, SaveStatus, Section, SettingsRow, Shell, Updates,
@@ -24,6 +28,14 @@ pub(in crate::shell) fn local_agents() -> impl Iterator<Item = (&'static str, &'
             .iter()
             .map(|spec| (spec.id, spec.name)),
     )
+}
+
+fn valid_custom_acp_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
 }
 
 pub(super) enum InstallStatus {
@@ -86,6 +98,163 @@ impl Shell {
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    fn open_custom_acp_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = cx.new(|cx| gpui_component::input::InputState::new(window, cx));
+        let path = cx.new(|cx| gpui_component::input::InputState::new(window, cx));
+        self.settings.custom_acp_id = Some(id.clone());
+        self.settings.custom_acp_path = Some(path);
+        self.settings.custom_acp_error = None;
+        id.focus_handle(cx).focus(window);
+        cx.notify();
+    }
+
+    fn close_custom_acp_form(&mut self, cx: &mut Context<Self>) {
+        self.settings.custom_acp_id = None;
+        self.settings.custom_acp_path = None;
+        self.settings.custom_acp_error = None;
+        cx.notify();
+    }
+
+    fn choose_custom_acp_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.custom_acp_picking {
+            return;
+        }
+        self.settings.custom_acp_picking = true;
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(
+                self.tr(
+                    "选择自定义 ACP 可执行文件",
+                    "Choose a custom ACP executable",
+                )
+                .into(),
+            ),
+        });
+        cx.spawn_in(window, async move |shell, cx| {
+            let selection = picker.await;
+            let _ = cx.update(|window, cx| {
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.settings.custom_acp_picking = false;
+                    if let Ok(Ok(Some(paths))) = selection
+                        && let Some(path) = paths.into_iter().next()
+                        && let Some(path) = path
+                            .to_str()
+                            .filter(|value| super::file::valid_cli_path(value))
+                            .map(str::to_owned)
+                        && let Some(input) = shell.settings.custom_acp_path.clone()
+                    {
+                        input.update(cx, |input, cx| {
+                            input.set_value(path, window, cx);
+                        });
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn save_custom_acp(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self
+            .settings
+            .custom_acp_id
+            .as_ref()
+            .map(|input| input.read(cx).value().to_string())
+        else {
+            return;
+        };
+        let Some(path) = self
+            .settings
+            .custom_acp_path
+            .as_ref()
+            .map(|input| input.read(cx).value().to_string())
+        else {
+            return;
+        };
+        let id = id.trim().to_ascii_lowercase();
+        let path = path.trim().to_owned();
+        if !valid_custom_acp_id(&id) {
+            self.settings.custom_acp_error = Some(
+                self.tr(
+                    "ID 只能包含小写字母、数字、短横线和下划线。",
+                    "The ID may contain lowercase letters, digits, hyphens, and underscores.",
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        if !super::file::valid_cli_path(&path) {
+            self.settings.custom_acp_error = Some(
+                self.tr(
+                    "请选择有效的绝对路径。",
+                    "Choose a valid absolute executable path.",
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        if local_agents().any(|(known, _)| known == id) {
+            self.settings.custom_acp_error = Some(
+                self.tr(
+                    "这个 ID 已被内置 Agent 使用。",
+                    "This ID is reserved by a built-in Agent.",
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        self.preferences.agent_cli_paths.insert(id, path);
+        self.save_device_preferences();
+        if self.device_preferences_save_failed() {
+            self.settings.custom_acp_error = Some(
+                self.tr(
+                    "保存自定义 ACP 失败。",
+                    "Could not save the custom ACP Agent.",
+                )
+                .into(),
+            );
+        } else {
+            self.settings.setup = Setup::default();
+            self.close_custom_acp_form(cx);
+            self.read_agent_backends(cx);
+        }
+        cx.notify();
+    }
+
+    fn remove_custom_acp(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.preferences.agent_backend == id {
+            self.settings.agent_cli_error = Some(
+                self.tr(
+                    "请先切换默认 Agent，再删除当前 Agent。",
+                    "Choose another default Agent before removing the current one.",
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        self.preferences.agent_cli_paths.remove(id);
+        self.save_device_preferences();
+        if self.device_preferences_save_failed() {
+            self.settings.agent_cli_error = Some(
+                self.tr(
+                    "删除自定义 ACP 失败。",
+                    "Could not remove the custom ACP Agent.",
+                )
+                .into(),
+            );
+        } else {
+            self.read_agent_backends(cx);
+        }
         cx.notify();
     }
 
@@ -183,6 +352,94 @@ impl Shell {
         cx.notify();
     }
 
+    fn custom_acp_editor(&self, cx: &Context<Self>) -> Option<Div> {
+        let id = self.settings.custom_acp_id.as_ref()?;
+        let path = self.settings.custom_acp_path.as_ref()?;
+        let palette = self.palette;
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_2()
+                .bg(palette.subtle)
+                .border_b_1()
+                .border_color(palette.line)
+                .child(self.text(
+                    self.tr("添加自定义 ACP Agent", "Add custom ACP Agent"),
+                    13.,
+                    palette.text,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            self.text(self.tr("ID", "ID"), 12., palette.muted)
+                                .w(px(70.)),
+                        )
+                        .child(div().flex_1().child(Input::new(id))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            self.text(self.tr("可执行文件", "Executable"), 12., palette.muted)
+                                .w(px(70.)),
+                        )
+                        .child(div().flex_1().child(Input::new(path)))
+                        .child(
+                            self.setting_choice(
+                                "settings-custom-acp-browse",
+                                self.tr("选择…", "Browse…"),
+                                false,
+                            )
+                            .when(self.settings.custom_acp_picking, |button| {
+                                button.opacity(0.6).cursor_default()
+                            })
+                            .when(
+                                !self.settings.custom_acp_picking,
+                                |button| {
+                                    button.on_click(cx.listener(|shell, _, window, cx| {
+                                        shell.choose_custom_acp_path(window, cx);
+                                    }))
+                                },
+                            ),
+                        ),
+                )
+                .when_some(self.settings.custom_acp_error.as_ref(), |panel, error| {
+                    panel.child(self.text(error.clone(), 11., palette.danger))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            self.setting_choice(
+                                "settings-custom-acp-save",
+                                self.tr("保存 Agent", "Save Agent"),
+                                false,
+                            )
+                            .on_click(cx.listener(|shell, _, _, cx| shell.save_custom_acp(cx))),
+                        )
+                        .child(
+                            self.setting_choice(
+                                "settings-custom-acp-cancel",
+                                self.tr("取消", "Cancel"),
+                                false,
+                            )
+                            .on_click(
+                                cx.listener(|shell, _, _, cx| shell.close_custom_acp_form(cx)),
+                            ),
+                        ),
+                ),
+        )
+    }
+
     pub(super) fn agent_backend_setting(&self, width: f32, cx: &Context<Self>) -> SettingsRow {
         let palette = self.palette;
         let selected = self.preferences.agent_backend.as_str();
@@ -234,7 +491,41 @@ impl Shell {
             .border_color(palette.line)
             .rounded(px(8.0))
             .overflow_hidden()
-            .child(header);
+            .child(header)
+            .when(self.settings.custom_acp_id.is_none(), |list| {
+                list.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .border_b_1()
+                        .border_color(palette.line)
+                        .child(self.text(
+                            self.tr(
+                                "支持标准 ACP stdio 的第三方 Agent",
+                                "Third-party Agents with standard ACP stdio",
+                            ),
+                            11.,
+                            palette.muted,
+                        ))
+                        .child(
+                            self.setting_choice(
+                                "settings-add-custom-acp",
+                                self.tr("添加自定义 ACP", "Add custom ACP"),
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                |shell, _, window, cx| {
+                                    shell.open_custom_acp_form(window, cx);
+                                },
+                            )),
+                        ),
+                )
+            })
+            .children(self.custom_acp_editor(cx));
         for (index, (id, name)) in agents.into_iter().enumerate() {
             let entry = catalog.iter().find(|b| b.id == id);
             let available = id == "rpi" || entry.is_some_and(|b| b.available);
@@ -348,6 +639,25 @@ impl Shell {
                 let can_choose = self.settings.choosing_agent_cli.is_none()
                     && (agent != "rpi" || update.can_choose_host_path());
                 row = row.child(self.agent_path_control(index, agent, path, can_choose, cx));
+            } else if self.preferences.agent_cli_paths.contains_key(id) {
+                let remove_id = id.to_owned();
+                row = row
+                    .child(
+                        self.text(path.unwrap_or("—").to_owned(), 12.0, palette.muted)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .child(
+                        self.navigation_tooltip(
+                            self.setting_choice(("settings-remove-custom-acp", index), "", false)
+                                .child(icon("trash", 13., palette.muted)),
+                            self.tr("删除自定义 Agent", "Remove custom Agent"),
+                        )
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.remove_custom_acp(&remove_id, cx);
+                        })),
+                    );
             } else {
                 row = row.child(self.text("—", 12.0, palette.muted));
             }
@@ -729,5 +1039,27 @@ impl Shell {
                     ),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_custom_acp_id;
+
+    #[test]
+    fn custom_acp_ids_accept_stable_names_and_reject_unsafe_values() {
+        for value in ["codebuddy", "qoder-cn", "rush_agent_2"] {
+            assert!(valid_custom_acp_id(value));
+        }
+        for value in [
+            "",
+            "CodeBuddy",
+            "qoder.cn",
+            "qoder cn",
+            "../qoder",
+            "a".repeat(65).as_str(),
+        ] {
+            assert!(!valid_custom_acp_id(value));
+        }
     }
 }

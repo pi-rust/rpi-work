@@ -27,13 +27,14 @@ pub(super) use version_controls::network_fields;
 use std::{io, path::PathBuf, time::Duration};
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Corner, Div, ElementId, FocusHandle, FontWeight,
-    KeyBinding, ScrollHandle, Task, Window, WindowAppearance, WindowControlArea, div, img, point,
-    prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, Corner, Div, ElementId, Entity, FocusHandle,
+    FontWeight, KeyBinding, ScrollHandle, Task, Window, WindowAppearance, WindowControlArea, div,
+    img, point, prelude::*, px,
 };
 use gpui_component::{
     IconName, Sizable,
     button::{Button, ButtonVariants},
+    input::InputState,
     menu::{DropdownMenu, PopupMenuItem},
 };
 use serde_json::{Value, json};
@@ -1251,6 +1252,10 @@ pub(super) struct Panel {
     agent_backends: Result<Vec<AgentBackendOption>, String>,
     agent_backends_request: Option<Task<()>>,
     choosing_agent_cli: Option<&'static str>,
+    custom_acp_id: Option<Entity<InputState>>,
+    custom_acp_path: Option<Entity<InputState>>,
+    custom_acp_picking: bool,
+    custom_acp_error: Option<String>,
     agent_install_guide: Option<&'static str>,
     agent_install: Option<(&'static str, agent_cli::InstallStatus)>,
     agent_cli_error: Option<String>,
@@ -1344,6 +1349,10 @@ impl Panel {
             agent_backends: Ok(Vec::new()),
             agent_backends_request: None,
             choosing_agent_cli: None,
+            custom_acp_id: None,
+            custom_acp_path: None,
+            custom_acp_picking: false,
+            custom_acp_error: None,
             agent_install_guide: None,
             agent_install: None,
             agent_cli_error: None,
