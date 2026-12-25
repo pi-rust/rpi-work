@@ -155,6 +155,53 @@ void main() {
     expect(openHistory, findsOneWidget);
   });
 
+  testWidgets('history window loads older messages at the scroll edge', (
+    tester,
+  ) async {
+    final messages = [
+      for (var turn = 1; turn <= 40; turn++) ...[
+        {'role': 'user', 'content': 'question $turn'},
+        {'role': 'assistant', 'content': 'reply $turn'},
+      ],
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => showQuestionHistory(
+                context,
+                node: _UnusedNode(),
+                sessionId: 'session',
+                nativeHistory: false,
+                messages: Transcript.fromSnapshot(
+                  SessionSnapshot(
+                    sessionId: 'session',
+                    lastSeq: 0,
+                    messages: messages,
+                    events: const [],
+                    pendingDialogs: const [],
+                    hasMore: true,
+                  ),
+                ).messages,
+              ),
+              child: const Text('打开提问历史'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开提问历史'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('question 40'));
+    await tester.pumpAndSettle();
+    expect(find.text('question 1'), findsNothing);
+
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, 6000));
+    await tester.pumpAndSettle();
+    expect(find.text('更早的消息'), findsNothing);
+  });
+
   testWidgets('legacy questions page locally and return to the live route', (
     tester,
   ) async {

@@ -4,6 +4,7 @@ import 'dart:math';
 // Use the same Material theme as the conversation.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
 import '../node/work_node.dart';
@@ -104,6 +105,7 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
   int? _error;
   VoidCallback? _retry;
   bool _offerLoaded = false;
+  bool _userScrollingHistory = false;
 
   @override
   void initState() {
@@ -151,6 +153,13 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
   }
 
   void _loadWindow({String? anchor, String? before, String? after}) {
+    final preservedAnchor =
+        anchor ??
+        (_anchorIndex != null &&
+                _anchorIndex! >= 0 &&
+                _anchorIndex! < _rows.length
+            ? _rows[_anchorIndex!].id
+            : null);
     _reading = true;
     _forkEntryId = null;
     _forkFailed = false;
@@ -176,7 +185,7 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
             ),
           ).messages.where((m) => !m.isAutoGoal).toList();
           final index = _rows.indexWhere(
-            (row) => anchor != null && row.role == 'user' && row.id == anchor,
+            (row) => preservedAnchor != null && row.id == preservedAnchor,
           );
           _anchorIndex = index < 0 ? null : index;
           if (index >= 0 &&
@@ -237,6 +246,7 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
 
   void _loadLocalWindow(int start, int end, {int? anchor}) {
     setState(() {
+      _busy = true;
       _reading = true;
       _loadedStart = start;
       _loadedEnd = end;
@@ -248,6 +258,52 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
           ? null
           : _rows.indexOf(widget.messages[anchor]);
     });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() => _busy = false);
+    });
+  }
+
+  int? _loadedAnchor() =>
+      _anchorIndex == null ? null : _loadedStart + _anchorIndex!;
+
+  void _loadEarlierWindow() {
+    if (_busy) return;
+    if (_loadedQuestions != null) {
+      if (_loadedStart == 0) return;
+      final start = max(0, _loadedStart - _contextPageSize);
+      _loadLocalWindow(start, _loadedEnd, anchor: _loadedAnchor());
+    } else if (_window?.nextBeforeId case final before?) {
+      _loadWindow(before: before);
+    }
+  }
+
+  void _loadLaterWindow() {
+    if (_busy) return;
+    if (_loadedQuestions != null) {
+      if (_loadedEnd >= widget.messages.length) return;
+      final end = min(_loadedEnd + _contextPageSize, widget.messages.length);
+      _loadLocalWindow(_loadedStart, end, anchor: _loadedAnchor());
+    } else if (_window?.nextAfterId case final after?) {
+      _loadWindow(after: after);
+    }
+  }
+
+  bool _onHistoryScroll(ScrollNotification notification) {
+    if (notification.depth != 0 || _busy) return false;
+    if (notification case UserScrollNotification(:final direction)) {
+      _userScrollingHistory = direction != ScrollDirection.idle;
+      return false;
+    }
+    if (notification is! ScrollUpdateNotification || !_userScrollingHistory) {
+      return false;
+    }
+    final metrics = notification.metrics;
+    if (metrics.extentBefore <= 48) {
+      _loadEarlierWindow();
+    } else if (metrics.extentAfter <= 48) {
+      _loadLaterWindow();
+    }
+    return false;
   }
 
   void _openLoadedQuestion(int index) {
@@ -549,21 +605,24 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
         openProjectLink: widget.openProjectLink,
       ),
     );
-    return CustomScrollView(
-      key: ObjectKey(_rows),
-      center: center,
-      slivers: [
-        if (anchor > 0)
+    return NotificationListener<ScrollNotification>(
+      onNotification: _onHistoryScroll,
+      child: CustomScrollView(
+        key: ObjectKey(_rows),
+        center: center,
+        slivers: [
+          if (anchor > 0)
+            SliverList.builder(
+              itemCount: anchor,
+              itemBuilder: (_, index) => row(anchor - index - 1),
+            ),
           SliverList.builder(
-            itemCount: anchor,
-            itemBuilder: (_, index) => row(anchor - index - 1),
+            key: center,
+            itemCount: _rows.length - anchor,
+            itemBuilder: (_, index) => row(anchor + index),
           ),
-        SliverList.builder(
-          key: center,
-          itemCount: _rows.length - anchor,
-          itemBuilder: (_, index) => row(anchor + index),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -575,21 +634,11 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
       earlierLabel: context.tr('更早的消息', 'Earlier messages'),
       laterLabel: context.tr('更新的消息', 'Newer messages'),
       earlier: loaded
-          ? (_loadedStart > 0
-                ? () => _loadLocalWindow(
-                    max(0, _loadedStart - _contextPageSize),
-                    _loadedStart,
-                  )
-                : null)
-          : (before == null ? null : () => _loadWindow(before: before)),
+          ? (_loadedStart > 0 ? _loadEarlierWindow : null)
+          : (before == null ? null : _loadEarlierWindow),
       later: loaded
-          ? (_loadedEnd < widget.messages.length
-                ? () => _loadLocalWindow(
-                    _loadedEnd,
-                    min(_loadedEnd + _contextPageSize, widget.messages.length),
-                  )
-                : null)
-          : (after == null ? null : () => _loadWindow(after: after)),
+          ? (_loadedEnd < widget.messages.length ? _loadLaterWindow : null)
+          : (after == null ? null : _loadLaterWindow),
     );
   }
 
