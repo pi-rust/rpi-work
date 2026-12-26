@@ -21,7 +21,7 @@ struct Command {
     managed: bool,
 }
 
-pub(super) fn executable(path: &Path) -> bool {
+pub(crate) fn executable(path: &Path) -> bool {
     if !path.is_file() {
         return false;
     }
@@ -77,7 +77,9 @@ fn resolve(program: &str) -> Option<PathBuf> {
 #[serde(rename_all = "camelCase")]
 struct DesktopSettings {
     #[serde(default)]
-    agent_cli_paths: HashMap<String, String>,
+    agent_cli_paths: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    agent_profiles: HashMap<String, managed_acp::AgentProfile>,
 }
 
 fn read_desktop_settings(path: &Path) -> Option<DesktopSettings> {
@@ -102,15 +104,35 @@ pub(super) fn require_backend(id: &str) -> Result<(), WorkspaceError> {
     if managed_acp::backend(id).is_some() {
         return Ok(());
     }
-    let configured = desktop_settings_path()
+    let settings = desktop_settings_path()
         .as_deref()
         .and_then(read_desktop_settings)
-        .and_then(|settings| settings.agent_cli_paths.get(id).cloned())
-        .filter(|path| executable(Path::new(path)));
-    configured
-        .is_some()
-        .then_some(())
+        .unwrap_or_default();
+    settings
+        .custom_command(id)
+        .map(|_| ())
         .ok_or_else(|| unsupported("unknown agent backend", id))
+}
+
+impl DesktopSettings {
+    fn custom_command(&self, id: &str) -> Option<Command> {
+        let executable = PathBuf::from(self.agent_cli_paths.get(id)?);
+        let profile = self.agent_profiles.get(id);
+        if id == "rpi"
+            || managed_acp::backend(id).is_some()
+            || id.trim().is_empty()
+            || profile.is_some_and(|p| !p.valid())
+            || !managed_acp::valid_executable(&executable)
+        {
+            return None;
+        }
+        Some(Command {
+            executable,
+            args: profile.map(|p| p.args.clone()).unwrap_or_default(),
+            path: None,
+            managed: false,
+        })
+    }
 }
 
 fn from_settings(spec: &BackendSpec, path: Option<&Path>) -> Result<Command, String> {
@@ -202,23 +224,22 @@ pub(super) fn backends() -> Vec<AgentBackendOption> {
         let configured = settings.agent_cli_paths.get(spec.id).map(String::as_str);
         describe(spec, resolve_command(spec, configured, path.as_deref()))
     }))
-    .chain(
-        settings
-            .agent_cli_paths
-            .iter()
-            .filter_map(|(id, configured)| {
-                if managed_acp::backend(id).is_some() || id == "rpi" {
-                    return None;
-                }
-                let available = executable(Path::new(configured));
-                Some(AgentBackendOption {
-                    id: id.clone(),
-                    name: id.clone(),
-                    available,
-                    reason: (!available).then(|| "Configured ACP executable is unavailable".into()),
-                })
-            }),
-    )
+    .chain(settings.agent_cli_paths.keys().filter_map(|id| {
+        if managed_acp::backend(id).is_some() || id == "rpi" {
+            return None;
+        }
+        let available = settings.custom_command(id).is_some();
+        Some(AgentBackendOption {
+            id: id.clone(),
+            name: settings
+                .agent_profiles
+                .get(id)
+                .filter(|p| p.valid())
+                .map_or_else(|| id.clone(), |p| p.name.clone()),
+            available,
+            reason: (!available).then(|| "Configured ACP executable is unavailable".into()),
+        })
+    }))
     .collect()
 }
 
@@ -232,7 +253,6 @@ pub(super) async fn start(
     cwd: &Path,
     settings: Option<&Path>,
 ) -> Result<AcpClient, WorkspaceError> {
-    require_backend(id)?;
     let (command, shared) = if let Some(spec) = managed_acp::backend(id) {
         let command = from_settings(spec, settings).map_err(RuntimeError::Acp)?;
         let shared = if spec.id == "pi" && command.managed {
@@ -242,20 +262,11 @@ pub(super) async fn start(
         };
         (command, shared)
     } else {
-        let path = settings
+        let command = settings
             .and_then(read_desktop_settings)
-            .and_then(|settings| settings.agent_cli_paths.get(id).cloned())
-            .filter(|path| executable(Path::new(path)))
-            .ok_or_else(|| RuntimeError::Acp("Configured ACP executable is unavailable".into()))?;
-        (
-            Command {
-                executable: PathBuf::from(path),
-                args: Vec::new(),
-                path: None,
-                managed: false,
-            },
-            None,
-        )
+            .and_then(|settings| settings.custom_command(id))
+            .ok_or_else(|| unsupported("unknown agent backend", id))?;
+        (command, None)
     };
     let env = shared.as_ref().map(setup::PiProfile::env);
     AcpClient::spawn_configured(

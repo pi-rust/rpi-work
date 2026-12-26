@@ -438,7 +438,7 @@ impl Shell {
         if let Some(Creation::WriteFailed(error)) = &result
             && let Some(login) = agent_failure(backend, error)
         {
-            let name = super::settings::agent_name(backend);
+            let name = self.agent_display_name(backend);
             let reason = if login {
                 self.tr("尚未登录或配置模型。", "needs sign-in or model setup.")
             } else {

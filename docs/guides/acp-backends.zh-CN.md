@@ -116,20 +116,10 @@ Codex 本机登录检查成功；OpenCode 未发现已保存的 provider 凭据�
 
 完整回归入口与此前消息/主题行为见 [项目、会话与消息交互](codex-interactions.zh-CN.md)、[功能面审阅](../archive/codex-visual-review.md)。源码、隔离验证与发布状态分别判断；已安装应用不会自动获得本地源码改动。
 
-
 ## 自定义 ACP 可执行文件
 
-支持标准 ACP stdio 的第三方 Agent 可以在桌面设置文件的 `agentCliPaths` 中手动添加。使用稳定的 ID 和绝对路径，节点会发布这些 ID 并在创建会话时启动对应可执行文件。厂商 CLI 提供 ACP 时，可以用同一方式添加 `codebuddy`、`qoder` 或 `rush`。
+连接本机节点后，打开「设置 → 智能体 → 添加自定义 ACP 智能体」。填写名称，选择可信的可执行文件（Windows 选择原生 `.exe`），按需填写启动参数。每行代表一个参数，含空格的路径也只占一行，无需额外引号。程序直接接收这些参数。参数会以明文保存在本机设置中，请勿填写密钥。
 
-```json
-{
-  "agentCliPaths": {
-    "codebuddy": "C:\\Tools\\codebuddy-acp.exe",
-    "qoder": "/Users/me/bin/qoder-acp",
-    "rush": "/Users/me/bin/rush-acp"
-  },
-  "agentBackend": "codebuddy"
-}
-```
+「测试连接」会用当前表单的配置在临时目录中启动程序并创建空白会话，不发送提示词。保存后可在输入框选择该智能体，也可设为默认。点击铅笔图标可修改配置，改名保留原会话绑定。移除默认智能体前请先切换默认项。远程智能体需在对应节点上管理。
 
-节点只接受本机存在且可执行的路径。路径不可用时仍显示后端状态，但不能启动会话。
+已有 `agentCliPaths` 继续有效。可选的 `agentProfiles` 使用同一个 ID，保存 `name` 和有序参数数组 `args`。节点目录展示名称和可用状态，启动参数保留在本机。

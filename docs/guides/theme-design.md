@@ -4,6 +4,12 @@
 
 Themes are device preferences. Desktop applies colors, conversation and code sizes and message line height, preserving other v2 fields. Rendering support varies by client.
 
+## Desktop fonts
+
+Open **Settings → Appearance → Typography and Reading → Custom Fonts**. Search for an installed family for body text, headings, code or CJK fallback. With a custom body font, headings follow it unless set separately. Use **Advanced** for comma-separated lists. The preview uses the same font resolution as the conversation. **Reset**, followed by **Save**, restores theme defaults.
+
+These device preferences (`fontPreferences`) survive theme changes and stay out of exported themes. They do not change sizes or line spacing. Glyph fallback depends on the platform. On Linux GPUI uses system fallback for missing glyphs.
+
 ## Import and export
 
 Download the [Codex Reading example](../../examples/themes/codex-reading.json). In Settings → Appearance choose theme import and select the JSON. It applies and saves immediately. Switch to another saved theme at any time. Export includes the definition, mode and density. Change `theme.id` for a new design. Conflicting content for an existing ID and built-in overrides are rejected. Mobile uses device appearance settings.
@@ -36,7 +42,7 @@ The original renderer shares a `details` node across modes, preserving expansion
 | `bodyLineHeight`, `messageLineHeight` | 1.3–2.2 |
 | `bodyWeight`, `headingWeight` | 300–800 in steps of 50 |
 
-Multiply role sizes by scale. Other small text uses `--type-scale`. Semantic emphasis remains independent. Fixed local stacks favor system UI, Inter, Cascadia Code/SFMono/Menlo/Consolas or Georgia with local CJK fallbacks. Arbitrary family strings and font URLs are rejected.
+Multiply role sizes by scale. Other small text uses `--type-scale`. Semantic emphasis remains independent. The built-in stacks use system UI, Inter, platform monospace fonts or Georgia with local CJK fallbacks. Themes can also specify a comma-separated list of local family names. Font URLs and CSS declarations are rejected.
 
 ### Geometry
 
@@ -56,5 +62,3 @@ Typed values map to CSS variables and `data-tool-rendering`. Reject raw CSS, sel
 Clear old tokens before switching. Version 2 derives `message-line-height` and `reading-line-height` from `messageLineHeight`. Legacy reading defaults are 1.55 and 1.7 for Codex. Layout and safe areas belong to components. Web uses `viewport-fit=cover`, `100dvh` and system safe-area insets. Android consumes bars, cutouts and IME insets once. Allow short composer scrolling. Tool icons use 12 px lines with accessible labels, feedback and full-size touch targets. Preserve readable parameters, commands and errors.
 
 [Historical guide](https://github.com/pi-rust/rpi-work/blob/2246984681e9185f04d7ac342f195f4b878b78c2/docs/guides/theme-design.md) · [Contract](../../crates/client/work-viewmodel/src/theme/theme_contract.rs) · [Desktop](../../apps/work-desktop/README.md) · [Flutter tests](../../apps/work-mobile/test/theme_ui_test.dart) · [Run checks](../../tests/README.md)
-
-Custom font stacks accept local family names and comma-separated fallbacks. CSS URLs, declarations, and control characters are rejected. Existing built-in stacks remain the fallback when an older theme omits a custom value.
