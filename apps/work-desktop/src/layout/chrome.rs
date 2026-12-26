@@ -93,13 +93,33 @@ impl Shell {
                 self.preferences.entries.shows(feature_entries::Entry::Goal),
                 |rail| {
                     rail.child(
-                        rail_button("rail-goal", "goal", self.tr("目标模式", "Goal Mode"), false)
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.open_feature_settings(window, cx)
-                            })),
+                        rail_button(
+                            "rail-goal",
+                            "goal",
+                            self.tr("目标模式", "Goal Mode"),
+                            self.composer.goal.current.is_some(),
+                        )
+                        .debug_selector(|| "rail-goal".into())
+                        .on_click(
+                            cx.listener(|shell, _, window, cx| shell.open_goal_dialog(window, cx)),
+                        ),
                     )
                 },
             )
+            .when(self.git_plugin_available(), |rail| {
+                rail.child(
+                    rail_button(
+                        "rail-git",
+                        "git-branch",
+                        self.tr("Git 变更", "Git Changes"),
+                        false,
+                    )
+                    .debug_selector(|| "rail-git".into())
+                    .on_click(
+                        cx.listener(|shell, _, window, cx| shell.open_git_shortcut(window, cx)),
+                    ),
+                )
+            })
             .when(
                 self.preferences
                     .entries
