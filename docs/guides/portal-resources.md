@@ -2,7 +2,7 @@
 
 **English** · [简体中文](portal-resources.zh-CN.md)
 
-Open **Settings → Resources & Extensions → Resource Center → Discover**. The executing node queries rpi-portal. Filter by type, category, keyword, sort and page size. Localized fields supply English and Chinese. `lang` currently leaves the response unchanged. Popularity uses stars even for `sort=downloads`.
+Open **Settings → Integrations → Resource Catalog → Discover**. The executing node queries rpi-portal. Filter by type, category, keyword, sort and page size. Localized fields supply English and Chinese. `lang` currently leaves the response unchanged. Popularity uses stars even for `sort=downloads`.
 
 Resource cards show **TUI**, **Web**, **Desktop** and **Mobile** where the catalog lists a dedicated interface. **Universal** marks tools and services that need no dedicated interface. Compatibility is unknown for untagged resources.
 
@@ -12,7 +12,7 @@ If the only tag is **TUI**, the review warns that the resource’s interface wor
 
 1. Choose an exact version, HTTPS GitHub source, node and project or global scope. **Trust and Install** authorizes native code. Prebuilt extensions must have one dynamic library. Installers reject runtime sidecars. Versioned releases supply packages and official skill bundles registered as packages. Individual local skills support directory installation.
 2. The node rechecks portal identity and fetches in isolated agent and HOME directories. The installer checks platform, ABI, manifest, archive and library hashes. The node validates provenance and staged files before `native_manage` installs under its transaction and use leases.
-3. Check **Downloads** and **Installed → Extensions**. Open **Settings → Resources & Extensions → Project & Chat Resources** for project defaults or an existing session. Save the selection and check loaded items, `actual.loadedExtensions`, `modelEffectiveTools` and a real call.
+3. Check **Downloads** and **Installed → Extensions**. Open **Settings → Integrations → Resource Configuration** for project defaults or an existing session. Save the selection and check loaded items, `actual.loadedExtensions`, `modelEffectiveTools` and a real call.
 
 ## Download progress and busy resources
 
@@ -73,7 +73,7 @@ Serve `/api/packages` and `/api/packages/<name>`. Under `<owner>/<repo>/releases
 
 The node tries the configured package mirror and CDN, then the official CDN. If the official CDN times out, the node can buffer and verify the platform archive before handing it to older hosts with shorter transfer deadlines.
 
-When mirrors fail, the node tries the GitHub accelerator selected in **Settings → Downloads & Network**, then the original release. The manifest must come from the publisher or match the SHA-256 from GitHub. A temporary loopback listener serves this manifest and either redirects declared ZIPs to the accelerator or serves a verified archive. The host still verifies size and digest. Cancelling the download stops the listener.
+When mirrors fail, the node tries the GitHub accelerator selected in **Settings → Download Network**, then the original release. The manifest must come from the publisher or match the SHA-256 from GitHub. A temporary loopback listener serves this manifest and either redirects declared ZIPs to the accelerator or serves a verified archive. The host still verifies size and digest. Cancelling the download stops the listener.
 
 Download tasks distinguish missing releases, network timeouts, unsupported platforms and verification failures. After correcting the source, select **Review installation**, check the version and scope, then confirm installation.
 

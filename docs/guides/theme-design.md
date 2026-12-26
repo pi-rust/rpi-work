@@ -6,13 +6,13 @@ Themes are device preferences. Desktop applies colors, conversation and code siz
 
 ## Desktop fonts
 
-Open **Settings → Appearance & Fonts → Fonts → Custom Fonts**. Search for an installed family for body text, headings, code or CJK fallback. With a custom body font, headings follow it unless set separately. Use **Advanced** for comma-separated lists. The preview uses the same font resolution as the conversation. **Reset**, followed by **Save**, restores theme defaults.
+Open **Settings → Appearance → Typography and Reading → Custom Fonts**. Search for an installed family for body text, headings, code or CJK fallback. With a custom body font, headings follow it unless set separately. Use **Advanced** for comma-separated lists. The preview uses the same font resolution as the conversation. **Reset**, followed by **Save**, restores theme defaults.
 
 These device preferences (`fontPreferences`) survive theme changes and stay out of exported themes. They do not change sizes or line spacing. Glyph fallback depends on the platform. On Linux GPUI uses system fallback for missing glyphs.
 
 ## Import and export
 
-Download the [Codex Reading example](../../examples/themes/codex-reading.json). In Settings → Appearance & Fonts choose theme import and select the JSON. It applies and saves immediately. Switch to another saved theme at any time. Export includes the definition, mode and density. Change `theme.id` for a new design. Conflicting content for an existing ID and built-in overrides are rejected. Mobile uses device appearance settings.
+Download the [Codex Reading example](../../examples/themes/codex-reading.json). In Settings → Appearance choose theme import and select the JSON. It applies and saves immediately. Switch to another saved theme at any time. Export includes the definition, mode and density. Change `theme.id` for a new design. Conflicting content for an existing ID and built-in overrides are rejected. Mobile uses device appearance settings.
 
 ## Format and compatibility
 

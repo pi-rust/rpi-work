@@ -9,7 +9,7 @@ scratch=$(mktemp -d "${TMPDIR%/}/session-reader.XXXXXX")
 python3 examples/work-plugin-session-reader/build.py "$scratch/session-reader-1.0.0.tar"
 ```
 
-1. 使用包含 `desktop.capabilities.get`、`desktop.tools.status`、`desktop.events.turns` 和 `desktop.sessions.release` 的桌面构建。在「设置 → 资源与扩展 → 资源中心 → 已安装 → 插件」导入归档，核对八个动作后授权。
+1. 使用包含 `desktop.capabilities.get`、`desktop.tools.status`、`desktop.events.turns` 和 `desktop.sessions.release` 的桌面构建。在「设置 → 集成 → 资源目录 → 已安装 → 插件」导入归档，核对八个动作后授权。
 2. 选择本机项目中的会话，打开右侧「会话阅读器」，点「关联当前会话」。确认后点「读取」，核对 `read` 的文件名并允许一次。会话需启用 `read`，原生运行时需支持 `sessionToolsVersion:1`。
 3. 如果显示「正在读取」或没有收到结果，点「查询回执」。查询只发送 `receipt`，不会重新读取文件。点击「读取」则会生成新的请求 ID。
 4. 「解除关联」释放该句柄及相关订阅，不会停止原会话。若有工具仍在执行，请先等待结束。面板关闭后不会保存文件内容和回执。

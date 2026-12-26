@@ -7,21 +7,7 @@
 1. Under **Assets** in the [latest release](https://github.com/pi-rust/rpi-work/releases/latest), download `WorkrPi-<platform>-<architecture>`. Choose `arm64` for Apple Silicon or ARM64 and `x64` for Intel Macs or x86-64 PCs. For older `WorkrPi.zip` releases, open your platform folder after extraction.
 2. Extract and open `WorkrPi.app` on macOS, `WorkrPi.exe` on Windows or `WorkrPi` on Linux. Let WorkrPi detect `rpi`, download it, select an existing executable or connect to a running node.
 3. Click **+** beside Projects, add a project and choose a folder on the selected node. Start a conversation there or click **+** on the project row.
-4. Select a model and reasoning level in the composer. Type a task and press Enter. Use Shift+Enter for a new line. If the model is missing, add a provider in Settings → Models & Providers and return to the composer.
-
-## Find a setting
-
-Click the gear or press `⌘,` (`Ctrl+,` on Windows and Linux). Search for a control or choose **Browse Categories** in a narrow window.
-
-| Group | Pages |
-| --- | --- |
-| Workbench | General, Appearance & Fonts, Chat & Reading, Notifications & Shortcuts |
-| AI & Agents | Models & Providers, Agents, Tools & MCP |
-| Resources & Extensions | Resource Center, Project & Chat Resources, Desktop Plugins |
-| Connections & Integrations | Collaboration, Git, Chatbots |
-| System | Downloads & Network, Updates & About, Edit settings.json |
-
-Use **Git** for the changes list, commit draft instructions and model. Plugin pages appear in **Plugin Settings** and remain searchable when collapsed. Restore conversations from **Hidden & Archived** at the bottom of the workbench sidebar.
+4. Select a model and reasoning level in the composer. Type a task and press Enter. Use Shift+Enter for a new line. If the model is missing, add a provider in Settings → Models and return to the composer.
 
 ## Choose an agent
 
@@ -36,9 +22,9 @@ Managed local Pi supports its own login or a supported local custom provider. Co
 - Open **Tools & MCP → MCP Servers** to check for `rpi-mcp-adapter` and add a server on the computer running the node. The **Desktop Tools** tab manages built-in actions.
 - Open **Chatbots** on the bot computer to check for `rpi-im-message`. Save a Feishu or WeCom profile and run the copied start command in a local terminal.
 
-Open **Goal Mode** to check the execution node. If the extension is missing, choose **Install rpi-goal**, review the source, node and scope, then select **Trust and Install**. Once the download finishes, choose **Back to Goal Mode**, enable it in **Project & Chat Resources** and start a new RPI chat. Use **Recheck** if the installation status is unknown.
+Open **Goal Mode** to check the execution node. If the extension is missing, choose **Install rpi-goal**, review the source, node and scope, then select **Trust and Install**. Once the download finishes, choose **Back to Goal Mode**, enable it in **Resource Configuration** and start a new RPI chat. Use **Recheck** if the installation status is unknown.
 
-For other extensions, choose **Install Extension** to review the release or copy the install command and run it on the execution node. Enable MCP in **Project & Chat Resources** before testing in a new chat.
+For other extensions, choose **Install Extension** to review the release or copy the install command and run it on the execution node. Enable MCP in **Resource Configuration** before testing in a new chat.
 
 In the local **MCP Servers** editor, select **Fixed tools**, **Direct**, **Deferred** or **CodeMode** for an HTTP endpoint. The last three modes offer **Enable automatic discovery and reconnect**, off by default. After saving, a compatible runtime and live adapter can contact the endpoint in the background with your configured headers. Exact sessions still require individual grants. Turning it off retires the automatic connection. Recovery restores the catalog without replaying calls.
 
@@ -46,9 +32,9 @@ Enable the matching `rpi-codemode` extension to combine several authorized tools
 
 ## Models and reasoning
 
-In **Settings → Models & Providers**, check the node first. Search by provider, model ID or display name. Click the count to expand a provider. Each provider shows up to 5 models per page. Filter by **Recent** or **Favorites**.
+In **Settings → Models**, check the node first. Search by provider, model ID or display name. Click the count to expand a provider. Each provider shows up to 5 models per page. Filter by **Recent** or **Favorites**.
 
-1. Open **Settings → Models & Providers → Add Provider**. In **Basic mode**, enter a preset provider's key or choose **Sign In to Subscription**. If prompted, select **Install rpi-provider**. Choose **Open Authorization Page**. For ChatGPT / Codex, sign in on this computer and return to WorkrPi. The node saves the subscription automatically. For Google Antigravity, paste the callback URL or code and click **Finish Sign-In**.
+1. Open **Settings → Models → Add Provider**. In **Basic mode**, enter a preset provider's key or choose **Sign In to Subscription**. If prompted, select **Install rpi-provider**. Choose **Open Authorization Page**. For ChatGPT / Codex, sign in on this computer and return to WorkrPi. The node saves the subscription automatically. For Google Antigravity, paste the callback URL or code and click **Finish Sign-In**.
 2. In **Advanced mode**, choose **Add custom provider**. Enter its ID, URL, protocol and credentials. Select **Fetch Models**, check the models and click **Add to Draft**, or enter them manually. Each provider supports up to 128 custom models.
 3. Edit a model to check input types, reasoning and token limits. **Test connection and model** sends a short request that may incur charges. Select **Done Editing Model** or **Finish batch** to return to the form.
 4. **Save Changes** and **Save Only** write the configuration. **Save and switch this session** also requests a switch after verification and updates the node default. For reasoning alone, apply the change to the session. The RPI composer lists both saved and loaded models. Selecting a new model reloads only the target session if it needs the new catalog and is idle. ACP sessions use their own agent’s model list.
@@ -62,7 +48,7 @@ The panel lists the selected agent’s models on the right and marks the current
 The title shows the project and session, prefixed by the node for remote or multi-node work. Hover for the full path. Verify the target before editing, installing, committing, pushing or removing anything.
 
 - Use **+** beside Projects to add a folder or node. Use the project row's **+** for a conversation. The header's **…** controls grouping and sorting. Running conversations stay in **Recent** even when their project is expanded. Other conversations shown in the project tree are omitted from **Recent**. **Pinned** and **Needs Attention** keep their own groups.
-- Turn on **Settings → Chat & Reading → Open conversations in new tabs** to keep the current tab when switching conversations. This is off by default. An open conversation reuses its tab. You can also ⌘-click a sidebar conversation (Ctrl-click on Windows/Linux) or right-click it and press `T`.
+- Turn on **Settings → General → Open conversations in new tabs** to keep the current tab when switching conversations. This is off by default. An open conversation reuses its tab. You can also ⌘-click a sidebar conversation (Ctrl-click on Windows/Linux) or right-click it and press `T`.
 - Right-click a conversation tab to create a tab, rename a conversation, or close the selected tab, other tabs, tabs to the right or all tabs. Closing a tab keeps the conversation. Use `⌘T` to create a tab and `⌘W` to close it (`Ctrl+T` and `Ctrl+W` on Windows/Linux). Use `Ctrl+Tab` and `Ctrl+Shift+Tab` to switch tabs.
 - Right-click a sidebar conversation to open **Conversation Capabilities**. Expand **Manage Conversation** to copy the conversation ID or link, view usage, stop a running task or view a pending approval. Click **⋯** beside the current conversation title to check its status.
 - Expand the attention list for requests, approvals and unread failures. Opening a failure clears its alert. Outstanding requests remain until resolved.
@@ -77,11 +63,11 @@ Click **⋯** beside the conversation title to see the working folder. On the lo
 
 ## Drafts, follow-ups and approvals
 
-Choose **Minimal** under **Settings → Chat & Reading → Execution display** or use **⋯** beside the conversation title. The current reply streams below the question. Click the progress line or the elapsed time after completion to inspect reasoning, tools and earlier steps. Final replies, changed files, approvals and errors remain visible. This preference applies to the current device.
+Choose **Minimal** under **Settings → Appearance → Execution display** or use **⋯** beside the conversation title. The current reply streams below the question. Click the progress line or the elapsed time after completion to inspect reasoning, tools and earlier steps. Final replies, changed files, approvals and errors remain visible. This preference applies to the current device.
 
 Enter sends and Shift+Enter inserts a line break. Let the input method finish composing first. Use `@` to reference project files or **+** to attach. Supported sessions also accept files pasted from the system file manager, dragged files and pasted screenshots. Copy images and files from messages using their copy buttons. Link-only attachments copy as URLs.
 
-By default, pasting at least 24 KiB of text adds `pasted-text.txt` to the draft. If typed text reaches the same threshold, choose **Convert Draft Text to Attachment** below the editor to move the message into `draft-text.txt`. To move only part of a message, select it and right-click **Convert Selection to Attachment**. Small text attachments can travel inline. A local node can read larger attachments from a file reference up to 24 MiB. Choose a threshold under **Settings → Chat & Reading → Chat → Long text attachment threshold**, or set `pasteTextAttachmentKiB` to an integer from 1 to 32 in **Edit settings.json**.
+By default, pasting at least 24 KiB of text adds `pasted-text.txt` to the draft. If typed text reaches the same threshold, choose **Convert Draft Text to Attachment** below the editor to move the message into `draft-text.txt`. To move only part of a message, select it and right-click **Convert Selection to Attachment**. Small text attachments can travel inline. A local node can read larger attachments from a file reference up to 24 MiB. Choose a threshold under **Settings → General → Chat → Long text attachment threshold**, or set `pasteTextAttachmentKiB` to an integer from 1 to 32 in Advanced Edit.
 
 Click an image attachment to enlarge it. Scroll to zoom, drag to move around and double-click to toggle fit and actual size. Use the left and right arrow keys to switch between images in the same attachment group. Press Esc or click outside the preview to close it.
 
@@ -129,25 +115,25 @@ Select the target tab or pane and click **Upload Local Image** in the right pane
 
 ## Resources and plugins
 
-1. Open **Settings → Resources & Extensions → Resource Center → Discover**. Search by type or category and check project and node-wide installations. Choose Install, verify the node, scope, origin and version, then **Trust and Install**. Global resources are available to all projects on that node. Track progress under **Downloads**. Find official skill bundles under **Installed → Skills**.
-2. Open **Settings → Resources & Extensions → Project & Chat Resources**. Choose **Project Defaults** for new sessions or expand the project and choose **Conversation Settings** for an existing session. Right-clicking a project or session provides shortcuts.
+1. Open **Settings → Integrations → Resource Catalog → Discover**. Search by type or category and check project and node-wide installations. Choose Install, verify the node, scope, origin and version, then **Trust and Install**. Global resources are available to all projects on that node. Track progress under **Downloads**. Find official skill bundles under **Installed → Skills**.
+2. Open **Settings → Integrations → Resource Configuration**. Choose **Project Defaults** for new sessions or expand the project and choose **Conversation Settings** for an existing session. Right-clicking a project or session provides shortcuts.
 3. Confirm the target, select one main package, then skills and extensions. Search within a category or browse the catalog and return to finish editing. Save defaults or apply to the idle session. Undo unsaved changes if needed.
 4. Open current session capabilities from the session menu or Context. **Show loaded items** lists skills, tools and extensions. Closed hosts may show saved selections only. The local MCP count indicates configuration, not connectivity. **Manage capabilities** changes this session after save and verification. **Restore project defaults** previews counts and resets resources, tool policy and guidance on confirmation. Model, reasoning, defaults and other sessions stay unchanged. Later default changes do not propagate.
 
 For plugins, open **Discover → Plugins** or **Installed → Plugins → Import plugin TAR**. Refresh the list if needed. Review bundled resources, dependencies and panel permissions before confirming. Track installation in the preview or catalog. Open the panel from its plugin entry and revoke panel permissions in plugin details.
 
-In **Settings → Resources & Extensions → Desktop Plugins**, select a plugin’s settings page to configure it. Expand **Entry settings** to show, hide or reorder individual entries. Turning off **Show plugin** hides its interface on this device and preserves its settings, entry preferences and slash commands. **Go to uninstall** opens **Resource Center → Installed → Plugins** with the plugin ID filled in. Check the name, then click **Uninstall** and confirm.
+In **Settings → Integrations → Plugin Management**, select a plugin’s settings page to configure it. Expand **Entry settings** to show, hide or reorder individual entries. Turning off **Show plugin** hides its interface on this device and preserves its settings, entry preferences and slash commands. **Go to uninstall** opens **Resource Catalog → Installed → Plugins** with the plugin ID filled in. Check the name, then click **Uninstall** and confirm.
 
 ## Connect a computer or phone
 
 On the host, open **Settings → Collaboration**, enable local collaboration, prepare `rpi-node` and restart as prompted. Turn on **Allow WorkrPi Connections**. Check the address and certificate fingerprint on the host.
 
-- **Settings → Collaboration → Remote Nodes** offers nearby nodes, manual addresses, recent connections and QR images. Enable **LAN Discovery** on the host for local announcements. Disconnect to keep the recent entry. Removing the node from the sidebar also clears that entry, even offline. Saved passwords and remote data remain.
+- **Settings → Collaboration → Connect to Another Computer** offers nearby nodes, manual addresses, recent connections and QR images. Enable **LAN Discovery** on the host for local announcements. Disconnect to keep the recent entry. Removing the node from the sidebar also clears that entry, even offline. Saved passwords and remote data remain.
 - On restart, remembered nodes reconnect in the background. Choose **Bind and Reconnect Automatically** for pairing codes and invitations, or **Authorize and Remember Sign-in** for the lifetime of a direct QR session. **This Time Only** keeps the node entry. **Disconnect** pauses automatic reconnection.
 - Click **Show QR Code** in Collaboration. Scan with WorkrPi, verify the computer and tap **Bind and sign in** for pairing or **Authorize and open** for direct login. Each code works once for up to two minutes. Select **Generate New Code** after expiry.
-- Under **Settings → Collaboration → Local Sharing → Remote Discovery**, enable **Allow Remote Pairing and Reconnection** and restart when prompted. With a working pairing service, Android and iOS can pair over Wi-Fi or mobile data. The phone saves its device key in secure storage and renews access automatically. Open the computer from **Recent connections** and check the binding ID in **Connection diagnostics**. On the computer, open **Collaboration → Devices** to pair a device, review bindings or revoke access.
-- Under **Collaboration → Security → Shared Password**, use **Set Password** or **Change Password**. Saving invalidates existing logins and unused codes immediately. For **Two-Factor Authentication**, scan with an authenticator and enter six digits. This applies to desktop and mobile password logins. QR and Web sign-in remain independent of 2FA.
-- Manage Web access under **Settings → Collaboration → Local Sharing → Web Access** and **Web Trusted Domains** under **Collaboration → Security**. Web uses the same password.
+- Under **Settings → Collaboration → Remote Discovery**, enable **Allow Remote Pairing and Reconnection** and restart when prompted. With a working pairing service, Android and iOS can pair over Wi-Fi or mobile data. The phone saves its device key in secure storage and renews access automatically. Open the computer from **Recent connections** and check the binding ID in **Connection diagnostics**. On the computer, choose **Requirements** before setup, **Bind Device** to display the code or **Manage Devices** to review and revoke access.
+- Under **Sign-in and Security → Shared Password**, use **Set Password** or **Change Password**. Saving invalidates existing logins and unused codes immediately. For **Two-Factor Authentication**, scan with an authenticator and enter six digits. This applies to desktop and mobile password logins. QR and Web sign-in remain independent of 2FA.
+- **Settings → Collaboration → Browser Access** controls Web access and **Web Trusted Domains** separately. Web uses the same password.
 
 Pause connections to suspend client access. Turning local collaboration off also revokes all remote bindings and disables automatic startup. Local tasks and Web settings remain intact.
 
@@ -164,7 +150,7 @@ Open **Settings → General → Background Mode** in the local workbench on macO
 
 | Symptom | What to check |
 | --- | --- |
-| Check versions | Settings → Updates & About lists app and local host updates separately. New sessions use an updated host immediately. Restart idle sessions to migrate them. |
+| Check versions | Settings → About lists app and local host updates separately. New sessions use an updated host immediately. Restart idle sessions to migrate them. |
 | Slow downloads | In download network settings, choose `gh-proxy.org` (default), `gh-proxy.com`, direct or a custom HTTPS accelerator. You can also set a proxy. The target node downloads resources. |
 | Session still uses the old model | Select the saved model in the RPI composer. The switch waits for the current run to finish. On older nodes, use **Reload Idle Hosts** if needed. |
 | Resource installed but missing | Verify node, project scope and the session's resource selection. |

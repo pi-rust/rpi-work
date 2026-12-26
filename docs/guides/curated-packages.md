@@ -2,10 +2,10 @@
 
 **English** · [简体中文](curated-packages.zh-CN.md)
 
-1. Search for packages, skills or extensions under **Settings → Resources & Extensions → Resource Center → Discover**. [Release sources](portal-resources.md)
+1. Search for packages, skills or extensions under **Settings → Integrations → Resource Catalog → Discover**. [Release sources](portal-resources.md)
 2. Choose Install, the node and global or project scope. Recheck origin and version after any change. Choose **Trust and Install**.
 3. Check **Downloads** and verify version and target in **Installed**. Refresh before retrying after a lost receipt.
-4. Under **Settings → Resources & Extensions → Project & Chat Resources**, use **Project Defaults** for future conversations. For an existing session expand the project, open **Conversation Settings**, save the main package, skills and extensions and check loaded capabilities.
+4. Under **Settings → Integrations → Resource Configuration**, use **Project Defaults** for future conversations. For an existing session expand the project, open **Conversation Settings**, save the main package, skills and extensions and check loaded capabilities.
 
 ## Legacy curated catalog
 

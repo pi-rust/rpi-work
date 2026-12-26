@@ -13,7 +13,7 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench.tar \
   -C examples/work-plugin plugin.json resources
 ```
 
-Open **Settings → Resources & Extensions → Resource Center → Installed → Plugins**. Choose **Import plugin TAR**, verify ID, version, scope and SHA-256, then **Trust and Install**. Try `/plan-review` in any desktop conversation. Edit the inserted draft before sending. Select native resources explicitly in Resource Configuration on the local node.
+Open **Settings → Integrations → Resource Catalog → Installed → Plugins**. Choose **Import plugin TAR**, verify ID, version, scope and SHA-256, then **Trust and Install**. Try `/plan-review` in any desktop conversation. Edit the inserted draft before sending. Select native resources explicitly in Resource Configuration on the local node.
 
 Export TAR from the installed plugin card to save the original bytes. Import and confirm permissions separately on each device. Settings, grants and sessions remain local. Reimport the identical TAR before exporting older records without archive bytes.
 

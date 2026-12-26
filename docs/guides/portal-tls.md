@@ -6,7 +6,7 @@ The executing node makes HTTPS requests to the [resource catalog](portal-resourc
 
 ## Use a dedicated download CA
 
-Go to **Settings → Downloads & Network**. Turn on **Trust Only a Selected CA for Downloads**, then choose **Choose PEM File** under **CA Certificate**. WorkrPi saves the switch and the path on this computer and applies them to new downloads. Choose a PEM file containing your CA's public certificate. Keep the private key separate and protect the PEM file from unauthorized changes.
+Go to **Settings → Download Network**. Turn on **Trust Only a Selected CA for Downloads**, then choose **Choose PEM File** under **CA Certificate**. WorkrPi saves the switch and the path on this computer and applies them to new downloads. Choose a PEM file containing your CA's public certificate. Keep the private key separate and protect the PEM file from unauthorized changes.
 
 Exclusive download trust uses only the selected trust anchors and still verifies the certificate chain, hostname and validity period. It rejects plaintext downloads, certificate errors and missing or invalid CA files. It also disables download fallbacks and GitHub accelerators. Public sources need a certificate that chains to one of the selected anchors.
 
