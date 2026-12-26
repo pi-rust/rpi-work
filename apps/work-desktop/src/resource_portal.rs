@@ -2782,6 +2782,131 @@ mod tests {
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
+    fn goal_dialog_guides_missing_extension_to_review_then_back_to_enable(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::workbench::Workbench;
+        use work_core::api::NativeResource;
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    None,
+                    window.appearance(),
+                    cx,
+                )
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(540.), px(800.)));
+        let view = cx.update(|w, cx| Workbench::from_window(w, cx).unwrap().read(cx).active());
+        cx.update(|w, cx| {
+            view.update(cx, |s, cx| {
+                s.node = Some(crate::data::Node::column_test_node());
+                s.open_goal_dialog(w, cx);
+                assert!(s.resource_settings.pending.is_some());
+                s.resource_settings.pending = None;
+                s.resource_settings.catalog = Some(Err(()));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("integration-install-rpi-goal").is_none());
+        let mut catalog: NativeCatalog = serde_json::from_value(json!({
+            "protectsSavedReferences": true,
+            "managesGlobalResources": true,
+            "profile": null,
+            "resources": [],
+            "diagnostics": []
+        }))
+        .unwrap();
+        cx.update(|_, cx| {
+            view.update(cx, |s, cx| {
+                s.resource_settings.catalog = Some(Ok(catalog.clone()));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let install = cx
+            .debug_bounds("integration-install-rpi-goal")
+            .unwrap()
+            .center();
+        assert!(
+            install.x > px(0.)
+                && install.x < px(540.)
+                && install.y > px(0.)
+                && install.y < px(800.)
+        );
+        cx.simulate_click(install, Default::default());
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            view.update(cx, |s, cx| {
+                assert!(!s.goal_dialog_open());
+                assert!(s.guided_review_visible("rpi-goal"));
+                assert_eq!(s.resource_search.buffer.text, "rpi-goal");
+                let target = s.resource_management_target().unwrap();
+                let portal = &mut s.resource_settings.portal;
+                portal.read = None;
+                portal.catalog = Some(Ok(serde_json::from_value(json!({
+                    "items": [{
+                        "name": "rpi-goal", "type": "extension", "version": "1.0.0",
+                        "tags": ["桌面"], "repository": "https://github.com/example/extension",
+                        "buildMode": "prebuilt"
+                    }],
+                    "meta": {"page": 1, "perPage": 24, "total": 1}
+                }))
+                .unwrap()));
+                s.review_guided_extension(&target, w, cx);
+                assert_eq!(
+                    s.resource_settings.portal.form.as_ref().unwrap().entry.name,
+                    "rpi-goal"
+                );
+                assert_eq!(s.resource_download_count(), 0);
+            })
+        });
+        cx.run_until_parked();
+        let back = cx.debug_bounds("integration-return").unwrap().center();
+        cx.simulate_click(back, Default::default());
+        cx.run_until_parked();
+        catalog.resources.push(NativeResource {
+            reference: "test".into(),
+            scope: NativeScope::Global,
+            kind: NativeKind::Extension,
+            name: "librpi_goal".into(),
+            facts: json!({"installed":true}),
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |s, cx| {
+                assert!(s.goal_dialog_open());
+                assert!(!s.settings.open);
+                s.resource_settings.pending = None;
+                s.resource_settings.catalog = Some(Ok(catalog));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let enable = cx
+            .debug_bounds("integration-enable-rpi-goal")
+            .unwrap()
+            .center();
+        cx.simulate_click(enable, Default::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let s = view.read(cx);
+            assert!(!s.goal_dialog_open());
+            assert!(s.settings.open);
+            assert!(s.quick_resources_open());
+            assert_eq!(s.resource_download_count(), 0);
+        });
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
     fn guided_review_round_trip(cx: &mut gpui::TestAppContext) {
         use crate::shell::{feature_entries::Entry, workbench::Workbench};
         cx.update(|cx| {

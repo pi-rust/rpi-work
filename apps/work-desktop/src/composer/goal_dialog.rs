@@ -2,7 +2,11 @@
 use super::{Goal, Shell, start_arguments};
 use crate::{
     data::{Prompt, goal::Action},
-    shell::project_management::trap_dialog_focus,
+    shell::{
+        feature_entries::{GOAL_PACKAGE, Installation},
+        project_management::trap_dialog_focus,
+        settings::Integration,
+    },
 };
 use gpui::{
     Context, Div, Entity, EntityInputHandler, FocusHandle, Focusable, Subscription, Task, Window,
@@ -119,8 +123,8 @@ impl Shell {
         });
         if self.goal_available() {
             self.refresh_goal(cx);
-        } else if self.session.is_some() && self.runtime.frame.is_some() {
-            self.reload_goal_commands(cx);
+        } else {
+            self.recheck_goal_setup(cx);
         }
         cx.notify();
     }
@@ -150,7 +154,23 @@ impl Shell {
         cx.notify();
     }
 
-    fn close_goal_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(in crate::shell) fn recheck_goal_setup(&mut self, cx: &mut Context<Self>) {
+        if self.node.is_none() || !self.goal_dialog_open() {
+            return;
+        }
+        if !self.extension_downloading(GOAL_PACKAGE) {
+            self.read_resource_catalog(cx);
+        }
+        if self.session.is_some() && self.runtime.frame.is_some() {
+            self.reload_goal_commands(cx);
+        }
+    }
+
+    pub(in crate::shell) fn close_goal_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.composer.goal.dialog.take().is_none() {
             return false;
         }
@@ -369,82 +389,109 @@ impl Shell {
             .child(div().flex().justify_end().child(start))
     }
 
-    fn goal_dialog_body(&self, form: &Dialog, cx: &Context<Self>) -> Div {
-        let panel = &self.composer.goal;
-        let p = self.palette;
-        let mut body = div().flex().flex_col().gap_3();
-        if !self.goal_available() {
-            let acp = self
-                .runtime
-                .frame
-                .as_ref()
-                .and_then(|f| f.access.as_ref())
-                .is_some_and(|a| a.descriptor.identity.protocol != "rpi");
-            let loading = self.loading_slash_commands();
-            let hint = if self.session.is_none() {
-                self.tr(
-                    "选择已有 RPI 对话，或新建一个对话来设置目标。",
-                    "Select an RPI chat or create one to set a goal.",
+    fn goal_setup_body(&self, cx: &Context<Self>) -> Div {
+        let body = div().flex().flex_col().gap_3();
+        if self.node.is_none() || self.local_node_unavailable() {
+            let hint = self.tr(
+                "连接执行节点后，工作台会检查 rpi-goal 扩展。",
+                "Connect to the execution node to check for rpi-goal.",
+            );
+            let connect = self
+                .dialog_button(
+                    "goal-connect",
+                    self.tr("连接节点", "Connect to node"),
+                    true,
+                    true,
                 )
-            } else if acp {
+                .debug_selector(|| "goal-connect".into())
+                .tab_index(0)
+                .on_click(cx.listener(|s, _, w, cx| {
+                    s.close_goal_dialog(w, cx);
+                    s.open_connection_settings(w, cx);
+                }));
+            return body
+                .child(self.text(hint, 13., self.palette.muted))
+                .child(div().child(connect));
+        }
+        if self.loading_slash_commands() {
+            return body.child(self.text(
+                self.tr("正在读取会话命令…", "Loading conversation commands…"),
+                13.,
+                self.palette.muted,
+            ));
+        }
+        if self.has_extension_command("goal") {
+            let hint = if self.session_controls().online {
                 self.tr(
-                    "当前智能体不支持目标模式。请使用 RPI 对话。",
-                    "Goal mode requires an RPI chat.",
+                    "当前会话已加载目标扩展，请检查宿主版本和目标操作权限。",
+                    "Goal mode is loaded. Check the host version and goal permissions.",
                 )
-            } else if loading {
-                self.tr("正在读取会话命令…", "Loading conversation commands…")
-            } else if !self.session_controls().online {
+            } else {
                 self.tr(
                     "请等待当前会话连接后重新检测。",
                     "Reconnect the conversation and recheck.",
                 )
-            } else if self.has_extension_command("goal") {
-                self.tr(
-                    "当前节点不支持读取或操作目标，请检查宿主版本和访问权限。",
-                    "Check the host version and access to goal commands.",
-                )
-            } else {
-                self.tr("当前会话未加载目标命令。请在执行节点安装并启用扩展，然后新建 RPI 对话。","Install and enable the goal extension on the execution node, then start a new RPI chat.")
             };
-            body = body.child(self.text(hint, 13., p.text));
-            let can_create =
-                self.can_create_session() && self.creation.readback_project().is_none();
-            let setup = self
-                .setting_choice("goal-setup", self.tr("扩展设置", "Extension setup"), false)
-                .debug_selector(|| "goal-setup".into())
-                .on_click(cx.listener(|s, _, w, cx| {
-                    s.close_goal_dialog(w, cx);
-                    s.open_feature_settings(w, cx);
-                }));
-            let actions = div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .child(setup)
-                .when(!loading && self.session.is_some() && !acp, |row| {
-                    row.child(
-                        self.setting_choice("goal-recheck", self.tr("重新检测", "Recheck"), false)
-                            .on_click(cx.listener(|s, _, _, cx| s.reload_goal_commands(cx))),
+            return body.child(self.text(hint, 13., self.palette.muted)).child(
+                div().child(
+                    self.setting_choice("goal-recheck", self.tr("重新检测", "Recheck"), false)
+                        .on_click(cx.listener(|s, _, _, cx| s.recheck_goal_setup(cx))),
+                ),
+            );
+        }
+        let installed = self.extension_installation(GOAL_PACKAGE) == Some(Installation::Installed);
+        let can_create = installed
+            && !self.extension_downloading(GOAL_PACKAGE)
+            && self.can_create_session()
+            && self.creation.readback_project().is_none();
+        let acp = self
+            .runtime
+            .frame
+            .as_ref()
+            .and_then(|f| f.access.as_ref())
+            .is_some_and(|a| a.descriptor.identity.protocol != "rpi");
+        body.when(acp, |b| {
+            b.child(self.text(
+                self.tr(
+                    "目标模式需要 RPI 对话，当前 ACP 对话会保留。",
+                    "Goal mode requires RPI. Your current ACP chat will be preserved.",
+                ),
+                13.,
+                self.palette.muted,
+            ))
+        })
+        .children(self.extension_guide(Integration::Goal, cx))
+        .when(can_create, |b| {
+            b.child(
+                div().flex().justify_end().child(
+                    self.dialog_button(
+                        "goal-new-chat",
+                        self.tr("新建 RPI 对话", "New RPI chat"),
+                        true,
+                        true,
                     )
-                })
-                .when(can_create, |row| {
-                    row.child(
-                        self.dialog_button(
-                            "goal-new-chat",
-                            self.tr("新建 RPI 对话", "New RPI chat"),
-                            true,
-                            true,
-                        )
-                        .tab_index(0)
-                        .on_click(cx.listener(|s, _, w, cx| {
+                    .debug_selector(|| "goal-new-chat".into())
+                    .tab_index(0)
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        if s.extension_installation(GOAL_PACKAGE) == Some(Installation::Installed)
+                            && s.creation.readback_project().is_none()
+                            && s.can_create_session()
+                        {
                             s.close_goal_dialog(w, cx);
-                            if s.creation.readback_project().is_none() {
-                                s.create_session(crate::shell::SessionCreation::Goal, cx);
-                            }
-                        })),
-                    )
-                });
-            return body.child(actions);
+                            s.create_session(crate::shell::SessionCreation::Goal, cx);
+                        }
+                    })),
+                ),
+            )
+        })
+    }
+
+    fn goal_dialog_body(&self, form: &Dialog, cx: &Context<Self>) -> Div {
+        let panel = &self.composer.goal;
+        let p = self.palette;
+        let body = div().flex().flex_col().gap_3();
+        if !self.goal_available() {
+            return self.goal_setup_body(cx);
         }
         if panel.stale || (panel.read.is_some() && panel.current.is_none()) {
             let loading = panel.read.is_some();
@@ -656,7 +703,7 @@ mod tests {
                 .center();
             cx.simulate_click(point, Default::default());
             cx.run_until_parked();
-            assert!(cx.debug_bounds("goal-setup").is_some(), "{entry}");
+            assert!(cx.debug_bounds("goal-connect").is_some(), "{entry}");
             assert!(cx.debug_bounds("goal-start").is_none());
             cx.simulate_keystrokes("escape");
             cx.run_until_parked();

@@ -1265,6 +1265,7 @@ pub(super) struct Panel {
     search_scroll: ScrollHandle,
     last_query: String,
     install_for: Option<Integration>,
+    return_to_goal: bool,
     title_focus: FocusHandle,
     content_focus: FocusHandle,
     row_focus: Vec<(Field, FocusHandle)>,
@@ -1358,6 +1359,7 @@ impl Panel {
             search_scroll: ScrollHandle::new(),
             last_query: String::new(),
             install_for: None,
+            return_to_goal: false,
             title_focus: cx.focus_handle(),
             content_focus: cx.focus_handle(),
             row_focus: Field::ALL
@@ -1726,6 +1728,7 @@ impl Shell {
         }
     }
 
+    #[cfg(all(test, feature = "ui-tests"))]
     pub(super) fn open_feature_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.navigation_keyboard_enabled() {
             return;
@@ -2008,6 +2011,7 @@ impl Shell {
         self.settings.open = false;
         self.agent_navigation = None;
         self.settings.install_for = None;
+        self.settings.return_to_goal = false;
         self.settings.git_draft = Default::default();
         self.settings.selected_desktop_actions.clear();
         self.settings.agent_backends_request = None;
@@ -2180,6 +2184,7 @@ impl Shell {
             || panel.section == Section::ResourceCatalog
         {
             panel.install_for = None;
+            panel.return_to_goal = false;
         }
         if destination.field == Some(Field::RpiHost) {
             panel.agent_install_guide = Some("rpi");

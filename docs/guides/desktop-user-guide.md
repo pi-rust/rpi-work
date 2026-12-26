@@ -22,7 +22,9 @@ Managed local Pi supports its own login or a supported local custom provider. Co
 - Open **Tools & MCP → MCP Servers** to check for `rpi-mcp-adapter` and add a server on the computer running the node. The **Desktop Tools** tab manages built-in actions.
 - Open **Chatbots** on the bot computer to check for `rpi-im-message`. Save a Feishu or WeCom profile and run the copied start command in a local terminal.
 
-Click **Install Extension** to review the release. Check its source, choose the node and scope, then click **Trust and Install**. After the download, return to the feature to recheck installation. Alternatively, copy the install command, run it on the execution node and click **Recheck**. For Goal Mode and MCP, enable the extension in **Resource Configuration** and test in a new RPI chat.
+Open **Goal Mode** to check the execution node. If the extension is missing, choose **Install rpi-goal**, review the source, node and scope, then select **Trust and Install**. Once the download finishes, choose **Back to Goal Mode**, enable it in **Resource Configuration** and start a new RPI chat. Use **Recheck** if the installation status is unknown.
+
+For other extensions, choose **Install Extension** to review the release or copy the install command and run it on the execution node. Enable MCP in **Resource Configuration** before testing in a new chat.
 
 In the local **MCP Servers** editor, select **Fixed tools**, **Direct**, **Deferred** or **CodeMode** for an HTTP endpoint. The last three modes offer **Enable automatic discovery and reconnect**, off by default. After saving, a compatible runtime and live adapter can contact the endpoint in the background with your configured headers. Exact sessions still require individual grants. Turning it off retires the automatic connection. Recovery restores the catalog without replaying calls.
 
