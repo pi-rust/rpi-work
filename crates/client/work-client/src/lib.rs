@@ -1716,6 +1716,7 @@ pub struct SessionConnection {
     settlement: Option<Arc<SessionSettlement>>,
     stream: futures_util::stream::Peekable<EventStream>,
     origin: Option<(u64, String)>,
+    event_epoch: Option<String>,
     persisted_tail: Option<String>,
     access: SessionAccess,
     message_page_info: MessagePageInfo,
@@ -3003,6 +3004,7 @@ mod tests {
             settlement: None,
             stream: stream.peekable(),
             origin: None,
+            event_epoch: None,
             persisted_tail: None,
             access: SessionAccess {
                 descriptor: AgentDescriptor {

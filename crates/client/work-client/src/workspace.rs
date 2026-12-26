@@ -1447,6 +1447,22 @@ impl WorkspaceClient {
         let (mut snapshot, stream) = self
             .snapshot_stream_with_access(&session_id, access)
             .await?;
+        if snapshot.session_id != session_id {
+            return Err(ClientError::ProtocolMismatch("snapshot session".into()));
+        }
+        let event_epoch = snapshot
+            .event_epoch
+            .take()
+            .filter(|epoch| !epoch.is_empty());
+        let mut events = stream.events.peekable();
+        if stream.origin.is_some()
+            && !self.is_local()
+            && let Some(epoch) = event_epoch.as_deref()
+        {
+            // Verify the first frame before publishing a snapshot. Keep ready
+            // in the stream for consumers of the existing connection API.
+            crate::session_sync::verify_ready(&mut events, epoch).await?;
+        }
         let pending_dialogs = snapshot_dialogs(&snapshot);
         let message_page_info = MessagePageInfo::from_snapshot(&snapshot);
         let persisted_tail = message_page_info
@@ -1460,8 +1476,9 @@ impl WorkspaceClient {
             session_id,
             projection,
             settlement: super::SessionSettlement::from_snapshot(&snapshot),
-            stream: stream.events.peekable(),
+            stream: events,
             origin: stream.origin,
+            event_epoch,
             persisted_tail,
             access: access.clone(),
             message_page_info,

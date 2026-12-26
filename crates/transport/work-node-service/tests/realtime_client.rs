@@ -200,6 +200,43 @@ async fn remote_turn_reads_only_entries_after_the_persisted_tail() {
 }
 
 #[tokio::test]
+async fn native_session_restart_changes_the_snapshot_and_ready_epoch_on_the_same_socket() {
+    let f = Fixture::new().await;
+    let remote = client(&f).await;
+    let id = &f.sessions[0];
+    // Enable idle proof in the isolated host, as in the retirement tests.
+    let projects = remote.projects().await.unwrap();
+    std::fs::write(
+        PathBuf::from(&projects[0].path).join("test-session-deletion"),
+        [],
+    )
+    .unwrap();
+    let mut previous = None;
+    for _ in 0..2 {
+        remote.open_session(id).await.unwrap();
+        let snapshot = remote
+            .snapshot_with_limit(id, work_client::MESSAGE_PAGE_SIZE)
+            .await
+            .unwrap();
+        let epoch = snapshot.event_epoch.unwrap();
+        assert_ne!(epoch, "");
+        assert_ne!(previous.as_ref(), Some(&epoch));
+        let mut stream = remote.subscribe(id, snapshot.last_seq).await.unwrap();
+        let ready = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(ready.event_type, "ready");
+        assert_eq!(ready.data[work_core::api::EVENT_EPOCH_FIELD], epoch);
+        previous = Some(epoch);
+        drop(stream);
+        f.owner.close_idle_session(id).await.unwrap();
+    }
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn preconnected_session_subscribes_from_the_snapshot_and_receives_the_next_turn() {
     let f = Fixture::new().await;
     let remote = client(&f).await;

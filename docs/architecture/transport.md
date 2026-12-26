@@ -249,19 +249,25 @@ that limit when `SessionAccess::snapshot_limit` is true. Other hosts, including
 ACP sessions that reject limited snapshots, use the unrestricted snapshot API.
 Older servers may ignore the requested limit.
 
-Native remote clients subscribe after the snapshot's `lastSeq`. On reconnect
-they refresh access and try `afterSeq` from the last applied event on the same
-authentication generation and node owner. They replay contiguous events through
-the session summary's cursor before publishing the restored view. A gap, owner
-change, cursor rollback, incompatible activity state or failed replay requires
-a fresh snapshot. Recovery only reads state and never resends a prompt.
+Native remote clients subscribe after the snapshot's `lastSeq`. The node stamps
+both the snapshot and the `ready` payload with the native host's opaque
+`eventEpoch`. Reconnect refreshes access and resumes with `afterSeq` only when
+the authentication generation, node owner and session host generation match.
+Clients check contiguous events through the session summary cursor before
+publishing the restored view. A missing or changed generation, gap, cursor
+rollback, incompatible activity state or failed replay requires a fresh snapshot.
+Older clients can ignore `eventEpoch`. Older nodes without it still support live
+events and bounded snapshot recovery. Recovery never resends a prompt.
 
-When `get_message_window` is available, remote clients use `afterId` from the
-last verified persisted entry to read the incoming user message at run start
-and reconcile newly persisted entries at settlement. A missing cursor, invalid
-window or oversized suffix falls back to the bounded snapshot. History reads
-leave the live event cursor unchanged. Opening the desktop context panel uses
-node counters and loaded messages without scanning older remote pages.
+With `get_message_window`, remote clients read one entry after the last verified
+persisted ID at run start. A fallback preview that merges only user messages
+leaves that cursor unchanged. At settlement or after replay across a run boundary,
+the client follows `nextAfterId` with the first page's `leafId` pinned. It stages
+up to eight pages and checks for duplicates before merging. Incomplete recovery
+falls back to a fresh bounded snapshot and subscription, so older history stays
+reachable by paging. History reads leave the live event cursor unchanged.
+Opening the desktop context panel uses node counters and loaded messages
+without scanning older remote pages.
 
 Older messages use the separate typed `WorkspaceClient::message_page()` command
 path: `get_messages { limit, beforeId }`. This is transcript history, **not** the

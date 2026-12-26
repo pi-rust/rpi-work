@@ -637,8 +637,18 @@ pub struct PendingDialog {
     pub ui: UiDialogPayload,
 }
 
+/// The native host generation shared by the snapshot and subscription ready payload.
+pub const EVENT_EPOCH_FIELD: &str = "eventEpoch";
+
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 pub struct Snapshot {
+    /// Opaque identity of the host that owns `lastSeq`. Absent on older nodes and ACP.
+    #[serde(
+        default,
+        rename = "eventEpoch",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub event_epoch: Option<String>,
     /// Persisted branch leaf at the snapshot boundary, for pinned timeline reads.
     #[serde(default, rename = "leafId")]
     pub leaf_id: Option<String>,
