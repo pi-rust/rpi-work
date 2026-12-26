@@ -2042,6 +2042,113 @@ mod tests {
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
+    fn reasoning_paint_stops_at_the_note_boundary(cx: &mut gpui::TestAppContext) {
+        struct Note(gpui::Entity<Shell>);
+        impl Render for Note {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let probe = gpui::canvas(
+                    |_, _, _| (),
+                    |bounds, (), window, _| {
+                        assert!(bounds.size.height > px(0.));
+                        assert_eq!(window.content_mask().bounds, bounds);
+                    },
+                )
+                .absolute()
+                .inset_0();
+                self.0
+                    .read(cx)
+                    .render_reasoning("note", "1. Outline\n   - Check output")
+                    .relative()
+                    .child(probe)
+            }
+        }
+        let (shell, cx) = live_window(cx);
+        cx.draw(Point::default(), gpui::size(px(360.), px(400.)), |_, cx| {
+            div().child(cx.new(|_| Note(shell)))
+        });
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn reasoning_list_clears_following_tools_and_reply(cx: &mut gpui::TestAppContext) {
+        use work_core::{MessageBlock, ToolStatus};
+        let (shell, cx) = live_window(cx);
+        let mut frame = streaming_frames()("Result for `summary.csv`\n\n- 结果\n- Next item");
+        let tool = |id: &str| MessageBlock::ToolCall {
+            id: id.into(),
+            name: "bash".into(),
+            arguments: "{}".into(),
+            output: "OK".into(),
+            status: ToolStatus::Completed,
+        };
+        frame.projection.blocks.splice(0..0, [
+            MessageBlock::Thinking {
+                id: "outline".into(),
+                text: concat!(
+                    "- Outline\n",
+                    "  1. Data.\n",
+                    "  2. Table and chart.\n",
+                    "  3. Compare the results.\n",
+                    "     - First-round input, pair wins and total. Compare `median` with total.\n",
+                    "     - Show example table.\n",
+                    "     - Add a note.\n",
+                    "     - 配对情况与合计的方向不同，需要说明，compare these figures with all of the rows in the table before writing a conclusion.\n",
+                ).into(),
+            },
+            tool("edit"),
+            MessageBlock::Thinking { id: "second".into(), text: "Check the file".into() },
+            tool("check"),
+        ]);
+        cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.preferences.minimal_activity = false;
+                shell.preferences.expand_tool_activity = false;
+                shell.apply_frame(shell.session.unwrap(), frame, cx);
+            })
+        });
+        let set_open = |open, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                shell.update(cx, |shell, cx| {
+                    shell.transcript.reading.set_open(
+                        shell.session,
+                        "activity/outline".into(),
+                        open,
+                    );
+                    shell.repaint_transcript(cx);
+                })
+            });
+            cx.run_until_parked();
+        };
+        let scroll = cx.update(|_, cx| shell.read(cx).transcript.scroll.clone());
+        let first_tool = "activity-summary-activity/tool/edit";
+        let last_tool = "activity-summary-activity/tool/check";
+        set_open(true, cx);
+        for width in [1440., 540., 350., 840.] {
+            cx.simulate_resize(gpui::size(px(width), px(1300.)));
+            cx.run_until_parked();
+            let body = cx.debug_bounds("reasoning-body").unwrap();
+            let last = cx.debug_bounds("markdown-list-item-3").unwrap();
+            // GPUI rounds nested element edges independently to device pixels.
+            let rounding = px(0.5);
+            assert!(
+                last.bottom() <= body.bottom() + rounding,
+                "clipped at {width}"
+            );
+            assert!(body.bottom() <= cx.debug_bounds(first_tool).unwrap().top());
+            assert!(
+                cx.debug_bounds(last_tool).unwrap().bottom()
+                    <= cx.debug_bounds("assistant-body").unwrap().top()
+            );
+            let expanded = scroll.max_offset().height;
+            set_open(false, cx);
+            assert!(expanded - scroll.max_offset().height >= body.size.height);
+            set_open(true, cx);
+            assert!((expanded - scroll.max_offset().height).abs() <= rounding);
+        }
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
     fn collapsing_long_reasoning_during_streaming_reclaims_its_height(
         cx: &mut gpui::TestAppContext,
     ) {

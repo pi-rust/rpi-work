@@ -125,7 +125,7 @@ impl Shell {
         )
     }
 
-    pub(super) fn render_reasoning(&self, key: &str, source: &str) -> impl IntoElement {
+    pub(super) fn render_reasoning(&self, key: &str, source: &str) -> gpui::Stateful<Div> {
         let view = work_viewmodel::conversation::markdown::present(source);
         self.render_markdown_with_code(
             key,
@@ -135,6 +135,11 @@ impl Shell {
             LinkTarget::Inspector,
             None,
         )
+        // Reserve the full wrapped height and keep paint and hit testing inside
+        // this note, even when a nested block overflows during reflow.
+        .flex_none()
+        .overflow_hidden()
+        .debug_selector(|| "reasoning-body".into())
     }
 
     fn render_markdown_with_code(
