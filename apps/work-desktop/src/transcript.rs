@@ -98,17 +98,20 @@ impl State {
         self.reading.switch(previous, next, &self.scroll, live);
         self.scroll = ScrollHandle::new();
         if live {
-            self.session = None;
-            self.rows = Vec::new();
-            self.rows_revision = self.rows_revision.wrapping_add(1);
-            // TranscriptOrder keeps keys monotonic across sessions. Its next
-            // update discards the old anchors without recycling element IDs.
-            self.history = Arc::default();
+            self.clear_rows();
         }
     }
 
+    pub(super) fn clear_rows(&mut self) {
+        self.session = None;
+        self.rows = Vec::new();
+        self.rows_revision = self.rows_revision.wrapping_add(1);
+        // TranscriptOrder keeps keys monotonic across sessions. Its next
+        // update discards the old anchors without recycling element IDs.
+        self.history = Arc::default();
+    }
+
     /// Never seed live ordering, command state or pagination from a disk preview.
-    #[cfg(unix)]
     pub(super) fn preview(&mut self, index: usize, id: &str, messages: Vec<Value>) {
         let rows = present_rows(
             &mut TranscriptOrder::default(),
@@ -119,7 +122,9 @@ impl State {
             PendingRequests::default(),
             &[],
         );
-        if !rows.is_empty() {
+        if rows.is_empty() {
+            self.clear_rows();
+        } else {
             self.history = Arc::new(messages);
             self.rows = rows;
             self.rows_revision = self.rows_revision.wrapping_add(1);

@@ -28,6 +28,9 @@ pub(crate) mod plugin_project;
 pub(crate) mod plugin_sessions;
 pub(crate) mod project_session;
 mod project_task;
+pub(crate) mod remote_pages;
+mod session_open;
+pub(crate) use session_open::{SessionLoad, SessionSync};
 #[path = "resource_skill_files.rs"]
 mod resource_skill_files;
 #[cfg(unix)]
@@ -520,6 +523,7 @@ impl From<String> for NodeOpenError {
 
 #[derive(Clone)]
 pub struct Node {
+    pages: Arc<remote_pages::Cache>,
     #[cfg(feature = "agent-flow-preview")]
     flows: agent_flow::Registry,
     client: WorkspaceClient,
@@ -540,6 +544,7 @@ impl Node {
             client: WorkspaceClient::new(origin).unwrap(),
             #[cfg(feature = "agent-flow-preview")]
             flows: Default::default(),
+            pages: Default::default(),
             _connection: None,
             certificate_pin: None,
             runtime: Arc::new(Self::runtime().unwrap()),
@@ -603,6 +608,7 @@ impl Node {
                 runtime: Arc::new(runtime),
                 #[cfg(feature = "agent-flow-preview")]
                 flows: Default::default(),
+                pages: Default::default(),
                 _connection: Some(Arc::new(connection)),
                 certificate_pin,
             },
@@ -637,6 +643,7 @@ impl Node {
                 runtime: Arc::new(runtime),
                 #[cfg(feature = "agent-flow-preview")]
                 flows: Default::default(),
+                pages: Default::default(),
                 _connection: None,
                 certificate_pin: None,
             },
@@ -749,6 +756,7 @@ impl Node {
                         runtime: Arc::new(runtime),
                         #[cfg(feature = "agent-flow-preview")]
                         flows: Default::default(),
+                        pages: Default::default(),
                         _connection: Some(Arc::new(connection)),
                         certificate_pin: pin,
                     },
@@ -1729,7 +1737,7 @@ impl Node {
     pub fn watch(
         &self,
         id: String,
-        progress: Option<watch::Sender<SessionSync>>,
+        load: Option<SessionLoad>,
     ) -> (
         mpsc::Receiver<Result<SessionFrame, ClientError>>,
         AbortHandle,
@@ -1737,7 +1745,11 @@ impl Node {
         let client = self.client.clone();
         let (output, rx) = mpsc::channel(4);
         let task = self.runtime.spawn(async move {
-            if let Err(error) = watch_session(&client, &id, &output, progress).await {
+            let mut load = load;
+            if let Err(error) = watch_session(&client, &id, &output, &mut load).await {
+                if let Some(load) = load.take() {
+                    load.failed(&error);
+                }
                 let _ = output.send(Err(error)).await;
             }
         });
@@ -2663,66 +2675,21 @@ impl SessionFrame {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum SessionSync {
-    #[default]
-    Opening,
-    Access,
-    Messages,
-    Retrying,
-}
-
-async fn connect_remote_session(
-    client: &WorkspaceClient,
-    id: &str,
-    progress: Option<&watch::Sender<SessionSync>>,
-) -> Result<SessionConnection, ClientError> {
-    use work_viewmodel::{config_requests::bounded, connection::sync_read};
-    let WorkspaceClient::Remote(remote) = client else {
-        unreachable!()
-    };
-    let report = |step| {
-        if let Some(tx) = progress {
-            tx.send_replace(step);
-        }
-    };
-    // Start the WebSocket handshake while the node opens the selected host.
-    // No subscription is sent until the snapshot provides its replay cursor.
-    let open = async {
-        // Opening can involve a cold host start. Keep the node's own deadline.
-        client.open_session(id).await?;
-        report(SessionSync::Access);
-        bounded("读取会话能力", sync_read(|| client.session_access(id))).await
-    };
-    let (access, ()) = tokio::try_join!(open, sync_read(|| remote.prepare_realtime()))?;
-    report(SessionSync::Messages);
-    let mut first = true;
-    bounded(
-        "同步远程会话",
-        sync_read(|| {
-            if !first {
-                report(SessionSync::Retrying);
-            }
-            first = false;
-            client.subscribe_open_session(id.to_owned(), &access)
-        }),
-    )
-    .await
-}
-
 async fn watch_session(
     client: &WorkspaceClient,
     id: &str,
     output: &mpsc::Sender<Result<SessionFrame, ClientError>>,
-    progress: Option<watch::Sender<SessionSync>>,
+    load: &mut Option<SessionLoad>,
 ) -> Result<(), ClientError> {
     use work_viewmodel::config_requests::bounded;
     let mut connection = if client.is_local() {
         client.connect_session(id).await?
     } else {
-        connect_remote_session(client, id, progress.as_ref()).await?
+        session_open::connect(client, id, load.as_ref()).await?
     };
-    drop(progress);
+    if let Some(load) = load {
+        load.ready();
+    }
     let initial_access = connection.subscription_access().clone();
     let mut access = AccessObservation {
         current: Some(initial_access),
@@ -2739,9 +2706,12 @@ async fn watch_session(
     {
         return Ok(());
     }
+    if let Some(load) = load {
+        load.save(&connection);
+    }
     let mut next_text_snapshot = tokio::time::Instant::now();
     loop {
-        if access.refreshed_before(connection.wait_for_event()).await {
+        if access.refreshed_before(connection.wait_for_event()).await? {
             let frame =
                 SessionFrame::capture(&connection, access.current.as_ref(), "access".into());
             if output.send(Ok(frame)).await.is_err() {
@@ -2771,6 +2741,11 @@ async fn watch_session(
         access.observe(&kind, connection.subscription_access(), || {
             refresh_session_access(|| bounded("读取会话能力", client.session_access(id)))
         });
+        if matches!(kind.as_str(), "agent_settled" | "connection_online")
+            && let Some(load) = load
+        {
+            load.save(&connection);
+        }
         let mut frame = SessionFrame::capture(&connection, access.current.as_ref(), kind);
         frame.output_tokens = event.wire.data["outputTokens"].as_u64();
         frame.thinking_boundary = ThinkingBoundary::from_event(&frame.event, &event.wire.data);
@@ -2808,13 +2783,13 @@ async fn watch_session(
 
 struct AccessObservation<'a> {
     current: Option<SessionAccess>,
-    refresh: Option<futures_util::future::BoxFuture<'a, SessionAccess>>,
+    refresh: Option<futures_util::future::BoxFuture<'a, Result<SessionAccess, ClientError>>>,
 }
 
 impl<'a> AccessObservation<'a> {
     fn observe<F>(&mut self, event: &str, subscription: &SessionAccess, refresh: impl FnOnce() -> F)
     where
-        F: std::future::Future<Output = SessionAccess> + Send + 'a,
+        F: std::future::Future<Output = Result<SessionAccess, ClientError>> + Send + 'a,
     {
         match event {
             "connection_online" => {
@@ -2836,33 +2811,37 @@ impl<'a> AccessObservation<'a> {
     async fn refreshed_before(
         &mut self,
         event_ready: impl std::future::Future<Output = ()>,
-    ) -> bool {
+    ) -> Result<bool, ClientError> {
         let Some(read) = self.refresh.as_mut() else {
-            return false;
+            return Ok(false);
         };
         // A buffered disconnect invalidates its generation's pending access read.
         // Only race readiness: SessionConnection::next can consume an event
         // before awaiting the corresponding history snapshot.
         tokio::select! {
             biased;
-            _ = event_ready => false,
+            _ = event_ready => Ok(false),
             access = read => {
-                self.current = Some(access);
+                self.current = Some(access?);
                 self.refresh = None;
-                true
+                Ok(true)
             }
         }
     }
 }
 
-async fn refresh_session_access<F>(mut read: impl FnMut() -> F) -> SessionAccess
+async fn refresh_session_access<F>(
+    mut read: impl FnMut() -> F,
+) -> Result<SessionAccess, ClientError>
 where
     F: std::future::Future<Output = Result<SessionAccess, ClientError>>,
 {
     let mut delay = Duration::from_millis(500);
     loop {
-        if let Ok(access) = read().await {
-            return access;
+        match read().await {
+            Ok(access) => return Ok(access),
+            Err(error) if error.session_access_denied() => return Err(error),
+            Err(_) => {}
         }
         tokio::time::sleep(delay).await;
         delay = (delay * 2).min(Duration::from_secs(8));
@@ -3022,11 +3001,13 @@ mod tests {
                 !observed
                     .refreshed_before(async { first_failure.await.unwrap() })
                     .await
+                    .unwrap()
             );
             assert!(observed.current.is_none());
             assert!(
                 tokio::time::timeout(Duration::from_secs(5), observed.refreshed_before(pending()))
                     .await
+                    .unwrap()
                     .unwrap()
             );
             assert!(
@@ -3038,11 +3019,11 @@ mod tests {
             );
 
             // A buffered disconnect wins even if an earlier read is ready.
-            observed.observe("agent_settled", &initial, || ready(access("prompt")));
-            assert!(!observed.refreshed_before(ready(())).await);
+            observed.observe("agent_settled", &initial, || ready(Ok(access("prompt"))));
+            assert!(!observed.refreshed_before(ready(())).await.unwrap());
             observed.observe("connection_offline", &initial, pending);
             assert!(observed.current.is_none());
-            assert!(!observed.refreshed_before(pending()).await);
+            assert!(!observed.refreshed_before(pending()).await.unwrap());
             observed.observe("connection_online", &initial, pending);
             assert!(
                 !observed

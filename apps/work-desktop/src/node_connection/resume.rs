@@ -66,6 +66,7 @@ fn read(address: &str, identity: &str, key: &str) -> Option<Grant> {
 pub(super) fn remove_key(key: String, cx: &App) {
     cx.background_executor()
         .spawn(async move {
+            crate::data::remote_pages::forget_login(&key);
             if let Ok(entry) = keyring::Entry::new(SERVICE, &key) {
                 let _ = entry.delete_credential();
             }
@@ -84,6 +85,13 @@ pub(super) fn persist(previous: &NodeHistory, next: &NodeHistory, cx: &App) -> b
             .is_none_or(|next| next.key != record.key)
         {
             remove_key(record.key.clone(), cx);
+        } else if record.automatic && !next.desktop_resume[address].automatic {
+            let login = record.key.clone();
+            cx.background_executor()
+                .spawn(async move {
+                    crate::data::remote_pages::forget_login(&login);
+                })
+                .detach();
         }
     }
     true
@@ -170,6 +178,18 @@ pub(super) fn reconnect(
         pin,
         syncing,
     );
+    if let Ok(Some(opened)) = &result {
+        opened.node.enable_saved_pages(&record.key);
+    } else if matches!(
+        result,
+        Ok(None)
+            | Err(NodeOpenError::LoginRejected
+                | NodeOpenError::AccessDenied
+                | NodeOpenError::IdentityChanged
+                | NodeOpenError::ResumeFailed)
+    ) {
+        crate::data::remote_pages::forget_login(&record.key);
+    }
     let saved_id = credential.as_ref().map(|_| identity.to_owned());
     (result, credential, saved_id)
 }

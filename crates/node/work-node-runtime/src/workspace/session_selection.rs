@@ -174,6 +174,63 @@ impl LocalWorkspace {
         Ok(summary)
     }
 
+    /// Open once and observe access and the message boundary on the same host.
+    pub async fn open_session_sync(
+        &self,
+        id: &str,
+        cursor: Option<work_node_api::api::ResumeCursor>,
+    ) -> Result<work_node_api::api::SessionOpening, WorkspaceError> {
+        use work_node_api::api::{MESSAGE_PAGE_LEN, SessionBootstrap, SessionOpening};
+        local(self.lock().map(|_| ()))?;
+        let (summary, access, snapshot) = if self.contains_agent_session(id)? {
+            // ACP has no native event epoch or bounded snapshot support.
+            let summary = self.open_session(id).await?;
+            (
+                summary,
+                self.session_access(id).await?,
+                Some(self.snapshot(id).await?),
+            )
+        } else {
+            let _lease = self.inner.lifecycle.read().await;
+            let service = self.session_service(id)?;
+            // Take the retirement gate before the selection lock, as for access reads.
+            let _read = self.native_read(id).await?;
+            let (summary, host, mut selection) = self
+                .admit_native_host(&service, id, true, None, None)
+                .await?;
+            selection
+                .restore(&host, &selection_path(&service, id))
+                .await;
+            let access = self.native_access(&host);
+            let resume = cursor.is_some_and(|cursor| {
+                !summary.pending_resume
+                    && cursor.owner_epoch == self.remote_operations().owner_epoch()
+                    && cursor.event_epoch == host.event_epoch().to_string()
+                    && cursor.after_seq <= summary.last_seq
+            });
+            let snapshot = if resume {
+                None
+            } else {
+                Some(
+                    self.read_native_snapshot(
+                        &service,
+                        id,
+                        service::SnapshotOptions {
+                            limit: Some(MESSAGE_PAGE_LEN),
+                            ..Default::default()
+                        },
+                    )
+                    .await?,
+                )
+            };
+            (self.enrich_summary(&service, summary)?, access, snapshot)
+        };
+        Ok(SessionOpening {
+            summary,
+            sync: Some(SessionBootstrap { access, snapshot }),
+        })
+    }
+
     async fn admit_native_host(
         &self,
         service: &Service,

@@ -183,7 +183,7 @@ impl Shell {
     }
 
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.question.is_some() {
+        if self.remote_session_pending() || self.question.is_some() {
             return;
         }
         if let Some(dialog) = self.pending_text_question().cloned() {

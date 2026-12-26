@@ -67,7 +67,11 @@ mod resources;
 mod run_timings;
 mod session_access;
 mod session_configuration;
+#[cfg(not(target_arch = "wasm32"))]
+mod session_open;
 mod session_sync;
+#[cfg(not(target_arch = "wasm32"))]
+pub use session_open::SessionCheckpoint;
 mod tool_program;
 mod transcript_extensions;
 pub use transcript_extensions::{ExtensionNotice, NoticePhase, extension_notice};
@@ -231,6 +235,24 @@ impl ClientError {
                 *status == StatusCode::GATEWAY_TIMEOUT
                     && message == work_node_runtime::workspace::HOST_STARTUP_TIMEOUT
             }
+            _ => false,
+        }
+    }
+}
+
+impl ClientError {
+    /// Confirmed authentication or permission failure, never a transport outage.
+    #[must_use]
+    pub fn session_access_denied(&self) -> bool {
+        match self {
+            Self::Api { status, .. } => {
+                matches!(*status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+            }
+            Self::WebSocket {
+                status: Some(401 | 403),
+            }
+            | Self::InvalidRememberedSession
+            | Self::AuthenticationNotConfirmed => true,
             _ => false,
         }
     }
@@ -2009,6 +2031,9 @@ impl SessionConnection {
                     // must also back off instead of repeatedly opening snapshots.
                     Ok(Some(self.connection_event("connection_online", None)?))
                 }
+                Err(error) if self.origin.is_some() && error.session_access_denied() => {
+                    return Err(error);
+                }
                 Err(error) => {
                     self.reconnect_attempt = self.reconnect_attempt.saturating_add(1);
                     Ok(Some(self.connection_event(
@@ -2020,6 +2045,9 @@ impl SessionConnection {
         }
         let mut wire = match self.stream.next().await {
             Some(Ok(wire)) => wire,
+            Some(Err(error)) if self.origin.is_some() && error.session_access_denied() => {
+                return Err(error);
+            }
             result => {
                 self.reconnecting = true;
                 self.reconnect_attempt = self.reconnect_attempt.saturating_add(1);
@@ -2065,10 +2093,15 @@ impl SessionConnection {
         if applied == ApplyResult::Applied
             && self.access.snapshot_limit
             && matches!(wire.event_type.as_str(), "agent_start" | "agent_settled")
-        {
-            let _ = self
+            && self
                 .refresh_messages(wire.event_type == "agent_start")
-                .await;
+                .await
+                .is_none()
+            && wire.event_type == "agent_settled"
+            && self.origin.is_some()
+        {
+            // An unconfirmed reply may lack its durable user entry.
+            self.persisted_tail = None;
         }
         Ok(Some(SessionEvent { wire, applied }))
     }

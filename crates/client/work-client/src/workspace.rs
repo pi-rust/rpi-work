@@ -1444,9 +1444,20 @@ impl WorkspaceClient {
         session_id: String,
         access: &crate::SessionAccess,
     ) -> Result<SessionConnection, ClientError> {
-        let (mut snapshot, stream) = self
+        let (snapshot, stream) = self
             .snapshot_stream_with_access(&session_id, access)
             .await?;
+        self.bind_session_stream(session_id, access, snapshot, stream)
+            .await
+    }
+
+    pub(super) async fn bind_session_stream(
+        &self,
+        session_id: String,
+        access: &crate::SessionAccess,
+        mut snapshot: Snapshot,
+        stream: crate::SessionStream,
+    ) -> Result<SessionConnection, ClientError> {
         if snapshot.session_id != session_id {
             return Err(ClientError::ProtocolMismatch("snapshot session".into()));
         }

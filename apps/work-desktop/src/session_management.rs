@@ -932,6 +932,9 @@ impl Shell {
         if self.session == Some(request.index) {
             self.navigate_session(None, cx);
         }
+        if let Some(node) = &self.node {
+            node.forget_page(&self.snapshot, request.index);
+        }
         self.remove_session_draft(request.index);
     }
 

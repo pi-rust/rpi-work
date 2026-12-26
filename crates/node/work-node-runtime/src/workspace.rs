@@ -1597,9 +1597,20 @@ impl LocalWorkspace {
     ) -> Result<Snapshot, WorkspaceError> {
         let service = self.session_service(session_id)?;
         let _read = self.native_read(session_id).await?;
+        self.read_native_snapshot(&service, session_id, options)
+            .await
+    }
+
+    // Caller holds the session's native read lease.
+    async fn read_native_snapshot(
+        &self,
+        service: &Service,
+        session_id: &str,
+        options: service::SnapshotOptions,
+    ) -> Result<Snapshot, WorkspaceError> {
         let owner = service.live_session(session_id).await;
         let mut snapshot: Snapshot =
-            decode(service::snapshot_with_options(&service, session_id.into(), options).await)?;
+            decode(service::snapshot_with_options(service, session_id.into(), options).await)?;
         self.inner.user_activity.observe_history(&snapshot);
         // Only the owner present on both sides of the snapshot can attest its cursor.
         let current = service.live_session(session_id).await;

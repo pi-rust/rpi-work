@@ -146,6 +146,96 @@ async fn client(fixture: &Fixture) -> WorkClient {
 }
 
 #[tokio::test]
+async fn opening_reuses_a_verified_page_and_never_reopens_for_replay() {
+    let f = Fixture::with_first_session("incremental-native-queries-fixture").await;
+    let remote = client(&f).await;
+    let id = &f.sessions[0];
+    let project = &remote.projects().await.unwrap()[0];
+    std::fs::write(
+        PathBuf::from(&project.path).join("test-session-deletion"),
+        [],
+    )
+    .unwrap();
+    let first = remote.open_for_sync(id, None).await.unwrap();
+    let sync = first.sync.unwrap();
+    assert!(sync.access.snapshot_limit);
+    let page = sync.snapshot.unwrap();
+    assert_eq!(page.messages[0]["entryId"], "previous");
+    let connection = remote.subscribe_snapshot(&sync.access, page).await.unwrap();
+    let saved = connection.checkpoint().unwrap();
+    drop(connection);
+    let saved = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+    let reopened = remote.open_for_sync(id, Some(&saved)).await.unwrap();
+    let sync = reopened.sync.unwrap();
+    assert!(sync.snapshot.is_none());
+    let restored = remote
+        .resume_checkpoint(&sync.access, &reopened.summary, &saved)
+        .await
+        .unwrap();
+    assert_eq!(restored.messages(), saved.page().messages);
+    let reads = f
+        .owner
+        .command_data::<Value>(id, "get_state", Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(
+        reads["messageReads"],
+        json!([["get_messages", null, work_client::MESSAGE_PAGE_SIZE]])
+    );
+    drop(restored);
+    // Another client finishes a turn while this conversation is closed.
+    let mut observer = remote.subscribe(id, saved.page().last_seq).await.unwrap();
+    assert!(remote.prompt(id, "new question").await.unwrap().success);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while observer.next().await.unwrap().unwrap().event_type != "agent_settled" {}
+    })
+    .await
+    .unwrap();
+    drop(observer);
+    let after = remote.open_for_sync(id, Some(&saved)).await.unwrap();
+    let sync = after.sync.unwrap();
+    assert!(sync.snapshot.is_none());
+    let restored = remote
+        .resume_checkpoint(&sync.access, &after.summary, &saved)
+        .await
+        .unwrap();
+    assert_eq!(
+        restored
+            .messages()
+            .iter()
+            .map(|m| m["entryId"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["previous", "question", "message-1"]
+    );
+    assert_eq!(restored.projection().cursor, Some(after.summary.last_seq));
+    assert!(restored.latest_settlement().is_some());
+    let reads = f
+        .owner
+        .command_data::<Value>(id, "get_state", Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(
+        reads["messageReads"],
+        json!([
+            ["get_messages", null, work_client::MESSAGE_PAGE_SIZE],
+            [
+                "get_message_window",
+                "previous",
+                work_client::MESSAGE_PAGE_SIZE
+            ]
+        ])
+    );
+    drop(restored);
+    f.owner.close_idle_session(id).await.unwrap();
+    let replacement = remote.open_for_sync(id, Some(&saved)).await.unwrap();
+    let page = replacement.sync.unwrap().snapshot.unwrap();
+    assert_ne!(saved.page().event_epoch, page.event_epoch);
+    remote.logout().await.unwrap();
+    assert!(remote.open_for_sync(id, Some(&saved)).await.is_err());
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn remote_turn_reads_only_entries_after_the_persisted_tail() {
     let f = Fixture::with_first_session("incremental-native-queries-fixture").await;
     let remote = work_client::WorkspaceClient::Remote(client(&f).await);

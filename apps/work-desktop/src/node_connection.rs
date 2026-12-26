@@ -971,7 +971,12 @@ impl Shell {
             {
                 let grant = opened.grant.take().or_else(|| remember_login.then_some(Grant::SavedPassword));
                 let endpoint = address.clone();
-                saved = executor.spawn(async move { resume::save(endpoint, identity, grant?) }).await;
+                let node = opened.node.clone();
+                saved = executor.spawn(async move {
+                    let record = resume::save(endpoint, identity, grant?)?;
+                    node.enable_saved_pages(&record.key);
+                    Some(record)
+                }).await;
                 vault_failed = saved.is_none();
             }
             let notice = |message: &str| {

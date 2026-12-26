@@ -5,7 +5,7 @@ use gpui::Context;
 use std::time::{Duration, Instant};
 
 use super::{composer_error, session_action, turn_changes};
-use crate::data::{SessionFrame, SessionSync};
+use crate::data::{SessionFrame, SessionLoad, SessionSync};
 use std::collections::HashMap;
 
 mod recovery;
@@ -19,6 +19,7 @@ pub(super) struct State {
     watcher: Option<(gpui::Task<()>, crate::data::AbortRead)>,
     pub(super) frame: Option<SessionFrame>,
     sync_step: SessionSync,
+    binding: u64,
     latency_watch: Option<gpui::Task<()>>,
     pub(super) latency: Option<Duration>,
     last_settlement_check: Option<Instant>,
@@ -46,6 +47,7 @@ impl State {
         #[cfg(unix)]
         self.preview.take();
         self.frame = None;
+        self.binding = self.binding.wrapping_add(1);
         self.sync_step = SessionSync::Opening;
         self.clear_latency();
         self.last_settlement_check = None;
@@ -262,6 +264,12 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn remote_session_pending(&self) -> bool {
+        self.session.is_some()
+            && self.node.as_ref().is_some_and(|node| !node.is_local())
+            && self.runtime.frame.is_none()
+    }
+
     pub(super) fn remote_sync_status(&self) -> Option<&'static str> {
         if self.session.is_none()
             || self.node.as_ref()?.is_local()
@@ -329,9 +337,21 @@ impl Shell {
     fn watch_selected_session(&mut self, cx: &mut Context<Self>) {
         if let Some((node, index)) = self.node.as_ref().zip(self.session) {
             let session_id = self.snapshot.sessions[index].id.clone();
-            let (progress, mut sync) = tokio::sync::watch::channel(SessionSync::Opening);
-            let (mut updates, cancel) =
-                node.watch(session_id, (!node.is_local()).then_some(progress));
+            let remote = !node.is_local();
+            let (load, mut sync) = SessionLoad::new(node.page_slot(&self.snapshot, index));
+            let binding = self.runtime.binding;
+            let timing = load.timing;
+            if remote {
+                if let Some(messages) = load.memory_preview(&session_id) {
+                    self.transcript.preview(index, &session_id, messages);
+                    timing.mark("preview");
+                } else if self.transcript.session.is_some() {
+                    // Reauthentication may bind the same session index to a new login.
+                    self.transcript.clear_rows();
+                    self.transcript.reset_search();
+                }
+            }
+            let (mut updates, cancel) = node.watch(session_id.clone(), remote.then_some(load));
             // Do not make the real subscription wait on the optional disk read.
             #[cfg(unix)]
             if self.transcript.session != Some(index)
@@ -363,10 +383,21 @@ impl Shell {
             let display = cx.spawn(async move |this, cx| {
                 // The producer drops this sender before its first frame, including
                 // error paths. Dropping the watcher cancels both streams together.
-                while sync.changed().await.is_ok() {
-                    let step = *sync.borrow_and_update();
+                while let Some((step, preview)) = sync.recv().await {
                     let _ = this.update(cx, |shell, cx| {
-                        if shell.session == Some(index) && shell.runtime.waiting_for_frame() {
+                        if shell.runtime.binding == binding
+                            && shell.session == Some(index)
+                            && shell.runtime.waiting_for_frame()
+                            && shell
+                                .snapshot
+                                .sessions
+                                .get(index)
+                                .is_some_and(|item| item.id == session_id)
+                        {
+                            if let Some(messages) = preview {
+                                shell.transcript.preview(index, &session_id, messages);
+                                timing.mark("preview");
+                            }
                             shell.runtime.sync_step = step;
                             cx.notify();
                         }
@@ -404,15 +435,25 @@ impl Shell {
                     };
                     let stop = this
                         .update(cx, |shell, cx| {
-                            if shell.session != Some(index) {
+                            if shell.runtime.binding != binding || shell.session != Some(index) {
                                 return true;
                             }
                             #[cfg(unix)]
                             shell.runtime.preview.take();
                             match result {
-                                Ok(frame) => shell.apply_frame(index, frame, cx),
+                                Ok(frame) => {
+                                    let first = remote && shell.runtime.frame.is_none();
+                                    shell.apply_frame(index, frame, cx);
+                                    if first {
+                                        timing.mark("first_frame");
+                                    }
+                                }
                                 Err(error) => {
                                     shell.request_remote_health();
+                                    if remote {
+                                        shell.transcript.clear_rows();
+                                        shell.transcript.reset_search();
+                                    }
                                     shell.runtime.frame = None;
                                     shell.runtime.clear_latency();
                                     shell.composer.slash_catalog =
@@ -486,7 +527,9 @@ mod tests {
             next_action: 41,
             ..State::default()
         };
+        let old_binding = state.binding;
         state.rebind();
+        assert_ne!(state.binding, old_binding);
         assert!(state.load_error.is_none());
         assert!(state.latency.is_none());
         assert!(!state.waiting_for_frame());

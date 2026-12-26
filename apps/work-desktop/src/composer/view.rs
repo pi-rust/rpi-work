@@ -425,6 +425,9 @@ impl Shell {
     }
 
     fn can_send_draft(&self, draft: Option<&Draft>, controls: &SessionControls) -> bool {
+        if self.remote_session_pending() {
+            return false;
+        }
         let btw_draft =
             draft.is_some_and(|draft| composer_commands::btw_args(&draft.input.text).is_some());
         let skills_list = draft.is_some_and(|draft| {

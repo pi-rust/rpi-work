@@ -272,6 +272,13 @@ impl SessionConnection {
 
     // Replay privately. No partially recovered projection can enable controls,
     // consume a draft, or leak into the next snapshot on failure.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) async fn replay_checkpoint(&mut self, target: u64, status: &str) -> Option<()> {
+        bounded(MESSAGE_REFRESH_TIMEOUT, self.catch_up(target, status))
+            .await
+            .flatten()
+    }
+
     async fn catch_up(&mut self, target: u64, status: &str) -> Option<()> {
         let ready = self.stream.next().await?.ok()?;
         if !matching_ready(&ready, self.event_epoch.as_deref()?) {

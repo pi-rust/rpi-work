@@ -147,6 +147,11 @@ fn main() {
                 let data = if kind == "get_messages" {
                     json!({"messages":[{"role":"assistant","entryId":"previous","content":"previous turn"}],
                         "firstId":"previous","lastId":"previous","total":100,"hasMore":true,"truncated":true,"pendingResume":false,"leafId":"previous"})
+                } else if request["afterId"] == "previous" && request["limit"] != 1 {
+                    json!({"messages":[{"role":"user","entryId":"question","content":"new question"},
+                        {"role":"assistant","entryId":"message-1","content":"fixture reply"}],
+                        "firstId":"question","lastId":"message-1","hasMoreBefore":true,
+                        "nextBeforeId":"question","hasMoreAfter":false,"leafId":"message-1"})
                 } else {
                     let (entry, role, text) = match request["afterId"].as_str() {
                         Some("previous") => ("question", "user", "new question"),
