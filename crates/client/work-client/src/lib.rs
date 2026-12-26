@@ -67,6 +67,7 @@ mod resources;
 mod run_timings;
 mod session_access;
 mod session_configuration;
+mod session_sync;
 mod tool_program;
 mod transcript_extensions;
 pub use transcript_extensions::{ExtensionNotice, NoticePhase, extension_notice};
@@ -139,14 +140,24 @@ async fn realtime_mutation(
     }
 }
 
+struct SessionStream {
+    events: EventStream,
+    // Authentication generation and owner from the actual subscription socket.
+    origin: Option<(u64, String)>,
+}
+
 async fn realtime_subscribe(
     client: &WorkClient,
     session_id: &str,
     after: u64,
-) -> Result<EventStream, ClientError> {
+) -> Result<SessionStream, ClientError> {
     #[cfg(target_arch = "wasm32")]
     {
-        wasm_realtime_client::subscribe(client, session_id, after).await
+        let events = wasm_realtime_client::subscribe(client, session_id, after).await?;
+        Ok(SessionStream {
+            events,
+            origin: None,
+        })
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -1466,7 +1477,7 @@ impl WorkClient {
         session_id: &str,
         after: u64,
     ) -> Result<EventStream, ClientError> {
-        realtime_subscribe(self, session_id, after).await
+        Ok(realtime_subscribe(self, session_id, after).await?.events)
     }
 
     /// Open a session, restore its snapshot, then subscribe after the snapshot cursor.
@@ -1704,6 +1715,8 @@ pub struct SessionConnection {
     projection: RunProjection,
     settlement: Option<Arc<SessionSettlement>>,
     stream: futures_util::stream::Peekable<EventStream>,
+    origin: Option<(u64, String)>,
+    persisted_tail: Option<String>,
     access: SessionAccess,
     message_page_info: MessagePageInfo,
     history_len: usize,
@@ -1726,7 +1739,7 @@ const CLIENT_CANONICAL_ID: &str = "__rpiClientCanonicalId";
 const CLIENT_STREAM_STARTED: &str = "__rpiClientStreamStarted";
 
 /// Tracks the current message when a host omits its entry ID.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct MessageIdentity {
     current: Option<String>,
     current_explicit: Option<String>,
@@ -1977,7 +1990,7 @@ impl SessionConnection {
             self.stream = retired.peekable();
             let delay = Duration::from_millis(250 * (1u64 << self.reconnect_attempt.min(4)));
             reconnect_sleep(delay).await;
-            return match self.restore_snapshot().await {
+            return match self.restore_subscription().await {
                 Ok(()) => {
                     self.reconnecting = false;
                     // Reset only after receiving an event. Repeated empty streams
@@ -2016,15 +2029,44 @@ impl SessionConnection {
                 applied: ApplyResult::IgnoredStale,
             }));
         }
+        // The native remote stream is sequenced. Never apply a delta over a
+        // missing predecessor, even when the server omitted a lag notice.
+        if self.origin.is_some()
+            && !self.client.is_local()
+            && wire
+                .seq
+                .zip(self.projection.cursor)
+                .is_some_and(|(seq, cursor)| seq > cursor.saturating_add(1))
+        {
+            wire = WireEvent {
+                id: None,
+                seq: None,
+                event_type: "resync_required".into(),
+                data: json!({"type":"resync_required"}),
+            };
+        }
         // Native hosts publish their exit before the subscription itself closes.
         if wire.event_type == "host_closed" {
             "connection_offline".clone_into(&mut wire.event_type);
         }
+        let applied = self.apply_wire(&wire)?;
+        if applied == ApplyResult::Applied
+            && self.access.snapshot_limit
+            && matches!(wire.event_type.as_str(), "agent_start" | "agent_settled")
+        {
+            let _ = self
+                .refresh_messages(wire.event_type == "agent_start")
+                .await;
+        }
+        Ok(Some(SessionEvent { wire, applied }))
+    }
+
+    fn apply_wire(&mut self, wire: &WireEvent) -> Result<ApplyResult, ClientError> {
         let applied = apply_annotated_live_event(
             &mut self.messages,
             &mut self.projection,
             &mut self.identity,
-            &wire,
+            wire,
         )?;
         if applied == ApplyResult::RebuiltForResync
             || (applied == ApplyResult::Applied
@@ -2039,41 +2081,8 @@ impl SessionConnection {
                     Some(Arc::new(SessionSettlement::from_wire(&wire.data, wire.seq)));
             }
         }
-        if self.access.snapshot_limit
-            && matches!(wire.event_type.as_str(), "agent_start" | "agent_settled")
-        {
-            // Native RPC does not emit the user's persisted message as a live
-            // message event. Read it at run start, then reconcile final entry IDs
-            // at settlement without resubscribing or advancing the event cursor.
-            let snapshot = self
-                .client
-                .snapshot_with_limit(&self.session_id, MESSAGE_PAGE_SIZE);
-            let timeout = reconnect_sleep(Duration::from_secs(5));
-            futures_util::pin_mut!(snapshot, timeout);
-            if let futures_util::future::Either::Left((Ok(snapshot), _)) =
-                futures_util::future::select(snapshot, timeout).await
-            {
-                self.message_page_info = MessagePageInfo::from_snapshot(&snapshot);
-                if wire.event_type == "agent_start" {
-                    for message in snapshot
-                        .messages
-                        .iter()
-                        .filter(|message| message_role(message) == Some("user"))
-                    {
-                        merge_live_message(&mut self.messages, &json!({"message":message}), None);
-                    }
-                } else {
-                    reconcile_messages(
-                        Arc::make_mut(&mut self.messages),
-                        &mut self.projection,
-                        snapshot.messages,
-                        snapshot.has_more || snapshot.truncated,
-                    );
-                }
-            }
-        }
-        self.update_dialogs(&wire);
-        Ok(Some(SessionEvent { wire, applied }))
+        self.update_dialogs(wire);
+        Ok(applied)
     }
 
     fn connection_event(
@@ -2090,42 +2099,6 @@ impl SessionConnection {
         };
         let applied = self.projection.apply(project_wire_event(&wire)?);
         Ok(SessionEvent { wire, applied })
-    }
-
-    async fn restore_snapshot(&mut self) -> Result<(), ClientError> {
-        let (mut snapshot, stream, access) = {
-            // A half-open HTTP request can outlive the failed event stream.
-            // Bound each attempt so a stalled read cannot stop reconnecting.
-            let restore = self.client.snapshot_stream(&self.session_id);
-            let deadline = reconnect_sleep(Duration::from_secs(30));
-            futures_util::pin_mut!(restore, deadline);
-            match futures_util::future::select(restore, deadline).await {
-                futures_util::future::Either::Left((result, _)) => result?,
-                futures_util::future::Either::Right(_) => {
-                    return Err(ClientError::RequestTimeout("Session reconnection".into()));
-                }
-            }
-        };
-        let pending_dialogs = snapshot_dialogs(&snapshot);
-        let message_page_info = MessagePageInfo::from_snapshot(&snapshot);
-        let (messages, projection, identity) = connection_snapshot(&mut snapshot)?;
-        if projection.connection != ConnectionState::Online {
-            return Err(ClientError::Protocol(
-                "Session went offline while restoring its subscription".into(),
-            ));
-        }
-        // Publish the new snapshot only once its subscription is ready.
-        self.projection = projection;
-        self.settlement = SessionSettlement::from_snapshot(&snapshot);
-        self.identity = identity;
-        self.history_len = messages.len();
-        self.message_page_info = message_page_info;
-        self.messages = Arc::new(messages);
-        self.pending_dialogs = pending_dialogs;
-        self.pending_resume = snapshot_pending_resume(&snapshot);
-        self.stream = stream.peekable();
-        self.access = access;
-        Ok(())
     }
 
     fn update_dialogs(&mut self, wire: &WireEvent) {
@@ -3020,7 +2993,7 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn fixture_connection(stream: EventStream) -> SessionConnection {
+    pub(super) fn fixture_connection(stream: EventStream) -> SessionConnection {
         use work_core::{AgentDescriptor, CapabilitySet, TransportIdentity};
 
         SessionConnection {
@@ -3029,6 +3002,8 @@ mod tests {
             projection: RunProjection::new("session"),
             settlement: None,
             stream: stream.peekable(),
+            origin: None,
+            persisted_tail: None,
             access: SessionAccess {
                 descriptor: AgentDescriptor {
                     identity: TransportIdentity::new("fixture", None, "http"),

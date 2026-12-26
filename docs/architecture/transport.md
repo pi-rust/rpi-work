@@ -244,13 +244,24 @@ runtime, verifies a caller-specified `customTypes` query separately.
 
 ## Bounded transcript windows
 
-`MESSAGE_PAGE_SIZE` is 48. Session connection and reconnect request that limit
-only when the bound session's `SessionAccess::snapshot_limit` is true; otherwise
-they read a full snapshot, including ACP sessions that reject limited snapshots.
-The connection retains that policy for run-boundary recovery without advancing
-the WebSocket event cursor to a later snapshot's `lastSeq`. The existing unrestricted
-`snapshot()` API remains available; old servers may ignore the requested limit.
-The published extcore snapshot options accept `limit`, not `beforeId`.
+`MESSAGE_PAGE_SIZE` is 48. Initial connections and snapshot recovery request
+that limit when `SessionAccess::snapshot_limit` is true. Other hosts, including
+ACP sessions that reject limited snapshots, use the unrestricted snapshot API.
+Older servers may ignore the requested limit.
+
+Native remote clients subscribe after the snapshot's `lastSeq`. On reconnect
+they refresh access and try `afterSeq` from the last applied event on the same
+authentication generation and node owner. They replay contiguous events through
+the session summary's cursor before publishing the restored view. A gap, owner
+change, cursor rollback, incompatible activity state or failed replay requires
+a fresh snapshot. Recovery only reads state and never resends a prompt.
+
+When `get_message_window` is available, remote clients use `afterId` from the
+last verified persisted entry to read the incoming user message at run start
+and reconcile newly persisted entries at settlement. A missing cursor, invalid
+window or oversized suffix falls back to the bounded snapshot. History reads
+leave the live event cursor unchanged. Opening the desktop context panel uses
+node counters and loaded messages without scanning older remote pages.
 
 Older messages use the separate typed `WorkspaceClient::message_page()` command
 path: `get_messages { limit, beforeId }`. This is transcript history, **not** the
@@ -266,8 +277,8 @@ The UI retains loaded prefixes across live updates, with tail values winning
 ID conflicts. Settlement snapshots are bounded suffixes: retained pre-boundary
 messages stay before the suffix; omitted recent live messages stay after it.
 Node/session scope, connection generation and window revision isolate late page
-responses, including a reconnect with the same cursor. A reconnect replaces the
-window with the new snapshot rather than persisting old pages across branches.
+responses, including a reconnect with the same cursor. Incremental reconnect retains the
+window. Snapshot recovery replaces it and requires overlap to reuse older pages.
 This is not native history replay, durable resume, or list virtualization.
 
 ## Native message identity and compact deltas

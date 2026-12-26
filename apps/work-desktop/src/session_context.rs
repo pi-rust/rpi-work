@@ -464,6 +464,11 @@ impl Shell {
         let Some((node, frame)) = self.node.as_ref().zip(self.runtime.frame.as_ref()) else {
             return;
         };
+        // A remote usage panel must not walk every history page. Prefer node
+        // counters, with the existing partial totals from the loaded messages.
+        if !node.is_local() {
+            return;
+        }
         let Some(before) = usage_anchor(frame) else {
             return;
         };

@@ -1358,22 +1358,19 @@ impl WorkspaceClient {
         }
     }
 
-    pub(crate) async fn snapshot_stream(
-        &self,
-        session_id: &str,
-    ) -> Result<(Snapshot, EventStream, crate::SessionAccess), ClientError> {
-        let access = self.session_access(session_id).await?;
-        let (snapshot, stream) = self
-            .snapshot_stream_with_access(session_id, &access)
-            .await?;
-        Ok((snapshot, stream, access))
+    pub(super) fn remote_client(&self) -> Option<&WorkClient> {
+        match self {
+            Self::Remote(client) => Some(client),
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(_) => None,
+        }
     }
 
     async fn snapshot_stream_with_access(
         &self,
         session_id: &str,
         access: &crate::SessionAccess,
-    ) -> Result<(Snapshot, EventStream), ClientError> {
+    ) -> Result<(Snapshot, crate::SessionStream), ClientError> {
         let in_process_stream: Option<EventStream> = match self {
             // HTTP clients, including local control, subscribe at the snapshot
             // cursor to keep covered history out of the bounded WebSocket queue.
@@ -1389,7 +1386,9 @@ impl WorkspaceClient {
         };
         let after = snapshot.last_seq;
         let Some(stream) = in_process_stream else {
-            return Ok((snapshot, self.subscribe(session_id, after).await?));
+            let client = self.remote_client().expect("remote subscription");
+            let stream = crate::realtime_subscribe(client, session_id, after).await?;
+            return Ok((snapshot, stream));
         };
         let stream = stream.filter_map(move |event| async move {
             match &event {
@@ -1405,7 +1404,13 @@ impl WorkspaceClient {
                 _ => Some(event),
             }
         });
-        Ok((snapshot, Box::pin(stream)))
+        Ok((
+            snapshot,
+            crate::SessionStream {
+                events: Box::pin(stream),
+                origin: None,
+            },
+        ))
     }
     pub async fn connect_session(
         &self,
@@ -1420,7 +1425,7 @@ impl WorkspaceClient {
     /// Reuse the access observed for this exact session during the current open.
     /// The caller must discard it on a session/node generation change. This is
     /// capability negotiation, not authorization; all owner checks still apply.
-    /// Reconnects independently refresh access through `snapshot_stream`.
+    /// Reconnects independently refresh access through the session access endpoint.
     pub async fn connect_session_with_access(
         &self,
         session_id: impl Into<String>,
@@ -1444,6 +1449,10 @@ impl WorkspaceClient {
             .await?;
         let pending_dialogs = snapshot_dialogs(&snapshot);
         let message_page_info = MessagePageInfo::from_snapshot(&snapshot);
+        let persisted_tail = message_page_info
+            .first_id
+            .as_ref()
+            .and(snapshot.last_id.clone());
         let (messages, projection, identity) = connection_snapshot(&mut snapshot)?;
         let reconnecting = projection.connection != work_core::ConnectionState::Online;
         Ok(SessionConnection {
@@ -1451,7 +1460,9 @@ impl WorkspaceClient {
             session_id,
             projection,
             settlement: super::SessionSettlement::from_snapshot(&snapshot),
-            stream: stream.peekable(),
+            stream: stream.events.peekable(),
+            origin: stream.origin,
+            persisted_tail,
             access: access.clone(),
             message_page_info,
             history_len: messages.len(),

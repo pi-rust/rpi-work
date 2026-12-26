@@ -502,7 +502,7 @@ pub(crate) async fn subscribe(
     client: &WorkClient,
     session: &str,
     after: u64,
-) -> Result<EventStream, ClientError> {
+) -> Result<crate::SessionStream, ClientError> {
     let handle = client.realtime.get(client).await?;
     let subscription = client.next_realtime_id("subscription");
     let (tx, rx) = mpsc::channel(STREAM_ITEMS);
@@ -528,13 +528,15 @@ pub(crate) async fn subscribe(
     if let ServerFrame::Error { error, .. } = reply.frame {
         return Err(remote_error(&error));
     }
-    Ok(Box::pin(WsEventStream {
+    let origin = Some((handle.epoch, handle.hello.owner_epoch.clone()));
+    let events: EventStream = Box::pin(WsEventStream {
         rx,
         failed,
         epoch: handle.epoch,
         current_epoch: handle.current_epoch,
         ended: false,
-    }))
+    });
+    Ok(crate::SessionStream { events, origin })
 }
 struct WsEventStream {
     rx: mpsc::Receiver<QueuedEvent>,

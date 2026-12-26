@@ -29,6 +29,10 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_first_session("client-hub-first").await
+    }
+
+    async fn with_first_session(first_id: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
         let owner = Arc::new(
             LocalWorkspace::with_session_dir(
@@ -55,8 +59,7 @@ impl Fixture {
             .create_project("client hub fixture", None, false)
             .await
             .unwrap();
-        let first =
-            legacy_fixture::seed_legacy(&root.path().join("data"), &project.id, "client-hub-first");
+        let first = legacy_fixture::seed_legacy(&root.path().join("data"), &project.id, first_id);
         let second = legacy_fixture::seed_legacy(
             &root.path().join("data"),
             &project.id,
@@ -140,6 +143,60 @@ async fn client(fixture: &Fixture) -> WorkClient {
     let client = WorkClient::new(&format!("http://{}", fixture.server.address())).unwrap();
     client.login("isolated-client-hub").await.unwrap();
     client
+}
+
+#[tokio::test]
+async fn remote_turn_reads_only_entries_after_the_persisted_tail() {
+    let f = Fixture::with_first_session("incremental-native-queries-fixture").await;
+    let remote = work_client::WorkspaceClient::Remote(client(&f).await);
+    let id = &f.sessions[0];
+    let mut connection = remote.connect_session(id).await.unwrap();
+    assert!(remote.prompt(id, "new question").await.unwrap().success);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let event = connection.next().await.unwrap().unwrap();
+            if event.wire.event_type == "agent_start" {
+                assert_eq!(connection.messages().last().unwrap()["entryId"], "question");
+            }
+            if event.wire.event_type == "agent_settled" {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let reads = f
+        .owner
+        .command_data::<Value>(id, "get_state", Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(
+        reads["messageReads"],
+        json!([
+            ["get_messages", null, work_client::MESSAGE_PAGE_SIZE],
+            ["get_message_window", "previous", 1],
+            [
+                "get_message_window",
+                "question",
+                work_client::MESSAGE_PAGE_SIZE
+            ]
+        ])
+    );
+    assert_eq!(
+        connection
+            .messages()
+            .iter()
+            .map(|m| m["entryId"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["previous", "question", "message-1"]
+    );
+    let page = connection.message_page_info();
+    assert_eq!(page.first_id.as_deref(), Some("previous"));
+    assert_eq!(page.leaf_id.as_deref(), Some("message-1"));
+    assert!(page.has_more);
+    assert_eq!(page.total, 102);
+    drop(connection);
+    f.finish().await;
 }
 
 #[tokio::test]
@@ -537,6 +594,7 @@ async fn reconnect_notice_on_open_socket_restores_access_and_next_turn() {
             connection.projection().connection,
             work_core::ConnectionState::Reconnecting
         );
+        let before = connection.shared_messages();
         assert_eq!(
             connection.next().await.unwrap().unwrap().wire.event_type,
             "connection_online"
@@ -546,6 +604,10 @@ async fn reconnect_notice_on_open_socket_restores_access_and_next_turn() {
             work_core::ConnectionState::Online
         );
         assert!(connection.subscription_access().supports_command("prompt"));
+        assert!(
+            Arc::ptr_eq(&before, &connection.shared_messages()),
+            "no missed events should require no new snapshot"
+        );
 
         assert!(client.prompt(id, "after reconnect").await.unwrap().success);
         while connection.next().await.unwrap().unwrap().wire.event_type != "agent_settled" {}
