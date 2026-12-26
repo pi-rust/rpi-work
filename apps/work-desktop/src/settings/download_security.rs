@@ -1,5 +1,5 @@
 //! Local download trust controls in Download Network settings.
-use super::{SaveStatus, Shell};
+use super::{Field, SaveStatus, Shell};
 use gpui::{Context, Div, PathPromptOptions, Task, div, prelude::*};
 use work_host::download_tls;
 
@@ -124,8 +124,8 @@ impl Shell {
         };
         let mode = self.access_row(
             "globe",
-            self.tr("下载仅信任指定 CA", "Trust Only a Selected CA for Downloads"),
-            self.tr("本机下载只信任指定 CA。证书校验失败时拒绝连接。", "Local downloads trust only the selected CA. Certificate failures block the connection."),
+            Field::DownloadCa.label(self.preferences.locale),
+            Field::DownloadCa.description(self.preferences.locale),
             toggle,
         );
         div()

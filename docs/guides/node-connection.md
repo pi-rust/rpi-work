@@ -12,23 +12,23 @@ Run `task desktop` for the local workspace or `task desktop -- --connect HTTP(S)
 
 On the host, open **Settings → Collaboration**, enable local collaboration, prepare `rpi-node` and restart as prompted. Turn on **Allow WorkrPi Connections**. Check the address and certificate fingerprint on the host.
 
-- **Settings → Collaboration → Connect to Another Computer** offers nearby nodes, manual addresses, recent connections and QR images. Enable **LAN Discovery** on the host for local announcements. Disconnect to keep the recent entry. Removing the node from the sidebar also clears that entry, even offline. Saved passwords and remote data remain.
+- **Settings → Collaboration → Remote Nodes** offers nearby nodes, manual addresses, recent connections and QR images. Enable **LAN Discovery** on the host for local announcements. Disconnect to keep the recent entry. Removing the node from the sidebar also clears that entry, even offline. Saved passwords and remote data remain.
 - Click **Show QR Code** in Collaboration. Scan with WorkrPi, verify the computer and tap **Bind and sign in** for pairing or **Authorize and open** for direct login. Each code works once for up to two minutes. Select **Generate New Code** after expiry.
-- Under **Settings → Collaboration → Remote Discovery**, enable **Allow Remote Pairing and Reconnection** and restart when prompted. With a working pairing service, Android and iOS can pair over Wi-Fi or mobile data. The phone saves its device key in secure storage and renews access automatically. Open the computer from **Recent connections** and check the binding ID in **Connection diagnostics**. On the computer, choose **Requirements** before setup, **Bind Device** to display the code or **Manage Devices** to review and revoke access.
-- Under **Sign-in and Security → Shared Password**, use **Set Password** or **Change Password**. Saving invalidates existing logins and unused codes immediately. For **Two-Factor Authentication**, scan with an authenticator and enter six digits. This applies to desktop and mobile password logins. QR and Web sign-in remain independent of 2FA.
-- **Settings → Collaboration → Browser Access** controls Web access and **Web Trusted Domains** separately. Web uses the same password.
+- Under **Settings → Collaboration → Local Sharing → Remote Discovery**, enable **Allow Remote Pairing and Reconnection** and restart when prompted. With a working pairing service, Android and iOS can pair over Wi-Fi or mobile data. The phone saves its device key in secure storage and renews access automatically. Open the computer from **Recent connections** and check the binding ID in **Connection diagnostics**. On the computer, open **Collaboration → Devices** to pair a device, review bindings or revoke access.
+- Under **Collaboration → Security → Shared Password**, use **Set Password** or **Change Password**. Saving invalidates existing logins and unused codes immediately. For **Two-Factor Authentication**, scan with an authenticator and enter six digits. This applies to desktop and mobile password logins. QR and Web sign-in remain independent of 2FA.
+- Manage Web access under **Settings → Collaboration → Local Sharing → Web Access** and **Web Trusted Domains** under **Collaboration → Security**. Web uses the same password.
 
 Pause connections to suspend client access. Turning local collaboration off also revokes all remote bindings and disables automatic startup. Local tasks and Web settings remain intact.
 
 ## Strict Security Mode
 
-Under **Settings → Collaboration → Sign-in and Security**, turn on **Strict Security Mode**, then fully quit and reopen WorkrPi. The computer serves WorkrPi clients over HTTPS using its own self-signed certificate. When connecting to another node, Desktop checks the verified SHA-256 fingerprint for HTTPS sign-in and realtime subscriptions. System or public CA trust cannot substitute for the fingerprint. A mismatch ends the connection before credentials or authorization tickets are sent.
+Under **Settings → Collaboration → Security**, turn on **Strict Security Mode**, then fully quit and reopen WorkrPi. The computer serves WorkrPi clients over HTTPS using its own self-signed certificate. When connecting to another node, Desktop checks the verified SHA-256 fingerprint for HTTPS sign-in and realtime subscriptions. System or public CA trust cannot substitute for the fingerprint. A mismatch ends the connection before credentials or authorization tickets are sent.
 
 Get an authorization QR code directly from the target computer or through a trusted channel. On Desktop, import it under **Connect to Another Computer**. On mobile, scan the code. Mobile uses the same node fingerprint for pairing, direct connections and roaming. Use authorization codes in strict mode, which disables legacy HTTP and nearby discovery. For `--connect`, supply the full fingerprint verified under **Addresses and Certificate** on the target computer via `RPI_WORK_NODE_CERT_SHA256`.
 
 ## One-time QR authorization
 
-Use the phone camera or photo picker. On macOS, Windows or Linux import the QR image under Connect to Another Computer. Confirm the address. Clients check the TLS fingerprint and node identity before exchanging the ticket. Click **Generate New Code** for another device or after expiry. Ordinary authorization codes require a reachable node address. A plain address QR only fills the address.
+Use the phone camera or photo picker. On macOS, Windows or Linux import the QR image under Remote Nodes. Confirm the address. Clients check the TLS fingerprint and node identity before exchanging the ticket. Click **Generate New Code** for another device or after expiry. Ordinary authorization codes require a reachable node address. A plain address QR only fills the address.
 
 ### Reconnect after a desktop restart
 
@@ -45,7 +45,7 @@ Scan again or get a new invitation once after upgrading if the older desktop nev
 
 ## Desktop invitations across networks
 
-Enable collaboration and **Allow Remote Pairing and Reconnection** on the host. With the pairing service available, create an invitation under **Show QR Code → Share Invitations**. On the other computer, open **Settings → Collaboration → Connect to Another Computer** and choose **Paste Invitation Link** or import the invitation QR image. Check the node and choose **Bind and Reconnect Automatically** or **This Time Only**. The receiving desktop can use an invitation without installing `rpi-node`.
+Enable collaboration and **Allow Remote Pairing and Reconnection** on the host. With the pairing service available, create an invitation under **Collaboration → Devices → Manage Invitations**. On the other computer, open **Settings → Collaboration → Remote Nodes** and choose **Paste Invitation Link** or import the invitation QR image. Check the node and choose **Bind and Reconnect Automatically** or **This Time Only**. The receiving desktop can use an invitation without installing `rpi-node`.
 
 The desktop tries the node’s HTTPS address first and uses the invitation’s WSS bridge if the direct dial fails. It verifies the node’s certificate fingerprint and identity on either path. A bound desktop uses the device credential and stable bridge returned by the node on subsequent launches. After **This Time Only**, use a fresh invitation to reconnect.
 
@@ -63,7 +63,7 @@ Each node has an EasyTier private network managed by `rpi-node`. Isolation defau
 
 ### Configure routes and change domains
 
-The default rendezvous address is `wss://rpi-net.bigfisharc.cn`. Edit `settings.json` under Settings → General → Advanced, substitute your deployment addresses and restart.
+The default rendezvous address is `wss://rpi-net.bigfisharc.cn`. Edit `settings.json` under Settings → System → Edit settings.json, substitute your deployment addresses and restart.
 
 ```json
 {

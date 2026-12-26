@@ -2,13 +2,13 @@
 
 **English** · [简体中文](provider-management.zh-CN.md)
 
-Check the node in Settings → Models. Credentials, provider definitions and global defaults are independent per node. You can configure them before creating projects or sessions.
+Check the node in Settings → Models & Providers. Credentials, provider definitions and global defaults are independent per node. You can configure them before creating projects or sessions.
 
 ## Models and reasoning
 
-In **Settings → Models**, check the node first. Search by provider, model ID or display name. Click the count to expand a provider. Each provider shows up to 5 models per page. Filter by **Recent** or **Favorites**.
+In **Settings → Models & Providers**, check the node first. Search by provider, model ID or display name. Click the count to expand a provider. Each provider shows up to 5 models per page. Filter by **Recent** or **Favorites**.
 
-1. Open **Settings → Models → Add Provider**. In **Basic mode**, enter a preset provider's key or choose **Sign In to Subscription**. If prompted, select **Install rpi-provider**. Choose **Open Authorization Page**. For ChatGPT / Codex, sign in on this computer and return to WorkrPi. The node saves the subscription automatically. For Google Antigravity, paste the callback URL or code and click **Finish Sign-In**.
+1. Open **Settings → Models & Providers → Add Provider**. In **Basic mode**, enter a preset provider's key or choose **Sign In to Subscription**. If prompted, select **Install rpi-provider**. Choose **Open Authorization Page**. For ChatGPT / Codex, sign in on this computer and return to WorkrPi. The node saves the subscription automatically. For Google Antigravity, paste the callback URL or code and click **Finish Sign-In**.
 2. In **Advanced mode**, choose **Add custom provider**. Enter its ID, URL, protocol and credentials. Select **Fetch Models**, check the models and click **Add to Draft**, or enter them manually. Each provider supports up to 128 custom models.
 3. Edit a model to check input types, reasoning and token limits. **Test connection and model** sends a short request that may incur charges. Select **Done Editing Model** or **Finish batch** to return to the form.
 4. **Save Changes** and **Save Only** write the configuration. **Save and switch this session** also requests a switch after verification and updates the node default. For reasoning alone, apply the change to the session. The RPI composer lists both saved and loaded models. Selecting a new model reloads only the target session if it needs the new catalog and is idle. ACP sessions use their own agent’s model list.

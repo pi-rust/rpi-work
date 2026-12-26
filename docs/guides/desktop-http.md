@@ -9,7 +9,7 @@ Desktop, HTTP and WebSocket clients share a workspace. `task node` runs a separa
 | Endpoint | Default port | Use |
 | --- | --- | --- |
 | Collaboration | `13031` | Enable under Settings → Collaboration for desktop clients or CLI |
-| rpi-web | `13032` | Install a compatible extension under **Settings → Collaboration → Browser Access** |
+| rpi-web | `13032` | Install a compatible extension under **Settings → Collaboration → Local Sharing → Web Access** |
 | App HTTPS | `13033` | Enable collaboration and issue a one-time desktop or phone ticket |
 
 Sharing and Web start disabled without preferences. `sharing.json` and `web-sharing.json` control separate listeners in the data directory. Disabling one ends its authorizations and connections while local work continues. Check bind errors in Collaboration or the [headless readiness report](headless-node.md).
@@ -18,7 +18,7 @@ Desktop tasks launch the same window. The installed rpi-web extension serves bun
 
 ### Continue in a browser
 
-Under **Settings → Collaboration → Browser Access**, save a shared password, turn on **Allow Messages from the Browser**, and enable Web access. The switch defaults to off. Changing it restarts a running Web entrance. Sign in through compatible rpi-web and open sleeping sessions on desktop first. After a reply finishes, send up to 16 KiB of text from the browser and follow the same event stream.
+Under **Settings → Collaboration → Security**, save a shared password, turn on **Allow Messages from the Browser**, then enable Web access under **Local Sharing → Web Access**. The switch defaults to off. Changing it restarts a running Web entrance. Sign in through compatible rpi-web and open sleeping sessions on desktop first. After a reply finishes, send up to 16 KiB of text from the browser and follow the same event stream.
 
 ## Configuration
 
@@ -39,7 +39,7 @@ Binaries inherit process variables. Task also loads `.env.local`. Saved collabor
 
 Under **Settings → Collaboration**, Remote Access includes a collaboration scope. Leave project and session IDs empty to share everything, or enter comma-separated IDs to share only those allowlists. **Read-only collaboration** still permits approved history, events and metadata, while rejecting prompts, file writes, tool calls and session changes. The node enforces this policy at request admission. Local desktop and local plugins are unaffected.
 
-Configure **Web Trusted Domains** and the shared password in Browser Access. Enter comma-separated browser hostnames with optional ports for an existing HTTPS reverse proxy. Domains affect only Web. Desktop opens the local listener. A shared password is required for external Web access.
+Configure **Web Trusted Domains** and the shared password in **Collaboration → Security**. Enter comma-separated browser hostnames with optional ports for an existing HTTPS reverse proxy. Domains affect only Web. Desktop opens the local listener. A shared password is required for external Web access.
 
 ### Remote files
 

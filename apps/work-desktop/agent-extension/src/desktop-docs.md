@@ -4,7 +4,7 @@
 
 ## Desktop actions
 
-Check Settings → Integrations → Tools & MCP → Desktop Tools for enabled actions. Use `desktop-tools` for the selected local session. Inspect context, run commands, open settings, manage projects and conversations, navigate files and reviews, control browser tabs, inspect providers, configure MCP, prepare resource installs, refresh collaboration or check for updates.
+Check Settings → AI & Agents → Tools & MCP → Desktop Tools for enabled actions. Use `desktop-tools` for the selected local session. Inspect context, run commands, open settings, manage projects and conversations, navigate files and reviews, control browser tabs, inspect providers, configure MCP, prepare resource installs, refresh collaboration or check for updates.
 
 ```json
 {"action":"files.open","arguments":{"path":"src/main.rs","line":42}}
@@ -22,7 +22,7 @@ Check Settings → Integrations → Tools & MCP → Desktop Tools for enabled ac
 {"action":"mcp.add","arguments":{"name":"docs","url":"https://example.com/mcp"}}
 ```
 
-Use paths relative to the project and tab IDs from `browser.list`. Resource kinds are `extension`, `package`, `skill` and `plugin`. Pass `source` for local resources and a project file path for plugin TARs. For `awaiting_trust` or `awaiting_confirmation`, wait for the user to confirm in the workbench. Check `resources.list` afterward. Supply a model catalog `definition` to `providers.add` and enter keys in the desktop form. `mcp.add` and `mcp.update` accept an optional `headers` object whose values are strings. Omit it to preserve saved headers or supply `{}` to clear them. Enter credentials in **Settings → Integrations → Tools & MCP → MCP Servers**, since tool arguments can be recorded. MCP listings expose only names and transport types. Sessions use the loaded adapter's configuration.
+Use paths relative to the project and tab IDs from `browser.list`. Resource kinds are `extension`, `package`, `skill` and `plugin`. Pass `source` for local resources and a project file path for plugin TARs. For `awaiting_trust` or `awaiting_confirmation`, wait for the user to confirm in the workbench. Check `resources.list` afterward. Supply a model catalog `definition` to `providers.add` and enter keys in the desktop form. `mcp.add` and `mcp.update` accept an optional `headers` object whose values are strings. Omit it to preserve saved headers or supply `{}` to clear them. Enter credentials in **Settings → AI & Agents → Tools & MCP → MCP Servers**, since tool arguments can be recorded. MCP listings expose only names and transport types. Sessions use the loaded adapter's configuration.
 
 ### Project queries and panels
 
@@ -126,7 +126,7 @@ Use `browser.viewport` with `mode` set to `fit` or `mobile` (up to 390 px). `bro
 The title shows the project and session, prefixed by the node for remote or multi-node work. Hover for the full path. Verify the target before editing, installing, committing, pushing or removing anything.
 
 - Use **+** beside Projects to add a folder or node. Use the project row's **+** for a conversation. The header's **…** controls grouping and sorting. Running conversations stay in **Recent** even when their project is expanded. Other conversations shown in the project tree are omitted from **Recent**. **Pinned** and **Needs Attention** keep their own groups.
-- Turn on **Settings → General → Open conversations in new tabs** to keep the current tab when switching conversations. This is off by default. An open conversation reuses its tab. You can also ⌘-click a sidebar conversation (Ctrl-click on Windows/Linux) or right-click it and press `T`.
+- Turn on **Settings → Chat & Reading → Open conversations in new tabs** to keep the current tab when switching conversations. This is off by default. An open conversation reuses its tab. You can also ⌘-click a sidebar conversation (Ctrl-click on Windows/Linux) or right-click it and press `T`.
 - Right-click a conversation tab to create a tab, rename a conversation, or close the selected tab, other tabs, tabs to the right or all tabs. Closing a tab keeps the conversation. Use `⌘T` to create a tab and `⌘W` to close it (`Ctrl+T` and `Ctrl+W` on Windows/Linux). Use `Ctrl+Tab` and `Ctrl+Shift+Tab` to switch tabs.
 - Right-click a sidebar conversation to open **Conversation Capabilities**. Expand **Manage Conversation** to copy the conversation ID or link, view usage, stop a running task or view a pending approval. Click **⋯** beside the current conversation title to check its status.
 - Expand the attention list for requests, approvals and unread failures. Opening a failure clears its alert. Outstanding requests remain until resolved.
@@ -136,7 +136,7 @@ The title shows the project and session, prefixed by the node for remote or mult
 - To return a local rpi conversation to the terminal, wait for active work, approvals and queued messages to finish. Right-click the conversation and choose **Manage Conversation → Close Agent**. History stays available for reopening.
 - Use the session menu to rename, pin, archive or restore. Archives sync across devices. Recover hidden projects and archives at the bottom of the sidebar. Hiding affects only this device. Removing a project from the node hides it everywhere but keeps files and history. Add the same directory to regain access.
 - Open **Context** below the composer for the current node and model. Open Settings via the gear or **⌘,** / **Ctrl+,**.
-- Enable **Settings → Notifications → Session completion and approval notifications**. Search for “completion notification” to find the switch. WorkrPi shows an in-app alert in the foreground and sends a system notification in the background. Click **Send test notification** to check system delivery.
+- Enable **Settings → Notifications & Shortcuts → Session completion and approval notifications**. Search for “completion notification” to find the switch. WorkrPi shows an in-app alert in the foreground and sends a system notification in the background. Click **Send test notification** to check system delivery.
 - Choose **New Scratch Folder** from **New Conversation** or **Help** on the local node. Each choice creates a dated subfolder with a short ID under **Settings → General → Scratch Conversation Directory** and a separate **Scratch Project** in the sidebar. Messages and forks keep that folder. Other devices use the project path recorded by the node. Turn off **Separate folder for each scratch conversation** to share the root folder again. Existing conversations keep their original folders. Help opens a regular rpi session. You can also choose another folder or the current project.
 - Click **⋯** beside the conversation title to see the working folder. On the local node, choose **Reveal in File Manager**. Deleting a conversation keeps the folder and its files. Check for other conversations and forks before cleaning it up. Drafts and attachment copies still use project and session storage in the application data folder.
 
@@ -153,15 +153,15 @@ Managed local Pi supports its own login or a supported local custom provider. Co
 - Open **Tools & MCP → MCP Servers** to check for `rpi-mcp-adapter` and add a server on the computer running the node. The **Desktop Tools** tab manages built-in actions.
 - Open **Chatbots** on the bot computer to check for `rpi-im-message`. Save a Feishu or WeCom profile and run the copied start command in a local terminal.
 
-Open **Goal Mode** to check the execution node. If the extension is missing, choose **Install rpi-goal**, review the source, node and scope, then select **Trust and Install**. Once the download finishes, choose **Back to Goal Mode**, enable it in **Resource Configuration** and start a new RPI chat. Use **Recheck** if the installation status is unknown.
+Open **Goal Mode** to check the execution node. If the extension is missing, choose **Install rpi-goal**, review the source, node and scope, then select **Trust and Install**. Once the download finishes, choose **Back to Goal Mode**, enable it in **Project & Chat Resources** and start a new RPI chat. Use **Recheck** if the installation status is unknown.
 
-For other extensions, choose **Install Extension** to review the release or copy the install command and run it on the execution node. Enable MCP in **Resource Configuration** before testing in a new chat.
+For other extensions, choose **Install Extension** to review the release or copy the install command and run it on the execution node. Enable MCP in **Project & Chat Resources** before testing in a new chat.
 
 ## Models and reasoning
 
-In **Settings → Models**, check the node first. Search by provider, model ID or display name. Click the count to expand a provider. Each provider shows up to 5 models per page. Filter by **Recent** or **Favorites**.
+In **Settings → Models & Providers**, check the node first. Search by provider, model ID or display name. Click the count to expand a provider. Each provider shows up to 5 models per page. Filter by **Recent** or **Favorites**.
 
-1. Open **Settings → Models → Add Provider**. In **Basic mode**, enter a preset provider's key or choose **Sign In to Subscription**. If prompted, select **Install rpi-provider**. Choose **Open Authorization Page**, authorize in the browser, paste the callback URL or code and click **Finish Sign-In**.
+1. Open **Settings → Models & Providers → Add Provider**. In **Basic mode**, enter a preset provider's key or choose **Sign In to Subscription**. If prompted, select **Install rpi-provider**. Choose **Open Authorization Page**, authorize in the browser, paste the callback URL or code and click **Finish Sign-In**.
 2. In **Advanced mode**, choose **Add custom provider**. Enter its ID, URL, protocol and credentials. Select **Fetch Models**, check the models and click **Add to Draft**, or enter them manually. Each provider supports up to 128 custom models.
 3. Edit a model to check input types, reasoning and token limits. **Test connection and model** sends a short request that may incur charges. Select **Done Editing Model** or **Finish batch** to return to the form.
 4. **Save Changes** and **Save Only** write the configuration. **Save and switch this session** also requests a switch after verification and updates the node default. For reasoning alone, apply the change to the session. If a saved model is missing, choose **Reload Idle Hosts** after the task finishes.
@@ -202,8 +202,8 @@ Type `/` in an empty draft for commands including `/new`, `/status` and `/review
 
 ## Resources and plugins
 
-1. Open **Settings → Integrations → Resource Catalog → Discover**. Search by type or category and check project and node-wide installations. Choose Install, verify the node, scope, origin and version, then **Trust and Install**. Global resources are available to all projects on that node. Track progress under **Downloads**. Find official skill bundles under **Installed → Skills**.
-2. Open **Settings → Integrations → Resource Configuration**. Choose **Project Defaults** for new sessions or expand the project and choose **Conversation Settings** for an existing session. Right-clicking a project or session provides shortcuts.
+1. Open **Settings → Resources & Extensions → Resource Center → Discover**. Search by type or category and check project and node-wide installations. Choose Install, verify the node, scope, origin and version, then **Trust and Install**. Global resources are available to all projects on that node. Track progress under **Downloads**. Find official skill bundles under **Installed → Skills**.
+2. Open **Settings → Resources & Extensions → Project & Chat Resources**. Choose **Project Defaults** for new sessions or expand the project and choose **Conversation Settings** for an existing session. Right-clicking a project or session provides shortcuts.
 3. Confirm the target, select one main package, then skills and extensions. Search within a category or browse the catalog and return to finish editing. Save defaults or apply to the idle session. Undo unsaved changes if needed.
 4. Open current session capabilities from the session menu or Context. **Show loaded items** lists skills, tools and extensions. Closed hosts may show saved selections only. The local MCP count indicates configuration, not connectivity. **Manage capabilities** changes this session after save and verification. **Restore project defaults** previews counts and resets resources, tool policy and guidance on confirmation. Model, reasoning, defaults and other sessions stay unchanged. Later default changes do not propagate.
 
@@ -211,7 +211,7 @@ For plugins, open **Discover → Plugins** or **Installed → Plugins → Import
 
 Select **Cancel Download** on the plugin card or in Downloads. During a batch update, **Cancel Batch** stops the current download and skips later updates. Once installation starts, **Cancel Remaining** lets the current installation finish. Completed updates are preserved.
 
-In **Settings → Integrations → Plugin Management**, select a plugin’s settings page to configure it. Expand **Entry settings** to show, hide or reorder individual entries. Turning off **Show plugin** hides its interface on this device and preserves its settings, entry preferences and slash commands. **Go to uninstall** opens **Resource Catalog → Installed → Plugins** with the plugin ID filled in. Check the name, then click **Uninstall** and confirm.
+In **Settings → Resources & Extensions → Desktop Plugins**, select a plugin’s settings page to configure it. Expand **Entry settings** to show, hide or reorder individual entries. Turning off **Show plugin** hides its interface on this device and preserves its settings, entry preferences and slash commands. **Go to uninstall** opens **Resource Center → Installed → Plugins** with the plugin ID filled in. Check the name, then click **Uninstall** and confirm.
 
 ### Native dependencies
 
@@ -235,12 +235,12 @@ Match bundled `resources` by kind, name and version or reuse a global resource. 
 
 On the host, open **Settings → Collaboration**, enable local collaboration, prepare `rpi-node` and restart as prompted. Turn on **Allow WorkrPi Connections**. Check the address and certificate fingerprint on the host.
 
-- **Settings → Collaboration → Connect to Another Computer** offers nearby nodes, manual addresses, recent connections and QR images. Enable **LAN Discovery** on the host for local announcements. Disconnect to keep the recent entry. Removing the node from the sidebar also clears that entry, even offline. Saved passwords and remote data remain.
+- **Settings → Collaboration → Remote Nodes** offers nearby nodes, manual addresses, recent connections and QR images. Enable **LAN Discovery** on the host for local announcements. Disconnect to keep the recent entry. Removing the node from the sidebar also clears that entry, even offline. Saved passwords and remote data remain.
 - On restart, remembered nodes reconnect in the background. Choose **Bind and Reconnect Automatically** for pairing codes and invitations, or **Authorize and Remember Sign-in** for the lifetime of a direct QR session. **This Time Only** keeps the node entry. **Disconnect** pauses automatic reconnection.
 - Click **Show QR Code** in Collaboration. Scan with WorkrPi, verify the computer and tap **Bind and sign in** for pairing or **Authorize and open** for direct login. Each code works once for up to two minutes. Select **Generate New Code** after expiry.
-- Under **Settings → Collaboration → Remote Discovery**, enable **Allow Remote Pairing and Reconnection** and restart when prompted. With a working pairing service, Android and iOS can pair over Wi-Fi or mobile data. The phone saves its device key in secure storage and renews access automatically. Open the computer from **Recent connections** and check the binding ID in **Connection diagnostics**. On the computer, choose **Requirements** before setup, **Bind Device** to display the code or **Manage Devices** to review and revoke access.
-- Under **Sign-in and Security → Shared Password**, use **Set Password** or **Change Password**. Saving invalidates existing logins and unused codes immediately. For **Two-Factor Authentication**, scan with an authenticator and enter six digits. This applies to desktop and mobile password logins. QR and Web sign-in remain independent of 2FA.
-- **Settings → Collaboration → Browser Access** controls Web access and **Web Trusted Domains** separately. Web uses the same password.
+- Under **Settings → Collaboration → Local Sharing → Remote Discovery**, enable **Allow Remote Pairing and Reconnection** and restart when prompted. With a working pairing service, Android and iOS can pair over Wi-Fi or mobile data. The phone saves its device key in secure storage and renews access automatically. Open the computer from **Recent connections** and check the binding ID in **Connection diagnostics**. On the computer, open **Collaboration → Devices** to pair a device, review bindings or revoke access.
+- Under **Collaboration → Security → Shared Password**, use **Set Password** or **Change Password**. Saving invalidates existing logins and unused codes immediately. For **Two-Factor Authentication**, scan with an authenticator and enter six digits. This applies to desktop and mobile password logins. QR and Web sign-in remain independent of 2FA.
+- Manage Web access under **Settings → Collaboration → Local Sharing → Web Access** and **Web Trusted Domains** under **Collaboration → Security**. Web uses the same password.
 
 Pause connections to suspend client access. Turning local collaboration off also revokes all remote bindings and disables automatic startup. Local tasks and Web settings remain intact.
 

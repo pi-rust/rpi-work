@@ -304,8 +304,8 @@ impl Shell {
                 (Integration::Goal, false) => self.tr("目标模式需要 rpi-goal。请先核对扩展来源和安装范围，再点击「信任并安装」。", "Goal mode requires rpi-goal. Review the source and scope before choosing Trust and Install."),
                 (Integration::Mcp, false) => self.tr("可先添加服务器。要在 RPI 会话中调用工具，请先安装 MCP 扩展。", "You can add servers now. Install the MCP extension before using their tools in RPI."),
                 (Integration::Chat, false) => self.tr("可先填写机器人配置。建议在运行机器人的电脑上选择「节点全局」安装，方便从任意目录启动。", "You can set up profiles now. Install globally on the bot computer to start it from any directory."),
-                (Integration::Goal, true) => self.tr("已安装 rpi-goal。请在「资源配置」中启用它，然后新建 RPI 对话。", "Enable rpi-goal in Resource Configuration, then start a new RPI chat."),
-                (Integration::Mcp, true) => self.tr("添加服务器后，在「资源配置」启用扩展。新建 RPI 会话，用 mcp_list 检查可用工具。", "Add a server, enable the extension in Resource Configuration, then use mcp_list in a new RPI chat."),
+                (Integration::Goal, true) => self.tr("已安装 rpi-goal。请在「项目与会话资源」中启用它，然后新建 RPI 对话。", "Enable rpi-goal in Project & Chat Resources, then start a new RPI chat."),
+                (Integration::Mcp, true) => self.tr("添加服务器后，在「项目与会话资源」启用扩展。新建 RPI 会话，用 mcp_list 检查可用工具。", "Add a server, enable the extension in Project & Chat Resources, then use mcp_list in a new RPI chat."),
                 (Integration::Chat, true) => self.tr("保存机器人配置后，复制启动命令并在本机终端运行。仅安装扩展不会启动机器人。", "After saving a profile, copy and run its start command in a local terminal. Installation alone does not start the bot."),
         };
         Some(
@@ -382,7 +382,7 @@ impl Shell {
                             row.child(
                                 self.setting_choice(
                                     "integration-enable",
-                                    self.tr("资源配置", "Resource Configuration"),
+                                    Section::ResourceConfiguration.label(self.preferences.locale),
                                     false,
                                 )
                                 .debug_selector(move || format!("integration-enable-{package}"))

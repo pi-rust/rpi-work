@@ -37,8 +37,8 @@ Example manifest fragment
 
 ## Desktop entry points and node APIs
 
-- Open **Settings → Integrations → Resource Catalog**. Choose **Discover** to browse [online releases](portal-resources.md), **Installed** to check the target scope and version, or **Downloads** to check progress. The [bundled catalog notes](curated-packages.md) also describe the earlier Web workflow for reference.
-- Open **Settings → Integrations → Resource Configuration** for project defaults or an existing conversation. In a conversation use **Conversation capabilities → Manage capabilities**. See the [desktop guide](desktop-user-guide.md) for selection and verification.
+- Open **Settings → Resources & Extensions → Resource Center**. Choose **Discover** to browse [online releases](portal-resources.md), **Installed** to check the target scope and version, or **Downloads** to check progress. The [bundled catalog notes](curated-packages.md) also describe the earlier Web workflow for reference.
+- Open **Settings → Resources & Extensions → Project & Chat Resources** for project defaults or an existing conversation. In a conversation use **Conversation capabilities → Manage capabilities**. See the [desktop guide](desktop-user-guide.md) for selection and verification.
 - **Node authoring** covers source drafts for Packages, Skills and extensions, revision and digest checks, validation, immutable test sessions, settlement evidence and publication of a local version. The following implementation notes describe node capabilities independently of desktop menu availability.
 - **Developer conversation** starts an ordinary exact session using the shipped developer Package. Its native write/edit tools operate on the same displayed draft source files.
 

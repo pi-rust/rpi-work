@@ -513,7 +513,8 @@ enum Section {
     Notifications,
     Configuration,
     Agents,
-    Shortcuts,
+    Reading,
+    Git,
     Archives,
     Skills,
     ResourceCatalog,
@@ -536,52 +537,95 @@ struct SectionLink {
 type SectionGroup = ((&'static str, &'static str), &'static [SectionLink]);
 
 impl Section {
-    const NAVIGATION: [SectionGroup; 3] = [
+    const NAVIGATION: [SectionGroup; 5] = [
         (
-            ("应用", "App"),
+            ("工作台", "Workbench"),
             &[
                 SectionLink {
                     section: Self::General,
                     id: "settings-general",
                     glyph: "settings",
                     labels: ("常规", "General"),
-                    terms: "general",
+                    terms: "偏好 preferences",
                 },
                 SectionLink {
                     section: Self::Appearance,
                     id: "settings-appearance",
                     glyph: "appearance",
-                    labels: ("外观", "Appearance"),
-                    terms: "appearance",
+                    labels: ("外观与字体", "Appearance & Fonts"),
+                    terms: "主题 字体 appearance fonts",
+                },
+                SectionLink {
+                    section: Self::Reading,
+                    id: "settings-reading",
+                    glyph: "message-circle",
+                    labels: ("对话与阅读", "Chat & Reading"),
+                    terms: "聊天 会话 消息 阅读 conversation messages reading",
                 },
                 SectionLink {
                     section: Self::Notifications,
                     id: "settings-notifications",
                     glyph: "bell",
-                    labels: ("通知", "Notifications"),
+                    labels: ("通知与快捷键", "Notifications & Shortcuts"),
                     terms: "notification",
                 },
+            ],
+        ),
+        (
+            ("AI 与智能体", "AI & Agents"),
+            &[
                 SectionLink {
                     section: Self::Configuration,
                     id: "settings-configuration",
                     glyph: "code-xml",
-                    labels: ("模型", "Models"),
-                    terms: "配置 configuration 供应商管理 服务商管理 模型 默认 全局 API 密钥 Base URL provider management key model default",
+                    labels: ("模型与服务商", "Models & Providers"),
+                    terms: "配置 configuration 供应商管理 服务商管理 默认 全局 API 密钥 订阅登录 OAuth subscription Base URL provider management key model default",
                 },
                 SectionLink {
                     section: Self::Agents,
                     id: "settings-agents",
                     glyph: "sparkles",
                     labels: ("智能体", "Agents"),
-                    terms: "扩展功能入口 Extension Feature Visibility agent 设置",
+                    terms: "扩展功能入口 Extension Feature Visibility agent 设置 ACP CLI",
                 },
                 SectionLink {
-                    section: Self::Shortcuts,
-                    id: "settings-shortcuts",
-                    glyph: "keyboard",
-                    labels: ("键盘快捷键", "Keyboard Shortcuts"),
-                    terms: "快捷键 shortcut keyboard",
+                    section: Self::DesktopTools,
+                    id: "settings-desktop-tools",
+                    glyph: "terminal-square",
+                    labels: ("工具与 MCP", "Tools & MCP"),
+                    terms: "桌面工具 Desktop Tools desktop-tools 桌面内置 MCP 工具启用 停用 内置动作 workbench actions",
                 },
+            ],
+        ),
+        (
+            ("资源与扩展", "Resources & Extensions"),
+            &[
+                SectionLink {
+                    section: Self::ResourceCatalog,
+                    id: "settings-resource-catalog",
+                    glyph: "blocks",
+                    labels: ("资源中心", "Resource Center"),
+                    terms: "资源目录 Resource Catalog 技能 扩展 插件 软件包 skill extension package packages plugin",
+                },
+                SectionLink {
+                    section: Self::ResourceConfiguration,
+                    id: "settings-conversation-resources",
+                    glyph: "folder",
+                    labels: ("项目与会话资源", "Project & Chat Resources"),
+                    terms: "资源配置 Resource Configuration 项目资源配置 会话资源配置 当前会话能力 管理能力 恢复项目默认 扩展 导入技能 主包 project resource configuration conversation resources capabilities package packages extension import skill",
+                },
+                SectionLink {
+                    section: Self::PluginManagement,
+                    id: "settings-plugin-management",
+                    glyph: "plug",
+                    labels: ("桌面插件", "Desktop Plugins"),
+                    terms: "插件管理 Plugin Management 桌面插件 插件设置 显示插件 隐藏插件 卸载插件 desktop plugins settings show hide uninstall",
+                },
+            ],
+        ),
+        (
+            ("连接与集成", "Connections & Integrations"),
+            &[
                 SectionLink {
                     section: Self::Collaboration,
                     id: "settings-collaboration",
@@ -590,61 +634,11 @@ impl Section {
                     terms: "节点 地址 局域网 连接 分享 二维码 下载 App Android APK node connection download",
                 },
                 SectionLink {
-                    section: Self::DownloadNetwork,
-                    id: "settings-download-network",
-                    glyph: "globe",
-                    labels: ("下载网络", "Download Network"),
-                    terms: "代理 CDN 加速源 镜像 下载网络 gh-proxy GitHub proxy CDN mirror accelerator",
-                },
-            ],
-        ),
-        (
-            ("数据与隐私", "Data & Privacy"),
-            &[SectionLink {
-                section: Self::Archives,
-                id: "settings-archives",
-                glyph: "archive-box",
-                labels: ("已归档的聊天", "Archived Chats"),
-                terms: "归档 恢复 archive",
-            }],
-        ),
-        (
-            ("集成", "Integrations"),
-            &[
-                SectionLink {
-                    section: Self::Skills,
-                    id: "settings-skills",
-                    glyph: "list-checks",
-                    labels: ("技能", "Skills"),
-                    terms: "skill",
-                },
-                SectionLink {
-                    section: Self::ResourceCatalog,
-                    id: "settings-resource-catalog",
-                    glyph: "blocks",
-                    labels: ("资源目录", "Resource Catalog"),
-                    terms: "技能 扩展 插件 软件包 skill extension package packages plugin",
-                },
-                SectionLink {
-                    section: Self::PluginManagement,
-                    id: "settings-plugin-management",
-                    glyph: "plug",
-                    labels: ("插件管理", "Plugin Management"),
-                    terms: "桌面插件 插件设置 显示插件 隐藏插件 卸载插件 desktop plugins settings show hide uninstall",
-                },
-                SectionLink {
-                    section: Self::ResourceConfiguration,
-                    id: "settings-conversation-resources",
-                    glyph: "folder",
-                    labels: ("资源配置", "Resource Configuration"),
-                    terms: "项目资源配置 会话资源配置 当前会话能力 管理能力 恢复项目默认 扩展 导入技能 主包 project resource configuration conversation resources capabilities package packages extension import skill",
-                },
-                SectionLink {
-                    section: Self::DesktopTools,
-                    id: "settings-desktop-tools",
-                    glyph: "terminal-square",
-                    labels: ("工具与 MCP", "Tools & MCP"),
-                    terms: "桌面工具 Desktop Tools desktop-tools 桌面内置 工具启用 停用 内置动作 workbench actions",
+                    section: Self::Git,
+                    id: "settings-git",
+                    glyph: "git-branch",
+                    labels: ("Git", "Git"),
+                    terms: "版本控制 变更面板 提交 version control changes commit",
                 },
                 SectionLink {
                     section: Self::ChatIntegrations,
@@ -653,28 +647,59 @@ impl Section {
                     labels: ("聊天机器人", "Chatbots"),
                     terms: "接入聊天软件 Chat Integrations 飞书 企业微信 机器人 feishu lark wecom rpi-im-message",
                 },
+            ],
+        ),
+        (
+            ("系统", "System"),
+            &[
+                SectionLink {
+                    section: Self::DownloadNetwork,
+                    id: "settings-download-network",
+                    glyph: "globe",
+                    labels: ("下载与网络", "Downloads & Network"),
+                    terms: "下载网络 Download Network 代理 CDN 加速源 镜像 gh-proxy GitHub proxy CDN mirror accelerator",
+                },
                 SectionLink {
                     section: Self::About,
                     id: "settings-about",
                     glyph: "info",
-                    labels: ("关于", "About"),
-                    terms: "WorkrPi 仓库 捐赠 赞助 支持项目 repositories donate donation sponsor rpi 宿主 路径 可执行文件 host runtime executable path",
+                    labels: ("更新与关于", "Updates & About"),
+                    terms: "关于 About WorkrPi 仓库 捐赠 赞助 支持项目 repositories donate donation sponsor rpi 宿主 路径 可执行文件 host runtime executable path",
                 },
             ],
         ),
     ];
 
-    fn label(self, locale: Locale) -> &'static str {
-        let entry = Self::NAVIGATION
+    // Keep legacy deep links available without duplicating sidebar destinations.
+    const LEGACY: [SectionLink; 2] = [
+        SectionLink {
+            section: Self::Archives,
+            id: "settings-archives",
+            glyph: "archive-box",
+            labels: ("已归档的聊天", "Archived Chats"),
+            terms: "归档 恢复 archive",
+        },
+        SectionLink {
+            section: Self::Skills,
+            id: "settings-skills",
+            glyph: "list-checks",
+            labels: ("技能", "Skills"),
+            terms: "skill",
+        },
+    ];
+
+    fn links() -> impl Iterator<Item = &'static SectionLink> {
+        Self::NAVIGATION
             .iter()
             .flat_map(|(_, links)| *links)
-            .find(|entry| entry.section == self)
-            .expect("every settings section has a navigation entry");
-        locale.text(entry.labels.0, entry.labels.1)
+            .chain(&Self::LEGACY)
     }
 
-    fn visible(self) -> bool {
-        self != Self::Skills
+    fn label(self, locale: Locale) -> &'static str {
+        let entry = Self::links()
+            .find(|entry| entry.section == self)
+            .expect("settings section label");
+        locale.text(entry.labels.0, entry.labels.1)
     }
 
     fn resource_kinds(self) -> &'static [NativeKind] {
@@ -758,7 +783,7 @@ settings_fields! {
         control: ("settings-agent-backend", 0usize),
     },
     Context {
-        section: General,
+        section: Reading,
         labels: ("显示上下文窗口使用情况", "Show context window usage"),
         description: (
             "在输入框下方显示当前会话的上下文用量。",
@@ -768,7 +793,7 @@ settings_fields! {
         control: "settings-context",
     },
     TextAttachmentThreshold {
-        section: General,
+        section: Reading,
         labels: ("长文本转附件阈值", "Long text attachment threshold"),
         description: (
             "达到此大小时，粘贴的纯文本会转为附件，键入的正文会显示转换提示。",
@@ -778,7 +803,7 @@ settings_fields! {
         control: ("settings-text-attachment-threshold", 8usize),
     },
     SessionTabs {
-        section: General,
+        section: Reading,
         labels: ("在新标签中打开会话", "Open conversations in new tabs"),
         description: (
             "切换会话时保留当前标签。已打开的会话会直接切换到对应标签。",
@@ -932,6 +957,20 @@ settings_fields! {
         terms: "侧栏 工作协作 Quick Access shortcut sidebar",
         control: Entry::Collaboration.key(),
     },
+    RemoteNodes {
+        section: Collaboration,
+        labels: ("远程节点", "Remote Nodes"),
+        description: ("连接另一台电脑。", "Connect to another computer."),
+        terms: "连接另一台电脑 附近节点 最近连接 自动重连 扫码连接 邀请链接 输入地址 recent connections connect to another computer nearby nodes invitation",
+        control: "manual-node-address",
+    },
+    Devices {
+        section: Collaboration,
+        labels: ("设备管理", "Devices"),
+        description: ("管理绑定设备和分享邀请。", "Manage bound devices and invitations."),
+        terms: "设备与连接 绑定设备 分享邀请 管理绑定 撤销授权 bound devices share invitations devices and connections",
+        control: "authorize-device",
+    },
     DeviceName {
         section: Collaboration,
         labels: ("设备名称", "Device Name"),
@@ -970,25 +1009,39 @@ settings_fields! {
         section: Collaboration,
         labels: ("外网发现", "Remote Discovery"),
         description: ("管理手机跨网配对和自动重连。", "Manage remote pairing and automatic reconnection for phones."),
-        terms: "外网发现 跨网配对 自动重连 异地发现 绑定设备 远程连接 EasyTier Android iOS bind device",
-        control: "remote-discovery",
+        terms: "外网发现 跨网配对 异地发现 远程连接 信令服务器 EasyTier Android iOS signaling server",
+        control: "remote-access",
     },
     StrictSecurityMode {
         section: Collaboration,
         labels: ("严格安全模式", "Strict Security Mode"),
+        description: ("协同仅使用 HTTPS，连接时核对节点证书指纹。", "Require HTTPS and a verified node certificate fingerprint for collaboration."),
+        terms: "协同证书 指纹 TLS HTTPS fingerprint certificate",
+        control: "strict-security-mode",
+    },
+    DownloadCa {
+        section: DownloadNetwork,
+        labels: ("下载仅信任指定 CA", "Trust Only a Selected CA for Downloads"),
         description: (
             "本机下载只信任指定 CA。证书校验失败时拒绝连接。",
             "Local downloads trust only the selected CA. Certificate failures block the connection.",
         ),
-        terms: "证书 CA PEM TLS HTTPS 拦截 中间人 certificate interception",
-        control: "strict-security-mode",
+        terms: "下载证书 下载 CA PEM TLS HTTPS 拦截 中间人 certificate interception",
+        control: "exclusive-download-ca",
     },
     SharingSecurity {
         section: Collaboration,
         labels: ("登录与安全", "Sign-in and Security"),
         description: ("共享密码、两步验证和证书指纹。", "Shared password, two-factor authentication and certificate fingerprint."),
-        terms: "2fa totp 验证器 共享密码 登录 验证码 证书指纹 password authenticator certificate",
+        terms: "2fa totp 两步验证 验证器 共享密码 登录 验证码 地址与证书 节点证书指纹 password authenticator certificate",
         control: "set-sharing-password",
+    },
+    BrowserSecurity {
+        section: Collaboration,
+        labels: ("Web 信任域名", "Web Trusted Domains"),
+        description: ("管理浏览器访问权限。", "Manage browser permissions."),
+        terms: "信任域名 允许浏览器发送消息 Web 安全 browser security trusted domains",
+        control: "trusted-domains",
     },
     WebEntry {
         section: Collaboration,
@@ -997,11 +1050,11 @@ settings_fields! {
             "通过浏览器访问工作台。",
             "Access the workbench from a browser.",
         ),
-        terms: "外部访问入口 浏览器访问 信任域名 监听端口 external access browser trusted domains port",
+        terms: "外部访问入口 浏览器访问 监听端口 external access browser port",
         control: "web-access-settings",
     },
     Layout {
-        section: Appearance,
+        section: Reading,
         labels: ("消息布局", "Message layout"),
         description: (
             "在适合长文阅读的布局与经典聊天布局间切换。",
@@ -1011,7 +1064,7 @@ settings_fields! {
         control: ("settings-layout", 0usize),
     },
     MessageWidth {
-        section: Appearance,
+        section: Reading,
         labels: ("消息区域宽度", "Message width"),
         description: (
             "调整对话中消息和输入框的宽度。",
@@ -1021,7 +1074,7 @@ settings_fields! {
         control: ("settings-message-width", 0usize),
     },
     FontSize {
-        section: Appearance,
+        section: Reading,
         labels: ("消息字号", "Message font size"),
         description: (
             "调整聊天正文、思考过程和工具输出的字号。",
@@ -1031,7 +1084,7 @@ settings_fields! {
         control: ("settings-font-size", 0usize),
     },
     Density {
-        section: Appearance,
+        section: Reading,
         labels: ("阅读密度", "Reading density"),
         description: (
             "调整消息的行距。",
@@ -1041,7 +1094,7 @@ settings_fields! {
         control: ("settings-density", 0usize),
     },
     ToolActivity {
-        section: Appearance,
+        section: Reading,
         labels: ("执行过程展示", "Execution display"),
         description: (
             "极简模式把思考、工具和阶段性回复收成一行。点击执行过程可展开查看。",
@@ -1051,7 +1104,7 @@ settings_fields! {
         control: ("settings-tool-activity", 0usize),
     },
     GitTreeView {
-        section: Appearance,
+        section: Git,
         labels: ("使用树形视图", "Use tree view"),
         description: (
             "在 Git 面板中按目录展开更改的文件。关闭后显示平铺列表。",
@@ -1061,7 +1114,7 @@ settings_fields! {
         control: "settings-git-tree-view",
     },
     GitShowDirectory {
-        section: Appearance,
+        section: Git,
         labels: ("在平铺列表中显示目录", "Show directories in the flat list"),
         description: (
             "在 Git 面板的平铺列表中，在文件名旁显示目录路径。",
@@ -1071,21 +1124,21 @@ settings_fields! {
         control: "settings-git-show-directory",
     },
     GitCommitInstructions {
-        section: Appearance,
+        section: Git,
         labels: ("提交草稿指令", "Commit draft instructions"),
         description: ("为生成的提交信息指定语言、格式或写作要求。", "Set the language, format, or style for generated commit messages."),
         terms: "Git 面板 提示词 提交信息 自定义 git panel commit message prompt instructions",
         control: "settings-git-instructions",
     },
     GitCommitModel {
-        section: Appearance,
+        section: Git,
         labels: ("提交草稿模型", "Commit draft model"),
         description: ("跟随会话模型，或为提交草稿指定模型。会话没有模型时使用默认模型。", "Follow the session model or choose a model for commit drafts. With no session model, Follow uses the default."),
-        terms: "Git 面板 拟稿模型 提交信息 git panel commit message draft model",
+        terms: "Git 提交模型 Git 面板 拟稿模型 提交信息 git panel commit message draft model",
         control: "settings-git-model",
     },
     CodeNumbers {
-        section: Appearance,
+        section: Reading,
         labels: ("代码行号", "Code line numbers"),
         description: (
             "在聊天的代码块中显示行号。",
@@ -1095,7 +1148,7 @@ settings_fields! {
         control: "settings-code-numbers",
     },
     WrapCode {
-        section: Appearance,
+        section: Reading,
         labels: ("代码块自动换行", "Wrap code blocks"),
         description: (
             "让消息代码块和工具输出中的长行自动换行。关闭后可以横向滚动。",
@@ -1103,6 +1156,13 @@ settings_fields! {
         ),
         terms: "代码块 自动换行 横向滚动 code wrap horizontal scroll",
         control: "settings-wrap-code",
+    },
+    Shortcuts {
+        section: Notifications,
+        labels: ("键盘快捷键", "Keyboard Shortcuts"),
+        description: ("查看工作台快捷键。", "View workbench shortcuts."),
+        terms: "快捷键 shortcut keyboard",
+        control: "settings-shortcuts",
     },
     NotifyFinish {
         section: Notifications,
@@ -1125,7 +1185,7 @@ settings_fields! {
         control: "settings-test-notification",
     },
     UpdateNotices {
-        section: Notifications,
+        section: About,
         labels: ("显示更新提示", "Show update notices"),
         description: (
             "有应用或 rpi 宿主更新时，在侧栏的 WorkrPi 名称旁显示提示。",
@@ -1136,12 +1196,12 @@ settings_fields! {
     },
     SettingsFile {
         section: General,
-        labels: ("高级编辑", "Advanced Edit"),
+        labels: ("编辑 settings.json", "Edit settings.json"),
         description: (
             "在工作台内编辑本机设置，保存后立即生效。",
             "Edit local settings in the workbench. Changes apply when saved.",
         ),
-        terms: "高级设置 设置文件 自定义编辑配置文件 编辑设置 JSON settings file settings.json",
+        terms: "高级编辑 Advanced Edit 高级设置 设置文件 自定义编辑配置文件 编辑设置 JSON settings file settings.json",
         control: "settings-advanced-edit",
     },
     AppUpdate {
@@ -1220,6 +1280,16 @@ fn search_destinations(query: &str) -> Vec<Destination> {
     results.sort_by_key(|destination| match destination.field {
         Some(field) if exact(Locale::OPTIONS.map(|locale| field.label(locale))) => 0,
         None if exact(Locale::OPTIONS.map(|locale| destination.section.label(locale))) => 0,
+        None if matches!(
+            (destination.section, query.as_str()),
+            (Section::Configuration, "模型" | "models" | "服务商")
+                | (Section::Notifications, "通知" | "notifications")
+                | (Section::Appearance, "外观" | "appearance")
+                | (Section::About, "关于" | "about")
+        ) =>
+        {
+            0
+        }
         Some(_) => 1,
         None => 2,
     });
@@ -1264,6 +1334,7 @@ pub(super) struct Panel {
     search_results: Vec<Destination>,
     search_scroll: ScrollHandle,
     last_query: String,
+    plugins_collapsed: bool,
     install_for: Option<Integration>,
     return_to_goal: bool,
     title_focus: FocusHandle,
@@ -1358,6 +1429,7 @@ impl Panel {
             search_results: Vec::new(),
             search_scroll: ScrollHandle::new(),
             last_query: String::new(),
+            plugins_collapsed: false,
             install_for: None,
             return_to_goal: false,
             title_focus: cx.focus_handle(),
@@ -1405,9 +1477,6 @@ impl Panel {
                 Vec::new()
             } else {
                 search_destinations(query)
-                    .into_iter()
-                    .filter(|result| result.section.visible())
-                    .collect()
             };
             self.search_scroll.set_offset(point(px(0.0), px(0.0)));
         }
@@ -1719,7 +1788,7 @@ impl Shell {
         if self.settings.open {
             self.select_settings_destination(
                 Destination {
-                    section: Section::Appearance,
+                    section: Section::Git,
                     field: Some(Field::GitTreeView),
                 },
                 window,
@@ -1779,6 +1848,7 @@ impl Shell {
 
     pub(crate) fn open_connection_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_collaboration_settings(window, cx);
+        self.select_collaboration_page(super::collaboration::Page::Computers, cx);
         self.show_node_connection(None, window, cx);
     }
 
@@ -2096,11 +2166,13 @@ impl Shell {
     }
 
     pub(super) fn desktop_settings_sections() -> Vec<serde_json::Value> {
-        Section::NAVIGATION
-            .iter()
-            .flat_map(|(_, links)| links.iter())
+        let mut sections: Vec<_> = Section::links()
             .map(|link| serde_json::json!({"id":link.id, "label":link.labels.0}))
-            .collect()
+            .collect();
+        sections.push(serde_json::json!({
+            "id": "settings-shortcuts", "label": Field::Shortcuts.label(Locale::ZhCn)
+        }));
+        sections
     }
 
     pub(super) fn settings_page_label(&self) -> &'static str {
@@ -2133,11 +2205,20 @@ impl Shell {
         } else {
             id
         };
-        let link = Section::NAVIGATION
-            .iter()
-            .flat_map(|(_, links)| links.iter())
-            .find(|link| link.id == id)
-            .ok_or("Unknown settings section")?;
+        let target = if id == "settings-shortcuts" {
+            Destination {
+                section: Section::Notifications,
+                field: Some(Field::Shortcuts),
+            }
+        } else {
+            let link = Section::links()
+                .find(|link| link.id == id)
+                .ok_or("Unknown settings section")?;
+            Destination {
+                section: link.section,
+                field: None,
+            }
+        };
         if self.settings_edit_in_progress() {
             return Err("Finish the current settings form first".into());
         }
@@ -2147,15 +2228,14 @@ impl Shell {
         if !self.settings.open {
             return Err("Settings are unavailable in the current view".into());
         }
-        if self.settings.section != link.section || self.settings.browse {
-            self.select_settings_destination(
-                Destination {
-                    section: link.section,
-                    field: None,
-                },
-                window,
-                cx,
-            );
+        if self.settings.section != target.section
+            || self.settings.browse
+            || (target.section == Section::Collaboration
+                && self.collaboration_page() != super::collaboration::Page::Home)
+            || self.settings.target != target.field
+            || self.plugin_ui.settings.is_some()
+        {
+            self.select_settings_destination(target, window, cx);
         }
         Ok(())
     }
@@ -2174,7 +2254,7 @@ impl Shell {
             self.clear_resource_detail();
         }
         let panel = &mut self.settings;
-        if destination.section != Section::Appearance {
+        if destination.section != Section::Git {
             panel.git_draft = Default::default();
         }
         if destination.section != Section::DesktopTools {
@@ -2202,7 +2282,14 @@ impl Shell {
         if destination.section == Section::Collaboration {
             use super::collaboration::Page;
             let page = match destination.field {
-                Some(Field::LocalSharing | Field::DeviceName) => Page::Local,
+                Some(Field::LocalSharing | Field::DeviceName | Field::NearbyDiscovery) => {
+                    Page::Local
+                }
+                Some(
+                    Field::StrictSecurityMode | Field::SharingSecurity | Field::BrowserSecurity,
+                ) => Page::Security,
+                Some(Field::RemoteNodes) => Page::Computers,
+                Some(Field::Devices) => Page::Devices,
                 Some(Field::WebEntry) => Page::Web,
                 Some(Field::RemoteDiscovery) => Page::Remote,
                 _ => Page::Home,
@@ -2248,7 +2335,7 @@ impl Shell {
             } else if panel.target == destination.field {
                 if matches!(
                     destination.field,
-                    Some(Field::QuickPhoneLogin | Field::RemoteDiscovery)
+                    Some(Field::QuickPhoneLogin | Field::Devices)
                 ) {
                     if (destination.field == Some(Field::QuickPhoneLogin)
                         || shell.roaming_available())
@@ -2258,8 +2345,19 @@ impl Shell {
                     } else {
                         panel.title_focus.focus(window);
                     }
-                } else if destination.field.is_some() {
-                    panel.target_focus.focus(window);
+                } else if let Some(field) = destination.field {
+                    // A heading or a disabled control may have no focusable input.
+                    if panel.dialog_focus.contains(&panel.target_focus, window) {
+                        panel.target_focus.focus(window);
+                    } else if let Some((_, focus)) =
+                        panel.row_focus.iter().find(|(candidate, focus)| {
+                            *candidate == field && panel.dialog_focus.contains(focus, window)
+                        })
+                    {
+                        focus.focus(window);
+                    } else {
+                        panel.title_focus.focus(window);
+                    }
                 } else {
                     panel.title_focus.focus(window);
                 }
@@ -2293,6 +2391,7 @@ impl Shell {
             window,
             cx,
         );
+        self.settings.plugins_collapsed = false;
         self.plugin_ui.settings = Some(surface);
         cx.notify();
     }
@@ -2397,11 +2496,9 @@ impl Shell {
                 list = list.children(links.iter().zip(focus.by_ref()).map(
                     |(entry, (_, _, focus))| {
                         let tab = entry.section;
-                        if !tab.visible() {
-                            return div().into_any_element();
-                        }
                         self.setting_navigation_button(entry.id)
                             .track_focus(focus)
+                            .debug_selector(move || entry.id.into())
                             .when(
                                 self.plugin_ui.settings.is_none() && section == tab,
                                 |button| button.bg(palette.hover),
@@ -2417,9 +2514,12 @@ impl Shell {
                             ))
                             .child(
                                 self.text(tab.label(self.preferences.locale), 13.0, palette.text)
-                                    .when(section == tab, |label| {
-                                        label.font_weight(FontWeight::SEMIBOLD)
-                                    }),
+                                    .min_w_0()
+                                    .truncate()
+                                    .when(
+                                        self.plugin_ui.settings.is_none() && section == tab,
+                                        |label| label.font_weight(FontWeight::SEMIBOLD),
+                                    ),
                             )
                             .on_click(cx.listener(move |shell, _, window, cx| {
                                 shell.select_settings_destination(
@@ -2434,6 +2534,44 @@ impl Shell {
                             .into_any_element()
                     },
                 ));
+            }
+            list = list.child(
+                self.setting_navigation_button("settings-advanced-edit")
+                    .child(icon("file-code", 16., palette.muted))
+                    .child(self.text(
+                        Field::SettingsFile.label(self.preferences.locale),
+                        13.,
+                        palette.muted,
+                    ))
+                    .on_click(
+                        cx.listener(|shell, _, window, cx| shell.edit_settings_file(window, cx)),
+                    ),
+            );
+            if !plugin_links.is_empty() {
+                let collapsed = self.settings.plugins_collapsed;
+                list = list.child(
+                    self.setting_navigation_button("plugin-settings-group")
+                        .debug_selector(|| "plugin-settings-group".into())
+                        .mt_2()
+                        .child(icon(
+                            if collapsed {
+                                "chevron-right"
+                            } else {
+                                "chevron-down"
+                            },
+                            12.,
+                            palette.muted,
+                        ))
+                        .child(self.text(
+                            self.tr("插件设置", "Plugin Settings"),
+                            12.,
+                            palette.muted,
+                        ))
+                        .on_click(cx.listener(|shell, _, _, cx| {
+                            shell.settings.plugins_collapsed = !shell.settings.plugins_collapsed;
+                            cx.notify();
+                        })),
+                );
             }
         } else {
             list = list.track_scroll(&self.settings.search_scroll);
@@ -2540,7 +2678,10 @@ impl Shell {
                         },
                     ),
             )
-            .child(list.children(plugin_links))
+            .child(list.when(
+                !query.is_empty() || !self.settings.plugins_collapsed,
+                |list| list.children(plugin_links),
+            ))
     }
 
     fn setting_navigation_button(&self, id: impl Into<ElementId>) -> gpui::Stateful<Div> {
@@ -2731,11 +2872,9 @@ impl Shell {
                     self.search.clear();
                     self.search.focus.focus(window);
                     cx.notify();
-                } else if self.collaboration_back(window, cx) {
-                    // Return to the collaboration overview before leaving settings.
                 } else if self.settings.compact && self.settings.browse {
                     self.toggle_settings_browse(window, cx);
-                } else {
+                } else if !self.collaboration_back(window, cx) {
                     self.close_settings(window, cx);
                 }
             }
@@ -2901,8 +3040,17 @@ impl Shell {
             match section {
                 Section::General => self.general_settings(cx),
                 Section::Appearance => self.appearance_settings(cx),
-                Section::Notifications => self.notification_settings(cx),
-                Section::Shortcuts => self.shortcut_settings(),
+                Section::Reading => self.reading_settings(cx),
+                Section::Git => self.git_settings(cx),
+                Section::Notifications => {
+                    let mut rows = self.notification_settings(cx);
+                    let mut heading = self
+                        .settings_heading(Field::Shortcuts.label(self.preferences.locale), true);
+                    heading.0 = Some(Field::Shortcuts);
+                    rows.push(heading);
+                    rows.extend(self.shortcut_settings());
+                    rows
+                }
                 Section::Configuration => vec![SettingsRow(
                     None,
                     self.provider_settings(cx).into_any_element(),
@@ -2910,7 +3058,7 @@ impl Shell {
                 Section::DownloadNetwork => {
                     self.ensure_download_network_form(cx);
                     let mut rows = vec![SettingsRow(
-                        None,
+                        Some(Field::DownloadCa),
                         self.download_security_controls(cx).into_any_element(),
                     )];
                     rows.extend(self.download_network_settings(window, cx));
@@ -2955,6 +3103,19 @@ impl Shell {
                 )],
                 Section::About => vec![
                     self.update_setting(available_content < 720.0, cx),
+                    self.settings_row(
+                        Field::UpdateNotices,
+                        self.setting_switch(
+                            "settings-show-update-notices",
+                            self.preferences.show_update_notices,
+                        )
+                        .on_click(cx.listener(|shell, _, _, cx| {
+                            shell.preferences.show_update_notices =
+                                !shell.preferences.show_update_notices;
+                            shell.save_device_preferences();
+                            cx.notify();
+                        })),
+                    ),
                     SettingsRow(
                         Some(Field::HostUpdate),
                         self.host_update_settings(cx).into_any_element(),
@@ -3109,28 +3270,12 @@ impl Shell {
                         .font_weight(FontWeight::SEMIBOLD),
                 )
             })
-            .when(section == Section::General && !form_open && self.plugin_ui.settings.is_none(), |heading| {
-                heading.flex().items_center().gap_2()
-                    .when(title_in_header, |heading| heading.mb_3())
-                    .child(
-                        self.setting_choice(
-                            "settings-advanced-edit",
-                            Field::SettingsFile.label(self.preferences.locale),
-                            false,
-                        )
-                        .ml_auto()
-                        .flex_none()
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.edit_settings_file(window, cx);
-                        })),
-                    )
-            })
-            .when(section == Section::Collaboration && !form_open && self.node.as_ref().is_some_and(crate::data::Node::is_local), |heading| {
+            .when(section == Section::Collaboration && !form_open && self.node.is_some(), |heading| {
                 heading.flex().items_center().justify_between().flex_wrap().gap_2()
                     .when(title_in_header, |heading| heading.justify_end().mb_3())
                     .child(div().flex().items_center().gap_2()
-                        .child(icon("laptop", 15.0, palette.muted))
-                        .child(self.text(self.tr("当前节点 · 这台电脑", "Current node · This computer"), 12.0, palette.muted)))
+                        .min_w_0().child(self.navigation_node_icon(15.))
+                        .child(self.text(self.navigation_node_label(), 12., palette.muted).min_w_0().truncate()))
             })
             .when(section == Section::About, |title| {
                 title
@@ -3690,33 +3835,6 @@ impl Shell {
     fn general_settings(&self, cx: &mut Context<Self>) -> Vec<SettingsRow> {
         let mut rows = vec![
             self.language_setting(cx),
-            self.settings_heading(self.tr("聊天", "Chat"), true),
-            self.settings_row(
-                Field::Context,
-                self.setting_switch("settings-context", self.preferences.show_context)
-                    .on_click(cx.listener(|shell, _, _, cx| {
-                        shell.preferences.show_context = !shell.preferences.show_context;
-                        shell.save_device_preferences();
-                        cx.notify();
-                    })),
-            ),
-            self.settings_row(
-                Field::SessionTabs,
-                self.setting_switch(
-                    "settings-session-tabs",
-                    self.preferences.open_sessions_in_new_tabs,
-                )
-                .on_click(cx.listener(|shell, _, _, cx| {
-                    shell.preferences.open_sessions_in_new_tabs =
-                        !shell.preferences.open_sessions_in_new_tabs;
-                    shell.save_device_preferences();
-                    cx.notify();
-                })),
-            ),
-            self.settings_row(
-                Field::TextAttachmentThreshold,
-                self.text_attachment_threshold(cx),
-            ),
             self.settings_heading(self.tr("工作区", "Workspace"), true),
             self.settings_row(Field::ScratchDirectory, self.scratch_directory_controls(cx)),
             self.settings_row(
@@ -3754,6 +3872,7 @@ impl Shell {
                         }))
                     })),
             ),
+            self.settings_heading(self.tr("窗口与后台", "Window & Background"), true),
             self.settings_row(
                 Field::CloseToTray,
                 self.setting_switch("settings-close-to-tray", self.preferences.close_to_tray)
@@ -4123,46 +4242,30 @@ impl Shell {
             Field::SharingSecurity
         };
         let mut add = |field, body: Div| rows.push(SettingsRow(field, body.into_any_element()));
-        if page != Page::Home {
-            add(None, self.collaboration_subheading(cx));
-        }
-        if (page == Page::Devices
-            || (page == Page::Home && (!local || self.local_node_unavailable())))
-            && let Some(details) = self.collaboration_node_details(window, cx)
-        {
-            add(None, details.mb_4());
-        }
-        if page == Page::Home && !local {
-            add(
-                Some(security_field),
-                div().child(self.security_group(false, cx)),
-            );
-        }
+        add(None, self.collaboration_tabs(cx));
         match page {
-            Page::Home | Page::Local if local => {
-                if page == Page::Local {
-                    let field = Field::DeviceName;
-                    add(
-                        Some(field),
-                        self.device_name_settings(
-                            field.label(locale),
-                            field.description(locale),
-                            cx,
-                        ),
-                    );
-                }
-                add(Some(Field::LocalSharing), self.local_sharing_settings(cx));
-                if page == Page::Home {
+            Page::Home => {
+                if local {
+                    add(Some(Field::LocalSharing), self.local_sharing_settings(cx));
                     add(Some(Field::QuickPhoneLogin), self.quick_phone_login(cx));
-                }
-                add(Some(Field::NearbyDiscovery), self.discovery_group(cx));
-                add(
-                    Some(security_field),
-                    div().child(self.security_group(true, cx)),
-                );
-                if page == Page::Home {
                     add(None, self.collaboration_purposes(narrow, cx));
-                } else if let Some(row) = self.stop_collaboration_row(cx) {
+                }
+                if let Some(details) = self.collaboration_node_details(window, cx) {
+                    add(None, details.mt_4());
+                }
+                if !local {
+                    add(None, self.app_download(cx).mt_4());
+                }
+            }
+            Page::Local if local => {
+                let field = Field::DeviceName;
+                add(
+                    Some(field),
+                    self.device_name_settings(field.label(locale), field.description(locale), cx),
+                );
+                add(Some(Field::LocalSharing), self.local_sharing_settings(cx));
+                add(Some(Field::NearbyDiscovery), self.discovery_group(cx));
+                if let Some(row) = self.stop_collaboration_row(cx) {
                     add(None, row.mt_4());
                 }
             }
@@ -4173,22 +4276,44 @@ impl Shell {
                     Some(Field::WebEntry),
                     self.web_access_card(Field::WebEntry.label(locale), narrow, cx),
                 );
-                add(None, self.browser_security(cx));
+                add(
+                    None,
+                    div().mt_3().child(
+                        self.setting_choice(
+                            "web-security",
+                            self.tr("管理 Web 安全设置", "Manage Web Security"),
+                            false,
+                        )
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.select_settings_destination(
+                                Destination {
+                                    section: Section::Collaboration,
+                                    field: Some(Field::BrowserSecurity),
+                                },
+                                window,
+                                cx,
+                            )
+                        })),
+                    ),
+                );
             }
-            Page::Devices => {
+            Page::Devices if local => add(Some(Field::Devices), self.device_management(cx)),
+            Page::Security => {
+                add(
+                    Some(security_field),
+                    div().child(self.security_group(local, cx)),
+                );
                 if local {
-                    add(None, self.remote_page(cx));
+                    add(Some(Field::BrowserSecurity), self.browser_security(cx));
                 }
             }
-            Page::Home | Page::Computers => {
-                if self.node_client_ready() {
-                    add(None, self.outgoing_connections(narrow, cx));
+            Page::Computers => {
+                let body = if self.node_client_ready() {
+                    self.outgoing_connections(narrow, cx)
                 } else {
-                    add(None, self.collaboration_install_card(narrow, cx));
-                }
-                if !local {
-                    add(None, self.app_download(cx).mt_4());
-                }
+                    self.collaboration_install_card(narrow, cx)
+                };
+                add(Some(Field::RemoteNodes), body);
             }
             _ => add(
                 None,
@@ -4530,16 +4655,6 @@ impl Shell {
     }
 
     fn appearance_settings(&self, cx: &mut Context<Self>) -> Vec<SettingsRow> {
-        let (default_font, larger_font, font_button_width) =
-            if self.preferences.theme_definition().design.is_some() {
-                (
-                    self.tr("主题默认", "Theme Default"),
-                    self.tr("加大", "Larger"),
-                    110.0,
-                )
-            } else {
-                ("16 px", "18 px", 56.0)
-            };
         let mut rows = vec![
             self.settings_heading(self.tr("主题", "Theme"), false),
             self.settings_row(
@@ -4589,14 +4704,21 @@ impl Shell {
                     .into_any_element(),
             ));
         }
-        rows.extend([
-            self.settings_heading(self.tr("Git 面板", "Git Panel"), true),
+        rows.push(self.settings_heading(self.tr("字体", "Fonts"), true));
+        rows.push(self.settings_row(Field::CustomFonts, self.typography_controls(cx)));
+        rows
+    }
+
+    fn git_settings(&self, cx: &Context<Self>) -> Vec<SettingsRow> {
+        vec![
+            self.settings_heading(self.tr("Git 面板", "Git Panel"), false),
             self.settings_row(
                 Field::GitTreeView,
                 self.setting_switch(
                     "settings-git-tree-view",
                     self.preferences.git_panel.tree_view,
                 )
+                .debug_selector(|| "settings-git-tree-view".into())
                 .on_click(cx.listener(|shell, _, _, cx| {
                     shell.preferences.git_panel.tree_view = !shell.preferences.git_panel.tree_view;
                     shell.save_device_preferences();
@@ -4616,14 +4738,56 @@ impl Shell {
                     cx.notify();
                 })),
             ),
+            self.settings_heading(self.tr("提交草稿", "Commit Drafts"), true),
             self.settings_row(
                 Field::GitCommitInstructions,
                 self.git_instruction_controls(cx),
             ),
             self.settings_row(Field::GitCommitModel, self.git_model_controls(cx)),
-            self.settings_heading(self.tr("字体与阅读", "Typography and Reading"), true),
-        ]);
-        rows.push(self.settings_row(Field::CustomFonts, self.typography_controls(cx)));
+        ]
+    }
+
+    fn reading_settings(&self, cx: &Context<Self>) -> Vec<SettingsRow> {
+        let (default_font, larger_font, font_button_width) =
+            if self.preferences.theme_definition().design.is_some() {
+                (
+                    self.tr("主题默认", "Theme Default"),
+                    self.tr("加大", "Larger"),
+                    110.0,
+                )
+            } else {
+                ("16 px", "18 px", 56.0)
+            };
+        let mut rows = vec![
+            self.settings_heading(self.tr("聊天", "Chat"), false),
+            self.settings_row(
+                Field::Context,
+                self.setting_switch("settings-context", self.preferences.show_context)
+                    .on_click(cx.listener(|shell, _, _, cx| {
+                        shell.preferences.show_context = !shell.preferences.show_context;
+                        shell.save_device_preferences();
+                        cx.notify();
+                    })),
+            ),
+            self.settings_row(
+                Field::SessionTabs,
+                self.setting_switch(
+                    "settings-session-tabs",
+                    self.preferences.open_sessions_in_new_tabs,
+                )
+                .on_click(cx.listener(|shell, _, _, cx| {
+                    shell.preferences.open_sessions_in_new_tabs =
+                        !shell.preferences.open_sessions_in_new_tabs;
+                    shell.save_device_preferences();
+                    cx.notify();
+                })),
+            ),
+            self.settings_row(
+                Field::TextAttachmentThreshold,
+                self.text_attachment_threshold(cx),
+            ),
+            self.settings_heading(self.tr("阅读", "Reading"), true),
+        ];
         rows.extend(
             [
                 (
@@ -4699,6 +4863,7 @@ impl Shell {
                 ),
             ),
         );
+        rows.push(self.settings_heading(self.tr("代码块", "Code Blocks"), true));
         rows.push(
             self.settings_row(
                 Field::CodeNumbers,
@@ -4978,18 +5143,6 @@ impl Shell {
                         );
                         control
                     }),
-            ),
-            self.settings_row(
-                Field::UpdateNotices,
-                self.setting_switch(
-                    "settings-show-update-notices",
-                    self.preferences.show_update_notices,
-                )
-                .on_click(cx.listener(|shell, _, _, cx| {
-                    shell.preferences.show_update_notices = !shell.preferences.show_update_notices;
-                    shell.save_device_preferences();
-                    cx.notify();
-                })),
             ),
         ]
     }
@@ -5380,9 +5533,13 @@ mod tests {
                 .read(cx)
                 .active();
             view.update(cx, |shell, cx| {
-                shell.open_collaboration_settings(window, cx)
+                shell.open_collaboration_settings(window, cx);
             });
         });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sign-in-and-security").is_none());
+        let security = cx.debug_bounds("collaboration-tab-Security").unwrap();
+        cx.simulate_click(security.center(), Default::default());
         cx.run_until_parked();
         for enabled in [true, false] {
             let group = cx.debug_bounds("sign-in-and-security").unwrap();
@@ -5399,12 +5556,83 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn settings_navigation_routes_moved_controls_and_legacy_shortcuts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    None,
+                    window.appearance(),
+                    cx,
+                )
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1280.), px(940.)));
+        let view = cx.update(|window, cx| {
+            let view = crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            view.update(cx, |shell, cx| shell.open_settings(window, cx));
+            view
+        });
+        cx.run_until_parked();
+        for (id, section) in [
+            ("settings-reading", Section::Reading),
+            ("settings-git", Section::Git),
+            ("settings-notifications", Section::Notifications),
+        ] {
+            let entry = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(entry.center(), Default::default());
+            cx.run_until_parked();
+            cx.update(|_, cx| assert!(view.read(cx).settings.section == section));
+        }
+        assert!(cx.debug_bounds("settings-git-tree-view").is_some());
+        assert!(cx.debug_bounds("settings-archives").is_none());
+        assert!(cx.debug_bounds("plugin-settings-group").is_none());
+        cx.simulate_resize(gpui::size(px(540.), px(720.)));
+        cx.update(|window, cx| {
+            view.update(cx, |shell, cx| {
+                shell
+                    .desktop_settings_section("settings-shortcuts", window, cx)
+                    .unwrap()
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |shell, cx| {
+                assert!(
+                    shell.settings.section == Section::Notifications
+                        && shell.settings.target == Some(Field::Shortcuts)
+                );
+                shell.open_git_layout_settings(window, cx);
+                assert!(
+                    shell.settings.section == Section::Git
+                        && shell.settings.target == Some(Field::GitTreeView)
+                );
+                shell
+                    .desktop_settings_section("settings-archives", window, cx)
+                    .unwrap();
+                assert!(shell.settings.section == Section::Archives);
+            })
+        });
+    }
+
     #[test]
-    fn agent_and_integration_navigation_stays_visible_without_a_chat_toggle() {
+    fn settings_groups_keep_unique_destinations_and_legacy_tool_ids() {
         let visible: Vec<_> = Section::NAVIGATION
             .iter()
             .flat_map(|(_, links)| *links)
-            .filter(|entry| entry.section.visible())
             .map(|entry| entry.section)
             .collect();
         assert!(
@@ -5412,11 +5640,28 @@ mod tests {
                 .windows(2)
                 .any(|pair| pair == [Section::Configuration, Section::Agents])
         );
-        assert!(
-            visible
-                .windows(2)
-                .any(|pair| pair == [Section::DesktopTools, Section::ChatIntegrations])
+        assert!(visible.contains(&Section::DesktopTools));
+        assert!(visible.contains(&Section::ChatIntegrations));
+        assert!(!visible.contains(&Section::Archives));
+        assert_eq!(
+            Section::NAVIGATION.map(|(_, links)| links.len()),
+            [4, 3, 3, 3, 2]
         );
+        let ids = Shell::desktop_settings_sections();
+        let unique = ids
+            .iter()
+            .map(|section| section["id"].as_str().unwrap())
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(unique.len(), ids.len());
+        for id in [
+            "settings-archives",
+            "settings-skills",
+            "settings-shortcuts",
+            "settings-reading",
+            "settings-git",
+        ] {
+            assert!(unique.contains(id));
+        }
         assert!(!visible.contains(&Section::Skills));
     }
 
@@ -5491,7 +5736,9 @@ mod tests {
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
-    fn general_settings_save_text_threshold_and_scratch_isolation(cx: &mut gpui::TestAppContext) {
+    fn reading_and_general_save_text_threshold_and_scratch_isolation(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
         std::fs::write(&path, br#"{"pasteTextAttachmentKiB":12}"#).unwrap();
@@ -5520,7 +5767,7 @@ mod tests {
                 .read(cx)
                 .active();
             view.update(cx, |shell, cx| {
-                shell.settings.section = Section::General;
+                shell.settings.section = Section::Reading;
                 shell.open_settings(window, cx);
             });
         });
@@ -5533,6 +5780,18 @@ mod tests {
             .debug_bounds("settings-text-attachment-threshold-16")
             .unwrap();
         cx.simulate_click(preset.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let view = crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            view.update(cx, |shell, cx| {
+                shell
+                    .desktop_settings_section("settings-general", window, cx)
+                    .unwrap()
+            });
+        });
         cx.run_until_parked();
         for expected in [false, true] {
             let toggle = cx.debug_bounds("settings-isolate-scratch").unwrap();
@@ -5642,13 +5901,9 @@ mod tests {
                 Section::Notifications,
                 Some(Field::NotifyFinish),
             ),
-            ("FONT SIZE", Section::Appearance, Some(Field::FontSize)),
-            (
-                "消息区域宽度",
-                Section::Appearance,
-                Some(Field::MessageWidth),
-            ),
-            ("chat width", Section::Appearance, Some(Field::MessageWidth)),
+            ("FONT SIZE", Section::Reading, Some(Field::FontSize)),
+            ("消息区域宽度", Section::Reading, Some(Field::MessageWidth)),
+            ("chat width", Section::Reading, Some(Field::MessageWidth)),
             ("海湾蓝", Section::Appearance, Some(Field::Theme)),
             ("REDDIT", Section::Appearance, Some(Field::Theme)),
             ("API KEY", Section::Configuration, None),
@@ -5706,26 +5961,30 @@ mod tests {
                 Section::Collaboration,
                 Some(Field::RemoteDiscovery),
             ),
-            (
-                "绑定设备",
-                Section::Collaboration,
-                Some(Field::RemoteDiscovery),
-            ),
+            ("绑定设备", Section::Collaboration, Some(Field::Devices)),
             (
                 "共享密码",
                 Section::Collaboration,
                 Some(Field::SharingSecurity),
             ),
             ("2FA", Section::Collaboration, Some(Field::SharingSecurity)),
-            ("信任域名", Section::Collaboration, Some(Field::WebEntry)),
+            (
+                "信任域名",
+                Section::Collaboration,
+                Some(Field::BrowserSecurity),
+            ),
             (
                 "外部访问入口",
                 Section::Collaboration,
                 Some(Field::WebEntry),
             ),
-            ("代码行号", Section::Appearance, Some(Field::CodeNumbers)),
-            ("代码块自动换行", Section::Appearance, Some(Field::WrapCode)),
-            ("全部展开", Section::Appearance, Some(Field::ToolActivity)),
+            ("代码行号", Section::Reading, Some(Field::CodeNumbers)),
+            ("代码块自动换行", Section::Reading, Some(Field::WrapCode)),
+            ("全部展开", Section::Reading, Some(Field::ToolActivity)),
+            ("Git 提交模型", Section::Git, Some(Field::GitCommitModel)),
+            ("下载 CA", Section::DownloadNetwork, Some(Field::DownloadCa)),
+            ("键盘快捷键", Section::Notifications, Some(Field::Shortcuts)),
+            ("更新提醒", Section::About, Some(Field::UpdateNotices)),
             ("高级编辑", Section::General, Some(Field::SettingsFile)),
             ("高级设置", Section::General, Some(Field::SettingsFile)),
             ("SETTINGS JSON", Section::General, Some(Field::SettingsFile)),

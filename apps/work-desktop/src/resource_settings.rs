@@ -428,16 +428,16 @@ impl Shell {
 
     pub(super) fn resource_entry_label(&self) -> &'static str {
         if self.resource_download_count() > 0 {
-            self.tr("资源目录 · 下载中", "Resource Catalog · Downloading")
+            self.tr("资源中心 · 下载中", "Resource Center · Downloading")
         } else if self.has_new_resource_result() {
             self.tr(
-                "资源目录 · 查看下载结果",
-                "Resource Catalog · Download results",
+                "资源中心 · 查看下载结果",
+                "Resource Center · Download results",
             )
         } else if self.known_resource_update().is_some() {
-            self.tr("资源目录 · 有更新", "Resource Catalog · Updates available")
+            self.tr("资源中心 · 有更新", "Resource Center · Updates available")
         } else {
-            self.tr("资源目录", "Resource Catalog")
+            self.tr("资源中心", "Resource Center")
         }
     }
 

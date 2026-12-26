@@ -59,7 +59,7 @@ fn acquisition_detail(error: &work_client::ClientError, chinese: bool) -> String
         work_host::download_tls::REJECTED => "已拒绝连接。服务器证书校验失败，可能存在 HTTPS 拦截或中间人攻击。请核对指定的 CA、主机名和证书有效期。",
         work_host::download_tls::EXTERNAL_DOWNLOAD => "已阻止下载。外部安装程序无法保证只信任指定的 CA。",
         "Exclusive TLS trust requires HTTPS" => "已拒绝明文连接。仅信任指定 CA 时必须使用 HTTPS。",
-        "Exclusive TLS trust requires RPI_CA_BUNDLE_FILE" => "已阻止连接。请在节点的「工作协同 → 登录与安全」中选择 CA 证书，或配置 RPI_CA_BUNDLE_FILE。",
+        "Exclusive TLS trust requires RPI_CA_BUNDLE_FILE" => "已阻止连接。请在节点的「设置 → 下载与网络」中选择 CA 证书，或配置 RPI_CA_BUNDLE_FILE。",
         "portal TLS certificate verification failed" => {
             "资源目录证书校验失败。请检查节点系统信任的根证书或配置 RPI_CA_BUNDLE_FILE。"
         }
@@ -71,12 +71,12 @@ fn acquisition_detail(error: &work_client::ClientError, chinese: bool) -> String
         failure::MANIFEST_MISSING => "找不到此版本的发行清单（HTTP 404）。请刷新目录后核对版本。",
         failure::ARCHIVE_MISSING => "找不到此平台的安装包（HTTP 404）。请核对该版本的发布文件。",
         failure::MIRROR_MISS_TIMEOUT => {
-            "镜像缺少发布文件（HTTP 404），备用下载也已超时。请检查节点的「工作协同」设置后重试。"
+            "镜像缺少发布文件（HTTP 404），备用下载也已超时。请检查节点的「下载与网络」设置后重试。"
         }
         failure::MIRROR_MISS_NETWORK => {
             "镜像缺少发布文件（HTTP 404），备用源也无法连接。请检查节点的代理设置。"
         }
-        failure::TIMEOUT => "资源下载超时。请检查节点的「工作协同」设置后重试。",
+        failure::TIMEOUT => "资源下载超时。请检查节点的「下载与网络」设置后重试。",
         failure::NETWORK => "无法连接下载源。请检查节点的网络和代理设置。",
         failure::INTEGRITY => "安装包校验失败，已停止安装。请核对发布文件或更换下载源。",
         failure::TARGET => "此版本没有适用于当前节点平台的安装包。请选择兼容的版本。",

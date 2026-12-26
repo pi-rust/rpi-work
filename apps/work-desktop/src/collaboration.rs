@@ -821,7 +821,7 @@ impl Shell {
                     .when(home, |row| {
                         row.child(self.page_link(
                             "local-collaboration",
-                            self.tr("本机设置", "Local Settings"),
+                            self.tr("本机共享", "Local Sharing"),
                             Page::Local,
                             cx,
                         ))
@@ -2728,7 +2728,17 @@ impl Shell {
                 self.navigation_node_icon(18.0).id("current-node-status"),
                 self.navigation_node_status_tooltip(&title),
             ))
-            .child(self.text(title, 14.0, palette.text).flex_1());
+            .child(
+                self.text(title, 14.0, palette.text)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate(),
+            )
+            .when(!local, |row| {
+                row.when_some(self.remote_latency_label(), |row, reading| {
+                    row.child(self.text(reading, 12., palette.muted).flex_none())
+                })
+            });
         let current_row = if !local && self.node.is_some() && !self.remote_online() {
             self.collaboration_disconnected_row(current_row, cx.entity(), cx)
         } else {
@@ -2792,6 +2802,16 @@ impl Shell {
                                     .min_w_0()
                                     .truncate(),
                                 );
+                            let row = row.when(!node.local, |row| {
+                                row.when_some(
+                                    target.read(cx).remote_latency_label(),
+                                    |row, reading| {
+                                        row.child(
+                                            self.text(reading, 12., palette.muted).flex_none(),
+                                        )
+                                    },
+                                )
+                            });
                             if !node.local && !node.online {
                                 self.collaboration_disconnected_row(row, target, cx)
                             } else {

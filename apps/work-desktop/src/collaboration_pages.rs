@@ -12,6 +12,59 @@ pub(crate) enum Page {
     Computers,
     Web,
     Devices,
+    Security,
+}
+
+impl Page {
+    const TABS: [Self; 5] = [
+        Self::Home,
+        Self::Computers,
+        Self::Local,
+        Self::Devices,
+        Self::Security,
+    ];
+
+    fn tabs(local: bool) -> impl Iterator<Item = Self> {
+        Self::TABS
+            .into_iter()
+            .filter(move |tab| local || !tab.local_only())
+    }
+
+    fn tab(self) -> Self {
+        match self {
+            Self::Remote | Self::Web => Self::Local,
+            Self::Mobile => Self::Home,
+            page => page,
+        }
+    }
+
+    fn parent(self) -> Self {
+        if self.tab() == self {
+            Self::Home
+        } else {
+            self.tab()
+        }
+    }
+
+    fn local_only(self) -> bool {
+        matches!(
+            self,
+            Self::Local | Self::Remote | Self::Web | Self::Mobile | Self::Devices
+        )
+    }
+
+    fn label(self, shell: &Shell) -> &'static str {
+        match self {
+            Self::Home => shell.tr("概览", "Overview"),
+            Self::Computers => shell.tr("远程节点", "Remote Nodes"),
+            Self::Local => shell.tr("本机共享", "Local Sharing"),
+            Self::Devices => shell.tr("设备管理", "Devices"),
+            Self::Security => shell.tr("安全", "Security"),
+            Self::Mobile => shell.tr("用手机连接这台电脑", "Connect a Phone"),
+            Self::Remote => shell.tr("外网发现", "Remote Discovery"),
+            Self::Web => shell.tr("Web 访问", "Web Access"),
+        }
+    }
 }
 
 impl Shell {
@@ -29,7 +82,7 @@ impl Shell {
         self.settings
             .content_scroll
             .set_offset(gpui::point(px(0.), px(0.)));
-        if matches!(page, Page::Remote | Page::Devices) && self.relay_available() {
+        if page == Page::Devices && self.relay_available() {
             self.update_relay_devices(None, cx);
         }
         cx.notify();
@@ -43,7 +96,7 @@ impl Shell {
         if !self.collaboration_settings_open() || self.collaboration.page == Page::Home {
             return false;
         }
-        self.select_collaboration_page(Page::Home, cx);
+        self.select_collaboration_page(self.collaboration.page.parent(), cx);
         self.focus_settings_title(window);
         true
     }
@@ -62,31 +115,52 @@ impl Shell {
             }))
     }
 
-    pub(crate) fn collaboration_subheading(&self, cx: &Context<Self>) -> Div {
-        let title = match self.collaboration.page {
-            Page::Local => self.tr("本机设置", "This Computer"),
-            Page::Mobile => self.tr("用手机连接这台电脑", "Connect a Phone"),
-            Page::Remote => self.tr("外网发现", "Remote Discovery"),
-            Page::Computers => self.tr("连接另一台电脑", "Connect to Another Computer"),
-            Page::Web => self.tr("Web 设置", "Web Settings"),
-            Page::Devices => self.tr("设备与连接", "Devices and Connections"),
-            Page::Home => return div(),
-        };
+    pub(crate) fn collaboration_tabs(&self, cx: &Context<Self>) -> Div {
+        let page = self.collaboration.page;
+        let tabs =
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .children(Page::tabs(self.is_local_workbench()).map(|tab| {
+                    let selected = page.tab() == tab;
+                    self.setting_choice(
+                        ("collaboration-tab", tab as usize),
+                        tab.label(self),
+                        selected,
+                    )
+                    .debug_selector(move || format!("collaboration-tab-{tab:?}"))
+                    .when(selected, |button| {
+                        button
+                            .bg(self.palette.subtle)
+                            .border_color(self.palette.strong_line)
+                    })
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.select_collaboration_page(tab, cx);
+                        shell.focus_settings_title(window);
+                    }))
+                }));
         div()
             .flex()
-            .items_center()
+            .flex_col()
             .gap_3()
-            .mb_4()
-            .child(self.page_link(
-                "collaboration-back",
-                self.tr("返回", "Back"),
-                Page::Home,
-                cx,
-            ))
-            .child(
-                self.text(title, 17., self.palette.text)
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
+            .mb_3()
+            .child(tabs)
+            .when(page != page.tab(), |nav| {
+                nav.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(self.page_link(
+                            "collaboration-back",
+                            self.tr("返回", "Back"),
+                            page.parent(),
+                            cx,
+                        ))
+                        .child(self.collaboration_heading(page.label(self))),
+                )
+            })
     }
 
     fn access_box(&self) -> Div {
@@ -215,7 +289,7 @@ impl Shell {
         );
         self.access_box().mt_3().child(self.access_row(
             "qr-image",
-            self.tr("手机扫码登录", "Phone Sign-in"),
+            self.tr("扫码连接本机", "Connect by QR Code"),
             reason.unwrap_or(detail),
             button,
         ))
@@ -233,18 +307,6 @@ impl Shell {
                 "Not advertised. Known addresses, QR codes and remote bindings still work.",
             ),
             Err(reason) => reason,
-        };
-        let manage = self
-            .collaboration
-            .relay_devices
-            .as_ref()
-            .is_some_and(|r| r.as_ref().is_ok_and(|d| !d.is_empty()));
-        let label = if !self.roaming_available() {
-            self.tr("查看条件", "Requirements")
-        } else if manage {
-            self.tr("管理绑定", "Manage Devices")
-        } else {
-            self.tr("绑定设备", "Bind Device")
         };
         div()
             .flex()
@@ -267,22 +329,27 @@ impl Shell {
                     .child(
                         self.access_row(
                             "cloud",
-                            self.tr("外网发现", "Remote Discovery"),
+                            Page::Remote.label(self),
                             &self.relay_summary(),
-                            self.setting_choice("remote-discovery", label, false)
-                                .on_click(cx.listener(move |shell, _, window, cx| {
-                                    shell.select_collaboration_page(Page::Remote, cx);
-                                    if !manage
-                                        && shell.roaming_available()
-                                        && shell.app_authorization_target().is_some()
-                                    {
-                                        shell.show_node_share(window, cx);
-                                    } else {
-                                        shell.focus_settings_title(window);
-                                    }
-                                })),
+                            self.page_link(
+                                "remote-discovery",
+                                self.tr("配置", "Configure"),
+                                Page::Remote,
+                                cx,
+                            ),
+                        )
+                        .border_b_1()
+                        .border_color(self.palette.line),
+                    )
+                    .child(self.access_row(
+                        "globe",
+                        Page::Web.label(self),
+                        self.tr(
+                            "管理浏览器访问地址和监听端口。",
+                            "Manage browser access and the listening port.",
                         ),
-                    ),
+                        self.page_link("local-web", self.tr("配置", "Configure"), Page::Web, cx),
+                    )),
             )
     }
 
@@ -471,7 +538,7 @@ impl Shell {
             Page::Mobile => (
                 "connect-phone",
                 "smartphone",
-                self.tr("用手机连接这台电脑", "Connect a Phone"),
+                Page::Mobile.label(self),
                 self.tr(
                     "扫码连接、密码登录和下载 App",
                     "QR authorization, password sign-in and app download",
@@ -494,19 +561,23 @@ impl Shell {
                     self.tr("Web 已开启 · 管理访问地址", "Web is on · Manage access")
                 } else {
                     self.tr(
-                        "启动 Web、监听端口和信任域名",
-                        "Start Web, set the port and trusted domains",
+                        "启动 Web、查看地址和设置端口",
+                        "Start Web, view the address and set the port",
                     )
                 },
             ),
             Page::Devices => (
                 "manage-connections",
                 "laptop-phone",
-                self.tr("设备与连接", "Devices and Connections"),
-                self.tr(
-                    "已绑定手机、已打开节点和连接记录",
-                    "Bound phones, open nodes and connection history",
-                ),
+                self.tr("分享邀请", "Share Invitations"),
+                if self.relay_available() {
+                    self.tr(
+                        "创建邀请或管理访问期限",
+                        "Create invitations or manage access duration",
+                    )
+                } else {
+                    self.tr("查看跨网配对条件", "Check remote pairing requirements")
+                },
             ),
             _ => unreachable!(),
         };
@@ -546,6 +617,10 @@ impl Shell {
             )
             .child(icon("chevron-right", 14., palette.muted))
             .on_click(cx.listener(move |shell, _, window, cx| {
+                if page == Page::Devices && shell.relay_available() {
+                    shell.open_share_invitations(window, cx);
+                    return;
+                }
                 shell.select_collaboration_page(page, cx);
                 shell.focus_settings_title(window);
             }))
@@ -566,7 +641,7 @@ impl Shell {
             .gap_3()
             .mt_4()
             .child(self.collaboration_heading(self.tr("连接与管理", "Connections")))
-            .child(row(Page::Mobile, Page::Computers))
+            .child(row(Page::Computers, Page::Mobile))
             .child(row(Page::Web, Page::Devices))
     }
 
@@ -609,19 +684,32 @@ impl Shell {
     }
 
     pub(crate) fn remote_page(&self, cx: &Context<Self>) -> Div {
-        div().flex().flex_col().gap_3()
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
             .child(self.remote_access_settings(cx))
-            .child(self.access_box().child(self.access_row(
-                "settings",
-                self.tr("高级设置", "Advanced Settings"),
-                self.tr("配置私有信令服务器和接入密钥。", "Configure a private signaling server and access key."),
-                self.collaboration_button("private-signaling", self.tr("信令服务器", "Signaling Server"))
-                    .tab_stop(true)
-                    .on_click(cx.listener(|shell, _, window, cx| {
-                        shell.open_collaboration_modal(Modal::Signaling, window, cx);
-                    })),
-            )))
-            .when(self.preferences.remote_access.allows_roaming(),|body|{
+            .child(
+                self.access_box().child(
+                    self.access_row(
+                        "settings",
+                        self.tr("高级设置", "Advanced Settings"),
+                        self.tr(
+                            "配置私有信令服务器和接入密钥。",
+                            "Configure a private signaling server and access key.",
+                        ),
+                        self.collaboration_button(
+                            "private-signaling",
+                            self.tr("信令服务器", "Signaling Server"),
+                        )
+                        .tab_stop(true)
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.open_collaboration_modal(Modal::Signaling, window, cx);
+                        })),
+                    ),
+                ),
+            )
+            .when(self.preferences.remote_access.allows_roaming(), |body| {
                 use work_host::remote_access::Mode;
                 let mut steps = vec![self.tr("直连", "Direct").to_owned()];
                 for route in &self.preferences.remote_access.routes {
@@ -634,12 +722,28 @@ impl Shell {
                 }
                 body.child(self.text(steps.join(" → "), 12., self.palette.muted))
             })
-            .child(self.access_box().child(self.access_row("smartphone",self.tr("配对手机","Pair a Phone"),
-                &self.relay_summary(), self.authorization_button(true,cx))))
-            .when(self.relay_available(),|body|body
+            .child(self.page_link(
+                "remote-devices",
+                Page::Devices.label(self),
+                Page::Devices,
+                cx,
+            ))
+    }
+
+    pub(crate) fn device_management(&self, cx: &Context<Self>) -> Div {
+        let available = self.relay_available();
+        div().flex().flex_col().gap_3()
+            .child(self.access_box().child(self.access_row("smartphone", self.tr("绑定设备", "Pair a Device"),
+                &self.relay_summary(), self.authorization_button(true,cx)))
+                .when(available, |card| card.child(self.access_row("link", self.tr("分享邀请", "Share Invitations"),
+                    self.tr("创建、查看或撤销邀请。", "Create, review or revoke invitations."),
+                    self.collaboration_button("manage-invitations", self.tr("管理邀请", "Manage Invitations"))
+                        .on_click(cx.listener(|shell,_,window,cx|shell.open_share_invitations(window,cx)))
+                ).border_t_1().border_color(self.palette.line))))
+            .when(available,|body|body
                 .child(self.relay_device_settings(cx))
                 .child(self.text(self.tr("漫游仅开放本机 App 入口。请将手机更新到最新版以阻止设备互访。同一节点的项目和会话仍然共享。","Roaming exposes only this computer’s App endpoint. Update all phones to block connections between devices. Projects and sessions on this node remain shared."),13.,self.palette.muted)))
-            .when(!self.relay_available(),|body|body.child(self.page_link("relay-requirements",self.tr("本机设置","Local Settings"),Page::Local,cx)))
+            .when(!available,|body|body.child(self.page_link("relay-requirements",Page::Remote.label(self),Page::Remote,cx)))
             .child(self.text(self.tr("配对服务可用时，首次扫码可使用 Wi-Fi 或移动网络。设备会自动续签，撤销或丢失凭据后需重新扫码。","With the pairing service available, scan over Wi-Fi or mobile data. Credentials renew automatically. Scan again after revocation or credential loss."),13.,self.palette.muted))
     }
 
@@ -691,34 +795,43 @@ impl Shell {
         } else {
             button.opacity(0.5).tab_stop(false)
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .mt_4()
-            .child(
-                self.access_box()
-                    .child(
-                        self.password_row(cx)
-                            .border_b_1()
+        div().flex().flex_col().gap_3().mt_4().child(
+            self.access_box()
+                .child(self.access_row(
+                    "globe",
+                    self.tr("Web 信任域名", "Web Trusted Domains"),
+                    &detail,
+                    button,
+                ))
+                .when_some(allow_prompts, |card, enabled| {
+                    card.child(
+                        self.web_prompt_control(enabled, cx)
+                            .border_t_1()
                             .border_color(self.palette.line),
                     )
-                    .child(self.access_row(
-                        "globe",
-                        self.tr("Web 信任域名", "Web Trusted Domains"),
-                        &detail,
-                        button,
-                    ))
-                    .when_some(allow_prompts, |card, enabled| {
-                        card.child(
-                            self.web_prompt_control(enabled, cx)
-                                .border_t_1()
-                                .border_color(self.palette.line),
-                        )
-                    }),
-            )
-            .when_some(self.collaboration.sharing_settings_notice, |body, msg| {
-                body.child(self.text(msg, 12., self.palette.success))
-            })
+                }),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Page;
+
+    #[test]
+    fn collaboration_tabs_limit_local_access_and_keep_detail_navigation_consistent() {
+        assert_eq!(Page::tabs(true).collect::<Vec<_>>(), Page::TABS);
+        assert_eq!(
+            Page::tabs(false).collect::<Vec<_>>(),
+            [Page::Home, Page::Computers, Page::Security]
+        );
+        for page in [Page::Web, Page::Remote] {
+            assert_eq!(page.tab(), Page::Local);
+            assert_eq!(page.parent(), Page::Local);
+        }
+        assert_eq!(Page::Mobile.parent(), Page::Home);
+        for tab in Page::TABS {
+            assert_eq!(tab.parent(), Page::Home);
+        }
     }
 }

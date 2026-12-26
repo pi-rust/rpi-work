@@ -351,6 +351,10 @@ impl Shell {
         !compact && self.node.as_ref().is_some_and(|node| !node.is_local())
     }
 
+    pub(super) fn remote_latency_label(&self) -> Option<String> {
+        self.remote_link().reading()
+    }
+
     fn remote_link(&self) -> RemoteLink {
         if !self.remote_online() {
             return RemoteLink::Offline;
