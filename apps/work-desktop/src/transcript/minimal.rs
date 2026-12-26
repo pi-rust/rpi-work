@@ -4,11 +4,12 @@ use crate::{icons::icon, shell::tool_timing};
 use gpui::{Context, Div, Stateful, prelude::*};
 use std::{collections::HashMap, time::Duration};
 use work_core::{ConnectionState, RunPhase};
-use work_viewmodel::conversation::tool_display;
 
 #[derive(Default)]
 pub(super) struct Fold {
     pub hidden: bool,
+    pub progress: bool,
+    pub fade: bool,
     pub header: Option<Summary>,
 }
 
@@ -16,9 +17,8 @@ pub(super) struct Summary {
     key: String,
     pub(super) live: bool,
     expandable: bool,
-    calls: usize,
     failed: bool,
-    open: bool,
+    pub(super) open: bool,
     elapsed: Option<String>,
 }
 
@@ -27,7 +27,7 @@ fn turn_key(rows: &[Row], running: bool) -> String {
     format!("{prefix}/{}", rows[0].key())
 }
 
-fn tools(rows: &[Row]) -> impl DoubleEndedIterator<Item = &crate::shell::ToolView> {
+fn tools(rows: &[Row]) -> impl Iterator<Item = &crate::shell::ToolView> {
     rows.iter()
         .flat_map(|row| match row {
             Row::Activity { items, .. } => items.as_slice(),
@@ -44,7 +44,6 @@ fn tools(rows: &[Row]) -> impl DoubleEndedIterator<Item = &crate::shell::ToolVie
 struct MinimalTurn {
     answer: Option<usize>,
     first_activity: Option<usize>,
-    calls: usize,
     failed: bool,
 }
 
@@ -70,17 +69,12 @@ impl MinimalTurn {
         let mut turn = Self {
             answer,
             first_activity: None,
-            calls: 0,
-            failed: false,
+            failed: tools(rows).any(|tool| tool.status == "failed"),
         };
         turn.first_activity = rows
             .iter()
             .enumerate()
             .position(|(i, row)| turn.is_activity(i, row));
-        for tool in tools(rows) {
-            turn.calls += 1;
-            turn.failed |= tool.status == "failed";
-        }
         turn
     }
 
@@ -128,12 +122,15 @@ impl Shell {
             let model = MinimalTurn::new(turn);
             let key = turn_key(turn, live);
             let open = self.transcript.reading.is_open(self.session, &key, false);
+            let fade = open && self.activity_transitioning(&key);
             for (i, row) in turn.iter().enumerate() {
                 if model.is_activity(i, row) {
                     let index = offset + i;
-                    folds[index].hidden = !open
-                        && self.transcript.search.active_row() != Some(index)
-                        && page.highlight != Some(row.key());
+                    let reveal = self.transcript.search.active_row() == Some(index)
+                        || page.highlight == Some(row.key());
+                    folds[index].hidden = !open && !reveal;
+                    folds[index].fade = fade && !reveal;
+                    folds[index].progress = open && !reveal && matches!(row, Row::Assistant { .. });
                 }
             }
             if let Some(first) = model.header(live) {
@@ -167,7 +164,6 @@ impl Shell {
                     expandable: model.first_activity.is_some(),
                     open,
                     elapsed,
-                    calls: model.calls,
                     failed: model.failed,
                 });
             }
@@ -190,52 +186,55 @@ impl Shell {
             })
     }
 
-    fn append_call_count(&self, label: &mut String, calls: usize) {
-        if calls > 0 {
-            let unit = if calls == 1 {
-                self.tr("次工具调用", "tool call")
-            } else {
-                self.tr("次工具调用", "tool calls")
-            };
-            label.push_str(&format!(" · {calls} {unit}"));
-        }
+    pub(super) fn progress_disclosure(
+        &self,
+        row: &Row,
+        cx: &Context<Self>,
+    ) -> (Stateful<Div>, bool) {
+        let key = format!("minimal/progress/{}", row.key());
+        let open = self.transcript.reading.is_open(self.session, &key, false);
+        let button = self
+            .activity_disclosure("progress-reply", &key, open, cx)
+            .debug_selector(|| "progress-reply".into())
+            .child(icon("message-circle", 14., self.palette.muted))
+            .child(self.text(
+                self.tr("进度消息", "Progress update"),
+                self.preferences.activity_size(),
+                self.palette.muted,
+            ))
+            .child(self.activity_arrow(&key, open, 12.));
+        (button, open)
     }
 
-    fn process_label(&self, calls: usize, failed: bool) -> String {
-        let mut label = self.tr("执行过程", "Activity").to_owned();
-        self.append_call_count(&mut label, calls);
+    fn process_label(&self, failed: bool) -> &'static str {
         if failed {
-            label.push_str(self.tr(" · 有工具失败", " · Tool failure"));
+            self.tr("执行过程 · 有工具失败", "Activity · Tool failure")
+        } else {
+            self.tr("执行过程", "Activity")
         }
-        label
     }
 
     pub(super) fn process_header(&self, summary: &Summary, cx: &Context<Self>) -> Stateful<Div> {
         if summary.live {
             return self.minimal_progress(Some(summary), cx);
         }
-        let mut label = summary.elapsed.as_ref().map_or_else(
+        let label = summary.elapsed.as_ref().map_or_else(
             || self.tr("执行过程", "Activity").to_owned(),
             |elapsed| format!("{} {elapsed}", self.tr("已用时", "Worked for")),
         );
-        self.append_call_count(&mut label, summary.calls);
         let color = self.palette.muted;
         let button = self
             .activity_disclosure("process-summary", &summary.key, summary.open, cx)
             .debug_selector(|| "process-summary".into())
             .w_full()
-            .child(self.text(label, 12., color).min_w_0().truncate())
-            .child(icon(
-                if summary.open {
-                    "chevron-down"
-                } else {
-                    "chevron-right"
-                },
-                12.,
-                color,
-            ))
+            .child(
+                self.text(label, self.preferences.activity_size(), color)
+                    .min_w_0()
+                    .truncate(),
+            )
+            .child(self.activity_arrow(&summary.key, summary.open, 12.))
             .child(gpui::div().flex_1().h(gpui::px(1.)).bg(self.palette.line));
-        self.navigation_tooltip(button, self.process_label(summary.calls, summary.failed))
+        self.navigation_tooltip(button, self.process_label(summary.failed))
     }
 
     pub(super) fn minimal_progress(
@@ -249,26 +248,12 @@ impl Shell {
         let Some(frame) = self.runtime.frame.as_ref() else {
             return gpui::div().id("live-process");
         };
-        let active = tools(turn).rev().find(|tool| tool.status == "running");
         let title = if !frame.dialogs.is_empty()
             || frame.projection.phase == RunPhase::AwaitingInput
         {
             self.tr("等待确认", "Waiting for input")
         } else if frame.projection.phase == RunPhase::Cancelling {
             self.tr("正在停止…", "Stopping…")
-        } else if let Some(tool) = active {
-            let name = &tool.name;
-            if tool_display::is_shell(name) {
-                self.tr("正在运行命令", "Running command")
-            } else if tool_display::is_read(name) {
-                self.tr("正在读取文件", "Reading file")
-            } else if tool_display::is_file_change(name) {
-                self.tr("正在编辑文件", "Editing file")
-            } else if tool_display::is_search(name) {
-                self.tr("正在搜索", "Searching")
-            } else {
-                name.as_str()
-            }
         } else if matches!(turn.last(), Some(Row::Activity {items, ..}) if matches!(items.last(),Some(ActivityItem::Note { .. })))
         {
             self.tr("正在思考", "Thinking")
@@ -279,10 +264,6 @@ impl Shell {
                 _ => self.tr("正在处理", "Working"),
             }
         };
-        let mut label = title.to_owned();
-        if let Some(summary) = summary {
-            self.append_call_count(&mut label, summary.calls);
-        }
         let details = summary.filter(|s| s.expandable);
         let button = if let Some(s) = details {
             self.activity_disclosure("live-process", &s.key, s.open, cx)
@@ -299,24 +280,16 @@ impl Shell {
             .max_w_full()
             .child(self.activity_progress_dot(self.tr("运行中", "Running")))
             .child(
-                self.text(label, 12., self.palette.muted)
+                self.text(title, self.preferences.activity_size(), self.palette.muted)
                     .min_w_0()
                     .truncate(),
             )
             .child(self.composer.turn_clock.clone())
             .when_some(details, |row, s| {
-                row.child(icon(
-                    if s.open {
-                        "chevron-down"
-                    } else {
-                        "chevron-right"
-                    },
-                    12.,
-                    self.palette.muted,
-                ))
+                row.child(self.activity_arrow(&s.key, s.open, 12.))
             });
         if let Some(s) = details {
-            self.navigation_tooltip(button, self.process_label(s.calls, s.failed))
+            self.navigation_tooltip(button, self.process_label(s.failed))
         } else {
             button
         }
@@ -378,6 +351,36 @@ mod tests {
     use serde_json::json;
     use std::{sync::Arc, time::Instant};
     use work_core::{MessageBlock, RunProjection, SettlementOutcome, ToolStatus};
+
+    #[gpui::test]
+    fn minimal_groups_count_verified_paths_and_preserve_failed_status(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::{present_rows, settings::Locale};
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![],cx);
+            let shell = cx.new(|cx| Shell::new(Snapshot::fixture(), None, gpui::WindowAppearance::Light, cx));
+            shell.update(cx, |shell, _| {
+                let mut history = vec![json!({"role":"user","content":"inspect","entryId":"q"})];
+                for (i,path) in ["src/a.rs", "src/a.rs", "other/a.rs", "failed.rs", ""].into_iter().enumerate() {
+                    let id=format!("call{i}");
+                    history.push(json!({"role":"assistant", "entryId":format!("step{i}"), "content":[{"type":"toolCall","id":id,"name":"read","arguments":{"path":path}}]}));
+                    history.push(json!({"role":"toolResult","entryId":format!("result{i}"),"toolCallId":id,"toolName":"read","isError":i==3,"content":"contents"}));
+                }
+                let rows = present_rows(&mut Default::default(), "fixture", &history, &[], None, Default::default(), &[]);
+                shell.transcript.history=Arc::new(history);
+                let calls=tools(&rows).collect::<Vec<_>>();
+                assert_eq!(calls.len(),5);
+                shell.preferences.locale=Locale::ZhCn;
+                assert_eq!(shell.completed_group_label(&calls[..3]).as_deref(),Some("已查看 2 个文件"));
+                assert!(shell.completed_group_label(&calls[..4]).is_none());
+                assert!(shell.completed_group_label(&[calls[0],calls[4]]).is_none());
+                shell.preferences.locale=Locale::EnUs;
+                assert_eq!(shell.completed_group_label(&calls[..2]).as_deref(),Some("Read 1 file"));
+            });
+        });
+    }
 
     #[gpui::test]
     fn empty_live_minimal_progress_stays_above_the_composer(cx: &mut gpui::TestAppContext) {
@@ -478,7 +481,7 @@ mod tests {
                     MessageBlock::ToolCall {
                         id: "call".into(),
                         name: "bash".into(),
-                        arguments: "{}".into(),
+                        arguments: json!({"command":"cargo test"}).to_string(),
                         output: String::new(),
                         status: ToolStatus::Running,
                     },
@@ -486,6 +489,7 @@ mod tests {
             } else {
                 projection.phase = RunPhase::Settled(SettlementOutcome::Completed);
                 messages.extend([
+                    json!({"role":"assistant", "entryId":"progress2", "content":"Checking results"}),
                     json!({"role":"assistant", "entryId":"step2", "content":[{"type":"toolCall","id":"call","name":"bash","arguments":{}}]}),
                     json!({"role":"toolResult","entryId":"result2","toolCallId":"call","toolName":"bash","isError":true,"content":"error"}),
                     json!({"role":"assistant","entryId":"end2","content":"Tests failed"}),
@@ -521,7 +525,7 @@ mod tests {
             let headers: Vec<_> = folds.iter().filter_map(|f| f.header.as_ref()).collect();
             assert_eq!(headers.len(), 2);
             assert_eq!(headers[1].live, live);
-            assert_eq!(headers[0].calls, 1);
+            assert!(headers[0].expandable);
             assert_eq!(headers[0].elapsed.as_deref(), Some("6 s"));
             assert!(!headers[0].open);
             if !live {
@@ -546,7 +550,36 @@ mod tests {
             }
         };
         cx.update(|_, cx| check(view.read(cx), true, false));
-        assert!(cx.debug_bounds("minimal-file-changes").is_some());
+        let file_height = cx.debug_bounds("minimal-file-changes").unwrap().size.height;
+        assert!(cx.debug_bounds("turn-change-file").is_none());
+        let files = cx.debug_bounds("turn-changes").unwrap().center();
+        cx.simulate_mouse_move(files, None, Default::default());
+        cx.run_until_parked();
+        let copy = cx
+            .debug_bounds("copy-reply/text/end1-text-0")
+            .unwrap()
+            .center();
+        cx.simulate_mouse_move(copy, None, Default::default());
+        cx.simulate_click(copy, Default::default());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("Updated demo.rs")
+        );
+        assert_eq!(cx.debug_bounds("turn-changes").unwrap().center(), files);
+        cx.simulate_click(files, Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("turn-change-file").is_some());
+        assert!(cx.debug_bounds("minimal-file-changes").unwrap().size.height > file_height);
+        assert_eq!(cx.debug_bounds("turn-changes").unwrap().center(), files);
+        cx.simulate_click(files, Default::default());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("minimal-file-changes").unwrap().size.height,
+            file_height
+        );
         let scroll = cx.update(|_, cx| view.read(cx).transcript.scroll.clone());
         let collapsed = scroll.max_offset().height;
         let button = cx.debug_bounds("live-process").unwrap().center();
@@ -555,9 +588,67 @@ mod tests {
         assert!(answer.bottom() <= scroll.bounds().bottom());
         cx.simulate_click(button, Default::default());
         cx.run_until_parked();
-        assert!(scroll.max_offset().height >= collapsed);
         assert_eq!(cx.debug_bounds("live-process").unwrap().center(), button);
-        assert!(cx.debug_bounds("tool-viewport").is_none());
+        // Scroll to the newly revealed calls before interacting with them.
+        let scroll_to = |y, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                view.update(cx, |shell, cx| {
+                    shell.transcript.reading.scroll_to(&scroll, y);
+                    shell.repaint_transcript(cx);
+                })
+            });
+            cx.run_until_parked();
+        };
+        scroll_to(-scroll.max_offset().height, cx);
+        let tool = cx
+            .debug_bounds("tool-summary-minimal/tool/tool/call")
+            .unwrap()
+            .center();
+        assert!(
+            scroll.bounds().contains(&tool),
+            "{tool:?} {:?}",
+            scroll.bounds()
+        );
+        let card = "tool-card-minimal/tool/tool/call";
+        let tool_height = cx.debug_bounds(card).unwrap().size.height;
+        let thinking = cx.debug_bounds("thinking-summary").unwrap().center();
+        assert!(
+            cx.debug_bounds("tool-detail-minimal/tool/tool/call")
+                .is_none()
+        );
+        let folded_details = scroll.max_offset().height;
+        assert!(folded_details < collapsed + px(200.));
+        cx.simulate_click(tool, Default::default());
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("tool-detail-minimal/tool/tool/call")
+                .is_some()
+        );
+        assert!(cx.debug_bounds(card).unwrap().size.height > tool_height);
+        assert_eq!(
+            cx.debug_bounds("thinking-summary").unwrap().center(),
+            thinking
+        );
+        assert_eq!(
+            cx.debug_bounds("tool-summary-minimal/tool/tool/call")
+                .unwrap()
+                .center(),
+            tool
+        );
+        cx.simulate_click(tool, Default::default());
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds(card).unwrap().size.height, tool_height);
+        scroll_to(px(0.), cx);
+        let thinking = cx.debug_bounds("thinking-summary").unwrap().center();
+        cx.simulate_click(thinking, Default::default());
+        cx.run_until_parked();
+        assert!(scroll.max_offset().height > folded_details + px(500.));
+
+        assert_eq!(
+            cx.debug_bounds("thinking-summary").unwrap().center(),
+            thinking
+        );
+        assert_eq!(cx.debug_bounds("live-process").unwrap().center(), button);
         cx.simulate_click(button, Default::default());
         cx.run_until_parked();
         assert_eq!(scroll.max_offset().height, collapsed);
@@ -599,5 +690,11 @@ mod tests {
         cx.simulate_click(button, Default::default());
         cx.run_until_parked();
         cx.update(|_, cx| check(view.read(cx), false, true));
+        let progress = cx.debug_bounds("progress-reply").unwrap();
+        let before = scroll.max_offset().height;
+        cx.simulate_click(progress.center(), Default::default());
+        cx.run_until_parked();
+        assert!(scroll.max_offset().height > before);
+        assert_eq!(cx.debug_bounds("progress-reply").unwrap(), progress);
     }
 }

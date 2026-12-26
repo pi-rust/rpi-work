@@ -329,6 +329,7 @@ struct Viewport {
     jumped_user: Option<String>,
     revision: u64,
     disclosure_changed: bool,
+    transition: Option<(String, std::time::Instant)>,
 }
 
 #[derive(Clone)]
@@ -683,6 +684,19 @@ impl Reading {
             self.invalidate_activity();
             self.viewport.borrow_mut().disclosure_changed = true;
         }
+    }
+
+    pub(super) fn start_transition(&self, key: &str) {
+        self.viewport.borrow_mut().transition = (!crate::background::reduce_motion())
+            .then(|| (key.to_owned(), std::time::Instant::now()));
+    }
+
+    pub(super) fn transitioning(&self, key: &str, duration: Duration) -> bool {
+        self.viewport
+            .borrow()
+            .transition
+            .as_ref()
+            .is_some_and(|(active, start)| active == key && start.elapsed() < duration)
     }
 
     pub(super) fn disclosure_changed(&self) -> bool {
@@ -1878,8 +1892,101 @@ mod tests {
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
-    fn scrolling_up_during_reflow_does_not_resume_live_follow(cx: &mut gpui::TestAppContext) {
+    fn minimal_switch_restores_a_folded_running_turn_above_the_composer(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use work_core::{MessageBlock, RunPhase, ToolStatus};
         let (shell, cx) = live_window(cx);
+        let frame = streaming_frames();
+        cx.simulate_resize(gpui::size(px(1100.), px(1050.)));
+        for index in [0, 1, 0, 1] {
+            cx.update(|_, cx| shell.update(cx, |shell, cx| {
+                shell.preferences.minimal_activity = true;
+                shell.change_session(Some(index), cx);
+                let mut update = frame("text");
+                update.session_id.clone_from(&shell.snapshot.sessions[index].id);
+                if index == 1 {
+                    update.history = Arc::new(vec![json!({"role":"user", "entryId":"question", "content":"Review this change"})]);
+                    update.projection.phase = RunPhase::Tool;
+                    update.projection.blocks = (0..60).map(|i| MessageBlock::ToolCall {
+                        id: format!("call-{i}"), name: "read".into(), arguments: r#"{"path":"demo.rs"}"#.into(),
+                        output: "result\n".repeat(50), status: ToolStatus::Running,
+                    }).collect();
+                }
+                shell.apply_frame(index, update, cx);
+            }));
+            cx.run_until_parked();
+            let scroll = cx.update(|_, cx| shell.read(cx).transcript.scroll.clone());
+            if index == 0 {
+                assert!(scroll.max_offset().height > px(0.));
+                continue;
+            }
+            let progress = cx.debug_bounds("live-process").unwrap();
+            let composer = cx.update(|_, cx| shell.read(cx).test_composer_bounds());
+            assert!(cx.debug_bounds("user-row").unwrap().bottom() <= progress.top());
+            assert_eq!(scroll.max_offset().height, px(0.));
+            assert!(progress.bottom() <= composer.top());
+            assert!(
+                composer.top() - progress.bottom() < px(96.),
+                "gap {:?}",
+                composer.top() - progress.bottom()
+            );
+            cx.simulate_click(progress.center(), Default::default());
+            cx.run_until_parked();
+            let summary = "activity-summary-minimal/group/tool/call-0";
+            let compact = scroll.max_offset().height;
+            assert!(compact < px(100.), "the sixty calls must start folded");
+            cx.update(|_, cx| {
+                shell.update(cx, |shell, cx| {
+                    shell.transcript.reading.scroll_to(&scroll, -compact);
+                    shell.repaint_transcript(cx);
+                })
+            });
+            cx.run_until_parked();
+            let group = cx.debug_bounds(summary).unwrap().center();
+            assert!(scroll.bounds().contains(&group));
+            cx.simulate_click(group, Default::default());
+            cx.run_until_parked();
+            assert!(scroll.max_offset().height > px(500.));
+            assert_eq!(cx.debug_bounds(summary).unwrap().center(), group);
+            cx.simulate_click(group, Default::default());
+            cx.run_until_parked();
+            assert_eq!(scroll.max_offset().height, compact);
+            cx.update(|_, cx| {
+                shell.update(cx, |shell, cx| {
+                    shell.transcript.reading.scroll_to(&scroll, px(0.));
+                    shell.repaint_transcript(cx);
+                })
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                cx.debug_bounds("live-process").unwrap().top(),
+                progress.top()
+            );
+            cx.simulate_click(progress.center(), Default::default());
+            cx.run_until_parked();
+            assert_eq!(scroll.max_offset().height, px(0.));
+        }
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn scrolling_up_during_reflow_does_not_resume_live_follow(cx: &mut gpui::TestAppContext) {
+        check_streaming_reflow(cx, false);
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn minimal_streaming_link_reflow_preserves_manual_reading(cx: &mut gpui::TestAppContext) {
+        check_streaming_reflow(cx, true);
+    }
+
+    #[cfg(feature = "ui-tests")]
+    fn check_streaming_reflow(cx: &mut gpui::TestAppContext, minimal: bool) {
+        let (shell, cx) = live_window(cx);
+        cx.update(|_, cx| {
+            shell.update(cx, |shell, _| shell.preferences.minimal_activity = minimal)
+        });
         let frame = streaming_frames();
         let send = |text: &str, cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| {

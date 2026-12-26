@@ -372,14 +372,32 @@ impl Shell {
                 );
             }
         }
-        // A newly selected live session can have no history yet. Keep its
-        // single progress line above the composer instead of pinning it to
-        // the top of an otherwise empty transcript.
-        let bottom_align_empty_live = !has_messages && page.show_live && self.minimal_run_active();
+        // A separate child makes the leading space part of GPUI's scroll
+        // range when a short transcript grows beyond the viewport. Keep it
+        // fixed while inspecting a disclosure, then let it shrink naturally.
+        let minimal = self.preferences.minimal_activity;
+        let align_latest = minimal && show_live && (has_messages || self.minimal_run_active());
+        let leading = align_latest.then(|| {
+            let inspecting = messages
+                .folds
+                .iter()
+                .any(|fold| fold.header.as_ref().is_some_and(|h| h.open))
+                || messages
+                    .actions
+                    .summaries
+                    .rows
+                    .values()
+                    .any(|summary| summary.visible_files(self) > 0);
+            if inspecting
+                && scroll.children_count() == 2
+                && let Some(previous) = scroll.bounds_for_item(0)
+            {
+                div().flex_none().h(previous.size.height)
+            } else {
+                div().flex_1().min_h_0()
+            }
+        });
         let column = div()
-            .when(bottom_align_empty_live, |column| {
-                column.h_full().justify_end()
-            })
             .on_children_prepainted(move |bounds, window, cx| {
                 reading_layout(Gap::expand(&gaps, bounds), window, cx)
             })
@@ -397,12 +415,20 @@ impl Shell {
         // A disclosure click needs the real height so the hidden area closes.
         let distance = scroll.max_offset().height + scroll.offset().y;
         let column = if show_live
+            && (!minimal
+                || matches!(
+                    rows.last(),
+                    Some(Row::Assistant {
+                        streaming: true,
+                        ..
+                    })
+                ))
             && !page.tail_finished
             && has_messages
             && !reading.disclosure_changed()
             && distance > px(0.)
             && scroll.offset().y < px(0.)
-            && let Some(previous) = scroll.bounds_for_item(0)
+            && let Some(previous) = scroll.bounds_for_item(usize::from(align_latest))
         {
             column.min_h(previous.size.height - (distance - px(1.)).max(px(0.)))
         } else {
@@ -414,6 +440,7 @@ impl Shell {
             .pr(px(inset))
             .pt(px(if self.preferences.compact { 24.0 } else { 36.0 }))
             .pb(px(if self.preferences.compact { 18.0 } else { 28.0 }))
+            .children(leading)
             .child(column);
 
         (transcript, has_messages)
@@ -462,10 +489,9 @@ impl Shell {
                 .iter()
                 .enumerate()
                 .map(|(index, row)| match row {
-                    _ if messages
-                        .folds
-                        .get(index)
-                        .is_some_and(|fold| fold.hidden || fold.header.is_some()) =>
+                    _ if messages.folds.get(index).is_some_and(|fold| {
+                        fold.hidden || fold.progress || fold.header.is_some()
+                    }) =>
                     {
                         None
                     }
@@ -498,18 +524,19 @@ impl Shell {
                     // Reuse the measured group, including expanded read previews.
                     // In-flight tools, images and special cards can change independently.
                     Row::Activity { items, .. }
-                        if items.iter().all(|item| match item {
-                            ActivityItem::Note { key, .. } => {
-                                !self.runtime.tool_timings.is_thinking(key)
-                            }
-                            ActivityItem::Tool { block, .. } => {
-                                block.result_message.is_some()
-                                    && matches!(block.status, "completed" | "failed")
-                                    && block.attachments.is_empty()
-                                    && block.skill_name.is_none()
-                                    && !question::is_answer_result(block)
-                            }
-                        }) =>
+                        if !self.preferences.minimal_activity
+                            && items.iter().all(|item| match item {
+                                ActivityItem::Note { key, .. } => {
+                                    !self.runtime.tool_timings.is_thinking(key)
+                                }
+                                ActivityItem::Tool { block, .. } => {
+                                    block.result_message.is_some()
+                                        && matches!(block.status, "completed" | "failed")
+                                        && block.attachments.is_empty()
+                                        && block.skill_name.is_none()
+                                        && !question::is_answer_result(block)
+                                }
+                            }) =>
                     {
                         Some(reading.activity_measurement(self.preferences.expand_tool_activity))
                     }
@@ -545,7 +572,7 @@ impl Shell {
                     (
                         index,
                         transcript::SummaryLayout {
-                            visible_files: summary.visible_files(reading, self.session),
+                            visible_files: summary.visible_files(self),
                             reply_actions: summary.copy_reply_index.is_some()
                                 || (actions.can_fork_replies && summary.fork_reply_index.is_some()),
                         },

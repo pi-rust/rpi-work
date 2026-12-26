@@ -91,8 +91,13 @@ impl Shell {
         cx: &Context<Self>,
     ) -> AnyElement {
         let palette = self.palette;
-        let key = format!("todo/{anchor}");
-        let history_key = format!("todo-calls/{anchor}");
+        let prefix = if self.preferences.minimal_activity {
+            "minimal/"
+        } else {
+            ""
+        };
+        let key = format!("{prefix}todo/{anchor}");
+        let history_key = format!("{prefix}todo-calls/{anchor}");
         let reading = &self.transcript.reading;
         let open = reading.is_open(self.session, &key, !self.preferences.minimal_activity);
         let details = reading.is_open(self.session, &history_key, false);

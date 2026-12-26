@@ -39,7 +39,7 @@ impl Render for TurnClock {
                 .map(super::tool_timing::format_elapsed)
                 .unwrap_or_default();
             shell
-                .text(text, 12., shell.palette.muted)
+                .text(text, shell.preferences.activity_size(), shell.palette.muted)
                 .whitespace_nowrap()
                 .font(shell.preferences.code_font())
                 .into_any_element()

@@ -149,11 +149,15 @@ class _ThinkingSection extends StatelessWidget {
         collapsedShape: const RoundedRectangleBorder(
           borderRadius: workControlRadius,
         ),
-        trailing: const WorkDisclosureChevron(),
+        trailing: WorkDisclosureChevron(animate: initiallyCollapsed),
         leading: Icon(LucideIcons300.listChecks, size: 16, color: muted),
         title: Text(
           context.tr('思考过程', 'Reasoning'),
-          style: theme.textTheme.bodySmall?.copyWith(color: muted),
+          style:
+              (initiallyCollapsed
+                      ? theme.textTheme.bodyLarge
+                      : theme.textTheme.bodySmall)
+                  ?.copyWith(color: muted),
         ),
         children: [
           Container(

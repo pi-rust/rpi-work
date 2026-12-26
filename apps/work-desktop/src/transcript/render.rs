@@ -39,6 +39,9 @@ impl Shell {
         };
         let outer = div()
             .id(SharedString::from(row.key().to_owned()))
+            .when(self.preferences.minimal_activity, |row| {
+                row.group(MESSAGE_ACTION_GROUP)
+            })
             .when(matches!(row, Row::User { .. }), |row| {
                 row.debug_selector(|| "user-row".into())
             })
@@ -61,6 +64,18 @@ impl Shell {
             };
             return self.message_actions_and_plugins(outer, messages, index, row, cx);
         }
+        let fade = fold.is_some_and(|fold| fold.fade);
+        let progress_message = fold.is_some_and(|fold| fold.progress);
+        let outer = if progress_message {
+            let (button, open) = self.progress_disclosure(row, cx);
+            let outer = outer.child(self.fade_activity(self.activity_branch(button), fade));
+            if !open {
+                return outer;
+            }
+            outer
+        } else {
+            outer
+        };
         let user_avatar = matches!(row, Row::User { .. })
             .then(|| self.conversation_avatar(settings::AvatarRole::User))
             .flatten();
@@ -113,7 +128,7 @@ impl Shell {
                     )
                 },
             )
-            .child(content)
+            .child(self.fade_activity(content, fade && !progress_message))
             .map(|outer| self.message_actions_and_plugins(outer, messages, index, row, cx))
     }
 
@@ -314,7 +329,12 @@ impl Shell {
                 .map(|entry| (key, entry));
             let copy =
                 (messages.actions.can_copy(index) && reply.can_copy()).then_some((key, reply));
-            self.reply_actions(fork, copy, progress, cx)
+            self.reply_actions(
+                fork,
+                copy,
+                progress || self.preferences.minimal_activity,
+                cx,
+            )
         });
         let compact = self.preferences.compact;
         if progress {
@@ -366,7 +386,7 @@ impl Shell {
                         .debug_selector(|| "minimal-file-changes".into()),
                 )
                 .children(
-                    self.reply_actions(fork, copy, false, cx)
+                    self.reply_actions(fork, copy, self.preferences.minimal_activity, cx)
                         .map(|actions| actions.mt(px(if compact { 4.0 } else { 6.0 }))),
                 )
         });

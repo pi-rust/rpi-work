@@ -4,11 +4,12 @@ import 'dart:math';
 // Use the same Material theme as the conversation.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
 import '../node/work_node.dart';
 import '../work_language.dart';
+import '../work_preferences.dart';
+import 'minimal_activity.dart';
 import 'transcript.dart';
 import 'skill_prompt.dart';
 
@@ -20,6 +21,12 @@ class QuestionHistoryForkCancelled implements Exception {
   const QuestionHistoryForkCancelled();
 }
 
+typedef QuestionLocation = ({
+  ChatMessage? message,
+  String? entryId,
+  String? leafId,
+});
+
 /// The fork callback completes normally after the new conversation is opened.
 /// Throw [QuestionHistoryForkCancelled] on cancellation and propagate failures
 /// to keep the selected question open.
@@ -30,6 +37,7 @@ Future<void> showQuestionHistory(
   required bool nativeHistory,
   required List<ChatMessage> messages,
   ({String entryId, String leafId})? initialQuestion,
+  ValueChanged<QuestionLocation>? onLocate,
   VoidCallback? onReturnToLatest,
   VoidCallback? authorizationLost,
   bool Function(String? href)? openProjectLink,
@@ -45,6 +53,7 @@ Future<void> showQuestionHistory(
         nativeHistory: nativeHistory,
         messages: loadedMessages,
         initialQuestion: initialQuestion,
+        onLocate: onLocate,
         onReturnToLatest: onReturnToLatest,
         authorizationLost: authorizationLost,
         openProjectLink: openProjectLink,
@@ -61,6 +70,7 @@ class _QuestionHistory extends StatefulWidget {
     required this.nativeHistory,
     required this.messages,
     required this.initialQuestion,
+    this.onLocate,
     this.onReturnToLatest,
     this.authorizationLost,
     this.openProjectLink,
@@ -72,6 +82,7 @@ class _QuestionHistory extends StatefulWidget {
   final bool nativeHistory;
   final List<ChatMessage> messages;
   final ({String entryId, String leafId})? initialQuestion;
+  final ValueChanged<QuestionLocation>? onLocate;
   final VoidCallback? onReturnToLatest;
   final VoidCallback? authorizationLost;
   final bool Function(String? href)? openProjectLink;
@@ -81,7 +92,8 @@ class _QuestionHistory extends StatefulWidget {
   State<_QuestionHistory> createState() => _QuestionHistoryState();
 }
 
-class _QuestionHistoryState extends State<_QuestionHistory> {
+class _QuestionHistoryState extends State<_QuestionHistory>
+    with SingleTickerProviderStateMixin {
   final _questionCursors = <String?>[null];
   QuestionSummaryPage? _questions;
   late final _goalIds = {
@@ -94,6 +106,9 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
   bool _reading = false;
   HistoricalMessagePage? _window;
   List<ChatMessage> _rows = const [];
+  final _openTurns = <Object>{};
+  final _openGroups = <Key>{};
+  late final _scroll = ActivityScrollController(this);
   int? _anchorIndex;
   String? _forkEntryId;
   bool _forking = false;
@@ -105,7 +120,12 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
   int? _error;
   VoidCallback? _retry;
   bool _offerLoaded = false;
-  ScrollDirection? _historyDirection;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -127,6 +147,11 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
     ];
     _reading = false;
     _window = null;
+    _scroll.anchor = null;
+    _openGroups.clear();
+    _openTurns.clear();
+    _anchorIndex = null;
+    _forkEntryId = null;
     _rows = const [];
     _error = null;
     _retry = null;
@@ -161,8 +186,10 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
             ? _rows[_anchorIndex!].id
             : null);
     _reading = true;
-    _forkEntryId = null;
-    _forkFailed = false;
+    if (anchor != null) {
+      _forkEntryId = null;
+      _forkFailed = false;
+    }
     unawaited(
       _read(
         () => widget.node.historicalMessages(
@@ -173,22 +200,30 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
           afterId: after,
         ),
         (page) {
-          _window = page;
+          final combined = anchor == null && _window != null
+              ? _window!.extend(page, earlier: before != null)
+              : page;
+          _window = combined;
           _rows = Transcript.fromSnapshot(
             SessionSnapshot(
               sessionId: widget.sessionId,
               lastSeq: 0,
-              messages: page.messages,
+              messages: combined.messages,
               events: const [],
               pendingDialogs: const [],
-              hasMore: page.nextBeforeId != null,
+              hasMore: combined.nextBeforeId != null,
             ),
-          ).messages.where((m) => !m.isAutoGoal).toList();
+          ).messages;
+          if (anchor != null) _scroll.anchor = null;
           final index = _rows.indexWhere(
-            (row) => preservedAnchor != null && row.id == preservedAnchor,
+            (row) =>
+                preservedAnchor != null &&
+                row.role == 'user' &&
+                row.id == preservedAnchor,
           );
           _anchorIndex = index < 0 ? null : index;
           if (index >= 0 &&
+              anchor != null &&
               page.messages.any(
                 (message) =>
                     message['entryId'] == anchor && message['role'] == 'user',
@@ -250,10 +285,7 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
       _reading = true;
       _loadedStart = start;
       _loadedEnd = end;
-      _rows = widget.messages
-          .sublist(start, end)
-          .where((m) => !m.isAutoGoal)
-          .toList();
+      _rows = widget.messages.sublist(start, end);
       _anchorIndex = anchor == null
           ? null
           : _rows.indexOf(widget.messages[anchor]);
@@ -267,7 +299,7 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
       _anchorIndex == null ? null : _loadedStart + _anchorIndex!;
 
   void _loadEarlierWindow() {
-    if (_busy) return;
+    if (_busy || _forking) return;
     if (_loadedQuestions != null) {
       if (_loadedStart == 0) return;
       final start = max(0, _loadedStart - _contextPageSize);
@@ -278,7 +310,7 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
   }
 
   void _loadLaterWindow() {
-    if (_busy) return;
+    if (_busy || _forking) return;
     if (_loadedQuestions != null) {
       if (_loadedEnd >= widget.messages.length) return;
       final end = min(_loadedEnd + _contextPageSize, widget.messages.length);
@@ -289,29 +321,26 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
   }
 
   bool _onHistoryScroll(ScrollNotification notification) {
-    if (notification.depth != 0 || _busy) return false;
-    if (notification case UserScrollNotification(:final direction)) {
-      _historyDirection = direction == ScrollDirection.idle ? null : direction;
-      if (direction == ScrollDirection.reverse &&
-          notification.metrics.extentAfter <= 48) {
-        _loadEarlierWindow();
-      } else if (direction == ScrollDirection.forward &&
-          notification.metrics.extentBefore <= 48) {
+    if (notification.depth != 0 || _busy || _forking || _error != null) {
+      return false;
+    }
+    final delta = switch (notification) {
+      ScrollUpdateNotification(:final scrollDelta) => scrollDelta ?? 0.0,
+      OverscrollNotification(:final overscroll) => overscroll,
+      _ => 0.0,
+    };
+    final metrics = notification.metrics;
+    if (delta < 0 && metrics.extentBefore <= historyLoadDistance) {
+      _loadEarlierWindow();
+    } else if (delta > 0 && metrics.extentAfter <= historyLoadDistance) {
+      // When opened at the latest question a continued swipe can only
+      // extend the earlier side. Otherwise follow chronological order.
+      if (_window?.nextAfterId != null ||
+          _loadedQuestions != null && _loadedEnd < widget.messages.length) {
+        _loadLaterWindow();
+      } else {
         _loadEarlierWindow();
       }
-      return false;
-    }
-    if (notification is! ScrollUpdateNotification ||
-        _historyDirection == null) {
-      return false;
-    }
-    final metrics = notification.metrics;
-    final scrollingUp = _historyDirection == ScrollDirection.reverse;
-    if ((scrollingUp && metrics.extentAfter <= 48) ||
-        (!scrollingUp && metrics.extentBefore <= 48)) {
-      _loadEarlierWindow();
-    } else if (metrics.extentAfter <= 48) {
-      _loadLaterWindow();
     }
     return false;
   }
@@ -363,6 +392,9 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
       _window = null;
       _rows = const [];
       _anchorIndex = null;
+      _scroll.anchor = null;
+      _openTurns.clear();
+      _openGroups.clear();
       _forkEntryId = null;
       _forkFailed = false;
       _busy = false;
@@ -562,7 +594,17 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
           onTap: _busy
               ? null
               : () {
-                  if (loadedIndex != null) {
+                  if (widget.onLocate case final locate?) {
+                    final message = loadedIndex == null
+                        ? null
+                        : widget.messages[loadedIndex];
+                    Navigator.of(context).pop();
+                    locate((
+                      message: message,
+                      entryId: question?.entryId,
+                      leafId: _leaf,
+                    ));
+                  } else if (loadedIndex != null) {
                     _openLoadedQuestion(loadedIndex);
                   } else {
                     _loadWindow(anchor: question!.entryId);
@@ -596,7 +638,78 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
   }
 
   Widget _buildWindow() {
-    if (_rows.isEmpty) {
+    final minimal = WorkPreferences.of(context).minimalActivity;
+    final items = <({Key key, WidgetBuilder builder})>[];
+    final selected = _anchorIndex == null ? null : _rows[_anchorIndex!];
+    var questionIndex = 0;
+    void addItem(Key key, WidgetBuilder builder) =>
+        items.add((key: key, builder: builder));
+    void addMessage(
+      TranscriptRow row,
+      WidgetBuilder? footer, {
+      bool open = false,
+      Key? parent,
+    }) {
+      final message = row.message;
+      if (message.isAutoGoal) return;
+      if (identical(message, selected)) questionIndex = items.length;
+      final key = ValueKey((message.role, message.id ?? message));
+      addItem(key, (context) {
+        final tile = ChatMessageTile(
+          message: message,
+          hideThinking: minimal && !open,
+          collapseActivity: minimal,
+          progressReply: parent != null && message.role == 'assistant',
+          replyFooter: footer?.call(context),
+          earlierTodoUpdates: row.previousTodoUpdates,
+          synthesizeReply: widget.node.synthesizeReply,
+          openProjectLink: widget.openProjectLink,
+          onToolExpansionChanged: minimal
+              ? (_, _) => pinActivityRow(
+                  context,
+                  key,
+                  (anchor) => setState(() => _scroll.anchor = anchor),
+                )
+              : null,
+        );
+        return parent == null ? tile : _scroll.branch(parent, tile);
+      });
+    }
+
+    final rows = [
+      for (final message in _rows)
+        if (message.hasTimelineContent)
+          (message: message, previousTodoUpdates: const <ChatMessage>[]),
+    ];
+    if (minimal) {
+      for (final turn in MinimalTurn.split(rows, running: false)) {
+        final open = _openTurns.contains(turn.key);
+        addMinimalTurn(
+          turn,
+          scroll: _scroll,
+          open: open,
+          addItem: addItem,
+          openGroups: _openGroups,
+          pin: (anchor) => setState(() => _scroll.anchor = anchor),
+          openFile: widget.openProjectLink,
+          addMessage: (row, footer, parent) =>
+              addMessage(row, footer, open: open, parent: parent),
+          toggle: (anchor) => setState(() {
+            _scroll.anchor = anchor;
+            if (open) {
+              _openTurns.remove(turn.key);
+            } else {
+              _openTurns.add(turn.key);
+            }
+          }),
+        );
+      }
+    } else {
+      for (final row in rows) {
+        addMessage(row, null);
+      }
+    }
+    if (items.isEmpty) {
       return Center(
         child: Text(
           _busy || _error != null
@@ -605,33 +718,41 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
         ),
       );
     }
-    final anchor = _anchorIndex ?? 0;
+    final activity = minimal ? _scroll.anchor : null;
+    final index = activity == null
+        ? -1
+        : items.indexWhere((item) => item.key == activity.key);
+    final anchor = index < 0 ? questionIndex : index;
     const center = ValueKey('history-anchor');
-    Widget row(int index) => Padding(
+    Widget row(int i) => Padding(
+      key: items[i].key,
       padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: ChatMessageTile(
-        message: _rows[index],
-        synthesizeReply: widget.node.synthesizeReply,
-        openProjectLink: widget.openProjectLink,
-      ),
+      child: Builder(builder: items[i].builder),
     );
     return NotificationListener<ScrollNotification>(
       onNotification: _onHistoryScroll,
-      child: CustomScrollView(
-        key: ObjectKey(_rows),
-        center: center,
-        slivers: [
-          if (anchor > 0)
+      child: LayoutBuilder(
+        builder: (_, bounds) => CustomScrollView(
+          key: ValueKey((selected?.id ?? selected ?? _rows.first, activity)),
+          controller: _scroll,
+          center: center,
+          anchor: index < 0 || bounds.maxHeight <= 0
+              ? 0
+              : (activity!.top / bounds.maxHeight).clamp(0.0, 1.0),
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            if (anchor > 0)
+              SliverList.builder(
+                itemCount: anchor,
+                itemBuilder: (_, index) => row(anchor - index - 1),
+              ),
             SliverList.builder(
-              itemCount: anchor,
-              itemBuilder: (_, index) => row(anchor - index - 1),
+              key: center,
+              itemCount: items.length - anchor,
+              itemBuilder: (_, index) => row(anchor + index),
             ),
-          SliverList.builder(
-            key: center,
-            itemCount: _rows.length - anchor,
-            itemBuilder: (_, index) => row(anchor + index),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
