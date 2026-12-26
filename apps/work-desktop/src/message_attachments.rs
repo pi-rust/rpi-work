@@ -1690,7 +1690,7 @@ pub(super) fn markdown_link(
             ..
         },
     ] = children
-        && preview_images == ImagePolicy::Public
+        && preview_images != ImagePolicy::LinksOnly
     {
         return Some(div().min_w_0().child(remote_image::ProjectCard {
             label: if alt.trim().is_empty() {
@@ -1699,6 +1699,7 @@ pub(super) fn markdown_link(
                 alt.clone()
             },
             path: path.clone(),
+            answer: preview_images == ImagePolicy::Answer,
             palette,
             keyboard,
         }));

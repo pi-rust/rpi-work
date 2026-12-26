@@ -47,7 +47,7 @@ pub enum Node {
         alt: String,
         #[serde(skip)]
         href: Option<String>,
-        /// Only an explicit document renderer may resolve an image inside a project.
+        /// Untrusted file reference retained only by an explicit image resolver.
         #[serde(skip)]
         project_path: Option<String>,
     },
@@ -440,7 +440,7 @@ fn fallback(source: &str) -> MarkdownView {
 /// renderer, heading attributes, math, diagrams, embeds or executable extensions.
 /// Excess complexity falls back to the full source, not truncated output.
 pub fn present(source: &str) -> MarkdownView {
-    parse(source, false, |_| None)
+    present_with_images(source, false, |_| None)
 }
 
 /// Resolve non-web image destinations only for an explicitly opened project document.
@@ -449,16 +449,18 @@ pub fn present_document(
     source: &str,
     resolve_image: impl Fn(&str) -> Option<String>,
 ) -> MarkdownView {
-    parse(source, false, resolve_image)
+    present_with_images(source, false, resolve_image)
 }
 
 /// Keep unfinished block delimiters from briefly taking up a line during a reply.
 #[must_use]
 pub fn present_streaming(source: &str) -> MarkdownView {
-    parse(source, true, |_| None)
+    present_with_images(source, true, |_| None)
 }
 
-fn parse(
+/// Opt in to retaining non-web image references for a specific renderer. The
+/// resolver cannot grant file access. The project reader must authorize each read.
+pub fn present_with_images(
     source: &str,
     streaming: bool,
     resolve_image: impl Fn(&str) -> Option<String>,

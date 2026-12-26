@@ -525,8 +525,13 @@ pub struct Node {
 impl Node {
     #[cfg(all(test, feature = "ui-tests"))]
     pub(super) fn column_test_node() -> Self {
+        Self::remote_test_node("http://127.0.0.1:0")
+    }
+
+    #[cfg(all(test, feature = "ui-tests"))]
+    pub(super) fn remote_test_node(origin: &str) -> Self {
         Self {
-            client: WorkspaceClient::new("http://127.0.0.1:0").unwrap(),
+            client: WorkspaceClient::new(origin).unwrap(),
             #[cfg(feature = "agent-flow-preview")]
             flows: Default::default(),
             _connection: None,

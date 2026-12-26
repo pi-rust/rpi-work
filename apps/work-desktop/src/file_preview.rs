@@ -40,6 +40,20 @@ pub(super) fn image_format(path: &str) -> Option<ImageFormat> {
     }
 }
 
+// Paths in answers belong to the executing node, even when they are absolute.
+// Keep them intact for checkout validation and never resolve them on the viewer.
+pub(in crate::shell) fn answer_image_path(source: &str) -> Option<String> {
+    let path = percent_encoding::percent_decode_str(source.split(['?', '#']).next()?)
+        .decode_utf8()
+        .ok()?;
+    let file = super::FileReference::parse(&path)?;
+    if file.line.is_some() || file.path.starts_with("//") {
+        return None;
+    }
+    image_format(&file.path)?;
+    Some(file.path)
+}
+
 fn document_image_path(document: &str, source: &str) -> Option<String> {
     let path = source.split(['?', '#']).next()?;
     let decoded = percent_encoding::percent_decode_str(path)
@@ -411,6 +425,35 @@ mod tests {
     use work_viewmodel::conversation::markdown::Node;
 
     #[test]
+    fn answer_images_keep_checkout_paths_and_reject_non_images_and_unsafe_targets() {
+        assert_eq!(
+            answer_image_path("/repo/图.png").as_deref(),
+            Some("/repo/图.png")
+        );
+        assert_eq!(
+            answer_image_path(r"C:\repo\plot.jpg").as_deref(),
+            Some("C:/repo/plot.jpg")
+        );
+        for source in [
+            "../private.png",
+            "a/%2e%2e/b.png",
+            "bad%00.png",
+            "file:///a.png",
+            "//other/x.png",
+            r"\\server\share\x.png",
+            "https://user@host/x.png",
+            "data:image/png,xx.png",
+            "a/.rpi/secret.png",
+            "a/.env/file.png",
+            "target/x.png",
+            "notes.txt",
+            "a.png:3",
+        ] {
+            assert_eq!(answer_image_path(source), None, "{source}");
+        }
+    }
+
+    #[test]
     fn document_images_stay_in_the_project() {
         let resolve = |source| document_image_path("docs/intro.md", source);
         assert_eq!(resolve("./demo.png").as_deref(), Some("docs/demo.png"));
@@ -436,7 +479,7 @@ mod tests {
     }
 
     #[test]
-    fn only_document_previews_resolve_project_images() {
+    fn default_markdown_leaves_project_images_unresolved() {
         let text = "![WorkrPi 深色界面](../assets/screen.png)\n\n![变更面板](https://example.org/diff.png)";
         let view =
             markdown::present_document(text, |source| document_image_path("docs/guide.md", source));

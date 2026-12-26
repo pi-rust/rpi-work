@@ -219,7 +219,7 @@ impl Shell {
                 ..
             } => {
                 let body = self
-                    .assistant_body(key, &view.body(source), cx)
+                    .assistant_body(key, &view.answer_body(source), cx)
                     .when(!attachments.is_empty(), |row| {
                         row.child(self.attachment_cards(history, attachments, message_width))
                     });
