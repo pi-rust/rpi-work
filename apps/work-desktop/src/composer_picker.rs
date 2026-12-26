@@ -10,11 +10,7 @@ use gpui_component::input::{self, Input, InputEvent, InputState};
 use work_core::api::AgentBackendOption;
 
 use super::{Choice, Choices, ConfigField, Menu, RuntimeState, Shell, acp, field_index};
-use crate::{
-    data::AbortRead,
-    icons::icon,
-    shell::settings::{agent_name, local_agents},
-};
+use crate::{data::AbortRead, icons::icon, shell::settings::local_agents};
 
 type Options = Option<Result<Choices, String>>;
 
@@ -594,7 +590,11 @@ impl Shell {
         let preview = menu.tab != active || (self.session.is_none() && active != "rpi");
         let backend = if searching { active } else { menu.tab.as_str() };
         let settings_backend = backend.to_owned();
-        let name = agent_name(backend);
+        let name = menu
+            .agents
+            .iter()
+            .find(|a| a.id == backend)
+            .map_or(backend, |a| a.name.as_str());
         let rail = div()
             .id("picker-agents")
             .flex()
@@ -748,7 +748,11 @@ impl Shell {
     fn agent_preview(&self, menu: &Picker, cx: &Context<Self>) -> Div {
         let p = self.palette;
         let id = menu.tab.clone();
-        let name = agent_name(&id);
+        let name = menu
+            .agents
+            .iter()
+            .find(|a| a.id == id)
+            .map_or(id.as_str(), |a| a.name.as_str());
         let available = menu.agents.iter().any(|b| b.id == id && b.available);
         let retry = self.creation.readback_project().is_some();
         let can_create = self.can_create_session() && !retry;
@@ -949,7 +953,7 @@ impl Shell {
             let text = match &menu.levels.choices {
                 None => self.tr("正在读取思考等级…", "Loading thinking levels…"),
                 Some(Err(_)) => self.tr("思考等级读取失败", "Could not load thinking levels"),
-                _ => agent_name(self.composer_backend()),
+                _ => self.agent_display_name(self.composer_backend()),
             };
             return body.child(self.text(text.to_owned(), 12., p.muted).truncate());
         }

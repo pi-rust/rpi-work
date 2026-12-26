@@ -86,20 +86,10 @@ An earlier no-tools `ACP_OK` smoke run initialized Claude, Codex and OpenCode. C
 
 Build [acp-fixture](../../tests/README.md) for Rust and desktop checks. Use [smoke-acp-agents.mjs](../../tools/review/smoke-acp-agents.mjs) with explicit `--prompt` for a model call. Check `SessionAccess`, `SessionConfiguration` and actual node responses. Historical browser evidence and isolated HTTP tests do not establish current WebView, Android or model behavior. [Interactions](codex-interactions.md) · [Historical review](../archive/codex-visual-review.md)
 
-
 ## Custom ACP executables
 
-Any standard ACP executable can be added to the desktop settings file under `agentCliPaths`. Use a stable ID and an absolute executable path. The node advertises configured IDs and starts them with the ACP stdio transport. For example, the same mechanism can register `codebuddy`, `qoder` or `rush` when the vendor CLI exposes ACP.
+On a local node, go to **Settings → Agents → Add custom ACP agent**. Give the agent a name, choose a trusted executable (a native `.exe` on Windows) and enter one argument per line. A line containing spaces is a single argument. WorkrPi passes the arguments directly to the program. Avoid secrets in arguments because the local settings file stores them in plain text.
 
-```json
-{
-  "agentCliPaths": {
-    "codebuddy": "C:\\Tools\\codebuddy-acp.exe",
-    "qoder": "/Users/me/bin/qoder-acp",
-    "rush": "/Users/me/bin/rush-acp"
-  },
-  "agentBackend": "codebuddy"
-}
-```
+**Test connection** starts the draft command in a temporary folder and creates an empty session without sending a prompt. Save, then select the agent in the composer or set it as the default. Use the pencil to edit it. Renaming preserves the session binding. Switch defaults before removing an agent. Remote agents are managed on their own node.
 
-Configured paths are checked as local executable files. An unavailable path stays visible with an unavailable status and cannot start a session.
+Existing `agentCliPaths` entries still work. The optional `agentProfiles` map stores `name` and the ordered `args` array under the same ID. The node catalog exposes the display name and availability, keeping launch arguments local.

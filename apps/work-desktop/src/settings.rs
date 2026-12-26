@@ -2,9 +2,11 @@
 
 #[path = "settings/agent_cli.rs"]
 mod agent_cli;
-pub(super) use agent_cli::{agent_name, local_agents};
+pub(super) use agent_cli::local_agents;
 #[path = "settings/avatars.rs"]
 mod avatars;
+#[path = "settings/custom_acp.rs"]
+mod custom_acp;
 #[path = "settings/file.rs"]
 mod file;
 #[path = "settings/git_draft.rs"]
@@ -201,6 +203,7 @@ pub(super) struct Preferences {
     pub(super) locale: Locale,
     pub(super) agent_backend: String,
     agent_cli_paths: std::collections::BTreeMap<String, String>,
+    agent_profiles: std::collections::BTreeMap<String, work_host::managed_acp::AgentProfile>,
     pub(super) favorite_models: std::collections::BTreeSet<(String, String, String)>,
     pub(super) recent_models: Vec<(String, String, String)>,
     pub(super) forget_closed_webpages: bool,
@@ -208,6 +211,8 @@ pub(super) struct Preferences {
     color: ColorMode,
     theme: String,
     custom_themes: CustomThemes,
+    font_preferences: typography::Overrides,
+    native_fonts: std::cell::OnceCell<typography::Fonts>,
     avatars: Avatars,
     pub(super) classic: bool,
     message_width: MessageWidth,
@@ -242,6 +247,7 @@ impl Default for Preferences {
             locale: Locale::default(),
             agent_backend: DEFAULT_AGENT_BACKEND.into(),
             agent_cli_paths: Default::default(),
+            agent_profiles: Default::default(),
             favorite_models: Default::default(),
             recent_models: Default::default(),
             forget_closed_webpages: false,
@@ -249,6 +255,8 @@ impl Default for Preferences {
             color: ColorMode::default(),
             theme: "codex".into(),
             custom_themes: CustomThemes::default(),
+            font_preferences: Default::default(),
+            native_fonts: Default::default(),
             avatars: Avatars::default(),
             classic: false,
             message_width: MessageWidth::default(),
@@ -289,13 +297,17 @@ impl Preferences {
         work_host::desktop_settings_path()
     }
 
+    fn locale_from(value: &Value) -> Locale {
+        Locale::OPTIONS
+            .into_iter()
+            .find(|locale| value["locale"].as_str() == Some(locale.id()))
+            .unwrap_or_default()
+    }
+
     fn from_value(value: &Value) -> Self {
         let default = Self::default();
         Self {
-            locale: Locale::OPTIONS
-                .into_iter()
-                .find(|locale| value["locale"].as_str() == Some(locale.id()))
-                .unwrap_or_default(),
+            locale: Self::locale_from(value),
             agent_backend: value["agentBackend"]
                 .as_str()
                 .filter(|id| !id.trim().is_empty())
@@ -310,6 +322,8 @@ impl Preferences {
                 value["disabledDesktopActions"].clone(),
             )
             .unwrap_or_default(),
+            agent_profiles: serde_json::from_value(value["agentProfiles"].clone())
+                .unwrap_or_default(),
             agent_cli_paths: serde_json::from_value(value["agentCliPaths"].clone())
                 .unwrap_or_default(),
             color: value["color"]
@@ -321,6 +335,9 @@ impl Preferences {
                 .map(str::to_owned)
                 .unwrap_or(default.theme),
             custom_themes: CustomThemes::parse(value.get("customThemes")).unwrap_or_default(),
+            font_preferences: serde_json::from_value(value["fontPreferences"].clone())
+                .unwrap_or_default(),
+            native_fonts: Default::default(),
             avatars: Avatars::parse(value.get("avatars")).unwrap_or_default(),
             classic: value["classic"].as_bool().unwrap_or(default.classic),
             message_width: MessageWidth::OPTIONS
@@ -394,6 +411,7 @@ impl Preferences {
             "locale": self.locale.id(),
             "agentBackend": self.agent_backend,
             "agentCliPaths": self.agent_cli_paths,
+            "agentProfiles": self.agent_profiles,
             "favoriteModels": self.favorite_models,
             "recentModels": self.recent_models,
             "forgetClosedWebpages": self.forget_closed_webpages,
@@ -401,6 +419,7 @@ impl Preferences {
             "color": self.color.id(),
             "theme": self.theme,
             "customThemes": self.custom_themes.value(),
+            "fontPreferences": self.font_preferences,
             "avatars": self.avatars.value(),
             "classic": self.classic,
             "messageWidth": self.message_width.id(),
@@ -483,36 +502,6 @@ impl Preferences {
         self.theme_definition().design.as_ref().map_or_else(
             || self.font_size() - 3.0,
             |design| f32::from(design.typography.code_size) * design.typography.scale as f32,
-        )
-    }
-
-    pub(super) fn body_font(&self) -> gpui::Font {
-        theme::gpui_font(
-            &self
-                .theme_definition()
-                .effective_design()
-                .typography
-                .body_font,
-        )
-    }
-
-    pub(super) fn heading_font(&self) -> gpui::Font {
-        theme::gpui_font(
-            &self
-                .theme_definition()
-                .effective_design()
-                .typography
-                .heading_font,
-        )
-    }
-
-    pub(super) fn code_font(&self) -> gpui::Font {
-        theme::gpui_font(
-            &self
-                .theme_definition()
-                .effective_design()
-                .typography
-                .code_font,
         )
     }
 }
@@ -765,7 +754,7 @@ settings_fields! {
             "仅影响新对话，已有对话继续使用原智能体。点击路径可更换本机 CLI。",
             "Existing chats keep their agent. Click a path to change the local CLI for new chats.",
         ),
-        terms: "默认执行后端 Default agent backend 登录 安装 连接测试 login install test ACP CLI 可执行文件 路径 executable path RPI Claude Codex OpenCode Pi",
+        terms: "默认执行后端 Default agent backend 登录 安装 连接测试 login install test 自定义智能体 添加自定义 ACP custom agent ACP CLI 可执行文件 路径 executable path RPI Claude Codex OpenCode Pi",
         control: ("settings-agent-backend", 0usize),
     },
     Context {
@@ -879,8 +868,8 @@ settings_fields! {
         section: Appearance,
         labels: ("自定义字体", "Custom Fonts"),
         description: (
-            "设置正文、标题和代码的本机字体及中文字体回退链。",
-            "Set local fonts and CJK fallback chains for body, headings, and code.",
+            "设置正文、标题、代码和中文字体。切换主题时保留本机选择。",
+            "Choose fonts for body, headings, code and Chinese text across themes.",
         ),
         terms: "字体 中文字体 字体回退 自定义字体 Inter Noto Sans SC font family typography",
         control: "settings-custom-typography",
@@ -1293,11 +1282,11 @@ pub(super) struct Panel {
     agent_backends: Result<Vec<AgentBackendOption>, String>,
     agent_backends_request: Option<Task<()>>,
     choosing_agent_cli: Option<&'static str>,
-    custom_acp: agent_cli::CustomAcp,
+    custom_acp: Option<custom_acp::Editor>,
     agent_install_guide: Option<&'static str>,
     agent_install: Option<(&'static str, agent_cli::InstallStatus)>,
     agent_cli_error: Option<String>,
-    typography: typography::Controls,
+    typography: Option<typography::Editor>,
     setup: agent_cli::Setup,
     download_security: download_security::Controls,
     pub(super) update_network_form: Option<version_controls::NetworkForm>,
@@ -1311,6 +1300,7 @@ pub(super) struct Panel {
 
 impl Panel {
     pub(super) fn new(cx: &Context<Shell>) -> (Self, Preferences) {
+        typography::load_installed_fonts(cx);
         let (file, preferences) = SettingsFile::load(Preferences::path());
         let watcher = file.path.clone().map(|path| {
             let executor = cx.background_executor().clone();
@@ -1595,6 +1585,7 @@ impl Shell {
         let git_enabled = self.preferences.entries.shows(Entry::Git);
         let network = self.preferences.update_network.clone();
         let cli_paths = self.preferences.agent_cli_paths.clone();
+        let profiles = self.preferences.agent_profiles.clone();
         if !self.settings.file.reload(read, &mut self.preferences) {
             return;
         }
@@ -1608,7 +1599,9 @@ impl Shell {
             }
             self.sync_update_network(cx);
             Updates::set_automatic(self.preferences.automatic_updates, cx);
-            if self.preferences.agent_cli_paths != cli_paths {
+            if self.preferences.agent_cli_paths != cli_paths
+                || self.preferences.agent_profiles != profiles
+            {
                 self.settings.setup = Default::default();
                 self.read_agent_backends(cx);
             }
@@ -2003,8 +1996,8 @@ impl Shell {
         self.reset_collaboration_modal();
         self.stop_nearby_discovery();
         self.reset_rpi_host_modal();
-        self.settings.custom_acp.close();
-        self.settings.typography.close();
+        self.settings.custom_acp = None;
+        self.settings.typography = None;
         if !self.close_resource_catalog() {
             self.reset_resource_catalog();
         }
@@ -2602,8 +2595,8 @@ impl Shell {
             self.provider_settings
                 .modal_focus
                 .as_ref()
-                .or_else(|| self.settings.custom_acp.modal_focus())
-                .or_else(|| self.settings.typography.modal_focus())
+                .or_else(|| self.settings.custom_acp.as_ref().map(|m| &m.focus))
+                .or_else(|| self.settings.typography.as_ref().map(|m| &m.focus))
                 .or_else(|| self.settings_node_connection_focus())
                 .or_else(|| self.collaboration_modal_focus())
                 .or_else(|| self.rpi_host_modal_focus())
@@ -2631,6 +2624,40 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let key = &event.keystroke;
+        if key.key == "escape"
+            && (self.settings.custom_acp.is_some() || self.settings.typography.is_some())
+        {
+            use gpui::{EntityInputHandler, Focusable};
+            // The GPUI select list handles Escape before its parent dialog.
+            if self.settings.typography.is_some()
+                && window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains("List"))
+            {
+                return;
+            }
+            let marked = self
+                .settings
+                .custom_acp
+                .iter()
+                .flat_map(custom_acp::Editor::inputs)
+                .chain(
+                    self.settings
+                        .typography
+                        .iter()
+                        .flat_map(typography::Editor::inputs),
+                )
+                .any(|input| {
+                    input.focus_handle(cx).is_focused(window)
+                        && input.update(cx, |state, cx| {
+                            state.marked_text_range(window, cx).is_some()
+                        })
+                });
+            if marked {
+                return;
+            }
+        }
         if matches!(key.key.as_str(), "escape" | "tab") && self.dismiss_catalog_menu(window, cx) {
             if key.key == "escape" {
                 cx.stop_propagation();
@@ -4740,7 +4767,7 @@ impl Shell {
                                 .text_center(),
                         )
                         .on_click(cx.listener(move |shell, _, window, cx| {
-                            shell.settings.typography.close();
+                            shell.preferences.native_fonts.take();
                             shell.preferences.theme.clone_from(&id);
                             shell.save_preferences(window, cx);
                         }))

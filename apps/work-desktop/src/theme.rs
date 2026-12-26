@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use gpui::{Hsla, rgb, rgba};
 use serde_json::Value;
-use work_viewmodel::theme::theme_contract::{self, FontFamily, MAX_CUSTOM_THEMES, Theme};
+use work_viewmodel::theme::theme_contract::{self, MAX_CUSTOM_THEMES, Theme};
 
 pub fn presets() -> &'static [Theme] {
     static PRESETS: OnceLock<Vec<Theme>> = OnceLock::new();
@@ -51,14 +51,6 @@ impl CustomThemes {
             return Err(format!("最多可保存 {MAX_CUSTOM_THEMES} 个自定义主题。"));
         }
         self.0.push(theme);
-        Ok(())
-    }
-
-    pub fn replace(&mut self, theme: Theme) -> Result<(), String> {
-        let Some(existing) = self.0.iter_mut().find(|item| item.id == theme.id) else {
-            return self.insert(theme);
-        };
-        *existing = theme;
         Ok(())
     }
 
@@ -219,72 +211,5 @@ mod tests {
         let palette = Palette::from_theme(preset("codex").unwrap(), false, false);
         assert_eq!(palette.bg, rgb(0xffffff).into());
         assert_eq!(palette.text, rgb(0x1f1f1f).into());
-    }
-}
-
-/// Resolve a portable theme font stack to a native GPUI font and glyph fallbacks.
-/// GPUI accepts one primary family plus a fallback list; CSS generic families and
-/// system aliases are mapped to the platform forms used by GPUI.
-pub fn gpui_font(family: &FontFamily) -> gpui::Font {
-    const DEFAULT_CODE_FONT: &str = if cfg!(target_os = "macos") {
-        "Menlo"
-    } else if cfg!(target_os = "windows") {
-        "Consolas"
-    } else {
-        "DejaVu Sans Mono"
-    };
-    let normalize = |name: &str| -> String {
-        let name = name.trim().trim_matches(['"', '\'']).trim();
-        match name.to_ascii_lowercase().as_str() {
-            "system-ui" | "-apple-system" | "sans-serif" | ".systemuifont"
-            | ".applesystemuifont" => ".SystemUIFont".into(),
-            "monospace" => DEFAULT_CODE_FONT.into(),
-            "serif" => "Georgia".into(),
-            _ => name.into(),
-        }
-    };
-    let mut names = family
-        .stack()
-        .split(',')
-        .filter_map(|name| {
-            let trimmed = name.trim().trim_matches(['"', '\'']).trim();
-            (!trimmed.is_empty()).then(|| normalize(trimmed))
-        })
-        .collect::<Vec<_>>();
-    if matches!(family, FontFamily::Code) {
-        names.retain(|name| name != DEFAULT_CODE_FONT);
-        names.insert(0, DEFAULT_CODE_FONT.to_owned());
-    }
-    if names.is_empty() {
-        names.push(".SystemUIFont".into());
-    }
-    let primary = names.remove(0);
-    let mut fallbacks = Vec::new();
-    for name in names {
-        if name != primary && name != ".SystemUIFont" && !fallbacks.contains(&name) {
-            fallbacks.push(name);
-        }
-    }
-    let mut font = gpui::font(primary);
-    if !fallbacks.is_empty() {
-        font.fallbacks = Some(gpui::FontFallbacks::from_fonts(fallbacks));
-    }
-    font
-}
-
-#[cfg(test)]
-mod font_tests {
-    use super::gpui_font;
-    use work_viewmodel::theme::theme_contract::FontFamily;
-
-    #[test]
-    fn custom_stack_becomes_gpui_primary_and_glyph_fallbacks() {
-        let family = FontFamily::custom(r#""Inter", "Noto Sans SC", sans-serif"#).unwrap();
-        let font = gpui_font(&family);
-        assert_eq!(font.family.as_ref(), "Inter");
-        assert_eq!(
-            font.fallbacks.unwrap().fallback_list(),
-            &["Noto Sans SC".to_owned()]
-        );
     }
 }

@@ -27,13 +27,6 @@ use crate::{icons::icon, theme::Palette};
 #[path = "mermaid.rs"]
 mod mermaid;
 
-#[cfg(all(test, target_os = "macos"))]
-const CODE_FONT: &str = "Menlo";
-#[cfg(all(test, target_os = "windows"))]
-const CODE_FONT: &str = "Consolas";
-#[cfg(all(test, not(any(target_os = "macos", target_os = "windows"))))]
-const CODE_FONT: &str = "DejaVu Sans Mono";
-
 enum MarkdownStyle {
     Answer,
     User,
@@ -2286,13 +2279,14 @@ mod tests {
                 && style.highlight.font_weight == Some(FontWeight::SEMIBOLD)
         }));
         let base = TextStyle::default();
-        let runs = inline.text_runs(&base, &gpui::font(CODE_FONT));
+        let code_font = super::super::settings::Preferences::default().code_font();
+        let runs = inline.text_runs(&base, &code_font);
         assert_eq!(
             runs.iter().map(|run| run.len).sum::<usize>(),
             inline.text.len()
         );
         assert!(runs.iter().any(|run| {
-            run.font.family == CODE_FONT
+            run.font == code_font
                 && run.len == "路径".len()
                 && run.underline.is_some()
                 && run.background_color.is_some()
