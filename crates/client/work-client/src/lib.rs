@@ -503,13 +503,19 @@ impl WorkClient {
     /// a device name to select a connection or a storage namespace.
     pub async fn node_identity_with_name(&self) -> Result<(String, Option<String>), ClientError> {
         let health: Value = self.get("api/v1/health").await?;
-        let id = health
+        Ok((
+            Self::identity_from_health(&health)?,
+            node_probe::device_name(&health),
+        ))
+    }
+
+    fn identity_from_health(health: &Value) -> Result<String, ClientError> {
+        health
             .get("nodeId")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty() && id.len() <= 256)
             .map(str::to_owned)
-            .ok_or_else(|| ClientError::ProtocolMismatch("Node identity missing".into()))?;
-        Ok((id, node_probe::device_name(&health)))
+            .ok_or_else(|| ClientError::ProtocolMismatch("Node identity missing".into()))
     }
     /// Construct only for a child process supervised by this application. The
     /// capability is never accepted by public node listeners or sent to proxies.

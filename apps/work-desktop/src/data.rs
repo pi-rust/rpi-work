@@ -500,6 +500,12 @@ impl Prompt {
 }
 
 pub(super) enum NodeOpenError {
+    IdentityChanged,
+    IdentityUnavailable,
+    LoginRejected,
+    AccessDenied,
+    RateLimited,
+    LoginUnconfirmed,
     ResumeFailed,
     AuthorizationFailed,
     VerificationCodeRequired,
@@ -664,23 +670,31 @@ impl Node {
             Login::Code(code) => Some(code.node_id.clone()),
             _ => expected,
         };
-        let (client, connection, pin, confirmed_qr, grant) = runtime.block_on(async {
+        let (client, connection, pin, confirmed_auth, grant) = runtime.block_on(async {
             let authorized = match login {
-                Login::Plain => {
+                Login::Plain(bridge) => {
                     let (client, connection) =
-                        work_host::node_client::connect(&origin, certificate_pin.as_deref())
+                        node_login::route(&origin, certificate_pin.as_deref(), bridge.as_ref())
                             .await?;
                     if let Some(expected) = expected.as_deref() {
                         let observed = with_timeout(sync_read(|| client.node_identity()))
                             .await?
-                            .ok();
-                        if observed.as_deref() != Some(expected) {
-                            return Err(NodeOpenError::Other(
-                                "发现的节点身份已变化，请刷新附近节点。".into(),
-                            ));
+                            .map_err(|_| NodeOpenError::IdentityUnavailable)?;
+                        if observed != expected {
+                            return Err(NodeOpenError::IdentityChanged);
                         }
                     }
-                    return Ok((client, connection, certificate_pin, None, None));
+                    let auth = match credential.as_deref() {
+                        Some(value) => Some(
+                            node_login::sign_in(&client, value, verification_code.as_deref())
+                                .await?,
+                        ),
+                        None => None,
+                    };
+                    let grant = certificate_pin
+                        .clone()
+                        .map(|pin| node_login::Grant::PinnedPassword { pin, bridge });
+                    return Ok((client, connection, certificate_pin, auth, grant));
                 }
                 Login::Code(code) => with_timeout(node_login::authorize(&origin, code)).await??,
                 Login::Resume(grant) => {
@@ -702,15 +716,9 @@ impl Node {
         })?;
         let client = WorkspaceClient::Remote(client);
         let opened = runtime.block_on(async {
-            open_with_progress(
-                client.clone(),
-                credential,
-                verification_code,
-                confirmed_qr,
-                || {
-                    let _ = syncing.send(());
-                },
-            )
+            open_with_progress(client.clone(), None, None, confirmed_auth, || {
+                let _ = syncing.send(());
+            })
             .await
         })?;
         match opened {
@@ -720,9 +728,11 @@ impl Node {
             }
             ConnectionOutcome::Ready(workspace) => {
                 if expected.is_some() && expected != workspace.node_id {
-                    return Err(NodeOpenError::Other(
-                        "发现的节点身份已变化，请刷新附近节点。".into(),
-                    ));
+                    return Err(if workspace.node_id.is_some() {
+                        NodeOpenError::IdentityChanged
+                    } else {
+                        NodeOpenError::IdentityUnavailable
+                    });
                 }
                 let snapshot = Snapshot::connected(
                     origin,
@@ -754,11 +764,40 @@ impl Node {
         }
     }
 
-    pub(super) fn read_remote_health(&self) -> JoinHandle<Option<Duration>> {
-        const HEALTH_TIMEOUT: Duration = Duration::from_secs(3);
+    const HEALTH_TIMEOUT: Duration = Duration::from_secs(3);
+
+    pub(super) fn check_remote_login(
+        &self,
+        identity: String,
+    ) -> JoinHandle<Result<bool, NodeOpenError>> {
         let client = self.client.clone();
         self.runtime.spawn(async move {
-            tokio::time::timeout(HEALTH_TIMEOUT, async {
+            let WorkspaceClient::Remote(client) = client else {
+                return Ok(false);
+            };
+            tokio::time::timeout(
+                Self::HEALTH_TIMEOUT,
+                node_login::check_login(&client, &identity),
+            )
+            .await
+            .unwrap_or(Ok(false))
+        })
+    }
+
+    pub(super) fn read_remote_health(
+        &self,
+        recovering: Option<String>,
+    ) -> JoinHandle<Option<Duration>> {
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            tokio::time::timeout(Self::HEALTH_TIMEOUT, async {
+                if let (Some(expected), WorkspaceClient::Remote(remote)) = (recovering, &client) {
+                    let start = Instant::now();
+                    return node_login::check_login(remote, &expected)
+                        .await
+                        .ok()?
+                        .then(|| start.elapsed());
+                }
                 // Before a conversation is open, time just the existing health
                 // round trip. The parallel auth read still gates online status.
                 let probe = async {

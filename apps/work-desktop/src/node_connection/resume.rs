@@ -95,32 +95,79 @@ type ConnectionResult = (
     Option<String>,
 );
 
+// A failed restore must not silently turn a pinned connection into a plain
+// one when the user enters a password or completes a second factor.
+pub(super) fn retry_route(
+    address: &str,
+    identity: Option<&str>,
+    history: &NodeHistory,
+    pin: Option<String>,
+) -> Result<(Option<String>, Option<work_client::InvitationBridge>), NodeOpenError> {
+    let Some(id) = identity.filter(|id| history.identity(address) == Some(*id)) else {
+        return Ok((pin, None));
+    };
+    let Some(record) = history.desktop_resume.get(address) else {
+        return Ok((pin, None));
+    };
+    if let Some(grant) = read(address, id, &record.key) {
+        return bound_route(&grant, pin);
+    }
+    // A missing vault entry must not lock out a manual login on a known
+    // direct route. An HTTPS history entry could have required a QR pin.
+    if pin.is_some() || address.starts_with("http://") {
+        Ok((pin, None))
+    } else {
+        Err(NodeOpenError::ResumeFailed)
+    }
+}
+
+fn bound_route(
+    grant: &Grant,
+    pin: Option<String>,
+) -> Result<(Option<String>, Option<work_client::InvitationBridge>), NodeOpenError> {
+    if let (Some(existing), Some(saved)) = (pin.as_deref(), grant.pin())
+        && existing != saved
+    {
+        return Err(NodeOpenError::IdentityChanged);
+    }
+    Ok((
+        pin.or_else(|| grant.pin().map(str::to_owned)),
+        grant.bridge(),
+    ))
+}
+
 pub(super) fn reconnect(
     address: &str,
     identity: &str,
     record: &DesktopResume,
+    pin: Option<String>,
     syncing: tokio::sync::oneshot::Sender<()>,
 ) -> ConnectionResult {
     let failure = || (Err(NodeOpenError::ResumeFailed), None, None);
     let Some(grant) = read(address, identity, &record.key) else {
         return failure();
     };
-    let (login, credential) = if matches!(grant, Grant::SavedPassword) {
-        let lookup = Lookup::for_address(address);
-        let Some(saved) = lookup.read().filter(|saved| saved.node_id == identity) else {
-            return failure();
-        };
-        (Login::Plain, Some(saved.value.to_string()))
-    } else {
-        (Login::Resume(grant), None)
+    let (pin, bridge) = match bound_route(&grant, pin) {
+        Ok(route) => route,
+        Err(error) => return (Err(error), None, None),
     };
+    let (login, credential) =
+        if matches!(grant, Grant::SavedPassword | Grant::PinnedPassword { .. }) {
+            let lookup = Lookup::for_address(address);
+            let Some(saved) = lookup.read().filter(|saved| saved.node_id == identity) else {
+                return failure();
+            };
+            (Login::Plain(bridge), Some(saved.value.to_string()))
+        } else {
+            (Login::Resume(grant), None)
+        };
     let result = Node::open(
         address.to_owned(),
         Some(identity.to_owned()),
         credential.clone(),
         None,
         login,
-        None,
+        pin,
         syncing,
     );
     let saved_id = credential.as_ref().map(|_| identity.to_owned());
@@ -189,7 +236,7 @@ impl Shell {
                             return None;
                         }
                         let (syncing, _) = tokio::sync::oneshot::channel();
-                        let opened = reconnect(&address, &id, &record, syncing).0.ok()??;
+                        let opened = reconnect(&address, &id, &record, None, syncing).0.ok()??;
                         Some((address, id, record, opened))
                     })
                 })
@@ -269,6 +316,39 @@ mod tests {
         );
         entry.delete_credential().unwrap();
         assert!(Record::read(&entry, origin, "node").is_none());
+    }
+
+    #[test]
+    fn manual_retry_keeps_the_bound_route_and_refuses_conflicting_pins() {
+        let pin = "a".repeat(64);
+        let grant = Grant::PinnedPassword {
+            pin: pin.clone(),
+            bridge: Some(work_client::InvitationBridge {
+                url: "wss://example.test/bridge".into(),
+                channel: "b".repeat(64),
+            }),
+        };
+        let record = serde_json::to_vec(&Record {
+            address: "https://example.test".into(),
+            identity: "node".into(),
+            grant,
+        })
+        .unwrap();
+        let grant = Record::decode(&record, "https://example.test", "node").unwrap();
+        let (saved, bridge) = bound_route(&grant, None).ok().unwrap();
+        assert_eq!(saved.as_deref(), Some(pin.as_str()));
+        assert_eq!(bridge.unwrap().channel, "b".repeat(64));
+        assert!(matches!(
+            bound_route(&grant, Some("c".repeat(64))),
+            Err(NodeOpenError::IdentityChanged)
+        ));
+        assert_eq!(
+            bound_route(&Grant::SavedPassword, Some(pin.clone()))
+                .ok()
+                .unwrap()
+                .0,
+            Some(pin)
+        );
     }
 
     #[test]
