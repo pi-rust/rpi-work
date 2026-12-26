@@ -839,7 +839,17 @@ async fn perform(
             project_catalog(&mut catalog, extended);
             json!(catalog)
         }
-        ("GET", ["providers", "available"]) => json!(w.provider_available().await?),
+        ("GET", ["providers", "available"]) => {
+            let (key, version) = work_node_api::api::PROVIDER_AUTH_QUERY;
+            if query.get(key).is_some_and(|value| value == version) {
+                json!(w.provider_directory().await?)
+            } else {
+                json!(w.provider_available().await?)
+            }
+        }
+        ("POST", ["providers", "subscription", "oauth"]) => {
+            json!(w.provider_login(typed_body(&body)?).await?)
+        }
         ("POST", ["providers"]) => {
             let request: work_node_api::api::ProviderMutation = typed_body(&body)?;
             let mut receipt = w.provider_mutate_with_format(request, extended).await?;

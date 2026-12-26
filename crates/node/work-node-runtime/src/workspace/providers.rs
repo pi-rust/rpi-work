@@ -15,9 +15,9 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use work_node_api::api::{
-    CredentialLocation, NativeReleaseBlock, NativeReleaseReport, ProviderAction, ProviderCatalog,
-    ProviderDefaults, ProviderDefinition, ProviderEntry, ProviderModelRef, ProviderMutation,
-    ProviderReceipt, StoredCredential,
+    CredentialLocation, NativeReleaseBlock, NativeReleaseReport, OAuthProvider, ProviderAction,
+    ProviderCatalog, ProviderDefaults, ProviderDefinition, ProviderDirectory, ProviderEntry,
+    ProviderModelRef, ProviderMutation, ProviderReceipt, StoredCredential,
 };
 
 pub(super) mod probe;
@@ -944,6 +944,58 @@ fn extension_provider_ids(output: &str) -> Option<Vec<String>> {
     (!ids.is_empty()).then(|| ids.into_iter().collect())
 }
 
+// Use the same empty RPC session for discovery and for checking an OAuth
+// registration before sign-in. Bootstrap never requires a user's API key.
+const PROVIDER_RPC_ARGS: &[&str] = &[
+    "--no-session",
+    "--no-skills",
+    "--no-prompt-templates",
+    "--no-context-files",
+    "--mode",
+    "rpc",
+    "--provider",
+    "openai",
+    "--api-key",
+    "local-provider-discovery",
+];
+
+fn registered_oauth(data: &Value) -> Option<Vec<OAuthProvider>> {
+    let rows = data["providers"].as_array()?;
+    if !rows.iter().any(|row| row["oauthAvailable"].is_boolean()) {
+        return None;
+    }
+    let mut seen = BTreeSet::new();
+    let mut providers = Vec::new();
+    for row in rows.iter().filter(|row| row["oauthAvailable"] == true) {
+        let id = row["provider"].as_str()?;
+        if !id_ok(id) || !seen.insert(id) || seen.len() > MAX_PROVIDERS {
+            return None;
+        }
+        providers.push(OAuthProvider {
+            id: id.to_owned(),
+            display_name: row["displayName"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty() && text_ok(s, 160))
+                .map(str::to_owned),
+            is_subscription: row["isSubscription"].as_bool(),
+        });
+    }
+    Some(providers)
+}
+
+fn oauth_directory(output: &str) -> Option<Vec<OAuthProvider>> {
+    let response = output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|frame| {
+            frame["id"] == "work-auth"
+                && frame["type"] == "response"
+                && frame["command"] == "get_auth_status"
+                && frame["success"] == true
+        })?;
+    registered_oauth(&response["data"])
+}
+
 impl LocalWorkspace {
     async fn provider_discovery_output(
         &self,
@@ -989,6 +1041,10 @@ impl LocalWorkspace {
     }
 
     pub async fn provider_available(&self) -> Result<Vec<String>, WorkspaceError> {
+        Ok(self.provider_directory().await?.providers)
+    }
+
+    pub async fn provider_directory(&self) -> Result<ProviderDirectory, WorkspaceError> {
         let _lease = self.inner.lifecycle.read().await;
         drop(self.lock()?);
         let _permit = self
@@ -1001,24 +1057,26 @@ impl LocalWorkspace {
         let (extension, models) = tokio::join!(
             self.provider_discovery_output(
                 agent_dir,
-                &[
-                    "--no-session", "--no-skills", "--no-prompt-templates", "--no-context-files",
-                    "--mode", "rpc", "--provider", "openai", "--api-key", "local-provider-discovery",
-                ],
-                Some(b"{\"id\":\"work-providers\",\"type\":\"execute_command\",\"command\":\"/providers\"}\n"),
+                PROVIDER_RPC_ARGS,
+                Some(b"{\"id\":\"work-providers\",\"type\":\"execute_command\",\"command\":\"/providers\"}\n{\"id\":\"work-auth\",\"type\":\"get_auth_status\"}\n"),
             ),
             self.provider_discovery_output(agent_dir, &["--list-models"], None),
         );
+        let oauth = extension.as_deref().and_then(oauth_directory);
         let extension = extension.as_deref().and_then(extension_provider_ids);
         let models = models.as_deref().and_then(model_provider_ids);
-        if extension.is_none() && models.is_none() {
+        if extension.is_none() && models.is_none() && oauth.is_none() {
             return Err(discovery_unavailable());
         }
-        let ids: BTreeSet<_> = extension.into_iter().chain(models).flatten().collect();
+        let mut ids: BTreeSet<_> = extension.into_iter().chain(models).flatten().collect();
+        ids.extend(oauth.iter().flatten().map(|provider| provider.id.clone()));
         if ids.len() > MAX_PROVIDERS {
             return Err(discovery_unavailable());
         }
-        Ok(ids.into_iter().collect())
+        Ok(ProviderDirectory {
+            providers: ids.into_iter().collect(),
+            oauth,
+        })
     }
 
     async fn provider_io<T: Send + 'static>(

@@ -206,6 +206,88 @@ pub struct ProviderReceipt {
     pub requires_restart: bool,
 }
 
+/// Request authentication capabilities without changing older clients' ID-only response.
+pub const PROVIDER_AUTH_QUERY: (&str, &str) = ("authCapabilities", "1");
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderDirectory {
+    pub providers: Vec<String>,
+    /// None means this runtime did not report authentication capabilities.
+    pub oauth: Option<Vec<OAuthProvider>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OAuthProvider {
+    pub id: String,
+    pub display_name: Option<String>,
+    pub is_subscription: Option<bool>,
+}
+
+// These messages are never logged. The extension owns OAuth and stores credentials
+// on the node. Only the narrow, user-facing RPC interaction crosses this boundary.
+#[derive(Serialize, Deserialize)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ProviderLogin {
+    Begin {
+        provider: String,
+        expected_revision: String,
+    },
+    Exchange {
+        flow_id: String,
+        value: String,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ProviderLoginStep {
+    Authenticated {
+        revision: String,
+    },
+    Interaction {
+        flow_id: String,
+        display: OAuthDisplay,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct OAuthDisplay {
+    pub url: String,
+    pub user_code: Option<String>,
+    pub instructions: Vec<String>,
+}
+
+impl OAuthDisplay {
+    pub fn valid(&self) -> bool {
+        // Keep browser launch data and visible prompts bounded on both sides.
+        let text =
+            |value: &str, limit| value.len() <= limit && !value.chars().any(char::is_control);
+        self.url.starts_with("https://")
+            && self.url.len() <= SUBSCRIPTION_URL_LIMIT
+            && self
+                .url
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && !matches!(b, b'\\' | b'#'))
+            && self.user_code.as_deref().is_none_or(|code| {
+                !code.is_empty() && text(code, 128) && !code.contains(char::is_whitespace)
+            })
+            && self.instructions.len() <= 8
+            && self.instructions.iter().all(|line| text(line, 1024))
+    }
+}
+
 /// The node and browser client must expire the same one-shot login attempt.
 pub const SUBSCRIPTION_LOGIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(9 * 60);
 /// Upper bound on a subscription URL accepted by the node and desktop.

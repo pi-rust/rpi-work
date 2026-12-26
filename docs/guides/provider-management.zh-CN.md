@@ -13,12 +13,13 @@
 
 ## 添加供应商和登录
 
-从「设置 → 模型 → 添加供应商」进入。可搜索名称，也可按「订阅」「模型厂商」「聚合与中转」「本地服务」浏览。目录合并当前节点的 `rpi-provider` `/providers` 清单与模型目录。扩展从 0.1.15 开始提供 `/providers`，其中包含尚未登录的选项。
+从「设置 → 模型 → 添加供应商」进入。可搜索名称，也可按「订阅与授权」「模型厂商」「聚合与中转」「本地服务」浏览。目录合并当前节点的 `/providers` 清单、模型目录和运行时注册的 OAuth 登录方式。即使还未登录、没有模型记录，也可以看到已注册的授权入口。更新扩展后，在「模型」页点「刷新」。扩展从 0.1.15 开始提供 `/providers`，其中包含尚未登录的选项。
 
 ### 普通模式
 
 - **API Key**　选择预置供应商，核对供应商 ID，填入密钥。按页面提示点「保存并选择模型」或「保存 API Key」。给内置供应商保存独立凭据时，节点写入 `auth.json`，无需另建模型定义。
-- **订阅**　选择 ChatGPT / Codex 或 Google Antigravity，点「登录订阅」。若提示缺少扩展，点「安装 rpi-provider」。节点验证预编译发布包后安装到全局目录。旧名 `rpi-providers` 也会被识别。
+- **订阅与授权**　选择供应商，核对节点后点「授权登录」。扩展可复用节点上的已有登录，或引导你打开授权页面。请先核对页面显示的域名。需要确认码时按提示完成授权，再点「已完成授权，检查登录」。需要手动回调时粘贴授权码或回调地址。成功后桌面回读节点凭据状态和可用模型。
+- **扩展依赖**　不同供应商需要的组件由扩展决定。请在执行任务的节点上安装扩展及其依赖。旧版节点未报告授权能力时，桌面沿用原来的登录入口。识别到授权入口仅表示扩展支持该流程，账号是否可用以登录结果为准。
 - **ChatGPT / Codex**　点「打开授权页面」，保留工作台登录窗口，在这台电脑的浏览器完成授权。工作台会自动接收回调，由当前节点保存订阅并核对凭据。连接远程节点时，回调仍在本机接收。如果本机端口 `1455` 被占用，请关闭其他 Codex 登录窗口后重试。
 - **Google Antigravity**　点「打开授权页面」，在浏览器授权后粘贴回调地址或授权码，点「完成登录」。若 localhost 页面无法加载，复制地址栏中的完整回调地址。
 
@@ -71,10 +72,11 @@
 
 - `GET /api/v1/providers` 返回脱敏目录与 opaque revision。读取目录或接收写入回执时可加 `?modelCapabilities=1` 获取完整模型元数据。
 - `POST /api/v1/providers/probe?modelCapabilities=1` 使用 `models` 操作获取模型及声明的能力。旧节点会返回模型 ID 列表。
-- `GET /api/v1/providers/available`：当前节点支持的供应商 ID。
+- `GET /api/v1/providers/available` 保留原有 ID 数组。使用 `?authCapabilities=1` 时，新节点返回 `providers` 和 `oauth`。`oauth` 为空数组表示没有注册，`null` 表示运行时未报告能力。
 - `POST /api/v1/providers`：严格 typed mutation，要求 `expectedRevision`。
 - `POST /api/v1/providers/release-idle-hosts`：空对象请求，释放既有空闲资源。
 - `POST /api/v1/providers/install-extension`：收到明确授权后，在节点全局目录安装官网发布的 `rpi-provider`。
+- `POST /api/v1/providers/subscription/oauth` 支持 `begin` 和 `exchange`。节点会在同一 RPC 进程中核对供应商注册，返回需要继续交互的 `interaction` 或已登录的 `authenticated`。取消沿用 `subscription/cancel`。不要记录授权地址、确认码和回调内容。
 - `POST /api/v1/providers/subscription/{start,exchange,cancel}`：启动节点原生 OAuth、提交回调和取消尚未完成的授权。
 - 节点契约见 [work-node-api 的 providers 模块](../../crates/foundation/work-node-api/src/api/providers.rs)。
 - 唯一 owner：`crates/node/work-node-runtime/src/workspace/providers.rs`。

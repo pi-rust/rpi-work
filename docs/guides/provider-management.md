@@ -8,7 +8,7 @@ Check the node in Settings → Models. Credentials, provider definitions and glo
 
 In **Settings → Models**, check the node first. Search by provider, model ID or display name. Click the count to expand a provider. Each provider shows up to 5 models per page. Filter by **Recent** or **Favorites**.
 
-1. Open **Settings → Models → Add Provider**. In **Basic mode**, enter a preset provider's key or choose **Sign In to Subscription**. If prompted, select **Install rpi-provider**. Choose **Open Authorization Page**. For ChatGPT / Codex, sign in on this computer and return to WorkrPi. The node saves the subscription automatically. For Google Antigravity, paste the callback URL or code and click **Finish Sign-In**.
+1. Open **Settings → Models → Add Provider**. In **Basic mode**, enter the provider's key or choose **Sign In** under **Subscriptions & Sign-in**. WorkrPi discovers sign-in options from the current node. Follow the extension's instructions if it requests browser approval or a code. For ChatGPT / Codex, sign in on this computer and return to WorkrPi. The node saves the subscription automatically. For Google Antigravity, paste the callback URL or code and click **Finish Sign-In**.
 2. In **Advanced mode**, choose **Add custom provider**. Enter its ID, URL, protocol and credentials. Select **Fetch Models**, check the models and click **Add to Draft**, or enter them manually. Each provider supports up to 128 custom models.
 3. Edit a model to check input types, reasoning and token limits. **Test connection and model** sends a short request that may incur charges. Select **Done Editing Model** or **Finish batch** to return to the form.
 4. **Save Changes** and **Save Only** write the configuration. **Save and switch this session** also requests a switch after verification and updates the node default. For reasoning alone, apply the change to the session. The RPI composer lists both saved and loaded models. Selecting a new model reloads only the target session if it needs the new catalog and is idle. ACP sessions use their own agent’s model list.
@@ -21,10 +21,11 @@ The panel lists the selected agent’s models on the right and marks the current
 
 ## Sign in or add a service
 
-The picker combines the model catalog with `rpi-provider` version 0.1.15+ `/providers`, including signed-out providers. Search or browse subscriptions, vendors, gateways and local services.
+The picker combines the model catalog, the `/providers` inventory and OAuth registrations reported by the selected node. A provider can appear before sign-in even with no saved models. Refresh the Models page after updating extensions.
 
 - Check the preset ID and choose **Save API Key** or save and choose a model. Standalone credentials for built-ins go into `auth.json`.
-- For ChatGPT/Codex or Google Antigravity, the node verifies and installs the global extension if needed. Legacy `rpi-providers` is recognized. Signing in again replaces that subscription’s credentials.
+- Under **Subscriptions & Sign-in**, choose the provider, verify the node and click **Sign In**. The extension may reuse an existing login. Otherwise, verify the displayed domain and follow the browser instructions. For a device code, click **Check Sign-In** after approval. WorkrPi verifies the saved credential status and reloads the model list.
+- Install any dependencies required by the extension on the execution node. A registration indicates that a sign-in flow exists. The extension checks account access during login. Older nodes that omit OAuth capabilities retain their original login options.
 - For Codex, keep the dialog open while signing in. WorkrPi receives the redirect on this computer’s loopback port `1455`, even when you use a remote node. If the port is busy, close other Codex sign-in windows and retry.
 - Node-side rpi handles OAuth. The entries are `openai-codex` and `antigravity`, separate from the `openai` key. Antigravity requires `RPI_ANTIGRAVITY_OAUTH_CLIENT_ID` and `RPI_ANTIGRAVITY_OAUTH_CLIENT_SECRET` in the extension build or node environment.
 
@@ -50,7 +51,7 @@ Base URLs exclude credentials, whitespace, query and fragment. Saving does not c
 
 ## API and tests
 
-Under `/api/v1/providers`, GET returns the redacted catalog and revision. POST requires `expectedRevision`. Use `?modelCapabilities=1` for full metadata. POST `/probe?modelCapabilities=1` with `models` returns capabilities or IDs on older nodes. GET `/available` lists supported IDs. POST `/release-idle-hosts` with `{}`, `/install-extension` with explicit consent or `/subscription/{start,exchange,cancel}` for OAuth.
+Under `/api/v1/providers`, GET returns the redacted catalog and revision. POST requires `expectedRevision`. Use `?modelCapabilities=1` for full metadata. POST `/probe?modelCapabilities=1` with `models` returns capabilities or IDs on older nodes. GET `/available` lists supported IDs. With `?authCapabilities=1`, a new node returns `providers` and `oauth`. An empty OAuth list indicates no registrations. A null value indicates missing runtime support. POST `/subscription/oauth` with `begin` or `exchange` to receive `interaction` or `authenticated`. Use `/subscription/cancel` to cancel. Keep authorization URLs, codes and callbacks out of logs. POST `/release-idle-hosts` with `{}`, `/install-extension` with explicit consent or `/subscription/{start,exchange,cancel}` for OAuth.
 
 [Contract](../../crates/foundation/work-node-api/src/api/providers.rs) · [Owner](../../crates/node/work-node-runtime/src/workspace/providers.rs) · [Client](../../crates/client/work-client/src/providers.rs) · [Desktop](../../apps/work-desktop/src/provider_settings.rs) · [File tests](../../crates/node/work-node-runtime/src/workspace/providers/tests.rs) · [Service tests](../../crates/transport/work-node-service/tests/provider_management.rs) · [Workspace tests](../../tests/README.md)
 
