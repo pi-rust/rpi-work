@@ -627,8 +627,14 @@ async fn cloned_clients_share_the_sixteenth_socket_and_subscription_lifetime() {
 async fn logout_fences_cached_stream_and_relogin_can_subscribe() {
     let f = Fixture::new().await;
     let client = client(&f).await;
+    assert!(client.realtime_latency().is_none());
     let mut old = client.subscribe(&f.sessions[0], 0).await.unwrap();
     assert_eq!(old.next().await.unwrap().unwrap().event_type, "ready");
+    let mut latency = client.realtime_latency().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), latency.wait_for(Option::is_some))
+        .await
+        .unwrap()
+        .unwrap();
 
     f.owner
         .command::<Value>(
@@ -643,6 +649,13 @@ async fn logout_fences_cached_stream_and_relogin_can_subscribe() {
     let state = client.logout().await.unwrap();
     assert!(!state.authenticated);
 
+    assert!(client.realtime_latency().is_none());
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), latency.changed())
+            .await
+            .unwrap()
+            .is_err()
+    );
     let old_result = tokio::time::timeout(Duration::from_secs(3), old.next())
         .await
         .unwrap();

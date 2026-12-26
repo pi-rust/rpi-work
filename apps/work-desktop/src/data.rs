@@ -788,16 +788,34 @@ impl Node {
         }
     }
 
-    pub(super) fn read_remote_health(&self) -> JoinHandle<bool> {
+    pub(super) fn realtime_latency(&self) -> Option<watch::Receiver<Option<Duration>>> {
+        match &self.client {
+            WorkspaceClient::Remote(client) => client.realtime_latency(),
+            WorkspaceClient::Local(_) => None,
+        }
+    }
+
+    pub(super) fn read_remote_health(&self) -> JoinHandle<Option<Duration>> {
+        const HEALTH_TIMEOUT: Duration = Duration::from_secs(3);
         let client = self.client.clone();
         self.runtime.spawn(async move {
-            tokio::time::timeout(Duration::from_secs(3), async {
-                let (health, auth) = tokio::join!(client.health(), client.auth());
-                health.is_ok_and(|health| health.ok)
-                    && auth.is_ok_and(|auth| !auth.required || auth.authenticated)
+            tokio::time::timeout(HEALTH_TIMEOUT, async {
+                // Before a conversation is open, time just the existing health
+                // round trip. The parallel auth read still gates online status.
+                let probe = async {
+                    let start = Instant::now();
+                    client
+                        .health()
+                        .await
+                        .is_ok_and(|health| health.ok)
+                        .then(|| start.elapsed())
+                };
+                let (elapsed, auth) = tokio::join!(probe, client.auth());
+                elapsed.filter(|_| auth.is_ok_and(|auth| !auth.required || auth.authenticated))
             })
             .await
-            .unwrap_or(false)
+            .ok()
+            .flatten()
         })
     }
 

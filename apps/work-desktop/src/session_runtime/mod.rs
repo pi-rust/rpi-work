@@ -19,6 +19,8 @@ pub(super) struct State {
     watcher: Option<(gpui::Task<()>, crate::data::AbortRead)>,
     pub(super) frame: Option<SessionFrame>,
     sync_step: SessionSync,
+    latency_watch: Option<gpui::Task<()>>,
+    pub(super) latency: Option<Duration>,
     last_settlement_check: Option<Instant>,
     pub(super) actions: HashMap<usize, session_action::Request>,
     pub(super) next_action: u64,
@@ -35,11 +37,17 @@ impl State {
         self.watcher.is_some() && self.frame.is_none()
     }
 
+    pub(super) fn clear_latency(&mut self) {
+        self.latency_watch = None;
+        self.latency = None;
+    }
+
     fn rebind(&mut self) {
         #[cfg(unix)]
         self.preview.take();
         self.frame = None;
         self.sync_step = SessionSync::Opening;
+        self.clear_latency();
         self.last_settlement_check = None;
         self.turn_timings.rebind();
         self.tool_timings = Default::default();
@@ -290,6 +298,34 @@ impl Shell {
         }
     }
 
+    pub(super) fn watch_session_latency(&mut self, cx: &mut Context<Self>) {
+        self.runtime.clear_latency();
+        let Some(mut readings) = self.node.as_ref().and_then(|node| node.realtime_latency()) else {
+            return;
+        };
+        self.runtime.latency = *readings.borrow_and_update();
+        self.runtime.latency_watch = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let closed = readings.changed().await.is_err();
+                let elapsed = if closed {
+                    None
+                } else {
+                    *readings.borrow_and_update()
+                };
+                if this
+                    .update(cx, |shell, cx| {
+                        shell.runtime.latency = elapsed;
+                        cx.notify();
+                    })
+                    .is_err()
+                    || closed
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
     fn watch_selected_session(&mut self, cx: &mut Context<Self>) {
         if let Some((node, index)) = self.node.as_ref().zip(self.session) {
             let session_id = self.snapshot.sessions[index].id.clone();
@@ -378,6 +414,7 @@ impl Shell {
                                 Err(error) => {
                                     shell.request_remote_health();
                                     shell.runtime.frame = None;
+                                    shell.runtime.clear_latency();
                                     shell.composer.slash_catalog =
                                         composer_commands::SessionCatalog::default();
                                     shell.runtime.tool_timings =
@@ -413,7 +450,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{History, State};
+    use super::{Duration, History, State};
 
     #[test]
     fn history_skips_hidden_sessions_and_keeps_forward_entries_on_reselection() {
@@ -445,11 +482,13 @@ mod tests {
     fn rebind_clears_stream_errors_without_reusing_action_numbers() {
         let mut state = State {
             load_error: Some("offline".into()),
+            latency: Some(Duration::from_millis(70)),
             next_action: 41,
             ..State::default()
         };
         state.rebind();
         assert!(state.load_error.is_none());
+        assert!(state.latency.is_none());
         assert!(!state.waiting_for_frame());
         assert_eq!(state.next_action, 41);
     }

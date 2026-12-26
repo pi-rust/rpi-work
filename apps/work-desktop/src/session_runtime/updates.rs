@@ -189,12 +189,14 @@ impl Shell {
         match frame.event.as_str() {
             "" | "connection_online" if frame.projection.connection == ConnectionState::Online => {
                 self.observe_remote_health(true, self.remote_health_revision(), cx);
+                self.watch_session_latency(cx);
             }
             "connection_offline" | "connection_reconnecting" | "resync_required"
                 if self.runtime.frame.as_ref().is_none_or(|previous| {
                     previous.projection.connection == ConnectionState::Online
                 }) =>
             {
+                self.runtime.clear_latency();
                 // A lost session stream can also mean that only its host exited.
                 self.request_remote_health();
             }

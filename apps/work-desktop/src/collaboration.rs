@@ -69,6 +69,7 @@ pub(super) struct Panel {
 
 #[derive(Default)]
 struct RemoteHealth {
+    probe: Option<Duration>,
     online: bool,
     revision: u64,
 }
@@ -79,6 +80,9 @@ impl RemoteHealth {
             return false;
         }
         self.revision = self.revision.wrapping_add(1);
+        if !online {
+            self.probe = None;
+        }
         std::mem::replace(&mut self.online, online) != online
     }
 }
@@ -248,6 +252,7 @@ impl Shell {
         if self.node.as_ref().is_none_or(Node::is_local) {
             return;
         }
+        self.collaboration.remote_health.probe = None;
         self.collaboration.health_requested = Arc::default();
         self.observe_remote_health(true, self.remote_health_revision(), cx);
         let background = cx.background_executor().clone();
@@ -281,11 +286,17 @@ impl Shell {
                     break;
                 };
                 let abort = AbortRead(read.abort_handle());
-                let online = read.await.unwrap_or(false);
+                let elapsed = read.await.ok().flatten();
                 drop(abort);
                 if this
                     .update(cx, |shell, cx| {
-                        shell.observe_remote_health(online, revision, cx)
+                        if revision == shell.remote_health_revision() {
+                            shell.collaboration.remote_health.probe = elapsed;
+                            shell.observe_remote_health(elapsed.is_some(), revision, cx);
+                            if shell.session.is_none() {
+                                cx.notify();
+                            }
+                        }
                     })
                     .is_err()
                 {
@@ -297,6 +308,10 @@ impl Shell {
 
     pub(super) fn remote_online(&self) -> bool {
         self.collaboration.remote_health.online
+    }
+
+    pub(super) fn remote_probe_latency(&self) -> Option<Duration> {
+        self.collaboration.remote_health.probe
     }
 
     pub(super) fn remote_health_revision(&self) -> u64 {
