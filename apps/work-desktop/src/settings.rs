@@ -533,12 +533,12 @@ struct SectionLink {
     labels: (&'static str, &'static str),
     terms: &'static str,
 }
-type SectionGroup = ((&'static str, &'static str), &'static [SectionLink]);
+type SectionGroup = (Option<(&'static str, &'static str)>, &'static [SectionLink]);
 
 impl Section {
-    const NAVIGATION: [SectionGroup; 4] = [
+    const NAVIGATION: [SectionGroup; 5] = [
         (
-            ("应用", "App"),
+            Some(("应用", "App")),
             &[
                 SectionLink {
                     section: Self::General,
@@ -578,7 +578,7 @@ impl Section {
             ],
         ),
         (
-            ("AI", "AI"),
+            Some(("AI", "AI")),
             &[
                 SectionLink {
                     section: Self::Configuration,
@@ -597,7 +597,7 @@ impl Section {
             ],
         ),
         (
-            ("连接与系统", "Connections & System"),
+            Some(("连接与系统", "Connections & System")),
             &[
                 SectionLink {
                     section: Self::Collaboration,
@@ -613,17 +613,10 @@ impl Section {
                     labels: ("下载网络", "Download Network"),
                     terms: "代理 CDN 加速源 镜像 下载网络 gh-proxy GitHub proxy CDN mirror accelerator",
                 },
-                SectionLink {
-                    section: Self::About,
-                    id: "settings-about",
-                    glyph: "info",
-                    labels: ("关于", "About"),
-                    terms: "WorkrPi 仓库 捐赠 赞助 支持项目 repositories donate donation sponsor rpi 宿主 路径 可执行文件 host runtime executable path",
-                },
             ],
         ),
         (
-            ("集成", "Integrations"),
+            Some(("集成", "Integrations")),
             &[
                 SectionLink {
                     section: Self::Skills,
@@ -668,6 +661,18 @@ impl Section {
                     terms: "接入聊天软件 Chat Integrations 飞书 企业微信 机器人 feishu lark wecom rpi-im-message",
                 },
             ],
+        ),
+        // The final group uses its heading slot for plugin links. This keeps
+        // scroll and keyboard indices stable for any number of installed plugins.
+        (
+            None,
+            &[SectionLink {
+                section: Self::About,
+                id: "settings-about",
+                glyph: "info",
+                labels: ("关于", "About"),
+                terms: "WorkrPi 仓库 捐赠 赞助 支持项目 repositories donate donation sponsor rpi 宿主 路径 可执行文件 host runtime executable path",
+            }],
         ),
     ];
 
@@ -2385,7 +2390,7 @@ impl Shell {
             .overflow_y_scroll()
             .flex()
             .flex_col();
-        let plugin_links = self.plugin_settings_links(
+        let mut plugin_links = self.plugin_settings_links(
             query,
             &self.settings.search_focus[self.settings.search_results.len()..],
             cx,
@@ -2393,14 +2398,19 @@ impl Shell {
         if query.is_empty() {
             list = list.track_scroll(&self.settings.navigation_scroll);
             let mut focus = self.settings.navigation_focus.iter();
-            for (index, ((chinese, english), links)) in Section::NAVIGATION.into_iter().enumerate()
-            {
-                list = list.child(
-                    self.text(self.tr(chinese, english), 12.0, palette.muted)
+            for (index, (heading, links)) in Section::NAVIGATION.into_iter().enumerate() {
+                list = list.child(match heading {
+                    Some((chinese, english)) => self
+                        .text(self.tr(chinese, english), 12.0, palette.muted)
                         .px_2()
                         .pb_1()
                         .when(index > 0, |heading| heading.pt_3()),
-                );
+                    None => div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .children(plugin_links.drain(..)),
+                });
                 list = list.children(links.iter().zip(focus.by_ref()).map(
                     |(entry, (_, _, focus))| {
                         let tab = entry.section;
@@ -5425,6 +5435,17 @@ mod tests {
                 .any(|pair| pair == [Section::DesktopTools, Section::ChatIntegrations])
         );
         assert!(!visible.contains(&Section::Skills));
+        assert!(visible.last() == Some(&Section::About));
+        assert!(matches!(
+            Section::NAVIGATION.last(),
+            Some((
+                None,
+                [SectionLink {
+                    section: Section::About,
+                    ..
+                }]
+            ))
+        ));
     }
 
     #[test]
