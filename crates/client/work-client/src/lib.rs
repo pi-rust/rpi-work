@@ -87,7 +87,7 @@ mod native_runtime;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_session;
 #[cfg(not(target_arch = "wasm32"))]
-pub use native_session::RememberedSession;
+pub use native_session::{PinnedSession, RememberedSession};
 mod transport;
 pub use transport::{
     AgentClient, AgentConnection, AgentSession, AgentSessionConnection, AgentTransport,
@@ -317,7 +317,7 @@ fn reported_active_tools(state: &Value) -> Result<Vec<String>, ClientError> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct InvitationBridge {
     pub url: String,
@@ -337,6 +337,8 @@ pub struct WorkClient {
     cookie_jar: std::sync::Arc<reqwest::cookie::Jar>,
     #[cfg(not(target_arch = "wasm32"))]
     pinned_tls: Option<Arc<rustls::ClientConfig>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    certificate_pin: Option<Arc<String>>,
     #[cfg(not(target_arch = "wasm32"))]
     node_proxy: Option<(std::net::SocketAddrV4, String)>,
     realtime_epoch: Arc<AtomicU64>,
@@ -400,6 +402,8 @@ impl WorkClient {
             #[cfg(not(target_arch = "wasm32"))]
             pinned_tls: None,
             #[cfg(not(target_arch = "wasm32"))]
+            certificate_pin: None,
+            #[cfg(not(target_arch = "wasm32"))]
             node_proxy: None,
             realtime_epoch: Arc::new(AtomicU64::new(0)),
             realtime_ids: Arc::new(AtomicU64::new(0)),
@@ -440,6 +444,7 @@ impl WorkClient {
             .use_preconfigured_tls(tls.clone())
             .build()?;
         client.pinned_tls = Some(Arc::new(tls));
+        client.certificate_pin = Some(Arc::new(sha256.to_owned()));
         Ok(client)
     }
 

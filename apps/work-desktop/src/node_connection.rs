@@ -2,6 +2,8 @@
 
 #[path = "node_connection/credentials.rs"]
 mod credentials;
+#[path = "node_connection/resume.rs"]
+mod resume;
 
 use std::{sync::Arc, time::Duration};
 
@@ -13,7 +15,10 @@ use work_viewmodel::connection::{NodeHistory, native_path, normalize_address, pe
 
 use super::{Shell, collaboration::find_open_node, editor::SearchInput, workbench::Workbench};
 use crate::{
-    data::{Node, NodeAuthorization, NodeOpenError},
+    data::{
+        Node, NodeAuthorization, NodeOpenError, OpenedNode,
+        node_login::{Grant, Login},
+    },
     icons::icon,
 };
 
@@ -145,13 +150,26 @@ fn try_read_history() -> Result<NodeHistory, ()> {
     Ok(NodeHistory::restore_desktop(&value))
 }
 
-pub(super) fn forget_node(
+pub(super) fn update_saved_node(
     address: Option<&str>,
     identity: Option<&str>,
+    disconnect: bool,
+    cx: &gpui::App,
 ) -> Result<NodeHistory, ()> {
     // Another node view may have added a connection since this menu was opened.
-    let mut history = try_read_history()?;
-    if history.forget_desktop(address, identity) && !persist_native(&history) {
+    let previous = try_read_history()?;
+    let mut history = previous.clone();
+    if disconnect {
+        if let Some(address) = address
+            && history.identity(address) == identity
+            && let Some(record) = history.desktop_resume.get_mut(address)
+        {
+            record.automatic = false;
+        }
+    } else {
+        history.forget_desktop(address, identity);
+    }
+    if history != previous && !resume::persist(&previous, &history, cx) {
         return Err(());
     }
     Ok(history)
@@ -164,7 +182,7 @@ impl Shell {
 
     pub(super) fn clear_connection_history(&mut self, cx: &mut Context<Self>) {
         let history = NodeHistory::default();
-        self.node_connection.notice = Some(if persist_native(&history) {
+        self.node_connection.notice = Some(if resume::persist(&read_history(), &history, cx) {
             self.node_connection.history = history;
             "已清除最近连接。已连接的节点仍可继续使用。".into()
         } else {
@@ -697,9 +715,22 @@ impl Shell {
             .map_or(&self.node_connection.settings_focus, |dialog| &dialog.focus)
             .focus(window);
         let using_authorization = authorization.is_some();
-        let using_pinned_authorization = authorization
-            .as_ref()
-            .is_some_and(|code| code.certificate_pin.is_some());
+        let remember_code = authorization.as_ref().is_some_and(|code| code.remember);
+        let resume_record = if quick_connect
+            && !using_authorization
+            && credential.is_none()
+            && verification_code.is_none()
+        {
+            let history = read_history();
+            if expected.is_some() && history.identity(&address) == expected.as_deref() {
+                history.desktop_resume.get(&address).cloned()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let prior = resume_record.clone();
         let remember_credential = self.node_connection.remember_credential;
         let lookup_credential = credentials::SUPPORTED
             && !using_authorization
@@ -720,6 +751,11 @@ impl Shell {
         let (syncing, progress) = tokio::sync::oneshot::channel();
         let executor = cx.background_executor().clone();
         let connect = executor.spawn(async move {
+            if let Some(record) = &resume_record
+                && let Some(identity) = expected.as_deref()
+            {
+                return resume::reconnect(&endpoint, identity, record, syncing);
+            }
             let mut credential = credential;
             let mut saved_identity = saved_identity;
             if let Some(saved) = lookup.as_ref().and_then(|lookup| lookup.read())
@@ -734,7 +770,7 @@ impl Shell {
                 expected,
                 credential.clone(),
                 verification_code,
-                authorization,
+                authorization.map_or(Login::Plain, Login::Code),
                 pin,
                 syncing,
             );
@@ -749,12 +785,12 @@ impl Shell {
                     cx.notify();
                 });
             }
-            let (result, credential, saved_identity) = connect.await;
+            let (mut result, credential, saved_identity) = connect.await;
             let authenticating = credential.is_some();
             let from_saved = saved_identity.is_some();
             let mut storage_notice = None;
             if (from_saved || remember_credential)
-                && let (Ok(Some((snapshot, _))), Some(value)) = (&result, credential.as_ref())
+                && let (Ok(Some(OpenedNode {snapshot,..})), Some(value)) = (&result, credential.as_ref())
             {
                 if let Some(node_id) = snapshot.node_id.clone() {
                     if !from_saved {
@@ -777,6 +813,19 @@ impl Shell {
                     storage_notice = Some("节点未报告身份，密码未保存。");
                 }
             }
+            let mut saved = prior.clone();
+            let remember_login = prior.is_none() && !using_authorization && authenticating
+                && (remember_credential || from_saved) && storage_notice.is_none();
+            let mut vault_failed = false;
+            if let Ok(Some(opened)) = &mut result
+                && let Some(identity) = opened.snapshot.node_id.clone()
+                && (remember_code || remember_login && opened.node.certificate_pin.is_none())
+            {
+                let grant = if remember_login { Some(Grant::SavedPassword) } else { opened.grant.take() };
+                let endpoint = address.clone();
+                saved = executor.spawn(async move { resume::save(endpoint, identity, grant?) }).await;
+                vault_failed = saved.is_none();
+            }
             let notice = |message: &str| {
                 storage_notice
                     .map_or_else(|| message.to_owned(), |extra| format!("{message}{extra}"))
@@ -789,7 +838,7 @@ impl Shell {
                         Lookup::invalidate(&address);
                     }
                     match result {
-                        Ok(Some((snapshot, node))) => {
+                        Ok(Some(OpenedNode {snapshot, node,..})) => {
                             let connected = if invitation {
                                 shell.tr("邀请连接成功。", "Connected by invitation.")
                             } else if using_authorization {
@@ -797,17 +846,46 @@ impl Shell {
                             } else {
                                 shell.tr("节点已连接。", "Node connected.")
                             };
-                            if let Some(reconnect) = &shell.node_connection.reconnect {
-                                let Some(target) = reconnect.view.upgrade().filter(|target| {
+                            let mut connected = connected.to_owned();
+                            if let Some(reconnect) = &shell.node_connection.reconnect
+                                && !reconnect.view.upgrade().is_some_and(|target| {
                                     Workbench::from_window(window, cx).is_some_and(|workbench| {
-                                        workbench.read(cx).nodes().contains(target)
+                                        workbench.read(cx).nodes().contains(&target)
                                     })
-                                }) else {
-                                    shell.node_connection.notice =
-                                        Some(notice("节点已从工作台移除。"));
+                                })
+                            {
+                                if prior.is_none() && let Some(record) = saved {
+                                    resume::remove_key(record.key, cx);
+                                }
+                                shell.node_connection.notice = Some(shell.tr("节点已从工作台移除。", "Node removed from the workbench.").into());
+                                cx.notify();
+                                return;
+                            }
+                            let id = snapshot.node_id.clone();
+                            let stored = resume::remember(&address, id.as_deref(), prior.as_ref(), saved.clone(), cx);
+                            if let Ok(history) = stored {
+                                shell.node_connection.history = history;
+                            } else {
+                                if prior.is_some() {
+                                    shell.node_connection.notice = Some(shell.tr(
+                                        "连接记录已更改，请重新连接。", "Connection record changed. Please reconnect."
+                                    ).into());
                                     cx.notify();
                                     return;
-                                };
+                                }
+                                if let Some(record) = saved {
+                                    resume::remove_key(record.key, cx);
+                                }
+                                connected.push_str(shell.tr("未能保存最近连接。", " Could not save the recent connection."));
+                            }
+                            if vault_failed {
+                                connected.push_str(shell.tr(
+                                    "仅本次连接有效，请检查系统凭据存储。",
+                                    " Connected for this window only. Check the system credential store.",
+                                ));
+                            }
+                            if let Some(reconnect) = &shell.node_connection.reconnect {
+                                let Some(target) = reconnect.view.upgrade() else {return};
                                 if target.entity_id() == cx.entity_id() {
                                     shell.install_reconnected_node(snapshot, node, cx);
                                 } else {
@@ -823,14 +901,13 @@ impl Shell {
                                 );
                                 return;
                             }
-                            let id = snapshot.node_id.clone();
                             if shell.is_current_node(&address, id.as_deref()) {
                                 if (using_authorization || !shell.remote_online())
                                     && shell.node.as_ref().is_some_and(|node| !node.is_local())
                                 {
                                     shell.install_reconnected_node(snapshot, node, cx);
                                 }
-                                shell.finish_node_connection(None, notice(connected), window, cx);
+                                shell.finish_node_connection(None, notice(&connected), window, cx);
                                 return;
                             }
                             if let Some(target) =
@@ -846,7 +923,7 @@ impl Shell {
                                 }
                                 shell.finish_node_connection(
                                     Some(target),
-                                    notice(connected),
+                                    notice(&connected),
                                     window,
                                     cx,
                                 );
@@ -863,27 +940,13 @@ impl Shell {
                             });
                             crate::prepare_node_view(&target, window, cx, false);
                             workbench.update(cx, |workbench, cx| workbench.add(target.clone(), cx));
-                            let mut message = format!(
+                            let message = format!(
                                 "{connected} {}",
                                 shell.tr(
                                     "可从左侧项目列表打开会话。",
                                     "Open a conversation from the sidebar."
                                 )
                             );
-                            if !using_pinned_authorization {
-                                let mut history = read_history();
-                                history.remember_desktop(&address, id.as_deref());
-                                if !persist_native(&history) {
-                                    message = format!(
-                                        "{connected} {}",
-                                        shell.tr(
-                                            "未能保存最近连接。",
-                                            "Could not save the recent connection."
-                                        )
-                                    );
-                                }
-                                shell.node_connection.history = history;
-                            }
                             shell.finish_node_connection(
                                 Some(target),
                                 notice(&message),
@@ -913,6 +976,15 @@ impl Shell {
                             input.update(cx, |input, cx| input.focus(window, cx));
                             form.verification_code = Some(input);
                             form.notice = Some("请输入验证器上的有效验证码。".into());
+                        }
+                        Err(NodeOpenError::AuthorizationFailed | NodeOpenError::ResumeFailed) => {
+                            shell.node_connection.notice = Some(if using_authorization {
+                                shell.tr("授权失败，请获取新的二维码或邀请。", "Authorization failed. Get a new QR code or invitation.")
+                            } else {
+                                shell.tr("无法恢复登录。请检查节点是否在线，或使用新的二维码或邀请。", "Could not restore sign-in. Check the node, scan again or get a new invitation.")
+                            }.into());
+                            shell.search.clear();
+                            shell.search.buffer.replace(None, &address);
                         }
                         Err(NodeOpenError::Other(error)) => {
                             if using_authorization {
@@ -1002,6 +1074,11 @@ impl Shell {
             .authorization
             .as_ref()
             .is_some_and(|code| code.invitation.is_some());
+        let can_remember_code = credentials::SUPPORTED
+            && form
+                .authorization
+                .as_ref()
+                .is_some_and(|code| code.certificate_pin.is_some());
         let needs_install = !invitation && !self.node_client_ready() && !busy;
         div()
             .flex()
@@ -1022,6 +1099,8 @@ impl Shell {
                 body.child(self.text(
                     if invitation {
                         self.tr("确认接受设备邀请", "Confirm Device Invitation")
+                    } else if form.authorization.as_ref().is_some_and(|code| code.pairing) {
+                        self.tr("确认设备配对", "Confirm Device Pairing")
                     } else {
                         self.tr("确认一次性授权", "Confirm One-Time Authorization")
                     },
@@ -1104,7 +1183,10 @@ impl Shell {
                                             }),
                                     )
                                     .child(self.text(
-                                        self.tr("记住密码", "Remember password"),
+                                        self.tr(
+                                            "记住密码并在启动时重连",
+                                            "Remember password and reconnect at startup",
+                                        ),
                                         13.0,
                                         palette.text,
                                     ))
@@ -1194,11 +1276,36 @@ impl Shell {
                                 .h(Self::FORM_ACTION_HEIGHT),
                         )
                     })
+                    .when(can_remember_code && !needs_install && !busy, |actions| {
+                        actions.child(
+                            self.dialog_button(
+                                "node-once",
+                                self.tr("仅本次", "This Time Only"),
+                                true,
+                                false,
+                            )
+                            .h(Self::FORM_ACTION_HEIGHT)
+                            .tab_index(0)
+                            .on_click(cx.listener(
+                                |shell, _, window, cx| shell.submit_node_connection(window, cx),
+                            )),
+                        )
+                    })
                     .when(!needs_install && !busy, |actions| {
                         actions.child(
                             self.dialog_button(
                                 "submit-node-connection",
-                                if has_authorization {
+                                if can_remember_code {
+                                    if form.authorization.as_ref().is_some_and(|code| code.pairing)
+                                    {
+                                        self.tr(
+                                            "绑定并自动重连",
+                                            "Bind and Reconnect Automatically",
+                                        )
+                                    } else {
+                                        self.tr("授权并记住登录", "Authorize and Remember Sign-in")
+                                    }
+                                } else if has_authorization {
                                     self.tr("授权并打开", "Authorize and Open")
                                 } else {
                                     self.tr("连接", "Connect")
@@ -1209,7 +1316,12 @@ impl Shell {
                             .h(Self::FORM_ACTION_HEIGHT)
                             .tab_index(0)
                             .on_click(cx.listener(
-                                |shell, _, window, cx| shell.submit_node_connection(window, cx),
+                                move |shell, _, window, cx| {
+                                    if let Some(code) = &mut shell.node_connection.authorization {
+                                        code.remember = can_remember_code;
+                                    }
+                                    shell.submit_node_connection(window, cx);
+                                },
                             )),
                         )
                     }),

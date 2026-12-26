@@ -36,8 +36,17 @@ impl PartialEq for EntryNode {
     }
 }
 
+/// Non-secret reference only. Desktop stores the authorization in the OS vault.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopResume {
+    pub automatic: bool,
+    pub key: String,
+}
+
 #[derive(Clone, Default, PartialEq)]
 pub struct NodeHistory {
+    pub desktop_resume: std::collections::BTreeMap<String, DesktopResume>,
     pub recent: Vec<String>,
     pub selected: Option<String>,
     /// Canonical address to stable node identity, used only to collapse aliases.
@@ -51,7 +60,17 @@ impl NodeHistory {
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub fn restore_desktop(value: &Value) -> Self {
-        Self::restore_with_limit(value, usize::MAX)
+        let mut history = Self::restore_with_limit(value, usize::MAX);
+        for address in history.node_ids.keys() {
+            if let Ok(record) =
+                serde_json::from_value::<DesktopResume>(value["desktopResume"][address].clone())
+                && record.key.len() == 32
+                && record.key.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                history.desktop_resume.insert(address.clone(), record);
+            }
+        }
+        history
     }
 
     fn restore_with_limit(value: &Value, limit: usize) -> Self {
@@ -110,6 +129,8 @@ impl NodeHistory {
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub fn remember_desktop(&mut self, address: &str, node_id: Option<&str>) {
         self.select_with_limit(address, node_id, usize::MAX);
+        self.desktop_resume
+            .retain(|key, _| self.recent.contains(key) && key != address);
     }
 
     /// Remove a remote node and its known aliases. A reused address with a
@@ -130,6 +151,8 @@ impl NodeHistory {
             self.selected = None;
         }
         self.node_ids.retain(|key, _| self.recent.contains(key));
+        self.desktop_resume
+            .retain(|key, _| self.recent.contains(key));
         selected || count != self.recent.len()
     }
 
@@ -203,7 +226,11 @@ impl NodeHistory {
     }
 
     pub fn value(&self) -> Value {
-        json!({"version":1,"recent":self.recent,"selected":self.selected,"nodeIds":self.node_ids})
+        let mut value = json!({"version":1,"recent":self.recent,"selected":self.selected,"nodeIds":self.node_ids});
+        if !self.desktop_resume.is_empty() {
+            value["desktopResume"] = json!(self.desktop_resume);
+        }
+        value
     }
 }
 
@@ -1009,6 +1036,28 @@ mod tests {
         let restored = NodeHistory::restore(&history.value());
         assert_eq!(restored.selected, history.selected);
         assert_eq!(restored.recent, history.recent);
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    #[test]
+    fn desktop_resume_records_are_scoped_to_known_nodes_and_forget_aliases() {
+        let address = "https://node.test";
+        let mut history = NodeHistory::default();
+        history.remember_desktop(address, Some("node"));
+        assert!(history.desktop_resume.is_empty());
+        let mut data = history.value();
+        let record = json!({"automatic":true,"key":"a".repeat(32)});
+        data["desktopResume"] = json!({address:record,"https://unknown.test":record});
+        let mut restored = NodeHistory::restore_desktop(&data);
+        assert_eq!(restored.desktop_resume.len(), 1);
+        assert!(restored.desktop_resume[address].automatic);
+        restored.desktop_resume.get_mut(address).unwrap().automatic = false;
+        let mut paused = NodeHistory::restore_desktop(&restored.value());
+        assert!(!paused.desktop_resume[address].automatic);
+        assert!(paused.forget_desktop(Some(address), Some("node")));
+        assert!(paused.desktop_resume.is_empty());
+        restored.remember_desktop("https://new.test", Some("node"));
+        assert!(restored.desktop_resume.is_empty());
     }
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]

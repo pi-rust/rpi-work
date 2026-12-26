@@ -244,6 +244,16 @@ fn parse_node_code(raw: &str, now: u64) -> Result<NodeCode, String> {
                     expires_at: Some(expires_at),
                     certificate_pin,
                     invitation: None,
+                    pairing: matches!(version, Some(4 | 5)) && value["allowRelay"] == true,
+                    bridge: if version == Some(5) {
+                        let bridge = serde_json::from_value(value["bridge"].clone())
+                            .map_err(|_| "无效的跨网配对二维码。")?;
+                        work_host::node_client::validate_invitation_bridge(&bridge)?;
+                        Some(bridge)
+                    } else {
+                        None
+                    },
+                    remember: false,
                 },
             ))
         }
@@ -311,6 +321,9 @@ fn parse_invitation(payload: &str, now: u64) -> Result<(String, NodeAuthorizatio
             expires_at,
             certificate_pin: Some(certificate_pin),
             invitation: Some(bridge),
+            pairing: true,
+            bridge: None,
+            remember: false,
         },
     ))
 }
@@ -1242,6 +1255,7 @@ mod tests {
             );
             assert_eq!(code.node_id, "node-a");
             assert_eq!(code.expires_at, Some(120));
+            assert!(!code.pairing && !code.remember);
             assert!(parse_node_code(raw, 120).is_err());
         }
         let mut remote = grant("node-a", 120);
@@ -1254,7 +1268,7 @@ mod tests {
         assert!(binding.get("easyTier").is_none());
         assert!(matches!(
             parse_node_code(&bound, 60),
-            Ok(NodeCode::Authorization(..))
+            Ok(NodeCode::Authorization(_, code)) if code.pairing && !code.remember
         ));
         let node_id = "e".repeat(64);
         let mut paired = grant(&node_id, 120);
@@ -1273,7 +1287,7 @@ mod tests {
         assert_eq!(fields["bridge"]["channel"], "d".repeat(64));
         assert!(matches!(
             parse_node_code(&v5, 60),
-            Ok(NodeCode::Authorization(..))
+            Ok(NodeCode::Authorization(_, code)) if code.pairing && code.bridge.is_some() && !code.remember
         ));
         assert!((Qr::encode(&v5).unwrap().0.size() as u32 + 8) * 2 <= super::LOGIN_QR_SIDE);
         check_scannable(&v5, &[super::LOGIN_QR_SIDE, super::LOGIN_QR_SIDE * 2]);
