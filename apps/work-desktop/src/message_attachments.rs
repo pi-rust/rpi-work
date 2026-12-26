@@ -866,6 +866,16 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let id = self.show_attachment(label, OpenAttachment::Loading, window, cx);
+        self.load_preview_raster(id, load, is_current, cx);
+    }
+
+    fn load_preview_raster(
+        &mut self,
+        id: u64,
+        load: impl FnOnce() -> Option<Arc<RenderImage>> + Send + 'static,
+        is_current: impl FnOnce(&Self) -> bool + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let decode = cx.background_spawn(async move { load() });
         cx.spawn(async move |this, cx| {
             let image = decode.await;
@@ -1799,6 +1809,97 @@ pub(super) fn live_tool_has_images(output: &str) -> bool {
     live_image_result(output).is_some()
 }
 
+// Resolve a tool card by call ID, or a missing checkout image by its full
+// path. Never turn a model-supplied absolute path into a local filesystem read.
+fn read_image_snapshot(
+    rows: &[super::Row],
+    history: &Arc<Vec<Value>>,
+    path: &str,
+    call: Option<&str>,
+) -> Option<Block> {
+    let path = path.strip_prefix('@').unwrap_or(path);
+    let block = rows
+        .iter()
+        .flat_map(|row| match row {
+            super::Row::Activity { items, .. } => items.as_slice(),
+            _ => &[],
+        })
+        .rev()
+        .find_map(|item| {
+            let super::ActivityItem::Tool { block, .. } = item else {
+                return None;
+            };
+            if call.is_some_and(|id| id != block.id)
+                || !super::tool_result::show_read_preview(block)
+            {
+                return None;
+            }
+            let file = super::tool_files::FileLocation::from_call(
+                &block.name,
+                &block.display_arguments(history),
+            )?;
+            (file.path.strip_prefix('@').unwrap_or(&file.path) == path).then_some(block)
+        })?;
+    // A newer read without pixels must not silently show an older version.
+    if block.result_message.is_some() {
+        Block::history(history, &block.attachments).find(|source| {
+            source.value().and_then(block_kind) == Some(Kind::Image) && source.encoded().is_some()
+        })
+    } else {
+        live_tool_images(&block.output)?
+            .blocks
+            .into_iter()
+            .find(|image| image["data"].is_string())
+            .map(|image| Block::Inline(Arc::new(image)))
+    }
+}
+
+impl Block {
+    fn snapshot_raster(&self) -> Option<Arc<RenderImage>> {
+        encoded_raster(self.encoded()?, block_mime(self.value()?))
+    }
+}
+
+impl Shell {
+    fn read_image_snapshot(&self, path: &str, call: Option<&str>) -> Option<Block> {
+        if self.session.is_none() || self.transcript.session != self.session {
+            return None;
+        }
+        let transcript = &self.transcript;
+        if let Some(page) = &transcript.user_history.context {
+            read_image_snapshot(&page.rows, &page.messages, path, call)
+        } else {
+            read_image_snapshot(&transcript.rows, &transcript.history, path, call)
+        }
+    }
+
+    fn read_snapshot_label(&self, path: &str) -> String {
+        format!("{} · {path}", self.tr("读取快照", "Read Snapshot"))
+    }
+
+    pub(super) fn preview_read_image(
+        &mut self,
+        path: &str,
+        call: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = self.read_snapshot_label(path);
+        let Some(snapshot) = self.read_image_snapshot(path, Some(call)) else {
+            self.show_attachment(label, OpenAttachment::Failed, window, cx);
+            return;
+        };
+        let session = self.session;
+        self.preview_raster_image(
+            label,
+            move || snapshot.snapshot_raster(),
+            move |shell| shell.session == session,
+            window,
+            cx,
+        );
+    }
+}
+
 fn block_display(value: &Value) -> (Option<String>, Kind) {
     let project_file = project_file_block(value);
     let filename = project_file
@@ -2008,6 +2109,43 @@ mod tests {
         conversation::transcript_view::{self, Part},
         transcript::TranscriptOrder,
     };
+
+    #[test]
+    fn read_images_match_the_call_or_latest_exact_path_in_the_loaded_rows() {
+        use work_core::{MessageBlock, ToolStatus};
+        let path = "/outside/report.png";
+        let read = |id: &str, path: &str, data: &str| MessageBlock::ToolCall {
+            id: id.into(),
+            name: "functions.read".into(),
+            arguments: json!({"path":path}).to_string(),
+            output: json!({"content":[{"type":"image","mediaType":"image/png","data":data}]})
+                .to_string(),
+            status: ToolStatus::Completed,
+        };
+        let blocks = [
+            read("a", path, "first"),
+            read("b", path, "second"),
+            read("c", "/other/report.png", "other"),
+        ];
+        let rows = crate::shell::present_rows(
+            &mut Default::default(),
+            "test",
+            &[],
+            &blocks,
+            None,
+            Default::default(),
+            &[],
+        );
+        let history = Arc::default();
+        let find = |path, id| read_image_snapshot(&rows, &history, path, id);
+        assert_eq!(find(path, Some("a")).unwrap().encoded(), Some("first"));
+        assert_eq!(find(path, None).unwrap().encoded(), Some("second"));
+        assert!(find(path, Some("c")).is_none());
+        assert!(find("report.png", None).is_none());
+        assert!(find("/missing/report.png", None).is_none());
+        assert!(read_image_snapshot(&[], &history, path, None).is_none());
+        assert!(find(path, None).unwrap().snapshot_raster().is_none());
+    }
 
     #[test]
     fn tool_images_keep_encoded_data_out_of_the_visible_output() {

@@ -206,7 +206,14 @@ impl Shell {
         let compact_file = read_tool || edit_tool;
         let captured_text = read_tool.then(|| result.captured_text(block)).flatten();
         let preview_button = file.and_then(|file| {
-            if let Some(text) = captured_text {
+            if result.image_result && tool_result::show_read_preview(block) {
+                self.tool_file_button(
+                    "tool-read-image",
+                    file,
+                    FileButton::ReadImage(&block.id),
+                    cx,
+                )
+            } else if let Some(text) = captured_text {
                 self.tool_file_button(
                     "tool-read-snapshot",
                     file,

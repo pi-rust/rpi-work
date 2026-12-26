@@ -141,7 +141,7 @@ impl Shell {
         }
         let request = node.read_checkout(project.into(), file.path.clone());
         let label = format!("{} · {}", self.tr("只读", "Read only"), file.target());
-        self.preview_source_request(node, request, label, file.line, window, cx);
+        self.preview_source_request(node, request, label, Some(file.clone()), window, cx);
     }
 
     fn preview_source_request(
@@ -149,10 +149,11 @@ impl Shell {
         node: crate::data::Node,
         request: tokio::task::JoinHandle<Result<Contents, work_client::ClientError>>,
         label: String,
-        line: Option<u32>,
+        checkout: Option<FileReference>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let line = checkout.as_ref().and_then(|file| file.line);
         let revision = self.show_attachment(label, OpenAttachment::Loading, window, cx);
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
@@ -176,13 +177,38 @@ impl Shell {
                 _ => OpenAttachment::Failed,
             };
             let _ = this.update(cx, |shell, cx| {
-                if shell
+                if !shell
                     .node
                     .as_ref()
                     .is_some_and(|n| n.same_connection(&node))
+                    || shell.attachment_panel.revision != revision
+                    || shell.attachment_panel.current.is_none()
                 {
-                    shell.finish_attachment(revision, content, cx);
+                    return;
                 }
+                if matches!(content, OpenAttachment::Failed)
+                    && let Some(file) = checkout
+                    && super::is_raster_filename(&file.path)
+                    && let Some(snapshot) = shell.read_image_snapshot(&file.path, None)
+                {
+                    let label = shell.read_snapshot_label(&file.path);
+                    if let Some(item) = &mut shell.attachment_panel.current {
+                        item.label = label;
+                    }
+                    shell.load_preview_raster(
+                        revision,
+                        move || snapshot.snapshot_raster(),
+                        move |shell| {
+                            shell
+                                .node
+                                .as_ref()
+                                .is_some_and(|n| n.same_connection(&node))
+                        },
+                        cx,
+                    );
+                    return;
+                }
+                shell.finish_attachment(revision, content, cx);
             });
         })
         .detach();
@@ -667,6 +693,61 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn clicking_read_image_opens_the_captured_png_without_disk_access(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use serde_json::json;
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(403, 510, image::Rgb([42, 117, 212]))
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let path = "/outside-project/nonexistent-run/static-small.png";
+        let mut snapshot = crate::data::Snapshot::fixture().column_catalog();
+        snapshot.history = Arc::new(vec![
+            json!({"role":"user","entryId":"u","content":"read"}),
+            json!({"role":"assistant","entryId":"a","content":[{"type":"toolCall","id":"image-read","name":"read","arguments":{"path":path}}]}),
+            json!({"role":"toolResult","entryId":"r","toolCallId":"image-read","toolName":"read","isError":false,"content":[{"type":"text","text":"PNG"},{"type":"image","mimeType":"image/png","data":STANDARD.encode(bytes.into_inner())}]}),
+        ]);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut shell = Shell::new(snapshot, None, window.appearance(), cx);
+                shell.preferences.minimal_activity = false;
+                shell
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+        cx.run_until_parked();
+        let button = cx
+            .debug_bounds("tool-read-image")
+            .expect("read result image link");
+        cx.simulate_click(button.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let view = crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            let shell = view.read(cx);
+            assert_eq!(shell.files.tab, Tab::Attachment);
+            let item = shell.attachment_panel.current.as_ref().unwrap();
+            assert_eq!(item.label, shell.read_snapshot_label(path));
+            let OpenAttachment::Preview(PreviewContent::Image(image)) = &item.content else {
+                panic!("expected captured image")
+            };
+            let size = image.size(0);
+            assert_eq!((size.width.0, size.height.0), (403, 510));
+        });
+    }
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]

@@ -59,6 +59,7 @@ pub(super) enum FileButton<'a> {
     ProjectFilename,
     ProjectIcon,
     ReadSnapshot(&'a str),
+    ReadImage(&'a str),
     EditDiff(&'a Arc<ToolDiff>),
 }
 
@@ -153,7 +154,9 @@ impl Shell {
             });
         let location_label = location.label();
         let kind = match action {
-            FileButton::ReadSnapshot(_) => self.tr("查看读取快照", "View Read Snapshot"),
+            FileButton::ReadSnapshot(_) | FileButton::ReadImage(_) => {
+                self.tr("查看读取快照", "View Read Snapshot")
+            }
             FileButton::EditDiff(_) => self.tr("查看编辑差异", "View Edit Diff"),
             _ => self.tr("打开项目当前文件", "Open Current Project File"),
         };
@@ -195,6 +198,19 @@ impl Shell {
         );
         let wrapper = div().flex().min_w_0();
         Some(match action {
+            FileButton::ReadImage(call) => {
+                let call = call.to_owned();
+                let path = location.path.clone();
+                wrapper.child(PreviewLink {
+                    button: button.debug_selector(|| "tool-read-image".into()),
+                    keyboard,
+                    open: move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                        if shell.session == session {
+                            shell.preview_read_image(&path, &call, window, cx);
+                        }
+                    },
+                })
+            }
             FileButton::ReadSnapshot(text) => {
                 let text = text.to_owned();
                 wrapper.child(PreviewLink {
