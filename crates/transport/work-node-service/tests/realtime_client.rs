@@ -143,6 +143,40 @@ async fn client(fixture: &Fixture) -> WorkClient {
 }
 
 #[tokio::test]
+async fn preconnected_session_subscribes_from_the_snapshot_and_receives_the_next_turn() {
+    let f = Fixture::new().await;
+    let remote = client(&f).await;
+    let client = work_client::WorkspaceClient::Remote(remote.clone());
+    let id = &f.sessions[0];
+    let (opened, ()) =
+        tokio::try_join!(client.open_session(id), remote.prepare_realtime()).unwrap();
+    assert_eq!(opened.session_id, *id);
+    let access = client.session_access(id).await.unwrap();
+    let mut stream = client
+        .subscribe_open_session(id.clone(), &access)
+        .await
+        .unwrap();
+    assert!(stream.subscription_access().supports_command("prompt"));
+    let cursor = stream.projection().cursor.unwrap_or_default();
+    assert!(client.prompt(id, "after preconnect").await.unwrap().success);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let event = stream.next().await.unwrap().unwrap();
+            if let Some(seq) = event.wire.seq {
+                assert!(seq > cursor);
+            }
+            if event.wire.event_type == "agent_settled" {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    drop(stream);
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn session_catalog_tracks_user_sends_independently_of_replies() {
     let f = Fixture::new().await;
     let remote = client(&f).await;

@@ -17,6 +17,17 @@ use crate::{
     icons::icon,
 };
 
+const SYNC_SPINNER_PERIOD: Duration = Duration::from_millis(800);
+const CONNECTION_NOTICE: Duration = Duration::from_secs(4);
+
+#[derive(Clone, Copy, Default)]
+enum ConnectionStep {
+    #[default]
+    Connecting,
+    Authorizing,
+    Syncing,
+}
+
 struct FilledCredential {
     node_id: String,
     revision: u64,
@@ -52,6 +63,7 @@ pub(super) struct Form {
     authorization: Option<NodeAuthorization>,
     pending: Option<Task<()>>,
     scanning: bool,
+    step: ConnectionStep,
     notice: Option<String>,
     pub(super) history: NodeHistory,
 }
@@ -76,6 +88,7 @@ impl Form {
             authorization: None,
             pending: None,
             scanning: false,
+            step: ConnectionStep::Connecting,
             notice: None,
             history: read_history(),
         }
@@ -458,6 +471,7 @@ impl Shell {
         self.node_connection.authorization = None;
         self.node_connection.pending = None;
         self.node_connection.scanning = false;
+        self.node_connection.step = ConnectionStep::Connecting;
         self.node_connection.notice = None;
     }
 
@@ -620,7 +634,13 @@ impl Shell {
             && self.is_current_node(&address, expected.as_deref())
             && (self.remote_online() || self.node.as_ref().is_some_and(Node::is_local))
         {
-            self.finish_node_connection(None, "此节点已连接。".into(), window, cx);
+            self.finish_node_connection(
+                None,
+                self.tr("此节点已连接。", "Already connected to this node.")
+                    .into(),
+                window,
+                cx,
+            );
             return;
         }
         let form = &mut self.node_connection;
@@ -692,6 +712,12 @@ impl Shell {
             .reconnect
             .as_ref()
             .and_then(|target| target.certificate_pin.clone());
+        self.node_connection.step = if using_authorization {
+            ConnectionStep::Authorizing
+        } else {
+            ConnectionStep::Connecting
+        };
+        let (syncing, progress) = tokio::sync::oneshot::channel();
         let executor = cx.background_executor().clone();
         let connect = executor.spawn(async move {
             let mut credential = credential;
@@ -710,10 +736,19 @@ impl Shell {
                 verification_code,
                 authorization,
                 pin,
+                syncing,
             );
             (result, credential, saved_identity)
         });
         self.node_connection.pending = Some(cx.spawn_in(window, async move |this, cx| {
+            // The sender is also dropped on any early error or authentication challenge.
+            let synced_auth = progress.await.is_ok();
+            if synced_auth {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.node_connection.step = ConnectionStep::Syncing;
+                    cx.notify();
+                });
+            }
             let (result, credential, saved_identity) = connect.await;
             let authenticating = credential.is_some();
             let from_saved = saved_identity.is_some();
@@ -755,6 +790,13 @@ impl Shell {
                     }
                     match result {
                         Ok(Some((snapshot, node))) => {
+                            let connected = if invitation {
+                                shell.tr("邀请连接成功。", "Connected by invitation.")
+                            } else if using_authorization {
+                                shell.tr("扫码连接成功。", "Connected by QR code.")
+                            } else {
+                                shell.tr("节点已连接。", "Node connected.")
+                            };
                             if let Some(reconnect) = &shell.node_connection.reconnect {
                                 let Some(target) = reconnect.view.upgrade().filter(|target| {
                                     Workbench::from_window(window, cx).is_some_and(|workbench| {
@@ -775,7 +817,7 @@ impl Shell {
                                 }
                                 shell.finish_node_connection(
                                     None,
-                                    notice("节点已重新连接。"),
+                                    notice(shell.tr("节点已重新连接。", "Node reconnected.")),
                                     window,
                                     cx,
                                 );
@@ -788,12 +830,7 @@ impl Shell {
                                 {
                                     shell.install_reconnected_node(snapshot, node, cx);
                                 }
-                                shell.finish_node_connection(
-                                    None,
-                                    notice("此节点已连接。"),
-                                    window,
-                                    cx,
-                                );
+                                shell.finish_node_connection(None, notice(connected), window, cx);
                                 return;
                             }
                             if let Some(target) =
@@ -809,7 +846,7 @@ impl Shell {
                                 }
                                 shell.finish_node_connection(
                                     Some(target),
-                                    notice("此节点已连接。"),
+                                    notice(connected),
                                     window,
                                     cx,
                                 );
@@ -826,16 +863,33 @@ impl Shell {
                             });
                             crate::prepare_node_view(&target, window, cx, false);
                             workbench.update(cx, |workbench, cx| workbench.add(target.clone(), cx));
-                            let mut message = "节点已连接，可在左侧项目列表中打开。";
+                            let mut message = format!(
+                                "{connected} {}",
+                                shell.tr(
+                                    "可从左侧项目列表打开会话。",
+                                    "Open a conversation from the sidebar."
+                                )
+                            );
                             if !using_pinned_authorization {
                                 let mut history = read_history();
                                 history.remember_desktop(&address, id.as_deref());
                                 if !persist_native(&history) {
-                                    message = "节点已连接，最近连接保存失败。";
+                                    message = format!(
+                                        "{connected} {}",
+                                        shell.tr(
+                                            "未能保存最近连接。",
+                                            "Could not save the recent connection."
+                                        )
+                                    );
                                 }
                                 shell.node_connection.history = history;
                             }
-                            shell.finish_node_connection(Some(target), notice(message), window, cx);
+                            shell.finish_node_connection(
+                                Some(target),
+                                notice(&message),
+                                window,
+                                cx,
+                            );
                         }
                         Ok(None) => {
                             shell.node_connection.credential_required = true;
@@ -866,7 +920,16 @@ impl Shell {
                                 shell.search.clear();
                                 shell.search.buffer.replace(None, &address);
                             }
-                            if authenticating {
+                            if synced_auth {
+                                shell.node_connection.notice = Some(format!(
+                                    "{} {error}",
+                                    shell.tr(
+                                        "已通过认证，未能完成节点同步。",
+                                        "Authenticated, but node sync failed."
+                                    )
+                                ));
+                                shell.search.focus.focus(window);
+                            } else if authenticating {
                                 shell.node_connection.credential_required = true;
                                 shell.node_connection.remember_credential |= from_saved;
                                 shell.node_connection.notice = Some(if from_saved {
@@ -920,13 +983,12 @@ impl Shell {
             .as_ref()
             .is_some_and(|dialog| dialog.add_project);
         self.cancel_node_connection(window, cx);
+        self.show_workbench_notice(message.clone(), CONNECTION_NOTICE, cx);
         if add_project {
             self.select_project_node(target.as_ref().map(Entity::downgrade), window, cx);
         } else if self.settings.open {
             self.node_connection.notice = Some(message);
             self.resume_node_settings(target, window, cx);
-        } else {
-            self.show_workbench_notice(message, Duration::from_secs(4), cx);
         }
         cx.notify();
     }
@@ -1059,9 +1121,32 @@ impl Shell {
                 } else if form.forgetting_credential {
                     self.tr("正在清除已记住的密码…", "Removing the saved password…")
                 } else {
-                    self.tr("正在连接…", "Connecting…")
+                    match form.step {
+                        ConnectionStep::Connecting => {
+                            self.tr("正在连接远程节点…", "Connecting to the remote node…")
+                        }
+                        ConnectionStep::Authorizing => self.tr(
+                            "正在核对节点身份和授权…",
+                            "Verifying node identity and authorization…",
+                        ),
+                        ConnectionStep::Syncing => self.tr(
+                            "已通过认证，正在同步项目和会话列表…",
+                            "Authenticated. Syncing projects and conversations…",
+                        ),
+                    }
                 };
-                body.child(self.text(status, 13.0, palette.muted))
+                body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(self.status_spinner(
+                            "node-sync-spinner",
+                            SYNC_SPINNER_PERIOD,
+                            icon("spinner", 14., palette.info),
+                        ))
+                        .child(self.text(status, 13.0, palette.muted)),
+                )
             })
             .when_some(form.notice.as_ref(), |body, notice| {
                 body.child(self.text(notice.clone(), 13.0, palette.danger))

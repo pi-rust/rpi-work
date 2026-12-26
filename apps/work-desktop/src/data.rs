@@ -683,8 +683,11 @@ impl Node {
         verification_code: Option<String>,
         authorization: Option<NodeAuthorization>,
         certificate_pin: Option<String>,
+        syncing: oneshot::Sender<()>,
     ) -> Result<Option<(Snapshot, Self)>, NodeOpenError> {
-        use work_viewmodel::connection::{ConnectionOutcome, open_with_code, with_timeout};
+        use work_viewmodel::connection::{
+            ConnectionOutcome, open_with_progress, sync_read, with_timeout,
+        };
 
         let runtime = Self::runtime()?;
         let pin = authorization
@@ -707,32 +710,47 @@ impl Node {
             .map(|code| code.node_id.clone())
             .or(expected);
         let opened = runtime.block_on(async {
-            if let Some(code) = authorization.filter(|_| !using_invitation) {
+            let confirmed_qr = if let Some(code) = authorization.filter(|_| !using_invitation) {
                 if code.expired() {
                     return Err("授权已过期，请重新扫码。".into());
                 }
                 let authorized = with_timeout(async {
-                    if client.qr_authorization_node().await?.as_deref() != Some(&code.node_id)
+                    if sync_read(|| client.qr_authorization_node())
+                        .await?
+                        .as_deref()
+                        != Some(&code.node_id)
                         || code.expired()
                     {
-                        return Ok(false);
+                        return Ok(None);
                     }
-                    client
-                        .redeem_qr_authorization(&code.ticket)
-                        .await
-                        .map(|auth| auth.authenticated)
+                    client.redeem_qr_authorization(&code.ticket).await.map(Some)
                 })
                 .await;
-                if !matches!(authorized, Ok(Ok(true))) {
+                let Ok(Ok(Some(auth))) = authorized else {
                     return Err("授权失败，请生成新的二维码后重试。".into());
+                };
+                Some(auth)
+            } else {
+                if !using_invitation && let Some(expected) = expected.as_deref() {
+                    let observed = with_timeout(sync_read(|| client.node_identity()))
+                        .await?
+                        .ok();
+                    if observed.as_deref() != Some(expected) {
+                        return Err("发现的节点身份已变化，请刷新附近节点。".into());
+                    }
                 }
-            } else if !using_invitation && let Some(expected) = expected.as_deref() {
-                let observed = with_timeout(client.node_identity()).await?.ok();
-                if observed.as_deref() != Some(expected) {
-                    return Err("发现的节点身份已变化，请刷新附近节点。".into());
-                }
-            }
-            open_with_code(client.clone(), credential, verification_code).await
+                None
+            };
+            open_with_progress(
+                client.clone(),
+                credential,
+                verification_code,
+                confirmed_qr,
+                || {
+                    let _ = syncing.send(());
+                },
+            )
+            .await
         })?;
         match opened {
             ConnectionOutcome::PasswordRequired(_) if using_authorization => Err(
@@ -1680,6 +1698,7 @@ impl Node {
     pub fn watch(
         &self,
         id: String,
+        progress: Option<watch::Sender<SessionSync>>,
     ) -> (
         mpsc::Receiver<Result<SessionFrame, ClientError>>,
         AbortHandle,
@@ -1687,7 +1706,7 @@ impl Node {
         let client = self.client.clone();
         let (output, rx) = mpsc::channel(4);
         let task = self.runtime.spawn(async move {
-            if let Err(error) = watch_session(&client, &id, &output).await {
+            if let Err(error) = watch_session(&client, &id, &output, progress).await {
                 let _ = output.send(Err(error)).await;
             }
         });
@@ -2613,19 +2632,66 @@ impl SessionFrame {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SessionSync {
+    #[default]
+    Opening,
+    Access,
+    Messages,
+    Retrying,
+}
+
+async fn connect_remote_session(
+    client: &WorkspaceClient,
+    id: &str,
+    progress: Option<&watch::Sender<SessionSync>>,
+) -> Result<SessionConnection, ClientError> {
+    use work_viewmodel::{config_requests::bounded, connection::sync_read};
+    let WorkspaceClient::Remote(remote) = client else {
+        unreachable!()
+    };
+    let report = |step| {
+        if let Some(tx) = progress {
+            tx.send_replace(step);
+        }
+    };
+    // Start the WebSocket handshake while the node opens the selected host.
+    // No subscription is sent until the snapshot provides its replay cursor.
+    let open = async {
+        // Opening can involve a cold host start. Keep the node's own deadline.
+        client.open_session(id).await?;
+        report(SessionSync::Access);
+        bounded("读取会话能力", sync_read(|| client.session_access(id))).await
+    };
+    let (access, ()) = tokio::try_join!(open, sync_read(|| remote.prepare_realtime()))?;
+    report(SessionSync::Messages);
+    let mut first = true;
+    bounded(
+        "同步远程会话",
+        sync_read(|| {
+            if !first {
+                report(SessionSync::Retrying);
+            }
+            first = false;
+            client.subscribe_open_session(id.to_owned(), &access)
+        }),
+    )
+    .await
+}
+
 async fn watch_session(
     client: &WorkspaceClient,
     id: &str,
     output: &mpsc::Sender<Result<SessionFrame, ClientError>>,
+    progress: Option<watch::Sender<SessionSync>>,
 ) -> Result<(), ClientError> {
     use work_viewmodel::config_requests::bounded;
     let mut connection = if client.is_local() {
-        // Explicit open precedes capability reads for an agent released to the CLI.
         client.connect_session(id).await?
     } else {
-        let access = bounded("读取会话能力", client.session_access(id)).await?;
-        client.connect_session_with_access(id, &access).await?
+        connect_remote_session(client, id, progress.as_ref()).await?
     };
+    drop(progress);
     let initial_access = connection.subscription_access().clone();
     let mut access = AccessObservation {
         current: Some(initial_access),

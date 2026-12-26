@@ -134,9 +134,11 @@ impl Shell {
         }
 
         let draft = self.drafts.edit(DraftKey::Session(index));
-        if let Some((after, through)) =
-            draft.observe(&frame.event, &frame.projection, frame.settlement.as_deref())
-        {
+        let replay = draft.observe(&frame.event, &frame.projection, frame.settlement.as_deref());
+        if draft.request_kind().is_none() {
+            self.queue.clear_remote_prompt(index);
+        }
+        if let Some((after, through)) = replay {
             self.verify_settlement(index, frame.session_id.clone(), after, through, cx);
         }
     }
@@ -162,7 +164,11 @@ impl Shell {
                             && let Some(draft) = shell.drafts.get_mut(&DraftKey::Session(index))
                         {
                             draft.confirm_settlement(Some(after));
+                            if draft.request_kind().is_none() {
+                                shell.queue.clear_remote_prompt(index);
+                            }
                             if shell.session == Some(index) {
+                                shell.repaint_transcript(cx);
                                 shell.send_deferred_prompt(cx);
                             }
                             cx.notify();

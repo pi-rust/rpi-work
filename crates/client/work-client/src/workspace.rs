@@ -1414,7 +1414,7 @@ impl WorkspaceClient {
         let session_id = session_id.into();
         self.open_session(&session_id).await?;
         let access = self.session_access(&session_id).await?;
-        self.connection_from_access(session_id, &access).await
+        self.subscribe_open_session(session_id, &access).await
     }
 
     /// Reuse the access observed for this exact session during the current open.
@@ -1428,10 +1428,13 @@ impl WorkspaceClient {
     ) -> Result<SessionConnection, ClientError> {
         let session_id = session_id.into();
         self.open_session(&session_id).await?;
-        self.connection_from_access(session_id, access).await
+        self.subscribe_open_session(session_id, access).await
     }
 
-    async fn connection_from_access(
+    /// Read and subscribe to an explicitly opened session. Access must come
+    /// from this session on this connection. Repeating this read never replays
+    /// the open command or any user submission.
+    pub async fn subscribe_open_session(
         &self,
         session_id: String,
         access: &crate::SessionAccess,

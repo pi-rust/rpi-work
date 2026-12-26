@@ -167,8 +167,17 @@ impl Shell {
                 })
                 .map(|row| {
                     if index >= rows.len() {
+                        let sending = self.queue.is_remote_prompt(key)
+                            && self
+                                .drafts
+                                .get(&self.draft_key())
+                                .is_some_and(|draft| draft.pending().submitting);
                         row.child(self.text(
-                            self.tr("已发送 · 等待处理", "Sent · Awaiting processing"),
+                            if sending {
+                                self.tr("发送中…", "Sending…")
+                            } else {
+                                self.tr("已发送 · 等待处理", "Sent · Awaiting processing")
+                            },
                             11.0,
                             palette.muted,
                         ))

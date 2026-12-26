@@ -484,7 +484,7 @@ impl Shell {
                     .error()
                     .filter(|e| !matches!(e, CreationError::Agent { .. }))
                     .map(CreationError::message),
-                false => self.config_notice(),
+                false => self.remote_sync_status().or_else(|| self.config_notice()),
             });
         let status = if checking {
             Some(self.tr("正在核对发送回执…", "Verifying delivery…"))

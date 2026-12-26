@@ -154,6 +154,15 @@ impl Hub {
 
 pub(crate) struct AuthChange<'a>(&'a WorkClient);
 impl WorkClient {
+    /// Negotiate the shared authenticated connection without subscribing to a
+    /// session. A later subscription still uses the authoritative snapshot cursor.
+    ///
+    /// # Errors
+    /// Returns the same authentication and transport errors as a first subscription.
+    pub async fn prepare_realtime(&self) -> Result<(), ClientError> {
+        self.realtime.get(self).await.map(drop)
+    }
+
     pub(crate) fn realtime_auth_change(&self) -> AuthChange<'_> {
         self.realtime.auth_changes.fetch_add(1, Ordering::AcqRel);
         self.fence_realtime();

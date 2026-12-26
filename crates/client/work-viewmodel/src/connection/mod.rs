@@ -458,6 +458,19 @@ pub async fn open_with_code(
     password: Option<String>,
     verification_code: Option<String>,
 ) -> Result<ConnectionOutcome, String> {
+    open_with_progress(client, password, verification_code, None, || {}).await
+}
+
+/// Notify the renderer after authentication, before fetching the workspace.
+/// `confirmed_qr` must be the cookie-authenticated result of redeeming a QR
+/// code with this client. The server still authorizes every workspace read.
+pub async fn open_with_progress(
+    client: WorkspaceClient,
+    password: Option<String>,
+    verification_code: Option<String>,
+    confirmed_qr: Option<AuthState>,
+    syncing: impl FnOnce(),
+) -> Result<ConnectionOutcome, String> {
     with_timeout(async move {
         let descriptor = client.descriptor();
         if !descriptor.supports("sessions") || !descriptor.supports("prompt") {
@@ -466,7 +479,12 @@ pub async fn open_with_code(
                 descriptor.identity.protocol
             ));
         }
-        let auth = if client.is_local() {
+        let auth = if let Some(auth) = confirmed_qr {
+            if !auth.authenticated {
+                return Ok(ConnectionOutcome::PasswordRequired(auth));
+            }
+            auth
+        } else if client.is_local() {
             AuthState {
                 required: false,
                 authenticated: true,
@@ -483,43 +501,66 @@ pub async fn open_with_code(
                 Err(error) => return Err(format!("登录失败：{error}")),
             }
         } else {
-            let health = client.health().await.map_err(|_| {
+            let health = sync_read(|| client.health()).await.map_err(|_| {
                 "连接失败：请检查电脑节点是否启动、节点地址、网络与允许来源。".to_owned()
             })?;
             if !health.ok {
                 return Err("节点未就绪，请稍后重试。".into());
             }
-            client
-                .auth()
+            sync_read(|| client.auth())
                 .await
                 .map_err(|error| format!("认证状态读取失败：{error}"))?
         };
         if auth.required && !auth.authenticated {
             return Ok(ConnectionOutcome::PasswordRequired(auth));
         }
-        // All three resources must be available before reporting a usable node.
-        let capabilities = client
-            .capabilities()
-            .await
-            .map_err(|error| format!("协议读取失败：{error}"))?;
-        if capabilities.protocol.trim().is_empty() {
-            return Err("节点能力响应缺少协议版本，未启用会话功能。".into());
-        }
-        let sessions = client
-            .sessions()
-            .await
-            .map_err(|error| format!("会话加载失败：{error}"))?;
-        let projects = client
-            .projects()
-            .await
-            .map_err(|error| format!("项目加载失败：{error}"))?;
-        // Identity is a best-effort alias key. Older nodes may not expose it;
-        // that must not make an otherwise usable connection fail.
-        let identity = if client.is_local() {
-            None
-        } else {
-            client.node_identity_with_name().await.ok()
+        syncing();
+        let capabilities = async {
+            let caps = sync_read(|| client.capabilities())
+                .await
+                .map_err(|error| format!("协议读取失败：{error}"))?;
+            if caps.protocol.trim().is_empty() {
+                return Err("节点能力响应缺少协议版本，未启用会话功能。".to_owned());
+            }
+            Ok(caps)
         };
+        let sessions = async {
+            sync_read(|| client.sessions())
+                .await
+                .map_err(|error| format!("会话加载失败：{error}"))
+        };
+        let projects = async {
+            sync_read(|| client.projects())
+                .await
+                .map_err(|error| format!("项目加载失败：{error}"))
+        };
+        // Identity remains optional for legacy nodes. The QR caller independently
+        // requires a match before publishing an authenticated workspace.
+        let identity = async {
+            Ok::<_, String>(if client.is_local() {
+                None
+            } else {
+                sync_read(|| client.node_identity_with_name()).await.ok()
+            })
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let (capabilities, sessions, projects, identity) = if client.is_local() {
+            (
+                capabilities.await?,
+                sessions.await?,
+                projects.await?,
+                identity.await?,
+            )
+        } else {
+            tokio::try_join!(capabilities, sessions, projects, identity)?
+        };
+        #[cfg(target_arch = "wasm32")]
+        let (capabilities, sessions, projects, identity) = (
+            capabilities.await?,
+            sessions.await?,
+            projects.await?,
+            identity.await?,
+        );
         let (node_id, device_name) = identity.unzip();
         Ok(ConnectionOutcome::Ready(Box::new(Workspace {
             transport: descriptor,
@@ -532,6 +573,35 @@ pub async fn open_with_code(
         })))
     })
     .await?
+}
+
+/// Retry only transient failures of idempotent reads during initial sync.
+/// The caller owns the overall deadline. Never wrap a login, QR exchange or send.
+pub async fn sync_read<T, F: Future<Output = Result<T, work_client::ClientError>>>(
+    mut read: impl FnMut() -> F,
+) -> Result<T, work_client::ClientError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use work_client::ClientError;
+        const RETRY_DELAYS_MS: [u64; 2] = [250, 750];
+        for delay in RETRY_DELAYS_MS {
+            let error = match read().await {
+                Ok(value) => return Ok(value),
+                Err(error) => error,
+            };
+            let transient = match &error {
+                ClientError::Http(e) => e.is_connect() || e.is_timeout() || e.is_body(),
+                ClientError::Api { status, .. } => matches!(status.as_u16(), 408 | 502..=504),
+                ClientError::WebSocket { status } => matches!(status, None | Some(408 | 502..=504)),
+                _ => false,
+            };
+            if !transient {
+                return Err(error);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        }
+    }
+    read().await
 }
 
 pub async fn with_timeout<T>(future: impl Future<Output = T>) -> Result<T, String> {
@@ -698,6 +768,95 @@ pub fn normalize_remote_address(raw: &str, phone: bool, port: u16) -> Result<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn authenticated_sync_starts_all_catalog_reads_before_any_response() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let client = WorkspaceClient::Remote(work_client::WorkClient::new(&address).unwrap());
+        let syncing = Arc::new(AtomicBool::new(false));
+        let observed = Arc::clone(&syncing);
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for _ in 0..4 {
+                let (stream, _) = listener.accept().unwrap();
+                assert!(observed.load(Ordering::Acquire));
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut lines = BufReader::new(&stream).lines();
+                let line = lines.next().unwrap().unwrap();
+                let body = match line.split_whitespace().nth(1).unwrap() {
+                    "/api/v1/capabilities" => json!({"protocol":"test"}),
+                    "/api/v1/projects" => json!({"projects":[]}),
+                    "/api/v1/sessions" => json!({"sessions":[]}),
+                    "/api/v1/health" => json!({"nodeId":"node"}),
+                    other => panic!("unexpected request: {other}"),
+                }
+                .to_string();
+                for header in lines {
+                    if header.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                requests.push((stream, body));
+            }
+            for (mut stream, body) in requests {
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let auth = AuthState {
+            required: true,
+            authenticated: true,
+        };
+        let opened = open_with_progress(client, None, None, Some(auth), || {
+            syncing.store(true, Ordering::Release);
+        });
+        let result = tokio::time::timeout(Duration::from_secs(5), opened)
+            .await
+            .unwrap()
+            .unwrap();
+        server.join().unwrap();
+        assert!(
+            matches!(result, ConnectionOutcome::Ready(workspace) if workspace.node_id.as_deref() == Some("node"))
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn sync_reads_retry_transient_failures_only_and_stop_at_the_limit() {
+        use work_client::ClientError;
+        for (status, recover, expected) in [
+            (None, true, 2),
+            (Some(503), false, 3),
+            (Some(401), false, 1),
+            (Some(403), false, 1),
+        ] {
+            let mut attempts = 0;
+            let result = sync_read(|| {
+                attempts += 1;
+                std::future::ready(if recover && attempts > 1 {
+                    Ok(())
+                } else {
+                    Err(ClientError::WebSocket { status })
+                })
+            })
+            .await;
+            assert_eq!(result.is_ok(), recover);
+            assert_eq!(attempts, expected);
+        }
+    }
 
     #[test]
     fn default_session_selects_latest_visible_without_creating_or_preferring_pins() {

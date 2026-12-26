@@ -665,7 +665,7 @@ impl Shell {
             LOGIN_QR_SIDE as f32
         };
         let summary = if share.redeemed.is_some() {
-            self.tr("本次二维码已使用。", "This code has been redeemed.")
+            self.tr("扫码授权成功。", "QR sign-in authorized.")
         } else if background {
             if cfg!(target_os = "windows") {
                 self.tr(
@@ -705,7 +705,9 @@ impl Shell {
             .flex_col()
             .min_w_0()
             .gap_3()
-            .child(self.text(summary, 13.0, palette.muted))
+            .child(div().flex().items_center().gap_2()
+                .when(share.redeemed.is_some(), |row| row.child(crate::icons::icon("check", 16., palette.success)))
+                .child(self.text(summary, 13.0, if share.redeemed.is_some() { palette.success } else { palette.muted }).min_w_0()))
             .when_some(share.redeemed.as_ref(), |dialog, receipt| {
                 if let Some(id) = &receipt.binding_id {
                     dialog.child(self.text(format!("{} · {}",self.tr("已签发设备凭据","Device credential issued"), id.get(..8).unwrap_or(id)),15.,palette.text))

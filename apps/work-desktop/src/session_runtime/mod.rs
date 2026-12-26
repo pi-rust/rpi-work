@@ -5,7 +5,7 @@ use gpui::Context;
 use std::time::{Duration, Instant};
 
 use super::{composer_error, session_action, turn_changes};
-use crate::data::SessionFrame;
+use crate::data::{SessionFrame, SessionSync};
 use std::collections::HashMap;
 
 mod recovery;
@@ -18,6 +18,7 @@ pub(super) struct State {
     preview: Option<(gpui::Task<()>, crate::data::AbortRead)>,
     watcher: Option<(gpui::Task<()>, crate::data::AbortRead)>,
     pub(super) frame: Option<SessionFrame>,
+    sync_step: SessionSync,
     last_settlement_check: Option<Instant>,
     pub(super) actions: HashMap<usize, session_action::Request>,
     pub(super) next_action: u64,
@@ -38,6 +39,7 @@ impl State {
         #[cfg(unix)]
         self.preview.take();
         self.frame = None;
+        self.sync_step = SessionSync::Opening;
         self.last_settlement_check = None;
         self.turn_timings.rebind();
         self.tool_timings = Default::default();
@@ -252,10 +254,48 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn remote_sync_status(&self) -> Option<&'static str> {
+        if self.session.is_none()
+            || self.node.as_ref()?.is_local()
+            || self.runtime.load_error.is_some()
+        {
+            return None;
+        }
+        if self.runtime.waiting_for_frame() {
+            return Some(match self.runtime.sync_step {
+                SessionSync::Opening => {
+                    self.tr("正在打开远程会话…", "Opening remote conversation…")
+                }
+                SessionSync::Access => self.tr(
+                    "正在核对会话权限并连接实时通道…",
+                    "Checking access and connecting to live updates…",
+                ),
+                SessionSync::Messages => self.tr("正在同步最近消息…", "Syncing recent messages…"),
+                SessionSync::Retrying => self.tr(
+                    "连接不稳定，正在重新同步消息…",
+                    "Connection interrupted. Retrying message sync…",
+                ),
+            });
+        }
+        let frame = self.runtime.frame.as_ref()?;
+        if frame.projection.connection != work_core::ConnectionState::Online {
+            Some(self.tr(
+                "正在重连并同步会话…",
+                "Reconnecting and syncing the conversation…",
+            ))
+        } else if frame.access.is_none() {
+            Some(self.tr("正在刷新会话权限…", "Refreshing conversation access…"))
+        } else {
+            None
+        }
+    }
+
     fn watch_selected_session(&mut self, cx: &mut Context<Self>) {
         if let Some((node, index)) = self.node.as_ref().zip(self.session) {
             let session_id = self.snapshot.sessions[index].id.clone();
-            let (mut updates, cancel) = node.watch(session_id);
+            let (progress, mut sync) = tokio::sync::watch::channel(SessionSync::Opening);
+            let (mut updates, cancel) =
+                node.watch(session_id, (!node.is_local()).then_some(progress));
             // Do not make the real subscription wait on the optional disk read.
             #[cfg(unix)]
             if self.transcript.session != Some(index)
@@ -285,6 +325,17 @@ impl Shell {
             }
             let executor = cx.background_executor().clone();
             let display = cx.spawn(async move |this, cx| {
+                // The producer drops this sender before its first frame, including
+                // error paths. Dropping the watcher cancels both streams together.
+                while sync.changed().await.is_ok() {
+                    let step = *sync.borrow_and_update();
+                    let _ = this.update(cx, |shell, cx| {
+                        if shell.session == Some(index) && shell.runtime.waiting_for_frame() {
+                            shell.runtime.sync_step = step;
+                            cx.notify();
+                        }
+                    });
+                }
                 let mut pending = None;
                 let mut next_stream_frame = Instant::now();
                 loop {
@@ -335,6 +386,7 @@ impl Shell {
                                     shell.composer.config.close_menu();
                                     shell.composer.config.reset_observation();
                                     shell.session_context.clear_observation();
+                                    shell.queue.clear_remote_prompt(index);
                                     shell.runtime.load_error = Some(error.to_string());
                                     shell.session_fork.invalidate_follow();
                                     if shell.creation.cancel_binding() {
