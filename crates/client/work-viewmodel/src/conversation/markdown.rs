@@ -50,6 +50,9 @@ pub enum Node {
         /// Untrusted file reference retained only by an explicit image resolver.
         #[serde(skip)]
         project_path: Option<String>,
+        /// Inert raster bytes supplied only by an explicit document preview.
+        #[serde(skip)]
+        embedded: Option<std::sync::Arc<[u8]>>,
     },
     Details {
         summary: String,
@@ -370,6 +373,7 @@ fn finish_node(
             alt: copy_children(&children),
             href,
             project_path,
+            embedded: None,
         };
     }
     if let Node::CodeBlock {

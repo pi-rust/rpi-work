@@ -111,6 +111,14 @@ pub(super) struct Document {
     limited: bool,
 }
 
+#[cfg(all(test, feature = "ui-tests"))]
+impl Document {
+    // GPUI test windows have no native handle for a sandboxed WebView.
+    pub(super) fn use_native_fallback(&mut self) {
+        self.web = None;
+    }
+}
+
 #[cfg(target_os = "linux")]
 impl Document {
     pub(in crate::shell) fn is_web(&self) -> bool {

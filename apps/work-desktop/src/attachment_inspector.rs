@@ -751,6 +751,63 @@ mod tests {
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
+    fn embedded_html_image_opens_in_the_viewer_without_a_browser(cx: &mut gpui::TestAppContext) {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(800, 400)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let html = format!(
+            r#"<article><p><img src="data:image/png;base64,{}" alt="Chart"></p></article>"#,
+            STANDARD.encode(png.into_inner())
+        );
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    None,
+                    window.appearance(),
+                    cx,
+                )
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+        cx.update(|window, cx| {
+            let view = crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            view.update(cx, |shell, cx| {
+                let mut preview = PreviewContent::source("report.html", &html, None);
+                let PreviewContent::Document { document, .. } = &mut preview else {
+                    panic!("expected HTML preview")
+                };
+                document.use_native_fallback();
+                shell.show_attachment(
+                    "report.html".into(),
+                    OpenAttachment::Preview(preview),
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        let image = cx.debug_bounds("embedded-image").expect("inline chart");
+        assert!(image.size.width > px(0.) && image.size.height > px(0.));
+        assert!((image.size.width - image.size.height * 2.).abs() <= px(2.));
+        cx.simulate_click(image.center(), Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("image-viewer-stage").is_some());
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
     fn preview_close_is_on_the_tab_and_preserves_other_tabs(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             gpui_component::init(cx);

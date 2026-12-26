@@ -45,6 +45,8 @@ pub(super) const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_FILE_BYTES: usize = 24 * 1024 * 1024;
 const MAX_TEXT_PREVIEW: usize = 32 * 1024;
 const PREVIEW_IMAGE_SIDE: u32 = 1280;
+// Bound a single raster and the aggregate source pixels in one HTML fallback.
+pub(super) const MAX_RASTER_PIXELS: u64 = 16_000_000;
 const SWATCH_IMAGE_SIDE: u32 = 96;
 const FILE_TILE_WIDTH: f32 = 176.0;
 const IMAGE_TILE_WIDTH: f32 = 208.0;
@@ -374,6 +376,27 @@ fn decode(data: &str, limit: usize) -> Option<Vec<u8>> {
     (bytes.len() <= limit).then_some(bytes)
 }
 
+/// Inspect only the header while projecting HTML. The background image loader
+/// decodes pixels only when the native fallback is actually displayed.
+pub(super) fn document_raster(source: &str, remaining: &mut u64) -> Option<Arc<[u8]>> {
+    let (header, encoded) = source.trim().split_once(',')?;
+    let header = header.to_ascii_lowercase();
+    let mime = header.strip_prefix("data:")?.strip_suffix(";base64")?;
+    let format = image_format(mime)?;
+    let bytes = decode(encoded, MAX_IMAGE_BYTES)?;
+    if image::guess_format(&bytes).ok()? != format {
+        return None;
+    }
+    let (width, height) = ImageReader::with_format(Cursor::new(&bytes), format)
+        .into_dimensions()
+        .ok()?;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    *remaining = remaining.checked_sub(u64::from(width) * u64::from(height))?;
+    Some(bytes.into())
+}
+
 fn encoded_raster(encoded: &str, mime: &str) -> Option<Arc<RenderImage>> {
     decode_image(encoded, preview_format(mime)?, PREVIEW_IMAGE_SIDE)
 }
@@ -439,7 +462,7 @@ fn decode_raster(bytes: &[u8], format: ImageFormat) -> Option<image::DynamicImag
     reader.limits(limits);
     let decoder = reader.into_decoder().ok()?;
     let (width, height) = decoder.dimensions();
-    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 16_000_000 {
+    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_RASTER_PIXELS {
         return None;
     }
     image::DynamicImage::from_decoder(decoder).ok()
@@ -1676,6 +1699,61 @@ pub(super) enum ImagePolicy {
     Answer,
 }
 
+#[derive(IntoElement)]
+struct DocumentImage {
+    bytes: Arc<[u8]>,
+    alt: String,
+    palette: Palette,
+    keyboard: bool,
+}
+
+impl RenderOnce for DocumentImage {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            bytes,
+            alt,
+            palette,
+            keyboard,
+        } = self;
+        // ImageLoad holds the bytes for this key's lifetime, including a file switch.
+        let key = ("document-image", bytes.as_ptr() as usize);
+        let state = window.use_keyed_state(key, cx, |_, cx| {
+            ImageLoad::new(bytes.clone(), |bytes| raster_bytes(&bytes), cx)
+        });
+        let Some(Some(image)) = state.read(cx).result.clone() else {
+            return div()
+                .text_color(palette.muted)
+                .child(alt)
+                .into_any_element();
+        };
+        let size = image.size(0);
+        let mut button = div()
+            .id("embedded-image")
+            .debug_selector(|| "embedded-image".into())
+            .w_full()
+            .max_w(px(size.width.0 as f32))
+            .cursor_pointer()
+            .focus(|button| button.shadow_md())
+            .child(
+                img(image.clone())
+                    .size_full()
+                    .object_fit(ObjectFit::Contain),
+            );
+        button.style().aspect_ratio = Some(size.width.0 as f32 / size.height.0 as f32);
+        let entries = Arc::from([image_viewer::ImageEntry::new(alt, move || {
+            original_raster(&bytes)
+        })]);
+        PreviewLink {
+            button,
+            keyboard,
+            open: move |shell: &mut Shell, window, cx| {
+                shell.open_image_viewer(Arc::clone(&entries), 0, image.clone(), false, window, cx);
+            },
+        }
+        .into_any_element()
+    }
+}
+
 /// Preserve ordinary links in prose and give standalone downloads a card.
 pub(super) fn markdown_link(
     children: &[Node],
@@ -1683,6 +1761,22 @@ pub(super) fn markdown_link(
     keyboard: bool,
     preview_images: ImagePolicy,
 ) -> Option<Div> {
+    if let [
+        Node::Image {
+            alt,
+            embedded: Some(bytes),
+            ..
+        },
+    ] = children
+        && preview_images == ImagePolicy::Public
+    {
+        return Some(div().min_w_0().child(DocumentImage {
+            bytes: bytes.clone(),
+            alt: alt.clone(),
+            palette,
+            keyboard,
+        }));
+    }
     if let [
         Node::Image {
             alt,

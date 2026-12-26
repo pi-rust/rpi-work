@@ -6,7 +6,8 @@ const {join} = require('node:path');
 const {chromium} = createRequire(require.resolve('../../tools/package.json'))('playwright');
 const bridge = readFileSync(join(__dirname, '../../apps/work-desktop/src/plugins/panel_bridge.js'), 'utf8');
 const report = `<!doctype html><style>h1{color:teal}</style><h1>Report</h1>
-    <img src="https://example.invalid/image.png"><output></output>
+    <p><img id="chart" alt="Chart" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="></p>
+    <img id="external" src="https://example.invalid/image.png"><output></output>
     <script>
         document.querySelector('output').textContent = '42';
         fetch('https://example.invalid/read').catch(() => {});
@@ -21,7 +22,11 @@ async function check(browser, mode) {
         requests.push(route.request().url());
         return route.abort();
     });
-    await page.setContent('<body></body>');
+    // Give the sandbox the same parent origin as the embedded WebView2 host.
+    // Serve the shell in memory. Every other request still hits the blocker above.
+    const entry = 'https://work-inspector.invalid/';
+    await page.route(entry, route => route.fulfill({contentType: 'text/html', body: '<body></body>'}), {times: 1});
+    await page.goto(entry);
     await page.evaluate(mode => {
         window.received = [];
         window.webkit = {messageHandlers: {workInspectorPanel: {postMessage: value => window.received.push(value)}}};
@@ -31,6 +36,8 @@ async function check(browser, mode) {
     await page.evaluate(html => window.workInspectorPanelMount(html), report);
     await page.waitForFunction(() => window.received.includes('ready'));
     const frame = page.frames()[1];
+    assert.deepEqual(await frame.locator('#chart').evaluate(img => [img.naturalWidth, img.naturalHeight]), [1, 1]);
+    assert.equal(await frame.locator('#external').evaluate(img => img.naturalWidth), 0);
     assert.equal(await frame.locator('h1').evaluate(h => getComputedStyle(h).color), 'rgb(0, 128, 128)');
     assert.equal(await frame.locator('output').textContent(), mode === 'static' ? '' : '42');
     if (mode === 'plugin') await frame.waitForFunction(() => document.body.dataset.port);
