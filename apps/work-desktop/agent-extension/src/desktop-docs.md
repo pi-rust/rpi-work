@@ -148,7 +148,8 @@ Managed local Pi supports its own login or a supported local custom provider. Co
 
 ## Install extensions from Settings
 
-- Turn on **General → Quick Access → Goal Mode** to check for `rpi-goal`. Git actions and the Collaboration shortcut are in the same group.
+- Use **Search and actions** (Cmd/Ctrl+K) to open **Goal Mode**. In a supported RPI conversation, enter the objective, optional notes and token budget, then choose **Start goal**. This leaves the chat draft intact. Click the goal above the composer to pause, resume, edit or clear it. The composer **+** menu also offers Goal Mode when available.
+- **Settings → General → Quick Access** controls sidebar shortcuts. Hiding Goal Mode leaves the current goal running. Git Changes opens the local project's changes panel. Collaboration opens connection and sharing settings.
 - Open **Tools & MCP → MCP Servers** to check for `rpi-mcp-adapter` and add a server on the computer running the node. The **Desktop Tools** tab manages built-in actions.
 - Open **Chatbots** on the bot computer to check for `rpi-im-message`. Save a Feishu or WeCom profile and run the copied start command in a local terminal.
 

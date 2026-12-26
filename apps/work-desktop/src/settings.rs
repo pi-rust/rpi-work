@@ -911,14 +911,14 @@ settings_fields! {
     GoalShortcut {
         section: General,
         labels: (Entry::Goal.label(Locale::ZhCn), Entry::Goal.label(Locale::EnUs)),
-        description: ("在侧栏显示目标模式的安装和使用指引。", "Show Goal Mode setup and usage in the sidebar."),
+        description: ("在侧栏打开当前会话的目标，可新建、暂停或继续。隐藏入口不会停止目标。", "Start, pause or resume a goal from the sidebar. Hiding the shortcut keeps the goal running."),
         terms: "快捷入口 功能开关 侧栏 Quick Access rpi-goal shortcut sidebar",
         control: Entry::Goal.key(),
     },
     GitShortcut {
         section: General,
         labels: (Entry::Git.label(Locale::ZhCn), Entry::Git.label(Locale::EnUs)),
-        description: ("在本机项目的变更面板中显示 Git 快捷操作。", "Show Git actions in the Changes panel of local projects."),
+        description: ("从侧栏打开本机项目的变更面板，暂存文件并提交。", "Open Changes from the sidebar to stage and commit local files."),
         terms: "快捷入口 功能开关 Quick Access git shortcut",
         control: Entry::Git.key(),
     },
