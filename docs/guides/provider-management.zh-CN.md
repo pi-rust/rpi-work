@@ -19,7 +19,10 @@
 
 - **API Key**　选择预置供应商，核对供应商 ID，填入密钥。按页面提示点「保存并选择模型」或「保存 API Key」。给内置供应商保存独立凭据时，节点写入 `auth.json`，无需另建模型定义。
 - **订阅**　选择 ChatGPT / Codex 或 Google Antigravity，点「登录订阅」。若提示缺少扩展，点「安装 rpi-provider」。节点验证预编译发布包后安装到全局目录。旧名 `rpi-providers` 也会被识别。
-- 点「打开授权页面」，完成浏览器授权，把回调地址或授权码粘贴回工作台。若 localhost 页面无法加载，复制地址栏中的完整回调地址。点「完成登录」后核对凭据状态。再次登录会替换该订阅原有凭据。
+- **ChatGPT / Codex**　点「打开授权页面」，保留工作台登录窗口，在这台电脑的浏览器完成授权。工作台会自动接收回调，由当前节点保存订阅并核对凭据。连接远程节点时，回调仍在本机接收。如果本机端口 `1455` 被占用，请关闭其他 Codex 登录窗口后重试。
+- **Google Antigravity**　点「打开授权页面」，在浏览器授权后粘贴回调地址或授权码，点「完成登录」。若 localhost 页面无法加载，复制地址栏中的完整回调地址。
+
+再次登录会替换该订阅原有凭据。
 
 本地或远程节点都由节点上的 rpi 完成 OAuth 交换。ChatGPT / Codex 和 Antigravity 分别使用 `auth.json` 中的 `openai-codex` 和 `antigravity` 记录。`openai` 的 API Key 独立保存。Antigravity 需要由扩展构建或节点环境提供 `RPI_ANTIGRAVITY_OAUTH_CLIENT_ID` 和 `RPI_ANTIGRAVITY_OAUTH_CLIENT_SECRET`。
 

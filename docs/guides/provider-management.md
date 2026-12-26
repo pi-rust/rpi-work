@@ -8,7 +8,7 @@ Check the node in Settings → Models. Credentials, provider definitions and glo
 
 In **Settings → Models**, check the node first. Search by provider, model ID or display name. Click the count to expand a provider. Each provider shows up to 5 models per page. Filter by **Recent** or **Favorites**.
 
-1. Open **Settings → Models → Add Provider**. In **Basic mode**, enter a preset provider's key or choose **Sign In to Subscription**. If prompted, select **Install rpi-provider**. Choose **Open Authorization Page**, authorize in the browser, paste the callback URL or code and click **Finish Sign-In**.
+1. Open **Settings → Models → Add Provider**. In **Basic mode**, enter a preset provider's key or choose **Sign In to Subscription**. If prompted, select **Install rpi-provider**. Choose **Open Authorization Page**. For ChatGPT / Codex, sign in on this computer and return to WorkrPi. The node saves the subscription automatically. For Google Antigravity, paste the callback URL or code and click **Finish Sign-In**.
 2. In **Advanced mode**, choose **Add custom provider**. Enter its ID, URL, protocol and credentials. Select **Fetch Models**, check the models and click **Add to Draft**, or enter them manually. Each provider supports up to 128 custom models.
 3. Edit a model to check input types, reasoning and token limits. **Test connection and model** sends a short request that may incur charges. Select **Done Editing Model** or **Finish batch** to return to the form.
 4. **Save Changes** and **Save Only** write the configuration. **Save and switch this session** also requests a switch after verification and updates the node default. For reasoning alone, apply the change to the session. The RPI composer lists both saved and loaded models. Selecting a new model reloads only the target session if it needs the new catalog and is idle. ACP sessions use their own agent’s model list.
@@ -24,7 +24,8 @@ The panel lists the selected agent’s models on the right and marks the current
 The picker combines the model catalog with `rpi-provider` version 0.1.15+ `/providers`, including signed-out providers. Search or browse subscriptions, vendors, gateways and local services.
 
 - Check the preset ID and choose **Save API Key** or save and choose a model. Standalone credentials for built-ins go into `auth.json`.
-- For ChatGPT/Codex or Google Antigravity, the node verifies and installs the global extension if needed. Legacy `rpi-providers` is recognized. Copy the full callback URL even if localhost fails to load. Signing in again replaces that subscription's credentials.
+- For ChatGPT/Codex or Google Antigravity, the node verifies and installs the global extension if needed. Legacy `rpi-providers` is recognized. Signing in again replaces that subscription’s credentials.
+- For Codex, keep the dialog open while signing in. WorkrPi receives the redirect on this computer’s loopback port `1455`, even when you use a remote node. If the port is busy, close other Codex sign-in windows and retry.
 - Node-side rpi handles OAuth. The entries are `openai-codex` and `antigravity`, separate from the `openai` key. Antigravity requires `RPI_ANTIGRAVITY_OAUTH_CLIENT_ID` and `RPI_ANTIGRAVITY_OAUTH_CLIENT_SECRET` in the extension build or node environment.
 
 ### Custom providers
