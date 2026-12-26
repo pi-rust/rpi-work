@@ -345,9 +345,8 @@ impl Shell {
         if self.session == Some(index) {
             self.runtime.error_view = None;
         }
-        if include_draft
-            && kind == "prompt"
-            && !node.is_local()
+        draft.begin(include_draft, kind, cursor, settlement);
+        if kind == "prompt"
             && self.session == Some(index)
             && let Some(frame) = self
                 .runtime
@@ -355,10 +354,12 @@ impl Shell {
                 .as_ref()
                 .filter(|frame| frame.session_id == id)
         {
-            self.queue
-                .preview_remote_prompt(index, draft, &frame.history);
+            draft.remember_prompt_tail(&frame.history);
+            if include_draft && !node.is_local() {
+                self.queue
+                    .preview_remote_prompt(index, draft, &frame.history);
+            }
         }
-        draft.begin(include_draft, kind, cursor, settlement);
         if include_draft {
             self.drafts.persist(key, &self.queue);
         }

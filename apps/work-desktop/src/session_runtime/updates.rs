@@ -152,6 +152,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let Some(node) = &self.node {
+            let Some(identity) = self
+                .drafts
+                .get(&DraftKey::Session(index))
+                .and_then(Draft::submission_identity)
+            else {
+                return;
+            };
             let read = node.confirm_prompt_settlement(id.clone(), after, through);
             cx.spawn(async move |this, cx| {
                 if matches!(read.await, Ok(true)) {
@@ -162,6 +169,9 @@ impl Shell {
                             .get(index)
                             .is_some_and(|session| session.id == id)
                             && let Some(draft) = shell.drafts.get_mut(&DraftKey::Session(index))
+                            && draft
+                                .submission_identity()
+                                .is_some_and(|current| std::sync::Arc::ptr_eq(&identity, &current))
                         {
                             draft.confirm_settlement(Some(after));
                             if draft.request_kind().is_none() {

@@ -1627,6 +1627,21 @@ impl Node {
         })
     }
 
+    pub(super) fn read_operation_tail(
+        &self,
+        session: String,
+        limit: u64,
+        deadline: Duration,
+    ) -> JoinHandle<Option<work_client::History>> {
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            tokio::time::timeout(deadline, client.history(&session, None, None, limit))
+                .await
+                .ok()?
+                .ok()
+        })
+    }
+
     pub(super) fn read_turn_timings(
         &self,
         session: String,
