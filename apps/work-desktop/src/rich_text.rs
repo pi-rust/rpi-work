@@ -183,8 +183,11 @@ impl Shell {
                     spacing,
                     fragments: fragments.with_link_target(link_target),
                     preview_images: style.images(),
-                    diagram_locale: matches!(style, MarkdownStyle::Answer | MarkdownStyle::User)
-                        .then_some(self.preferences.locale),
+                    diagram_locale: matches!(
+                        style,
+                        MarkdownStyle::Answer | MarkdownStyle::User | MarkdownStyle::Preview
+                    )
+                    .then_some(self.preferences.locale),
                     answer,
                     code_index: &index,
                     heading_font: heading_font.clone(),

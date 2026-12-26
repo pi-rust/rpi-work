@@ -135,6 +135,7 @@ struct Panel {
 }
 
 struct Host {
+    bridge: &'static str,
     child: HWND,
     parent: NonZeroIsize,
     bounds: Cell<Option<(i32, i32, i32, i32)>>,
@@ -155,10 +156,19 @@ impl View {
         html: &str,
         on_call: impl Fn(String) + 'static,
     ) -> std::result::Result<Self, String> {
-        let parent = hwnd(window).ok_or("Inspector panels require a Win32 window")?;
         if html.len() > MAX_HTML {
             return Err("Inspector panel HTML exceeds 64 KiB".into());
         }
+        Self::with_bridge(window, html, BRIDGE, on_call)
+    }
+
+    pub(super) fn with_bridge(
+        window: &Window,
+        html: &str,
+        bridge: &'static str,
+        on_call: impl Fn(String) + 'static,
+    ) -> std::result::Result<Self, String> {
+        let parent = hwnd(window).ok_or("Inspector panels require a Win32 window")?;
         let data_directory = tempfile::Builder::new()
             .prefix("work-inspector-")
             .tempdir()
@@ -182,6 +192,7 @@ impl View {
         }
         .map_err(setup_error)?;
         let view = Self(Rc::new(Host {
+            bridge,
             child,
             parent,
             bounds: Cell::new(None),
@@ -860,6 +871,10 @@ impl Panel {
         let html_literal = serde_json::to_string(&html)
             .expect("serialize inspector HTML")
             .replace('<', "\\u003c");
+        let Some(host) = self.host.upgrade() else {
+            return Ok(());
+        };
+        let bridge = host.bridge;
         let guarded_html = format!(
             "<script>(() => {{ 'use strict'; {FRAME_GUARD}\n document.write({html_literal}); }})();</script>"
         );
@@ -867,7 +882,7 @@ impl Panel {
             serde_json::to_string(&guarded_html).expect("serialize inspector bootstrap");
         let entry = serde_json::to_string(ENTRY).expect("serialize inspector document URL");
         let script = format!(
-            "(() => {{ 'use strict'; if (window !== window.top || location.href !== {entry}) return false; {TOP_SHIM}\n{BRIDGE}\n window.workInspectorPanelMount({mount_argument}); return true; }})()"
+            "(() => {{ 'use strict'; if (window !== window.top || location.href !== {entry}) return false; {TOP_SHIM}\n{bridge}\n window.workInspectorPanelMount(globalThis.workDocumentScripts === false ? {html_literal} : {mount_argument}); return true; }})()"
         );
         self.allow_component_navigation.set(true);
         self.stage.set(Stage::Handshake);

@@ -26,6 +26,7 @@ use super::{
     attachments::{
         Attachment, attachment_work_dir, project_attachment, steer_files, stored_attachment_path,
     },
+    document_preview::{Document, Format},
     file_format::FileFormat,
     rich_text::ReadingScroll,
     tool_preview::ToolDiff,
@@ -726,10 +727,10 @@ enum PreviewContent {
         body: String,
         truncated: bool,
     },
-    Markdown {
+    Document {
         source: String,
         truncated: bool,
-        view: Box<markdown::MarkdownView>,
+        document: Box<Document>,
         show_source: bool,
     },
     File(Option<PathBuf>),
@@ -742,6 +743,10 @@ fn text_preview_excerpt(text: &str) -> (&str, bool) {
 
 impl PreviewContent {
     fn source(path: &str, text: &str, line: Option<u32>) -> Self {
+        Self::document(Format::attachment(path, ""), text, line)
+    }
+
+    fn document(format: Option<Format>, text: &str, line: Option<u32>) -> Self {
         let start = text
             .split_inclusive('\n')
             .take(line.unwrap_or(1).saturating_sub(1) as usize)
@@ -752,14 +757,15 @@ impl PreviewContent {
         } else {
             text
         };
-        if work_viewmodel::source_language::from_path(path) != Some("markdown") {
+        let Some(format) = format.filter(|_| text.len() <= work_core::api::PROJECT_TEXT_MAX_BYTES)
+        else {
             return Self::text(excerpt);
-        }
+        };
         let (source, truncated) = text_preview_excerpt(excerpt);
-        Self::Markdown {
+        Self::Document {
             source: source.to_owned(),
             truncated,
-            view: Box::new(markdown::present(text)),
+            document: Box::new(format.present(text, |_| None)),
             show_source: line.is_some(),
         }
     }
@@ -821,12 +827,16 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.show_attachment(
-            label.to_owned(),
-            OpenAttachment::Preview(PreviewContent::text(text)),
-            window,
-            cx,
-        );
+        // A tool snapshot can already start at an offset. Use the path only for
+        // its format, without seeking a second time or reopening the current file.
+        let format = markdown::FileReference::parse(label)
+            .and_then(|file| Format::attachment(&file.path, ""));
+        let text = text.to_owned();
+        self.load_attachment(label.to_owned(), window, cx, move || {
+            Ok(OpenAttachment::Preview(PreviewContent::document(
+                format, &text, None,
+            )))
+        });
     }
 
     pub(super) fn preview_encoded_image(
@@ -965,14 +975,14 @@ where
     }
 }
 
-fn preview_bytes(bytes: &[u8], path: Option<PathBuf>) -> PreviewContent {
+fn preview_bytes(bytes: &[u8], path: Option<PathBuf>, format: Option<Format>) -> PreviewContent {
     if let Some(image) = raster_bytes(bytes) {
         return PreviewContent::Image(image);
     }
     if !bytes.contains(&0)
         && let Ok(text) = std::str::from_utf8(bytes)
     {
-        return PreviewContent::text(text);
+        return PreviewContent::document(format, text, None);
     }
     PreviewContent::File(path)
 }
@@ -993,7 +1003,7 @@ fn staged_preview(
     let content = if bytes.len() > MAX_FILE_BYTES {
         PreviewContent::File(Some(path))
     } else {
-        preview_bytes(&bytes, Some(path))
+        preview_bytes(&bytes, Some(path), Format::attachment(relative_path, ""))
     };
     Ok(OpenAttachment::Preview(content))
 }
@@ -1101,7 +1111,11 @@ fn encoded_preview(block: &Block, extension: Option<&str>) -> std::io::Result<Op
             .encoded()
             .and_then(|encoded| decode(encoded, MAX_FILE_BYTES))
             .ok_or(std::io::ErrorKind::InvalidData)?;
-        Ok(OpenAttachment::Preview(preview_bytes(&bytes, None)))
+        let format = block.value().and_then(|value| {
+            let (filename, _) = block_display(value);
+            Format::attachment(filename.as_deref().unwrap_or_default(), block_mime(value))
+        });
+        Ok(OpenAttachment::Preview(preview_bytes(&bytes, None, format)))
     }
 }
 
@@ -1329,6 +1343,7 @@ impl BlockCard {
             let filename = label.to_owned();
             let system = system_preview_extension(label, mime, kind);
             let is_text = text.is_some();
+            let format = Format::attachment(label, mime);
             PreviewLink {
                 button: file_open_button(
                     "file-preview",
@@ -1341,7 +1356,12 @@ impl BlockCard {
                 keyboard: self.keyboard,
                 open: move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
                     if let Some(text) = is_text.then(|| source.text()).flatten() {
-                        shell.preview_tool_text(&filename, text, window, cx);
+                        let text = text.to_owned();
+                        shell.load_attachment(filename.clone(), window, cx, move || {
+                            Ok(OpenAttachment::Preview(PreviewContent::document(
+                                format, &text, None,
+                            )))
+                        });
                     } else {
                         let (source, system) = (source.clone(), system.clone());
                         shell.load_attachment(filename.clone(), window, cx, move || {
@@ -1730,7 +1750,8 @@ fn attachment_link_kind(filename: &str) -> Option<Kind> {
         "mp3" | "wav" | "m4a" | "aac" | "ogg" | "oga" | "opus" | "flac" => Kind::Audio,
         ext => {
             let format = FileFormat::detect(filename, "");
-            if format == FileFormat::Generic && !matches!(ext, "txt" | "md") {
+            if format == FileFormat::Generic && ext != "txt" && Format::for_path(filename).is_none()
+            {
                 return None;
             }
             Kind::File(format)
@@ -2141,6 +2162,50 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         drop(file);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn readonly_html_defaults_to_preview_unless_targeting_a_line() {
+        let path = "/checkout/.bench/comparison/comparison.html";
+        let html = "<!doctype html>\n<h1>Results</h1>\n<script>draw()</script>";
+        for line in [None, Some(2)] {
+            let PreviewContent::Document {
+                document,
+                source,
+                show_source,
+                ..
+            } = PreviewContent::source(path, html, line)
+            else {
+                panic!("expected a document")
+            };
+            assert_eq!(show_source, line.is_some());
+            assert_eq!(source.starts_with("<h1>"), show_source);
+            assert!(
+                serde_json::to_string(&document.view)
+                    .unwrap()
+                    .contains("Results")
+            );
+        }
+        let file = Block::Inline(Arc::new(
+            json!({"type":"file", "mimeType":"text/html", "data": STANDARD.encode(html)}),
+        ));
+        assert!(matches!(
+            encoded_preview(&file, None).unwrap(),
+            OpenAttachment::Preview(PreviewContent::Document {
+                show_source: false,
+                ..
+            })
+        ));
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        std::fs::write(root.join("report.htm"), html).unwrap();
+        assert!(matches!(
+            staged_preview(&root, "report.htm", false).unwrap(),
+            OpenAttachment::Preview(PreviewContent::Document {
+                show_source: false,
+                ..
+            })
+        ));
     }
 
     #[test]

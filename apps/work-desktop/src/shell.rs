@@ -40,6 +40,8 @@ mod conversation_preview;
 mod desktop_plugins;
 #[path = "desktop_tools.rs"]
 mod desktop_tools;
+#[path = "document_preview.rs"]
+mod document_preview;
 #[path = "draft_storage.rs"]
 mod draft_storage;
 #[path = "composer.rs"]

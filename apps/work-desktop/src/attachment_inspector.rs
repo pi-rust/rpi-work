@@ -337,6 +337,11 @@ impl Shell {
         content: OpenAttachment,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(target_os = "linux")]
+        if matches!(&content, OpenAttachment::Preview(PreviewContent::Document { document, .. }) if document.is_web())
+        {
+            self.ensure_gtk_events(cx);
+        }
         self.attachment_panel.finish(revision, content);
         cx.notify();
     }
@@ -474,25 +479,16 @@ impl Shell {
             OpenAttachment::Preview(PreviewContent::Text { body, truncated }) => {
                 self.attachment_source_body(body, *truncated)
             }
-            OpenAttachment::Preview(PreviewContent::Markdown {
+            OpenAttachment::Preview(PreviewContent::Document {
                 source,
                 truncated,
                 show_source,
-                view,
+                document,
             }) => {
                 if *show_source {
                     self.attachment_source_body(source, *truncated)
                 } else {
-                    div()
-                        .id(("attachment-markdown", self.attachment_panel.revision))
-                        .debug_selector(|| "readonly-preview-rendered".into())
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .overflow_y_scroll()
-                        .p_3()
-                        .child(self.preview_markdown("readonly-file-markdown", view, keyboard))
-                        .into_any_element()
+                    self.document_preview("readonly-file-preview", document)
                 }
             }
             OpenAttachment::Preview(PreviewContent::Image(image)) => {
@@ -591,7 +587,7 @@ impl Shell {
                     .child(title)
                     .when_some(
                         match &item.content {
-                            OpenAttachment::Preview(PreviewContent::Markdown {
+                            OpenAttachment::Preview(PreviewContent::Document {
                                 show_source,
                                 ..
                             }) => Some(*show_source),
@@ -618,7 +614,7 @@ impl Shell {
                                                 && let Some(Item {
                                                     content:
                                                         OpenAttachment::Preview(
-                                                            PreviewContent::Markdown {
+                                                            PreviewContent::Document {
                                                                 show_source,
                                                                 ..
                                                             },
@@ -732,7 +728,7 @@ mod tests {
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
-    fn readonly_markdown_switches_modes_and_preserves_source_line(cx: &mut gpui::TestAppContext) {
+    fn readonly_documents_switch_modes_and_preserve_source_line(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             gpui_component::init(cx);
             crate::updates::Updates::initialize(vec![], cx);
@@ -756,16 +752,17 @@ mod tests {
                 .read(cx)
                 .active()
         });
-        for line in [None, Some(3)] {
+        for (path, text, line) in [
+            ("/worktree/notes.md", "# Heading\n\n**Target**\n", None),
+            ("/worktree/notes.md", "# Heading\n\n**Target**\n", Some(3)),
+            ("/worktree/data.csv", "Heading,Value\nTarget,42", None),
+            ("/worktree/data.csv", "Heading,Value\nTarget,42", Some(2)),
+        ] {
             cx.update(|window, cx| {
                 view.update(cx, |shell, cx| {
                     shell.show_attachment(
-                        "只读 · /worktree/notes.md".into(),
-                        OpenAttachment::Preview(PreviewContent::source(
-                            "/worktree/notes.md",
-                            "# Heading\n\n**Target**\n",
-                            line,
-                        )),
+                        format!("只读 · {path}"),
+                        OpenAttachment::Preview(PreviewContent::source(path, text, line)),
                         window,
                         cx,
                     );
@@ -777,19 +774,22 @@ mod tests {
                 cx.update(|_, cx| {
                     let shell = view.read(cx);
                     let item = shell.attachment_panel.current.as_ref().unwrap();
-                    let OpenAttachment::Preview(PreviewContent::Markdown {
+                    let OpenAttachment::Preview(PreviewContent::Document {
                         source: text,
-                        view,
+                        document,
                         show_source,
                         ..
                     }) = &item.content
                     else {
-                        panic!("expected a Markdown preview");
+                        panic!("expected a document preview");
                     };
                     assert_eq!(*show_source, source);
-                    assert!(!view.plain);
-                    assert!(view.copy_text.contains("Heading"));
-                    assert_eq!(text.starts_with("**Target**"), line.is_some());
+                    assert!(!document.view.plain);
+                    assert!(document.view.copy_text.contains("Heading"));
+                    assert_eq!(
+                        text.trim_start_matches('*').starts_with("Target"),
+                        line.is_some()
+                    );
                     assert!(shell.files.tab == Tab::Attachment);
                 });
                 let mode = if source {

@@ -16,29 +16,14 @@ use gpui_component::{
     menu::{DropdownMenu, PopupMenuItem},
 };
 use image::ImageFormat;
-use work_viewmodel::conversation::markdown::{self, MarkdownView};
+#[cfg(test)]
+use work_viewmodel::conversation::markdown;
 
 use super::{Contents, Route, Shell, split_source_path};
 use crate::shell::{
+    document_preview::{Document, Format as TextPreview},
     message_attachments::{PreviewLink, image_viewer::ImageEntry, original_raster},
-    static_html,
 };
-
-#[derive(Clone, Copy)]
-pub(super) enum TextPreview {
-    Markdown,
-    Html,
-}
-
-impl TextPreview {
-    pub(super) fn for_path(path: &str) -> Option<Self> {
-        match work_viewmodel::source_language::from_path(path)? {
-            "markdown" => Some(Self::Markdown),
-            "html" => Some(Self::Html),
-            _ => None,
-        }
-    }
-}
 
 fn extension(path: &str) -> Option<String> {
     Some(Path::new(path).extension()?.to_str()?.to_ascii_lowercase())
@@ -106,7 +91,7 @@ impl ImagePreview {
 
 pub(super) struct Preview {
     source: SharedString,
-    view: Option<MarkdownView>,
+    view: Option<Document>,
     _load: Task<()>,
 }
 
@@ -135,13 +120,12 @@ impl Shell {
         let sequence = self.files.sequence;
         let text = source.clone();
         let path = file.path.clone();
+        #[cfg(target_os = "linux")]
+        if matches!(format, TextPreview::Html | TextPreview::Svg) {
+            self.ensure_gtk_events(cx);
+        }
         let work = cx.background_executor().spawn(async move {
-            match format {
-                TextPreview::Markdown => {
-                    markdown::present_document(&text, |source| document_image_path(&path, source))
-                }
-                TextPreview::Html => static_html::present(&text),
-            }
+            format.present(&text, |source| document_image_path(&path, source))
         });
         self.files.preview = Some(Preview {
             source,
@@ -218,30 +202,7 @@ impl Shell {
         else {
             return self.file_loading_panel();
         };
-        if view.nodes.is_empty() {
-            return self.project_note(self.tr("没有可预览的内容。", "Nothing to preview."), false);
-        }
-        let keyboard = self.project_keyboard_enabled();
-        let key = "project-rendered-text";
-        let content = match &self.files.route {
-            Some(Route::Source(path))
-                if matches!(TextPreview::for_path(path), Some(TextPreview::Markdown)) =>
-            {
-                self.preview_markdown(key, view, keyboard)
-                    .into_any_element()
-            }
-            _ => self
-                .render_markdown(key, view, false, keyboard)
-                .into_any_element(),
-        };
-        div()
-            .id("project-text-preview")
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .overflow_y_scroll()
-            .child(div().p_4().min_w_0().child(content))
-            .into_any_element()
+        self.document_preview("project-text-preview", view)
     }
 
     pub(in crate::shell) fn preview_image_source(&self, path: &str) -> Option<(String, u64)> {
