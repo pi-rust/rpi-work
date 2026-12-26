@@ -26,6 +26,16 @@ static void sendCommand(NSWindow *window, NSString *key, unsigned short code) {
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
 }
 
+static void doubleClickAddress(NSTextField *address) {
+    NSWindow *window = address.window;
+    NSPoint point = [address convertPoint:NSMakePoint(18, NSMidY(address.bounds)) toView:nil];
+    for (NSNumber *type in @[@(NSEventTypeLeftMouseDown), @(NSEventTypeLeftMouseUp)]) {
+        [NSApp sendEvent:[NSEvent mouseEventWithType:type.unsignedIntegerValue location:point
+            modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber
+            context:nil eventNumber:0 clickCount:2 pressure:1]];
+    }
+}
+
 static void checkAddressEditing(WorkBrowser *browser) {
     NSWindow *window = browser.window;
     [window makeKeyAndOrderFront:nil];
@@ -37,6 +47,11 @@ static void checkAddressEditing(WorkBrowser *browser) {
     IMP original = method_setImplementation(method, (IMP)privateBoard);
     assert(testBoard && NSPasteboard.generalPasteboard == testBoard);
     NSString *url = browser.page.URL.absoluteString;
+    editor.selectedRange = NSMakeRange(3, 0);
+    doubleClickAddress(browser.address);
+    assert(NSEqualRanges(editor.selectedRange, NSMakeRange(0, url.length)));
+    sendCommand(window, @"c", 8);
+    assert([[testBoard stringForType:NSPasteboardTypeString] isEqualToString:url]);
     editor.selectedRange = NSMakeRange(0, 0);
     sendCommand(window, @"a", 0);
     assert(NSEqualRanges(editor.selectedRange, NSMakeRange(0, url.length)));

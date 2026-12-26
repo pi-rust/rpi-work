@@ -83,7 +83,7 @@ static NSString *annotationScript(NSNumber *token) {
 @interface WorkBrowser : NSView <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
 @property(nonatomic, strong) WKWebView *page;
 @property(nonatomic, strong) NSTextField *address;
-@property(nonatomic, strong) id addressKeyMonitor;
+@property(nonatomic, strong) id addressEventMonitor;
 @property(nonatomic, strong) NSTextField *status;
 @property(nonatomic, strong) NSButton *back;
 @property(nonatomic, strong) NSButton *forward;
@@ -166,14 +166,23 @@ static NSString *annotationScript(NSNumber *token) {
     self.address.cell.allowsUndo = YES;
     self.address.usesSingleLineMode = YES;
     [self.addressWell addSubview:self.address];
-    // Route shortcuts before GPUI handles key equivalents for the workbench.
+    // The shared AppKit field editor receives clicks once editing begins.
     __weak WorkBrowser *owner = self;
     __weak NSTextField *address = self.address;
-    self.addressKeyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+    self.addressEventMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown | NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *event) {
+        if (!address.window || event.window != address.window) return event;
+        if (event.type == NSEventTypeLeftMouseDown) {
+            if (event.clickCount != 2 || address.hiddenOrHasHiddenAncestor) return event;
+            NSView *root = event.window.contentView;
+            NSView *hit = [root hitTest:[root.superview convertPoint:event.locationInWindow fromView:nil]];
+            if (!hit || (hit != address.currentEditor && ![hit isDescendantOf:address])) return event;
+            [address selectText:nil];
+            return nil;
+        }
+        // Route shortcuts before GPUI handles key equivalents for the workbench.
         NSEventModifierFlags modifiers = event.modifierFlags & (NSEventModifierFlagCommand |
             NSEventModifierFlagShift | NSEventModifierFlagOption | NSEventModifierFlagControl);
-        if ((modifiers & ~NSEventModifierFlagShift) != NSEventModifierFlagCommand ||
-            event.window != address.window) return event;
+        if ((modifiers & ~NSEventModifierFlagShift) != NSEventModifierFlagCommand) return event;
         // GPUI may consume Cmd+V before WebKit receives it. Keep the paste
         // entirely within the focused WebView, including secure text fields.
         NSResponder *target = event.window.firstResponder;
@@ -865,7 +874,7 @@ void work_browser_hide(void *raw) {
 void work_browser_destroy(void *raw) {
     WorkBrowser *browser = (__bridge_transfer WorkBrowser *)raw;
     browser.selectionCallback = NULL;
-    [NSEvent removeMonitor:browser.addressKeyMonitor];
+    [NSEvent removeMonitor:browser.addressEventMonitor];
     [browser.page removeObserver:browser forKeyPath:@"title"];
     [browser.page removeObserver:browser forKeyPath:@"URL"];
     [browser hideAndRestoreFocus];
