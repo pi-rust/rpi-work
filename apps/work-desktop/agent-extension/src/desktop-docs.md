@@ -202,6 +202,8 @@ Type `/` in an empty draft for commands including `/new`, `/status` and `/review
 
 ## Resources and plugins
 
+Resource cards show catalog tags. WorkrPi, Desktop or Universal indicates desktop support. Cards marked **No desktop UI** list interfaces only for TUI, Web or mobile. Missing platform tags show **Desktop support unknown**. Check the node platform and version before installing.
+
 1. Open **Settings → Integrations → Resource Catalog → Discover**. Search by type or category and check project and node-wide installations. Choose Install, verify the node, scope, origin and version, then **Trust and Install**. Global resources are available to all projects on that node. Track progress under **Downloads**. Find official skill bundles under **Installed → Skills**.
 2. Open **Settings → Integrations → Resource Configuration**. Choose **Project Defaults** for new sessions or expand the project and choose **Conversation Settings** for an existing session. Right-clicking a project or session provides shortcuts.
 3. Confirm the target, select one main package, then skills and extensions. Search within a category or browse the catalog and return to finish editing. Save defaults or apply to the idle session. Undo unsaved changes if needed.

@@ -58,6 +58,8 @@ pub struct PortalPlugin {
     #[serde(default)]
     pub name_en: String,
     #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
     description: Option<String>,
     description_zh: Option<String>,
     description_en: Option<String>,
@@ -476,7 +478,7 @@ mod tests {
         let page = serde_json::json!({
             "items": [
                 {"name":"job-scheduler","version":"1.0.0","type":"plugin","repository": OFFICIAL_REPOSITORY,"official":true},
-                {"name":"other","version":"1.0.0","type":"plugin","repository": "https://github.com/example/plugins","official":false,"description":"From the portal","descriptionZh":"来自官网"}
+                {"name":"other","version":"1.0.0","type":"plugin","repository": "https://github.com/example/plugins","official":false,"tags":["WorkrPi","Tools"],"description":"From the portal","descriptionZh":"来自官网"}
             ],
             "meta": {"page":2,"per_page":10,"total":52}
         }).to_string();
@@ -485,6 +487,8 @@ mod tests {
         assert_eq!(result.items.len(), 2);
         assert!(result.items[0].has_official_release());
         assert!(!result.items[1].has_official_release());
+        assert!(result.items[0].tags.is_empty());
+        assert_eq!(result.items[1].tags, ["WorkrPi", "Tools"]);
         assert_eq!(result.items[1].description("zh"), Some("来自官网"));
         assert_eq!(result.items[1].description("en"), Some("From the portal"));
         assert_eq!(

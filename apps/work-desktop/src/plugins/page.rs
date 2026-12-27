@@ -1426,6 +1426,7 @@ impl Shell {
             installed.map(|record| record.manifest.version.as_str()),
             Some(actions.into_any_element()),
         )
+        .child(self.compatibility_badges(&[]))
         .when_some(download, |card, job| {
             card.child(self.plugin_download_controls(job, cx))
         })
@@ -1562,6 +1563,7 @@ impl Shell {
             installed.map(|r| r.manifest.version.as_str()),
             Some(actions.into_any_element()),
         )
+        .child(self.compatibility_badges(&entry.tags))
         .when_some(entry.description(self.tr("zh", "en")), |card, text| {
             card.child(self.text(text.to_owned(), 12.0, self.palette.muted))
         })
@@ -3133,15 +3135,26 @@ impl Shell {
             let query = term.to_lowercase();
             let mut seen = std::collections::HashSet::new();
             let resources: Vec<_> = portal_entries
-                .map(|entry| (entry.name.as_str(), entry.version.as_str()))
+                .map(|entry| {
+                    (
+                        entry.name.as_str(),
+                        entry.version.as_str(),
+                        entry.tags.as_slice(),
+                    )
+                })
                 .chain(
                     verified
                         .filter(|_| page.portal.as_ref().is_some_and(Result::is_err))
                         .filter(|entry| matches_plugin_query(&query, &[&entry.id, &entry.version]))
-                        .map(|entry| (entry.id.as_str(), entry.version.as_str())),
+                        .map(|entry| (entry.id.as_str(), entry.version.as_str(), &[][..])),
                 )
-                .filter(|(id, _)| seen.insert(canonical_plugin_id(id)))
-                .map(|(id, version)| serde_json::json!({"id":id,"version":version}))
+                .filter(|(id, ..)| seen.insert(canonical_plugin_id(id)))
+                .map(|(id, version, tags)| {
+                    serde_json::json!({
+                        "id":id,"version":version,"tags":tags,
+                        "desktopSupport":super::portal::desktop_support(tags),
+                    })
+                })
                 .collect();
             let loading =
                 page.portal_read.is_some() || (resources.is_empty() && page.index_read.is_some());
