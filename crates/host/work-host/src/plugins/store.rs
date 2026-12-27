@@ -834,8 +834,13 @@ impl Store {
     }
 }
 
+#[path = "extension_history.rs"]
+mod extension_history;
+#[path = "extension_snapshot.rs"]
+mod extension_snapshot;
 #[path = "storage.rs"]
 mod storage;
+pub use storage::PanelStorage;
 
 #[must_use = "hold the admission through dispatch"]
 pub struct InspectorAdmission {

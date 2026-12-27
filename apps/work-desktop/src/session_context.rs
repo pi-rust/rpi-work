@@ -308,7 +308,7 @@ impl Shell {
         }
     }
 
-    fn latest_runtime_state(&self) -> Option<&RuntimeState> {
+    pub(super) fn latest_runtime_state(&self) -> Option<&RuntimeState> {
         self.session_context.runtime.as_ref().or_else(|| {
             self.composer
                 .config

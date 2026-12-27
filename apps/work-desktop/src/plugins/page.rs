@@ -1890,6 +1890,22 @@ impl Shell {
                 "读取节点的逐条用量记录，包括模型、Token 数及已记录费用",
                 "Read individual usage records, including models, token counts, and recorded costs",
             ),
+            "desktop.readToolDefinitionUsage" => (
+                "查看本机当前会话的启用工具数量与定义用量估算",
+                "Read active tool count and estimated definition size for the current local session",
+            ),
+            "desktop.readExtensionHistory" => (
+                "读取和订阅依赖扩展发布的本机跨会话统计记录",
+                "Read and subscribe to local cross-session statistics published by extension dependencies",
+            ),
+            "desktop.setExtensionCollection" => (
+                "更改本机依赖扩展的历史记录与上下文采集开关",
+                "Change local extension history and context collection preferences",
+            ),
+            "desktop.readExtensionSnapshot" => (
+                "读取本机当前会话中依赖扩展公开的统计快照",
+                "Read snapshots published by extension dependencies for the current local session",
+            ),
             "desktop.storage.get" => (
                 "读取此插件保存在本机的数据",
                 "Read this plugin's locally stored data",
@@ -2178,6 +2194,10 @@ impl Shell {
             ),
             "desktop.openProjectSession" => ("打开项目会话", "Open project conversations"),
             "desktop.listProjectModels" => ("查看项目可用的模型", "List available project models"),
+            "desktop.observeContext" => (
+                "查看当前会话的上下文用量、窗口大小与压缩阈值",
+                "View current session context usage, window size and compaction threshold",
+            ),
             "desktop.observeSession" => ("查看当前会话状态", "View current session state"),
             "desktop.observeWorkspace" => ("查看当前工作区状态", "View current workspace state"),
             "desktop.observeChat" => ("查看当前会话消息", "View current conversation messages"),
