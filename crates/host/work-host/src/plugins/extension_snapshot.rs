@@ -106,7 +106,7 @@ mod tests {
         assert!(read("current", json!({"extension":"other"})).is_err());
         assert!(read("current", json!({"extension":"sample","sessionId":"other"})).is_err());
         assert!(read_at(dir.path(), &[], "current", args.clone()).is_err());
-        fs::write(&path, vec![b' '; MAX_BYTES as usize + 1]).unwrap();
+        fs::write(&path, vec![b' '; usize::try_from(MAX_BYTES).unwrap() + 1]).unwrap();
         assert!(read("current", args.clone()).is_err());
         #[cfg(unix)]
         {

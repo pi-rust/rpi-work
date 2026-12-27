@@ -78,7 +78,7 @@ struct Mount {
     _watch: Task<()>,
     _state: Task<()>,
     rpidive_watch: Option<Task<()>>,
-    history_watch: Option<Task<()>>,
+    history_watch: BTreeMap<std::path::PathBuf, Task<()>>,
     subscriptions: BTreeMap<StateField, Subscription>,
     completions: completions::Registration,
     last_notice: Option<std::time::Instant>,
@@ -594,7 +594,7 @@ impl Shell {
             _watch: watch,
             _state: state,
             rpidive_watch: None,
-            history_watch: None,
+            history_watch: BTreeMap::new(),
             subscriptions: BTreeMap::new(),
             completions: Default::default(),
             last_notice: None,
@@ -1138,7 +1138,7 @@ fn watch_history(
             let Some(panel) = doc.interactive() else { return; };
             let digest = panel.sha256.clone();
             let Some(mount) = panel.mount.as_mut() else { return; };
-            if mount.history_watch.is_some() { return; }
+            if mount.history_watch.contains_key(&dir) { return; }
             let (tx, mut rx) = tokio::sync::mpsc::channel(1);
             let Ok(mut watcher) = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                 if event.is_ok_and(|e| !matches!(e.kind, notify::EventKind::Access(_)) && e.paths.iter().any(|p| p.file_name().is_some_and(|f| f == "revision"))) {
@@ -1146,7 +1146,7 @@ fn watch_history(
                 }
             }) else { return; };
             if watcher.watch(&dir, notify::RecursiveMode::NonRecursive).is_err() { return; }
-            mount.history_watch = Some(window.spawn(cx, async move |cx| {
+            mount.history_watch.insert(dir, window.spawn(cx, async move |cx| {
                 let _watcher = watcher;
                 while rx.recv().await.is_some() {
                     let (id, hash) = (plugin.clone(), digest.clone());

@@ -106,13 +106,35 @@ impl InspectorAdmission {
             }
             READ => {
                 let q: Query = serde_json::from_value(args).map_err(|_| INVALID)?;
-                let dir = directory(&root, &name, false)?;
+                let dir = directory(&root, &name, q.watch)?;
                 let result = read(&dir, &q)?;
-                Ok((result, (q.watch && dir.is_dir()).then_some(dir)))
+                Ok((result, q.watch.then_some(dir)))
             }
             _ => Err(INVALID.into()),
         }
     }
+}
+
+fn open_index(path: &Path) -> Result<Connection, String> {
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|_| INVALID)?;
+    db.busy_timeout(Duration::from_millis(250))
+        .map_err(|_| INVALID)?;
+    let start = Instant::now();
+    db.progress_handler(1000, Some(move || start.elapsed() > QUERY_BUDGET));
+    db.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_BODY);
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN;")
+        .map_err(|_| INVALID)?;
+    let version: i32 = db
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|_| INVALID)?;
+    if version != 1 {
+        return Err(INVALID.into());
+    }
+    Ok(db)
 }
 
 fn read(dir: &Path, q: &Query) -> Result<Value, String> {
@@ -135,24 +157,7 @@ fn read(dir: &Path, q: &Query) -> Result<Value, String> {
             return Err(INVALID.into());
         }
     }
-    let db = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .map_err(|_| INVALID)?;
-    db.busy_timeout(Duration::from_millis(250))
-        .map_err(|_| INVALID)?;
-    let start = Instant::now();
-    db.progress_handler(1000, Some(move || start.elapsed() > QUERY_BUDGET));
-    db.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_BODY);
-    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN;")
-        .map_err(|_| INVALID)?;
-    let version: i32 = db
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .map_err(|_| INVALID)?;
-    if version != 1 {
-        return Err(INVALID.into());
-    }
+    let db = open_index(&path)?;
     let high: i64 = db
         .query_row("SELECT coalesce(max(seq),0) FROM panel_events", [], |row| {
             row.get(0)
@@ -166,7 +171,11 @@ fn read(dir: &Path, q: &Query) -> Result<Value, String> {
         _ => return Err(INVALID.into()),
     };
     // Include both late commits and the newly visible end of a sliding range.
-    let since = q.since_ms.unwrap_or(to).clamp(from, to);
+    let since = if q.after == 0 {
+        from
+    } else {
+        q.since_ms.unwrap_or(to).clamp(from, to)
+    };
     let (at, seq, revision) = match &q.cursor {
         Some(c)
             if (from..to).contains(&c.at)
@@ -181,15 +190,22 @@ fn read(dir: &Path, q: &Query) -> Result<Value, String> {
         None => (from, 0, high),
     };
     reply["revision"] = json!(revision);
+    // Disjoint branches keep newly committed old timestamps on the rowid
+    // index and newly visible timestamps on the time index. The initial read
+    // skips the first branch entirely. No scan over unchanged older rows.
     let mut query = db
         .prepare(
-            "SELECT at_ms,seq,session_id,body FROM panel_events INDEXED BY panel_events_time
-         WHERE (at_ms,seq) > (?1,?2) AND at_ms<?3 AND (seq>?4 OR at_ms>=?6) AND seq<=?5
+            "SELECT at_ms,seq,session_id,body FROM panel_events NOT INDEXED
+         WHERE ?4>0 AND seq>?4 AND seq<=?5 AND (at_ms,seq)>(?1,?2) AND at_ms<?6
+         UNION ALL
+         SELECT at_ms,seq,session_id,body FROM panel_events INDEXED BY panel_events_time
+         WHERE at_ms>=?6 AND (at_ms,seq)>(?1,?2) AND at_ms<?3 AND seq<=?5
          ORDER BY at_ms,seq LIMIT ?7",
         )
         .map_err(|_| INVALID)?;
+    let limit = i64::try_from(MAX_ROWS + 1).map_err(|_| INVALID)?;
     let mut result = query
-        .query([at, seq, to, q.after, revision, since, MAX_ROWS as i64 + 1])
+        .query([at, seq, to, q.after, revision, since, limit])
         .map_err(|_| INVALID)?;
     let mut rows = Vec::new();
     let mut size = 0;
@@ -226,6 +242,7 @@ mod tests {
     fn bounded_snapshot_is_stable_and_isolated() {
         let temp = tempfile::tempdir().unwrap();
         let dir = directory(temp.path(), "demo", true).unwrap();
+        assert!(dir.is_dir());
         let query = request(json!({"startMs":20,"endMs":40}));
         assert_eq!(read(&dir, &query).unwrap()["available"], false);
         let db = Connection::open(dir.join("stats.db")).unwrap();
