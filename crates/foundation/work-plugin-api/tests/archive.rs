@@ -199,6 +199,33 @@ fn desktop_inspector_bundle_is_bound_to_the_archive_and_only_claims_its_entries(
         builder.into_inner().unwrap()
     };
     let host = "0.1.37";
+    let mut metrics: serde_json::Value = serde_json::from_slice(component).unwrap();
+    for local in [true, false] {
+        metrics["actions"] = serde_json::json!({
+            "usage": {"capability":"desktop.readToolDefinitionUsage", "localOnly":local}
+        });
+        let bytes = build(plugin, &serde_json::to_vec(&metrics).unwrap(), html, false);
+        assert_eq!(Archive::parse(&bytes, host).is_ok(), local);
+    }
+    let mut snapshots: serde_json::Value = serde_json::from_slice(component).unwrap();
+    snapshots["actions"] = serde_json::json!({
+        "read": {"capability":"desktop.readExtensionSnapshot", "localOnly":true},
+        "window": {"capability":"desktop.observeContext"}
+    });
+    let check = |manifest: &[u8], config: &serde_json::Value| {
+        Archive::parse(
+            &build(manifest, &serde_json::to_vec(config).unwrap(), html, false),
+            host,
+        )
+    };
+    assert!(check(plugin, &snapshots).is_err());
+    let mut declared: serde_json::Value = serde_json::from_slice(plugin).unwrap();
+    declared["dependencies"] =
+        serde_json::json!([{"kind":"extension", "name":"sample", "version":"^1.0"}]);
+    let declared = serde_json::to_vec(&declared).unwrap();
+    check(&declared, &snapshots).unwrap();
+    snapshots["actions"]["read"]["localOnly"] = serde_json::json!(false);
+    assert!(check(&declared, &snapshots).is_err());
     let mut left: serde_json::Value = serde_json::from_slice(plugin).unwrap();
     left["contributions"][0]["slot"] = serde_json::json!("sidebar.rail.actions");
     left["contributions"][0]["icon"] = serde_json::json!("clock");

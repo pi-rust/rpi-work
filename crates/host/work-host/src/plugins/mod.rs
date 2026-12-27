@@ -16,7 +16,7 @@ mod store;
 
 pub use legacy::{LegacyCatalog, Plugin, Prompt};
 pub use preferences::Preferences;
-pub use store::{ExportError, InspectorAdmission, Record, Store};
+pub use store::{ExportError, InspectorAdmission, PanelStorage, Record, Store};
 
 fn settings_directory() -> Result<PathBuf, String> {
     work_client::native_config_directory().ok_or_else(|| "Plugin settings path unavailable".into())

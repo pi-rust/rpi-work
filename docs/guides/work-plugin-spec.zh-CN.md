@@ -276,6 +276,10 @@ rpi-work install ./review-workbench-panel.tar
 | `desktop.usageNodes` | `{}`，返回本机和当前已连接远程节点中可查询的 `{ id, name }` 列表。 |
 | `desktop.queryUsage` | `{ "nodeId": "…", "startMs": 0, "endMs": 1 }`。时间为 Unix 毫秒，包含起点，排除终点。返回按会话、供应商和模型汇总的 `sessions`，以及 `incompleteSessions`、`skippedRecords`、`truncated`。会话行使用 `sessionId`、`projectId` 和 `requests`，以及有记录的 `provider`、`model`、`input`、`output`、`cacheRead`、`cacheWrite`、`totalTokens`、`cost`。 |
 | `desktop.queryUsageEntries` | `{ "nodeId": "…", "startMs": 0, "endMs": 1, "cursor": null, "limit": 128 }`。按节点增量读取助手用量。`cursor`、`limit` 可省略。 |
+| `desktop.readToolDefinitionUsage` | 仅限 `localOnly: true`，传 `{}`。返回当前本机会话的 `{sessionId,count,estimatedTokens}`。仅统计活动工具目录的名称、说明与参数结构，不提供原文或调用权限。目录缺失、截断、代次变化或超过 128 个时估算为 `null`。 |
+| `desktop.readExtensionHistory` | 本机跨会话统计。传 `{extension, watch?, startMs?, endMs?, after?, sinceMs?, cursor?}`。省略时间读取设置和版本，时间区间为左闭右开，最长 366 天。`watch` 为真时监听导出目录的 `revision` 变更，通过 `hostState.extensionHistory` 通知刷新。 |
+| `desktop.setExtensionCollection` | 独立授权。传 `{extension, history, context}`，把两个布尔开关原子写入扩展公开目录的 `collection.json`。 |
+| `desktop.readExtensionSnapshot` | 仅限 `localOnly: true`，传 `{ "extension": "扩展名" }`。扩展须在 `dependencies` 中声明。读取本机当前会话公开的 JSON 对象，返回 `{sessionId, value}`，无文件时 `value` 为 `null`。 |
 | `desktop.storage.get` | `{ "key": "summary" }` 返回 `{ "found": true, "value": … }`。键不存在时 `found` 为 `false`，`value` 为 `null`。 |
 | `desktop.storage.set` | `{ "key": "summary", "value": … }` 原子替换一个 JSON 值，成功返回 `{ "stored": true }`。 |
 | `desktop.storage.delete` | `{ "key": "summary" }` 删除一个键。返回的 `deleted` 表示原来是否存在。 |
@@ -370,12 +374,19 @@ port.postMessage({type: 'call', id: '1', action: 'update', arguments: {items: [
 
 三种存储操作需各自声明并授权。宿主按已授权插件 ID 隔离，同一设备上同一插件的不同面板、节点和版本共用数据，重启后可读。请把 `nodeId` 纳入缓存键。键为 1–128 字节、不含控制字符的 UTF-8 文本，每个插件最多 2,048 个键。单值序列化后最多 15 KiB，整次调用仍受 16 KiB 参数限制。可分块保存记录，最后写入索引和游标。宿主不自动清理过期值，插件负责保留期限、聚合和图表。不要存储密钥或聊天正文。
 
+`desktop.storage.get/set/delete` 的参数可加 `scope: "panel"`，将数据限制在当前面板文档的内存中。每份文档最多 32 个键，键和值沿用持久存储的大小限制。失焦卸载 WebView 时保留，关闭或替换文档时释放。恢复面板需重新授权检查和订阅，权限、句柄和未完成调用不随数据恢复。
+
+历史读取和采集开关均要求 `localOnly` 及清单声明的扩展依赖。扩展拥有公开目录下的 `stats.db`，版本 1 提供 `panel_events(seq,at_ms,session_id,body)` 和时间索引 `panel_events_time(at_ms,seq)`。每页最多 128 条、约 48 KiB。用 `nextCursor` 继续读取相同窗口，`revision` 固定本轮上界。滑动刷新传上轮版本 `after` 和上轮截止时间 `sinceMs`。正文必须是专门用于共享的 JSON 摘要，面板不能传路径或 SQL。
+
+原生扩展可将专门供面板读取的摘要原子替换到 `$RPI_CODING_AGENT_DIR/extension-snapshots-v1/<扩展名摘要>/<会话 ID 摘要>.json`。默认根目录是 `~/.rpi/agent`。两个摘要均为原始 UTF-8 文本的 SHA-256 小写十六进制。仅接受最多 32 KiB 的 JSON 对象。任何已声明此依赖并获准读取快照的面板都能读取该会话的导出，请勿写入凭据、请求头或原始消息。面板不能传入路径或指定其他会话。
+
 #### 实时宿主投影
 
 每个订阅需要在组件清单中声明并单独授权。动作接受 `{ "subscribe": true }` 并返回当前 `{ field, value, subscribed }`。传入 `{ "subscribe": false }` 可读取当前值并结束该字段的订阅。值变化时，端口收到 `{ type: "hostState", field, value }`。投影仅来自当前窗口。订阅随面板关闭或授权撤销结束。
 
 | 能力 | `field` | 投影 |
 | --- | --- | --- |
+| `desktop.observeContext` | `context` 提供 `sessionId`、`local`、`tokens`、`window`、`percent`、`threshold`、`estimated`。未选会话时为 `null`，没有记录的数值为 `null`。 |
 | `desktop.observeSession` | `session` | 当前 `id`、`projectId`、标题、活动状态和归档状态。未选会话时为 `null`。 |
 | `desktop.observeWorkspace` | `workspace` | 当前窗口的连接状态、本机标记 `local`、当前节点 ID 和当前项目的 ID、名称。旧宿主可能省略 `local`。 |
 | `desktop.observeChat` | `chat` | 当前已加载会话最近最多 12 条用户或助手消息，包含 `id`、`role` 和截至 768 字节的 `text`。 |
