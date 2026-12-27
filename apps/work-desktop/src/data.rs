@@ -36,8 +36,8 @@ mod resource_skill_files;
 #[cfg(unix)]
 mod session_preview;
 mod session_trace;
-mod tool_definition_usage;
 pub(crate) mod sharing_invitations;
+mod tool_definition_usage;
 use resource_skill_files::read_skill_import;
 
 type ExtensionRemovalResults = Vec<(String, Result<(), String>)>;

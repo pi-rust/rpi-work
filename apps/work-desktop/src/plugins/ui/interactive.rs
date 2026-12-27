@@ -78,6 +78,7 @@ struct Mount {
     _watch: Task<()>,
     _state: Task<()>,
     rpidive_watch: Option<Task<()>>,
+    history_watch: BTreeMap<std::path::PathBuf, Task<()>>,
     subscriptions: BTreeMap<StateField, Subscription>,
     completions: completions::Registration,
     last_notice: Option<std::time::Instant>,
@@ -593,6 +594,7 @@ impl Shell {
             _watch: watch,
             _state: state,
             rpidive_watch: None,
+            history_watch: BTreeMap::new(),
             subscriptions: BTreeMap::new(),
             completions: Default::default(),
             last_notice: None,
@@ -728,6 +730,7 @@ async fn invoke(
     enum Dispatch {
         Immediate(Value),
         Browser(tokio::sync::oneshot::Receiver<desktop_tools_protocol::Reply>),
+        ExtensionHistory(Value),
         ExtensionSnapshot(String, Value),
         Storage(Value),
         Query(tokio::task::JoinHandle<Result<Value, String>>),
@@ -978,6 +981,12 @@ async fn invoke(
                             names,
                         )))
                     }
+                    "desktop.readExtensionHistory" | "desktop.setExtensionCollection" => {
+                        if !action.local_only {
+                            return Err("Local history required".into());
+                        }
+                        Ok(Dispatch::ExtensionHistory(arguments))
+                    }
                     "desktop.readExtensionSnapshot" => {
                         if !action.local_only {
                             return Err("Local extension snapshot required".into());
@@ -1060,6 +1069,15 @@ async fn invoke(
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())??;
     match request {
+        Dispatch::ExtensionHistory(arguments) => {
+            let (value, watch) = cx
+                .background_spawn(async move { admission.extension_history(arguments) })
+                .await?;
+            if let Some(dir) = watch {
+                watch_history(shell, cx, token, dir);
+            }
+            Ok(value)
+        }
         Dispatch::ExtensionSnapshot(session, arguments) => {
             cx.background_spawn(async move { admission.extension_snapshot(&session, arguments) })
                 .await
@@ -1098,6 +1116,53 @@ async fn invoke(
             Ok(value)
         }
     }
+}
+
+// A watcher signals invalidation only. Re-authorize every delivery and drop it
+// with the webview. No raw filesystem event is forwarded to panel code.
+fn watch_history(
+    shell: &gpui::WeakEntity<Shell>,
+    cx: &mut gpui::AsyncWindowContext,
+    token: &Arc<()>,
+    dir: std::path::PathBuf,
+) {
+    use notify::Watcher;
+    let owner = shell.clone();
+    let key = token.clone();
+    let _ = cx.update(|window, app| {
+        shell.update(app, |shell, cx| {
+            if !shell.live_inspector(token, window) { return; }
+            let Some(doc) = shell.plugin_ui.document_for_mut(token) else { return; };
+            let revision = doc.revision;
+            let plugin = doc.surface.key.plugin.clone();
+            let Some(panel) = doc.interactive() else { return; };
+            let digest = panel.sha256.clone();
+            let Some(mount) = panel.mount.as_mut() else { return; };
+            if mount.history_watch.contains_key(&dir) { return; }
+            let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+            let Ok(mut watcher) = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                if event.is_ok_and(|e| !matches!(e.kind, notify::EventKind::Access(_)) && e.paths.iter().any(|p| p.file_name().is_some_and(|f| f == "revision"))) {
+                    let _ = tx.try_send(());
+                }
+            }) else { return; };
+            if watcher.watch(&dir, notify::RecursiveMode::NonRecursive).is_err() { return; }
+            mount.history_watch.insert(dir, window.spawn(cx, async move |cx| {
+                let _watcher = watcher;
+                while rx.recv().await.is_some() {
+                    let (id, hash) = (plugin.clone(), digest.clone());
+                    let Ok(_guard) = cx.background_spawn(async move {
+                        work_host::plugins::Store::admit_inspector_call(revision, &id, &hash, "desktop.readExtensionHistory")
+                    }).await else { break; };
+                    let _ = cx.update(|window, app| owner.update(app, |shell, _| {
+                        if !shell.live_inspector(&key, window) || !shell.node.as_ref().is_some_and(crate::data::Node::is_local) { return; }
+                        if let Some(mount) = shell.plugin_ui.document_for_mut(&key).and_then(InspectorDocument::interactive).and_then(|p| p.mount.as_ref()) {
+                            mount.view.event(&json!({"type":"hostState","field":"extensionHistory","value":{"changed":true}}));
+                        }
+                    }));
+                }
+            }));
+        })
+    });
 }
 
 fn valid_trace_cursor(arguments: &Value, expected: Option<&Value>) -> bool {

@@ -133,6 +133,8 @@ export type ProjectOperations = {
   'desktop.runtime.logs': [NoArgs,string[]];
   'desktop.runtime.message': [{input:unknown},unknown];
   'desktop.readToolDefinitionUsage': [NoArgs,{sessionId:string,count:number|null,estimatedTokens:number|null}];
+  'desktop.readExtensionHistory': [{extension:string,watch?:boolean,startMs?:number,endMs?:number,after?:number,sinceMs?:number,cursor?:{at:number,id:number,revision:number}},{collection:{history:boolean,context:boolean}|null,available:boolean,revision:number,rows:{id:number,timestamp:number,sessionId:string,value:unknown}[],nextCursor:{at:number,id:number,revision:number}|null}];
+  'desktop.setExtensionCollection': [{extension:string,history:boolean,context:boolean},{stored:true}];
   'desktop.readExtensionSnapshot': [{extension:string},{sessionId:string,value:unknown|null}];
   'desktop.storage.get': [{scope?:'panel',key:string},{found:true,value:unknown}|{found:false,value:null}];
   'desktop.storage.set': [{scope?:'panel',key:string,value:unknown},{stored:true}];

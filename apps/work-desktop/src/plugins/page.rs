@@ -1896,6 +1896,14 @@ impl Shell {
                 "查看本机当前会话的启用工具数量与定义用量估算",
                 "Read active tool count and estimated definition size for the current local session",
             ),
+            "desktop.readExtensionHistory" => (
+                "读取和订阅依赖扩展发布的本机跨会话统计记录",
+                "Read and subscribe to local cross-session statistics published by extension dependencies",
+            ),
+            "desktop.setExtensionCollection" => (
+                "更改本机依赖扩展的历史记录与上下文采集开关",
+                "Change local extension history and context collection preferences",
+            ),
             "desktop.readExtensionSnapshot" => (
                 "读取本机当前会话中依赖扩展公开的统计快照",
                 "Read snapshots published by extension dependencies for the current local session",

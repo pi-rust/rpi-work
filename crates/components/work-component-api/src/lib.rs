@@ -115,6 +115,8 @@ pub const INSPECTOR_OPERATIONS: &[&str] = &[
     "desktop.runtime.message",
     "desktop.readToolDefinitionUsage",
     "desktop.readExtensionSnapshot",
+    "desktop.readExtensionHistory",
+    "desktop.setExtensionCollection",
     "desktop.storage.get",
     "desktop.storage.set",
     "desktop.storage.delete",

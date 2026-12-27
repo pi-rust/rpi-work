@@ -834,6 +834,8 @@ impl Store {
     }
 }
 
+#[path = "extension_history.rs"]
+mod extension_history;
 #[path = "extension_snapshot.rs"]
 mod extension_snapshot;
 #[path = "storage.rs"]
