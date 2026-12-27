@@ -132,9 +132,12 @@ export type ProjectOperations = {
   'desktop.runtime.reload': [NoArgs,null];
   'desktop.runtime.logs': [NoArgs,string[]];
   'desktop.runtime.message': [{input:unknown},unknown];
-  'desktop.storage.get': [{key:string},{found:true,value:unknown}|{found:false,value:null}];
-  'desktop.storage.set': [{key:string,value:unknown},{stored:true}];
-  'desktop.storage.delete': [{key:string},{deleted:boolean}];
+  'desktop.readToolDefinitionUsage': [NoArgs,{sessionId:string,count:number|null,estimatedTokens:number|null}];
+  'desktop.readExtensionSnapshot': [{extension:string},{sessionId:string,value:unknown|null}];
+  'desktop.storage.get': [{scope?:'panel',key:string},{found:true,value:unknown}|{found:false,value:null}];
+  'desktop.storage.set': [{scope?:'panel',key:string,value:unknown},{stored:true}];
+  'desktop.storage.delete': [{scope?:'panel',key:string},{deleted:boolean}];
+  'desktop.observeContext': Observe<'context',null|{sessionId:string,local:boolean,tokens:number|null,window:number|null,percent:number|null,threshold:number|null,estimated:boolean}>;
   'desktop.observeSession': Observe<'session',null|{id:string,projectId:string|null,title:string,activity:SessionState['activity'],archived:boolean}>;
   'desktop.observeWorkspace': Observe<'workspace',{connected:boolean,local?:boolean,nodeId:string|null,project:null|{id:string,name:string},projectAction?:string|null,projectEntry?:null|{id:string,sequence:number}}>;
   'desktop.observeChat': Observe<'chat',null|{messages:{id:string,role:'user'|'assistant',text:string}[]}>;

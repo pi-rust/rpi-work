@@ -128,6 +128,15 @@ impl InspectorBundle {
         }
         for action in component.actions.values() {
             let name = action.capability.as_str();
+            if name == "desktop.readExtensionSnapshot"
+                && (!action.local_only
+                    || !manifest
+                        .dependencies
+                        .iter()
+                        .any(|dependency| dependency.kind == crate::NativeKind::Extension))
+            {
+                return Err("Snapshot reads require localOnly and an extension dependency".into());
+            }
             if name.starts_with("background.") {
                 return Err("Declare worker grants in plugin.json".into());
             }

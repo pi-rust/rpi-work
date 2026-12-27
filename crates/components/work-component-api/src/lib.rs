@@ -113,6 +113,8 @@ pub const INSPECTOR_OPERATIONS: &[&str] = &[
     "desktop.runtime.status",
     "desktop.runtime.logs",
     "desktop.runtime.message",
+    "desktop.readToolDefinitionUsage",
+    "desktop.readExtensionSnapshot",
     "desktop.storage.get",
     "desktop.storage.set",
     "desktop.storage.delete",
@@ -121,6 +123,7 @@ pub const INSPECTOR_OPERATIONS: &[&str] = &[
     "desktop.setProjectEntries",
     "desktop.openProjectSession",
     "desktop.listProjectModels",
+    "desktop.observeContext",
     "desktop.observeSession",
     "desktop.observeWorkspace",
     "desktop.observeChat",
@@ -308,6 +311,7 @@ impl Bundle {
             !a.local_only
                 && (PROJECT_OPERATIONS.contains(&a.capability.as_str())
                     || SESSION_OPERATIONS.contains(&a.capability.as_str())
+                    || a.capability == "desktop.readToolDefinitionUsage"
                     || a.capability.starts_with("desktop.runtime.")
                     || matches!(
                         a.capability.as_str(),

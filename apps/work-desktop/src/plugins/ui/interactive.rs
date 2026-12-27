@@ -46,6 +46,7 @@ impl From<Loaded> for Document {
                 actions,
                 sha256,
                 mount: None,
+                panel_storage: Default::default(),
                 error: None,
             })),
         }
@@ -57,6 +58,7 @@ pub(super) struct Panel {
     actions: BTreeMap<String, InspectorAction>,
     sha256: String,
     mount: Option<Mount>,
+    panel_storage: work_host::plugins::PanelStorage,
     pub(super) error: Option<String>,
 }
 
@@ -726,6 +728,7 @@ async fn invoke(
     enum Dispatch {
         Immediate(Value),
         Browser(tokio::sync::oneshot::Receiver<desktop_tools_protocol::Reply>),
+        ExtensionSnapshot(String, Value),
         Storage(Value),
         Query(tokio::task::JoinHandle<Result<Value, String>>),
     }
@@ -955,7 +958,49 @@ async fn invoke(
                             Ok(Dispatch::Query(node.plugin_usage_query(client, query)))
                         }
                     }
+                    "desktop.readToolDefinitionUsage" => {
+                        if !action.local_only || arguments != json!({}) {
+                            return Err("Expected an empty local tool usage query".into());
+                        }
+                        let node = shell.node.as_ref().ok_or("No node is connected")?;
+                        let session = shell
+                            .session
+                            .and_then(|i| shell.snapshot.sessions.get(i))
+                            .filter(|s| !s.deleted && !s.project_removed && !s.archived)
+                            .ok_or("No current session")?;
+                        let names = shell
+                            .latest_runtime_state()
+                            .map(|r| r.active_tools.clone())
+                            .unwrap_or_default();
+                        Ok(Dispatch::Query(node.plugin_tool_definition_usage(
+                            session.project_id.clone(),
+                            session.id.clone(),
+                            names,
+                        )))
+                    }
+                    "desktop.readExtensionSnapshot" => {
+                        if !action.local_only {
+                            return Err("Local extension snapshot required".into());
+                        }
+                        let session = shell
+                            .session
+                            .and_then(|index| shell.snapshot.sessions.get(index))
+                            .filter(|s| !s.deleted && !s.project_removed)
+                            .ok_or("No current session")?;
+                        Ok(Dispatch::ExtensionSnapshot(session.id.clone(), arguments))
+                    }
                     "desktop.storage.get" | "desktop.storage.set" | "desktop.storage.delete" => {
+                        if arguments["scope"] == "panel" {
+                            let panel = shell
+                                .plugin_ui
+                                .document_for_mut(token)
+                                .and_then(InspectorDocument::interactive)
+                                .ok_or("Inspector panel closed")?;
+                            return panel
+                                .panel_storage
+                                .invoke(&action.capability, arguments)
+                                .map(Dispatch::Immediate);
+                        }
                         Ok(Dispatch::Storage(arguments))
                     }
                     READ_SESSION_TRACE | READ_LANGFUSE_TRACE => {
@@ -1015,6 +1060,10 @@ async fn invoke(
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())??;
     match request {
+        Dispatch::ExtensionSnapshot(session, arguments) => {
+            cx.background_spawn(async move { admission.extension_snapshot(&session, arguments) })
+                .await
+        }
         Dispatch::Storage(arguments) => {
             cx.background_spawn(async move { admission.storage(arguments) })
                 .await
