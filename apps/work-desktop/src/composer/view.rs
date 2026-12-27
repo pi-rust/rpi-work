@@ -12,6 +12,8 @@ use work_plugin_api::UiSlot;
 use work_viewmodel::observability::metrics::{grouped, percent, tokens};
 use work_viewmodel::session_controls::{SessionControls, UNSETTLED_REASON};
 
+pub(super) const FOOTER_ITEM_HEIGHT: f32 = 24.0;
+
 struct Toolbar {
     welcome: bool,
     can_check: bool,
@@ -143,7 +145,7 @@ impl Shell {
             .flex()
             .flex_none()
             .w_full()
-            .min_h(px(24.0))
+            .min_h(px(FOOTER_ITEM_HEIGHT))
             .flex_wrap()
             .items_center()
             .gap_x_2()
@@ -282,7 +284,7 @@ impl Shell {
                 row.child(
                     self.navigation_tooltip(
                         self.button("open-session-context", "")
-                            .h(px(24.0))
+                            .h(px(FOOTER_ITEM_HEIGHT))
                             .flex_none()
                             .px(px(4.0))
                             .tab_index(0)
@@ -306,7 +308,7 @@ impl Shell {
                 row.child(
                     self.navigation_tooltip(
                         self.button("open-compact-session-context", "")
-                            .h(px(24.0))
+                            .h(px(FOOTER_ITEM_HEIGHT))
                             .flex_none()
                             .px(px(4.0))
                             .tab_index(0)
@@ -338,7 +340,7 @@ impl Shell {
                 .flex_none()
                 .flex()
                 .items_center()
-                .h(px(24.0))
+                .h(px(FOOTER_ITEM_HEIGHT))
                 .gap_1()
                 .child(icon(glyph, 13.0, self.palette.muted))
                 .child(self.text(value, 11.0, self.palette.muted)),

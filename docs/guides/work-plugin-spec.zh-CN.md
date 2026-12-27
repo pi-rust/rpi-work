@@ -226,7 +226,7 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 }
 ```
 
-`sidebar.rail.actions` 必须提供 `icon`，`composer.actions` 可选。例如 `"icon": "workflow"` 会在输入区显示 28 像素的分流按钮，悬停显示 `title`。图标按钮不能声明 `text` 或 `metric`。图标名区分大小写，桌面端统一设置尺寸和主题颜色。安装器和桌面端都需支持所选图标与挂载点，旧宿主应省略输入区图标。
+`sidebar.rail.actions` 必须提供 `icon`。`composer.actions` 和 `composer.footer.items` 的动作可选配图标。例如 `"icon": "workflow"` 会显示分支图标，工具栏按钮为 28 像素，页脚按钮为 24 像素。悬停显示 `title`。图标按钮需要 `action`，不能声明 `text` 或 `metric`。图标名区分大小写，桌面端统一设置尺寸和主题颜色。安装器和桌面端都需支持所选图标与挂载点，旧宿主应省略输入区图标。
 
 ### 子槽位与可复用组件
 

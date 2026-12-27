@@ -204,7 +204,7 @@ Add this entry to `contributions` in `plugin.json`. Clicking the column chart op
 }
 ```
 
-`sidebar.rail.actions` requires `icon`. On `composer.actions`, `icon` is optional. For example, `"icon": "workflow"` displays a branch diagram in a 28 px button with `title` on hover. Omit `text` and `metric` for icon buttons. The desktop sets the size and theme color. The installer and desktop must support the chosen slot and icon. Omit the composer icon on older hosts.
+`sidebar.rail.actions` requires `icon`. Actions in `composer.actions` and `composer.footer.items` can optionally include an icon. For example, `"icon": "workflow"` displays a branch diagram in a 28 px toolbar button or a 24 px footer button with `title` on hover. Icon buttons require `action` and must omit `text` and `metric`. The desktop sets the size and theme color. The installer and desktop must support the chosen slot and icon. Omit the composer icon on older hosts.
 
 ### Nested slots
 
