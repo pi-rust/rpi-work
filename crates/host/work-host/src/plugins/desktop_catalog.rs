@@ -487,7 +487,7 @@ mod tests {
         assert_eq!(result.items.len(), 2);
         assert!(result.items[0].has_official_release());
         assert!(!result.items[1].has_official_release());
-        assert!(result.items[0].tags.is_empty());
+        assert_eq!(result.items[0].tags, Vec::<String>::new());
         assert_eq!(result.items[1].tags, ["WorkrPi", "Tools"]);
         assert_eq!(result.items[1].description("zh"), Some("来自官网"));
         assert_eq!(result.items[1].description("en"), Some("From the portal"));
