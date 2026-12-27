@@ -849,10 +849,15 @@ impl Shell {
                 body.child(gpui::deferred(dialog).with_priority(110))
             })
             .when(self.settings.open, |body| {
-                body.child(
-                    gpui::deferred(self.settings_dialog(width, height, window, cx))
-                        .with_priority(110),
-                )
+                // Select defers its popup. GPUI cannot enqueue another deferred draw
+                // while prepainting a deferred parent, so keep its host in the normal pass.
+                let font_editor = self.font_editor_open();
+                let dialog = self.settings_dialog(width, height, window, cx);
+                if font_editor {
+                    body.child(dialog)
+                } else {
+                    body.child(gpui::deferred(dialog).with_priority(110))
+                }
             })
             .when(self.workbench_search.open, |body| {
                 body.child(
