@@ -749,6 +749,11 @@ impl Shell {
                         ("browser", 26.0)
                     } else if slot == UiSlot::ComposerActions {
                         ("composer", 28.0)
+                    } else if slot == UiSlot::ComposerFooterItems {
+                        (
+                            "composer-footer",
+                            crate::shell::composer_view::FOOTER_ITEM_HEIGHT,
+                        )
                     } else {
                         ("rail", 34.0)
                     };
@@ -2477,6 +2482,9 @@ fn plugin_tabs_fixture(
         );
         flow["manifest"]["contributions"][0]["slot"] = json!("composer.actions");
         records.push(flow);
+        let mut footer = plugin("footer-demo", "Trace", "session", "workflow", "trace");
+        footer["manifest"]["contributions"][0]["slot"] = json!("composer.footer.items");
+        records.push(footer);
     }
     if project_card {
         let mut review = plugin("review-kit", "Review", "project", "clock", "overview");
@@ -2542,21 +2550,35 @@ fn composer_workflow_icon_opens_panel(cx: &mut gpui::TestAppContext) {
     let cx = plugin_tabs_fixture(cx, true, false);
     let name = action_icon_path(UiIcon::Workflow);
     assert!(crate::icons::Icons.load(name).unwrap().is_some());
-    let selector = "plugin-composer/workflow/rpi-agent-flow";
-    let bounds = cx.debug_bounds(selector).expect(selector);
-    assert_eq!(bounds.size, gpui::size(px(28.), px(28.)));
-    cx.simulate_click(bounds.center(), Default::default());
-    cx.run_until_parked();
-    cx.update(|window, cx| {
-        let view = Workbench::from_window(window, cx)
-            .unwrap()
-            .read(cx)
-            .active();
-        let shell = view.read(cx);
-        let key = &shell.plugin_ui.inspector.as_ref().unwrap().key;
-        assert_eq!(key.plugin, "rpi-agent-flow");
-        assert_eq!(key.contribution, "flow");
-    });
+    for (selector, size, plugin, target) in [
+        (
+            "plugin-composer/workflow/rpi-agent-flow",
+            28.,
+            "rpi-agent-flow",
+            "flow",
+        ),
+        (
+            "plugin-composer-footer/workflow/Trace",
+            24.,
+            "footer-demo",
+            "trace",
+        ),
+    ] {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        assert_eq!(bounds.size, gpui::size(px(size), px(size)));
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let view = Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            let shell = view.read(cx);
+            let key = &shell.plugin_ui.inspector.as_ref().unwrap().key;
+            assert_eq!(key.plugin, plugin);
+            assert_eq!(key.contribution, target);
+        });
+    }
 }
 
 #[cfg(all(test, feature = "ui-tests"))]

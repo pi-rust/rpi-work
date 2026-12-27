@@ -348,8 +348,12 @@ pub(super) fn valid_contribution(contribution: &Contribution) -> bool {
         || (icon.is_some()
             && (!matches!(
                 slot,
-                UiSlot::SidebarRailActions | UiSlot::ComposerActions | UiSlot::BrowserToolbar
-            ) || body.is_some()
+                UiSlot::SidebarRailActions
+                    | UiSlot::ComposerActions
+                    | UiSlot::ComposerFooterItems
+                    | UiSlot::BrowserToolbar
+            ) || action.is_none()
+                || body.is_some()
                 || metric.is_some()))
         || (tool_progress_style.is_some()
             && (*slot != UiSlot::NestedComponents

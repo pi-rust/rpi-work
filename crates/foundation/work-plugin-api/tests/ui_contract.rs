@@ -232,6 +232,39 @@ fn composer_icon_is_optional_and_cannot_hide_metrics_or_captions() {
 }
 
 #[test]
+fn footer_icons_require_an_action_and_leave_plain_metrics_available() {
+    let panel = ui("trace", "inspector.tabs", json!({"scope":"session"}));
+    let mut button = ui(
+        "entry",
+        "composer.footer.items",
+        json!({"scope":"session", "icon":"workflow", "action":{"type":"openPanel","target":"trace"}}),
+    );
+    let metric = ui(
+        "tokens",
+        "composer.footer.items",
+        json!({"scope":"session", "metric":"inputTokens"}),
+    );
+    manifest(2, vec![button.clone(), panel.clone(), metric])
+        .validate(HOST)
+        .unwrap();
+    for (field, value) in [
+        ("text", "caption"),
+        ("metric", "inputTokens"),
+        ("scope", "device"),
+    ] {
+        let mut bad = button.clone();
+        bad[field] = json!(value);
+        assert!(
+            manifest(2, vec![bad, panel.clone()])
+                .validate(HOST)
+                .is_err()
+        );
+    }
+    button.as_object_mut().unwrap().remove("action");
+    assert!(manifest(2, vec![button, panel]).validate(HOST).is_err());
+}
+
+#[test]
 fn v1_wire_and_limits_are_preserved() {
     let prompts: Vec<_> = (0..9)
         .map(|index| {
