@@ -2195,6 +2195,10 @@ impl Shell {
                 "End this panel's event subscriptions",
             ),
             "desktop.openProjectSession" => ("打开项目会话", "Open project conversations"),
+            work_core::components::jobs::LIST_PROJECTS => (
+                "查看本机已注册项目的名称和目录",
+                "Read registered local project names and paths",
+            ),
             "desktop.listProjectModels" => ("查看项目可用的模型", "List available project models"),
             "desktop.observeContext" => (
                 "查看当前会话的上下文用量、窗口大小与压缩阈值",

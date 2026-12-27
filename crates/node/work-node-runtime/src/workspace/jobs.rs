@@ -197,6 +197,7 @@ impl JobService {
                 .map_err(|error| error.to_string())?;
         }
         match operation {
+            Operation::ListProjects => self.list_projects(&project, args),
             Operation::List => self.list(&project),
             Operation::Get => self.get(&project, &args),
             Operation::Save => self.save(&project, &args),
@@ -206,6 +207,43 @@ impl JobService {
             Operation::Delete => self.delete(&project, &args),
             Operation::Subscribe => Ok(json!({"subscription": "node-jobs"})),
         }
+    }
+
+    fn list_projects(&self, project: &str, args: Value) -> Result<Value, String> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Page {
+            #[serde(default)]
+            cursor: usize,
+        }
+        let page: Page = serde_json::from_value(args).map_err(|_| "invalid_project_cursor")?;
+        let inner = self
+            .owner()
+            .and_then(|owner| owner.upgrade())
+            .ok_or("workspace_unavailable")?;
+        let workspace = LocalWorkspace { inner };
+        let state = workspace.lock().map_err(|_| "workspace_unavailable")?;
+        let mut projects = Vec::new();
+        let mut next = None;
+        // Reserve space for the envelope, numeric cursor and JSON array separators.
+        let mut remaining = MAX_REPLY_BYTES - 128;
+        for (index, alias) in state.registered_projects().enumerate().skip(page.cursor) {
+            let Ok(item) = workspace.public_project(alias) else {
+                continue;
+            };
+            let entry = json!({"name":item.name,"path":item.path,"current":item.id == project});
+            let size = entry.to_string().len() + 1;
+            if size > remaining {
+                if projects.is_empty() {
+                    return Err("project_entry_too_large".into());
+                }
+                next = Some(index);
+                break;
+            }
+            remaining -= size;
+            projects.push(entry);
+        }
+        Ok(json!({"projects":projects,"nextCursor":next}))
     }
 
     fn list(&self, project: &str) -> Result<Value, String> {
@@ -1083,6 +1121,21 @@ mod tests {
                 offset: "+08:00".into()
             })
             .is_ok()
+        );
+    }
+
+    #[test]
+    fn daily_china_time_skips_the_consumed_minute() {
+        let daily = Schedule::Cron {
+            expression: "5 0 * * *".into(),
+            offset: "+08:00".into(),
+        };
+        let before = "2026-11-27T16:04:59Z".parse().unwrap();
+        let due = "2026-11-27T16:05:00Z".parse().unwrap();
+        assert_eq!(next_at(&daily, before, None).unwrap(), Some(due));
+        assert_eq!(
+            next_at(&daily, due, Some(due)).unwrap(),
+            Some("2026-11-28T16:05:00Z".parse().unwrap())
         );
     }
 

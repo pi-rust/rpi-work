@@ -583,11 +583,17 @@ fn storage_is_bound_to_the_admitted_archive_and_survives_an_update() {
 #[test]
 fn session_grants_do_not_inherit_other_actions_or_survive_revocation() {
     for capability in work_plugin_api::SESSION_OPERATIONS {
-        check_session_grant(capability);
+        check_panel_grant(capability, work_plugin_api::SESSION_OPERATIONS);
     }
 }
 
-fn check_session_grant(capability: &str) {
+#[test]
+fn local_project_listing_requires_its_own_revocable_grant() {
+    check_panel_grant(work_component_api::jobs::LIST_PROJECTS, &["node.jobs.list"]);
+    check_panel_grant("node.jobs.list", &[work_component_api::jobs::LIST_PROJECTS]);
+}
+
+fn check_panel_grant(capability: &str, others: &[&str]) {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let archive = inspector_archive(
@@ -607,7 +613,7 @@ fn check_session_grant(capability: &str) {
         Store::admit_inspector_call_at(dir, revision, id, archive.sha256(), action)
     };
     drop(admit(installed.revision, capability).unwrap());
-    for op in work_plugin_api::SESSION_OPERATIONS {
+    for op in others {
         if *op != capability {
             assert!(admit(installed.revision, op).is_err());
         }

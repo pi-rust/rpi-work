@@ -111,10 +111,58 @@ async fn components_share_the_owner_and_do_not_start_an_agent() {
                     .unwrap(),
                 list
             );
+            let projects_cap = work_component_api::jobs::LIST_PROJECTS;
+            let other_dir = root.path().join("other");
+            std::fs::create_dir(&other_dir).unwrap();
+            let other = local
+                .create_project("other", other_dir.to_str(), false)
+                .await
+                .unwrap();
+            let page = local
+                .component_capability_bound(projects_cap, context.clone())
+                .await
+                .unwrap();
+            let rows = page["projects"].as_array().unwrap();
+            assert_eq!(rows.len(), 2);
+            assert!(rows.contains(
+                &serde_json::json!({"name":project.name,"path":project.path,"current":true})
+            ));
+            assert!(rows.contains(
+                &serde_json::json!({"name":other.name,"path":other.path,"current":false})
+            ));
+            assert!(page["nextCursor"].is_null());
+            let mut cursor = context.clone();
+            cursor["cursor"] = serde_json::json!(1);
+            let second = local
+                .component_capability_bound(projects_cap, cursor)
+                .await
+                .unwrap();
+            assert_eq!(second["projects"], serde_json::json!([rows[1]]));
+            local.remove_project(&other.id).await.unwrap();
+            let after = local
+                .component_capability_bound(projects_cap, context.clone())
+                .await
+                .unwrap();
+            assert_eq!(after["projects"].as_array().unwrap().len(), 1);
+            assert_eq!(after["projects"][0]["current"], true);
+            let mut forged = context.clone();
+            forged["project"] = serde_json::json!(other.id);
+            assert!(
+                local
+                    .component_capability_bound(projects_cap, forged)
+                    .await
+                    .is_err()
+            );
             for invalid in [
                 serde_json::json!({}),
                 serde_json::json!({"__workProject":"missing"}),
             ] {
+                assert!(
+                    local
+                        .component_capability_bound(projects_cap, invalid.clone())
+                        .await
+                        .is_err()
+                );
                 assert!(
                     local
                         .component_capability_bound("node.jobs.list", invalid)
@@ -152,7 +200,7 @@ async fn components_share_the_owner_and_do_not_start_an_agent() {
             let remote = WorkClient::new(&format!("http://{}/", server.address())).unwrap();
             assert!(remote.component_catalog().await.is_err());
             remote.login("fixture-only").await.unwrap();
-            for capability in ["node.scheduler.list", "node.jobs.list"] {
+            for capability in ["node.scheduler.list", "node.jobs.list", projects_cap] {
                 assert!(
                     WorkspaceClient::Remote(remote.clone())
                         .component_capability_bound(capability, context.clone())
@@ -542,6 +590,7 @@ async fn jobs_do_not_register_or_remove_user_projects_or_sessions() {
     let custom = root.path().join("custom work");
     std::fs::create_dir(&custom).unwrap();
     std::fs::write(custom.join("keep"), "original").unwrap();
+    let target = owner.create_project("target", None, false).await.unwrap();
     let projects = owner.projects().await.unwrap();
     let local = WorkspaceClient::Local(Arc::new(work_client::LocalWorkspace::from_node_owner(
         owner.clone(),
@@ -550,12 +599,24 @@ async fn jobs_do_not_register_or_remove_user_projects_or_sessions() {
         args["__workProject"] = json!(project.id);
         local.component_capability_bound(capability, args)
     };
+    let choices = call(work_component_api::jobs::LIST_PROJECTS, json!({}))
+        .await
+        .unwrap();
+    let selected = choices["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["current"] == false)
+        .unwrap();
+    assert_eq!(selected["path"], target.path);
+    let selected_dir = std::path::Path::new(selected["path"].as_str().unwrap());
     let prompt = json!({"type":"prompt","text":"job-cwd-fixture"});
     let mut last_temp = None;
     for (cwd, action) in [
         (None, prompt.clone()),
         (None, prompt.clone()),
         (Some(std::path::Path::new(&project.path)), prompt.clone()),
+        (Some(selected_dir), prompt.clone()),
         (Some(custom.as_path()), prompt),
         (
             Some(custom.as_path()),
