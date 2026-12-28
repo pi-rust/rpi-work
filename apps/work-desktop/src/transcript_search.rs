@@ -60,10 +60,21 @@ fn search_rows<'a>(
         return hits;
     }
     for (index, row) in rows {
+        let compaction;
         let text = match row {
             Row::User { text, .. } => text,
             Row::Assistant { view, .. } => &view.copy_text,
             Row::Notice { view, .. } => &view.copy_text,
+            Row::Compaction { message, .. } => {
+                let Some(record) = history.get(*message) else {
+                    continue;
+                };
+                compaction = crate::data::CompactionDetails::from_message(record);
+                let Some(summary) = &compaction.summary else {
+                    continue;
+                };
+                summary
+            }
             Row::Failure { detail, .. } => detail,
             Row::Activity { items, .. } if tools => {
                 for item in items {
@@ -565,6 +576,24 @@ mod tests {
     use crate::shell::present_rows;
     use serde_json::json;
     use work_viewmodel::transcript::TranscriptOrder;
+
+    #[test]
+    fn compaction_search_indexes_only_the_public_summary() {
+        let history = [json!({"entryId":"c", "role":"compactionSummary", "data":{
+            "summary":"Visible summary", "retainedTail":[{"text":"private"}]}})];
+        let rows = present_rows(
+            &mut TranscriptOrder::default(),
+            "s",
+            &history,
+            &[],
+            None,
+            Default::default(),
+            &[],
+        );
+        let search = |query| search_rows(rows.iter().enumerate(), &history, query, true);
+        assert_eq!(search("visible")[0].key, "compaction/c");
+        assert!(search("private").is_empty());
+    }
 
     #[test]
     fn partial_results_never_claim_the_entire_conversation_was_searched() {

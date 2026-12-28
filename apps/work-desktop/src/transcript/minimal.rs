@@ -118,7 +118,7 @@ impl Shell {
         for turn in rows.chunk_by(|_, next| !next.starts_turn()) {
             let end = offset + turn.len();
             let latest = end == rows.len() && page.show_live;
-            let live = latest && self.minimal_run_active();
+            let live = latest && self.minimal_run_active() && !self.session_is_compacting();
             let model = MinimalTurn::new(turn);
             let key = turn_key(turn, live);
             let open = self.transcript.reading.is_open(self.session, &key, false);
@@ -379,6 +379,116 @@ mod tests {
                 shell.preferences.locale=Locale::EnUs;
                 assert_eq!(shell.completed_group_label(&calls[..2]).as_deref(),Some("Read 1 file"));
             });
+        });
+    }
+
+    #[gpui::test]
+    fn compaction_records_survive_minimal_mode_and_expand_in_place(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| Shell::new(Snapshot::fixture(), None, window.appearance(), cx));
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(560.), px(860.)));
+        let view = cx.update(|w, cx| {
+            crate::Workbench::from_window(w, cx)
+                .unwrap()
+                .read(cx)
+                .active()
+        });
+        let frame = |active: bool, history| {
+            let mut projection = RunProjection::new("dark");
+            projection.phase = if active {
+                RunPhase::Tool
+            } else {
+                RunPhase::Ready
+            };
+            projection.compaction_active = Some(active);
+            SessionFrame {
+                session_id: "dark".into(),
+                history: Arc::new(history),
+                message_page: Default::default(),
+                projection,
+                settlement: None,
+                access: None,
+                dialogs: vec![],
+                pending_resume: false,
+                event: "compaction_progress".into(),
+                tool_call_id: None,
+                thinking_boundary: None,
+                compaction_active: Some(active),
+                output_tokens: None,
+                observed_at: Instant::now(),
+            }
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell.preferences.minimal_activity = true;
+                shell.apply_frame(shell.session.unwrap(), frame(true, vec![]), cx);
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("compaction-progress").is_some());
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell.apply_frame(shell.session.unwrap(), frame(false, vec![]), cx);
+                assert!(!shell.has_compaction_details());
+                assert!(shell.pending_compaction().is_none());
+                let mut settled = frame(false, vec![]);
+                settled.projection.phase = RunPhase::Settled(SettlementOutcome::Compacted);
+                shell.apply_frame(shell.session.unwrap(), settled, cx);
+                assert!(shell.pending_compaction().is_some());
+                let history = vec![
+                    json!({"role":"user", "entryId":"u", "content":"task"}),
+                    json!({"role":"compaction", "entryId":"a", "tokensBefore":50200, "retainedMessages":0}),
+                    json!({"role":"compactionSummary", "entryId":"b", "data":{"summary":"Public summary", "tokensBefore":72000}}),
+                    json!({"role":"assistant", "entryId":"r", "content":"reply"}),
+                ];
+                shell.apply_frame(shell.session.unwrap(), frame(false, history), cx);
+                assert!(shell.pending_compaction().is_none());
+                assert!(matches!(
+                    shell.transcript.rows.as_slice(),
+                    [Row::User { .. }, Row::Compaction { .. }, Row::Compaction { .. }, Row::Assistant { .. }]
+                ));
+            });
+        });
+        cx.run_until_parked();
+        let first = cx.debug_bounds("compaction-record/compaction/a").unwrap();
+        let toggle = cx.debug_bounds("compaction-toggle/compaction/b").unwrap();
+        assert!(first.bottom() <= toggle.top() && toggle.right() <= px(560.));
+        assert!(cx.debug_bounds("compaction-toggle/compaction/a").is_none());
+        assert!(cx.debug_bounds("compaction-summary/compaction/b").is_none());
+        cx.simulate_click(toggle.center(), Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("compaction-summary/compaction/b").is_some());
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                assert!(
+                    shell
+                        .transcript
+                        .reading
+                        .is_open(shell.session, "compaction/b", false)
+                );
+                shell.preferences.minimal_activity = false;
+                shell.repaint_transcript(cx);
+            })
+        });
+        cx.run_until_parked();
+        let toggle = cx.debug_bounds("compaction-toggle/compaction/b").unwrap();
+        cx.simulate_click(toggle.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let shell = view.read(cx);
+            assert!(
+                !shell
+                    .transcript
+                    .reading
+                    .is_open(shell.session, "compaction/b", false)
+            );
         });
     }
 

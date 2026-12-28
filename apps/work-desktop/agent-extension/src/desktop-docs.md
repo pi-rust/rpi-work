@@ -186,6 +186,8 @@ Desktop restores drafts by node, project and session, including attachment copie
 
 Answer questions above the composer. Choose an option or enter a custom response when allowed, then submit. Review recorded answers in the transcript. Handle approvals separately. For unknown outcomes, use **Verify Delivery** to check the receipt or reload the session without resending. Expand or copy errors for details. Compact context if full or switch an unavailable model. The draft and attachments survive compaction.
 
+During compaction, the conversation shows **Compacting context…**. The **Session context compacted** row stays in the transcript, including in minimal mode. It shows token counts before and after compaction and the number of retained messages when reported by the node. Click the heading to expand an available summary.
+
 With `rpi-btw` loaded, use `/btw question` for a separate answer while work continues. Open with `/btw` and stop with `/btw cancel`.
 
 Type `/` in an empty draft for commands including `/new`, `/status` and `/review`. Under Appearance choose narrow, standard, wide or full message width. Use Execution display or ⋯ beside the conversation title to choose Minimal, Grouped or Expanded. In Minimal mode, open the progress line below the question or the elapsed time of a finished turn for details. About shows the local host path and updates.

@@ -202,6 +202,19 @@ impl Shell {
                 })
                 .into_any_element(),
             Row::TurnBoundary { .. } => div().h(px(0.)).into_any_element(),
+            Row::Compaction { key, message, .. } => {
+                let mut details = crate::data::CompactionDetails::from_message(&history[*message]);
+                if let Some(observed) = self.observed_compaction() {
+                    details.enrich(observed);
+                }
+                self.compaction_row(
+                    key,
+                    &details,
+                    self.transcript.search.active_row() == Some(index),
+                    cx,
+                )
+                .into_any_element()
+            }
             Row::Notice {
                 key,
                 source,
@@ -433,6 +446,7 @@ impl Shell {
                         !matches!(
                             row,
                             Row::Stopped { .. }
+                                | Row::Compaction { .. }
                                 | Row::Notice {
                                     phase: NoticePhase::Status,
                                     ..

@@ -107,7 +107,7 @@ CodeMode 需启用配套的 `rpi-codemode` 扩展。代码可在一次模型调�
 
 输入框上方的错误提示会提供相应操作。例如，上下文超限时可以点「压缩上下文」，当前草稿和附件会保留。模型不可用时可以点「切换模型」。需要排查原因时，点「查看错误详情」或复制图标。
 
-原生 rpi 会话在任务开始前和工具返回结果后检查是否需要自动压缩。触发阈值为模型上下文窗口减去预留 token 数。可在 rpi 运行环境的 `settings.json` 中调整 `compaction.enabled`、`compaction.reserveTokens` 和 `compaction.keepRecentTokens`，然后重新打开原生会话。WorkrPi 会显示压缩进度，点输入栏的「上下文」可查看最近的压缩摘要。会话历史仍保留原文。服务商拒绝单次请求时，例如返回 HTTP 413，仍可能需要手动恢复。[rpi 压缩行为和配置](https://github.com/bigfish1913/pi-rust/blob/v1.4.0/docs/agent/context-compaction.md)
+原生 rpi 会话在任务开始前和工具返回结果后检查是否需要自动压缩。触发阈值为模型上下文窗口减去预留 token 数。可在 rpi 运行环境的 `settings.json` 中调整 `compaction.enabled`、`compaction.reserveTokens` 和 `compaction.keepRecentTokens`，然后重新打开原生会话。对话中会显示「正在压缩上下文…」。完成后，「已压缩会话上下文」会保留在消息列表中，极简模式下也可见。节点提供的压缩前后 Token 数和保留消息数会显示在该行。有摘要时，点击标题即可展开。点输入栏的「上下文」也可查看最近一次压缩的详情。会话历史仍保留原文。服务商拒绝单次请求时，例如返回 HTTP 413，仍可能需要手动恢复。[rpi 压缩行为和配置](https://github.com/bigfish1913/pi-rust/blob/v1.4.0/docs/agent/context-compaction.md)
 
 当会话已加载 `rpi-btw` 扩展时，可以输入 `/btw 问题` 发起旁问。回答在输入框上方独立显示，主任务可继续运行。用 `/btw` 打开旁问，点「停止旁问」或输入 `/btw cancel` 可停止旁问。
 
