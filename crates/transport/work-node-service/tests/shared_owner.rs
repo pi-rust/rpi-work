@@ -829,6 +829,7 @@ async fn browser_workspace_is_scoped_and_reuses_the_native_host() {
                     builder.header("x-rpi-node-control", &token)
                 };
                 let caps = request("capabilities", false)
+                    .header("x-rpi-workspace-version", "1")
                     .send()
                     .await
                     .unwrap()
@@ -971,7 +972,9 @@ async fn managed_browser_push_and_metadata_preserve_the_legacy_contract() {
             .header("x-rpi-web", "1")
             .json(&patch)
     };
+    verify_legacy_capabilities(&get).await;
     let caps = get("capabilities")
+        .header("x-rpi-workspace-version", "1")
         .send()
         .await
         .unwrap()
@@ -1114,6 +1117,7 @@ async fn project_operations_require_a_separate_managed_grant() {
                 .json(&patch)
         };
         let caps = get("capabilities")
+            .header("x-rpi-workspace-version", "1")
             .send()
             .await
             .unwrap()
@@ -1177,4 +1181,25 @@ async fn project_operations_require_a_separate_managed_grant() {
         server.drain().await.unwrap();
     }
     local.shutdown().await;
+}
+
+async fn verify_legacy_capabilities(get: &impl Fn(&str) -> reqwest::RequestBuilder) {
+    for req in [
+        get("capabilities"),
+        get("capabilities?workspaceAccessV1=manage"),
+        get("capabilities").header("x-rpi-workspace-version", "2"),
+    ] {
+        let caps = req
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert!(caps.get("workspaceAccessV1").is_none());
+        assert!(caps.get("workspaceFeaturesV1").is_none());
+        assert_eq!(caps["desktopLivePrompt"], true);
+    }
 }

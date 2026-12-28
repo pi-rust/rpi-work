@@ -256,7 +256,12 @@ fn typed_body<T: serde::de::DeserializeOwned>(body: &Value) -> Result<T, ApiErro
 fn optional<'a>(body: &'a Value, key: &str) -> Option<&'a str> {
     body.get(key).and_then(Value::as_str)
 }
+// Only the extension bootstrap asks for the private contract. Legacy adapters
+// copy unknown JSON fields to the browser, so ordinary reads must omit it.
+const WORKSPACE_VERSION: &str = "x-rpi-workspace-version";
+
 pub(crate) struct ApiRequest {
+    workspace_v1: bool,
     path: String,
     query: HashMap<String, String>,
     method: Method,
@@ -272,6 +277,7 @@ async fn dispatch(
     Path(path): Path<String>,
     Query(query): Query<HashMap<String, String>>,
     uri: Uri,
+    headers: HeaderMap,
     method: Method,
     bytes: Bytes,
 ) -> Response {
@@ -291,7 +297,9 @@ async fn dispatch(
             return error.into_response();
         }
     }
-    submit(&state, path, query, method, bytes, auth).await
+    let workspace_v1 =
+        path == "capabilities" && headers.get(WORKSPACE_VERSION).is_some_and(|v| v == "1");
+    submit(&state, path, query, method, bytes, auth, workspace_v1).await
 }
 
 async fn browser_upload(
@@ -308,6 +316,7 @@ async fn browser_upload(
         Method::POST,
         bytes,
         auth,
+        false,
     )
     .await
 }
@@ -325,6 +334,7 @@ async fn dispatch_plugin(
         Method::POST,
         bytes,
         auth,
+        false,
     )
     .await
 }
@@ -355,6 +365,7 @@ async fn submit(
     method: Method,
     bytes: Bytes,
     auth: Option<Extension<security::AuthLease>>,
+    workspace_v1: bool,
 ) -> Response {
     let auth = auth.map(|Extension(lease)| lease);
     if path != "health" && auth.is_none() {
@@ -368,6 +379,7 @@ async fn submit(
     };
     let (reply, result) = tokio::sync::oneshot::channel();
     let request = ApiRequest {
+        workspace_v1,
         path,
         query,
         method,
@@ -395,6 +407,7 @@ async fn submit(
 }
 pub(crate) async fn execute(state: Arc<ServerState>, request: ApiRequest) {
     let ApiRequest {
+        workspace_v1,
         path,
         query,
         method,
@@ -428,9 +441,17 @@ pub(crate) async fn execute(state: Arc<ServerState>, request: ApiRequest) {
             return;
         }
     }
-    let response = perform(state.clone(), path, query, method, bytes, auth.clone())
-        .await
-        .unwrap_or_else(IntoResponse::into_response);
+    let response = perform(
+        state.clone(),
+        path,
+        query,
+        method,
+        bytes,
+        auth.clone(),
+        workspace_v1,
+    )
+    .await
+    .unwrap_or_else(IntoResponse::into_response);
     if let Some(auth) = &auth {
         let mut outgoing = Some((reply, response));
         state
@@ -489,6 +510,7 @@ async fn perform(
     method: Method,
     bytes: Bytes,
     auth: Option<security::AuthLease>,
+    workspace_v1: bool,
 ) -> Result<Response, ApiError> {
     if method == Method::POST && path == "local/plugins" {
         if !state.security.is_control() {
@@ -855,7 +877,9 @@ async fn perform(
                     .retain(|cmd| browser::command_allowed(cmd));
             }
             let mut response = json!(capabilities);
-            if let ProjectFileAccess::Browser(access, _, options) = state.project_file_access {
+            if workspace_v1
+                && let ProjectFileAccess::Browser(access, _, options) = state.project_file_access
+            {
                 response["workspaceAccessV1"] = json!(access);
                 if access == WebWorkspace::Manage {
                     response["workspaceFeaturesV1"] =
