@@ -3,6 +3,7 @@ use super::{
     LocalError, LocalWorkspace, NativeCatalog, NativeResource, NativeScope, WorkspaceError,
     conflict, invalid, kind, plain_directory, workspace,
 };
+use crate::workspace::portal::PreparedDependency;
 use rpi_extcore::resources::{
     ResourceScope,
     local::{LocalResourceOperation, LocalResourceRequest},
@@ -17,8 +18,8 @@ use std::{
     sync::Arc,
 };
 use work_plugin_api::{
-    Archive, ExtensionChanges, Manifest, NativeKind, PluginResourceResult, Resource, is_digest,
-    kind_name,
+    Archive, Dependency, ExtensionChanges, Manifest, NativeKind, PluginResourceResult, Resource,
+    is_digest, kind_name,
 };
 
 impl LocalWorkspace {
@@ -38,12 +39,37 @@ impl LocalWorkspace {
         archive: Arc<Archive>,
         changes: ExtensionChanges,
     ) -> Result<Vec<PluginResourceResult>, WorkspaceError> {
+        // Downloads can take minutes. Do not block session lifecycle operations
+        // while resolving them. Recheck the global catalog under the write lease.
+        let mut prepared = Vec::new();
+        let manifest = archive.manifest();
+        if manifest.external_dependencies().next().is_some() {
+            let catalog = self.native_global_catalog().await?;
+            let mut missing = Vec::new();
+            inspect_dependencies(&catalog, manifest, Some(&mut missing))?;
+            for dependency in missing {
+                let download =
+                    self.prepare_plugin_dependency(dependency)
+                        .await
+                        .map_err(|error| {
+                            conflict(&format!(
+                                "Cannot install {} {} ({}): {error}",
+                                kind_name(dependency.kind),
+                                dependency.name,
+                                dependency.version
+                            ))
+                        })?;
+                prepared.push(download);
+            }
+        }
         let lease = self.inner.lifecycle.clone().write_owned().await;
         let owner = self.clone();
         // Retain ownership until all native operations and readback settle.
         tokio::spawn(async move {
             let _lease = lease;
-            owner.install_global_archive(&archive, &changes).await
+            owner
+                .install_global_archive(&archive, &changes, prepared)
+                .await
         })
         .await
         .map_err(|_| LocalError::Initialization("plugin installer worker failed".into()))?
@@ -53,6 +79,7 @@ impl LocalWorkspace {
         &self,
         archive: &Arc<Archive>,
         changes: &ExtensionChanges,
+        mut prepared: Vec<PreparedDependency>,
     ) -> Result<Vec<PluginResourceResult>, WorkspaceError> {
         let manifest = archive.manifest();
         let resources = &manifest.resources;
@@ -66,8 +93,19 @@ impl LocalWorkspace {
         let catalog = self
             .catalog_for_scopes(&service, &[NativeScope::Global])
             .await?;
-        let dependencies = resolve_external_dependencies(&catalog, manifest)?;
-        if resources.is_empty() {
+        let mut missing = Vec::new();
+        let dependencies = inspect_dependencies(&catalog, manifest, Some(&mut missing))?;
+        let mut downloads = Vec::new();
+        for dependency in missing {
+            let index = prepared
+                .iter()
+                .position(|item| dependency.kind == item.kind && dependency.name == item.name)
+                .ok_or_else(|| {
+                    conflict("global dependencies changed during review, retry installation")
+                })?;
+            downloads.push(prepared.swap_remove(index));
+        }
+        if resources.is_empty() && downloads.is_empty() {
             return Ok(dependencies);
         }
         let stage = self.inner.data.join("artifacts/work-plugins");
@@ -92,19 +130,41 @@ impl LocalWorkspace {
             })
             .collect::<Result<Vec<_>, WorkspaceError>>()?;
 
-        let needs_readback = plan.iter().any(|action| !matches!(action, Action::Reuse));
-        let mut installed = Vec::new();
+        let mut operations = Vec::new();
+        for download in downloads {
+            let label = format!("{} {}", kind_name(download.kind), download.name);
+            let operation = LocalResourceOperation::Install {
+                kind: kind(download.kind),
+                name: download.name.clone(),
+                source: download.source.clone(),
+                version: Some(download.version.clone()),
+            };
+            operations.push((label, Action::Install, operation, Some(download)));
+        }
         for ((resource, source), action) in resources.iter().zip(&sources).zip(plan) {
-            if matches!(action, Action::Reuse) {
-                continue;
+            if !matches!(action, Action::Reuse) {
+                let source = source
+                    .clone()
+                    .ok_or_else(|| invalid("missing staged plugin source"))?;
+                operations.push((
+                    resource_label(resource),
+                    action,
+                    action.operation(resource, source),
+                    None,
+                ));
             }
-            let source = source
-                .clone()
-                .ok_or_else(|| invalid("missing staged plugin source"))?;
+        }
+        let needs_readback = !operations.is_empty();
+        let mut installed = Vec::new();
+        for (label, action, operation, download) in operations {
+            if let Some(mut download) = download {
+                // Native receipts refer to this verified source, including after an uncertain write.
+                download.stage.disable_cleanup(true);
+            }
             let request = LocalResourceRequest {
                 project_id: project.clone(),
                 scope: ResourceScope::Global,
-                operation: action.operation(resource, source),
+                operation,
             };
             let receipt = self
                 .run_resource_mutation(
@@ -120,16 +180,16 @@ impl LocalWorkspace {
                     },
                 )
                 .await
-                .map_err(|error| installation_error(resource, &installed, &error.to_string()))?;
+                .map_err(|error| installation_error(&label, &installed, &error.to_string()))?;
             let outcome = receipt.observation["data"]["outcome"].as_str();
             if !receipt.success || !action.accepts(outcome) {
                 let error = receipt.observation["error"]
                     .as_str()
                     .unwrap_or("native result unconfirmed");
-                return Err(installation_error(resource, &installed, error));
+                return Err(installation_error(&label, &installed, error));
             }
             if outcome != Some("unchanged") {
-                installed.push(resource_label(resource));
+                installed.push(label);
             }
         }
         let observed = if needs_readback {
@@ -141,7 +201,12 @@ impl LocalWorkspace {
         };
         let mut results = verified_results(resources, &sources, &observed, &installed)?;
         let dependencies = if needs_readback {
-            resolve_external_dependencies(&observed, manifest)?
+            let mut verified = resolve_external_dependencies(&observed, manifest)?;
+            for result in &mut verified {
+                result.reused =
+                    !installed.contains(&format!("{} {}", kind_name(result.kind), result.name));
+            }
+            verified
         } else {
             dependencies
         };
@@ -174,6 +239,14 @@ fn resolve_external_dependencies(
     catalog: &NativeCatalog,
     manifest: &Manifest,
 ) -> Result<Vec<PluginResourceResult>, WorkspaceError> {
+    inspect_dependencies(catalog, manifest, None)
+}
+
+fn inspect_dependencies<'a>(
+    catalog: &NativeCatalog,
+    manifest: &'a Manifest,
+    mut missing: Option<&mut Vec<&'a Dependency>>,
+) -> Result<Vec<PluginResourceResult>, WorkspaceError> {
     let mut results = Vec::new();
     let mut problems = Vec::new();
     for dependency in manifest.external_dependencies() {
@@ -182,11 +255,21 @@ fn resolve_external_dependencies(
         let mut candidates = catalog.resources.iter().filter(|entry| {
             entry.scope == NativeScope::Global
                 && entry.kind == dependency.kind
-                && entry.name == dependency.name
-                && entry.facts["installed"] == true
+                && entry.name.eq_ignore_ascii_case(&dependency.name)
         });
         let result = match (candidates.next(), candidates.next()) {
-            (None, _) => Err("missing from the local global catalog".into()),
+            (None, _) => {
+                if let Some(missing) = &mut missing {
+                    missing.push(dependency);
+                    continue;
+                }
+                Err("missing from the local global catalog".into())
+            }
+            (Some(entry), None)
+                if entry.name != dependency.name || entry.facts["installed"] != true =>
+            {
+                Err("global name is occupied or differs in case".into())
+            }
             (Some(_), Some(_)) => Err("multiple installed resources have this name".into()),
             (Some(entry), None) => {
                 verify_dependency(entry, &requirement, dependency.sha256.as_deref())
@@ -250,11 +333,8 @@ fn resource_label(resource: &Resource) -> String {
     format!("{} {}", kind_name(resource.kind), resource.name)
 }
 
-fn installation_error(resource: &Resource, installed: &[String], detail: &str) -> WorkspaceError {
-    let prefix = format!(
-        "Could not install global {}: {detail}",
-        resource_label(resource)
-    );
+fn installation_error(label: &str, installed: &[String], detail: &str) -> WorkspaceError {
+    let prefix = format!("Could not install global {label}: {detail}");
     if installed.is_empty() {
         conflict(&prefix)
     } else {
@@ -473,6 +553,11 @@ mod tests {
             error.contains("Extension review_helper (=3.0.0): installed SHA-256 does not match")
         );
 
+        let mut missing = Vec::new();
+        assert!(inspect_dependencies(&catalog, &manifest, Some(&mut missing)).is_err());
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].name, "checklist");
+
         catalog.resources[0].scope = NativeScope::Global;
         catalog.resources[1].facts["version"] = json!("2.0.1");
         catalog.resources[2].facts["observed"]["sha256"] = json!(digest);
@@ -484,6 +569,14 @@ mod tests {
                 .iter()
                 .all(|result| result.reused && result.sha256 == digest)
         );
+
+        let mut missing = Vec::new();
+        inspect_dependencies(&catalog, &manifest, Some(&mut missing)).unwrap();
+        assert!(missing.is_empty());
+        let mut occupied = catalog.clone();
+        occupied.resources[0].name = "Checklist".into();
+        assert!(inspect_dependencies(&occupied, &manifest, Some(&mut missing)).is_err());
+        assert!(missing.is_empty());
 
         let mut unpinned = manifest.clone();
         unpinned.dependencies[2].sha256 = None;

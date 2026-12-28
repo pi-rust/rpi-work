@@ -102,6 +102,9 @@ pub struct Resource {
 pub struct Dependency {
     pub kind: NativeKind,
     pub name: String,
+    /// Official skill collection containing this standalone skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<String>,
     /// A Cargo SemVer version requirement.
     pub version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -226,13 +229,19 @@ impl Manifest {
     }
 
     pub fn validate(&self, host_version: &str) -> Result<(), String> {
-        let compatible = semver::VersionReq::parse(&self.engines.work)
-            .ok()
-            .zip(semver::Version::parse(host_version).ok())
-            .is_some_and(|(required, host)| required.matches(&host));
-        if !matches!(self.schema_version, 1 | 2) || self.engines.work.len() > 128 || !compatible {
+        if !matches!(self.schema_version, 1 | 2) {
+            return Err(format!("Unsupported plugin schema {}", self.schema_version));
+        }
+        let work = &self.engines.work;
+        if !text(work, 128, false) {
+            return Err("Invalid engines.work requirement".into());
+        }
+        let required =
+            semver::VersionReq::parse(work).map_err(|_| "Invalid engines.work requirement")?;
+        let host = semver::Version::parse(host_version).map_err(|_| "Invalid WorkrPi version")?;
+        if !required.matches(&host) {
             return Err(format!(
-                "Unsupported plugin schema or Work requirement ({host_version})"
+                "Plugin requires WorkrPi {work}, current version is {host}"
             ));
         }
         if self
@@ -396,6 +405,11 @@ impl Manifest {
                 .map_err(|_| format!("Invalid version requirement for dependency {label}"))?;
             if !archive::portable_part(&dependency.name)
                 || dependency.name.starts_with('-')
+                || dependency.bundle.as_ref().is_some_and(|name| {
+                    dependency.kind != NativeKind::Skill
+                        || !archive::portable_part(name)
+                        || name.starts_with('-')
+                })
                 || !keys.insert((
                     kind_name(dependency.kind),
                     dependency.name.to_ascii_lowercase(),
@@ -408,8 +422,12 @@ impl Manifest {
                 return Err(format!("Invalid or duplicate dependency {label}"));
             }
             if let Some(resource) = self.resources.iter().find(|resource| {
-                resource.kind == dependency.kind && resource.name == dependency.name
+                resource.kind == dependency.kind
+                    && resource.name.eq_ignore_ascii_case(&dependency.name)
             }) {
+                if resource.name != dependency.name || dependency.bundle.is_some() {
+                    return Err(format!("Ambiguous resource for dependency {label}"));
+                }
                 let matches = semver::Version::parse(&resource.version)
                     .is_ok_and(|version| requirement.matches(&version));
                 if !matches {
