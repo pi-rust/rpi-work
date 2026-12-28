@@ -20,6 +20,16 @@ Desktop tasks launch the same window. The installed rpi-web extension serves bun
 
 Under **Settings → Collaboration → Browser Access**, save a shared password, turn on **Allow Messages from the Browser**, and enable Web access. The switch defaults to off. Changing it restarts a running Web entrance. Sign in through compatible rpi-web and open sleeping sessions on desktop first. After a reply finishes, send up to 16 KiB of text from the browser and follow the same event stream.
 
+### Grant browser access to the workspace
+
+Save the shared password in **Settings → Collaboration → Browser Access**. Both grants default to off and apply to every browser signed in through that Web entrance. Changes restart Web access and require another sign-in. Desktop sessions continue running.
+
+- **Allow Project Previews** permits browsing and downloading files from registered projects, viewing images in messages and tables, and inspecting Git status and diffs. Viewing sessions leaves dormant native hosts asleep. This grant covers registered projects, including files beyond the screenshots referenced in chat.
+- **Allow Workspace Management** becomes available after enabling previews. It permits opening, creating, renaming, archiving, branching and permanently deleting sessions, uploading attachments, sending messages, running tools, stopping tasks and changing models. Tools may modify local files. Grant this only to trusted users.
+- Disabling management restores the previous text-only prompt preference. Turning previews off revokes management too. Existing prompt permission never grants either new scope.
+
+Update both WorkrPi and `rpi-web` to use these scopes. Older combinations retain observer access and the existing optional text-only prompt path. Browsers share the desktop owner and resume using bounded snapshots and SSE. Direct desktop plugin administration and credential configuration remain unavailable.
+
 ## Configuration
 
 | Environment variable | Purpose |

@@ -111,6 +111,31 @@ async fn desktop_reads_observe_the_existing_host_and_never_open_a_saved_session(
                 .json::<Value>()
                 .await
                 .unwrap();
+            assert_eq!(
+                request("events?eventEpoch=invalid")
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                400
+            );
+            let mut replaced =
+                request("events?after=1&eventEpoch=00000000-0000-0000-0000-000000000000")
+                    .send()
+                    .await
+                    .unwrap();
+            tokio::time::timeout(Duration::from_secs(3), async {
+                let mut received = String::new();
+                while !received.contains("event: resync_required") {
+                    received.push_str(&String::from_utf8_lossy(
+                        &replaced.chunk().await.unwrap().unwrap(),
+                    ));
+                }
+                assert!(received.contains(snapshot["eventEpoch"].as_str().unwrap()));
+            })
+            .await
+            .unwrap();
+            drop(replaced);
             let after = snapshot["lastSeq"].as_u64().unwrap();
             assert_eq!(snapshot["sessionId"], session);
             let mut events = request("events?after=0")
@@ -762,4 +787,149 @@ async fn host_consent_revokes_streams_and_logins_without_stopping_workspace() {
         assert_eq!(native_pid,restored_pid);
         server.drain().await.unwrap(); local.shutdown().await; drop(server);
     })).await;
+}
+
+#[tokio::test]
+async fn browser_workspace_is_scoped_and_reuses_the_native_host() {
+    use work_node_api::api::WebWorkspace::{Manage, Off, Preview};
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let root = tempfile::tempdir().unwrap();
+            let local = owner(&root);
+            let project = local.create_project("browser", None, false).await.unwrap();
+            std::fs::write(
+                std::path::Path::new(&project.path).join("note.txt"),
+                "shared",
+            )
+            .unwrap();
+            let id = legacy_fixture::seed_legacy(
+                &root.path().join("data"),
+                &project.id,
+                "browser-shared-owner",
+            );
+            let token = "b".repeat(64);
+            let browser = reqwest::Client::builder().no_proxy().build().unwrap();
+            for grant in [Off, Preview, Manage, Off] {
+                let mut server = HttpServer::start_browser_control(
+                    local.node_owner(),
+                    config(),
+                    token.clone(),
+                    grant,
+                    false,
+                )
+                .unwrap();
+                let base = format!("http://{}/api/v1", server.address());
+                let request = |path: &str, write: bool| {
+                    let url = format!("{base}/{path}");
+                    let builder = if write {
+                        browser.post(url).header("x-rpi-web", "1")
+                    } else {
+                        browser.get(url)
+                    };
+                    builder.header("x-rpi-node-control", &token)
+                };
+                let caps = request("capabilities", false)
+                    .send()
+                    .await
+                    .unwrap()
+                    .json::<Value>()
+                    .await
+                    .unwrap();
+                assert_eq!(caps["workspaceAccessV1"], json!(grant));
+                assert!(
+                    !caps["supportedCommands"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("set_api_key"))
+                );
+                let file = format!("projects/{}/file?path=note.txt", project.id);
+                assert_eq!(
+                    browser
+                        .get(format!("{base}/{file}"))
+                        .send()
+                        .await
+                        .unwrap()
+                        .status(),
+                    401
+                );
+                let read = request(&file, false).send().await.unwrap();
+                if grant == Off {
+                    assert_eq!(read.status(), 403);
+                } else {
+                    assert_eq!(read.json::<Value>().await.unwrap()["content"], "shared");
+                }
+                for forbidden in ["local/plugins", "auth/refresh", "providers/probe"] {
+                    assert_eq!(request(forbidden, true).send().await.unwrap().status(), 403);
+                }
+                let commands = format!("sessions/{id}/commands");
+                assert_eq!(
+                    request(&commands, true)
+                        .json(&json!({"type":"set_api_key"}))
+                        .send()
+                        .await
+                        .unwrap()
+                        .status(),
+                    403
+                );
+                let open = request(&format!("sessions/{id}/open"), true)
+                    .send()
+                    .await
+                    .unwrap();
+                if grant == Manage {
+                    open.error_for_status().unwrap();
+                    verify_browser_host(&local, &id, &commands, &project.id, &request).await;
+                } else {
+                    assert_eq!(open.status(), 403);
+                }
+                server.drain().await.unwrap();
+            }
+            local.shutdown().await;
+        })
+        .await;
+}
+
+async fn verify_browser_host(
+    local: &LocalWorkspace,
+    id: &str,
+    commands: &str,
+    project_id: &str,
+    request: &impl Fn(&str, bool) -> reqwest::RequestBuilder,
+) {
+    let desktop: Value = local
+        .command_data(id, "get_state", Value::Null)
+        .await
+        .unwrap();
+    let state = request(commands, true)
+        .json(&json!({"type":"get_state"}))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert!(desktop["fixturePid"].is_u64());
+    assert_eq!(state["data"]["fixturePid"], desktop["fixturePid"]);
+    let snapshot = request(&format!("sessions/{id}/observer/snapshot?limit=1"), false)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(snapshot["sessionId"], id);
+    assert!(
+        snapshot["supportedCommands"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("get_state"))
+    );
+    let upload = request(
+        &format!("projects/{project_id}/upload?name=hello.txt"),
+        true,
+    )
+    .body("hello")
+    .send()
+    .await
+    .unwrap();
+    assert!(upload.status().is_success(), "{upload:?}");
 }

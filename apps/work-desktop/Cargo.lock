@@ -10434,6 +10434,7 @@ dependencies = [
  "serde",
  "serde_json",
  "work-component-api",
+ "work-node-api",
 ]
 
 [[package]]

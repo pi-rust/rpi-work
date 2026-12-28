@@ -14,7 +14,9 @@ use std::{convert::Infallible, sync::Arc};
 use work_node_api::api::realtime::RealtimeErrorCode;
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct EventQuery {
+    event_epoch: Option<String>,
     after: Option<u64>,
 }
 
@@ -32,13 +34,18 @@ pub(super) async fn get(
         .and_then(|header| header.to_str().ok())
         .and_then(|id| id.parse::<u64>().ok())
         .or(query.after);
-    let action = executor::RealtimeAction::Observe { session_id, after };
+    let action = executor::RealtimeAction::Observe {
+        session_id,
+        after,
+        epoch: query.event_epoch,
+    };
     let events = match executor::request(state.clone(), auth.clone(), action).await {
         Ok(executor::RealtimeReply::Subscribed(events)) => events,
         Ok(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         Err(error) => {
             return match error.code {
                 RealtimeErrorCode::AccessDenied => security::lease_failure(&state, &auth),
+                RealtimeErrorCode::InvalidInput => StatusCode::BAD_REQUEST.into_response(),
                 RealtimeErrorCode::NotFound => StatusCode::NOT_FOUND.into_response(),
                 RealtimeErrorCode::LimitExceeded => StatusCode::TOO_MANY_REQUESTS.into_response(),
                 _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),

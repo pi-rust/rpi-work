@@ -651,7 +651,11 @@ impl Shell {
             })
             .when(!self.sharing_status_pending(), |switch| {
                 switch.on_click(cx.listener(move |shell, _, _, cx| {
-                    shell.set_web_allow_prompts(!enabled, cx);
+                    shell.set_web_permission(
+                        WebPermission::Prompts(enabled),
+                        WebPermission::Prompts(!enabled),
+                        cx,
+                    );
                 }))
             });
         self.access_row(
@@ -665,8 +669,58 @@ impl Shell {
         )
     }
 
+    fn workspace_controls(&self, scope: WebWorkspace, cx: &Context<Self>) -> Div {
+        use WebWorkspace::{Manage, Off, Preview};
+        let row = |id, title, detail, enabled, next| {
+            let toggle = self
+                .setting_switch(id, enabled)
+                .when(self.sharing_status_pending(), |button| {
+                    button.opacity(0.55).tab_stop(false)
+                })
+                .when(!self.sharing_status_pending(), |button| {
+                    button.on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.set_web_permission(
+                            WebPermission::Workspace(scope),
+                            WebPermission::Workspace(next),
+                            cx,
+                        );
+                    }))
+                });
+            self.access_row("globe", title, detail, toggle)
+                .border_t_1()
+                .border_color(self.palette.line)
+        };
+        let preview = row(
+            "web-preview-files",
+            self.tr("允许浏览器预览项目文件", "Allow Project Previews"),
+            self.tr(
+                "已登录的浏览器可浏览和下载已注册项目的文件、图片并查看 Git 差异。关闭后同时撤销工作区管理权限。",
+                "Signed-in browsers can browse and download registered project files and images and view Git diffs. Turning this off also revokes workspace management.",
+            ),
+            scope != Off,
+            if scope == Off { Preview } else { Off },
+        );
+        div().child(preview).when(scope != Off, |card| {
+            card.child(row(
+                "web-manage-workspace",
+                self.tr("允许浏览器管理工作区", "Allow Workspace Management"),
+                self.tr(
+                    "允许打开、新建和删除会话、发送消息、运行工具、切换模型及上传附件。仅向可信用户开放。更改会重启 Web 访问。",
+                    "Allow opening, creating and deleting sessions, sending messages, running tools, switching models and uploading attachments. Only grant to trusted users. Changes restart Web access.",
+                ),
+                scope == Manage,
+                if scope == Manage { Preview } else { Manage },
+            ))
+        })
+    }
+
     pub(crate) fn browser_security(&self, cx: &Context<Self>) -> Div {
-        let allow_prompts = self.local_access().ok().and_then(|s| s.web_allow_prompts);
+        let workspace = self.local_access().ok().and_then(|s| s.web_workspace);
+        let allow_prompts = self
+            .local_access()
+            .ok()
+            .and_then(|s| s.web_allow_prompts)
+            .filter(|_| workspace != Some(WebWorkspace::Manage));
         let hosts = self
             .local_access()
             .ok()
@@ -709,6 +763,9 @@ impl Shell {
                         &detail,
                         button,
                     ))
+                    .when_some(workspace, |card, scope| {
+                        card.child(self.workspace_controls(scope, cx))
+                    })
                     .when_some(allow_prompts, |card, enabled| {
                         card.child(
                             self.web_prompt_control(enabled, cx)

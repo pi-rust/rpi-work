@@ -35,6 +35,7 @@ pub struct ServerConfig {
 #[derive(Clone, Copy)]
 enum ProjectFileAccess {
     Disabled,
+    Browser(work_node_api::api::WebWorkspace, bool),
     Local,
     Collaboration,
 }
@@ -216,6 +217,25 @@ impl HttpServer {
         capability: String,
     ) -> Result<Self, String> {
         Self::start_loopback_control(workspace, config, capability, ProjectFileAccess::Disabled)
+    }
+
+    /// Bind the private browser backend with an immutable owner-selected grant.
+    ///
+    /// # Errors
+    /// Returns an error for non-loopback binds or listener startup failure.
+    pub fn start_browser_control(
+        workspace: Arc<LocalWorkspace>,
+        config: ServerConfig,
+        capability: String,
+        grant: work_node_api::api::WebWorkspace,
+        prompts: bool,
+    ) -> Result<Self, String> {
+        Self::start_loopback_control(
+            workspace,
+            config,
+            capability,
+            ProjectFileAccess::Browser(grant, prompts),
+        )
     }
 
     fn start_loopback_control(
@@ -430,7 +450,7 @@ impl HttpServer {
                     while tasks.join_next().await.is_some() {}
                     let _=drained_tx.send(true);
                 });
-                let app=routes::router(state.access.clone())
+                let app=routes::router(state.access.clone(),state.project_file_access)
                     .layer(CompressionLayer::new().br(true).gzip(true))
                     .layer(axum::middleware::from_fn_with_state(state.access.clone(),security::guard))
                     .layer(axum::middleware::from_fn_with_state((web_entrance,state.access.clone()),web_access))

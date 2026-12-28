@@ -33,6 +33,7 @@ mod access;
 pub(crate) mod agents;
 mod api;
 mod authoring;
+pub mod browser;
 mod command_allowlist;
 mod components;
 mod configuration;
@@ -2055,9 +2056,27 @@ impl LocalWorkspace {
         session_id: &str,
         after: Option<u64>,
     ) -> Result<WorkspaceEventStream, WorkspaceError> {
+        self.observe_events_from(session_id, after, None).await
+    }
+
+    /// A reconnect cursor is valid only for the host that issued its snapshot.
+    /// # Errors
+    /// Fails for an invalid epoch or a session that is no longer live.
+    pub async fn observe_events_from(
+        &self,
+        session_id: &str,
+        after: Option<u64>,
+        epoch: Option<&str>,
+    ) -> Result<WorkspaceEventStream, WorkspaceError> {
+        let expected = epoch
+            .map(str::parse)
+            .transpose()
+            .map_err(|_| LocalError::InvalidInput("invalid_event_epoch".into()))?;
         let _lease = self.inner.lifecycle.read().await;
         let (_, host) = self.observer_host(session_id).await?;
-        let subscription = events::Subscription::new(&host, after).await;
+        let mut subscription = events::Subscription::new_with_epoch(&host, after, expected).await;
+        subscription.ready[work_node_api::api::EVENT_EPOCH_FIELD] =
+            json!(host.event_epoch().to_string());
         Ok(Self::project_subscription(subscription, None))
     }
 

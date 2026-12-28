@@ -45,6 +45,7 @@ pub(crate) enum RealtimeAction {
     },
     Observe {
         session_id: String,
+        epoch: Option<String>,
         after: Option<u64>,
     },
 }
@@ -194,6 +195,7 @@ enum Prepared {
     },
     Observe {
         session_id: String,
+        epoch: Option<String>,
         after: Option<u64>,
     },
 }
@@ -246,9 +248,15 @@ async fn execute_realtime(state: Arc<ServerState>, request: RealtimeRequest) {
                 RealtimeAction::Subscribe { session_id, after } => {
                     Ok(Prepared::Subscribe { session_id, after })
                 }
-                RealtimeAction::Observe { session_id, after } => {
-                    Ok(Prepared::Observe { session_id, after })
-                }
+                RealtimeAction::Observe {
+                    session_id,
+                    after,
+                    epoch,
+                } => Ok(Prepared::Observe {
+                    session_id,
+                    after,
+                    epoch,
+                }),
             }
         })
         .await
@@ -302,9 +310,13 @@ async fn execute_realtime(state: Arc<ServerState>, request: RealtimeRequest) {
             .await
             .map(RealtimeReply::Subscribed)
             .map_err(|err| routes::ApiError::from(err).into_realtime()),
-        Ok(Prepared::Observe { session_id, after }) => state
+        Ok(Prepared::Observe {
+            session_id,
+            after,
+            epoch,
+        }) => state
             .workspace
-            .observe_events(&session_id, after)
+            .observe_events_from(&session_id, after, epoch.as_deref())
             .await
             .map(RealtimeReply::Subscribed)
             .map_err(|err| routes::ApiError::from(err).into_realtime()),

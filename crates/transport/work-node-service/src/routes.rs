@@ -19,14 +19,19 @@ use work_node_runtime::{
     workspace::{LocalError, WorkspaceError},
 };
 
+mod browser;
 #[path = "desktop_events.rs"]
 mod desktop_events;
+use work_node_api::api::WebWorkspace;
 mod packages;
 mod portal;
 pub(crate) mod session_operations;
 mod timeline;
 
-pub(crate) fn router(access: Arc<crate::access::AccessState>) -> Router<Arc<ServerState>> {
+pub(crate) fn router(
+    access: Arc<crate::access::AccessState>,
+    policy: ProjectFileAccess,
+) -> Router<Arc<ServerState>> {
     let control = access.security.is_control();
     let router = Router::new()
         .route("/.well-known/rpi-work-entry", get(hosted_entry))
@@ -37,6 +42,20 @@ pub(crate) fn router(access: Arc<crate::access::AccessState>) -> Router<Arc<Serv
         .route("/api/v1/{*path}", any(dispatch))
         .fallback(assets)
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024));
+    if let ProjectFileAccess::Browser(grant, prompts) = policy {
+        return router
+            .route("/api/v1/sessions/{id}/events", get(desktop_events::get))
+            .route(
+                "/api/v1/projects/{id}/upload",
+                post(browser_upload).layer(DefaultBodyLimit::max(
+                    work_node_runtime::workspace::browser::UPLOAD_LIMIT,
+                )),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                (grant, prompts),
+                browser::restrict,
+            ));
+    }
     if control {
         router
             .route("/api/v1/sessions/{id}/events", get(desktop_events::get))
@@ -270,6 +289,24 @@ async fn dispatch(
     submit(&state, path, query, method, bytes, auth).await
 }
 
+async fn browser_upload(
+    State(state): State<Arc<ServerState>>,
+    auth: Option<Extension<security::AuthLease>>,
+    Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    bytes: Bytes,
+) -> Response {
+    submit(
+        &state,
+        format!("projects/{id}/upload"),
+        query,
+        Method::POST,
+        bytes,
+        auth,
+    )
+    .await
+}
+
 async fn dispatch_plugin(
     State(state): State<Arc<ServerState>>,
     auth: Option<Extension<security::AuthLease>>,
@@ -483,6 +520,11 @@ async fn perform(
     }
     let parts: Vec<_> = path.split('/').collect();
     let w = &state.workspace;
+    if let (ProjectFileAccess::Browser(..), ["projects", id, resource]) =
+        (state.project_file_access, parts.as_slice())
+    {
+        return browser::project(w, id, resource, &query, bytes).await;
+    }
     let extended = query.get("modelCapabilities").is_some_and(|v| v == "1");
     if let ("POST", ["sessions", id, "open"]) = (method.as_str(), parts.as_slice())
         && query
@@ -790,14 +832,25 @@ async fn perform(
                     && action != PROJECT_FILE_UPLOAD_ACTION
                     && action != PROJECT_FILE_MUTATE_ACTION
             });
-            if !matches!(state.project_file_access, ProjectFileAccess::Disabled) {
+            if matches!(
+                state.project_file_access,
+                ProjectFileAccess::Local | ProjectFileAccess::Collaboration
+            ) {
                 actions.extend([
                     PROJECT_FILE_SAVE_ACTION.into(),
                     PROJECT_FILE_UPLOAD_ACTION.into(),
                     PROJECT_FILE_MUTATE_ACTION.into(),
                 ]);
             }
+            if matches!(state.project_file_access, ProjectFileAccess::Browser(..)) {
+                capabilities
+                    .supported_commands
+                    .retain(|cmd| browser::command_allowed(cmd));
+            }
             let mut response = json!(capabilities);
+            if let ProjectFileAccess::Browser(access, _) = state.project_file_access {
+                response["workspaceAccessV1"] = json!(access);
+            }
             if state.security.is_control() {
                 response["desktopLivePrompt"] = Value::Bool(true);
             }
@@ -1136,6 +1189,14 @@ async fn perform(
             }).collect::<Vec<_>>()})
         }
         ("POST", ["sessions"]) => {
+            if matches!(state.project_file_access, ProjectFileAccess::Browser(..))
+                && (body.get("backend").is_some() || body.get("resources").is_some())
+            {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "unsupported workspace options".into(),
+                ));
+            }
             let backend = optional(&body, "backend").unwrap_or("rpi");
             let id = w
                 .create_session_with_backend(optional(&body, "projectId"), backend)
@@ -1192,7 +1253,17 @@ async fn perform(
                 .map(|limit| limit.parse::<usize>())
                 .transpose()
                 .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid limit".into()))?;
-            json!(w.observer_snapshot(id, limit).await?)
+            let snapshot = w.observer_snapshot(id, limit).await?;
+            let mut value = json!(snapshot);
+            if matches!(
+                state.project_file_access,
+                ProjectFileAccess::Browser(WebWorkspace::Manage, _)
+            ) {
+                let mut commands = w.live_commands(id, snapshot.event_epoch.as_deref()).await?;
+                commands.retain(|cmd| browser::command_allowed(cmd));
+                value["supportedCommands"] = json!(commands);
+            }
+            value
         }
         ("GET", ["sessions", id, "snapshot"]) => json!(if let Some(limit) = query.get("limit") {
             w.snapshot_with_limit(
@@ -1215,6 +1286,17 @@ async fn perform(
             json!(w.prompt_live_session(id, &request.message).await?)
         }
         ("POST", ["sessions", id, "commands"]) => {
+            if matches!(state.project_file_access, ProjectFileAccess::Browser(..))
+                && (!browser::command_allowed(text(&body, "type")?)
+                    || ["clientProfile", "clientProfileToken", "rememberDefault"]
+                        .iter()
+                        .any(|key| body.get(*key).is_some()))
+            {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "unsupported workspace command".into(),
+                ));
+            }
             session_operations::perform(
                 w,
                 id,

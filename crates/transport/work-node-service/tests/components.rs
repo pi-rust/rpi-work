@@ -36,6 +36,7 @@ impl work_http_component::RemoteAccessOwner for SharingOwner {
             web_public_url: None,
             web_trusted_hosts: None,
             web_allow_prompts: None,
+            web_workspace: None,
             restart_required: false,
             discovery_enabled: Some(self.discovery.load(Ordering::Relaxed)),
             device_name: None,
