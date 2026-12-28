@@ -133,7 +133,11 @@ Declare up to 16 top-level `dependencies` with exact kind and name, Cargo SemVer
 }
 ```
 
-Matching archive resources can satisfy version ranges. A digest-pinned dependency also in resources must use a global reference with that hash. External dependencies come from the local global catalog. Managed records need matching content. Legacy installs need readable versions and pinned digests. Desktop and CLI report missing, incompatible and mismatched external items before installing bundled resources. Resolve them through the native manager. Select resources separately for each project or session.
+Matching archive resources can satisfy version ranges. A digest-pinned dependency also in resources must use a global reference with that hash. External dependencies come from the local global catalog. Managed records need matching content. Legacy installs need readable versions and pinned digests. The desktop review and installed list display the plugin version, `engines.work` and current WorkrPi version.
+
+Desktop and CLI check the host range and panel capabilities before installation. After approval, they reuse verified global resources and fetch missing compatible prebuilt releases from the official catalog. Extensions come from `pi-rust/rpi-extension` and packages from `pi-rust/rpi-package`. Bundle a skill with the plugin or specify a collection such as `"bundle": "rpi-skills-rpi"` on a `skill` dependency. WorkrPi selects just `skills/<name>` from the matching `pi-rust/rpi-skills` release. Standalone external skills without a collection must already be installed. Set `engines.work` to require a host that understands any new fields.
+
+Conflicting global resources, digest mismatches and incompatible current catalog versions block installation. WorkrPi stages downloads before making changes and checks installed resources again before registering the plugin. After a partial native write, retry the same archive to reuse successful installations. Select resources separately for each project or session.
 
 ## Project and session icons
 

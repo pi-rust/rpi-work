@@ -690,3 +690,28 @@ fn workspace_renderers_and_shortcuts_have_bounded_inputs() {
         assert!(manifest(2, vec![card]).validate(HOST).is_err());
     }
 }
+
+#[test]
+fn host_range_and_dependency_source_are_checked_before_installation() {
+    let mut plugin = manifest(2, vec![]);
+    plugin.engines.work = ">=0.1.90, <0.2.0".into();
+    plugin.dependencies = serde_json::from_value(json!([
+        {"kind":"skill","name":"sample","bundle":"collection","version":"^1"}
+    ]))
+    .unwrap();
+    plugin.validate("0.1.90").unwrap();
+    for version in ["0.1.89", "0.2.0"] {
+        let error = plugin.validate(version).unwrap_err();
+        assert!(error.contains(&plugin.engines.work) && error.contains(version));
+    }
+    for invalid in ["", "latest", "1.0.0\n"] {
+        let mut copy = plugin.clone();
+        copy.engines.work = invalid.into();
+        assert!(copy.validate("0.1.91").is_err());
+    }
+    plugin.dependencies[0].kind = work_plugin_api::NativeKind::Extension;
+    assert!(plugin.validate("0.1.90").is_err());
+    plugin.dependencies[0].kind = work_plugin_api::NativeKind::Skill;
+    plugin.dependencies[0].bundle = Some("../collection".into());
+    assert!(plugin.validate("0.1.90").is_err());
+}

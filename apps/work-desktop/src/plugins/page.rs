@@ -680,8 +680,8 @@ impl Shell {
             .collect::<Vec<_>>()
             .join("\n");
         let warning = self.tr(
-            "以下官方插件可能安装、复用本机全局资源或升级自己的全局扩展。原生扩展加载后拥有 rpi 进程的权限。",
-            "These official plugins may install, reuse or upgrade their own global extensions. Native extensions run with the rpi process’s privileges when loaded.",
+            "以下插件会复用兼容资源、自动安装缺失的官方依赖，也可能升级自己的全局扩展。原生扩展加载后拥有 rpi 进程的权限。",
+            "These plugins reuse compatible resources, automatically install missing official dependencies and may upgrade their own global extensions. Native extensions run with the rpi process’s privileges when loaded.",
         );
         let answer = window.prompt(
             PromptLevel::Warning,
@@ -2506,6 +2506,14 @@ impl Shell {
             .when(!enabled, |button| button.opacity(0.55))
     }
 
+    fn plugin_host_requirement(&self, manifest: &Manifest) -> String {
+        let current = self.tr("当前版本", "Current");
+        format!(
+            "WorkrPi {} · {current} {HOST_VERSION}",
+            manifest.engines.work
+        )
+    }
+
     fn plugin_card(&self, manifest: &Manifest, status: &str) -> Div {
         let palette = self.palette;
         div()
@@ -2525,6 +2533,7 @@ impl Shell {
                 12.0,
                 palette.muted,
             ))
+            .child(self.text(self.plugin_host_requirement(manifest), 12.0, palette.muted))
             .children(manifest.resources.iter().map(|resource| {
                 let origin = match &resource.source {
                     Source::Global { .. } => self.tr("复用全局", "Reuse global"),
@@ -2807,14 +2816,26 @@ impl Shell {
             );
             self.plugin_review_row(label, action)
         });
-        let dependencies = manifest.dependencies.iter().map(|resource| {
+        let dependencies = manifest.external_dependencies().map(|resource| {
             let label = format!(
                 "{} {} · {}",
                 kind_name(resource.kind),
                 resource.name,
                 resource.version
             );
-            self.plugin_review_row(label, self.tr("全局依赖", "Global dependency"))
+            let label = match &resource.bundle {
+                Some(bundle) => format!("{label} · {bundle}"),
+                None => label,
+            };
+            let action = if resource.kind == NativeKind::Skill && resource.bundle.is_none() {
+                self.tr("核验本机全局技能", "Verify installed global skill")
+            } else {
+                self.tr(
+                    "复用或自动安装官方依赖",
+                    "Reuse or install official dependency",
+                )
+            };
+            self.plugin_review_row(label, action)
         });
         let panel_permissions = panel.map(|panel| {
             if panel.actions().is_empty() {
@@ -2850,6 +2871,7 @@ impl Shell {
         let body = div()
             .flex().flex_col().gap_4().min_w_0()
             .child(header)
+            .child(self.text(self.plugin_host_requirement(manifest), 13.0, palette.muted))
             .when_some(error, |body, error| body.child(self.text(self.plugin_install_error(error), 13.0, palette.danger)))
             .when(!available && !installed && !working, |body| {
                 let message = self.tr(

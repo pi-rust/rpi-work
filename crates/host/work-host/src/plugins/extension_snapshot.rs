@@ -93,6 +93,7 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         let path = folder.join(format!("{}.json", Archive::digest(b"current")));
         let deps = vec![Dependency {
+            bundle: None,
             kind: NativeKind::Extension,
             name: "sample".into(),
             version: "^1".into(),
