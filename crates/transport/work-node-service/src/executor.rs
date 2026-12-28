@@ -43,7 +43,11 @@ pub(crate) enum RealtimeAction {
         session_id: String,
         after: u64,
     },
+    ObserveChildren {
+        session_id: String,
+    },
     Observe {
+        push: bool,
         session_id: String,
         epoch: Option<String>,
         after: Option<u64>,
@@ -138,6 +142,7 @@ pub(crate) async fn request(
             RealtimeAction::Reserve { session_id, .. }
             | RealtimeAction::Query { session_id, .. }
             | RealtimeAction::Subscribe { session_id, .. }
+            | RealtimeAction::ObserveChildren { session_id }
             | RealtimeAction::Observe { session_id, .. } => {
                 !state.sharing.scope().allows_session(session_id)
             }
@@ -193,7 +198,11 @@ enum Prepared {
         session_id: String,
         after: u64,
     },
+    ObserveChildren {
+        session_id: String,
+    },
     Observe {
+        push: bool,
         session_id: String,
         epoch: Option<String>,
         after: Option<u64>,
@@ -248,11 +257,16 @@ async fn execute_realtime(state: Arc<ServerState>, request: RealtimeRequest) {
                 RealtimeAction::Subscribe { session_id, after } => {
                     Ok(Prepared::Subscribe { session_id, after })
                 }
+                RealtimeAction::ObserveChildren { session_id } => {
+                    Ok(Prepared::ObserveChildren { session_id })
+                }
                 RealtimeAction::Observe {
+                    push,
                     session_id,
                     after,
                     epoch,
                 } => Ok(Prepared::Observe {
+                    push,
                     session_id,
                     after,
                     epoch,
@@ -310,13 +324,20 @@ async fn execute_realtime(state: Arc<ServerState>, request: RealtimeRequest) {
             .await
             .map(RealtimeReply::Subscribed)
             .map_err(|err| routes::ApiError::from(err).into_realtime()),
+        Ok(Prepared::ObserveChildren { session_id }) => state
+            .workspace
+            .browser_child_events(&session_id)
+            .await
+            .map(RealtimeReply::Subscribed)
+            .map_err(|err| routes::ApiError::from(err).into_realtime()),
         Ok(Prepared::Observe {
+            push,
             session_id,
             after,
             epoch,
         }) => state
             .workspace
-            .observe_events_from(&session_id, after, epoch.as_deref())
+            .browser_events(&session_id, after, epoch.as_deref(), push)
             .await
             .map(RealtimeReply::Subscribed)
             .map_err(|err| routes::ApiError::from(err).into_realtime()),

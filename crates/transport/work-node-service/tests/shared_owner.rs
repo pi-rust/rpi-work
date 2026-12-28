@@ -933,3 +933,248 @@ async fn verify_browser_host(
     .unwrap();
     assert!(upload.status().is_success(), "{upload:?}");
 }
+
+#[tokio::test]
+async fn managed_browser_push_and_metadata_preserve_the_legacy_contract() {
+    use work_node_api::api::WebWorkspace;
+    let root = tempfile::tempdir().unwrap();
+    let local = owner(&root);
+    let project = local
+        .create_project("browser-events", None, false)
+        .await
+        .unwrap();
+    let id = legacy_fixture::seed_legacy(
+        &root.path().join("data"),
+        &project.id,
+        "12345678-1234-4321-a123-123456789abc",
+    );
+    let token = "b".repeat(64);
+    let mut server = HttpServer::start_browser_control(
+        local.node_owner(),
+        config(),
+        token.clone(),
+        WebWorkspace::Manage,
+        false,
+    )
+    .unwrap();
+    let base = format!("http://{}/api/v1", server.address());
+    let browser = reqwest::Client::builder().no_proxy().build().unwrap();
+    let get = |path: &str| {
+        browser
+            .get(format!("{base}/{path}"))
+            .header("x-rpi-node-control", &token)
+    };
+    let metadata = |patch: Value| {
+        browser
+            .post(format!("{base}/sessions/{id}/metadata"))
+            .header("x-rpi-node-control", &token)
+            .header("x-rpi-web", "1")
+            .json(&patch)
+    };
+    let caps = get("capabilities")
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(caps["workspaceFeaturesV1"]["sessionPush"], true);
+    let path = format!("sessions/{id}");
+    assert_eq!(
+        get(&format!("{path}/preview"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        204
+    );
+    assert_eq!(
+        get(&format!("{path}/events"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    local.open_session(&id).await.unwrap();
+    let mut inventory = get("live/events?push=1")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    expect_event(&mut inventory, "sessions_changed").await;
+    metadata(json!({"tags":["report"]}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    expect_event(&mut inventory, "sessions_changed").await;
+    local
+        .session_preferences(&id, None, Some(true))
+        .await
+        .unwrap();
+    let list = get("sessions")
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let session = &list["sessions"][0];
+    assert_eq!(session["tags"], json!(["report"]));
+    assert_eq!(session["pinned"], true);
+    assert!(
+        serde_json::to_value(local.sessions().await.unwrap()).unwrap()[0]
+            .get("tags")
+            .is_none()
+    );
+    check_browser_transports(&path, &get).await;
+    drop(inventory);
+    server.drain().await.unwrap();
+    local.shutdown().await;
+}
+
+async fn expect_event(response: &mut reqwest::Response, kind: &str) {
+    let name = format!("event: {kind}");
+    let mut buffer = String::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !buffer.contains(&name) {
+            buffer.push_str(&String::from_utf8_lossy(
+                &response.chunk().await.unwrap().unwrap(),
+            ));
+        }
+    })
+    .await
+    .unwrap();
+}
+
+async fn check_browser_transports(path: &str, get: &impl Fn(&str) -> reqwest::RequestBuilder) {
+    let mut frames = get(&format!("{path}/events?push=1"))
+        .header("accept", "application/x-ndjson")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let mut buffer = String::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !buffer.contains("sessions_changed") || !buffer.contains("queue_changed") {
+            buffer.push_str(&String::from_utf8_lossy(
+                &frames.chunk().await.unwrap().unwrap(),
+            ));
+        }
+    })
+    .await
+    .unwrap();
+    assert!(buffer.lines().next().unwrap().contains("ready"));
+    let mut legacy = get(&format!("{path}/events"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(legacy.headers()["content-type"], "text/event-stream");
+    expect_event(&mut legacy, "ready").await;
+}
+
+#[tokio::test]
+async fn project_operations_require_a_separate_managed_grant() {
+    use work_node_api::api::WebWorkspace::{Manage, Preview};
+    use work_node_service::BrowserOptions;
+    let root = tempfile::tempdir().unwrap();
+    let local = owner(&root);
+    let token = "c".repeat(64);
+    let browser = reqwest::Client::builder().no_proxy().build().unwrap();
+    for (grant, enabled) in [(Preview, true), (Manage, false), (Manage, true)] {
+        let mut server = HttpServer::start_browser_control_with_options(
+            local.node_owner(),
+            config(),
+            token.clone(),
+            grant,
+            false,
+            BrowserOptions {
+                project_management: enabled,
+                resource_catalog: enabled,
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}/api/v1", server.address());
+        let get = |path: &str| {
+            browser
+                .get(format!("{base}/{path}"))
+                .header("x-rpi-node-control", &token)
+        };
+        let post = |path: &str, patch: Value| {
+            browser
+                .post(format!("{base}/{path}"))
+                .header("x-rpi-node-control", &token)
+                .header("x-rpi-web", "1")
+                .json(&patch)
+        };
+        let caps = get("capabilities")
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        let create = post("projects", json!({"name":"demo"}))
+            .send()
+            .await
+            .unwrap();
+        if grant == Manage && enabled {
+            assert_eq!(caps["workspaceFeaturesV1"]["projectManagement"], true);
+            let created = create
+                .error_for_status()
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            let id = created["project"]["id"].as_str().unwrap();
+            let attach = post("projects", json!({"name":"outside","path":root.path()}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(attach.status(), 400);
+            post(&format!("projects/{id}/rename"), json!({"name":"renamed"}))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            let result = post(&format!("projects/{id}/metadata"), json!({"archived":true}))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            assert_eq!(result["project"]["archived"], true);
+            assert_eq!(local.projects().await.unwrap()[0].name, "renamed");
+            assert_eq!(
+                get(&format!("projects/{id}/resources?scope=unrecognized"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                400
+            );
+        } else {
+            assert_eq!(create.status(), 403);
+            assert_eq!(
+                get("projects/demo/resources?scope=global")
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                403
+            );
+        }
+        server.drain().await.unwrap();
+    }
+    local.shutdown().await;
+}

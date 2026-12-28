@@ -32,10 +32,19 @@ pub struct ServerConfig {
     /// Host policy supplied by the owner (saved preference or first-run default).
     pub allow_sharing: bool,
 }
+/// Optional browser permissions. Only the owner can grant these when opening
+/// a managed listener. Existing callers retain the original scope.
+#[derive(Clone, Copy, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserOptions {
+    pub project_management: bool,
+    pub resource_catalog: bool,
+}
+
 #[derive(Clone, Copy)]
 enum ProjectFileAccess {
     Disabled,
-    Browser(work_node_api::api::WebWorkspace, bool),
+    Browser(work_node_api::api::WebWorkspace, bool, BrowserOptions),
     Local,
     Collaboration,
 }
@@ -230,11 +239,36 @@ impl HttpServer {
         grant: work_node_api::api::WebWorkspace,
         prompts: bool,
     ) -> Result<Self, String> {
+        Self::start_browser_control_with_options(
+            workspace,
+            config,
+            capability,
+            grant,
+            prompts,
+            BrowserOptions::default(),
+        )
+    }
+
+    /// # Errors
+    /// Refuses to start a private control listener on a public address.
+    pub fn start_browser_control_with_options(
+        workspace: Arc<LocalWorkspace>,
+        config: ServerConfig,
+        capability: String,
+        grant: work_node_api::api::WebWorkspace,
+        prompts: bool,
+        options: BrowserOptions,
+    ) -> Result<Self, String> {
+        let options = if grant == work_node_api::api::WebWorkspace::Manage {
+            options
+        } else {
+            BrowserOptions::default()
+        };
         Self::start_loopback_control(
             workspace,
             config,
             capability,
-            ProjectFileAccess::Browser(grant, prompts),
+            ProjectFileAccess::Browser(grant, prompts, options),
         )
     }
 

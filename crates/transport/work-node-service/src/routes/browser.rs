@@ -12,8 +12,39 @@ use std::collections::HashMap;
 use work_node_api::api::WebWorkspace;
 use work_node_runtime::workspace::{
     LocalWorkspace,
-    browser::{ProjectContent, ProjectRead},
+    browser::{ProjectContent, ProjectRead, ResourceScope},
 };
+
+// Additive capability contract. The transport checks these grants separately
+// when dispatching, even if the client has cached a more permissive response.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Wire flags are independently optional on mixed-version nodes"
+)]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct WorkspaceFeatures {
+    event_frames: bool,
+    session_push: bool,
+    saved_preview: bool,
+    session_tags: bool,
+    tool_streams: bool,
+    #[serde(flatten)]
+    options: crate::BrowserOptions,
+}
+
+impl From<crate::BrowserOptions> for WorkspaceFeatures {
+    fn from(options: crate::BrowserOptions) -> Self {
+        Self {
+            event_frames: true,
+            session_push: true,
+            saved_preview: true,
+            session_tags: true,
+            tool_streams: true,
+            options,
+        }
+    }
+}
 
 // Browser-managed sessions may run tools, but cannot edit node credentials,
 // register client tools, or perform administrative operations.
@@ -49,7 +80,7 @@ pub(super) fn command_allowed(name: &str) -> bool {
 }
 
 pub(super) async fn restrict(
-    State((access, prompts)): State<(WebWorkspace, bool)>,
+    State((access, prompts, options)): State<(WebWorkspace, bool, crate::BrowserOptions)>,
     request: Request,
     next: Next,
 ) -> Response {
@@ -58,6 +89,10 @@ pub(super) async fn restrict(
     };
     let parts = path.split('/').collect::<Vec<_>>();
     let allowed = match (request.method().as_str(), parts.as_slice()) {
+        ("GET", ["projects", _, "resources"]) => options.resource_catalog,
+        ("POST", ["projects"] | ["projects", _, "rename" | "metadata"]) => {
+            options.project_management
+        }
         (
             "GET",
             ["capabilities" | "projects" | "sessions" | "health"]
@@ -99,6 +134,12 @@ pub(super) async fn restrict(
                 "query",
             ],
         )
+        | (
+            "GET",
+            ["sessions", _, "preview"]
+            | ["sessions", _, "tool-program", "events"]
+            | ["live", "events"],
+        )
         | ("DELETE", ["sessions", _]) => access == WebWorkspace::Manage,
         _ => false,
     };
@@ -123,6 +164,19 @@ pub(super) async fn project(
                     .await?,
             )
             .into_response());
+        }
+        "resources" => {
+            let scope = match field("scope") {
+                "global" => ResourceScope::Global,
+                "project" => ResourceScope::Project,
+                _ => {
+                    return Err(ApiError(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_resource_scope".into(),
+                    ));
+                }
+            };
+            return Ok(Json(w.browser_resource_catalog(id, scope).await?).into_response());
         }
         "files" => ProjectRead::Directory,
         "file" => ProjectRead::Text,

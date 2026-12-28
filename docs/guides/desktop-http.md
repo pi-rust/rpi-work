@@ -28,7 +28,12 @@ Save the shared password in **Settings → Collaboration → Browser Access**. B
 - **Allow Workspace Management** becomes available after enabling previews. It permits opening, creating, renaming, archiving, branching and permanently deleting sessions, uploading attachments, sending messages, running tools, stopping tasks and changing models. Tools may modify local files. Grant this only to trusted users.
 - Disabling management restores the previous text-only prompt preference. Turning previews off revokes management too. Existing prompt permission never grants either new scope.
 
-Update both WorkrPi and `rpi-web` to use these scopes. Older combinations retain observer access and the existing optional text-only prompt path. Browsers share the desktop owner and resume using bounded snapshots and SSE. Direct desktop plugin administration and credential configuration remain unavailable.
+Managed sessions support native tags, bounded saved previews and Code Mode child events. Compatible endpoints use WebSocket for session inventory and queue changes. A failed socket resumes SSE with the last delivered sequence and host epoch. Reconnection never resubmits a message. Older nodes and extensions keep their observer, live text prompt or SSE and polling behavior.
+
+Two additional grants default to off. Each requires authenticated workspace management. Set the variable in the desktop node's startup environment and restart the node. Remove it and restart to revoke. Each applies to every signed-in browser on the entrance.
+
+- `RPI_WORK_WEB_PROJECT_MANAGEMENT=1` permits creation under the default projects directory, renaming and archiving. Archiving changes the Web sidebar grouping only. The desktop keeps the registration and sessions. A browser cannot register an arbitrary local folder.
+- `RPI_WORK_WEB_RESOURCE_CATALOG=1` permits reading the installed project and global resource catalogs, which may include local paths. Installation, removal and credential configuration stay restricted.
 
 ## Configuration
 

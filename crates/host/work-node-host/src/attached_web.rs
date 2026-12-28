@@ -229,12 +229,19 @@ fn start_control(
         web_proxy: false,
         allow_sharing: false,
     };
-    let server = HttpServer::start_browser_control(
+    // Explicit, local opt-ins only. A saved management grant alone cannot
+    // expand into project administration or access to global package metadata.
+    let options = work_node_service::BrowserOptions {
+        project_management: std::env::var("RPI_WORK_WEB_PROJECT_MANAGEMENT").as_deref() == Ok("1"),
+        resource_catalog: std::env::var("RPI_WORK_WEB_RESOURCE_CATALOG").as_deref() == Ok("1"),
+    };
+    let server = HttpServer::start_browser_control_with_options(
         workspace.clone(),
         config,
         token.clone(),
         grant.0,
         grant.1,
+        options,
     )
     .map_err(|_| failure)?;
     Ok((server, token))

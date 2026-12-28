@@ -42,9 +42,14 @@ pub(crate) fn router(
         .route("/api/v1/{*path}", any(dispatch))
         .fallback(assets)
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024));
-    if let ProjectFileAccess::Browser(grant, prompts) = policy {
+    if let ProjectFileAccess::Browser(grant, prompts, options) = policy {
         return router
             .route("/api/v1/sessions/{id}/events", get(desktop_events::get))
+            .route("/api/v1/live/events", get(desktop_events::inventory))
+            .route(
+                "/api/v1/sessions/{id}/tool-program/events",
+                get(desktop_events::children),
+            )
             .route(
                 "/api/v1/projects/{id}/upload",
                 post(browser_upload).layer(DefaultBodyLimit::max(
@@ -52,7 +57,7 @@ pub(crate) fn router(
                 )),
             )
             .layer(axum::middleware::from_fn_with_state(
-                (grant, prompts),
+                (grant, prompts, options),
                 browser::restrict,
             ));
     }
@@ -523,7 +528,9 @@ async fn perform(
     if let (ProjectFileAccess::Browser(..), ["projects", id, resource]) =
         (state.project_file_access, parts.as_slice())
     {
-        return browser::project(w, id, resource, &query, bytes).await;
+        if !matches!(*resource, "rename" | "metadata") {
+            return browser::project(w, id, resource, &query, bytes).await;
+        }
     }
     let extended = query.get("modelCapabilities").is_some_and(|v| v == "1");
     if let ("POST", ["sessions", id, "open"]) = (method.as_str(), parts.as_slice())
@@ -848,8 +855,12 @@ async fn perform(
                     .retain(|cmd| browser::command_allowed(cmd));
             }
             let mut response = json!(capabilities);
-            if let ProjectFileAccess::Browser(access, _) = state.project_file_access {
+            if let ProjectFileAccess::Browser(access, _, options) = state.project_file_access {
                 response["workspaceAccessV1"] = json!(access);
+                if access == WebWorkspace::Manage {
+                    response["workspaceFeaturesV1"] =
+                        json!(browser::WorkspaceFeatures::from(options));
+                }
             }
             if state.security.is_control() {
                 response["desktopLivePrompt"] = Value::Bool(true);
@@ -936,6 +947,47 @@ async fn perform(
                 ));
             }
             json!(w.provider_release_hosts().await?)
+        }
+        ("GET", ["projects"])
+            if matches!(
+                state.project_file_access,
+                ProjectFileAccess::Browser(
+                    WebWorkspace::Manage,
+                    _,
+                    crate::BrowserOptions {
+                        project_management: true,
+                        ..
+                    }
+                )
+            ) =>
+        {
+            let scope = state.sharing.scope();
+            json!({"projectsRoot": w.projects_root(),"projects":w.browser_projects().await?.into_iter().filter(|entry| scope.allows_project(&entry.project.id)).collect::<Vec<_>>()})
+        }
+        ("POST", ["projects"])
+            if matches!(state.project_file_access, ProjectFileAccess::Browser(..)) =>
+        {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields, rename_all = "camelCase")]
+            struct CreateProject {
+                name: String,
+                #[serde(default)]
+                init_git: bool,
+            }
+            let input: CreateProject = typed_body(&body)?;
+            // Never accept a browser-selected absolute path or register an existing directory.
+            json!({"project":w.create_project(&input.name,None,input.init_git).await?})
+        }
+        ("POST", ["projects", id, "metadata"])
+            if matches!(state.project_file_access, ProjectFileAccess::Browser(..)) =>
+        {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct ProjectMetadata {
+                archived: bool,
+            }
+            let input: ProjectMetadata = typed_body(&body)?;
+            json!({"project":w.set_browser_archive(id,input.archived)?})
         }
         ("GET", ["projects"]) => {
             let scope = state.sharing.scope();
@@ -1181,6 +1233,17 @@ async fn perform(
         }
         ("POST", ["usage", "query"]) => json!(w.usage_batch(typed_body(&body)?).await?),
         ("POST", ["usage", "entries"]) => json!(w.usage_entries(typed_body(&body)?).await?),
+        ("GET", ["sessions"])
+            if matches!(
+                state.project_file_access,
+                ProjectFileAccess::Browser(WebWorkspace::Manage, ..)
+            ) =>
+        {
+            let scope = state.sharing.scope();
+            json!({"sessions":w.browser_sessions().await?.into_iter().filter(|entry| {
+                scope.allows_session(&entry.summary.session_id) && entry.summary.project_id.as_deref().is_none_or(|id|scope.allows_project(id))
+            }).collect::<Vec<_>>()})
+        }
         ("GET", ["sessions"]) => {
             let scope = state.sharing.scope();
             json!({"sessions":w.sessions().await?.into_iter().filter(|session| {
@@ -1230,6 +1293,35 @@ async fn perform(
         ("POST", ["sessions", id, "rename"]) => {
             json!(w.rename_session(id, text(&body, "title")?).await?)
         }
+        ("GET", ["sessions", id, "preview"])
+            if matches!(
+                state.project_file_access,
+                ProjectFileAccess::Browser(WebWorkspace::Manage, ..)
+            ) =>
+        {
+            let Some(snapshot) = w.saved_preview(id).await? else {
+                return Ok(StatusCode::NO_CONTENT.into_response());
+            };
+            snapshot
+        }
+        ("POST", ["sessions", id, "metadata"])
+            if matches!(
+                state.project_file_access,
+                ProjectFileAccess::Browser(WebWorkspace::Manage, ..)
+            ) =>
+        {
+            if body.as_object().is_none_or(|fields| {
+                fields
+                    .keys()
+                    .any(|key| !matches!(key.as_str(), "archived" | "pinned" | "tags"))
+            }) {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_session_metadata".into(),
+                ));
+            }
+            json!(w.update_session_preferences(id, typed_body(&body)?).await?)
+        }
         ("POST", ["sessions", id, "metadata"]) => json!(
             w.session_preferences(id, body["archived"].as_bool(), body["pinned"].as_bool())
                 .await?
@@ -1257,7 +1349,7 @@ async fn perform(
             let mut value = json!(snapshot);
             if matches!(
                 state.project_file_access,
-                ProjectFileAccess::Browser(WebWorkspace::Manage, _)
+                ProjectFileAccess::Browser(WebWorkspace::Manage, ..)
             ) {
                 let mut commands = w.live_commands(id, snapshot.event_epoch.as_deref()).await?;
                 commands.retain(|cmd| browser::command_allowed(cmd));
