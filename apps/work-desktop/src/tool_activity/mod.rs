@@ -66,7 +66,6 @@ fn same_operation(left: &ActivityItem, right: &ActivityItem) -> bool {
     ToolCategory::of(&a.name).is_some_and(|kind| ToolCategory::of(&b.name) == Some(kind))
 }
 
-const DISCLOSURE_TRANSITION: Duration = Duration::from_millis(160);
 const BRANCH_INSET: f32 = 8.;
 const COMBINED_PREFIX: &str = "combined/";
 
@@ -130,23 +129,23 @@ impl Shell {
     }
 
     pub(super) fn activity_transitioning(&self, key: &str) -> bool {
-        self.preferences.minimal_activity
+        self.motion.enabled()
             && self
                 .transcript
                 .reading
-                .transitioning(key, DISCLOSURE_TRANSITION)
+                .transitioning(key, self.motion.normal)
     }
 
     // Fade only the newly revealed content. The header, answer and scroll
     // bounds stay at their final positions throughout the transition.
     pub(super) fn fade_activity(&self, content: Div, fade: bool) -> AnyElement {
-        if !fade {
+        if !fade || !self.motion.enabled() {
             return content.into_any_element();
         }
         content
             .with_animation(
                 "activity-fade",
-                Animation::new(DISCLOSURE_TRANSITION),
+                Animation::new(self.motion.normal),
                 |row, t| row.opacity(1. - (1. - t).powi(3)),
             )
             .into_any_element()
@@ -168,7 +167,7 @@ impl Shell {
         icon("chevron-right", size, self.palette.muted)
             .with_animation(
                 ("turn-arrow", usize::from(open)),
-                Animation::new(DISCLOSURE_TRANSITION),
+                Animation::new(self.motion.normal),
                 move |svg, t| {
                     let f = (1. - t).powi(3);
                     svg.with_transformation(Transformation::rotate(radians(
@@ -333,7 +332,7 @@ impl Shell {
                 {
                     shell.preserve_activity_position();
                 }
-                if shell.preferences.minimal_activity {
+                if shell.motion.enabled() {
                     shell.transcript.reading.start_transition(&key);
                 }
                 shell
@@ -545,7 +544,10 @@ impl Shell {
                                 Some(self.render_reasoning(key, text))
                             }
                             _ => None,
-                        })),
+                        }))
+                        .map(|content| {
+                            self.fade_activity(content, self.activity_transitioning(key))
+                        }),
                 )
             })
     }

@@ -190,6 +190,8 @@ During compaction, the conversation shows **Compacting context…**. The **Sessi
 
 With `rpi-btw` loaded, use `/btw question` for a separate answer while work continues. Open with `/btw` and stop with `/btw cancel`.
 
+**Settings → Appearance → Interface animations** is on by default for all conversations on this device. Turn it off for instant menu, selection and tool detail changes. Running indicators stay still while progress and timers keep updating. The desktop respects the system preference for reduced motion.
+
 Type `/` in an empty draft for commands including `/new`, `/status` and `/review`. Under Appearance choose narrow, standard, wide or full message width. Use Execution display or ⋯ beside the conversation title to choose Minimal, Grouped or Expanded. In **Settings → Appearance**, turn on **Group commands and reasoning together** to show adjacent commands and reasoning on one line in Grouped mode. Click the summary to expand them in order. In Minimal mode, open the progress line below the question or the elapsed time of a finished turn for details. About shows the local host path and updates.
 
 ## Files, Git and review

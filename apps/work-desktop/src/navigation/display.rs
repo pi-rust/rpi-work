@@ -382,7 +382,7 @@ impl Shell {
                 .position(anchor.bottom_left())
                 .offset(point(px(0.0), px(4.0)))
                 .snap_to_window_with_margin(px(8.0))
-                .child(popup),
+                .child(self.motion.appear("display-menu-enter", popup)),
         )
     }
 }

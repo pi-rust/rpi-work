@@ -915,7 +915,7 @@ impl Shell {
                 .position(menu.anchor)
                 .offset(point(px(2.), px(2.)))
                 .snap_to_window_with_margin(margin)
-                .child(popup),
+                .child(self.motion.appear("session-menu-enter", popup)),
         )
     }
 }

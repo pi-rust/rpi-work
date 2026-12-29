@@ -124,6 +124,7 @@ pub(super) struct Panel {
 struct ProjectControls {
     row: Stateful<Div>,
     actions: Div,
+    animate: bool,
     menu_open: bool,
 }
 
@@ -172,7 +173,11 @@ impl gpui::RenderOnce for ProjectControls {
         let (hovered, focus, motion) = state.read(cx);
         let visible = *hovered || self.menu_open || focus.contains_focused(window, cx);
         let mut fade = motion.get();
-        let opacity = fade.opacity(visible, Instant::now());
+        let opacity = if self.animate {
+            fade.opacity(visible, Instant::now())
+        } else {
+            f32::from(visible)
+        };
         motion.set(fade);
         if opacity != f32::from(visible) {
             window.request_animation_frame();
@@ -1446,15 +1451,11 @@ impl Shell {
                 .justify_start()
                 .gap_1()
                 .pl(tree_inset(depth))
-                .child(icon(
-                    if opened {
-                        "chevron-down"
-                    } else {
-                        "chevron-right"
-                    },
-                    12.0,
-                    palette.muted,
-                ))
+                .child(super::motion::Disclosure {
+                    open: opened,
+                    duration: self.motion.fast,
+                    color: palette.muted,
+                })
                 .child(icon(target.project_icon(project), 14.0, palette.muted))
                 .child(
                     self.text(project.name.clone(), 13.0, palette.text)
@@ -1673,15 +1674,11 @@ impl Shell {
                 self.session.is_none() && self.project == Some(index),
                 |row| row.bg(palette.subtle).border_color(palette.line),
             )
-            .child(icon(
-                if opened {
-                    "chevron-down"
-                } else {
-                    "chevron-right"
-                },
-                12.0,
-                palette.muted,
-            ))
+            .child(super::motion::Disclosure {
+                open: opened,
+                duration: self.motion.fast,
+                color: palette.muted,
+            })
             .child(icon(self.project_icon(project), 14.0, palette.muted))
             .child(
                 self.text(project.name.clone(), 13.0, palette.text)
@@ -1805,6 +1802,7 @@ impl Shell {
                 )),
             );
         ProjectControls {
+            animate: self.motion.enabled(),
             row,
             actions,
             menu_open,
@@ -2052,7 +2050,7 @@ impl Shell {
                         cx.notify();
                     }
                 }))
-                .child(panel),
+                .child(self.motion.appear("project-preview-enter", panel)),
         )
     }
 
@@ -2249,7 +2247,7 @@ impl Shell {
                 .position(menu.anchor)
                 .offset(point(px(2.0), px(2.0)))
                 .snap_to_window_with_margin(px(8.0))
-                .child(popup),
+                .child(self.motion.appear("project-menu-enter", popup)),
         )
     }
 

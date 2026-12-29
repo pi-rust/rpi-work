@@ -218,6 +218,7 @@ pub(super) struct Preferences {
     message_width: MessageWidth,
     large_text: bool,
     pub(super) compact: bool,
+    pub(super) animations: bool,
     pub(super) minimal_activity: bool,
     pub(super) expand_tool_activity: bool,
     pub(super) merge_commands_and_reasoning: bool,
@@ -263,6 +264,7 @@ impl Default for Preferences {
             message_width: MessageWidth::default(),
             large_text: false,
             compact: false,
+            animations: true,
             minimal_activity: false,
             expand_tool_activity: false,
             merge_commands_and_reasoning: false,
@@ -352,6 +354,7 @@ impl Preferences {
                 .unwrap_or_default(),
             large_text: value["largeText"].as_bool().unwrap_or(default.large_text),
             compact: value["compact"].as_bool().unwrap_or(default.compact),
+            animations: value["animations"].as_bool().unwrap_or(default.animations),
             minimal_activity: value["minimalActivity"].as_bool().unwrap_or_default(),
             expand_tool_activity: value["expandToolActivity"].as_bool().unwrap_or_default(),
             merge_commands_and_reasoning: value["mergeCommandsAndReasoning"]
@@ -434,6 +437,7 @@ impl Preferences {
             "messageWidth": self.message_width.id(),
             "largeText": self.large_text,
             "compact": self.compact,
+            "animations": self.animations,
             "minimalActivity": self.minimal_activity,
             "expandToolActivity": self.expand_tool_activity,
             "mergeCommandsAndReasoning": self.merge_commands_and_reasoning,
@@ -880,6 +884,16 @@ settings_fields! {
         ),
         terms: "跟随系统 浅色 深色 暗色 黑暗 夜间 dark light system",
         control: "settings-system",
+    },
+    Animations {
+        section: Appearance,
+        labels: ("界面动画", "Interface animations"),
+        description: (
+            "控制本机所有会话的界面过渡和运行指示动画。系统开启减少动态效果时，动画会自动停用。",
+            "Animate transitions and status indicators across all conversations on this device. System settings for reduced motion take priority.",
+        ),
+        terms: "动画 动效 减少动态效果 过渡 animations motion transitions",
+        control: "settings-animations",
     },
     Theme {
         section: Appearance,
@@ -1578,6 +1592,7 @@ impl Shell {
         let dirty = std::mem::take(&mut self.settings.appearance_dirty);
         if force || dirty || self.dark != dark {
             self.dark = dark;
+            self.motion = super::motion::Motion::current(&self.preferences);
             self.palette = Palette::from_theme(
                 self.preferences.theme_definition(),
                 dark,
@@ -2085,6 +2100,7 @@ impl Shell {
             "classic",
             "largeText",
             "compact",
+            "animations",
             "minimalActivity",
             "expandToolActivity",
             "mergeCommandsAndReasoning",
@@ -3577,7 +3593,7 @@ impl Shell {
     fn language_setting(&self, cx: &mut Context<Self>) -> SettingsRow {
         self.settings_row(
             Field::Language,
-            self.setting_segments()
+            self.choice_segments(Field::Language, &Locale::OPTIONS, self.preferences.locale)
                 .children(
                     Locale::OPTIONS
                         .into_iter()
@@ -3793,18 +3809,22 @@ impl Shell {
             ),
             self.settings_row(
                 Field::ProjectGrouping,
-                self.setting_segments()
-                    .children(super::navigation::Layout::ALL.map(|layout| {
-                        self.setting_option(
-                            layout.settings_id(),
-                            layout.label(self.preferences.locale),
-                            self.preferences.navigation.layout == layout,
-                            82.0,
-                        )
-                        .on_click(cx.listener(move |shell, _, _, cx| {
-                            shell.set_sidebar_layout(layout, cx);
-                        }))
-                    })),
+                self.choice_segments(
+                    Field::ProjectGrouping,
+                    &super::navigation::Layout::ALL,
+                    self.preferences.navigation.layout,
+                )
+                .children(super::navigation::Layout::ALL.map(|layout| {
+                    self.setting_option(
+                        layout.settings_id(),
+                        layout.label(self.preferences.locale),
+                        self.preferences.navigation.layout == layout,
+                        82.0,
+                    )
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.set_sidebar_layout(layout, cx);
+                    }))
+                })),
             ),
             self.settings_row(
                 Field::CloseToTray,
@@ -3838,7 +3858,7 @@ impl Shell {
         if let Err(index) = choices.binary_search(&current) {
             choices.insert(index, current);
         }
-        self.setting_segments()
+        self.choice_segments(Field::TextAttachmentThreshold, &choices, current)
             .children(choices.into_iter().map(|value| {
                 self.setting_option(
                     ("settings-text-attachment-threshold", value),
@@ -4561,8 +4581,8 @@ impl Shell {
             self.tr("分组摘要", "Grouped"),
             self.tr("全部展开", "Expanded"),
         ];
-        self.setting_segments()
-            .children(labels.into_iter().enumerate().map(|(i, label)| {
+        self.setting_segments(Field::ToolActivity, active).children(
+            labels.into_iter().enumerate().map(|(i, label)| {
                 self.setting_option(("settings-tool-activity", i), label, active == i, 84.)
                     .debug_selector(move || format!("activity-display-{i}"))
                     .on_click(cx.listener(move |shell, _, _, cx| {
@@ -4572,7 +4592,8 @@ impl Shell {
                         shell.repaint_transcript(cx);
                         cx.notify();
                     }))
-            }))
+            }),
+        )
     }
 
     fn appearance_settings(&self, cx: &mut Context<Self>) -> Vec<SettingsRow> {
@@ -4590,7 +4611,12 @@ impl Shell {
             self.settings_heading(self.tr("主题", "Theme"), false),
             self.settings_row(
                 Field::Color,
-                self.setting_segments().children(
+                self.choice_segments(
+                    Field::Color,
+                    &[ColorMode::System, ColorMode::Light, ColorMode::Dark],
+                    self.preferences.color,
+                )
+                .children(
                     [
                         (
                             "settings-system",
@@ -4608,6 +4634,16 @@ impl Shell {
                             }))
                     }),
                 ),
+            ),
+            self.settings_row(
+                Field::Animations,
+                self.setting_switch("settings-animations", self.preferences.animations)
+                    .debug_selector(|| "settings-animations".into())
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        shell.preferences.animations = !shell.preferences.animations;
+                        shell.save_preferences(window, cx);
+                        shell.repaint_transcript(cx);
+                    })),
             ),
             self.settings_row(
                 Field::Theme,
@@ -4703,8 +4739,8 @@ impl Shell {
             .map(|(id, title, first, second, width, active, apply)| {
                 self.settings_row(
                     title,
-                    self.setting_segments()
-                        .children([(first, false), (second, true)].map(|(label, value)| {
+                    self.setting_segments(title, usize::from(active)).children(
+                        [(first, false), (second, true)].map(|(label, value)| {
                             self.setting_option(
                                 (id, usize::from(value)),
                                 label,
@@ -4717,7 +4753,8 @@ impl Shell {
                                     shell.save_preferences(window, cx);
                                 },
                             ))
-                        })),
+                        }),
+                    ),
                 )
             }),
         );
@@ -4742,7 +4779,12 @@ impl Shell {
         rows.push(
             self.settings_row(
                 Field::MessageWidth,
-                self.setting_segments().children(
+                self.choice_segments(
+                    Field::MessageWidth,
+                    &MessageWidth::OPTIONS,
+                    self.preferences.message_width,
+                )
+                .children(
                     MessageWidth::OPTIONS
                         .into_iter()
                         .enumerate()
@@ -5080,6 +5122,7 @@ impl Shell {
             && field != Field::Context
             && field != Field::CodeNumbers
             && field != Field::WrapCode
+            && field != Field::Animations
             && field != Field::MergeCommandsAndReasoning
             && field != Field::GitTreeView
             && field != Field::GitShowDirectory
@@ -5148,36 +5191,36 @@ impl Shell {
                 12.0,
                 palette.muted,
             ))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .w(px(34.0))
-                    .h(px(20.0))
-                    .px(px(2.0))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(if enabled {
-                        palette.text
-                    } else {
-                        palette.strong_line
-                    })
-                    .bg(if enabled { palette.text } else { palette.hover })
-                    .when(enabled, |track| track.justify_end())
-                    .child(div().size(px(14.0)).rounded_full().bg(palette.bg)),
-            )
+            .child(super::motion::SwitchTrack {
+                enabled,
+                palette,
+                duration: self.motion.press,
+            })
     }
 
     // A shared track distinguishes mutually exclusive choices from actions.
-    fn setting_segments(&self) -> Div {
-        div()
-            .flex()
-            .flex_wrap()
-            .min_w_0()
-            .gap(px(2.))
-            .p(px(3.))
-            .rounded(px(9.))
-            .bg(self.palette.subtle)
+    fn choice_segments<T: PartialEq>(&self, field: Field, choices: &[T], current: T) -> Div {
+        let active = choices
+            .iter()
+            .position(|choice| *choice == current)
+            .unwrap_or_default();
+        self.setting_segments(field, active)
+    }
+
+    fn setting_segments(&self, field: Field, active: usize) -> Div {
+        super::motion::segment_track(
+            field.first_control(),
+            active,
+            self.motion.fast,
+            self.palette.bg,
+        )
+        .flex()
+        .flex_wrap()
+        .min_w_0()
+        .gap(px(2.))
+        .p(px(3.))
+        .rounded(px(9.))
+        .bg(self.palette.subtle)
     }
 
     fn setting_segment(
@@ -5189,7 +5232,6 @@ impl Shell {
         let palette = self.palette;
         self.setting_choice_frame(id)
             .border_color(gpui::transparent_black())
-            .when(selected, |button| button.bg(palette.bg).shadow_sm())
             .when(!selected, |button| {
                 button.hover(|style| style.bg(palette.hover))
             })
@@ -5624,7 +5666,7 @@ mod tests {
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
-    fn appearance_merge_switch_saves_without_changing_activity_mode(cx: &mut gpui::TestAppContext) {
+    fn appearance_switches_save_without_changing_activity_mode(cx: &mut gpui::TestAppContext) {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
         cx.update(|cx| {
@@ -5658,6 +5700,20 @@ mod tests {
             view
         });
         cx.run_until_parked();
+        for enabled in [false, true] {
+            let switch = cx.debug_bounds("settings-animations").unwrap();
+            cx.simulate_click(switch.center(), Default::default());
+            cx.run_until_parked();
+            assert_eq!(SettingsFile::load(Some(path.clone())).1.animations, enabled);
+            cx.update(|_, cx| {
+                let shell = view.read(cx);
+                assert_eq!(
+                    shell.motion.enabled(),
+                    enabled && !crate::background::reduce_motion()
+                );
+                assert!(!shell.preferences.merge_activity());
+            });
+        }
         // Scroll the appearance pane after it has a measured viewport.
         cx.update(|_, cx| {
             view.update(cx, |shell, cx| {

@@ -3288,7 +3288,7 @@ impl Shell {
             )
             .when(self.collaboration.nearby.is_some(), |card| {
                 let rows = self.nearby_nodes(cx);
-                if loading {
+                if loading || !self.motion.enabled() {
                     return card.child(rows);
                 }
                 card.child(rows.with_animation(

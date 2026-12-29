@@ -549,7 +549,7 @@ impl Shell {
         &self,
         inset: f32,
         reading_width: f32,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let palette = self.palette;
@@ -653,7 +653,7 @@ impl Shell {
         draft: Option<&Draft>,
         controls: &SessionControls,
         toolbar: Toolbar,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let palette = self.palette;
@@ -663,6 +663,19 @@ impl Shell {
             && self.question.is_none()
             && !self.session_management.open()
             && self.startup.is_none();
+        let focused = input_visible && self.composer.inputs.focus.is_focused(window);
+        let strength = super::motion::position(
+            ("composer-focus", cx.entity_id()),
+            f32::from(focused),
+            self.motion.fast,
+            window,
+            cx,
+        );
+        if strength != f32::from(focused) {
+            // Only the editor chrome changes. Keep transcript and navigation cached.
+            let repaint = self.composer.inputs.repaint.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(repaint));
+        }
         div()
             .id("composer")
             .flex()
@@ -673,20 +686,20 @@ impl Shell {
             .rounded(crate::theme::EDITOR_RADIUS)
             .border_1()
             .border_color(palette.strong_line)
-            .when(
-                input_visible && self.composer.inputs.focus.is_focused(window),
-                |composer| {
-                    composer
-                        .debug_selector(|| "composer-focused".into())
-                        .border_color(palette.bg.blend(palette.focus.opacity(0.72)))
-                        .shadow(vec![gpui::BoxShadow {
-                            color: palette.focus.opacity(0.12),
-                            offset: gpui::point(px(0.), px(1.)),
-                            blur_radius: px(6.),
-                            spread_radius: px(1.),
-                        }])
-                },
-            )
+            .when(focused, |composer| {
+                composer.debug_selector(|| "composer-focused".into())
+            })
+            .when(strength > 0., |composer| {
+                let focus_border = palette.bg.blend(palette.focus.opacity(0.72));
+                composer
+                    .border_color(palette.strong_line.blend(focus_border.opacity(strength)))
+                    .shadow(vec![gpui::BoxShadow {
+                        color: palette.focus.opacity(0.12 * strength),
+                        offset: gpui::point(px(0.), px(1.)),
+                        blur_radius: px(6.),
+                        spread_radius: px(1.),
+                    }])
+            })
             .when(self.supports_attachments(), |composer| {
                 composer.drag_over::<gpui::ExternalPaths>(move |style, _, _, _| {
                     style.border_color(palette.info)

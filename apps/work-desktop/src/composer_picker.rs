@@ -743,6 +743,7 @@ impl Shell {
             .child(self.picker_search(menu, cx))
             .child(body)
             .child(footer)
+            .map(|menu| self.motion.appear("picker-enter", menu))
     }
 
     fn agent_preview(&self, menu: &Picker, cx: &Context<Self>) -> Div {

@@ -188,7 +188,11 @@ impl Shell {
             .min_w_0()
             .w_full()
             .child(messages)
-            .child(self.transcript.indicators.overlay(&self.status_clock))
+            .child(
+                self.transcript
+                    .indicators
+                    .overlay(&self.status_clock, self.motion.enabled()),
+            )
             .into_any_element()
     }
 

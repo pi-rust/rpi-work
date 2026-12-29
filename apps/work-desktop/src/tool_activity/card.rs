@@ -165,7 +165,12 @@ impl Shell {
             .bg(palette.bg)
             .debug_selector(|| format!("tool-card-{key}"))
             .child(self.tool_summary(summary, name, title, &result, cx))
-            .children(detail.map(|panel| panel.debug_selector(|| format!("tool-detail-{key}"))))
+            .children(detail.map(|panel| {
+                self.fade_activity(
+                    panel.debug_selector(|| format!("tool-detail-{key}")),
+                    self.activity_transitioning(key),
+                )
+            }))
             .when(
                 (!self.preferences.minimal_activity || open)
                     && matches!(*status, "completed" | "failed"),
@@ -398,6 +403,8 @@ impl Shell {
                     move |shell, _, _, cx| {
                         if shell.preferences.minimal_activity {
                             shell.preserve_activity_position();
+                        }
+                        if shell.motion.enabled() {
                             shell.transcript.reading.start_transition(&key);
                         }
                         shell

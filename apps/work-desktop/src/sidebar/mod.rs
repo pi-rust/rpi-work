@@ -616,6 +616,16 @@ impl Shell {
                         })
                         .when(selected, |background| {
                             background.child(self.selection_mark())
+                        })
+                        .map(|bg| {
+                            self.motion.appear(
+                                if selected {
+                                    "session-selected"
+                                } else {
+                                    "session-hover"
+                                },
+                                bg,
+                            )
                         }),
                 )
             })

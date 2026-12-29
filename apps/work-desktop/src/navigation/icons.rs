@@ -369,7 +369,7 @@ impl Shell {
                 .position(menu.anchor)
                 .offset(point(px(2.0), px(2.0)))
                 .snap_to_window_with_margin(px(8.0))
-                .child(popup),
+                .child(self.motion.appear("icons-menu-enter", popup)),
         )
     }
 }

@@ -196,6 +196,7 @@ pub(super) fn validate(value: &Value) -> io::Result<()> {
         "compact",
         "minimalActivity",
         "expandToolActivity",
+        "animations",
         "mergeCommandsAndReasoning",
         "codeNumbers",
         "wrapCode",
@@ -1021,6 +1022,30 @@ mod tests {
             let (_, saved) = SettingsFile::load(Some(path.clone()));
             assert_eq!(saved.close_to_tray, enabled);
             assert!(!saved.show_context);
+        }
+    }
+
+    #[test]
+    fn animations_default_on_and_sync_between_windows() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        fs::write(&path, br#"{"other":7}"#).unwrap();
+        let (mut file, mut prefs) = SettingsFile::load(Some(path.clone()));
+        let (mut other, mut copy) = SettingsFile::load(Some(path.clone()));
+        assert!(prefs.animations);
+        prefs.animations = false;
+        file.save(&mut prefs).unwrap();
+        assert!(other.reload(SettingsFile::read(&path), &mut copy));
+        assert!(!copy.animations);
+        let saved = parse(Some(&fs::read(path).unwrap())).unwrap();
+        assert_eq!(saved["other"], 7);
+        assert_eq!(saved["animations"], false);
+        for invalid in [
+            r#"{"animations":"false"}"#,
+            r#"{"animations":null}"#,
+            r#"{"animations":0}"#,
+        ] {
+            assert!(parse(Some(invalid.as_bytes())).is_err());
         }
     }
 

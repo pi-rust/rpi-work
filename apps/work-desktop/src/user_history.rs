@@ -8,8 +8,8 @@ use std::{
 };
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, Div, FocusHandle, FontWeight, Pixels, Point,
-    ScrollHandle, Task, Window, anchored, deferred, div, point, prelude::*, px,
+    AnyElement, Context, Div, FocusHandle, FontWeight, Pixels, Point, ScrollHandle, Task, Window,
+    anchored, deferred, div, point, prelude::*, px,
 };
 use serde_json::Value;
 use work_client::{
@@ -819,7 +819,15 @@ impl Shell {
         } else {
             None
         };
-        let (center, strength) = history.animate_ticks(selected, window);
+        let (center, strength) = if self.motion.enabled() {
+            history.animate_ticks(selected, window)
+        } else {
+            history.motion = None;
+            (
+                selected.unwrap_or_default() as f32,
+                f32::from(selected.is_some()),
+            )
+        };
         let preview =
             selected.and_then(|index| self.history_tick_preview(index, &ticks[index], window, cx));
         let palette = self.palette;
@@ -1024,11 +1032,7 @@ impl Shell {
             .when_some(reply, |card, reply| {
                 card.child(self.text(reply, 12.0, palette.muted).line_clamp(3))
             })
-            .with_animation(
-                "history-preview",
-                Animation::new(RAIL_ANIMATION),
-                |card, progress| card.opacity(1.0 - (1.0 - progress).powi(3)),
-            );
+            .map(|card| self.motion.appear("history-preview", card));
         // Include the gap so moving from a tick onto the preview never hits the
         // transcript underneath. The deferred card receives hover before the rail.
         let card = div()

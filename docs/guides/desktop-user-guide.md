@@ -45,6 +45,8 @@ The panel lists the selected agent’s models on the right and marks the current
 
 ## Projects and conversations
 
+**Settings → Appearance → Interface animations** is on by default for all conversations on this device. Turn it off for instant menu, selection and tool detail changes. Running indicators stay still while progress and timers keep updating. The desktop respects the system preference for reduced motion.
+
 A thin line marks the active conversation in the sidebar. If the conversation appears twice, the second entry highlights only its icon. The composer gains an outline when it has keyboard focus.
 
 The title shows the project and session, prefixed by the node for remote or multi-node work. Hover for the full path. Verify the target before editing, installing, committing, pushing or removing anything.

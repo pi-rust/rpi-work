@@ -72,6 +72,8 @@ mod message_actions;
 mod message_attachments;
 #[path = "message_queue.rs"]
 mod message_queue;
+#[path = "motion.rs"]
+mod motion;
 #[path = "navigation.rs"]
 mod navigation;
 #[path = "node_actions.rs"]
@@ -240,6 +242,7 @@ pub struct Shell {
     transcript: transcript::State,
     runtime: session_runtime::State,
     composer: composer_view::State,
+    motion: motion::Motion,
     status_clock: gpui::Entity<status_animation::Clock>,
     sidebar_cache: sidebar::list::Cache,
     snapshot: Snapshot,
@@ -340,6 +343,7 @@ impl Shell {
             layout: layout::State::new(cx),
             runtime: session_runtime::State::default(),
             composer: composer_view::State::new(cx),
+            motion: Default::default(),
             status_clock: cx.new(|_| status_animation::Clock::default()),
             sidebar_cache: sidebar::list::Cache::new(cx),
             session: session.filter(|_| fixture),
