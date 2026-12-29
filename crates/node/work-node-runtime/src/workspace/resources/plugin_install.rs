@@ -22,6 +22,13 @@ use work_plugin_api::{
     is_digest, kind_name,
 };
 
+struct InstallOperation<'a> {
+    label: String,
+    action: Action<'a>,
+    operation: LocalResourceOperation,
+    download: Option<PreparedDependency>,
+}
+
 impl LocalWorkspace {
     /// The in-process caller presents the archive and obtains trust before calling.
     pub async fn install_local_plugin_resources(
@@ -113,50 +120,17 @@ impl LocalWorkspace {
         let sources = tokio::task::spawn_blocking(move || stage_sources(&stage, &archive_copy))
             .await
             .map_err(|_| LocalError::Initialization("plugin snapshot worker failed".into()))??;
-        let plan = resources
-            .iter()
-            .zip(&sources)
-            .map(|(resource, source)| {
-                let action = plan_resource(
-                    &catalog,
-                    resource,
-                    source.as_deref(),
-                    changes.get(&resource.name),
-                )?;
-                if let Action::Replace(entry, _) = action {
-                    self.check_resource_references(&project, entry)?;
-                }
-                Ok(action)
-            })
-            .collect::<Result<Vec<_>, WorkspaceError>>()?;
-
-        let mut operations = Vec::new();
-        for download in downloads {
-            let label = format!("{} {}", kind_name(download.kind), download.name);
-            let operation = LocalResourceOperation::Install {
-                kind: kind(download.kind),
-                name: download.name.clone(),
-                source: download.source.clone(),
-                version: Some(download.version.clone()),
-            };
-            operations.push((label, Action::Install, operation, Some(download)));
-        }
-        for ((resource, source), action) in resources.iter().zip(&sources).zip(plan) {
-            if !matches!(action, Action::Reuse) {
-                let source = source
-                    .clone()
-                    .ok_or_else(|| invalid("missing staged plugin source"))?;
-                operations.push((
-                    resource_label(resource),
-                    action,
-                    action.operation(resource, source),
-                    None,
-                ));
-            }
-        }
+        let operations =
+            self.plan_installation(&project, &catalog, resources, &sources, changes, downloads)?;
         let needs_readback = !operations.is_empty();
         let mut installed = Vec::new();
-        for (label, action, operation, download) in operations {
+        for InstallOperation {
+            label,
+            action,
+            operation,
+            download,
+        } in operations
+        {
             if let Some(mut download) = download {
                 // Native receipts refer to this verified source, including after an uncertain write.
                 download.stage.disable_cleanup(true);
@@ -212,6 +186,66 @@ impl LocalWorkspace {
         };
         results.extend(dependencies);
         Ok(results)
+    }
+
+    // Validate the entire plan before the first write. The plan retains each
+    // temporary download until the corresponding native operation begins.
+    fn plan_installation<'a>(
+        &self,
+        project: &str,
+        catalog: &'a NativeCatalog,
+        resources: &[Resource],
+        sources: &[Option<PathBuf>],
+        changes: &ExtensionChanges,
+        downloads: Vec<PreparedDependency>,
+    ) -> Result<Vec<InstallOperation<'a>>, WorkspaceError> {
+        let plan = resources
+            .iter()
+            .zip(sources)
+            .map(|(resource, source)| {
+                let action = plan_resource(
+                    catalog,
+                    resource,
+                    source.as_deref(),
+                    changes.get(&resource.name),
+                )?;
+                if let Action::Replace(entry, _) = action {
+                    self.check_resource_references(project, entry)?;
+                }
+                Ok(action)
+            })
+            .collect::<Result<Vec<_>, WorkspaceError>>()?;
+
+        let mut operations = Vec::new();
+        for download in downloads {
+            let label = format!("{} {}", kind_name(download.kind), download.name);
+            let operation = LocalResourceOperation::Install {
+                kind: kind(download.kind),
+                name: download.name.clone(),
+                source: download.source.clone(),
+                version: Some(download.version.clone()),
+            };
+            operations.push(InstallOperation {
+                label,
+                action: Action::Install,
+                operation,
+                download: Some(download),
+            });
+        }
+        for ((resource, source), action) in resources.iter().zip(sources).zip(plan) {
+            if !matches!(action, Action::Reuse) {
+                let source = source
+                    .clone()
+                    .ok_or_else(|| invalid("missing staged plugin source"))?;
+                operations.push(InstallOperation {
+                    label: resource_label(resource),
+                    action,
+                    operation: action.operation(resource, source),
+                    download: None,
+                });
+            }
+        }
+        Ok(operations)
     }
 }
 

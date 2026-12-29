@@ -116,4 +116,5 @@
 
 - 修改前和提交前检查 `git status -sb`、工作区与暂存区差异。多人并行时保留其他任务的改动，同一文件按差异块核对。只提交本次任务相关内容，提交前运行 `git diff --check` 和 `git diff --cached --check`。
 - 本地提交、推送和发布按用户授权范围执行。仅要求合入本地 `main` 时不推送。发布前核对远端 `main`、已有标签和待发布提交，按[发布指南](docs/guides/ci-builds.zh-CN.md)及[版本脚本](scripts/ci/daily-release.py)同步桌面清单、锁文件、移动端版本和发布说明。
-- 手动发布时将 `main` 和对应的 `v<版本>` 标签一起推送，查询一次 [GitHub Actions 发布工作流](.github/workflows/build.yml)，核对标签和提交，报告版本、运行链接及当时状态。构建、Release 上传和 CDN 同步由流水线执行。用户要求跟踪或验收时再持续检查。
+- **发版前检查（MUST）** 手动和定时发版都必须先在待发布的版本提交上通过 [完整预检](scripts/ci/release-check.sh)，包括根工作区和桌面端各自的 `cargo check`、格式、严格 Clippy、全量测试、桌面 UI 测试及移动端分析和测试。任何失败、取消、未执行、缺少工具或检查期间提交及工作区变化都必须停止发版。修复后对最终提交重新执行，禁止跳过失败项、仅用历史结果或局部测试代替。
+- 手动发布时在干净的本地 `main` 创建版本提交后执行 `python3 scripts/ci/daily-release.py --publish`。仅该命令完成预检后才可创建版本标签并将 `main` 和标签一起推送。禁止绕过预检直接推送标签或移动已发布的标签。推送后查询一次 [GitHub Actions 发布工作流](.github/workflows/build.yml)，核对标签和提交，报告版本、运行链接及当时状态。构建、Release 上传和 CDN 同步由流水线执行。用户要求跟踪或验收时再持续检查。

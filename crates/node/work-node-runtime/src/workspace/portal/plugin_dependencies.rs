@@ -139,18 +139,18 @@ fn staged_digest(
     source: &std::path::Path,
     provenance: &Value,
 ) -> Result<String, WorkspaceError> {
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct File {
+        path: PathBuf,
+        bytes: u64,
+        sha256: String,
+    }
     let observed = &provenance["data"]["resource"]["observed"];
     if dependency.kind == NativeKind::Package {
         return observed["sha256"]
             .as_str()
             .map(str::to_owned)
             .ok_or_else(|| invalid("missing package digest"));
-    }
-    #[derive(serde::Serialize, serde::Deserialize)]
-    struct File {
-        path: PathBuf,
-        bytes: u64,
-        sha256: String,
     }
     let (files, directories) = if dependency.kind == NativeKind::Extension {
         let sha256 = provenance["stagedLibrarySha256"]
