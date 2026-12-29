@@ -186,7 +186,7 @@ Desktop restores drafts by node, project and session, including attachment copie
 
 Answer questions above the composer. Choose an option or enter a custom response when allowed, then submit. Review recorded answers in the transcript. Handle approvals separately. For unknown outcomes, use **Verify Delivery** to check the receipt or reload the session without resending. Expand or copy errors for details. Compact context if full or switch an unavailable model. The draft and attachments survive compaction.
 
-During compaction, the conversation shows **Compacting context…**. The **Session context compacted** row stays in the transcript, including in minimal mode. It shows token counts before and after compaction and the number of retained messages when reported by the node. Click the heading to expand an available summary.
+During compaction, a pulsing dot appears beside **Compacting context** in the conversation. The **Session context compacted** row stays in the transcript, including in minimal mode. It shows token counts before and after compaction and the number of retained messages when reported by the node. Click the heading to expand an available summary.
 
 With `rpi-btw` loaded, use `/btw question` for a separate answer while work continues. Open with `/btw` and stop with `/btw cancel`.
 

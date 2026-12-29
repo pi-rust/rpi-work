@@ -327,7 +327,7 @@ impl Shell {
     }
 
     pub(super) fn compaction_progress_label(&self) -> &'static str {
-        self.tr("正在压缩上下文…", "Compacting context…")
+        self.tr("正在压缩上下文", "Compacting context")
     }
 
     pub(super) fn session_is_compacting(&self) -> bool {

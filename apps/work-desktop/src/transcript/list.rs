@@ -760,17 +760,22 @@ impl Shell {
                     div()
                         .id("conversation-loading")
                         .debug_selector(|| "compaction-progress".into())
-                        .h(px(28.0))
+                        .when(has_messages, |row| row.mt_2())
+                        .min_h(px(28.0))
+                        .min_w_0()
                         .flex()
                         .items_center()
                         .gap_2()
-                        .px(px(4.0))
-                        .child(self.reply_wait_indicator(compaction_label, false))
-                        .child(self.text(
-                            compaction_label,
-                            self.preferences.activity_size(),
-                            palette.muted,
-                        )),
+                        .child(self.activity_progress_dot(compaction_label))
+                        .child(
+                            self.text(
+                                compaction_label,
+                                self.preferences.activity_label_size(),
+                                palette.muted,
+                            )
+                            .min_w_0()
+                            .truncate(),
+                        ),
                 )
             })
             .when_some(pending_record.as_ref(), |column, details| {

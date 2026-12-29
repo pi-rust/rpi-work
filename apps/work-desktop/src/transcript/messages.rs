@@ -83,11 +83,9 @@ impl Shell {
     ) -> Div {
         use work_viewmodel::observability::metrics::grouped;
         let palette = self.palette;
-        let size = self.preferences.activity_size();
+        let size = self.preferences.activity_label_size();
         let title = self.tr("已压缩会话上下文", "Session context compacted");
-        let label = self
-            .text(title, size, palette.text)
-            .font_weight(FontWeight::MEDIUM);
+        let label = self.text(title, size, palette.muted).min_w_0().truncate();
         let mark = icon("layers", 14., palette.muted);
         let open = highlighted || self.transcript.reading.is_open(self.session, key, false);
         let header = if details.summary.is_some() {
@@ -150,7 +148,7 @@ impl Shell {
                         .min_w_0()
                         .px_2()
                         .py_1()
-                        .text_size(px(size))
+                        .text_size(px(self.preferences.font_size()))
                         .line_height(px(self.preferences.line_height()))
                         .child(super::rich_text::selectable_plain(text, palette)),
                 )
@@ -234,6 +232,7 @@ impl Shell {
         let badge = || icon("circle-alert", 15.0, palette.danger).flex_none();
         let open = self.transcript.reading.is_open(self.session, key, false);
         div()
+            .debug_selector(|| "reply-failure-row".into())
             .min_w_0()
             .flex()
             .flex_col()

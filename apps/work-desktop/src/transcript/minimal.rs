@@ -388,6 +388,7 @@ mod tests {
             gpui_component::init(cx);
             crate::updates::Updates::initialize(vec![], cx);
         });
+        let executor = cx.executor();
         let (_, cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|cx| Shell::new(Snapshot::fixture(), None, window.appearance(), cx));
             crate::prepare_node_view(&view, window, cx, false);
@@ -425,14 +426,65 @@ mod tests {
                 observed_at: Instant::now(),
             }
         };
-        cx.update(|_, cx| {
-            view.update(cx, |shell, cx| {
-                shell.preferences.minimal_activity = true;
-                shell.apply_frame(shell.session.unwrap(), frame(true, vec![]), cx);
-            })
-        });
+        let layer = cx.update(|_, cx| view.read(cx).transcript.indicators.clone());
+        for (minimal, failed) in [(true, false), (false, true), (true, true)] {
+            cx.update(|_, cx| {
+                view.update(cx, |shell, cx| {
+                    shell.preferences.minimal_activity = minimal;
+                    let mut history = Vec::new();
+                    if failed {
+                        history.push(json!({
+                            "entryId":"failed", "role":"assistant", "content":[],
+                            "stopReason":"error", "errorMessage":"context_length_exceeded"
+                        }));
+                    }
+                    shell.apply_frame(shell.session.unwrap(), frame(true, history), cx);
+                    assert!(shell.composer_wait_indicator(cx).is_none());
+                })
+            });
+            cx.run_until_parked();
+            let row = cx.debug_bounds("compaction-progress").unwrap();
+            assert!(cx.debug_bounds("live-process").is_none());
+            let centers = layer.centers();
+            assert_eq!(centers.len(), 1, "one animated mark, minimal={minimal}");
+            assert!(row.contains(&centers[0]));
+            if failed {
+                let error = cx.debug_bounds("reply-failure-row").unwrap();
+                assert!(error.bottom() < row.top());
+            }
+            assert!(row.bottom() <= cx.update(|_, cx| view.read(cx).test_composer_bounds().top()));
+            let paints = layer.paints.get();
+            for _ in 0..3 {
+                executor.advance_clock(Duration::from_millis(105));
+                cx.run_until_parked();
+            }
+            assert!(layer.paints.get() >= paints + 3);
+            assert_eq!(layer.centers(), centers);
+        }
+        // Disabled motion keeps the same status in place without a repaint loop.
+        let motion = |enabled: bool, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |shell, cx| {
+                    shell.preferences.animations = enabled;
+                    shell.apply_appearance(window.appearance(), true);
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            executor.advance_clock(Duration::from_millis(105));
+            cx.run_until_parked();
+        };
+        motion(false, cx);
+        let paused = layer.paints.get();
+        assert_eq!(layer.centers().len(), 1);
+        executor.advance_clock(Duration::from_millis(315));
         cx.run_until_parked();
-        assert!(cx.debug_bounds("compaction-progress").is_some());
+        assert_eq!(layer.paints.get(), paused);
+        motion(true, cx);
+        let resumed = layer.paints.get();
+        executor.advance_clock(Duration::from_millis(105));
+        cx.run_until_parked();
+        assert!(layer.paints.get() > resumed);
         cx.update(|_, cx| {
             view.update(cx, |shell, cx| {
                 shell.apply_frame(shell.session.unwrap(), frame(false, vec![]), cx);
@@ -457,6 +509,17 @@ mod tests {
             });
         });
         cx.run_until_parked();
+        // GPUI keeps old debug bounds across frame clears. Check the live state
+        // and let the last scheduled tick drain before checking for further paints.
+        cx.update(|_, cx| assert!(!view.read(cx).session_is_compacting()));
+        assert!(layer.centers().is_empty());
+        let finished = layer.paints.get();
+        for _ in 0..3 {
+            executor.advance_clock(Duration::from_millis(105));
+            cx.run_until_parked();
+        }
+        assert!(layer.centers().is_empty());
+        assert_eq!(layer.paints.get(), finished);
         let first = cx.debug_bounds("compaction-record/compaction/a").unwrap();
         let toggle = cx.debug_bounds("compaction-toggle/compaction/b").unwrap();
         assert!(first.bottom() <= toggle.top() && toggle.right() <= px(560.));
