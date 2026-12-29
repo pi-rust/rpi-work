@@ -367,6 +367,7 @@ enum ProjectAction {
     Open,
     NewConversation,
     SavedConversations,
+    Share,
     Plugin(super::desktop_plugins::ProjectDestination),
     ResourceConfiguration,
     Rename,
@@ -388,6 +389,7 @@ impl ProjectAction {
             ),
             Self::Open => ("folder", locale.text("打开此项目", "Open This Project")),
             Self::Plugin(destination) => ("plus", &destination.title),
+            Self::Share => ("arrow-up-right", locale.text("分享项目…", "Share Project…")),
             Self::SavedConversations => (
                 "message-circle",
                 locale.text("打开 rpi 历史会话", "Open Saved rpi Conversations"),
@@ -2079,6 +2081,10 @@ impl Shell {
             (ProjectAction::Open, inactive),
             (ProjectAction::NewConversation, true),
             (ProjectAction::SavedConversations, local),
+            (
+                ProjectAction::Share,
+                local && !target.local_node_unavailable(),
+            ),
             (ProjectAction::ResourceConfiguration, target.node.is_some()),
             (ProjectAction::Rename, target.node.is_some()),
             (ProjectAction::Icon, true),
@@ -2365,6 +2371,11 @@ impl Shell {
                     self.open_project_welcome(index, window, cx);
                 }
             }
+            ProjectAction::Share => self.share_selection(
+                work_core::api::InvitationTarget::Projects([id].into()),
+                window,
+                cx,
+            ),
             ProjectAction::SavedConversations => self.open_saved_conversations(index, window, cx),
             ProjectAction::NewConversation => {
                 self.create_project_session(index, super::SessionCreation::New, window, cx);

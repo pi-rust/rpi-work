@@ -210,15 +210,23 @@ impl Shell {
                 }))
         };
         let detail = self.tr(
-            "用手机扫码登录，或创建可自定义有效期的分享邀请。",
-            "Sign in by scanning a QR code, or create a share invitation with a custom expiry.",
+            "用手机扫码登录此电脑。请勿将登录码发给他人。",
+            "Scan to sign in on your phone. Keep this login code private.",
         );
         self.access_box().mt_3().child(self.access_row(
             "qr-image",
             self.tr("手机扫码登录", "Phone Sign-in"),
             reason.unwrap_or(detail),
             button,
-        ))
+        )).when(self.is_local_workbench() && self.relay_available() && reason.is_none(),|body| {
+            body.child(self.access_row(
+                "arrow-up-right",
+                self.tr("分享这台电脑", "Share This Computer"),
+                self.tr("选择项目或会话，分别设置访问权限和有效期。", "Choose projects or conversations, access and expiry for each invitation."),
+                self.dialog_button("share-this-computer", self.tr("分享邀请", "Share Invitations"), true, false)
+                    .tab_index(0).on_click(cx.listener(|shell,_,window,cx|shell.open_share_invitations(window,cx))),
+            ).border_t_1().border_color(self.palette.line))
+        })
     }
 
     pub(crate) fn discovery_group(&self, cx: &Context<Self>) -> Div {

@@ -339,25 +339,6 @@ async fn dispatch_plugin(
     .await
 }
 
-async fn scope_allows_path(state: &Arc<ServerState>, path: &str) -> bool {
-    let scope = state.sharing.scope();
-    let parts = path.split('/').collect::<Vec<_>>();
-    match parts.as_slice() {
-        ["projects", project, ..] => scope.allows_project(project),
-        ["sessions", session, ..] => match state.workspace.get_session(session).await {
-            Ok(row) => {
-                scope.allows_session(session)
-                    && row
-                        .project_id
-                        .as_deref()
-                        .is_none_or(|project| scope.allows_project(project))
-            }
-            Err(_) => true,
-        },
-        _ => true,
-    }
-}
-
 async fn submit(
     state: &Arc<ServerState>,
     path: String,
@@ -370,9 +351,6 @@ async fn submit(
     let auth = auth.map(|Extension(lease)| lease);
     if path != "health" && auth.is_none() {
         return security::authentication_required();
-    }
-    if auth.is_some() && !scope_allows_path(state, &path).await {
-        return StatusCode::FORBIDDEN.into_response();
     }
     let Ok(permit) = state.admission.try_admit().await else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
@@ -425,7 +403,10 @@ pub(crate) async fn execute(state: Arc<ServerState>, request: ApiRequest) {
             let _ = reply.send(security::authentication_required());
             return;
         };
-        if state.sharing.scope().read_only && !matches!(method, Method::GET | Method::HEAD) {
+        if !crate::scope::Policy::new(&state, Some(auth))
+            .http(&state, method.as_str(), &path, &bytes)
+            .await
+        {
             let _ = reply.send(StatusCode::FORBIDDEN.into_response());
             return;
         }
@@ -547,6 +528,7 @@ async fn perform(
     }
     let parts: Vec<_> = path.split('/').collect();
     let w = &state.workspace;
+    let policy = crate::scope::Policy::new(&state, auth.as_ref());
     if let (ProjectFileAccess::Browser(..), ["projects", id, resource]) =
         (state.project_file_access, parts.as_slice())
     {
@@ -566,7 +548,10 @@ async fn perform(
             serde_json::from_slice(&bytes)
                 .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_resume_cursor".into()))?
         };
-        let opening = w.open_session_sync(id, cursor).await?;
+        let mut opening = w.open_session_sync(id, cursor).await?;
+        if let Some(sync) = &mut opening.sync {
+            policy.filter_access(&mut sync.access);
+        }
         return Ok(([(header::CACHE_CONTROL, "no-store")], Json(opening)).into_response());
     }
     if let ("POST", ["sessions", id, "run-timings", "query"]) = (method.as_str(), parts.as_slice())
@@ -876,6 +861,12 @@ async fn perform(
                     .supported_commands
                     .retain(|cmd| browser::command_allowed(cmd));
             }
+            if policy.limited() {
+                capabilities.supported_actions.clear();
+                capabilities
+                    .supported_commands
+                    .retain(|name| policy.command(name));
+            }
             let mut response = json!(capabilities);
             if workspace_v1
                 && let ProjectFileAccess::Browser(access, _, options) = state.project_file_access
@@ -1014,8 +1005,28 @@ async fn perform(
             json!({"project":w.set_browser_archive(id,input.archived)?})
         }
         ("GET", ["projects"]) => {
-            let scope = state.sharing.scope();
-            json!({"projects":w.projects().await?.into_iter().filter(|project| scope.allows_project(&project.id)).collect::<Vec<_>>()})
+            let parents = if policy.sessions_only() {
+                Some(
+                    w.sessions()
+                        .await?
+                        .into_iter()
+                        .filter(|row| policy.session(row))
+                        .filter_map(|row| row.project_id)
+                        .collect::<std::collections::HashSet<_>>(),
+                )
+            } else {
+                None
+            };
+            let mut projects = w.projects().await?;
+            projects.retain(|p| {
+                policy.project(&p.id) && parents.as_ref().is_none_or(|ids| ids.contains(&p.id))
+            });
+            if policy.sessions_only() {
+                for project in &mut projects {
+                    project.path.clear();
+                }
+            }
+            json!({"projects": projects})
         }
         ("POST", ["projects"]) => {
             json!({"project":w.create_project(text(&body,"name")?,optional(&body,"path"),body["initGit"].as_bool().unwrap_or(false)).await?})
@@ -1193,7 +1204,11 @@ async fn perform(
         }
         ("GET", ["agent-backends"]) => json!({"backends":w.agent_backends().await?}),
         ("GET", ["sessions", id, "agent-binding"]) => json!(w.session_agent_binding(id).await?),
-        ("GET", ["sessions", id, "access"]) => json!(w.session_access(id).await?),
+        ("GET", ["sessions", id, "access"]) => {
+            let mut access = w.session_access(id).await?;
+            policy.filter_access(&mut access);
+            json!(access)
+        }
         ("GET", ["sessions", id, "slash-commands"]) => json!(w.session_slash_commands(id).await?),
         (
             "GET",
@@ -1245,7 +1260,16 @@ async fn perform(
             };
             session_operations::perform(w, id, kind, &body).await?
         }
-        ("GET", ["sessions", id, "configuration"]) => json!(w.session_configuration(id).await?),
+        ("GET", ["sessions", id, "configuration"]) => {
+            let mut config = w.session_configuration(id).await?;
+            if policy.limited() {
+                config
+                    .supported_commands
+                    .retain(|name| policy.command(name));
+                config.config_options.clear();
+            }
+            json!(config)
+        }
         ("POST", ["sessions", id, "configuration"]) => {
             session_operations::perform(
                 w,
@@ -1269,11 +1293,7 @@ async fn perform(
             }).collect::<Vec<_>>()})
         }
         ("GET", ["sessions"]) => {
-            let scope = state.sharing.scope();
-            json!({"sessions":w.sessions().await?.into_iter().filter(|session| {
-                scope.allows_session(&session.session_id)
-                    && session.project_id.as_deref().is_none_or(|project| scope.allows_project(project))
-            }).collect::<Vec<_>>()})
+            json!({"sessions":w.sessions().await?.into_iter().filter(|session| policy.session(session)).collect::<Vec<_>>()})
         }
         ("POST", ["sessions"]) => {
             if matches!(state.project_file_access, ProjectFileAccess::Browser(..))

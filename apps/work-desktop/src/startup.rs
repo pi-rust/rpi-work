@@ -407,7 +407,7 @@ impl Shell {
                         Ok((_snapshot, node)) => {
                             recovery.state = RecoveryState::Online;
                             let owner = recovery.owner.clone();
-                            shell.replace_column_connection(node, cx);
+                            shell.replace_column_connection(node, None, cx);
                             shell.listen_desktop_tools(&owner, window, cx);
                             shell.rebind_session(cx);
                             shell.read_agent_backends(cx);

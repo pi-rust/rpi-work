@@ -18,6 +18,8 @@ use crate::data::NodeAuthorization;
 
 #[path = "node_share/invitations.rs"]
 mod invitations;
+#[path = "node_share/scope.rs"]
+mod scope;
 use invitations::Invitations;
 
 const LOGIN_QR_SIDE: u32 = 288;
@@ -501,10 +503,12 @@ impl Shell {
     }
 
     pub(super) fn open_share_invitations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.relay_available() {
+        if !self.is_local_workbench() {
             return;
         }
-        self.show_node_share(window, cx);
+        // Opening a scoped share must never mint a separate full-access QR.
+        self.reset_node_share();
+        self.node_share.open = true;
         self.select_share_invitations(true, window, cx);
     }
 
@@ -665,7 +669,8 @@ impl Shell {
         let ready = share.ready.is_some();
         let background = share.is_background();
         let configurable = !background && self.is_local_workbench();
-        let invitations_available = configurable && self.relay_available();
+        let invitations_available =
+            configurable && (self.relay_available() || share.invitations.is_some());
         let invitations = share
             .invitations
             .as_ref()
@@ -1001,6 +1006,7 @@ impl Shell {
                     .min_h_0()
                     .min_w_0()
                     .overflow_y_scroll()
+                    .when_some(invitations, |body, inv| body.track_scroll(&inv.scroll))
                     .child(contents),
             )
             .children(actions);

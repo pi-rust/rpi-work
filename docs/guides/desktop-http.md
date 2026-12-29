@@ -52,7 +52,7 @@ Two additional grants default to off. Each requires authenticated workspace mana
 
 Binaries inherit process variables. Task also loads `.env.local`. Saved collaboration settings can override listener defaults. Match public URLs to actual access. Host, Origin and password checks apply.
 
-Under **Settings → Collaboration**, Remote Access includes a collaboration scope. Leave project and session IDs empty to share everything, or enter comma-separated IDs to share only those allowlists. **Read-only collaboration** still permits approved history, events and metadata, while rejecting prompts, file writes, tool calls and session changes. The node enforces this policy at request admission. Local desktop and local plugins are unaffected.
+Create a [share invitation](node-connection.md#desktop-invitations-across-networks) under **Settings → Collaboration → Share This Computer**. Each device grant is independent and subject to the node’s existing collaboration limits. Changing a grant invalidates the device’s login and live subscriptions. Local desktop and plugin access are unaffected.
 
 Configure **Web Trusted Domains** and the shared password in Browser Access. Enter comma-separated browser hostnames with optional ports for an existing HTTPS reverse proxy. Domains affect only Web. Desktop opens the local listener. A shared password is required for external Web access.
 

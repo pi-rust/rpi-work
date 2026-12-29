@@ -9,6 +9,7 @@ mod mobile_tls;
 mod node_discovery;
 mod realtime;
 mod routes;
+mod scope;
 pub use mobile_tls::MobileTlsIdentity;
 pub(crate) use work_http_runtime::access;
 pub use work_http_runtime::pairing::DeviceStatus;
@@ -589,7 +590,10 @@ impl HttpServer {
         let sharing = self.sharing.clone();
         let shutdown = self.shutdown.subscribe();
         move |request| {
-            let creates_invitation = matches!(request, InvitationRequest::Create { .. });
+            let creates_invitation = matches!(
+                request,
+                InvitationRequest::Create { .. } | InvitationRequest::CreateScoped { .. }
+            );
             let manage = || {
                 pairing
                     .manage_invitations(None, request)

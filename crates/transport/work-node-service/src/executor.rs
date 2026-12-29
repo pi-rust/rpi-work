@@ -137,20 +137,6 @@ pub(crate) async fn request(
     action: RealtimeAction,
 ) -> Result<RealtimeReply, RealtimeError> {
     let possibly_mutating = matches!(&action, RealtimeAction::Execute { .. });
-    let blocked = state.sharing.scope().read_only && possibly_mutating
-        || match &action {
-            RealtimeAction::Reserve { session_id, .. }
-            | RealtimeAction::Query { session_id, .. }
-            | RealtimeAction::Subscribe { session_id, .. }
-            | RealtimeAction::ObserveChildren { session_id }
-            | RealtimeAction::Observe { session_id, .. } => {
-                !state.sharing.scope().allows_session(session_id)
-            }
-            RealtimeAction::Execute { .. } | RealtimeAction::Status { .. } => false,
-        };
-    if blocked {
-        return Err(error(RealtimeErrorCode::AccessDenied));
-    }
     let permit = state
         .admission
         .try_admit()
@@ -216,6 +202,11 @@ async fn execute_realtime(state: Arc<ServerState>, request: RealtimeRequest) {
         reply,
         _permit,
     } = request;
+    let policy = crate::scope::Policy::new(&state, Some(&auth));
+    if !policy.realtime(&state, &action).await {
+        let _ = reply.send(Err(error(RealtimeErrorCode::AccessDenied)));
+        return;
+    }
     // This is the execution authorization linearization point. Subsequent
     // revocation suppresses delivery but does not cancel already-granted work.
     let prepared = state
@@ -281,18 +272,24 @@ async fn execute_realtime(state: Arc<ServerState>, request: RealtimeRequest) {
             Ok(RealtimeReply::Status(status))
         }
         Ok(Prepared::Execute(OperationClaim::Execute(permit))) => {
-            let outcome = match routes::session_operations::perform(
-                &state.workspace,
-                permit.session_id(),
-                permit.kind(),
-                permit.payload(),
-            )
-            .await
-            {
-                Ok(value) => OperationOutcome::Succeeded { value },
-                Err(error) => OperationOutcome::Failed {
-                    error: error.into_realtime(),
-                },
+            let outcome = if policy.execution(permit.kind(), permit.payload()) {
+                match routes::session_operations::perform(
+                    &state.workspace,
+                    permit.session_id(),
+                    permit.kind(),
+                    permit.payload(),
+                )
+                .await
+                {
+                    Ok(value) => OperationOutcome::Succeeded { value },
+                    Err(error) => OperationOutcome::Failed {
+                        error: error.into_realtime(),
+                    },
+                }
+            } else {
+                OperationOutcome::Failed {
+                    error: error(RealtimeErrorCode::AccessDenied),
+                }
             };
             permit
                 .finish(outcome)

@@ -3063,6 +3063,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "work-node-api",
 ]
 
 [[package]]
