@@ -392,7 +392,7 @@ mod skill_invocation_tests {
 
     #[test]
     fn suggestions_prefer_project_skill_metadata_without_exposing_body_or_path() {
-        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let root = crate::workspace::test_tempdir();
         let skill = |scope, name: &str| NativeResource {
             name: name.into(),
             reference: String::new(),
@@ -473,7 +473,7 @@ mod skill_invocation_tests {
 
     #[test]
     fn expands_skill_body_and_rejects_a_mismatched_name_or_oversized_file() {
-        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let root = crate::workspace::test_tempdir();
         let path = root.path().join("SKILL.md");
         std::fs::write(
             &path,

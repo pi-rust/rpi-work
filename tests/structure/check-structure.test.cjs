@@ -86,6 +86,8 @@ for (const [scenario, file, from, to, error] of [
   ['missing mobile pairing action', phoneGuide, '「确认绑定并登录」', '确认', /work-mobile\/README\.zh-CN\.md: missing 「确认绑定并登录」/],
   ['stale model page size', 'apps/work-desktop/src/provider_cards.rs', 'MODEL_PAGE: usize = 5;', 'MODEL_PAGE: usize = 6;',
     /expected MODEL_PAGE = 6/],
+  ['stale shared provider model limit', 'crates/foundation/work-node-api/src/api/providers.rs',
+    'MAX_MODELS: usize = 128;', 'MAX_MODELS: usize = 129;', /expected MAX_MODELS = 129/],
   ['stale mobile queue limit', phoneGuide, '每个会话最多 8 条', '每个会话最多 9 条', /expected maxLocalFollowUps = 8/],
   ['obsolete installation tip', 'apps/work-desktop/src/resource_portal.rs',
     '「已安装 → 技能」', '「技能 → 已安装」', /resource_portal\.rs: obsolete control/],

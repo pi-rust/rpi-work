@@ -35,6 +35,21 @@ fn page_index(requested: usize, total: usize) -> usize {
     requested.min(total.saturating_sub(1) / MODEL_PAGE)
 }
 
+// Show the two endpoints and a sliding window around the current page.
+const PAGE_WINDOW: usize = 3;
+
+fn visible_pages(page: usize, pages: usize) -> impl Iterator<Item = usize> {
+    let start = page
+        .saturating_sub(PAGE_WINDOW / 2)
+        .min(pages.saturating_sub(PAGE_WINDOW));
+    let end = (start + PAGE_WINDOW).min(pages);
+    (start > 0)
+        .then_some(0)
+        .into_iter()
+        .chain(start..end)
+        .chain((end < pages).then(|| pages - 1))
+}
+
 fn configured_models(provider: &ProviderEntry) -> Option<&[ProviderModel]> {
     provider
         .definition
@@ -312,7 +327,6 @@ impl Shell {
                 }))
             })
         };
-        let start = page.saturating_sub(1).min(pages.saturating_sub(3));
         let range = self.text(
             format!(
                 "{}–{} / {total}",
@@ -335,8 +349,7 @@ impl Shell {
                 false,
             ));
         let mut prev = None;
-        for i in (0..pages).filter(|&i| i == 0 || i == pages - 1 || (start..start + 3).contains(&i))
-        {
+        for i in visible_pages(page, pages) {
             if prev.is_some_and(|old| i > old + 1) {
                 bar = bar.child(self.text("…", 12., self.palette.muted));
             }
@@ -1446,6 +1459,19 @@ mod tests {
         }
         assert_eq!(search("empty"), [("empty", 0, 0, true)]);
         assert!(search("ignored").is_empty());
+    }
+
+    #[test]
+    fn page_buttons_are_bounded_even_for_large_discovery_lists() {
+        for pages in 0usize..20 {
+            for page in 0..pages.max(1) {
+                let start = page.saturating_sub(1).min(pages.saturating_sub(3));
+                let old = (0..pages)
+                    .filter(|&i| i == 0 || i == pages - 1 || (start..start + 3).contains(&i));
+                assert!(visible_pages(page, pages).eq(old));
+            }
+        }
+        assert!(visible_pages(1000, 2000).eq([0, 999, 1000, 1001, 1999]));
     }
 
     #[test]

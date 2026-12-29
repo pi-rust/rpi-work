@@ -39,6 +39,19 @@ pub struct ProviderDefinition {
     pub models: Vec<ProviderModel>,
 }
 
+// Shared limits for the native provider file format and its editing clients.
+// These are validation bounds, not defaults for a particular model.
+impl ProviderDefinition {
+    pub const MAX_MODELS: usize = 128;
+    pub const MAX_ENDPOINT_BYTES: usize = 2048;
+    pub const MAX_KEY_BYTES: usize = 8192;
+}
+
+impl ProviderModel {
+    pub const MAX_TEXT_BYTES: usize = 200;
+    pub const MAX_TOKEN_LIMIT: u64 = 100_000_000;
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StoredCredential {

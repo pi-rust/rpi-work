@@ -1,7 +1,10 @@
 //! Native provider configuration and discovery through the node’s rpi executable.
 use super::resources::{conflict, invalid, plain_directory};
 use super::{LocalError, LocalWorkspace, Path, PathBuf, WorkspaceError, WorkspaceFileLock};
-use crate::provider_probe::{CapabilityList, MAX_TOKEN_LIMIT};
+use crate::provider_probe::{
+    CapabilityList, DefinitionError, id_ok, text_ok, valid_list, validate_definition,
+    validate_fields,
+};
 use fs2::FileExt;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -17,7 +20,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use work_node_api::api::{
     CredentialLocation, NativeReleaseBlock, NativeReleaseReport, OAuthProvider, ProviderAction,
     ProviderCatalog, ProviderDefaults, ProviderDefinition, ProviderDirectory, ProviderEntry,
-    ProviderModelRef, ProviderMutation, ProviderReceipt, StoredCredential,
+    ProviderModel, ProviderModelRef, ProviderMutation, ProviderReceipt, StoredCredential,
 };
 
 pub(super) mod probe;
@@ -244,7 +247,7 @@ fn snapshot(store: &Store) -> Result<Snapshot, WorkspaceError> {
             let field = |key: &str| {
                 settings[key]
                     .as_str()
-                    .filter(|value| text_ok(value, 200))
+                    .filter(|value| text_ok(value, ProviderModel::MAX_TEXT_BYTES))
                     .map(str::to_owned)
             };
             ProviderDefaults {
@@ -274,75 +277,33 @@ fn snapshot(store: &Store) -> Result<Snapshot, WorkspaceError> {
         revision: format!("{:x}", h.finalize()),
     })
 }
-fn id_ok(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 96
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-        && s != "."
-        && s != ".."
-}
-fn text_ok(s: &str, max: usize) -> bool {
-    s.len() <= max && !s.chars().any(char::is_control)
-}
-fn valid_list(values: &[String], kind: CapabilityList, secrets: &[&str]) -> bool {
-    values.len() <= kind.limit()
-        && values
-            .iter()
-            .enumerate()
-            .all(|(i, value)| kind.accepts(value, secrets) && !values[..i].contains(value))
+fn validate(d: &ProviderDefinition) -> Result<(), WorkspaceError> {
+    use DefinitionError as E;
+    validate_definition(d).map_err(|error| invalid(match error {
+        E::Id | E::Name | E::ModelLimit => "invalid provider identity/name/model count/endpoint length",
+        E::Endpoint => "provider endpoint must be an absolute HTTP(S) URL",
+        E::ModelIdentity | E::Capabilities | E::TokenCount | E::OutputLimit =>
+            "invalid or duplicate provider model; token bounds are 1..100000000 and maxTokens <= contextWindow",
+    }))
 }
 
-fn validate(d: &ProviderDefinition) -> Result<(), WorkspaceError> {
-    if !id_ok(&d.id) || !text_ok(&d.name, 160) || d.models.len() > 128 || d.base_url.len() > 2048 {
-        return Err(invalid(
-            "invalid provider identity/name/model count/endpoint length",
-        ));
-    }
-    let url = url::Url::parse(&d.base_url)
-        .map_err(|_| invalid("provider endpoint must be an absolute HTTP(S) URL"))?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || d.base_url
+// Previously accepted URLs may need correction. Keep those definitions editable
+// without letting new writes bypass the strict endpoint used for discovery.
+fn readable_endpoint(base_url: &str) -> bool {
+    base_url.len() <= ProviderDefinition::MAX_ENDPOINT_BYTES
+        && !base_url
             .chars()
             .any(|c| c.is_control() || c.is_whitespace())
-    {
-        return Err(invalid(
-            "provider endpoint rejects credentials, query, fragment and whitespace",
-        ));
-    }
-    let mut ids = BTreeSet::new();
-    for m in &d.models {
-        if m.id.is_empty()
-            || !text_ok(&m.id, 200)
-            || m.id.trim() != m.id
-            || !text_ok(&m.name, 200)
-            || !ids.insert(&m.id)
-            || m.input
-                .as_ref()
-                .is_some_and(|v| !valid_list(v, CapabilityList::Input, &[]))
-            || m.supported_thinking_levels
-                .as_ref()
-                .is_some_and(|v| !valid_list(v, CapabilityList::Thinking, &[]))
-            || m.context_window == Some(0)
-            || m.max_tokens == Some(0)
-            || m.context_window.is_some_and(|v| v > MAX_TOKEN_LIMIT)
-            || m.max_tokens.is_some_and(|v| v > MAX_TOKEN_LIMIT)
-            || m.context_window
-                .zip(m.max_tokens)
-                .is_some_and(|(c, t)| t > c)
-        {
-            return Err(invalid(
-                "invalid or duplicate provider model; token bounds are 1..100000000 and maxTokens <= contextWindow",
-            ));
-        }
-    }
-    Ok(())
+        && url::Url::parse(base_url).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        })
 }
+
 fn optional_type(raw: &Value, key: &str, check: fn(&Value) -> bool) -> bool {
     raw.get(key).is_none_or(|v| v.is_null() || check(v))
 }
@@ -445,8 +406,8 @@ fn project_definition(id: &str, raw: &Value, auth: &Value) -> Option<ProviderDef
         base_url: raw.get("baseUrl")?.as_str()?.into(),
         models,
     };
-    validate(&d).ok()?;
-    Some(d)
+    validate_fields(&d).ok()?;
+    readable_endpoint(&d.base_url).then_some(d)
 }
 fn catalog(s: &Snapshot) -> ProviderCatalog {
     let defs = s.models.get("providers").and_then(Value::as_object);
@@ -561,7 +522,7 @@ fn literal(key: &str) -> String {
         .map_or_else(|| escaped.clone(), |s| format!("$!{s}"))
 }
 fn validate_key(id: &str, key: &str) -> Result<(), WorkspaceError> {
-    if id_ok(id) && !key.is_empty() && text_ok(key, 8192) {
+    if id_ok(id) && !key.is_empty() && text_ok(key, ProviderDefinition::MAX_KEY_BYTES) {
         Ok(())
     } else {
         Err(invalid(
@@ -578,7 +539,7 @@ fn check_action(action: &ProviderAction) -> Result<(), WorkspaceError> {
         } => {
             if id_ok(id)
                 && !model.is_empty()
-                && text_ok(model, 200)
+                && text_ok(model, ProviderModel::MAX_TEXT_BYTES)
                 && thinking_level
                     .as_ref()
                     .is_none_or(|level| CapabilityList::Thinking.accepts(level, &[]))
@@ -700,7 +661,7 @@ fn save_default_model(
     thinking: Option<&str>,
     revision: Option<&str>,
 ) -> Result<(), WorkspaceError> {
-    if !id_ok(provider) || model.is_empty() || !text_ok(model, 200) {
+    if !id_ok(provider) || model.is_empty() || !text_ok(model, ProviderModel::MAX_TEXT_BYTES) {
         return Err(invalid("invalid provider or model"));
     }
     let root = store.root()?;
@@ -904,7 +865,7 @@ fn model_table(output: &str) -> Option<Vec<ProviderModelRef>> {
         for _ in 0..4 {
             id = id.rsplit_once(char::is_whitespace)?.0.trim_end();
         }
-        if !id_ok(provider) || id.is_empty() || !text_ok(id, 200) {
+        if !id_ok(provider) || id.is_empty() || !text_ok(id, ProviderModel::MAX_TEXT_BYTES) {
             return None;
         }
         models.insert(ProviderModelRef {

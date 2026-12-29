@@ -64,6 +64,13 @@ mod usage;
 mod user_activity;
 use migration::{load_aliases, migrate_registries};
 
+#[cfg(test)]
+fn test_tempdir() -> tempfile::TempDir {
+    // TMPDIR itself may be a symlink on macOS. Resolve only the fixture parent,
+    // so symlinks deliberately created inside projects still exercise the checks.
+    tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum LocalError {
     #[error("local workspace I/O: {0}")]
