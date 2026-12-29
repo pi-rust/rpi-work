@@ -196,6 +196,7 @@ pub(super) fn validate(value: &Value) -> io::Result<()> {
         "compact",
         "minimalActivity",
         "expandToolActivity",
+        "mergeCommandsAndReasoning",
         "codeNumbers",
         "wrapCode",
         "showContext",
@@ -1021,6 +1022,30 @@ mod tests {
             assert_eq!(saved.close_to_tray, enabled);
             assert!(!saved.show_context);
         }
+    }
+
+    #[test]
+    fn merge_commands_is_opt_in_and_only_affects_grouped_display() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        fs::write(
+            &path,
+            br#"{"minimalActivity":false,"expandToolActivity":false}"#,
+        )
+        .unwrap();
+        let (mut file, mut prefs) = SettingsFile::load(Some(path.clone()));
+        assert!(!prefs.merge_activity());
+        prefs.merge_commands_and_reasoning = true;
+        file.save(&mut prefs).unwrap();
+        let (_, mut saved) = SettingsFile::load(Some(path));
+        assert!(saved.merge_activity());
+        saved.minimal_activity = true;
+        assert!(!saved.merge_activity());
+        saved.minimal_activity = false;
+        saved.expand_tool_activity = true;
+        assert!(!saved.merge_activity());
+        assert_eq!(saved.value()["mergeCommandsAndReasoning"], true);
+        assert!(parse(Some(br#"{"mergeCommandsAndReasoning":"true"}"#)).is_err());
     }
 
     #[test]

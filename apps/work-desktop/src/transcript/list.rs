@@ -555,6 +555,7 @@ impl Shell {
                     compact,
                     code_numbers: self.preferences.code_numbers,
                     wrap_code: self.preferences.wrap_code,
+                    merge_activity: self.preferences.merge_activity(),
                     avatars: [
                         self.conversation_avatar_visible(settings::AvatarRole::User),
                         self.conversation_avatar_visible(settings::AvatarRole::Assistant),

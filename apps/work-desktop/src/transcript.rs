@@ -387,6 +387,7 @@ pub(super) struct RowStyle {
     pub compact: bool,
     pub code_numbers: bool,
     pub wrap_code: bool,
+    pub merge_activity: bool,
     pub avatars: [bool; 2],
     pub fork_messages: bool,
     pub edit_messages: bool,
@@ -2042,6 +2043,105 @@ mod tests {
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
+    fn grouped_commands_and_reasoning_collapse_without_losing_order(cx: &mut gpui::TestAppContext) {
+        use work_core::{MessageBlock, ToolStatus};
+        let (shell, cx) = live_window(cx);
+        let command = |id: &str| MessageBlock::ToolCall {
+            id: id.into(),
+            name: "functions.bash".into(),
+            arguments: r#"{"command":"pwd"}"#.into(),
+            output: "done".into(),
+            status: ToolStatus::Completed,
+        };
+        let note = |id: &str| MessageBlock::Thinking {
+            id: id.into(),
+            text: id.into(),
+        };
+        let mut update = streaming_frames()("Reply after the commands");
+        update.projection.blocks.splice(
+            0..0,
+            [
+                command("first"),
+                note("one"),
+                command("second"),
+                note("two"),
+                command("third"),
+                command("fourth"),
+                note("three"),
+            ],
+        );
+        cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.preferences = Default::default();
+                shell.preferences.merge_commands_and_reasoning = true;
+                shell.apply_frame(shell.session.unwrap(), update, cx);
+                shell.repaint_transcript(cx);
+            })
+        });
+        cx.run_until_parked();
+        let header = "activity-summary-combined/tool/first";
+        let bounds = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            cx.debug_bounds(selector).expect(selector)
+        };
+        let button = bounds(cx, header);
+        let label = bounds(cx, "activity-label-运行命令 4 次 · 思考 3 次");
+        assert!(label.bottom() <= button.bottom());
+        let reply = bounds(cx, "assistant-body");
+        assert!(
+            reply.top() >= button.bottom() && reply.top() < button.bottom() + button.size.height
+        );
+        let scroll = cx.update(|_, cx| shell.read(cx).transcript.scroll.clone());
+        // Jump to Latest can occupy part of the viewport while inspecting a group.
+        // Compare the full content extent, independent of that button's visibility.
+        let content_height = || scroll.max_offset().height + scroll.bounds().size.height;
+        let initial = content_height();
+        let closed = reply.top() - button.bottom();
+        let click = |cx: &mut gpui::VisualTestContext| {
+            let point = bounds(cx, header).center();
+            cx.simulate_click(point, Default::default());
+            cx.run_until_parked();
+        };
+        click(cx);
+        let mut end = bounds(cx, header).bottom();
+        for selector in [
+            "tool-card-tool/first",
+            "thinking-activity/one",
+            "tool-card-tool/second",
+            "thinking-activity/two",
+            "tool-card-tool/third",
+            "tool-card-tool/fourth",
+            "thinking-activity/three",
+            "assistant-body",
+        ] {
+            let row = bounds(cx, selector);
+            assert!(row.top() >= end, "{selector} is out of order");
+            end = row.bottom();
+        }
+        click(cx);
+        let gap = bounds(cx, "assistant-body").top() - bounds(cx, header).bottom();
+        assert!((content_height() - initial).abs() <= px(1.));
+        assert!((gap - closed).abs() <= px(1.), "{gap:?} vs {closed:?}");
+        cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.preferences.locale = crate::shell::settings::Locale::EnUs;
+                shell.repaint_transcript(cx);
+            })
+        });
+        cx.run_until_parked();
+        bounds(cx, "activity-label-Run commands ×4 · Reasoning ×3");
+        cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.preferences.merge_commands_and_reasoning = false;
+                shell.repaint_transcript(cx);
+            })
+        });
+        cx.run_until_parked();
+        let first = bounds(cx, "activity-summary-activity/tool/first");
+        assert!(bounds(cx, "assistant-body").top() >= first.top() + button.size.height * 6.);
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
     fn reasoning_paint_stops_at_the_note_boundary(cx: &mut gpui::TestAppContext) {
         struct Note(gpui::Entity<Shell>);
         impl Render for Note {
@@ -2443,6 +2543,7 @@ mod tests {
             compact: false,
             code_numbers: true,
             wrap_code: true,
+            merge_activity: false,
             avatars: [false, false],
             fork_messages: true,
             edit_messages: false,

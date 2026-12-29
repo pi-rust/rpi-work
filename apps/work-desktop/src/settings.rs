@@ -220,6 +220,7 @@ pub(super) struct Preferences {
     pub(super) compact: bool,
     pub(super) minimal_activity: bool,
     pub(super) expand_tool_activity: bool,
+    pub(super) merge_commands_and_reasoning: bool,
     pub(super) code_numbers: bool,
     pub(super) wrap_code: bool,
     pub(super) paste_text_attachment_kib: usize,
@@ -264,6 +265,7 @@ impl Default for Preferences {
             compact: false,
             minimal_activity: false,
             expand_tool_activity: false,
+            merge_commands_and_reasoning: false,
             code_numbers: true,
             wrap_code: true,
             paste_text_attachment_kib: 24,
@@ -293,6 +295,10 @@ impl Default for Preferences {
 }
 
 impl Preferences {
+    pub(super) fn merge_activity(&self) -> bool {
+        self.merge_commands_and_reasoning && !self.minimal_activity && !self.expand_tool_activity
+    }
+
     fn path() -> Option<PathBuf> {
         work_host::desktop_settings_path()
     }
@@ -348,6 +354,9 @@ impl Preferences {
             compact: value["compact"].as_bool().unwrap_or(default.compact),
             minimal_activity: value["minimalActivity"].as_bool().unwrap_or_default(),
             expand_tool_activity: value["expandToolActivity"].as_bool().unwrap_or_default(),
+            merge_commands_and_reasoning: value["mergeCommandsAndReasoning"]
+                .as_bool()
+                .unwrap_or(default.merge_commands_and_reasoning),
             code_numbers: value["codeNumbers"]
                 .as_bool()
                 .unwrap_or(default.code_numbers),
@@ -427,6 +436,7 @@ impl Preferences {
             "compact": self.compact,
             "minimalActivity": self.minimal_activity,
             "expandToolActivity": self.expand_tool_activity,
+            "mergeCommandsAndReasoning": self.merge_commands_and_reasoning,
             "codeNumbers": self.code_numbers,
             "wrapCode": self.wrap_code,
             "pasteTextAttachmentKiB": self.paste_text_attachment_kib,
@@ -1061,6 +1071,16 @@ settings_fields! {
         ),
         terms: "思考 工具活动展示 工具调用 极简 分组摘要 全部展开 tool activity minimal grouped expanded",
         control: ("settings-tool-activity", 0usize),
+    },
+    MergeCommandsAndReasoning {
+        section: Appearance,
+        labels: ("合并连续命令和思考", "Group commands and reasoning together"),
+        description: (
+            "在「分组摘要」中，将相邻的命令和思考收成一行。点击可按原顺序展开。",
+            "In Grouped mode, show consecutive commands and reasoning on one line. Click to expand them in order.",
+        ),
+        terms: "合并命令 合并思考 单行 分组展示 merge commands reasoning single line",
+        control: "settings-merge-commands-reasoning",
     },
     GitTreeView {
         section: Appearance,
@@ -2062,6 +2082,7 @@ impl Shell {
             "compact",
             "minimalActivity",
             "expandToolActivity",
+            "mergeCommandsAndReasoning",
             "codeNumbers",
             "wrapCode",
             "showContext",
@@ -4696,6 +4717,23 @@ impl Shell {
         rows.push(self.settings_row(Field::ToolActivity, self.activity_display_options(cx)));
         rows.push(
             self.settings_row(
+                Field::MergeCommandsAndReasoning,
+                self.setting_switch(
+                    "settings-merge-commands-reasoning",
+                    self.preferences.merge_commands_and_reasoning,
+                )
+                .debug_selector(|| "merge-commands-reasoning".into())
+                .on_click(cx.listener(|shell, _, _, cx| {
+                    shell.preferences.merge_commands_and_reasoning =
+                        !shell.preferences.merge_commands_and_reasoning;
+                    shell.save_device_preferences();
+                    shell.repaint_transcript(cx);
+                    cx.notify();
+                })),
+            ),
+        );
+        rows.push(
+            self.settings_row(
                 Field::MessageWidth,
                 div().flex().flex_wrap().gap_1().children(
                     MessageWidth::OPTIONS
@@ -5035,6 +5073,7 @@ impl Shell {
             && field != Field::Context
             && field != Field::CodeNumbers
             && field != Field::WrapCode
+            && field != Field::MergeCommandsAndReasoning
             && field != Field::GitTreeView
             && field != Field::GitShowDirectory
             && field != Field::GoalShortcut
@@ -5519,6 +5558,62 @@ mod tests {
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
+    fn appearance_merge_switch_saves_without_changing_activity_mode(cx: &mut gpui::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut shell = Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    None,
+                    window.appearance(),
+                    cx,
+                );
+                (shell.settings.file, shell.preferences) = SettingsFile::load(Some(path.clone()));
+                shell
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1200.), px(940.)));
+        let view = cx.update(|window, cx| {
+            let view = crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            view.update(cx, |shell, cx| {
+                shell.settings.section = Section::Appearance;
+                shell.open_settings(window, cx);
+            });
+            view
+        });
+        cx.run_until_parked();
+        // Scroll the appearance pane after it has a measured viewport.
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell.settings.content_scroll.scroll_to_bottom();
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        for enabled in [true, false] {
+            let switch = cx.debug_bounds("merge-commands-reasoning").unwrap();
+            let pane = cx.update(|_, cx| view.read(cx).settings.content_scroll.bounds());
+            assert!(pane.contains(&switch.center()), "{pane:?} {switch:?}");
+            cx.simulate_click(switch.center(), Default::default());
+            cx.run_until_parked();
+            let (_, saved) = SettingsFile::load(Some(path.clone()));
+            assert_eq!(saved.merge_activity(), enabled);
+            assert!(!saved.minimal_activity && !saved.expand_tool_activity);
+        }
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
     fn general_settings_save_text_threshold_and_scratch_isolation(cx: &mut gpui::TestAppContext) {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
@@ -5754,6 +5849,16 @@ mod tests {
             ("代码行号", Section::Appearance, Some(Field::CodeNumbers)),
             ("代码块自动换行", Section::Appearance, Some(Field::WrapCode)),
             ("全部展开", Section::Appearance, Some(Field::ToolActivity)),
+            (
+                "合并连续命令和思考",
+                Section::Appearance,
+                Some(Field::MergeCommandsAndReasoning),
+            ),
+            (
+                "merge commands",
+                Section::Appearance,
+                Some(Field::MergeCommandsAndReasoning),
+            ),
             ("高级编辑", Section::General, Some(Field::SettingsFile)),
             ("高级设置", Section::General, Some(Field::SettingsFile)),
             ("SETTINGS JSON", Section::General, Some(Field::SettingsFile)),
