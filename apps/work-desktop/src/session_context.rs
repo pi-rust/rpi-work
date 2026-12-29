@@ -175,6 +175,10 @@ fn reconcile_usage(
 }
 
 impl Panel {
+    pub(super) fn observed_compaction(&self) -> Option<&CompactionDetails> {
+        self.compaction_details.as_ref()
+    }
+
     pub(super) fn new(cx: &Context<Shell>) -> Self {
         Self {
             open: false,
@@ -360,21 +364,16 @@ impl Shell {
         if let Some(details) = self.pending_compaction() {
             return Some(details);
         }
-        let mut record = CompactionDetails::from_message(self.history_compaction()?);
-        if let Some(observed) = self.observed_compaction() {
-            record.enrich(observed);
-        }
-        Some(record)
-    }
-
-    pub(super) fn observed_compaction(&self) -> Option<&CompactionDetails> {
-        self.session_context.compaction_details.as_ref()
+        Some(CompactionDetails::for_display(
+            self.history_compaction()?,
+            self.session_context.observed_compaction(),
+        ))
     }
 
     // A main-lane settlement or a confirmed snapshot can precede the history
     // update. Never infer success from progress ending or repeat a persisted row.
     pub(super) fn pending_compaction(&self) -> Option<CompactionDetails> {
-        let observed = self.observed_compaction();
+        let observed = self.session_context.observed_compaction();
         let settled = self.runtime.frame.as_ref().is_some_and(|frame| {
             frame.projection.phase == RunPhase::Settled(work_core::SettlementOutcome::Compacted)
         });
@@ -430,7 +429,10 @@ impl Shell {
                         .is_some_and(|current| current.session_id == session)
                 {
                     shell.session_context.compaction_anchor = anchor;
-                    shell.session_context.compaction_details = Some(details);
+                    if shell.session_context.observed_compaction() != Some(&details) {
+                        shell.session_context.compaction_details = Some(details);
+                        shell.refresh_transcript_search(super::transcript::RowChange::All);
+                    }
                     shell.repaint_transcript(cx);
                 }
                 cx.notify();

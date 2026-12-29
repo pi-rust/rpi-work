@@ -200,12 +200,17 @@ pub fn is_plugin_id(value: &str) -> bool {
     identifier(value, 64, true)
 }
 
-/// Canonical ID for the already-published Review Workbench plugin.
+// Published ID migrations are part of the compatibility contract. A manifest
+// must never be able to claim another plugin's identity by declaring an alias.
+const PUBLISHED_ID_MIGRATIONS: &[(&str, &str)] =
+    &[("pi-rust.review-workbench", "review-workbench")];
+
+/// Shared identity for catalog and registration conflicts, not an authorization check.
 pub fn canonical_plugin_id(value: &str) -> &str {
-    match value {
-        "pi-rust.review-workbench" => "review-workbench",
-        _ => value,
-    }
+    PUBLISHED_ID_MIGRATIONS
+        .iter()
+        .find_map(|&(previous, current)| (previous == value).then_some(current))
+        .unwrap_or(value)
 }
 
 pub fn is_digest(value: &str) -> bool {

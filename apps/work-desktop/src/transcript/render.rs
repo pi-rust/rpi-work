@@ -203,10 +203,10 @@ impl Shell {
                 .into_any_element(),
             Row::TurnBoundary { .. } => div().h(px(0.)).into_any_element(),
             Row::Compaction { key, message, .. } => {
-                let mut details = crate::data::CompactionDetails::from_message(&history[*message]);
-                if let Some(observed) = self.observed_compaction() {
-                    details.enrich(observed);
-                }
+                let details = crate::data::CompactionDetails::for_display(
+                    &history[*message],
+                    self.session_context.observed_compaction(),
+                );
                 self.compaction_row(
                     key,
                     &details,

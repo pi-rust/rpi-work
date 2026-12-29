@@ -2515,6 +2515,15 @@ impl CompactionDetails {
         record
     }
 
+    // Rendering, session details and search must agree on the public fields.
+    pub(super) fn for_display(message: &Value, observed: Option<&Self>) -> Self {
+        let mut details = Self::from_message(message);
+        if let Some(observed) = observed {
+            details.enrich(observed);
+        }
+        details
+    }
+
     fn fill(&mut self, other: Self) {
         self.summary = self.summary.take().or(other.summary);
         self.tokens_before = self.tokens_before.or(other.tokens_before);

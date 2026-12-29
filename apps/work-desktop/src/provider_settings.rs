@@ -1115,7 +1115,7 @@ impl Shell {
                     ))
                 } else {
                     body.child(self.provider_search(ProviderSearch::Models, cx))
-                        .child(self.provider_cards(&catalog.providers, cx))
+                        .child(self.provider_cards(catalog, cx))
                 }
             }
         }

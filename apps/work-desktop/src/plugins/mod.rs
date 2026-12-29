@@ -86,11 +86,7 @@ impl Catalog {
         for record in store.records() {
             if !record.enabled
                 || record.manifest.validate(HOST_VERSION).is_err()
-                || self
-                    .legacy
-                    .plugins
-                    .iter()
-                    .any(|plugin| plugin.id == record.manifest.id)
+                || self.legacy.contains_plugin(&record.manifest.id)
             {
                 continue;
             }

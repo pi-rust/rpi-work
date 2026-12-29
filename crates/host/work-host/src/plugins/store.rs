@@ -269,10 +269,9 @@ impl Store {
         store.format = format;
         let mut ids = std::collections::HashSet::new();
         if store.records.len() > MAX_PLUGINS
-            || store
-                .records
-                .iter()
-                .any(|record| !is_digest(&record.sha256) || !ids.insert(&record.manifest.id))
+            || store.records.iter().any(|record| {
+                !is_digest(&record.sha256) || !ids.insert(canonical_plugin_id(&record.manifest.id))
+            })
         {
             return Err("Invalid installed plugin records".into());
         }
@@ -931,7 +930,7 @@ fn lock(directory: &Path) -> Result<File, String> {
 
 fn check_commands(store: &Store, manifest: &Manifest, directory: &Path) -> Result<(), String> {
     let legacy = legacy_catalog_at(directory);
-    if legacy.plugins.iter().any(|plugin| plugin.id == manifest.id) {
+    if legacy.contains_plugin(&manifest.id) {
         return Err(format!(
             "Plugin ID {} is used by a legacy desktop plugin",
             manifest.id
