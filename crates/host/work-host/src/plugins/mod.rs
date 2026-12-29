@@ -59,7 +59,10 @@ fn legacy_catalog_at(directory: &Path) -> LegacyCatalog {
 
 #[must_use]
 pub fn is_builtin(token: &str) -> bool {
-    matches!(token, "/new" | "/status" | "/review" | "/compact")
+    matches!(
+        token,
+        "/new" | "/status" | "/review" | "/compact" | "/skills" | "/btw"
+    )
 }
 
 /// Open the same local owner used by Work, without sharing or a network listener.

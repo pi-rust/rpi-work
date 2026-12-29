@@ -186,6 +186,7 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 | `browser.toolbar` | 浏览器工具栏 | 必填图标，`openPanel` 打开本插件面板 |
 | `browser.menu` | 浏览器菜单 | `openPanel` 打开本插件面板 |
 | `composer.actions` | 输入区工具栏 | 需要 `action` |
+| `composer.commands` | 斜杠命令 | `title` 为命令，`text` 为说明，`action` 使用 `openPanel`、`openSettings` 或 `runCommand`。支持 `icon`、`scope`、`order` 和 `when`。 |
 | `composer.completions` | 输入框补全 | `title` 是插入的完整词条，`text` 可填写说明。支持 `scope`、`order` 和 `when` |
 | `composer.footer.items` | 输入区页脚 | 使用 `metric` 时为 `session` |
 | `settings.menu.items` | 设置导航动作 | 打开插件设置页或右侧页签 |
@@ -290,6 +291,21 @@ rpi-work install ./review-workbench-panel.tar
 | 节点能力，例如 `node.sharing.read` | 使用能力定义的 JSON 参数。宿主通过当前节点已有的组件目录选择启用且获准提供该能力的组件，沿用节点认证与本机限制，并核对调用时的组件摘要。节点须支持带摘要的组件调用。 |
 
 [桌面插件 SDK 与宿主接口](../../crates/foundation/work-plugin-api/sdk/README.md) 列出了文件、Git、后台测试、HTTPS、模型请求、工具状态及通知的权限、参数和限制。
+
+#### 可执行的斜杠命令
+
+在 `plugin.json` 的 `contributions` 声明命令。根名称使用小写字母开头的小写字母、数字和连字符，最长 24 字节。子命令以单个空格分隔，使用与补全相同的词条规则。一个插件可以声明同一根名称下的多个子命令。内置命令、原生会话命令和提示词模板优先，不同插件不能注册同一命令根。
+
+```json
+[
+  {"type":"ui","slot":"composer.commands","scope":"project","id":"open","title":"/stats","action":{"type":"openPanel","target":"tools"}},
+  {"type":"ui","slot":"composer.commands","scope":"project","id":"count","title":"/stats count","action":{"type":"runCommand","target":"tools"}}
+]
+```
+
+`openPanel` 和 `openSettings` 只导航到同插件且作用域允许的面板或设置页。`runCommand` 打开该插件的 `inspector.tabs` 交互面板，使用新的面板实例。面板必须在 `panels/component.json` 的 `actions` 中声明 `"take":{"capability":"desktop.takeSlashCommand"}`。安装时需要用户单独授权，已有授权不会继承。面板就绪后调用 `await work.call('take', {})`，一次性取得 `{command:"/stats count",args:"你好"}`。没有待处理命令时返回 `null`。参数限单行、最多 4096 个 UTF-8 字节。切换会话、卸载面板、撤权或变更插件版本会让待处理命令失效。
+
+执行结果可在面板中显示。通知、文件、网络和会话操作仍需分别授权。命令不会自动把输入发送给模型。动态补全继续通过 `desktop.setComposerCompletions` 提供，不能自行注册执行权限。参见[文本统计示例](../../examples/work-plugin-commands/plugin.json)。旧宿主不识别新挂载点，发布插件时请将 `engines.work` 下限设为实际支持该接口的宿主版本。
 
 #### 输入框补全
 

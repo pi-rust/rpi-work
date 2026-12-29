@@ -10,7 +10,9 @@ use std::{
     collections::{HashMap, HashSet},
     ops::Deref,
 };
-pub(super) use ui::{DevicePreferences, Input, PluginCommand, ProjectDestination, State, Surface};
+pub(super) use ui::{
+    DevicePreferences, Input, PluginCommand, ProjectDestination, SlashCommand, State, Surface,
+};
 
 use ui::{Entry, Key};
 use work_host::plugins::{

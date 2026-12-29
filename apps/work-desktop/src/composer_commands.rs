@@ -4,7 +4,10 @@ use gpui::{AnyElement, Context, IntoElement, ScrollHandle, Task, Window, div, pr
 use serde_json::{Value, json};
 use work_core::api::{SessionSlashCommands, SlashCommandKind, is_slash_name};
 
-use super::{DraftKey, Shell};
+use super::{DraftKey, Shell, desktop_plugins::SlashCommand};
+
+#[path = "composer_commands/plugin_commands.rs"]
+mod plugin_commands;
 use crate::data::AbortRead;
 use crate::data::Prompt;
 use crate::icons::icon;
@@ -18,6 +21,7 @@ enum Command {
     Skills,
     SuggestedSkill(String),
     Completion(String),
+    Plugin(Box<SlashCommand>),
     Template(String),
     Native(usize),
 }
@@ -393,7 +397,8 @@ impl Shell {
             let (command, _) = name.split_once(' ')?;
             (is_slash_name(command)
                 && text[head..].trim().is_empty()
-                && !self.plugin_completions(token).is_empty())
+                && (!self.plugin_completions(token).is_empty()
+                    || self.slash_choices(name).next().is_some()))
             .then_some((head - token.len()..head, name))
         })?;
         Some((key, input.revision, range, name))
@@ -614,6 +619,12 @@ impl Shell {
             }
         }
         if skill_filter.is_none() {
+            for command in self.slash_choices(&name) {
+                let token = command.token.clone();
+                let label = command.label.clone();
+                let icon = command.icon;
+                options.push((Command::Plugin(Box::new(command)), token, label, icon));
+            }
             for (token, label) in self.plugin_completions(&format!("/{name}")) {
                 if !Command::OPTIONS
                     .iter()
@@ -653,6 +664,10 @@ impl Shell {
             return;
         };
         if !options.iter().any(|option| option.0 == command) {
+            return;
+        }
+        if let Command::Plugin(plugin) = command {
+            self.execute_plugin_slash(*plugin, String::new(), window, cx);
             return;
         }
         if command == Command::Skills {
@@ -720,7 +735,7 @@ impl Shell {
             Command::New => self.open_new_conversation(window, cx),
             Command::Status => self.open_session_context(window, cx),
             Command::Review => self.run_review(cx),
-            Command::Skills | Command::Completion(_) => unreachable!(),
+            Command::Skills | Command::Completion(_) | Command::Plugin(_) => unreachable!(),
             Command::Template(_)
             | Command::Native(_)
             | Command::SuggestedSkill(_)
@@ -817,6 +832,12 @@ impl Shell {
                 let selected = (index + step) % len;
                 self.composer.commands.selected = selected;
                 self.composer.commands.scroll.scroll_to_item(selected);
+            }
+            "tab" if matches!(options[index].0, Command::Plugin(_)) => {
+                let Some((_, _, range, _)) = self.command_draft() else {
+                    return false;
+                };
+                self.insert_completion_token(range, &options[index].1);
             }
             "tab" | "enter" => self.run_composer_command(options[index].0.clone(), window, cx),
             "escape" => self.composer.commands.dismissed = true,

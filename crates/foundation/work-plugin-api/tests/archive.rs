@@ -550,3 +550,28 @@ fn project_worker_controls_require_a_project_panel_and_separate_grants() {
         true
     ));
 }
+
+#[test]
+fn command_archive_requires_a_matching_interactive_target_and_explicit_permission() {
+    let plugin = include_bytes!("../../../../examples/work-plugin-commands/plugin.json");
+    let component = include_str!("../../../../examples/work-plugin-commands/panels/component.json");
+    let html = include_bytes!("../../../../examples/work-plugin-commands/panels/tools.html");
+    let parse = |component: Option<&str>| {
+        let mut tar = tar::Builder::new(Vec::new());
+        add(&mut tar, "plugin.json", plugin);
+        if let Some(component) = component {
+            add(&mut tar, "panels/component.json", component.as_bytes());
+            add(&mut tar, "panels/tools.html", html);
+        }
+        Archive::parse(&tar.into_inner().unwrap(), "0.1.91")
+    };
+    assert!(parse(None).is_err());
+    assert!(
+        parse(Some(
+            &component.replace("desktop.takeSlashCommand", "desktop.notify")
+        ))
+        .is_err()
+    );
+    let archive = parse(Some(component)).unwrap();
+    assert!(archive.inspector_bundle().unwrap().is_interactive("tools"));
+}

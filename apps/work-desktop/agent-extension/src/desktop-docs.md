@@ -215,7 +215,9 @@ For plugins, open **Discover → Plugins** or **Installed → Plugins → Import
 
 Select **Cancel Download** on the plugin card or in Downloads. During a batch update, **Cancel Batch** stops the current download and skips later updates. Once installation starts, **Cancel Remaining** lets the current installation finish. Completed updates are preserved.
 
-In **Settings → Integrations → Plugin Management**, select a plugin’s settings page to configure it. Expand **Entry settings** to show, hide or reorder individual entries. Turning off **Show plugin** hides its interface on this device and preserves its settings, entry preferences and slash commands. **Go to uninstall** opens **Resource Catalog → Installed → Plugins** with the plugin ID filled in. Check the name, then click **Uninstall** and confirm.
+Type `/` at the start of a draft to see plugin commands. Tab completes, Enter or a click runs the selected command. For plugins without custom commands, open the panel with `/plugin-id`, or `/plugin-id panel-id` for multiple panels. Check the plugin name before adding arguments. Templates and plain completions only fill the draft.
+
+In **Settings → Integrations → Plugin Management**, select a plugin’s settings page to configure it. Expand **Entry settings** to show, hide or reorder individual entries. Turning off **Show plugin** hides its interface on this device and preserves its settings, entry preferences and prompt templates. **Go to uninstall** opens **Resource Catalog → Installed → Plugins** with the plugin ID filled in. Check the name, then click **Uninstall** and confirm.
 
 ### Native dependencies
 

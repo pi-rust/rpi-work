@@ -9,8 +9,7 @@ use std::{
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use work_plugin_api::{
-    Archive, Contribution, InspectorBundle, MAX_ARCHIVE_BYTES, Manifest, canonical_plugin_id,
-    is_digest,
+    Archive, InspectorBundle, MAX_ARCHIVE_BYTES, Manifest, canonical_plugin_id, is_digest,
 };
 
 use super::{is_builtin, legacy_catalog_at, open_lock, settings_directory, write_settings};
@@ -937,15 +936,17 @@ fn check_commands(store: &Store, manifest: &Manifest, directory: &Path) -> Resul
         ));
     }
     for contribution in &manifest.contributions {
-        let Contribution::PromptTemplate { command, .. } = contribution else {
+        let Some(command) = contribution.command_root() else {
             continue;
         };
         let token = format!("/{command}");
         let id = canonical_plugin_id(&manifest.id);
-        let registered = store.records.iter().filter(|entry| canonical_plugin_id(&entry.manifest.id) != id)
-            .flat_map(|entry| &entry.manifest.contributions).any(|contribution| {
-                matches!(contribution, Contribution::PromptTemplate { command: existing, .. } if existing == command)
-            });
+        let registered = store
+            .records
+            .iter()
+            .filter(|entry| canonical_plugin_id(&entry.manifest.id) != id)
+            .flat_map(|entry| &entry.manifest.contributions)
+            .any(|contribution| contribution.command_root() == Some(command));
         if is_builtin(&token) || legacy.prompts().any(|prompt| prompt.token == token) || registered
         {
             return Err(format!("Slash command {token} is already reserved"));

@@ -715,3 +715,58 @@ fn host_range_and_dependency_source_are_checked_before_installation() {
     plugin.dependencies[0].bundle = Some("../collection".into());
     assert!(plugin.validate("0.1.90").is_err());
 }
+
+#[test]
+fn executable_slash_commands_require_scoped_local_targets_and_unique_names() {
+    let panel = ui("jobs", "inspector.tabs", json!({"scope":"project"}));
+    let command = |id: &str, name: &str| {
+        json!({"type":"ui", "id":id, "title":name,
+        "slot":"composer.commands","text":"Manage jobs","icon":"clock","scope":"project",
+        "action":{"type":"runCommand","target":"jobs"}})
+    };
+    let root = command("main", "/tasks");
+    let sub = command("list", "/tasks list");
+    manifest(2, vec![panel.clone(), root.clone(), sub.clone()])
+        .validate(HOST)
+        .unwrap();
+    for name in [
+        "tasks",
+        "//list",
+        "/",
+        "/skill:name",
+        "/foo  bar",
+        "/TASKS",
+        "/a\nb",
+    ] {
+        assert!(
+            manifest(2, vec![panel.clone(), command("bad", name)])
+                .validate(HOST)
+                .is_err()
+        );
+    }
+    for (key, value) in [
+        ("scope", json!("device")),
+        ("slot", json!("composer.completions")),
+        ("action", json!({"type":"openPanel","target":"other"})),
+        ("action", json!({"type":"copyText","text":"x"})),
+        ("action", Value::Null),
+    ] {
+        let mut invalid = root.clone();
+        invalid[key] = value;
+        assert!(
+            manifest(2, vec![panel.clone(), invalid])
+                .validate(HOST)
+                .is_err()
+        );
+    }
+    for conflict in [
+        command("same", "/tasks list"),
+        json!({"type":"promptTemplate","id":"tpl","command":"tasks","label":"Template","text":"hello"}),
+    ] {
+        assert!(
+            manifest(2, vec![panel.clone(), sub.clone(), conflict])
+                .validate(HOST)
+                .is_err()
+        );
+    }
+}

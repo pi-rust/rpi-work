@@ -1962,6 +1962,10 @@ impl Shell {
             "desktop.insertDraft" => ("向会话输入框填入草稿", "Insert a conversation draft"),
             "desktop.notify" => ("显示桌面通知", "Show desktop notifications"),
             "desktop.observeTools" => ("查看会话工具调用状态", "View conversation tool activity"),
+            work_plugin_api::TAKE_SLASH_COMMAND => (
+                "接收你主动执行的本插件斜杠命令和参数，不读取其他草稿",
+                "Receive this plugin’s submitted slash commands and arguments, without reading other drafts",
+            ),
             "desktop.setComposerCompletions" => {
                 ("设置输入框的补全建议", "Set composer suggestions")
             }
@@ -2256,6 +2260,7 @@ impl Shell {
             UiSlot::BrowserMenu => ("浏览器菜单", "Browser menu"),
             UiSlot::BrowserToolbar => ("浏览器工具栏", "Browser toolbar"),
             UiSlot::ComposerActions => ("会话输入区操作栏", "Composer action bar"),
+            UiSlot::ComposerCommands => ("输入框斜杠命令", "Composer slash commands"),
             UiSlot::ComposerCompletions => ("输入框补全列表", "Composer suggestions"),
             UiSlot::ComposerFooterItems => ("会话输入区底部", "Composer footer"),
             UiSlot::SettingsMenuItems => ("设置菜单", "Settings menu"),

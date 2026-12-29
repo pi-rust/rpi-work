@@ -160,6 +160,9 @@ impl InspectorDocument {
     }
 
     pub(super) fn sync_mount(&mut self, active: bool) {
+        if !active {
+            self.slash = None;
+        }
         if let Some(panel) = self.interactive()
             && (!active || panel.error.is_some())
         {
@@ -710,7 +713,8 @@ fn action_in_slot(slot: UiSlot, action: &InspectorAction) -> bool {
         && (work_plugin_api::BROWSER_OPERATIONS.contains(&action.capability.as_str())
             || matches!(
                 action.capability.as_str(),
-                "desktop.setProjectEntries"
+                work_plugin_api::TAKE_SLASH_COMMAND
+                    | "desktop.setProjectEntries"
                     | "desktop.startAgentFlow"
                     | "desktop.controlAgentFlow"
                     | "desktop.observeAgentFlow"
@@ -871,6 +875,13 @@ async fn invoke(
                     ));
                 }
                 match action.capability.as_str() {
+                    work_plugin_api::TAKE_SLASH_COMMAND => {
+                        serde_json::from_value::<EmptyArguments>(arguments)
+                            .map_err(|_| "Expected no arguments")?;
+                        Ok(Dispatch::Immediate(
+                            shell.take_slash_command(token).unwrap_or(Value::Null),
+                        ))
+                    }
                     "desktop.setComposerCompletions" => {
                         if surface.binding.project.is_none() {
                             return Err("Composer completions require a project".into());
@@ -1196,6 +1207,7 @@ mod tests {
             ("desktop.tools.status", true),
             ("desktop.capabilities.get", true),
             ("desktop.setProjectEntries", false),
+            (work_plugin_api::TAKE_SLASH_COMMAND, false),
             ("desktop.browser.read", false),
         ] {
             let action = super::InspectorAction {

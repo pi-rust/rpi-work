@@ -190,7 +190,7 @@ impl Shell {
             self.open_question(dialog, window, cx);
             return;
         }
-        if self.send_slash_command(cx) {
+        if self.submit_plugin_slash(window, cx) || self.send_slash_command(cx) {
             return;
         }
         if self.welcome_can_send() {
