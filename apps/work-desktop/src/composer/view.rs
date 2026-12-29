@@ -196,6 +196,7 @@ impl Shell {
                     self.navigation_tooltip(
                         div()
                             .id("composer-operation-status")
+                            .debug_selector(|| "composer-operation-status".into())
                             .max_w(px((width * 0.50).max(0.0)))
                             .min_w_0()
                             .child(

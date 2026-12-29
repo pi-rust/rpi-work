@@ -796,6 +796,15 @@ impl Shell {
             })
     }
 
+    fn workbench_notice(&self) -> Option<&gpui::SharedString> {
+        self.composer
+            .goal
+            .notice
+            .as_ref()
+            .or(self.finish_notice.as_ref())
+            .map(|(text, _)| text)
+    }
+
     fn workbench_dialogs(
         &mut self,
         workbench: Stateful<Div>,
@@ -872,7 +881,7 @@ impl Shell {
             .when_some(self.session_result_alert(cx), |body, alert| {
                 body.child(gpui::deferred(alert).with_priority(120))
             })
-            .when_some(self.finish_notice.as_ref(), |body, (message, _)| {
+            .when_some(self.workbench_notice(), |body, message| {
                 body.child(
                     gpui::deferred(
                         div()
