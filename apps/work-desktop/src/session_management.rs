@@ -1120,7 +1120,7 @@ impl Shell {
             .bg(palette.bg)
             .border_1()
             .border_color(palette.line)
-            .rounded(px(12.0))
+            .rounded(crate::theme::DIALOG_RADIUS)
             .shadow_lg()
             .when(!panel.editing() && !confirming_delete, |dialog| {
                 dialog.track_focus(&self.composer.inputs.focus)
@@ -1131,7 +1131,10 @@ impl Shell {
                     .items_center()
                     .justify_between()
                     .when(confirming_delete, |heading| heading.flex_none())
-                    .child(self.text(title, 16.0, palette.text))
+                    .child(
+                        self.text(title, 16.0, palette.text)
+                            .font_weight(gpui::FontWeight::SEMIBOLD),
+                    )
                     .when(!confirming_delete, |heading| {
                         heading.child(
                             self.icon_button("close-session-management", "x", 24.0)

@@ -703,7 +703,7 @@ impl Shell {
             .w(menu.width)
             .occlude()
             .bg(p.bg)
-            .rounded(px(10.))
+            .rounded(crate::theme::MENU_RADIUS)
             .overflow_hidden()
             .border_1()
             .border_color(p.line)

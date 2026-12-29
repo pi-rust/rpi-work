@@ -779,7 +779,7 @@ impl Shell {
                 },
             )
             .when(centered, |area| {
-                area.child(self.composer(inset, composer_width, cx))
+                area.child(self.composer(inset, composer_width, window, cx))
             })
             .when(welcome, |area| area.child(div().flex_1().min_h_0()));
         div()
@@ -792,7 +792,7 @@ impl Shell {
             .children(tabs)
             .child(content)
             .when(!centered && !self.empty_workbench(), |body| {
-                body.child(self.composer(inset, composer_width, cx))
+                body.child(self.composer(inset, composer_width, window, cx))
             })
     }
 

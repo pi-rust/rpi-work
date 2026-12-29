@@ -13,6 +13,8 @@ use work_viewmodel::observability::metrics::{grouped, percent, tokens};
 use work_viewmodel::session_controls::{SessionControls, UNSETTLED_REASON};
 
 pub(super) const FOOTER_ITEM_HEIGHT: f32 = 24.0;
+const METRIC_TEXT_SIZE: f32 = 12.;
+const METRIC_GAP: f32 = 12.;
 
 struct Toolbar {
     welcome: bool,
@@ -148,7 +150,11 @@ impl Shell {
             .min_h(px(FOOTER_ITEM_HEIGHT))
             .flex_wrap()
             .items_center()
-            .gap_x_2()
+            .gap_x(px(if width < super::READING_WIDTH {
+                8.
+            } else {
+                METRIC_GAP
+            }))
             .px(px(4.0))
             .map(|row| self.footer_usage(row, cx))
             .children(self.plugin_group(
@@ -291,7 +297,7 @@ impl Shell {
                             .focus(|button| button.bg(palette.hover))
                             .gap_1()
                             .child(icon("gauge", 13.0, palette.muted))
-                            .child(self.text(sizes, 11.0, palette.muted))
+                            .child(self.text(sizes, METRIC_TEXT_SIZE, palette.muted))
                             .on_click(cx.listener(|shell, _, window, cx| {
                                 shell.open_session_context(window, cx)
                             })),
@@ -343,7 +349,7 @@ impl Shell {
                 .h(px(FOOTER_ITEM_HEIGHT))
                 .gap_1()
                 .child(icon(glyph, 13.0, self.palette.muted))
-                .child(self.text(value, 11.0, self.palette.muted)),
+                .child(self.text(value, METRIC_TEXT_SIZE, self.palette.muted)),
             tooltip,
         )
     }
@@ -543,6 +549,7 @@ impl Shell {
         &self,
         inset: f32,
         reading_width: f32,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let palette = self.palette;
@@ -594,7 +601,7 @@ impl Shell {
                     .children(self.file_reference_menu(cx))
                     .children(self.composer_command_menu(cx))
                     .children(self.composer_error_banner(cx))
-                    .child(self.composer_editor(draft, &controls, toolbar, cx))
+                    .child(self.composer_editor(draft, &controls, toolbar, window, cx))
                     .child(self.composer_footer(reading_width, status, draft_save_failed, cx)),
             )
     }
@@ -646,6 +653,7 @@ impl Shell {
         draft: Option<&Draft>,
         controls: &SessionControls,
         toolbar: Toolbar,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let palette = self.palette;
@@ -662,9 +670,23 @@ impl Shell {
             .w_full()
             .min_w_0()
             .bg(palette.bg)
-            .rounded(px(22.0))
+            .rounded(crate::theme::EDITOR_RADIUS)
             .border_1()
             .border_color(palette.strong_line)
+            .when(
+                input_visible && self.composer.inputs.focus.is_focused(window),
+                |composer| {
+                    composer
+                        .debug_selector(|| "composer-focused".into())
+                        .border_color(palette.bg.blend(palette.focus.opacity(0.72)))
+                        .shadow(vec![gpui::BoxShadow {
+                            color: palette.focus.opacity(0.12),
+                            offset: gpui::point(px(0.), px(1.)),
+                            blur_radius: px(6.),
+                            spread_radius: px(1.),
+                        }])
+                },
+            )
             .when(self.supports_attachments(), |composer| {
                 composer.drag_over::<gpui::ExternalPaths>(move |style, _, _, _| {
                     style.border_color(palette.info)

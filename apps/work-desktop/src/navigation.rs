@@ -761,6 +761,7 @@ impl Shell {
             .when(merged, |heading| {
                 heading.child(
                     self.text(section.label(self.preferences.locale), 12.0, palette.muted)
+                        .font_weight(FontWeight::SEMIBOLD)
                         .flex_1()
                         .pl(tree_inset(0)),
                 )
@@ -781,11 +782,10 @@ impl Shell {
                             12.0,
                             palette.muted,
                         ))
-                        .child(self.text(
-                            section.label(self.preferences.locale),
-                            12.0,
-                            palette.muted,
-                        ))
+                        .child(
+                            self.text(section.label(self.preferences.locale), 12.0, palette.muted)
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
                         .when(section == Section::Attention, |row| {
                             row.child(div().flex_1()).child(
                                 self.text(count.to_string(), 12.0, palette.text)
@@ -1961,8 +1961,8 @@ impl Shell {
             .bg(palette.bg)
             .border_1()
             .border_color(palette.line)
-            .rounded(px(10.0))
-            .shadow_lg()
+            .rounded(crate::theme::MENU_RADIUS)
+            .shadow_md()
             .occlude()
             .on_mouse_down_out(cx.listener(|shell, _, _, cx| {
                 if shell.navigation.clear_project_preview() {
@@ -2154,8 +2154,8 @@ impl Shell {
             .bg(palette.bg)
             .border_1()
             .border_color(palette.line)
-            .rounded(px(9.0))
-            .shadow_lg()
+            .rounded(crate::theme::MENU_RADIUS)
+            .shadow_md()
             .occlude()
             .on_mouse_down_out(cx.listener(|shell, _, window, cx| {
                 if shell.dismiss_project_menu(window) {

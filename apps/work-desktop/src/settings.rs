@@ -497,6 +497,11 @@ impl Preferences {
         self.font_size()
     }
 
+    /// Scale secondary labels with the message size, keeping tool output at full size.
+    pub(super) fn activity_label_size(&self) -> f32 {
+        (self.activity_size() - 3.).max(13.)
+    }
+
     pub(super) fn line_height(&self) -> f32 {
         let ratio = self
             .theme_definition()
@@ -2438,26 +2443,35 @@ impl Shell {
                         if !tab.visible() {
                             return div().into_any_element();
                         }
+                        let active = self.plugin_ui.settings.is_none() && section == tab;
                         self.setting_navigation_button(entry.id)
                             .track_focus(focus)
-                            .when(
-                                self.plugin_ui.settings.is_none() && section == tab,
-                                |button| button.bg(palette.hover),
-                            )
+                            .when(active, |button| {
+                                button
+                                    .relative()
+                                    .bg(palette.selected_bg)
+                                    .child(self.selection_mark())
+                            })
                             .child(icon(
                                 entry.glyph,
                                 16.0,
-                                if section == tab {
-                                    palette.text
+                                if active {
+                                    palette.selected_text
                                 } else {
                                     palette.muted
                                 },
                             ))
                             .child(
-                                self.text(tab.label(self.preferences.locale), 13.0, palette.text)
-                                    .when(section == tab, |label| {
-                                        label.font_weight(FontWeight::SEMIBOLD)
-                                    }),
+                                self.text(
+                                    tab.label(self.preferences.locale),
+                                    13.,
+                                    if active {
+                                        palette.selected_text
+                                    } else {
+                                        palette.text
+                                    },
+                                )
+                                .when(active, |label| label.font_weight(FontWeight::SEMIBOLD)),
                             )
                             .on_click(cx.listener(move |shell, _, window, cx| {
                                 shell.select_settings_destination(
@@ -2592,7 +2606,7 @@ impl Shell {
             .tab_index(0)
             .border_1()
             .border_color(gpui::transparent_black())
-            .focus(|button| button.border_color(palette.strong_line))
+            .focus(|button| button.border_color(palette.focus))
     }
 
     fn about_settings(&self) -> impl IntoElement {
@@ -3424,7 +3438,7 @@ impl Shell {
                     .flex_col()
                     .min_h_0()
                     .overflow_hidden()
-                    .rounded(px(16.0))
+                    .rounded(crate::theme::DIALOG_RADIUS)
                     .border_1()
                     .border_color(palette.line)
                     .bg(palette.bg)
@@ -3563,24 +3577,27 @@ impl Shell {
     fn language_setting(&self, cx: &mut Context<Self>) -> SettingsRow {
         self.settings_row(
             Field::Language,
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
+            self.setting_segments()
                 .children(
                     Locale::OPTIONS
                         .into_iter()
                         .enumerate()
                         .map(|(index, locale)| {
                             let selected = self.preferences.locale == locale;
-                            self.setting_choice(("settings-locale", index), locale.name(), selected)
-                                .on_click(cx.listener(move |shell, _, _, cx| {
+                            self.setting_segment(
+                                ("settings-locale", index),
+                                locale.name(),
+                                selected,
+                            )
+                            .on_click(cx.listener(
+                                move |shell, _, _, cx| {
                                     if shell.preferences.locale != locale {
                                         shell.preferences.locale = locale;
                                         shell.save_device_preferences();
                                         cx.notify();
                                     }
-                                }))
+                                },
+                            ))
                         }),
                 ),
         )
@@ -3776,10 +3793,7 @@ impl Shell {
             ),
             self.settings_row(
                 Field::ProjectGrouping,
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
+                self.setting_segments()
                     .children(super::navigation::Layout::ALL.map(|layout| {
                         self.setting_option(
                             layout.settings_id(),
@@ -3824,10 +3838,7 @@ impl Shell {
         if let Err(index) = choices.binary_search(&current) {
             choices.insert(index, current);
         }
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_1()
+        self.setting_segments()
             .children(choices.into_iter().map(|value| {
                 self.setting_option(
                     ("settings-text-attachment-threshold", value),
@@ -4550,10 +4561,7 @@ impl Shell {
             self.tr("分组摘要", "Grouped"),
             self.tr("全部展开", "Expanded"),
         ];
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_1()
+        self.setting_segments()
             .children(labels.into_iter().enumerate().map(|(i, label)| {
                 self.setting_option(("settings-tool-activity", i), label, active == i, 84.)
                     .debug_selector(move || format!("activity-display-{i}"))
@@ -4582,7 +4590,7 @@ impl Shell {
             self.settings_heading(self.tr("主题", "Theme"), false),
             self.settings_row(
                 Field::Color,
-                div().flex().flex_wrap().gap_1().children(
+                self.setting_segments().children(
                     [
                         (
                             "settings-system",
@@ -4695,8 +4703,8 @@ impl Shell {
             .map(|(id, title, first, second, width, active, apply)| {
                 self.settings_row(
                     title,
-                    div().flex().flex_wrap().gap_1().children(
-                        [(first, false), (second, true)].map(|(label, value)| {
+                    self.setting_segments()
+                        .children([(first, false), (second, true)].map(|(label, value)| {
                             self.setting_option(
                                 (id, usize::from(value)),
                                 label,
@@ -4709,8 +4717,7 @@ impl Shell {
                                     shell.save_preferences(window, cx);
                                 },
                             ))
-                        }),
-                    ),
+                        })),
                 )
             }),
         );
@@ -4735,12 +4742,12 @@ impl Shell {
         rows.push(
             self.settings_row(
                 Field::MessageWidth,
-                div().flex().flex_wrap().gap_1().children(
+                self.setting_segments().children(
                     MessageWidth::OPTIONS
                         .into_iter()
                         .enumerate()
                         .map(|(index, width)| {
-                            self.setting_choice(
+                            self.setting_segment(
                                 ("settings-message-width", index),
                                 width.label(self.preferences.locale),
                                 self.preferences.message_width == width,
@@ -5089,7 +5096,7 @@ impl Shell {
                 .min_h(px(64.0))
                 .py_3()
                 .border_t_1()
-                .border_color(self.palette.line)
+                .border_color(self.palette.divider)
                 .when(stacked, |row| row.flex_col().items_start())
                 .when(!stacked, |row| row.items_center().justify_between())
                 .child(
@@ -5161,6 +5168,45 @@ impl Shell {
             )
     }
 
+    // A shared track distinguishes mutually exclusive choices from actions.
+    fn setting_segments(&self) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .min_w_0()
+            .gap(px(2.))
+            .p(px(3.))
+            .rounded(px(9.))
+            .bg(self.palette.subtle)
+    }
+
+    fn setting_segment(
+        &self,
+        id: impl Into<ElementId>,
+        label: &str,
+        selected: bool,
+    ) -> gpui::Stateful<Div> {
+        let palette = self.palette;
+        self.setting_choice_frame(id)
+            .border_color(gpui::transparent_black())
+            .when(selected, |button| button.bg(palette.bg).shadow_sm())
+            .when(!selected, |button| {
+                button.hover(|style| style.bg(palette.hover))
+            })
+            .child(
+                self.text(
+                    label.to_owned(),
+                    13.,
+                    if selected {
+                        palette.focus
+                    } else {
+                        palette.muted
+                    },
+                )
+                .when(selected, |text| text.font_weight(FontWeight::SEMIBOLD)),
+            )
+    }
+
     fn setting_option(
         &self,
         id: impl Into<ElementId>,
@@ -5168,8 +5214,8 @@ impl Shell {
         selected: bool,
         width: f32,
     ) -> gpui::Stateful<Div> {
-        self.setting_choice(id, label, selected)
-            .when(!self.settings.compact, |button| button.w(px(width)))
+        self.setting_segment(id, label, selected)
+            .when(!self.settings.compact, |button| button.min_w(px(width)))
     }
 
     fn settings_action_height(&self) -> gpui::Pixels {
@@ -5188,22 +5234,14 @@ impl Shell {
         }
     }
 
-    pub(super) fn setting_choice(
-        &self,
-        id: impl Into<gpui::ElementId>,
-        label: &str,
-        selected: bool,
-    ) -> gpui::Stateful<Div> {
+    fn setting_choice_frame(&self, id: impl Into<ElementId>) -> gpui::Stateful<Div> {
         let palette = self.palette;
         let id = id.into();
         let target = self
             .settings
             .target
             .is_some_and(|field| field.first_control() == id);
-        self.button(id, "")
-            .when(!label.is_empty(), |button| {
-                button.child(self.text(label.to_owned(), 13.0, palette.text))
-            })
+        self.button_frame(id)
             .when(target, |button| {
                 button.track_focus(&self.settings.target_focus)
             })
@@ -5211,6 +5249,21 @@ impl Shell {
             .gap_1()
             .tab_index(0)
             .border_1()
+            .focus(|button| button.border_color(palette.focus))
+    }
+
+    pub(super) fn setting_choice(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        label: &str,
+        selected: bool,
+    ) -> gpui::Stateful<Div> {
+        let palette = self.palette;
+        self.setting_choice_frame(id)
+            .hover(|style| style.bg(palette.hover))
+            .when(!label.is_empty(), |button| {
+                button.child(self.text(label.to_owned(), 13.0, palette.text))
+            })
             .border_color(palette.line)
             .when(selected, |button| {
                 button
@@ -5218,7 +5271,6 @@ impl Shell {
                     .font_weight(FontWeight::SEMIBOLD)
                     .border_color(palette.muted)
             })
-            .focus(|button| button.border_color(palette.text))
     }
 }
 
@@ -5485,6 +5537,20 @@ mod tests {
                 }]
             ))
         ));
+    }
+
+    #[test]
+    fn activity_labels_scale_without_changing_output_text() {
+        let mut preferences = Preferences::default();
+        let regular = preferences.activity_label_size();
+        assert_eq!(regular, 13.);
+        preferences.large_text = true;
+        assert!(preferences.activity_label_size() > regular);
+        assert!(preferences.activity_label_size() < preferences.activity_size());
+        assert_eq!(preferences.activity_size(), preferences.font_size());
+        preferences.large_text = false;
+        preferences.compact = true;
+        assert_eq!(preferences.activity_label_size(), regular);
     }
 
     #[test]

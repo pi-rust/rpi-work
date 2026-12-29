@@ -262,11 +262,11 @@ impl Shell {
             .flex_col()
             .w(px(206.0))
             .p_1()
-            .rounded(px(9.0))
+            .rounded(crate::theme::MENU_RADIUS)
             .bg(palette.bg)
             .border_1()
             .border_color(palette.line)
-            .shadow_lg()
+            .shadow_md()
             .on_mouse_down_out(
                 cx.listener(move |shell, event: &gpui::MouseDownEvent, _, cx| {
                     if !anchor.contains(&event.position) && shell.close_sidebar_display() {

@@ -501,7 +501,7 @@ impl Shell {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let palette = self.palette;
-        let size = self.preferences.activity_size();
+        let size = self.preferences.activity_label_size();
         let open = self.transcript.reading.is_open(
             self.session,
             key,
@@ -701,7 +701,7 @@ impl Shell {
             .child(
                 self.text(
                     label.clone(),
-                    self.preferences.activity_size(),
+                    self.preferences.activity_label_size(),
                     palette.muted,
                 )
                 .debug_selector(|| format!("activity-label-{label}"))

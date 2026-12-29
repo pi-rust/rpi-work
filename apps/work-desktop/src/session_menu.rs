@@ -773,8 +773,8 @@ impl Shell {
                 .bg(palette.bg)
                 .border_1()
                 .border_color(palette.line)
-                .rounded(px(10.))
-                .shadow_lg()
+                .rounded(crate::theme::MENU_RADIUS)
+                .shadow_md()
                 .occlude()
         };
         let row = |(action, focus): &(Action, FocusHandle)| {

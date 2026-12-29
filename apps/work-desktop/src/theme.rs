@@ -2,7 +2,7 @@
 
 use std::sync::OnceLock;
 
-use gpui::{Hsla, rgb, rgba};
+use gpui::{Hsla, Pixels, px, rgb, rgba};
 use serde_json::Value;
 use work_viewmodel::theme::theme_contract::{self, MAX_CUSTOM_THEMES, Theme};
 
@@ -67,6 +67,17 @@ impl CustomThemes {
     }
 }
 
+// Desktop surface sizes do not change the hit areas or the column geometry.
+pub const MENU_RADIUS: Pixels = px(10.);
+pub const DIALOG_RADIUS: Pixels = px(14.);
+pub const EDITOR_RADIUS: Pixels = px(19.);
+const MIN_TEXT_CONTRAST: f64 = 4.5;
+
+fn contrast(a: Hsla, b: Hsla) -> f64 {
+    let hex = |color: Hsla| format!("#{:06x}", u32::from(color.to_rgb()) >> 8);
+    theme_contract::contrast(&hex(a), &hex(b))
+}
+
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub bg: Hsla,
@@ -74,6 +85,11 @@ pub struct Palette {
     pub titlebar: Hsla,
     pub subtle: Hsla,
     pub hover: Hsla,
+    pub selected_bg: Hsla,
+    pub selected_text: Hsla,
+    pub focus: Hsla,
+    pub tool_surface: Hsla,
+    pub divider: Hsla,
     pub strong_line: Hsla,
     pub text: Hsla,
     pub muted: Hsla,
@@ -112,16 +128,48 @@ impl Palette {
             }
         };
         let info = color("info", 0x285f90);
+        let bg = color("bg", 0xffffff);
+        let text = color("text", 0x202020);
+        let line = chrome("line", 0xe3e3e3, 0x373737);
+        let subtle = chrome("code", 0xf2f2f2, 0x2c2c2c);
+        // The monochrome preset already uses info for links and progress. Other
+        // themes retain their own accent. Resolve contrast once per palette.
+        let accent = if theme.id == "codex" {
+            info
+        } else {
+            color("accent", 0x202020)
+        };
+        let focus = if contrast(accent, bg) >= MIN_TEXT_CONTRAST {
+            accent
+        } else {
+            text
+        };
+        let tint = bg.blend(focus.opacity(if dark { 0.17 } else { 0.11 }));
+        let selected_bg = if contrast(text, tint) >= MIN_TEXT_CONTRAST {
+            tint
+        } else {
+            bg
+        };
+        let selected_text = if contrast(focus, selected_bg) >= MIN_TEXT_CONTRAST {
+            focus
+        } else {
+            text
+        };
         Self {
-            bg: color("bg", 0xffffff),
+            bg,
+            selected_bg,
+            selected_text,
+            focus,
+            tool_surface: bg.blend(subtle.opacity(0.65)),
+            divider: bg.blend(line.opacity(0.65)),
             side: chrome("side", 0xfafafa, 0x1b1b1b),
             titlebar: chrome("accent-bg", 0xf0f0f0, 0x191919),
-            subtle: chrome("code", 0xf2f2f2, 0x2c2c2c),
+            subtle,
             hover: color("selected-bg", 0xeaeaea),
             strong_line: color("line-strong", 0xd8d8d8),
-            text: color("text", 0x202020),
+            text,
             muted: color("muted", 0x6b6b6b),
-            line: chrome("line", 0xe3e3e3, 0x373737),
+            line,
             success: color("success", 0x2d694d),
             danger: color("danger", 0xa03c35),
             info,
@@ -204,6 +252,37 @@ mod tests {
             Some(rgba(0x17252f55).into()),
             "8-digit tokens keep their alpha"
         );
+    }
+
+    #[test]
+    fn selection_and_focus_keep_text_readable_in_both_modes() {
+        for theme in presets() {
+            for dark in [false, true] {
+                let palette = Palette::from_theme(theme, dark, false);
+                assert!(
+                    contrast(palette.selected_text, palette.selected_bg) >= MIN_TEXT_CONTRAST,
+                    "{} {dark}",
+                    theme.id
+                );
+                assert!(
+                    contrast(palette.focus, palette.bg) >= MIN_TEXT_CONTRAST,
+                    "{} {dark}",
+                    theme.id
+                );
+                assert_ne!(palette.selected_bg, palette.hover);
+                assert_ne!(palette.tool_surface, palette.bg);
+            }
+        }
+        let mut custom = preset("codex").unwrap().clone();
+        custom.id = "custom".into();
+        custom.light.accent = "#85412b".into();
+        assert_eq!(
+            Palette::from_theme(&custom, false, true).focus,
+            rgb(0x85412b).into()
+        );
+        custom.light.accent = "#ffffff".into();
+        let fallback = Palette::from_theme(&custom, false, false);
+        assert_eq!(fallback.focus, fallback.text);
     }
 
     #[test]

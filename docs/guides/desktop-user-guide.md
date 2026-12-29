@@ -45,6 +45,8 @@ The panel lists the selected agent’s models on the right and marks the current
 
 ## Projects and conversations
 
+A thin line marks the active conversation in the sidebar. If the conversation appears twice, the second entry highlights only its icon. The composer gains an outline when it has keyboard focus.
+
 The title shows the project and session, prefixed by the node for remote or multi-node work. Hover for the full path. Verify the target before editing, installing, committing, pushing or removing anything.
 
 - Use **+** beside Projects to add a folder or node. Use the project row's **+** for a conversation. The header's **…** controls grouping and sorting. Running conversations stay in **Recent** even when their project is expanded. Other conversations shown in the project tree are omitted from **Recent**. **Pinned** and **Needs Attention** keep their own groups.

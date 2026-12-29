@@ -274,8 +274,8 @@ impl Shell {
             .bg(palette.bg)
             .border_1()
             .border_color(palette.line)
-            .rounded(px(10.0))
-            .shadow_lg()
+            .rounded(crate::theme::MENU_RADIUS)
+            .shadow_md()
             .occlude()
             .on_mouse_down_out(cx.listener(|shell, _, window, cx| {
                 if shell.dismiss_navigation_icon_menu(window) {

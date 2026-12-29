@@ -553,6 +553,18 @@ impl Shell {
     const FORM_ACTION_HEIGHT: gpui::Pixels = px(32.);
     const COMPACT_ICON_SIZE: gpui::Pixels = px(28.);
 
+    // An inset mark leaves both the keyboard outline and the icon unobstructed.
+    fn selection_mark(&self) -> Div {
+        div()
+            .absolute()
+            .left(px(1.))
+            .top(px(6.))
+            .bottom(px(6.))
+            .w(px(2.))
+            .rounded_full()
+            .bg(self.palette.focus)
+    }
+
     fn button_frame(&self, id: impl Into<gpui::ElementId>) -> gpui::Stateful<Div> {
         div()
             .id(id)
@@ -609,7 +621,7 @@ impl Shell {
                     button.bg(palette.subtle).border_color(palette.strong_line)
                 }
             })
-            .focus(|button| button.border_color(palette.muted))
+            .focus(|button| button.border_color(palette.focus))
             .when(!enabled, |button| button.opacity(0.5).cursor_default())
             .text_size(px(12.0))
             .text_color(if primary { palette.bg } else { palette.text })
