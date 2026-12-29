@@ -1,5 +1,82 @@
 # WorkrPi 开发约定
 
+本文件适用于 `rpi-work` 仓库。路径和命令默认以仓库根目录为起点。跨仓库修改前，先读目标仓库的 `AGENTS.md`，核对当前项目实际使用的依赖版本和 Git revision。
+
+## 项目宪章
+
+只检查本次改动涉及的条款。**MUST** 表示必须，**MUST NOT** 表示禁止，**SHOULD** 表示优先遵循，偏离时说明理由。
+
+- **SIM-01 · SHOULD** 遵循 KISS、DRY、YAGNI。从用户操作追到实际调用方，用最小改动解决问题。复用已有接口、标准库和依赖，避免无关重构和为假设需求增加抽象。
+
+### 架构与可维护性
+
+- **ARC-01 · SHOULD** 评估长期维护成本和扩展代价。涉及共享协议时，说明后续扩展会影响哪些节点接口、客户端和旧版本兼容路径。
+- **ARC-02 · MUST** 保持模块高内聚、低耦合。把会话状态判断、权限规则和消息合并逻辑与界面渲染、网络传输、文件存储分开，明确各模块的输入、输出和错误语义。
+
+#### SOLID 与依赖方向
+
+以下五项原则均为 **MUST**。
+
+- **SRP-01** 单一职责。按变化原因划分模块。节点管理执行，客户端维护连接和投影，界面处理交互与布局。
+- **OCP-01** 开闭原则。先查现有扩展点。新增能力优先通过已有契约接入，保持命令名和调用语义稳定。
+- **LSP-01** 里氏替换。本机与远程实现遵循相同的前置条件、结果保证和错误语义。能力缺失时明确返回 `Unsupported` 或禁用对应入口，禁止伪造成功或隐式切换执行节点。
+- **ISP-01** 接口隔离。按调用方需要提供最小的类型化接口，禁止通过通用 JSON 命令分发器绕过能力、参数和权限校验。
+- **DIP-01** 依赖反转。客户端依赖节点契约，节点通过适配器访问 RPC、ACP 等后端。共享契约和核心逻辑不得反向依赖窗口框架或具体插件。
+
+### 安全设计
+
+- **SEC-01 · MUST** 按最小权限设计文件、网络、设备和系统访问。说明用途、调用方、授权范围与有效期。执行敏感操作前，由宿主或节点核验调用方身份和目标资源的操作权限。
+- **SEC-02 · MUST** 在信任边界校验项目配置、模型输出、插件归档、网页消息、RPC 和远端响应。按用途检查格式、大小、取值范围、路径归属和业务约束，拒绝非法输入。
+- **SEC-03 · MUST NOT** 禁止引入与需求无关的高风险系统能力。禁止绕过项目信任、权限检查、系统确认、Host/Origin 校验、证书绑定或文件读取边界。远端文件由对应节点校验和读取，失败后禁止改读客户端同名文件。
+- **SEC-04 · MUST** 安全机制失效、授权过期或无法确认权限时拒绝受保护操作。重连后重新核验身份和权限，不得沿用旧连接的授权结果。
+
+### 数据与隐私保护
+
+- **DAT-01 · MUST** 只处理完成任务所需的最少数据。收集或传输会话、附件、浏览器内容和诊断信息中的隐私数据前，须取得用户授权，并限于授权用途和范围。
+- **DAT-02 · MUST NOT** 禁止硬编码真实凭据。禁止在源码、日志、报错、截图和测试样本中泄露密钥、Cookie、登录票据、私有会话内容或用户附件。提交回归用例前先脱敏。
+- **DAT-03 · MUST** 使用现有安全机制保护存储和传输中的敏感数据。凭据使用系统凭据库，持久化远程消息缓存须加密并限制文件访问。跨设备传输敏感数据时使用受保护的加密通道。
+- **DAT-04 · MUST** 删除、覆盖或迁移会话、草稿、附件、授权记录和插件数据前，核对目标节点、项目及受影响范围。按风险采用确认、备份、原子写入或回滚措施，完成后回读验证结果，检查其他会话和设备的数据未受影响。
+
+### 依赖与供应链安全
+
+- **DEP-01 · MUST** 新增或升级依赖前评估必要性，核实来源、维护状态、安全性、许可证兼容性和最低工具链版本。按影响范围检查根目录和桌面端各自的 `Cargo.toml`、`Cargo.lock`，以及移动端的 `pubspec.yaml`、`pubspec.lock`。核对 Git 依赖锁定的 revision。
+- **DEP-02 · SHOULD** 优先使用来源可信、持续维护、兼容目标平台的依赖。评估新增依赖对安装包大小、平台构建和后续升级的影响。
+- **DEP-03 · MUST NOT** 禁止引入来源不明的脚本或二进制文件，禁止跳过更新清单签名、安装包摘要等既有校验。生产构建不得依赖相邻仓库、本机绝对路径、原型或测试程序。
+
+### 测试与质量
+
+- **QA-01 · MUST** 核心业务逻辑必须可测试。新行为补离线测试，修复缺陷补能复现问题的回归用例，覆盖正常、异常和关键边界。默认使用临时项目、隔离配置和本地模拟服务，避免依赖公网、真实模型或用户会话。
+- **QA-02 · MUST** 沿实际使用路径验证功能，确认结果符合预期后才能标记完成。涉及远程会话时，从客户端操作验证到节点执行、事件回传和界面更新。布局样例只能验证布局。
+- **QA-03 · MUST NOT** 禁止用跳过测试、放宽断言或降低验收标准掩盖缺陷。仍有严重安全问题时不得通过验收。
+- **QA-04 · MUST** 敏感功能须覆盖授权允许、越权拒绝、安全机制失效和撤权后的行为。涉及异步调用时，验证旧连接、旧插件实例和迟到回包无法继续使用已失效的权限。
+
+### 宪章检查（Constitution Check）
+
+- **GOV-01 · MUST** 行为或公共接口变化时，同步更新相关文档，沿用所在文档的语言。新增公共 API 补充文档注释，接口变更说明兼容性。用户操作变化时同步相关中英文指南，涉及桌面内置帮助时同时检查 `apps/work-desktop/agent-extension/src/desktop-docs*.md`。
+- **GOV-02 · MUST** 在已有方案或任务记录中列出相关原则编号和落实方式，拆分任务时沿用编号。验收时记录验证方法、结果、平台和未覆盖范围。违反强制条款时不得通过验收。无需另建检查表。
+
+## 模块职责与修改入口
+
+| 涉及的行为 | 首先检查 | 职责边界 |
+| --- | --- | --- |
+| 节点接口、能力和事件字段 | `crates/foundation/work-node-api` | `NodeApi`、请求响应类型和实时协议在此定义，`work-core::api` 负责重导出 |
+| 会话执行、资源、项目文件和 Git | `crates/node/work-node-runtime` | `LocalWorkspace` 持有权威状态，管理原生 RPC 与 ACP 会话 |
+| 启动、数据锁、关闭与回收 | `crates/host/work-node-host`、`crates/host/work-host` | 前者管理无界面节点生命周期，后者组合应用宿主和本机客户端 |
+| 网络认证、共享、HTTP 与 WebSocket | `crates/transport/work-http-runtime`、`crates/transport/work-node-service` | 网络入口复用已有节点，服务端生产代码不依赖 `work-client` |
+| 连接恢复、运行状态、展示规则 | `crates/client/work-client`、`crates/foundation/work-core`、`crates/client/work-viewmodel` | 分别处理连接与消息同步、事件规范化与投影、与窗口框架无关的展示逻辑 |
+| 用户交互与平台适配 | `apps/work-desktop`、`apps/work-mobile`、`apps/work-cli` | GPUI、Flutter 和 CLI 共用节点语义，各自处理平台交互 |
+| 插件归档、组件授权和隔离面板 | `crates/foundation/work-plugin-api`、`crates/components/work-component-api` | 分开校验归档声明、注册实例和实际授权 |
+
+详细边界见[项目结构](docs/guides/project-structure.zh-CN.md)和[开发规范](docs/guides/development-standards.zh-CN.md)。判断功能是否可用时，核对当前版本的实际入口、运行时能力和调用结果。`design/` 下的原型、历史设计与测试样例仅供参考。
+
+## 节点与会话一致性
+
+- **一个数据目录只由一个节点持有。** 桌面本机入口和网络服务共享同一个 `Arc<LocalWorkspace>`。Rust 客户端通过 `WorkspaceClient` 访问本机或远程节点。移动端只连接已有节点。显式远程连接失败时禁止抢占本机数据锁或启动替代节点。
+- **能力按当前会话确认。** 执行动作查 `SessionAccess`，配置动作查 `SessionConfiguration`。未同步、离线、重连或权限未知时禁用相应写操作。节点仍须验证授权、绑定和版本。资源的期望配置、实际加载、应用结果和设备显示偏好分别记录。
+- **异步结果须核对归属。** 按操作检查节点、项目、会话、授权代次、连接代次和请求版本。切换会话或同地址重连后，迟到的成功和错误都不能覆盖新状态。离开页面只取消相应观察，保留已受理任务及其回执。
+- **预览只读。** 缓存按节点、项目、会话和登录授权隔离，限制大小并在撤权后失效。本机先订阅再读快照，过滤已覆盖事件。远端按快照游标订阅并完成协议要求的就绪校验。区分消息分页游标 `afterId` 和事件游标 `afterSeq`，宿主变化或连续性无法确认时重新获取快照。
+- **区分受理与完成。** 只有确认受理后才能清除对应版本的草稿和附件。运行完成以结算事件或权威回读为准。超时或断线后查询原操作回执，禁止自动重发结果未知的写操作。详见[实时通道与远程操作](docs/architecture/realtime.md)。
+
 ## 桌面宿主与插件的职责边界
 
 - WorkrPi 宿主负责通用平台能力，包括插件 SDK、协议、UI 挂载点、工具注册与分发、权限校验、会话隔离和生命周期管理。
@@ -8,6 +85,8 @@
 - 区分宿主内置功能与插件贡献。保留已有通用接口、命令名和权限边界。新增权限须明确说明并由用户授权，旧授权不得自动扩大。切换会话、撤权、禁用或卸载时，使相关调用和过期回包失效。
 - 评审时检查独立性。未安装目标插件时，宿主应能独立构建和运行，其他插件与内置功能仍可用。涉及扩展协议或权限的变更，补充正常调用、越权拒绝及撤权后的回归验证，并注明对旧插件的兼容性影响。
 
+插件归档、依赖声明和授权流程见[插件规范](docs/guides/work-plugin-spec.zh-CN.md)。分别验证插件已安装、会话已加载、工具已注册、用户已授权这四种状态。隐藏界面不会撤销执行权限。
+
 ## 硬编码治理
 
 - 禁止把环境地址、端口、路径、凭据、业务阈值、超时、重试次数、分页大小和 UI 规则直接散落在业务代码中。
@@ -15,3 +94,26 @@
 - 协议字段名、序列化键、平台 API 标志位和安全校验上限可以使用字面量，但必须紧邻代码说明其来源和不可配置原因。测试数据可以保留字面量，不能让测试专用值进入生产路径。
 - 所有用户可见标题、按钮、提示、错误、状态和通知都必须进入现有本地化入口，例如 `tr`、`context.tr` 或集中式文案表。原生层与跨语言边界只传稳定错误码和状态值，不能通过匹配中文或英文文案来恢复语义。
 - 新增或调整默认值、文案键或错误码时，先搜索同类定义，复用唯一来源，并补充默认值、配置覆盖、语言切换和边界行为的测试。代码评审需要检查数字、字符串、URL、路径、正则表达式和用户可见文字的重复字面量。
+
+## 开发与验证
+
+先跑能复现问题的最小用例，再按影响范围扩展。根 Cargo workspace 不包含 GPUI 桌面应用。桌面与移动端分别使用自己的构建入口。完整环境要求见[本地开发入口](README.zh-CN.md)和[测试入口](tests/README.zh-CN.md)。
+
+| 改动范围 | 常用验证命令 |
+| --- | --- |
+| 文档、目录结构、依赖边界 | `node tools/review/check-structure.cjs` 和 `node tools/review/check-node-boundaries.cjs` |
+| 客户端与实时同步 | `cargo test --locked -p work-client --lib` 和 `cargo test --locked -p work-node-service --test realtime_client` |
+| 节点运行时 | `cargo test --locked -p work-node-runtime --lib` |
+| 桌面交互 | `cargo test --locked --manifest-path apps/work-desktop/Cargo.toml --features ui-tests --bin work-desktop`，可追加 `-- composer_commands::` 等测试过滤条件 |
+| 插件 SDK 与权限 | `node --test crates/foundation/work-plugin-api/sdk/*.test.mjs` 和 `cargo test --locked -p work-host --features background --test plugin_workers --test worker_sandbox` |
+| 移动端 | 在 `apps/work-mobile` 下运行 `flutter pub get --enforce-lockfile`、`flutter analyze --no-pub` 和 `flutter test --no-pub`。涉及原生网络库时按[移动端说明](apps/work-mobile/README.zh-CN.md)准备 SDK |
+
+- Rust 改动在对应 workspace 运行格式检查和严格 Clippy。根目录用 `cargo fmt --all -- --check` 和 `cargo clippy --workspace --all-targets --locked -- -D warnings`。桌面端在 `apps/work-desktop` 下运行 `cargo fmt -- --check` 和 `cargo clippy --locked --all-targets -- -D warnings`。全量 Rust 测试按测试入口先准备 `acp-fixture`。
+- `task desktop -- --sample` 用于布局检查。会话、权限和重连需用 `task desktop` 启动本机工作区，或用 `task desktop -- --connect <节点地址>` 连接远程测试节点验证。无头 WorkrPi 节点使用 `cargo run --locked -p work-cli --bin rpi-work -- serve`，`task node` 启动独立的上游 `rpi-http`。
+- 公共接口变化要通过实际调用方验证，覆盖旧节点缺少新字段或能力的情况。界面改动按目标平台检查布局、键盘焦点、输入法和错误反馈。测试截图和报告放在 `artifacts/`，编译与临时验证数据按[测试产物规则](docs/guides/testing-artifacts.zh-CN.md)处理。
+
+## 协作与交付
+
+- 修改前和提交前检查 `git status -sb`、工作区与暂存区差异。多人并行时保留其他任务的改动，同一文件按差异块核对。只提交本次任务相关内容，提交前运行 `git diff --check` 和 `git diff --cached --check`。
+- 本地提交、推送和发布按用户授权范围执行。仅要求合入本地 `main` 时不推送。发布前核对远端 `main`、已有标签和待发布提交，按[发布指南](docs/guides/ci-builds.zh-CN.md)及[版本脚本](scripts/ci/daily-release.py)同步桌面清单、锁文件、移动端版本和发布说明。
+- 手动发布时将 `main` 和对应的 `v<版本>` 标签一起推送，查询一次 [GitHub Actions 发布工作流](.github/workflows/build.yml)，核对标签和提交，报告版本、运行链接及当时状态。构建、Release 上传和 CDN 同步由流水线执行。用户要求跟踪或验收时再持续检查。

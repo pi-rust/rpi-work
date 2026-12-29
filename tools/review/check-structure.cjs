@@ -39,7 +39,7 @@ for (const file of files(path.join(root, 'apps/work-desktop/src')).filter(file =
 console.log(checkProductDocs());
 const guides = files(path.join(root, 'docs')).filter(file => file.endsWith('.md'));
 const usage = [
-  'README.md', 'agent.md', 'docs/README.md', 'tools/README.md', 'tests/README.md',
+  'README.md', 'docs/README.md', 'tools/README.md', 'tests/README.md',
   'tests/migrations/README.md', ...appDocs,
   ...guides.filter(file => path.dirname(file) === path.join(root, 'docs/guides'))
     .map(file => path.relative(root, file)),
@@ -60,7 +60,7 @@ for (const name of usage) {
   }
 }
 console.log(`PASS language switches: ${localized.size / 2} English and Chinese document pairs`);
-const documents = new Set([...guides, path.join(root, 'README.en.md')]);
+const documents = new Set([...guides, path.join(root, 'README.en.md'), path.join(root, 'AGENTS.md')]);
 for (const name of localized) documents.add(path.join(root, name));
 for (const file of documents) {
   const text = fs.readFileSync(file, 'utf8');
