@@ -2460,46 +2460,24 @@ impl Shell {
                             return div().into_any_element();
                         }
                         let active = self.plugin_ui.settings.is_none() && section == tab;
-                        self.setting_navigation_button(entry.id)
-                            .track_focus(focus)
-                            .when(active, |button| {
-                                button
-                                    .relative()
-                                    .bg(palette.selected_bg)
-                                    .child(self.selection_mark())
-                            })
-                            .child(icon(
-                                entry.glyph,
-                                16.0,
-                                if active {
-                                    palette.selected_text
-                                } else {
-                                    palette.muted
+                        self.setting_navigation_item(
+                            entry.id,
+                            Some(entry.glyph),
+                            tab.label(self.preferences.locale),
+                            active,
+                        )
+                        .track_focus(focus)
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            shell.select_settings_destination(
+                                Destination {
+                                    section: tab,
+                                    field: None,
                                 },
-                            ))
-                            .child(
-                                self.text(
-                                    tab.label(self.preferences.locale),
-                                    13.,
-                                    if active {
-                                        palette.selected_text
-                                    } else {
-                                        palette.text
-                                    },
-                                )
-                                .when(active, |label| label.font_weight(FontWeight::SEMIBOLD)),
-                            )
-                            .on_click(cx.listener(move |shell, _, window, cx| {
-                                shell.select_settings_destination(
-                                    Destination {
-                                        section: tab,
-                                        field: None,
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            }))
-                            .into_any_element()
+                                window,
+                                cx,
+                            );
+                        }))
+                        .into_any_element()
                     },
                 ));
             }
@@ -2534,7 +2512,7 @@ impl Shell {
                                 field.label(locale)
                             });
                         let path = destination.field.map(|_| destination.section.label(locale));
-                        self.setting_navigation_button(("settings-match", index))
+                        self.setting_navigation_button(("settings-match", index), false)
                             .min_h(px(if path.is_some() { 48.0 } else { 36.0 }))
                             .track_focus(focus)
                             .child(
@@ -2611,18 +2589,56 @@ impl Shell {
             .child(list.children(plugin_links))
     }
 
-    fn setting_navigation_button(&self, id: impl Into<ElementId>) -> gpui::Stateful<Div> {
+    pub(super) fn setting_navigation_item(
+        &self,
+        id: impl Into<ElementId>,
+        glyph: Option<&'static str>,
+        title: &str,
+        active: bool,
+    ) -> gpui::Stateful<Div> {
         let palette = self.palette;
-        self.button_frame(id)
-            .hover(move |style| style.bg(palette.subtle))
+        self.setting_navigation_button(id, active)
+            .when(active, |button| {
+                button.relative().child(self.selection_mark())
+            })
+            .when_some(glyph, |button, glyph| {
+                button.child(icon(
+                    glyph,
+                    16.,
+                    if active {
+                        palette.selected_text
+                    } else {
+                        palette.muted
+                    },
+                ))
+            })
+            .child(
+                self.text(
+                    title.to_owned(),
+                    13.,
+                    if active {
+                        palette.selected_text
+                    } else {
+                        palette.text
+                    },
+                )
+                .min_w_0()
+                .truncate()
+                .when(active, |label| label.font_weight(FontWeight::SEMIBOLD)),
+            )
+    }
+
+    fn setting_navigation_button(
+        &self,
+        id: impl Into<ElementId>,
+        active: bool,
+    ) -> gpui::Stateful<Div> {
+        self.selectable_button(id, active)
             .w_full()
             .h(px(if self.settings.compact { 44.0 } else { 32.0 }))
             .gap_2()
             .justify_start()
             .tab_index(0)
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .focus(|button| button.border_color(palette.focus))
     }
 
     fn about_settings(&self) -> impl IntoElement {
@@ -3454,11 +3470,7 @@ impl Shell {
                     .flex_col()
                     .min_h_0()
                     .overflow_hidden()
-                    .rounded(crate::theme::DIALOG_RADIUS)
-                    .border_1()
-                    .border_color(palette.line)
-                    .bg(palette.bg)
-                    .shadow_lg()
+                    .map(|panel| palette.dialog_surface(panel))
                     .child(
                         div()
                             .flex()
@@ -5302,16 +5314,17 @@ impl Shell {
     ) -> gpui::Stateful<Div> {
         let palette = self.palette;
         self.setting_choice_frame(id)
-            .hover(|style| style.bg(palette.hover))
+            .when(!selected, |button| {
+                button.hover(|style| style.bg(palette.hover))
+            })
             .when(!label.is_empty(), |button| {
                 button.child(self.text(label.to_owned(), 13.0, palette.text))
             })
             .border_color(palette.line)
             .when(selected, |button| {
                 button
-                    .bg(palette.hover)
+                    .bg(palette.selected_bg)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .border_color(palette.muted)
             })
     }
 }
@@ -5579,6 +5592,39 @@ mod tests {
                 }]
             ))
         ));
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn settings_links_share_the_same_selection_and_reserve_keyboard_focus(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+            let view = cx.new(|cx| {
+                Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    None,
+                    gpui::WindowAppearance::Light,
+                    cx,
+                )
+            });
+            let shell = view.read(cx);
+            for glyph in [Some("settings"), None] {
+                let mut selected = shell.setting_navigation_item("active", glyph, "A", true);
+                let mut idle = shell.setting_navigation_item("idle", glyph, "B", false);
+                assert_eq!(
+                    selected.style().background,
+                    Some(shell.palette.selected_bg.into())
+                );
+                assert!(idle.style().background.is_none());
+                for row in [&mut selected, &mut idle] {
+                    assert_eq!(row.style().border_widths.left, Some(px(1.).into()));
+                    assert_eq!(row.style().size.height, Some(px(32.).into()));
+                }
+            }
+        });
     }
 
     #[test]

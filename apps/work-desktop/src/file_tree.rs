@@ -732,18 +732,14 @@ impl Shell {
                         div()
                             .id(SharedString::from(format!("tree-menu:{}", entry.path)))
                             .child(div().flex().items_center().child(
-                                    self.button(id, "")
+                                    self.selectable_button(id, active == Some(entry_path.as_str()))
                                         .flex_1()
                                         .min_w_0()
                                         .pl(px(indent))
                                         .gap_1()
                                         .justify_start()
-                                        .when(active == Some(entry_path.as_str()), |row| {
-                                            row.bg(palette.subtle)
-                                        })
                                         .tab_index(0)
                                         .tab_stop(keyboard)
-                                        .focus(|row| row.bg(palette.hover))
                                         .child(
                                             div()
                                                 .flex()

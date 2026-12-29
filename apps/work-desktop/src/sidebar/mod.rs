@@ -237,10 +237,10 @@ impl Shell {
                             self.tr("收起侧栏", "Hide Sidebar"),
                         ),
                     )
-                    .children(
-                        self.session_filter_controls(cx)
-                            .map(|menu| gpui::deferred(menu).with_priority(1)),
-                    ),
+                    .children(self.session_filter_controls(cx).map(|menu| {
+                        gpui::deferred(self.motion.appear("session-filter-enter", menu))
+                            .with_priority(1)
+                    })),
             )
     }
 
@@ -471,7 +471,6 @@ impl Shell {
             self.button_frame((if nested { "project-session" } else { "session" }, index)),
             true,
         )
-        .focus(|button| button.border_color(palette.muted))
         .flex_1()
         .min_w_0()
         .h_full()

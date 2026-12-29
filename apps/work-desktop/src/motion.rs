@@ -119,7 +119,7 @@ pub(super) fn position(
     value
 }
 
-fn slide(
+pub(super) fn slide(
     id: &'static str,
     target: f32,
     duration: Duration,
@@ -259,6 +259,27 @@ impl RenderOnce for Disclosure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_actions_fade_continuously_on_quick_hover_changes() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut transition = Transition::settled(0., start);
+        let mut opacity = |visible: bool, now| {
+            transition.sample(f32::from(visible), Duration::from_millis(100), now)
+        };
+        assert_eq!(opacity(false, start), 0.0);
+        assert_eq!(opacity(true, start), 0.0);
+        let halfway = opacity(true, at(60));
+        assert!(halfway > 0.0 && halfway < 1.0);
+        assert_eq!(opacity(false, at(60)), halfway);
+        let fading = opacity(false, at(90));
+        assert!(fading > 0.0 && fading < halfway);
+        assert_eq!(opacity(true, at(90)), fading);
+        assert_eq!(opacity(true, at(240)), 1.0);
+        assert_eq!(opacity(false, at(300)), 1.0);
+        assert_eq!(opacity(false, at(400)), 0.0);
+    }
 
     #[test]
     fn rapid_reversal_is_continuous_and_disabling_is_immediate() {

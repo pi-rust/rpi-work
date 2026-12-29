@@ -788,11 +788,7 @@ impl Shell {
                 .overflow_y_scroll()
                 .track_scroll(scroll)
                 .p_1()
-                .bg(palette.bg)
-                .border_1()
-                .border_color(palette.line)
-                .rounded(crate::theme::MENU_RADIUS)
-                .shadow_md()
+                .map(|panel| palette.menu_surface(panel))
                 .occlude()
         };
         let row = |(action, focus): &(Action, FocusHandle)| {

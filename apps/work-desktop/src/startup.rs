@@ -1032,11 +1032,7 @@ impl Shell {
             .flex_col()
             .gap_3()
             .p(px(22.0))
-            .bg(palette.bg)
-            .border_1()
-            .border_color(palette.strong_line)
-            .rounded(px(13.0))
-            .shadow_lg()
+            .map(|panel| palette.dialog_surface(panel))
             .capture_key_down(
                 cx.listener(|shell, event: &gpui::KeyDownEvent, window, cx| {
                     let key = event.keystroke.key.as_str();

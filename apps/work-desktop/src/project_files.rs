@@ -1123,43 +1123,47 @@ impl Shell {
                             })
                             .when(selected, |tab| tab.bg(palette.selected_bg))
                             .child(
-                                self.button(SharedString::from(format!("open-source:{path}")), "")
-                                    .h(px(28.0))
-                                    .px_2()
-                                    .gap(px(5.0))
-                                    .justify_start()
-                                    .max_w(px(176.0))
-                                    .child(
-                                        self.text(
-                                            if dirty {
-                                                format!("● {name}")
-                                            } else {
-                                                name.to_owned()
-                                            },
-                                            12.0,
-                                            if selected {
-                                                palette.text
-                                            } else {
-                                                palette.muted
-                                            },
-                                        )
-                                        .min_w_0()
-                                        .truncate(),
+                                self.selectable_button(
+                                    SharedString::from(format!("open-source:{path}")),
+                                    selected,
+                                )
+                                .h(px(28.0))
+                                .px_2()
+                                .gap(px(5.0))
+                                .justify_start()
+                                .max_w(px(176.0))
+                                .child(
+                                    self.text(
+                                        if dirty {
+                                            format!("● {name}")
+                                        } else {
+                                            name.to_owned()
+                                        },
+                                        12.0,
+                                        if selected {
+                                            palette.text
+                                        } else {
+                                            palette.muted
+                                        },
                                     )
-                                    .when_some(parent, |button, parent| {
-                                        button.child(
-                                            self.text(parent.to_owned(), 11.0, palette.muted)
-                                                .min_w_0()
-                                                .max_w(px(90.0))
-                                                .truncate(),
-                                        )
-                                    })
-                                    .tab_index(0)
-                                    .tab_stop(keyboard)
-                                    .focus(|button| button.bg(palette.hover))
-                                    .on_click(cx.listener(move |shell, _, window, cx| {
+                                    .min_w_0()
+                                    .truncate(),
+                                )
+                                .when_some(parent, |button, parent| {
+                                    button.child(
+                                        self.text(parent.to_owned(), 11.0, palette.muted)
+                                            .min_w_0()
+                                            .max_w(px(90.0))
+                                            .truncate(),
+                                    )
+                                })
+                                .tab_index(0)
+                                .tab_stop(keyboard)
+                                .on_click(cx.listener(
+                                    move |shell, _, window, cx| {
                                         shell.open_source(&open, window, cx);
-                                    })),
+                                    },
+                                )),
                             )
                             .child(
                                 self.button(SharedString::from(format!("close-source:{path}")), "")

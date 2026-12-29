@@ -649,7 +649,6 @@ impl Shell {
                 Some(value) => format!("{title} · {value}"),
                 None => title,
             };
-            let palette_line = palette.line;
             let compact = slot.is_panel()
                 || matches!(
                     slot,
@@ -765,8 +764,10 @@ impl Shell {
                         .debug_selector(|| format!("plugin-{area}/{icon_path}/{label}"))
                         .size(px(size))
                         .px_0()
-                        .hover(move |button| button.bg(palette.hover))
-                        .when(active, |button| button.bg(palette.hover))
+                        .when(!active, |button| {
+                            button.hover(move |button| button.bg(palette.hover))
+                        })
+                        .when(active, |button| button.bg(palette.selected_bg))
                         .child(super::super::icon(icon_path, 16.0, palette.muted));
                     self.navigation_tooltip(
                         self.navigation_control(button, self.plugin_keyboard_enabled(slot)),
@@ -780,7 +781,9 @@ impl Shell {
                         .min_w_0()
                         .tab_index(0)
                         .tab_stop(self.plugin_keyboard_enabled(slot))
-                        .focus(move |button| button.border_color(palette_line))
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .focus(move |button| button.border_color(palette.focus))
                         .when(slot == UiSlot::InspectorTabs, |button| {
                             self.navigation_tooltip(
                                 button.hover(move |button| button.bg(palette.subtle)),
@@ -819,7 +822,7 @@ impl Shell {
                             .items_center()
                             .gap_0()
                             .rounded(px(6.))
-                            .when(selected, |tab| tab.bg(palette.hover))
+                            .when(selected, |tab| tab.bg(palette.selected_bg))
                     })
                     .when(!compact, |card| {
                         card.w_full()
@@ -1367,13 +1370,9 @@ impl Shell {
                             .max_h(px(300.))
                             .overflow_y_scroll()
                             .p_1()
-                            .rounded(px(10.))
                     })
-                    .when(!inspector, |menu| menu.w(px(180.)).p_2().rounded_md())
-                    .bg(self.palette.bg)
-                    .shadow_lg()
-                    .border_1()
-                    .border_color(self.palette.line)
+                    .when(!inspector, |menu| menu.w(px(180.)).p_2())
+                    .map(|panel| self.palette.menu_surface(panel))
                     .occlude()
                     .when(inspector && self.plugin_ui.inspector.is_some(), |menu| {
                         menu.child(
@@ -1460,7 +1459,7 @@ impl Shell {
                     .on_children_prepainted(move |children, _, _| {
                         trigger_bounds.set(children.first().copied())
                     })
-                    .child(gpui::deferred(popup).with_priority(3))
+                    .child(gpui::deferred(self.motion.appear(menu_id, popup)).with_priority(3))
             })
             .into_any_element()
     }
@@ -2179,19 +2178,12 @@ impl Shell {
                 let selected = self.plugin_ui.settings.as_ref().is_some_and(|active| {
                     active.key == surface.key && active.binding == surface.binding
                 });
-                let palette = self.palette;
                 let id = SharedString::from(format!(
                     "plugin-settings/{}/{}",
                     surface.key.plugin, surface.key.contribution
                 ));
-                self.button_frame(id)
-                    .justify_start()
-                    .tab_index(0)
+                self.setting_navigation_item(id, None, title, selected)
                     .when_some(focus.get(index), |button, focus| button.track_focus(focus))
-                    .hover(move |button| button.bg(palette.hover))
-                    .focus(move |button| button.bg(palette.hover))
-                    .when(selected, |button| button.bg(palette.hover))
-                    .child(self.text(title.to_owned(), 13.0, palette.text))
                     .on_click(cx.listener(move |shell, _, window, cx| {
                         if shell
                             .plugin_surface(&surface, UiSlot::SettingsSections)

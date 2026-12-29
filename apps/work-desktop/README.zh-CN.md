@@ -135,7 +135,7 @@ cargo run --locked --manifest-path apps/work-desktop/Cargo.toml
 
 在「设置 → 外观 → 消息区域宽度」或对话顶栏的「消息区域宽度」菜单，可选择窄（560 px）、标准（720 px）、宽（960 px）或铺满。普通对话视图的消息和输入框会随窗口空间调整。全屏查看时消息铺满，输入框仍使用所选宽度。也可以在设置 JSON 中将 `messageWidth` 设为 `narrow`、`standard`、`wide` 或 `full`。
 
-在「设置 → 外观 → 主题方案」可以导入或导出 `rpi-work-theme` JSON。导入后立即应用并保存，导出包含当前主题的浅色和深色配色、明暗模式及密度。可从 [Codex 阅读示例](../../examples/themes/codex-reading.json) 开始，给自己的主题设置唯一的 `theme.id`。桌面端支持 v1 和 v2 主题，v2 的对话字号、代码块字号和消息行高也会应用。其余视觉规格随主题保存和导出。
+在「设置 → 外观 → 主题方案」可以导入或导出 `rpi-work-theme` JSON。导入后立即应用并保存，导出包含当前主题的浅色和深色配色、明暗模式及密度。可从 [Codex 阅读示例](../../examples/themes/codex-reading.json) 开始，给自己的主题设置唯一的 `theme.id`。桌面端支持 v1 和 v2 主题，v2 的对话字号、代码块字号、消息行高和动效时长也会应用。其余视觉规格随主题保存和导出。
 
 在「设置 → 外观 → 对话头像」可分别开关用户头像和 RPI 回复头像，两个开关默认关闭，开启后均默认显示 RPI Logo。RPI 回复头像和名称显示在回复正文上方。可选择本机的 PNG、JPEG、GIF 或 WebP，也可恢复为 RPI Logo。自定义图片会裁成 128 × 128 像素并保存到 `settings.json`，原文件移动后仍可显示。可在设置文件中编辑 `avatars.user.visible` 和 `avatars.assistant.visible`，将对应的 `png` 设为 `null` 即可恢复默认图片。
 

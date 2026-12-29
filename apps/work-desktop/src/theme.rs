@@ -68,8 +68,8 @@ impl CustomThemes {
 }
 
 // Desktop surface sizes do not change the hit areas or the column geometry.
-pub const MENU_RADIUS: Pixels = px(10.);
-pub const DIALOG_RADIUS: Pixels = px(14.);
+const MENU_RADIUS: Pixels = px(10.);
+const DIALOG_RADIUS: Pixels = px(14.);
 pub const EDITOR_RADIUS: Pixels = px(19.);
 const MIN_TEXT_CONTRAST: f64 = 4.5;
 
@@ -112,6 +112,19 @@ pub struct Palette {
 }
 
 impl Palette {
+    // Keep input handling, anchoring and scroll/focus scopes at the call site.
+    fn surface<E: gpui::Styled>(&self, panel: E) -> E {
+        panel.bg(self.bg).border_1().border_color(self.line)
+    }
+
+    pub(crate) fn menu_surface<E: gpui::Styled>(&self, panel: E) -> E {
+        self.surface(panel).rounded(MENU_RADIUS).shadow_md()
+    }
+
+    pub(crate) fn dialog_surface<E: gpui::Styled>(&self, panel: E) -> E {
+        self.surface(panel).rounded(DIALOG_RADIUS).shadow_lg()
+    }
+
     pub fn from_theme(theme: &Theme, dark: bool, compact: bool) -> Self {
         let tokens = theme_contract::build_tokens(theme, dark, compact);
         let color = |key: &str, fallback: u32| {
@@ -246,6 +259,34 @@ mod tests {
             Some(rgba(0x17252f55).into()),
             "8-digit tokens keep their alpha"
         );
+    }
+
+    #[test]
+    fn floating_surfaces_share_the_theme_but_keep_distinct_radii_and_shadows() {
+        use gpui::{Styled, div};
+        for theme in presets() {
+            for dark in [false, true] {
+                let palette = Palette::from_theme(theme, dark, false);
+                let mut menu = palette.menu_surface(div());
+                let mut dialog = palette.dialog_surface(div());
+                for (panel, radius) in [(&mut menu, 10.), (&mut dialog, 14.)] {
+                    let style = panel.style();
+                    assert_eq!(style.background, Some(palette.bg.into()));
+                    assert_eq!(style.border_color, Some(palette.line));
+                    assert_eq!(style.border_widths.top, Some(px(1.).into()));
+                    assert_eq!(style.corner_radii.top_left, Some(px(radius).into()));
+                    assert_eq!(style.corner_radii.bottom_right, Some(px(radius).into()));
+                }
+                assert_eq!(
+                    menu.style().box_shadow,
+                    div().shadow_md().style().box_shadow
+                );
+                assert_eq!(
+                    dialog.style().box_shadow,
+                    div().shadow_lg().style().box_shadow
+                );
+            }
+        }
     }
 
     #[test]

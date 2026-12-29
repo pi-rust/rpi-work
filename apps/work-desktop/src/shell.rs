@@ -582,6 +582,23 @@ impl Shell {
             .cursor_pointer()
     }
 
+    // Persistent selection stays visible while the pointer or keyboard moves.
+    fn selectable_button(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        selected: bool,
+    ) -> gpui::Stateful<Div> {
+        let palette = self.palette;
+        self.button_frame(id)
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .when(selected, |button| button.bg(palette.selected_bg))
+            .when(!selected, |button| {
+                button.hover(|style| style.bg(palette.hover))
+            })
+            .focus(|style| style.border_color(palette.focus))
+    }
+
     fn button(&self, id: impl Into<gpui::ElementId>, label: &str) -> gpui::Stateful<Div> {
         let palette = self.palette;
         self.button_frame(id)

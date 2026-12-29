@@ -3293,7 +3293,7 @@ impl Shell {
                 }
                 card.child(rows.with_animation(
                     "nearby-results-appear",
-                    Animation::new(Duration::from_millis(180)),
+                    Animation::new(self.motion.normal),
                     |rows, progress| rows.opacity(0.65 + 0.35 * progress),
                 ))
             })

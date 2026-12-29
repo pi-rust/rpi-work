@@ -869,11 +869,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .p(px(15.0))
-                    .rounded(px(14.0))
-                    .bg(palette.bg)
-                    .border_1()
-                    .border_color(palette.line)
-                    .shadow_lg()
+                    .map(|panel| palette.dialog_surface(panel))
                     .child(
                         div()
                             .flex()

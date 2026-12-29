@@ -1117,11 +1117,7 @@ impl Shell {
             .when(!confirming_delete, |dialog| dialog.overflow_y_scroll())
             .when(confirming_delete, |dialog| dialog.overflow_hidden())
             .p_4()
-            .bg(palette.bg)
-            .border_1()
-            .border_color(palette.line)
-            .rounded(crate::theme::DIALOG_RADIUS)
-            .shadow_lg()
+            .map(|panel| palette.dialog_surface(panel))
             .when(!panel.editing() && !confirming_delete, |dialog| {
                 dialog.track_focus(&self.composer.inputs.focus)
             })

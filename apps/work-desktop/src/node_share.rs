@@ -955,11 +955,7 @@ impl Shell {
             .flex_col()
             .gap_3()
             .p(px(20.0))
-            .rounded(px(16.0))
-            .border_1()
-            .border_color(palette.line)
-            .bg(palette.bg)
-            .shadow_lg()
+            .map(|panel| palette.dialog_surface(panel))
             .child(
                 self.text(title, 17.0, palette.text)
                     .font_weight(FontWeight::SEMIBOLD)
