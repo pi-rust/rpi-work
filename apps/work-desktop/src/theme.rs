@@ -132,13 +132,7 @@ impl Palette {
         let text = color("text", 0x202020);
         let line = chrome("line", 0xe3e3e3, 0x373737);
         let subtle = chrome("code", 0xf2f2f2, 0x2c2c2c);
-        // The monochrome preset already uses info for links and progress. Other
-        // themes retain their own accent. Resolve contrast once per palette.
-        let accent = if theme.id == "codex" {
-            info
-        } else {
-            color("accent", 0x202020)
-        };
+        let accent = color("accent", 0x202020);
         let focus = if contrast(accent, bg) >= MIN_TEXT_CONTRAST {
             accent
         } else {
@@ -177,7 +171,7 @@ impl Palette {
             warning_bg: color("warning-bg", 0xfcf4df),
             diff_add_bg: chrome("diff-add-bg", 0xedf8ef, 0x263c2d),
             diff_remove_bg: chrome("diff-del-bg", 0xfff0f0, 0x412c2c),
-            keyword: color("accent", 0x202020),
+            keyword: accent,
             markdown_keyword: if preset(&theme.id).is_some() {
                 rgb(if dark { 0xc7b2f5 } else { 0x684a9e }).into()
             } else {
@@ -283,6 +277,19 @@ mod tests {
         custom.light.accent = "#ffffff".into();
         let fallback = Palette::from_theme(&custom, false, false);
         assert_eq!(fallback.focus, fallback.text);
+    }
+
+    #[test]
+    fn codex_selection_and_focus_stay_monochrome() {
+        let theme = preset("codex").unwrap();
+        for (dark, colors) in [(false, &theme.light), (true, &theme.dark)] {
+            let palette = Palette::from_theme(theme, dark, false);
+            assert_eq!(Some(palette.focus), parse_hex(&colors.accent));
+            assert_ne!(palette.focus, palette.info);
+            for color in [palette.focus, palette.selected_bg, palette.selected_text] {
+                assert_eq!(color.s, 0.0);
+            }
+        }
     }
 
     #[test]
