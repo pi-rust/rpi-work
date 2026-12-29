@@ -172,6 +172,7 @@ Install with `rpi-work install ./review-workbench-ui.tar` or import in the deskt
 | `browser.menu` | Browser menu | `openPanel` targeting an owned panel |
 | `inspector.menu` | Right pane menu with pinning |
 | `composer.actions`, `composer.controls`, `composer.footer.items` | Toolbar actions, panel or draft controls and footer. Metrics require session scope. |
+| `composer.commands` | Use `title` for the slash command and `text` for its description. Supports `icon`, `scope`, `order`, `when` and the actions `openPanel`, `openSettings` and `runCommand`. |
 | `composer.completions` | Set `title` to the token and `text` to an optional description. Supports `scope`, `order` and `when`. |
 | `settings.menu.items`, `settings.sections` | Navigation and searchable toggle/choice settings |
 | `session.row.menu`, `session.title.view` | Selected session row or View menu with optional session |
@@ -253,6 +254,21 @@ Map action IDs to capabilities under `actions` for all tabs in the bundle. Devic
 - Node actions like `node.sharing.read` require an enabled, authorized component with digest-aware invocation. Existing node auth and local restrictions apply.
 
 The [desktop plugin SDK and host API guide](../../crates/foundation/work-plugin-api/sdk/README.md) documents the individual grants, arguments and limits for files, Git, background tests, HTTPS, model requests, tool state and notices.
+
+#### Executable slash commands
+
+Declare commands in `plugin.json` under `contributions`. Use up to 24 bytes of lowercase ASCII letters, digits and hyphens, starting with a letter. Separate subcommands by single spaces using the completion token syntax. One plugin may declare several subcommands under a root. Built-ins, native session commands and prompt templates take priority. Two plugins cannot register the same root.
+
+```json
+[
+  {"type":"ui","slot":"composer.commands","scope":"project","id":"open","title":"/stats","action":{"type":"openPanel","target":"tools"}},
+  {"type":"ui","slot":"composer.commands","scope":"project","id":"count","title":"/stats count","action":{"type":"runCommand","target":"tools"}}
+]
+```
+
+`openPanel` and `openSettings` navigate to an in-scope target owned by the same plugin. `runCommand` opens a fresh interactive `inspector.tabs` panel. Declare `"take":{"capability":"desktop.takeSlashCommand"}` in the `actions` of `panels/component.json`. This requires a separate user grant at installation. Existing grants do not include it. After the panel is ready, `await work.call('take', {})` returns `{command:"/stats count",args:"hello"}` once, or `null` if no command is pending. Arguments are limited to one line of up to 4096 UTF-8 bytes. A session switch, unmount, revocation or registration change invalidates a pending command.
+
+Show results in the panel. Notifications, files, networking and session operations retain their separate grant requirements. Commands do not send input to a model automatically. Dynamic suggestions from `desktop.setComposerCompletions` cannot grant execution rights. See the [text statistics example](../../examples/work-plugin-commands/plugin.json). Older hosts do not recognize this slot. Set `engines.work` to require a host release with this feature when publishing.
 
 #### Composer completions
 

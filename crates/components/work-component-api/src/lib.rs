@@ -94,12 +94,16 @@ pub const SESSION_OPERATIONS: &[&str] = &[
     "desktop.events.unsubscribe",
 ];
 
+/// One explicit desktop command delivered to its own inspector, never the raw draft.
+pub const TAKE_SLASH_COMMAND: &str = "desktop.takeSlashCommand";
+
 /// Stable inspector actions that do not require a dedicated operation dispatcher.
 pub const INSPECTOR_OPERATIONS: &[&str] = &[
     "desktop.insertDraft",
     "desktop.notify",
     "desktop.observeTools",
     "desktop.setComposerCompletions",
+    TAKE_SLASH_COMMAND,
     "desktop.usageNodes",
     "desktop.queryUsage",
     "desktop.queryUsageEntries",

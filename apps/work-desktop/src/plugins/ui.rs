@@ -1,7 +1,9 @@
 //! GPUI outlets and host actions for registered desktop plugins.
 mod cards;
 mod interactive;
+mod slash;
 mod workspace;
+pub(in crate::shell) use slash::SlashCommand;
 pub(in crate::shell) use workspace::PluginCommand;
 mod project_entries;
 use std::{
@@ -249,6 +251,7 @@ struct BrowserTarget {
 }
 
 struct InspectorDocument {
+    slash: Option<slash::Invocation>,
     slot: UiSlot,
     surface: Surface,
     revision: u64,
@@ -1681,7 +1684,7 @@ impl Shell {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                 }
             }
-            None => {}
+            Some(UiAction::RunCommand { .. }) | None => {}
         }
         cx.notify();
     }
@@ -2040,6 +2043,7 @@ impl Shell {
             });
         });
         *self.plugin_ui.document_mut(slot) = Some(InspectorDocument {
+            slash: None,
             slot,
             surface,
             revision,

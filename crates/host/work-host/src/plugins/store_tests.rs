@@ -711,3 +711,42 @@ fn only_successive_same_source_upgrades_offer_previous_project_data() {
         }
     }
 }
+
+#[test]
+fn slash_commands_share_the_template_namespace_and_require_their_own_grant() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let mut plugin = manifest(2, ID, "1.0.0");
+    let commands = |name: &str| {
+        serde_json::from_value(json!([
+        {"type":"ui","id":"view","title":"View","slot":"sidebar.tabs"},
+        {"type":"ui","id":"open","slot":"composer.commands","title":name,"action":{"type":"openPanel","target":"view"}}
+    ])).unwrap()
+    };
+    for reserved in ["/status", "/skills list", "/btw"] {
+        plugin.contributions = commands(reserved);
+        assert!(install_manifest(dir, &plugin, FIRST_HASH, None, None).is_err());
+    }
+    plugin.contributions = commands("/tasks list");
+    plugin.validate(HOST).unwrap();
+    install_manifest(dir, &plugin, FIRST_HASH, None, None)
+        .unwrap()
+        .commit()
+        .unwrap();
+    let mut other = manifest(2, "second", "1.0.0");
+    other.contributions = commands("/tasks add");
+    assert!(install_manifest(dir, &other, SECOND_HASH, None, None).is_err());
+    other.contributions = serde_json::from_value(json!([
+        {"type":"promptTemplate","id":"tpl","command":"tasks","label":"Test","text":"Test"}
+    ]))
+    .unwrap();
+    assert!(install_manifest(dir, &other, SECOND_HASH, None, None).is_err());
+    check_panel_grant(
+        work_plugin_api::TAKE_SLASH_COMMAND,
+        &["desktop.setComposerCompletions", "desktop.observeInput"],
+    );
+    check_panel_grant(
+        "desktop.setComposerCompletions",
+        &[work_plugin_api::TAKE_SLASH_COMMAND],
+    );
+}

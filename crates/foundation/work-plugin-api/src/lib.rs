@@ -22,6 +22,7 @@ pub use ui::{
 };
 pub use work_component_api::{
     BROWSER_OPERATIONS, PROJECT_OPERATIONS, ProjectCapability, ProjectQuery, SESSION_OPERATIONS,
+    TAKE_SLASH_COMMAND,
 };
 pub use work_node_api::api::NativeKind;
 

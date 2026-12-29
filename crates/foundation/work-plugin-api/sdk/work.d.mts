@@ -116,7 +116,10 @@ export type UsageKey = {sessionId:string,entryId:string};
 export type UsageRow = UsageMetrics & {sessionId:string,provider?:string,model?:string};
 export type TraceCursor = {beforeId:string,leafId:string};
 export type LangfuseCursor = {token:string,beforeMs:number};
+/** Only the selected command and the explicitly submitted single-line arguments. */
+export type SlashInvocation = {command:string, args:string};
 export type ProjectOperations = {
+  'desktop.takeSlashCommand': [NoArgs,SlashInvocation|null];
   'desktop.insertDraft': [{text:string},{inserted:true}];
   'desktop.setComposerCompletions': [{items:{token:string,description?:string}[]},{count:number}];
   'desktop.setProjectEntries': [{items:{id:string,title:string}[]},{count:number}];

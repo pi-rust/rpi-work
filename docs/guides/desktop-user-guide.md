@@ -124,7 +124,9 @@ Resource cards show catalog tags. WorkrPi, Desktop or Universal indicates deskto
 
 For plugins, open **Discover → Plugins** or **Installed → Plugins → Import plugin TAR**. Refresh the list if needed. Review bundled resources, dependencies and panel permissions before confirming. Track installation in the preview or catalog. Open the panel from its plugin entry and revoke panel permissions in plugin details.
 
-In **Settings → Integrations → Plugin Management**, select a plugin’s settings page to configure it. Expand **Entry settings** to show, hide or reorder individual entries. Turning off **Show plugin** hides its interface on this device and preserves its settings, entry preferences and slash commands. **Go to uninstall** opens **Resource Catalog → Installed → Plugins** with the plugin ID filled in. Check the name, then click **Uninstall** and confirm.
+Type `/` at the start of a draft to see plugin commands. Tab completes, Enter or a click runs the selected command. For plugins without custom commands, open the panel with `/plugin-id`, or `/plugin-id panel-id` for multiple panels. Check the plugin name before adding arguments. Templates and plain completions only fill the draft.
+
+In **Settings → Integrations → Plugin Management**, select a plugin’s settings page to configure it. Expand **Entry settings** to show, hide or reorder individual entries. Turning off **Show plugin** hides its interface on this device and preserves its settings, entry preferences and prompt templates. **Go to uninstall** opens **Resource Catalog → Installed → Plugins** with the plugin ID filled in. Check the name, then click **Uninstall** and confirm.
 
 ## Connect a computer or phone
 

@@ -412,6 +412,7 @@ if (models.length) {
 | `workspace.editor.tabs` | 文件检查器的编辑器页签。「文件」返回源文件视图 |
 | `workspace.bottom.panels` | 工作区下方的可收起面板 |
 | `command.palette` | 注册带 `action` 的可搜索命令，按项目和会话作用域筛选 |
+| `composer.commands` | 注册打开面板、打开设置或执行回调的 `/` 命令。`runCommand` 需要独立授权 `desktop.takeSlashCommand`，面板就绪后用 `work.call` 一次读取命令和参数。参见[命令示例](../../../../examples/work-plugin-commands/plugin.json)。 |
 | `command.shortcuts` | `title` 使用 `mod-shift-j` 等格式，`text` 用于搜索结果标题。`mod` 在 macOS 为 Cmd，其他平台为 Ctrl。内置命令优先，重复快捷键不触发。输入法组合期间或持续按住时不触发 |
 | `context.menu` | 消息上下文菜单，使用 `scope:session`，可用 `copyMessage` 复制选中消息 |
 | `conversation.message.renderer` | 仅会话，按可选的 `tool` 值 `user` 或 `assistant` 匹配正文 |
