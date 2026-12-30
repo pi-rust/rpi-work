@@ -55,6 +55,8 @@ pub(super) struct Page {
     development_status: Option<Result<(), String>>,
     pending: Option<Task<()>>,
     download: Option<PluginDownload>,
+    download_result: Option<(InstallFeedback, String)>,
+    pub(super) unread: bool,
     preview: Option<Arc<Preview>>,
     list_offset: Point<Pixels>,
     details_open: bool,
@@ -109,6 +111,21 @@ impl Page {
             .iter()
             .rev()
             .find(|job| job.preview.archive.sha256() == sha256)
+    }
+
+    fn active_release(&self, id: &str, version: &str) -> Option<&Installation> {
+        self.installations.iter().find(|job| {
+            let manifest = job.preview.archive.manifest();
+            job.task.is_some()
+                && manifest.version == version
+                && canonical_plugin_id(&manifest.id) == canonical_plugin_id(id)
+        })
+    }
+
+    fn awaiting_review(&self) -> Option<&Arc<Preview>> {
+        self.preview
+            .as_ref()
+            .filter(|p| p.source.is_some() && self.installation(p.archive.sha256()).is_none())
     }
 
     fn installing(&mut self, digest: Option<&str>) -> Option<&mut Installation> {
@@ -219,6 +236,7 @@ impl OfficialIndex {
         &self,
         position: usize,
         network: &NetworkSettings,
+        progress: &(dyn Fn(catalog::ArchiveProgress) + Sync),
     ) -> Result<Arc<Preview>, String> {
         let entry = self
             .catalog
@@ -227,12 +245,13 @@ impl OfficialIndex {
             .ok_or("Plugin entry is unavailable")?;
         let (archive, bytes) = self
             .catalog
-            .desktop_archive(
+            .desktop_archive_with_progress(
                 &catalog::http_with_network(network)?,
                 &self.url,
                 entry,
                 HOST_VERSION,
                 network,
+                progress,
             )
             .await?;
         Ok(Arc::new(Preview {
@@ -517,7 +536,7 @@ impl Shell {
                         };
                         index.compatible = index
                             .check_updates(&installed, async |position| {
-                                index.preview(position, &network).await.is_ok()
+                                index.preview(position, &network, &|_| {}).await.is_ok()
                             })
                             .await;
                         Ok(Arc::new(index))
@@ -722,29 +741,35 @@ impl Shell {
                     "{} v{}",
                     previous.manifest.name, index.catalog.plugins[position].version
                 );
-                if this
-                    .update(cx, |shell, cx| {
-                        shell.resource_settings.plugins.download = Some(PluginDownload {
-                            target: DownloadTarget::Batch {
-                                finished,
-                                total,
-                                release: release.clone(),
-                                writing: false,
-                            },
-                            cancel: cancel.clone(),
-                        });
-                        cx.notify();
-                    })
-                    .is_err()
-                {
+                let Ok(progress) = this.update(cx, |shell, cx| {
+                    let mut job = PluginDownload::new(
+                        DownloadTarget::Batch {
+                            finished,
+                            total,
+                            release: release.clone(),
+                            writing: false,
+                        },
+                        cancel.clone(),
+                    );
+                    let progress = job.observe(cx);
+                    shell.resource_settings.plugins.download_result = None;
+                    shell.resource_settings.plugins.download = Some(job);
+                    cx.notify();
+                    progress
+                }) else {
                     return;
-                }
+                };
                 let download_index = index.clone();
                 let download_network = network.clone();
                 let stop = cancelled.clone();
                 let downloaded = background
                     .spawn(async move {
-                        download_preview(stop, download_index.preview(position, &download_network))
+                        download_preview(
+                            stop,
+                            download_index.preview(position, &download_network, &|event| {
+                                progress.send_replace(event);
+                            }),
+                        )
                     })
                     .await;
                 // The user can cancel after network completion but before this UI turn.
@@ -860,17 +885,29 @@ impl Shell {
                 let label = if *cancelled.borrow() {
                     shell.tr("已取消批量更新，已更新", "Batch cancelled. Updated")
                 } else {
-                    shell.tr("更新成功", "Updated")
+                    shell.tr("已更新", "Updated")
                 };
                 let message = format!("{label} · {updated}/{total}");
                 let page = &mut shell.resource_settings.plugins;
                 page.pending = None;
                 page.download = None;
-                page.notice = Some(if failures.is_empty() {
-                    Ok(vec![message])
+                page.unread = !shell.resource_settings.downloads;
+                let (feedback, notice) = if !failures.is_empty() {
+                    (
+                        InstallFeedback::Failed,
+                        Err(format!("{message}\n{}", failures.join("\n"))),
+                    )
                 } else {
-                    Err(format!("{message}\n{}", failures.join("\n")))
-                });
+                    let feedback = if *cancelled.borrow() {
+                        InstallFeedback::Cancelled
+                    } else {
+                        InstallFeedback::Success
+                    };
+                    (feedback, Ok(vec![message.clone()]))
+                };
+                page.download_result =
+                    Some((feedback, notice.as_ref().err().cloned().unwrap_or(message)));
+                page.notice = Some(notice);
                 if shell.node.as_ref().is_some_and(Node::is_local) {
                     shell.resource_settings.pending = None;
                     shell.read_resource_catalog(cx);
@@ -922,26 +959,8 @@ impl Shell {
                         })
                         .map(|job| {
                             let manifest = job.preview.archive.manifest();
-                            let preview = job.preview.clone();
-                            self.catalog_card(
-                                &manifest.name,
-                                &manifest.version,
-                                None,
-                                None,
-                                Some(
-                                    self.plugin_stage_button(
-                                        job,
-                                        cx.listener(move |shell, _, _, cx| {
-                                            shell.show_plugin_preview(
-                                                preview.clone(),
-                                                shell.resource_settings.scroll.offset(),
-                                                cx,
-                                            );
-                                        }),
-                                    )
-                                    .into_any_element(),
-                                ),
-                            )
+                            self.catalog_card(&manifest.name, &manifest.version, None, None, None)
+                                .child(self.plugin_install_status(job, "local", cx))
                         }),
                 )
             })
@@ -1039,52 +1058,69 @@ impl Shell {
                     .as_ref()
                     .and_then(|index| index.as_ref().ok())
                     .and_then(|index| index.update_for(record));
+                let active = page.installations.iter().find(|job| {
+                    job.task.is_some()
+                        && job.preview.source.is_some()
+                        && canonical_plugin_id(&job.preview.archive.manifest().id)
+                            == canonical_plugin_id(&manifest.id)
+                });
                 self.plugin_card(manifest, label)
-                    .when_some(update, |card, (position, entry)| {
-                        if let Some(job) = page
-                            .download
-                            .as_ref()
-                            .filter(|job| job.matches(&entry.sha256))
-                        {
-                            return card.child(self.plugin_download_controls(job, cx));
-                        }
-                        if let Some(job) = page.installation(&entry.sha256) {
-                            return card.child(div().flex().child(self.plugin_stage_button(
-                                job,
-                                cx.listener(move |shell, _, _, cx| {
-                                    shell.preview_official_plugin(position, cx);
-                                }),
-                            )));
-                        }
-                        card.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(self.text(
-                                    format!(
-                                        "{} v{}",
-                                        self.tr("可更新至", "Update available"),
-                                        entry.version
-                                    ),
-                                    13.0,
-                                    palette.info,
-                                ))
-                                .child(
-                                    self.catalog_action_button(
-                                        ("update-installed-plugin", position),
-                                        self.tr("更新", "Update"),
-                                        "arrow-up",
-                                        !busy,
-                                    )
-                                    .when(!busy, |button| {
-                                        button.on_click(cx.listener(move |shell, _, _, cx| {
-                                            shell.preview_official_plugin(position, cx)
-                                        }))
-                                    }),
-                                ),
-                        )
+                    .when_some(active, |card, job| {
+                        card.child(self.plugin_install_status(job, "installed", cx))
                     })
+                    .when_some(
+                        update.filter(|_| active.is_none()),
+                        |card, (position, entry)| {
+                            if let Some(job) = page
+                                .download
+                                .as_ref()
+                                .filter(|job| job.matches(&entry.sha256))
+                            {
+                                return card.child(self.plugin_download_controls(job, cx));
+                            }
+                            if let Some(job) = page.installation(&entry.sha256) {
+                                return card.child(div().flex().child(self.plugin_stage_button(
+                                    job,
+                                    cx.listener(move |shell, _, _, cx| {
+                                        shell.preview_official_plugin(position, cx);
+                                    }),
+                                )));
+                            }
+                            card.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(self.text(
+                                        format!(
+                                            "{} v{}",
+                                            self.tr("可更新至", "Update available"),
+                                            entry.version
+                                        ),
+                                        13.0,
+                                        palette.info,
+                                    ))
+                                    .child(
+                                        self.catalog_action_button(
+                                            ("update-installed-plugin", position),
+                                            self.tr("更新", "Update"),
+                                            "arrow-up",
+                                            !busy,
+                                        )
+                                        .when(
+                                            !busy,
+                                            |button| {
+                                                button.on_click(cx.listener(
+                                                    move |shell, _, _, cx| {
+                                                        shell.preview_official_plugin(position, cx)
+                                                    },
+                                                ))
+                                            },
+                                        ),
+                                    ),
+                            )
+                        },
+                    )
                     .when(record.development, |card| {
                         card.child(self.text(
                             self.tr("开发归档", "Development archive"),
@@ -1417,7 +1453,17 @@ impl Shell {
             .download
             .as_ref()
             .filter(|job| job.matches(&entry.sha256));
-        let action = self.indexed_plugin_action(position, entry, installed, download.is_some(), cx);
+        let job = self
+            .resource_settings
+            .plugins
+            .active_release(&entry.id, &entry.version);
+        let action = self.indexed_plugin_action(
+            position,
+            entry,
+            installed,
+            download.is_some() || job.is_some(),
+            cx,
+        );
         let actions = self.plugin_card_actions(action, installed, None, cx);
         self.catalog_card(
             &entry.id,
@@ -1427,6 +1473,9 @@ impl Shell {
             Some(actions.into_any_element()),
         )
         .child(self.compatibility_badges(&[]))
+        .when_some(job, |card, job| {
+            card.child(self.plugin_install_status(job, "index", cx))
+        })
         .when_some(download, |card, job| {
             card.child(self.plugin_download_controls(job, cx))
         })
@@ -1451,7 +1500,7 @@ impl Shell {
             .is_some_and(|index| index.compatible.contains(&position));
         let operation = page.installation(&entry.sha256);
         let progress = operation
-            .filter(|job| !exact || job.task.is_some())
+            .filter(|job| !exact && job.task.is_none() && !downloading)
             .map(|job| {
                 self.plugin_stage_button(
                     job,
@@ -1472,11 +1521,7 @@ impl Shell {
             self.catalog_action_button(
                 ("preview-official-plugin", position),
                 label,
-                if update && checked {
-                    "arrow-up"
-                } else {
-                    "download"
-                },
+                if update { "arrow-up" } else { "download" },
                 can_open,
             )
             .when(can_open, |button| {
@@ -1521,7 +1566,13 @@ impl Shell {
             .filter(|_| portal_download.is_none())
             .and_then(|index| index.matching_release(entry));
         let installed = self.installed_catalog_plugin(&entry.name);
-        let (action, download) = if let Some((position, release)) = indexed {
+        let job = entry
+            .has_official_release()
+            .then(|| page.active_release(&entry.name, &entry.version))
+            .flatten();
+        let (action, download) = if job.is_some() {
+            (None, None)
+        } else if let Some((position, release)) = indexed {
             let download = page
                 .download
                 .as_ref()
@@ -1546,12 +1597,17 @@ impl Shell {
                         self.tr("安装", "Install")
                     };
                     let can_open = page.pending.is_none();
-                    self.catalog_action_button(id, label, "download", can_open)
-                        .when(can_open, |button| {
-                            button.on_click(cx.listener(move |shell, _, _, cx| {
-                                shell.preview_portal_plugin(entry.clone(), cx);
-                            }))
-                        })
+                    self.catalog_action_button(
+                        id,
+                        label,
+                        if update { "arrow-up" } else { "download" },
+                        can_open,
+                    )
+                    .when(can_open, |button| {
+                        button.on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.preview_portal_plugin(entry.clone(), cx);
+                        }))
+                    })
                 });
             (action, portal_download)
         };
@@ -1564,6 +1620,9 @@ impl Shell {
             Some(actions.into_any_element()),
         )
         .child(self.compatibility_badges(&entry.tags))
+        .when_some(job, |card, job| {
+            card.child(self.plugin_install_status(job, "catalog", cx))
+        })
         .when_some(entry.description(self.tr("zh", "en")), |card, text| {
             card.child(self.text(text.to_owned(), 12.0, self.palette.muted))
         })
@@ -2307,7 +2366,19 @@ impl Shell {
         let index = index.clone();
         self.download_plugin_preview(
             entry.sha256.clone(),
-            move |network| async move { index.preview(position, &network).await },
+            format!(
+                "{} v{}",
+                self.installed_catalog_plugin(&entry.id)
+                    .map_or(&entry.id, |r| &r.manifest.name),
+                entry.version
+            ),
+            move |network, progress| async move {
+                index
+                    .preview(position, &network, &|event| {
+                        progress.send_replace(event);
+                    })
+                    .await
+            },
             cx,
         );
     }
@@ -2315,11 +2386,19 @@ impl Shell {
     fn preview_portal_plugin(&mut self, entry: catalog::PortalPlugin, cx: &mut Context<Self>) {
         self.download_plugin_preview(
             portal_download_key(&entry),
-            move |network| async move {
+            format!("{} v{}", self.portal_plugin_title(&entry), entry.version),
+            move |network, progress| async move {
                 let client = catalog::http_with_network(&network)?;
-                let (url, archive, bytes) =
-                    catalog::desktop_portal_archive(&client, &entry, HOST_VERSION, &network)
-                        .await?;
+                let (url, archive, bytes) = catalog::desktop_portal_archive_with_progress(
+                    &client,
+                    &entry,
+                    HOST_VERSION,
+                    &network,
+                    &|event| {
+                        progress.send_replace(event);
+                    },
+                )
+                .await?;
                 Ok(Arc::new(Preview {
                     archive,
                     bytes,
@@ -2333,11 +2412,13 @@ impl Shell {
     fn download_plugin_preview<F, Download>(
         &mut self,
         key: String,
+        release: String,
         preview: Download,
         cx: &mut Context<Self>,
     ) where
         F: Future<Output = Result<Arc<Preview>, String>>,
-        Download: FnOnce(NetworkSettings) -> F + Send + 'static,
+        Download:
+            FnOnce(NetworkSettings, watch::Sender<catalog::ArchiveProgress>) -> F + Send + 'static,
     {
         let network = self.download_network().clone();
         let offset = self.resource_settings.scroll.offset();
@@ -2345,25 +2426,40 @@ impl Shell {
         if page.pending.is_some() {
             return;
         }
-        let (job, cancelled) = PluginDownload::start(DownloadTarget::Single(key));
+        let (mut job, cancelled) = PluginDownload::start(DownloadTarget::Single {
+            key,
+            release: release.clone(),
+        });
+        page.download_result = None;
+        let progress = job.observe(cx);
         page.download = Some(job);
         page.preview = None;
         page.notice = None;
         let background = cx.background_executor().clone();
         page.pending = Some(cx.spawn(async move |this, cx| {
-            let result =
-                background
-                    .spawn(async move {
-                        download_preview(cancelled, async move { preview(network).await })
-                    })
-                    .await;
+            let result = background
+                .spawn(async move {
+                    download_preview(cancelled, async move { preview(network, progress).await })
+                })
+                .await;
             let _ = this.update(cx, |shell, cx| {
                 let cancelled = shell.tr("已取消下载", "Download cancelled");
                 let page = &mut shell.resource_settings.plugins;
                 match page.finish_download(result) {
                     Ok(Some(preview)) => shell.show_plugin_preview(preview, offset, cx),
-                    Ok(None) => page.notice = Some(Ok(vec![cancelled.to_owned()])),
-                    Err(error) => page.notice = Some(Err(error)),
+                    Ok(None) => {
+                        page.download_result = Some((
+                            InstallFeedback::Cancelled,
+                            format!("{release} · {cancelled}"),
+                        ));
+                        page.notice = Some(Ok(vec![cancelled.to_owned()]));
+                    }
+                    Err(error) => {
+                        page.unread = !shell.resource_settings.downloads;
+                        page.download_result =
+                            Some((InstallFeedback::Failed, format!("{release} · {error}")));
+                        page.notice = Some(Err(error));
+                    }
                 }
                 cx.notify();
             });
@@ -2630,23 +2726,92 @@ impl Shell {
         job: &Installation,
         click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     ) -> Stateful<Div> {
-        let icon = match job.stage.feedback() {
-            InstallFeedback::Success => "check",
-            InstallFeedback::Failed => "circle-alert",
-            _ => "chevron-right",
-        };
-        self.catalog_action_button(
+        self.catalog_text_action(
             gpui::SharedString::from(format!("plugin-stage-{}", job.preview.archive.sha256())),
             job.stage.label(self),
-            icon,
             true,
         )
         .on_click(click)
     }
 
+    fn plugin_install_status(
+        &self,
+        job: &Installation,
+        surface: &'static str,
+        cx: &Context<Self>,
+    ) -> Div {
+        let preview = job.preview.clone();
+        let digest = preview.archive.sha256();
+        let id = gpui::SharedString::from(format!("plugin-install-{surface}-{digest}"));
+        let details = self
+            .catalog_text_action(
+                gpui::SharedString::from(format!("plugin-details-{surface}-{digest}")),
+                self.tr("查看详情", "View details"),
+                true,
+            )
+            .debug_selector(|| format!("plugin-install-details-{surface}"))
+            .on_click(cx.listener(move |shell, _, window, cx| {
+                shell.resource_tab = Some(super::ResourceTab::Plugins);
+                shell.resource_settings.downloads = false;
+                shell.resource_settings.updates_only = false;
+                shell.show_plugin_preview(
+                    preview.clone(),
+                    shell.resource_settings.scroll.offset(),
+                    cx,
+                );
+                shell.focus_settings_title(window);
+            }));
+        let manifest = job.preview.archive.manifest();
+        let title = format!("{} v{}", manifest.name, manifest.version);
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w_full()
+            .min_w_0()
+            .when(matches!(surface, "task" | "installed"), |row| {
+                row.child(
+                    self.text(title, 14., self.palette.text)
+                        .min_w_0()
+                        .truncate(),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        (if job.task.is_some() {
+                            self.text(job.stage.label(self), 13., self.palette.muted)
+                        } else {
+                            self.install_feedback(
+                                "plugin-install-stage",
+                                job.stage.label(self),
+                                job.stage.feedback(),
+                            )
+                        })
+                        .debug_selector(|| format!("plugin-install-stage-{surface}")),
+                    )
+                    .when(
+                        !matches!(job.stage, InstallationStage::Finished(Ok(_))),
+                        |row| row.child(details),
+                    ),
+            )
+            .when(job.task.is_some(), |row| {
+                row.child(
+                    self.pending_download_bar(id)
+                        .debug_selector(|| format!("plugin-install-bar-{surface}")),
+                )
+            })
+    }
+
     pub(super) fn plugin_task_count(&self) -> usize {
         let page = &self.resource_settings.plugins;
         usize::from(page.download.is_some())
+            + usize::from(page.awaiting_review().is_some())
             + page
                 .installations
                 .iter()
@@ -2656,24 +2821,31 @@ impl Shell {
 
     pub(super) fn plugin_tasks(&self, cx: &mut Context<Self>) -> Option<Div> {
         let page = &self.resource_settings.plugins;
-        let preview = page.preview.as_ref().filter(|preview| {
-            preview.source.is_some() && page.installation(preview.archive.sha256()).is_none()
-        });
-        if self.plugin_task_count() == 0 && preview.is_none() {
+        let preview = page.awaiting_review();
+        if page.download.is_none()
+            && preview.is_none()
+            && page.installations.is_empty()
+            && page.download_result.is_none()
+        {
             return None;
         }
         let mut body = div().flex().flex_col().gap_2();
         if let Some(job) = &page.download {
-            body = body
-                .child(self.plugin_download_controls(job, cx))
-                .child(self.pending_download_bar("plugin-download-progress"));
+            body = body.child(self.plugin_download_controls(job, cx));
         }
         if let Some(preview) = preview {
-            let label = self.tr("检查插件权限", "Review permissions");
+            let label = self.tr(
+                "等待确认 · 检查插件权限",
+                "Awaiting review · Check permissions",
+            );
             body = body.child(
                 self.button("review-plugin-download", label)
                     .child(self.text(
-                        preview.archive.manifest().name.clone(),
+                        format!(
+                            "{} v{}",
+                            preview.archive.manifest().name,
+                            preview.archive.manifest().version
+                        ),
                         13.,
                         self.palette.text,
                     ))
@@ -2686,39 +2858,19 @@ impl Shell {
                     })),
             );
         }
-        Some(
-            body.children(
-                page.installations
-                    .iter()
-                    .rev()
-                    .filter(|job| job.task.is_some())
-                    .map(|job| {
-                        let preview = job.preview.clone();
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(self.text(
-                                preview.archive.manifest().name.clone(),
-                                13.,
-                                self.palette.text,
-                            ))
-                            .child(self.plugin_stage_button(
-                                job,
-                                cx.listener(move |shell, _, _, cx| {
-                                    shell.resource_tab = Some(super::ResourceTab::Plugins);
-                                    shell.resource_settings.downloads = false;
-                                    shell.resource_settings.updates_only = false;
-                                    shell.show_plugin_preview(
-                                        preview.clone(),
-                                        shell.resource_settings.scroll.offset(),
-                                        cx,
-                                    );
-                                }),
-                            ))
-                    }),
-            ),
-        )
+        if let Some((feedback, message)) = &page.download_result {
+            body = body.child(self.install_feedback(
+                "plugin-download-result",
+                message.clone(),
+                *feedback,
+            ));
+        }
+        Some(body.children(page.installations.iter().rev().map(|job| {
+            self.plugin_install_status(job, "task", cx)
+                .border_t_1()
+                .border_color(self.palette.line)
+                .pt_2()
+        })))
     }
 
     pub(in crate::shell) fn plugin_review(&self, cx: &mut Context<Self>) -> (Div, Div) {
@@ -2876,6 +3028,7 @@ impl Shell {
         let body = div()
             .flex().flex_col().gap_4().min_w_0()
             .child(header)
+            .when(working, |body| body.child(self.pending_download_bar("plugin-review-progress").debug_selector(|| "plugin-review-progress".into())))
             .child(self.text(self.plugin_host_requirement(manifest), 13.0, palette.muted))
             .when_some(error, |body, error| body.child(self.text(self.plugin_install_error(error), 13.0, palette.danger)))
             .when(!available && !installed && !working, |body| {
@@ -3517,6 +3670,13 @@ impl Shell {
                             .map_err(Clone::clone),
                     );
                     job.task = None;
+                    let reviewing = page
+                        .preview
+                        .as_ref()
+                        .is_some_and(|p| Some(p.archive.sha256()) == digest.as_deref())
+                        && shell.resource_tab == Some(super::ResourceTab::Plugins)
+                        && shell.settings.open;
+                    page.unread |= !shell.resource_settings.downloads && !reviewing;
                 } else if digest.is_none() {
                     page.pending = None;
                 }

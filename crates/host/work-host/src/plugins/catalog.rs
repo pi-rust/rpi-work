@@ -10,7 +10,7 @@ use work_plugin_api::{Archive, MAX_ARCHIVE_BYTES, is_digest, is_plugin_id};
 mod desktop;
 pub use desktop::{
     PortalPage, PortalPlugin, desktop_index, desktop_index_with_network, desktop_portal_archive,
-    desktop_portal_page, is_official_source,
+    desktop_portal_archive_with_progress, desktop_portal_page, is_official_source,
 };
 
 const INDEX_URL: &str = "RPI_WORK_PLUGIN_INDEX_URL";
@@ -132,6 +132,15 @@ pub struct Entry {
     desktop_release_tag: Option<String>,
 }
 
+/// Progress for one verified desktop plugin archive. Each new source starts at zero.
+/// The total is the exact length from the release index, not an HTTP estimate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ArchiveProgress {
+    Resolving,
+    Transferring { received: usize, total: usize },
+    Verifying,
+}
+
 impl Catalog {
     pub async fn fetch(client: &Client, url: &Url) -> Result<Self, String> {
         let bytes = download(client, url.clone(), MAX_INDEX_BYTES, "plugin index").await?;
@@ -187,6 +196,21 @@ impl Catalog {
         host_version: &str,
         network: &NetworkSettings,
     ) -> Result<(Archive, Vec<u8>), String> {
+        self.desktop_archive_with_progress(client, index, entry, host_version, network, &|_| {})
+            .await
+    }
+
+    /// Fetch with the same checked mirrors and verification as `desktop_archive`.
+    /// The observer receives byte counts only and cannot authorize installation.
+    pub async fn desktop_archive_with_progress(
+        &self,
+        client: &Client,
+        index: &Url,
+        entry: &Entry,
+        host_version: &str,
+        network: &NetworkSettings,
+        progress: &(dyn Fn(ArchiveProgress) + Sync),
+    ) -> Result<(Archive, Vec<u8>), String> {
         let file = format!("{}-{}.tar", entry.id, entry.version);
         let tag = entry
             .desktop_release_tag
@@ -194,13 +218,13 @@ impl Catalog {
             .or(self.release_tag.as_deref());
         if work_downloads::tls::exclusive(Some(network))? {
             return self
-                .archive_with_network(client, index, entry, host_version, network)
+                .archive_progress(client, index, entry, host_version, network, progress)
                 .await;
         }
         let github = source(Some("github"), None)?;
         if let Some(configured) = network.url(INDEX_URL)?.filter(|url| url != &github)
             && let Ok(result) = self
-                .archive_with_network(client, &configured, entry, host_version, network)
+                .archive_progress(client, &configured, entry, host_version, network, progress)
                 .await
         {
             return Ok(result);
@@ -208,13 +232,13 @@ impl Catalog {
         for cdn in cdn_indexes(network)? {
             if (tag.is_some() || &cdn == index)
                 && let Ok(url) = archive_url(&cdn, tag, &file)
-                && let Ok(bytes) = download(client, url, entry.size, &file).await
-                && let Ok(archive) = verify_archive(&bytes, entry, &file, host_version)
+                && let Ok(result) =
+                    fetch_archive(client, url, entry, &file, host_version, progress).await
             {
-                return Ok((archive, bytes));
+                return Ok(result);
             }
         }
-        self.archive_with_network(client, &github, entry, host_version, network)
+        self.archive_progress(client, &github, entry, host_version, network, progress)
             .await
     }
 
@@ -226,6 +250,19 @@ impl Catalog {
         host_version: &str,
         network: &NetworkSettings,
     ) -> Result<(Archive, Vec<u8>), String> {
+        self.archive_progress(client, index, entry, host_version, network, &|_| {})
+            .await
+    }
+
+    async fn archive_progress(
+        &self,
+        client: &Client,
+        index: &Url,
+        entry: &Entry,
+        host_version: &str,
+        network: &NetworkSettings,
+        progress: &(dyn Fn(ArchiveProgress) + Sync),
+    ) -> Result<(Archive, Vec<u8>), String> {
         let file = format!("{}-{}.tar", entry.id, entry.version);
         let tag = entry
             .desktop_release_tag
@@ -233,15 +270,33 @@ impl Catalog {
             .or(self.release_tag.as_deref());
         let url = archive_url(index, tag, &file)?;
         if let Some(mirror) = network.mirror_asset(&url)
-            && let Ok(bytes) = download(client, mirror, entry.size, &file).await
-            && let Ok(archive) = verify_archive(&bytes, entry, &file, host_version)
+            && let Ok(result) =
+                fetch_archive(client, mirror, entry, &file, host_version, progress).await
         {
-            return Ok((archive, bytes));
+            return Ok(result);
         }
-        let bytes = download(client, url, entry.size, &file).await?;
-        let archive = verify_archive(&bytes, entry, &file, host_version)?;
-        Ok((archive, bytes))
+        fetch_archive(client, url, entry, &file, host_version, progress).await
     }
+}
+
+async fn fetch_archive(
+    client: &Client,
+    url: Url,
+    entry: &Entry,
+    file: &str,
+    host_version: &str,
+    progress: &(dyn Fn(ArchiveProgress) + Sync),
+) -> Result<(Archive, Vec<u8>), String> {
+    let bytes = download_bytes(client, url, entry.size, file, &|received| {
+        progress(ArchiveProgress::Transferring {
+            received,
+            total: entry.size,
+        });
+    })
+    .await?;
+    progress(ArchiveProgress::Verifying);
+    let archive = verify_archive(&bytes, entry, file, host_version)?;
+    Ok((archive, bytes))
 }
 
 fn stable_version(version: &str) -> bool {
@@ -289,6 +344,17 @@ fn archive_url(index: &Url, release_tag: Option<&str>, filename: &str) -> Result
 }
 
 async fn download(client: &Client, url: Url, max: usize, label: &str) -> Result<Vec<u8>, String> {
+    download_bytes(client, url, max, label, &|_| {}).await
+}
+
+async fn download_bytes(
+    client: &Client,
+    url: Url,
+    max: usize,
+    label: &str,
+    report: &(dyn Fn(usize) + Sync),
+) -> Result<Vec<u8>, String> {
+    report(0);
     let mut response = client.get(url).send().await.map_err(|error| {
         if work_downloads::tls::certificate_rejected(&error) {
             work_downloads::tls::REJECTED.to_owned()
@@ -318,6 +384,7 @@ async fn download(client: &Client, url: Url, max: usize, label: &str) -> Result<
             return Err(format!("Download exceeds the size limit for {label}"));
         }
         bytes.extend_from_slice(&chunk);
+        report(bytes.len());
     }
     Ok(bytes)
 }
@@ -373,6 +440,86 @@ mod tests {
             assert_eq!(selected, if uses_mirror { mirror } else { github });
             server.join().unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn archive_progress_resets_for_retries_and_never_bypasses_verification() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            sync::{Mutex, mpsc},
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!(
+            "http://{}/test.tar",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        let bytes =
+            include_bytes!("../../../../../examples/work-plugin-token-usage/token-usage-1.0.1.tar");
+        let total = bytes.len();
+        let mut entry: Entry = serde_json::from_value(serde_json::json!({
+            "id":"token-usage", "version":"1.0.1", "sha256":Archive::digest(bytes), "size":total
+        }))
+        .unwrap();
+        let (tx, rx) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut request = [0; 2048];
+                assert!(socket.read(&mut request).unwrap() > 0);
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+                socket.write_all(&bytes[..512]).unwrap();
+                rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                socket.write_all(&bytes[512..]).unwrap();
+            }
+        });
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(6))
+            .build()
+            .unwrap();
+        let events = Mutex::new(Vec::new());
+        let report = |event| {
+            if event
+                == (ArchiveProgress::Transferring {
+                    received: 512,
+                    total,
+                })
+            {
+                tx.send(()).unwrap();
+            }
+            events.lock().unwrap().push(event);
+        };
+        for valid in [true, false] {
+            let result =
+                fetch_archive(&client, url.clone(), &entry, "test.tar", "0.1.91", &report).await;
+            if valid {
+                assert_eq!(result.unwrap().1, *bytes);
+            } else {
+                assert!(matches!(result, Err(message) if message.contains("SHA-256 mismatch")));
+            }
+            let mut observed = events.lock().unwrap();
+            assert_eq!(
+                observed.first(),
+                Some(&ArchiveProgress::Transferring { received: 0, total })
+            );
+            assert_eq!(observed.pop(), Some(ArchiveProgress::Verifying));
+            assert_eq!(
+                observed.pop(),
+                Some(ArchiveProgress::Transferring {
+                    received: total,
+                    total
+                })
+            );
+            observed.clear();
+            entry.sha256 = "0".repeat(64);
+        }
+        server.join().unwrap();
     }
 
     #[test]

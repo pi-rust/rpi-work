@@ -428,7 +428,7 @@ impl Shell {
 
     pub(super) fn resource_entry_label(&self) -> &'static str {
         if self.resource_download_count() > 0 {
-            self.tr("资源目录 · 下载中", "Resource Catalog · Downloading")
+            self.tr("资源目录 · 下载任务", "Resource Catalog · Downloads")
         } else if self.has_new_resource_result() {
             self.tr(
                 "资源目录 · 查看下载结果",

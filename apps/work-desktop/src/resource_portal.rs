@@ -385,6 +385,7 @@ impl Shell {
         if self.extension_downloading(name) {
             self.resource_settings.downloads = true;
             self.resource_settings.portal_install.unread = false;
+            self.resource_settings.plugins.unread = false;
         } else {
             self.read_portal(1, name.to_owned(), Some(window.window_handle()), cx);
         }
@@ -2123,12 +2124,13 @@ impl Shell {
     }
 
     pub(in crate::shell) fn has_new_resource_result(&self) -> bool {
-        self.resource_settings.portal_install.unread
+        self.resource_settings.portal_install.unread || self.resource_settings.plugins.unread
     }
 
     pub(super) fn show_resource_downloads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panel = &mut self.resource_settings;
         panel.portal_install.unread = false;
+        panel.plugins.unread = false;
         panel.downloads = true;
         panel.scroll.set_offset(point(px(0.), px(0.)));
         self.focus_settings_title(window);
@@ -2804,7 +2806,10 @@ mod tests {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut reader = BufReader::new(&mut socket);
                 let mut request = String::new();
-                reader.read_line(&mut request).await.unwrap();
+                // A cancelled client can close a pooled connection before sending any request.
+                if reader.read_line(&mut request).await.unwrap() == 0 {
+                    continue;
+                }
                 let mut len = 0;
                 loop {
                     let mut line = String::new();

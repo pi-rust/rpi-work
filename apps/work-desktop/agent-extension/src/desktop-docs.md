@@ -219,7 +219,7 @@ Resource cards show catalog tags. WorkrPi, Desktop or Universal indicates deskto
 
 In **Downloads**, choose **Cancel Download** or **Cancel waiting**. You can install again once the node confirms cancellation. If cancellation remains unconfirmed, retry cancellation or check **Installed**. Once writing starts, wait for the installation result.
 
-For plugins, open **Discover → Plugins** or **Installed → Plugins → Import plugin TAR**. Refresh the list if needed. Review bundled resources, dependencies and panel permissions before confirming. Track installation in the preview or catalog. Open the panel from its plugin entry and revoke panel permissions in plugin details.
+For plugins, open **Discover → Plugins** or **Installed → Plugins → Import plugin TAR**. Refresh the list if needed. Review bundled resources, dependencies and panel permissions before confirming. The plugin card and **Downloads** show the archive transfer percentage and byte counts. After confirmation, follow the current installation stage in the preview, catalog or **Downloads**. Select **View details** to reopen the review. Completed jobs remain visible without increasing the active count. Open the panel from its plugin entry and revoke panel permissions in plugin details.
 
 Select **Cancel Download** on the plugin card or in Downloads. During a batch update, **Cancel Batch** stops the current download and skips later updates. Once installation starts, **Cancel Remaining** lets the current installation finish. Completed updates are preserved.
 

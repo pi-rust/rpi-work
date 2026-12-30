@@ -363,12 +363,24 @@ pub async fn desktop_portal_archive(
     host_version: &str,
     network: &work_downloads::NetworkSettings,
 ) -> Result<(Url, work_plugin_api::Archive, Vec<u8>), String> {
+    desktop_portal_archive_with_progress(client, plugin, host_version, network, &|_| {}).await
+}
+
+/// Resolve the official release before reporting verified-index archive progress.
+pub async fn desktop_portal_archive_with_progress(
+    client: &Client,
+    plugin: &PortalPlugin,
+    host_version: &str,
+    network: &work_downloads::NetworkSettings,
+    progress: &(dyn Fn(super::ArchiveProgress) + Sync),
+) -> Result<(Url, work_plugin_api::Archive, Vec<u8>), String> {
     if !plugin.has_official_release() {
         return Err(
             "No verified official release source for this plugin. See the catalog page.".into(),
         );
     }
     let github = source(Some("github"), None)?;
+    progress(super::ArchiveProgress::Resolving);
     let tag = format!("{}-v{}", canonical_plugin_id(&plugin.name), plugin.version);
     let cdn = cdn_indexes(network)?;
     let entry = tokio::time::timeout(Duration::from_secs(12), async {
@@ -385,7 +397,7 @@ pub async fn desktop_portal_archive(
     .flatten()
     .ok_or("Could not verify an installation package for this plugin version. See the official plugin page.")?;
     let (archive, bytes) = empty_catalog()
-        .desktop_archive(client, &github, &entry, host_version, network)
+        .desktop_archive_with_progress(client, &github, &entry, host_version, network, progress)
         .await?;
     Ok((github, archive, bytes))
 }
