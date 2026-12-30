@@ -2846,6 +2846,58 @@ void main() {
     },
   );
 
+  testWidgets('mixed tools and reasoning share a compact narrow header', (
+    t,
+  ) async {
+    _display(t, const Size(340, 1050), scale: 1.2);
+    final prefs = ValueNotifier(
+      const WorkPreferences(mergeCommandsAndReasoning: true),
+    );
+    addTearDown(prefs.dispose);
+    final node = _Node()
+      ..frame = _snapshot(
+        messages: [
+          _saved,
+          _toolResult('first', 'bash'),
+          _toolResult('file', 'read'),
+          {
+            'role': 'assistant',
+            'entryId': 'note',
+            'content': [
+              {'type': 'thinking', 'thinking': '核对输出'},
+            ],
+          },
+          _toolResult('other', 'extension.lookup', failed: true),
+          _toolResult('second', 'bash'),
+          {'role': 'assistant', 'entryId': 'answer', 'content': '最终回复'},
+        ],
+      );
+    await _open(t, node, preferences: prefs);
+    await t.pumpAndSettle();
+    final header = find.text('4 次工具调用 · 思考 1 次');
+    expect(header.hitTestable(), findsOneWidget);
+    expect(
+      find.byTooltip('运行命令 2 次 · 读取文件 1 次 · 其他工具 1 次 · 思考 1 次'),
+      findsOneWidget,
+    );
+    expect(t.widget<Text>(header).maxLines, 1);
+    expect(t.widget<Text>(header).overflow, TextOverflow.ellipsis);
+    expect(find.text('思考过程'), findsNothing);
+    expect(find.text('read'), findsNothing);
+    expect(find.byTooltip('有未成功的工具'), findsOneWidget);
+    await t.tap(header);
+    await t.pumpAndSettle();
+    expect(
+      t.getTopLeft(find.text('read')).dy,
+      lessThan(t.getTopLeft(find.text('思考过程')).dy),
+    );
+    await t.tap(header);
+    await t.pumpAndSettle();
+    expect(find.text('思考过程'), findsNothing);
+    expect(find.text('最终回复'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets(
     'the first streamed reply token immediately leaves the combined group',
     (t) async {

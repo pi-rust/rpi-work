@@ -100,39 +100,65 @@ IconData toolKindIcon(String? name, Object? arguments) =>
     ? LucideIcons300.bookOpen
     : toolKind(name).icon;
 
+/// Keep the regular summary for Minimal and for devices with merging off.
 String toolGroupSummary(
   BuildContext context,
   Iterable<String?> names, {
   int thoughts = 0,
+}) => toolGroupLabels(context, names, thoughts: thoughts, compact: false).label;
+
+/// A merged header fits two counts. Long press reveals the full breakdown.
+({String label, String detail}) toolGroupLabels(
+  BuildContext context,
+  Iterable<String?> names, {
+  required int thoughts,
+  required bool compact,
 }) {
+  const summaryCounts = 2;
   final counts = <ToolKind, int>{};
-  var remaining = 0;
+  var total = 0;
+  var other = 0;
   for (final name in names) {
     final kind = toolKind(name);
-    if (kind.zh.isNotEmpty) counts[kind] = (counts[kind] ?? 0) + 1;
-    remaining++;
-  }
-  if (counts.isEmpty) {
-    return context.tr(
-      '$remaining 次工具调用',
-      remaining == 1 ? '1 tool call' : '$remaining tool calls',
-    );
+    if (kind.zh.isEmpty) {
+      other++;
+    } else {
+      counts[kind] = (counts[kind] ?? 0) + 1;
+    }
+    total++;
   }
   final ranked = counts.keys.toList()
     ..sort((a, b) {
       final byCount = counts[b]!.compareTo(counts[a]!);
       return byCount != 0 ? byCount : a.index.compareTo(b.index);
     });
+  final categories =
+      ranked.length + (other > 0 ? 1 : 0) + (thoughts > 0 ? 1 : 0);
+  final collapse = compact && categories > summaryCounts;
+  var remaining = total;
   final labels = <String>[];
-  for (final kind in ranked.take(2)) {
+  for (final kind in collapse ? ranked : ranked.take(summaryCounts)) {
     final count = counts[kind]!;
     remaining -= count;
     labels.add(context.tr('${kind.zh} $count 次', '${kind.en} ×$count'));
   }
-  final tools = labels.join(' · ') + (remaining == 0 ? '' : ' +$remaining');
-  return thoughts == 0
-      ? tools
-      : context.tr('$tools · 思考 $thoughts 次', '$tools · Reasoning ×$thoughts');
+  final calls = context.tr(
+    '$total 次工具调用',
+    total == 1 ? '1 tool call' : '$total tool calls',
+  );
+  final suffix = thoughts == 0
+      ? ''
+      : context.tr(' · 思考 $thoughts 次', ' · Reasoning ×$thoughts');
+  if (collapse) {
+    if (other > 0) {
+      labels.add(context.tr('其他工具 $other 次', 'Other tools ×$other'));
+    }
+    return (label: calls + suffix, detail: labels.join(' · ') + suffix);
+  }
+  final tools = labels.isEmpty
+      ? calls
+      : labels.join(' · ') + (remaining == 0 ? '' : ' +$remaining');
+  return (label: tools + suffix, detail: tools + suffix);
 }
 
 Color toolSuccessColor(Brightness brightness) =>

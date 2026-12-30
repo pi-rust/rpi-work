@@ -396,7 +396,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(store.saved.minimalActivity, isFalse);
       expect(grouped.value, isFalse);
-      final merge = find.widgetWithText(SwitchListTile, '合并连续命令和思考');
+      final merge = find.widgetWithText(SwitchListTile, '合并连续工具调用和思考');
       await tester.ensureVisible(merge);
       expect(tester.widget<SwitchListTile>(merge).value, isFalse);
       await tester.tap(merge);

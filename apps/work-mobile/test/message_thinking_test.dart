@@ -40,7 +40,7 @@ Future<void> _show(WidgetTester t, Transcript transcript) => showContent(
 );
 
 void main() {
-  test('mixed runs stop at image tools, other tools and replies', () {
+  test('mixed runs include reads but stop at image tools, questions, todos and replies', () {
     Json tool(String id, String name, {bool image = false}) => {
       'role': 'toolResult',
       'toolCallId': id,
@@ -71,28 +71,36 @@ void main() {
       tool('image', 'bash', image: true),
       note('second'),
       tool('b', 'bash'),
+      tool('q', 'ask_user'),
+      tool('t', 'functions.todo'),
+      tool('x', 'extension.lookup'),
+      tool('y', 'grep'),
       _answer('Report'),
       tool('c', 'bash'),
       note('hidden', redacted: true),
     ]).timelineRows;
-    final groups = transcriptActivityGroups(
-      rows,
-      mergeCommandsAndReasoning: true,
-    );
-    expect(
-      groups
-          .map((group) => group.map((row) => row.message.id).toList())
-          .toList(),
-      [
-        ['alone'],
-        ['read'],
-        ['a', 'first'],
-        ['image'],
-        ['second', 'b'],
-        ['a'],
-        ['c'],
-      ],
-    );
+    for (final groupTools in [true, false]) {
+      final groups = transcriptActivityGroups(
+        rows,
+        mergeCommandsAndReasoning: true,
+        groupTools: groupTools,
+      );
+      expect(
+        groups
+            .map((group) => group.map((row) => row.message.id).toList())
+            .toList(),
+        [
+          ['alone', 'read', 'a', 'first'],
+          ['image'],
+          ['second', 'b'],
+          ['q'],
+          ['t'],
+          ['x', 'y'],
+          ['a'],
+          ['c'],
+        ],
+      );
+    }
   });
 
   final header = find.text('Reasoning');

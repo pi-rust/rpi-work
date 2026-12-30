@@ -1093,12 +1093,12 @@ settings_fields! {
     },
     MergeCommandsAndReasoning {
         section: Appearance,
-        labels: ("合并连续命令和思考", "Group commands and reasoning together"),
+        labels: ("合并连续工具调用和思考", "Group tool calls and reasoning together"),
         description: (
-            "在「分组摘要」中，将相邻的命令和思考收成一行。点击可按原顺序展开。",
-            "In Grouped mode, show consecutive commands and reasoning on one line. Click to expand them in order.",
+            "在「分组摘要」中，连续的工具调用和思考只显示一行。点击可按原顺序展开。",
+            "In Grouped mode, show consecutive tool calls and reasoning on one line. Click to expand them in order.",
         ),
-        terms: "合并命令 合并思考 单行 分组展示 merge commands reasoning single line",
+        terms: "合并连续命令和思考 合并命令 合并思考 单行 分组展示 group commands and reasoning together merge commands reasoning single line",
         control: "settings-merge-commands-reasoning",
     },
     GitTreeView {
@@ -6017,6 +6017,11 @@ mod tests {
             ("代码行号", Section::Appearance, Some(Field::CodeNumbers)),
             ("代码块自动换行", Section::Appearance, Some(Field::WrapCode)),
             ("全部展开", Section::Appearance, Some(Field::ToolActivity)),
+            (
+                "合并连续工具调用和思考",
+                Section::Appearance,
+                Some(Field::MergeCommandsAndReasoning),
+            ),
             (
                 "合并连续命令和思考",
                 Section::Appearance,

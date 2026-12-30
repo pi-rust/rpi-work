@@ -589,6 +589,7 @@ impl Shell {
             .as_deref()
             .map_or(&self.transcript.history, |page| &page.messages);
         let default_open = !self.preferences.minimal_activity
+            && !key.starts_with(COMBINED_PREFIX)
             && items.iter().any(|item| match item {
                 ActivityItem::Tool { block, .. } => {
                     tool_result::show_read_preview(block)
@@ -674,7 +675,7 @@ impl Shell {
             })
             .collect();
         let thoughts = items.len() - tools.len();
-        let (mut label, status) = self.tool_group_label(&tools, open);
+        let (mut label, status, detail) = self.tool_group_label(&tools, open, thoughts);
         if thoughts > 0 {
             label.push_str(" · ");
             label.push_str(&self.activity_count(self.tr("思考", "Reasoning"), thoughts));
@@ -697,6 +698,9 @@ impl Shell {
         };
         self.activity_disclosure("activity-summary", key, open, cx)
             .debug_selector(|| format!("activity-summary-{key}"))
+            .when_some(detail, |button, detail| {
+                self.navigation_tooltip(button, detail)
+            })
             .w_full()
             .px_2()
             .child(icon("layers", 14.0, palette.muted).flex_none())
@@ -761,11 +765,16 @@ impl Shell {
         }
     }
 
-    fn tool_group_label(&self, tools: &[&ToolView], open: bool) -> (String, Option<&'static str>) {
+    fn tool_group_label(
+        &self,
+        tools: &[&ToolView],
+        open: bool,
+        thoughts: usize,
+    ) -> (String, Option<&'static str>, Option<String>) {
         if self.preferences.minimal_activity
             && let Some(label) = self.completed_group_label(tools)
         {
-            return (label, None);
+            return (label, None, None);
         }
         let mut counts = [0; ToolCategory::ALL.len()];
         for tool in tools {
@@ -795,13 +804,35 @@ impl Shell {
             .map(|(kind, count)| (self.activity_name(kind), count))
             .collect();
         ranked.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-        let label = if ranked.is_empty() {
-            match tools.len() {
-                1 => self.tr("1 次工具调用", "1 tool call").to_owned(),
-                count => format!("{count} {}", self.tr("次工具调用", "tool calls")),
+        let total = || match tools.len() {
+            1 => self.tr("1 次工具调用", "1 tool call").to_owned(),
+            count => format!("{count} {}", self.tr("次工具调用", "tool calls")),
+        };
+        // Keep at most two counts on the line, including reasoning. Preserve
+        // the category breakdown on hover without listing individual calls.
+        const SUMMARY_COUNTS: usize = 2;
+        let other = tools.len() - counts.iter().sum::<usize>();
+        let categories = ranked.len() + usize::from(other > 0);
+        if self.preferences.merge_activity()
+            && categories + usize::from(thoughts > 0) > SUMMARY_COUNTS
+        {
+            if other > 0 {
+                ranked.push((self.tr("其他工具", "Other tools"), other));
             }
+            if thoughts > 0 {
+                ranked.push((self.tr("思考", "Reasoning"), thoughts));
+            }
+            let detail = ranked
+                .into_iter()
+                .map(|(label, count)| self.activity_count(label, count))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            return (total(), status, Some(detail));
+        }
+        let label = if ranked.is_empty() {
+            total()
         } else {
-            let shown = ranked.iter().take(2);
+            let shown = ranked.iter().take(SUMMARY_COUNTS);
             let remaining = tools.len() - shown.clone().map(|(_, count)| count).sum::<usize>();
             let mut summary = shown
                 .map(|(label, count)| self.activity_count(label, *count))
@@ -812,7 +843,7 @@ impl Shell {
             }
             summary
         };
-        (label, status)
+        (label, status, None)
     }
 }
 // A group percentage is meaningful only when it refers to one identifiable running call.
@@ -833,44 +864,43 @@ fn is_todo(item: &ActivityItem) -> bool {
     matches!(item, ActivityItem::Tool { block, .. } if is_todo_tool(&block.name))
 }
 
-// Keep the old grouping for any stretch without a mixed run. Tool previews,
-// questions and todo cards never become children of a combined disclosure.
+// Only merge inside one activity row. Keep previews and interactive cards
+// separate, including a pending question that has no recorded answer yet.
 fn display_sections<'a>(
     items: &'a [ActivityItem],
     merge: bool,
     history: &[serde_json::Value],
 ) -> impl Iterator<Item = (&'a [ActivityItem], bool)> + use<'a> {
     let mut sections = Vec::new();
-    let mut ordinary = 0;
+    let mut remaining = items;
     if merge {
-        let mut index = 0;
-        while index < items.len() {
-            let start = index;
-            let mut notes = 0;
-            while let Some(item) = items.get(index) {
-                match item {
-                    ActivityItem::Note { .. } => notes += 1,
-                    ActivityItem::Tool { block, .. }
-                        if tool_display::is_shell(&block.name)
-                            && block.skill_name.is_none()
-                            && !tool_result::has_tool_images(block, history) => {}
-                    _ => break,
+        while let Some(first) = remaining.first() {
+            let mut len = 0;
+            let mut has_tool = false;
+            for item in remaining {
+                if let ActivityItem::Tool { block, .. } = item {
+                    if is_todo(item)
+                        || block.skill_name.is_some()
+                        || tool_display::icon(&block.name) == "ask"
+                        || tool_result::has_tool_images(block, history)
+                    {
+                        break;
+                    }
+                    has_tool = true;
                 }
-                index += 1;
+                len += 1;
             }
-            if notes > 0 && index - start > notes {
-                sections
-                    .extend(activity_sections(&items[ordinary..start]).map(|part| (part, false)));
-                sections.push((&items[start..index], true));
-                ordinary = index;
+            if is_todo(first) {
+                len = remaining.iter().take_while(|item| is_todo(item)).count();
             }
-            // Skip the boundary for scanning but leave it in the ordinary slice.
-            index += 1;
+            let (part, rest) = remaining.split_at(len.max(1));
+            sections.push((part, has_tool && len > 1));
+            remaining = rest;
         }
     }
     sections
         .into_iter()
-        .chain(activity_sections(&items[ordinary..]).map(|part| (part, false)))
+        .chain(activity_sections(remaining).map(|part| (part, false)))
 }
 
 pub(super) fn activity_sections(items: &[ActivityItem]) -> impl Iterator<Item = &[ActivityItem]> {
@@ -904,7 +934,7 @@ pub(super) fn tool_glyph(name: &str) -> &'static str {
 
 #[cfg(test)]
 #[test]
-fn mixed_runs_stop_at_previews_other_tools_and_prose() {
+fn mixed_runs_include_other_tools_and_stop_at_previews_and_prose() {
     use super::{Row, present_rows};
     use serde_json::json;
     let history = [
@@ -946,15 +976,61 @@ fn mixed_runs_stop_at_previews_other_tools_and_prose() {
             .map(|(section, combined)| (section.len(), combined))
             .collect::<Vec<_>>()
     };
-    assert_eq!(
-        lengths(items, true),
-        [(2, true), (2, false), (2, true), (1, false), (1, false)]
-    );
+    assert_eq!(lengths(items, true), [(6, true), (1, false), (1, false)]);
     assert_eq!(lengths(after, true), [(1, false)]);
     assert_eq!(
         lengths(items, false),
         activity_sections(items)
             .map(|s| (s.len(), false))
             .collect::<Vec<_>>()
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn merged_tools_keep_questions_checklists_skills_and_images_separate() {
+    use super::{Row, present_rows};
+    use serde_json::json;
+    let history = [
+        json!({"role":"assistant","entryId":"start","content":[
+            {"type":"toolCall","id":"a","name":"read","arguments":{"path":"a.rs"}},
+            {"type":"toolCall","id":"b","name":"functions.edit","arguments":{}},
+            {"type":"toolCall","id":"q","name":"functions.ask_user","arguments":{}},
+            {"type":"toolCall","id":"t1","name":"todo","arguments":{}},
+            {"type":"toolCall","id":"t2","name":"functions.todo","arguments":{}},
+            {"type":"toolCall","id":"s","name":"read","arguments":{"path":"/home/demo/SKILL.md"}},
+            {"type":"toolCall","id":"image","name":"read","arguments":{"path":"sample.png"}},
+            {"type":"thinking","thinking":"after preview"},
+            {"type":"toolCall","id":"other","name":"extension.lookup","arguments":{}}
+        ]}),
+        json!({"role":"toolResult","toolCallId":"image","toolName":"read","content":[
+            {"type":"image","mimeType":"image/png","data":"AAAA"}
+        ]}),
+    ];
+    let rows = present_rows(
+        &mut Default::default(),
+        "fixture",
+        &history,
+        &[],
+        None,
+        Default::default(),
+        &[],
+    );
+    let [Row::Activity { items, .. }] = rows.as_slice() else {
+        panic!("expected one activity row")
+    };
+    let sections = display_sections(items, true, &history)
+        .map(|(part, combined)| (part.len(), combined))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        sections,
+        [
+            (2, true),
+            (1, false),
+            (2, false),
+            (1, false),
+            (1, false),
+            (2, true)
+        ]
     );
 }

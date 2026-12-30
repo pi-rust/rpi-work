@@ -256,6 +256,8 @@ void main() {
     await t.tap(find.text('Fixture question'));
     await t.pumpAndSettle();
     final group = find.text('运行命令 1 次 · 思考 1 次');
+    expect(t.widget<Text>(group).maxLines, 1);
+    expect(t.widget<Text>(group).overflow, TextOverflow.ellipsis);
     expect(group.hitTestable(), findsOneWidget);
     expect(find.text('思考过程'), findsNothing);
     expect(find.text('Fixture reply'), findsOneWidget);

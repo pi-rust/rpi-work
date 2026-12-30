@@ -2142,6 +2142,103 @@ mod tests {
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
+    fn mixed_activity_stays_on_one_line_and_expands_in_order(cx: &mut gpui::TestAppContext) {
+        use work_core::{MessageBlock, ToolStatus};
+        let (shell, cx) = live_window(cx);
+        let tool = |id: &str, name: &str| MessageBlock::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments: r#"{"path":"test.rs"}"#.into(),
+            output: "done".into(),
+            status: ToolStatus::Completed,
+        };
+        let mut update = streaming_frames()("Reply after the tools");
+        update.projection.blocks.splice(
+            0..0,
+            [
+                tool("first", "functions.bash"),
+                MessageBlock::Thinking {
+                    id: "one".into(),
+                    text: "first note".into(),
+                },
+                tool("read", "functions.read"),
+                tool("search", "grep"),
+                MessageBlock::Thinking {
+                    id: "two".into(),
+                    text: "second note".into(),
+                },
+                tool("other", "extension.lookup"),
+                tool("write", "functions.write"),
+                tool("edit", "functions.edit"),
+            ],
+        );
+        cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.preferences = Default::default();
+                shell.preferences.merge_commands_and_reasoning = true;
+                shell.apply_frame(shell.session.unwrap(), update, cx);
+                shell.repaint_transcript(cx);
+            })
+        });
+        let header = "activity-summary-combined/tool/first";
+        for (width, locale, label) in [
+            (
+                460.,
+                crate::shell::settings::Locale::ZhCn,
+                "activity-label-6 次工具调用 · 思考 2 次",
+            ),
+            (
+                460.,
+                crate::shell::settings::Locale::EnUs,
+                "activity-label-6 tool calls · Reasoning ×2",
+            ),
+            (
+                1200.,
+                crate::shell::settings::Locale::ZhCn,
+                "activity-label-6 次工具调用 · 思考 2 次",
+            ),
+        ] {
+            cx.simulate_resize(gpui::size(px(width), px(980.)));
+            cx.update(|_, cx| {
+                shell.update(cx, |shell, cx| {
+                    shell.preferences.locale = locale;
+                    shell.repaint_transcript(cx);
+                })
+            });
+            cx.run_until_parked();
+            let button = cx.debug_bounds(header).unwrap();
+            let text = cx.debug_bounds(label).expect(label);
+            assert!(text.bottom() <= button.bottom() && text.right() < button.right());
+            assert!(button.right() <= px(width));
+            let reply = cx.debug_bounds("assistant-body").unwrap();
+            assert!(
+                reply.top() >= button.bottom()
+                    && reply.top() < button.bottom() + button.size.height
+            );
+        }
+        let center = cx.debug_bounds(header).unwrap().center();
+        cx.simulate_click(center, Default::default());
+        cx.run_until_parked();
+        let mut end = cx.debug_bounds(header).unwrap().bottom();
+        for selector in [
+            "tool-card-tool/first",
+            "thinking-activity/one",
+            "tool-card-tool/read",
+            "tool-card-tool/search",
+            "thinking-activity/two",
+            "tool-card-tool/other",
+            "tool-card-tool/write",
+            "tool-card-tool/edit",
+            "assistant-body",
+        ] {
+            let row = cx.debug_bounds(selector).expect(selector);
+            assert!(row.top() >= end, "{selector} is out of order");
+            end = row.bottom();
+        }
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
     fn reasoning_paint_stops_at_the_note_boundary(cx: &mut gpui::TestAppContext) {
         struct Note(gpui::Entity<Shell>);
         impl Render for Note {

@@ -735,6 +735,12 @@ class _QuestionHistoryState extends State<_QuestionHistory>
             .where((row) => row.message.isTool)
             .map((row) => row.message)
             .toList();
+        final summary = toolGroupLabels(
+          context,
+          tools.map((tool) => tool.toolName),
+          thoughts: group.length - tools.length,
+          compact: true,
+        );
         addItem(
           key,
           (context) => Semantics(
@@ -742,11 +748,13 @@ class _QuestionHistoryState extends State<_QuestionHistory>
             child: ListTile(
               dense: true,
               leading: const Icon(LucideIcons300.layers, size: 16),
-              title: Text(
-                toolGroupSummary(
-                  context,
-                  tools.map((tool) => tool.toolName),
-                  thoughts: group.length - tools.length,
+              title: Tooltip(
+                message: summary.detail,
+                excludeFromSemantics: true,
+                child: Text(
+                  summary.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
               trailing: WorkDisclosureChevron(expanded: open),

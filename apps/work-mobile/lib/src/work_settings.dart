@@ -306,12 +306,12 @@ class _SettingsPageState extends State<_SettingsPage> {
           ),
         if (widget.aggregateTools != null)
           toggle(
-            tr('合并连续命令和思考', 'Group commands and reasoning together'),
+            tr('合并连续工具调用和思考', 'Group tool calls and reasoning together'),
             values.mergeCommandsAndReasoning,
             (p, v) => p.copyWith(mergeCommandsAndReasoning: v),
             subtitle: tr(
-              '在「分组摘要」中，将相邻的命令和思考收成一行。点击可按原顺序展开。',
-              'In Grouped mode, show consecutive commands and reasoning on one line. Tap to expand them in order.',
+              '在「分组摘要」中，连续的工具调用和思考只显示一行。点击可按原顺序展开。',
+              'In Grouped mode, show consecutive tool calls and reasoning on one line. Tap to expand them in order.',
             ),
           ),
         _link(

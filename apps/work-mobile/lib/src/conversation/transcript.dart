@@ -51,42 +51,42 @@ typedef TranscriptRow = ({
   List<ChatMessage> previousTodoUpdates,
 });
 
-/// Group adjacent tools and optionally fold mixed runs of commands and
-/// reasoning. Replies, special cards and image results delimit mixed runs.
+/// Fold consecutive tool calls and reasoning without crossing a reply,
+/// a special card or an image preview. Pure reasoning keeps its own rows.
 Iterable<List<TranscriptRow>> transcriptActivityGroups(
   List<TranscriptRow> rows, {
   bool mergeCommandsAndReasoning = false,
   bool groupTools = true,
 }) sync* {
-  Iterable<List<TranscriptRow>> ordinary(int start, int end) => groupTools
-      ? _adjacentTools(rows.getRange(start, end))
-      : rows.getRange(start, end).map((row) => [row]);
-  var ordinaryStart = 0;
-  if (mergeCommandsAndReasoning) {
-    var end = 0;
-    while (end < rows.length) {
-      final start = end;
-      var thoughts = 0;
-      while (end < rows.length) {
-        final message = rows[end].message;
-        if (message.reasoningOnly) {
-          thoughts++;
-        } else if (!message.groupWithTools ||
-            toolKind(message.toolName) != ToolKind.shell ||
-            message._images.isNotEmpty) {
-          break;
-        }
-        end++;
-      }
-      if (thoughts > 0 && end - start > thoughts) {
-        yield* ordinary(ordinaryStart, start);
-        yield rows.sublist(start, end);
-        ordinaryStart = end;
-      }
-      end++; // Leave the boundary in the ordinary slice.
-    }
+  if (!mergeCommandsAndReasoning) {
+    yield* groupTools ? _adjacentTools(rows) : rows.map((row) => [row]);
+    return;
   }
-  yield* ordinary(ordinaryStart, rows.length);
+  var start = 0;
+  var hasTool = false;
+  for (var end = 0; end <= rows.length; end++) {
+    if (end < rows.length) {
+      final message = rows[end].message;
+      if (message.reasoningOnly) continue;
+      if (message.groupWithTools &&
+          toolKind(message.toolName) != ToolKind.question &&
+          normalizeToolName(message.toolName) != 'todo' &&
+          message._images.isEmpty) {
+        hasTool = true;
+        continue;
+      }
+    }
+    if (hasTool) {
+      yield rows.sublist(start, end);
+    } else {
+      for (var i = start; i < end; i++) {
+        yield [rows[i]];
+      }
+    }
+    if (end < rows.length) yield [rows[end]];
+    start = end + 1;
+    hasTool = false;
+  }
 }
 
 Iterable<List<TranscriptRow>> _adjacentTools(
@@ -1090,7 +1090,7 @@ class ChatMessage {
       (_thinking?.blocks.hasText == true ||
           (_blocks.hasText && _tagged?.$1.isNotEmpty == true));
 
-  /// Only visible reasoning without a public reply can join a command group.
+  /// Only visible reasoning without a public reply can join a tool group.
   bool get reasoningOnly =>
       _hasThinking &&
       !_hasImage &&

@@ -5471,7 +5471,7 @@ class _ConversationScreenState extends State<ConversationScreen>
         final thoughts = group.length == 1
             ? 0
             : group.where((row) => row.message.reasoningOnly).length;
-        final combined = thoughts > 0;
+        final combined = merge && group.length > 1;
         if (!combined && !first.message.groupWithTools) {
           addRow(first);
           continue;
@@ -5492,7 +5492,7 @@ class _ConversationScreenState extends State<ConversationScreen>
         final open =
             _submission._activityOverrides[key] ??
             _submission._expandActivities ??
-            calls.any((tool) => tool.opensToolGroup);
+            (!combined && calls.any((tool) => tool.opensToolGroup));
         layout.add(
           key,
           (context) => _activityHeader(
@@ -5812,10 +5812,11 @@ class _ConversationScreenState extends State<ConversationScreen>
   }) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final label = toolGroupSummary(
+    final summary = toolGroupLabels(
       context,
       tools.map((tool) => tool.toolName),
       thoughts: thoughts,
+      compact: _mergeCommandsAndReasoning,
     );
     final states = tools.map((tool) => tool.toolStatus).toSet();
     final delegated = tools.any(
@@ -5876,10 +5877,10 @@ class _ConversationScreenState extends State<ConversationScreen>
                   const Icon(LucideIcons300.layers),
                   Expanded(
                     child: Tooltip(
-                      message: label,
+                      message: summary.detail,
                       excludeFromSemantics: true,
                       child: Text(
-                        label,
+                        summary.label,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall?.copyWith(

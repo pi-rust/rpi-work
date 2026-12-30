@@ -69,7 +69,7 @@ Click **⋯** beside the conversation title to see the working folder. On the lo
 
 Choose **Minimal** under **Settings → Appearance → Execution display** or use **⋯** beside the conversation title. The current reply streams below the question. Click the progress line or the elapsed time after completion to inspect reasoning, tools and earlier steps. Final replies, changed files, approvals and errors remain visible. This preference applies to the current device.
 
-In **Settings → Appearance**, turn on **Group commands and reasoning together** to show adjacent commands and reasoning on one line in Grouped mode. Click the summary to expand them in order. This option defaults to off. Replies and other tools separate groups. Commands with images keep their previews.
+In **Settings → Appearance**, turn on **Group tool calls and reasoning together** to show consecutive tool calls and reasoning on one line in Grouped mode. The summary shows up to two counts. Hover over a combined total for the breakdown or click to expand the steps in order. This option defaults to off. Replies, questions, checklists, skills and image previews stay separate.
 
 Enter sends and Shift+Enter inserts a line break. Let the input method finish composing first. Use `@` to reference project files or **+** to attach. Supported sessions also accept files pasted from the system file manager, dragged files and pasted screenshots. Copy images and files from messages using their copy buttons. Link-only attachments copy as URLs.
 
