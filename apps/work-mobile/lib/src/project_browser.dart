@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show File;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -10,6 +11,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import 'conversation/chat_previews.dart' show chatPreviewBuilders;
 import 'image_download.dart';
+import 'project_file_download.dart';
 import 'work_preferences.dart';
 
 import 'node/work_node.dart';
@@ -557,8 +559,16 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
   }
 
   Widget _filePreview(String path, bool raster, ValueChanged<Offset> swipe) {
+    final node = widget.node;
+    final project = widget.projectId;
+    Widget download(BuildContext context) => ProjectFileDownloadButton(
+      path: path,
+      download: (File target) =>
+          _read(() => node.downloadProjectFile(project, path, target)),
+    );
     if (raster) {
       return _ReadView<Uint8List>(
+        download: download,
         load: () async {
           final bytes = await _read(
             () => widget.node.projectImage(widget.projectId, path),
@@ -573,6 +583,7 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
     }
     if (_markdownExtension.hasMatch(path)) {
       return _ReadView<String>(
+        download: download,
         load: () => _read(
           () => widget.node.projectFile(widget.projectId, path),
           previewPath: path,
@@ -603,6 +614,7 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
       );
     }
     return _ReadView<WorkCodeContent>(
+      download: download,
       load: () async => WorkCodeContent(
         await _read(
           () => widget.node.projectFile(widget.projectId, path),
@@ -1142,7 +1154,14 @@ class _MarkdownFilePreviewState extends State<_MarkdownFilePreview> {
 }
 
 class _ReadView<T> extends StatefulWidget {
-  const _ReadView({super.key, required this.load, required this.content});
+  const _ReadView({
+    super.key,
+    required this.load,
+    required this.content,
+    this.download,
+  });
+
+  final WidgetBuilder? download;
 
   final Future<T> Function() load;
   final Widget Function(T value, VoidCallback retry) content;
@@ -1164,9 +1183,15 @@ class _ReadViewState<T> extends State<_ReadView<T>> {
         return const _BrowserLoading();
       }
       if (snapshot.hasError) {
+        final error = snapshot.error!;
+        final download = switch (error) {
+          NodeException(status: 413 || 415) => widget.download?.call(context),
+          _ => null,
+        };
         return _BrowserNotice(
-          _readError(context, snapshot.error!),
-          retry: _retry,
+          _readError(context, error),
+          retry: download == null ? _retry : null,
+          action: download,
         );
       }
       return widget.content(snapshot.requireData, _retry);
@@ -1212,7 +1237,14 @@ class _BrowserLoading extends StatelessWidget {
 }
 
 class _BrowserNotice extends StatelessWidget {
-  const _BrowserNotice(this.message, {this.retry, this.retryLabel});
+  const _BrowserNotice(
+    this.message, {
+    this.retry,
+    this.retryLabel,
+    this.action,
+  });
+
+  final Widget? action;
 
   final String message;
   final VoidCallback? retry;
@@ -1226,6 +1258,7 @@ class _BrowserNotice extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(message, textAlign: TextAlign.center),
+          ?action,
           if (retry != null)
             TextButton(
               onPressed: retry,

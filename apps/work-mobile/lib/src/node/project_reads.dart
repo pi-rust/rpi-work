@@ -1,5 +1,7 @@
 part of 'work_node.dart';
 
+// Match rpi-extcore workspace::download_at. Verify even for chunked responses.
+const _projectDownloadLimit = 40 * 1024 * 1024;
 const _projectImageLimit = 20 * 1024 * 1024;
 // Allow room for JSON escaping around the native 1 MiB file and 2 MiB Git caps.
 const _projectJsonLimit = 16 * 1024 * 1024;
@@ -111,6 +113,61 @@ extension ProjectReads on WorkNode {
     },
   );
 
+  /// Copy a regular file to the caller's private staging file. The node's
+  /// project download endpoint and this client both enforce the 40 MiB limit.
+  Future<void> downloadProjectFile(
+    String projectId,
+    String path,
+    File target,
+  ) => _projectResponse(
+    projectId,
+    ['download'],
+    path: path,
+    accept: 'application/octet-stream',
+    read: (response, mime) async {
+      if (response.statusCode != HttpStatus.ok ||
+          mime != 'application/octet-stream') {
+        await response.listen(null).cancel();
+        throw const NodeException(_invalidResponse);
+      }
+      final size = response.contentLength;
+      if (size > _projectDownloadLimit) {
+        await response.listen(null).cancel();
+        throw const NodeException('File download limit exceeded.', status: 413);
+      }
+      final transport = _transport;
+      final revision = recovery.revision;
+      final output = await target
+          .open(mode: FileMode.write)
+          .onError<FileSystemException>((error, stack) async {
+            await response.listen(null).cancel();
+            Error.throwWithStackTrace(error, stack);
+          });
+      var received = 0;
+      try {
+        await for (final chunk in response.timeout(_timeout)) {
+          _requireTransport(transport, revision: revision);
+          if (needsAuthorization) throw _httpError(401);
+          received += chunk.length;
+          if (received > _projectDownloadLimit) {
+            throw const NodeException(
+              'File download limit exceeded.',
+              status: 413,
+            );
+          }
+          await output.writeFrom(chunk);
+        }
+        _requireTransport(transport, revision: revision);
+        if (needsAuthorization) throw _httpError(401);
+        if (size >= 0 && received != size) {
+          throw const NodeException(_invalidResponse);
+        }
+      } finally {
+        await output.close();
+      }
+    },
+  );
+
   Future<Uint8List> projectImage(String projectId, String path) => _projectGet(
     projectId,
     ['image'],
@@ -200,8 +257,29 @@ extension ProjectReads on WorkNode {
     required String accept,
     required int limit,
     Set<String>? mediaTypes,
-    bool recoverCookie = true,
     required T Function(Uint8List, String?) decode,
+  }) => _projectResponse(
+    projectId,
+    endpoint,
+    path: path,
+    allowRoot: allowRoot,
+    query: query,
+    accept: accept,
+    mediaTypes: mediaTypes,
+    read: (response, mime) async =>
+        decode(await _readProjectBody(response, limit), mime),
+  );
+
+  Future<T> _projectResponse<T>(
+    String projectId,
+    List<String> endpoint, {
+    String? path,
+    bool allowRoot = false,
+    Map<String, String> query = const {},
+    required String accept,
+    Set<String>? mediaTypes,
+    bool recoverCookie = true,
+    required Future<T> Function(HttpClientResponse, String?) read,
   }) async {
     if (!_validRealtimeId(projectId) ||
         const {'.', '..'}.contains(projectId) ||
@@ -234,16 +312,15 @@ extension ProjectReads on WorkNode {
       if (status == 401 && _device != null && recoverCookie) {
         await response.listen(null).cancel();
         await _recoverCookie(cookie);
-        return await _projectGet(
+        return await _projectResponse(
           projectId,
           endpoint,
           path: path,
           allowRoot: allowRoot,
           query: query,
           accept: accept,
-          limit: limit,
           mediaTypes: mediaTypes,
-          decode: decode,
+          read: read,
           recoverCookie: false,
         );
       }
@@ -272,7 +349,7 @@ extension ProjectReads on WorkNode {
         if (status < 200 || status >= 300) throw _httpError(status);
         throw const NodeException('此图片格式无法预览。', status: 415);
       }
-      return decode(await _readProjectBody(response, limit), mime);
+      return await read(response, mime);
     } on FormatException {
       throw const NodeException(_invalidResponse);
     } on TimeoutException {

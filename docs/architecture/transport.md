@@ -132,6 +132,12 @@ are in-memory and owner-epoch-scoped, not durable exactly-once execution.
 See [realtime protocol](realtime.md) for discovery, authentication, reservation,
 execution and reconnect boundaries.
 
+An authenticated `GET /api/v1/projects/{id}/download?path={relativePath}`
+returns the original bytes of a browsable regular project file as an opaque
+attachment. It uses the existing workspace download limit of 40 MiB and the
+same project path checks as browser downloads. Scoped collaboration grants
+cannot use this route. Older nodes return 404 for the unsupported operation.
+
 ## Native RPI RPC
 
 `RpiRpcClient` validates the `ready` frame's `protocol=rpi` and reflects its

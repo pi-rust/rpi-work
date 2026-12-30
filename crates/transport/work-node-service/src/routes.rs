@@ -1090,6 +1090,28 @@ async fn perform(
         }
         ("GET", ["projects", id, "files"]) => json!(w.files(id, path_query).await?),
         ("GET", ["projects", id, "file"]) => json!(w.file(id, path_query).await?),
+        ("GET", ["projects", id, "download"]) => {
+            use work_node_runtime::workspace::browser::{ProjectContent, ProjectRead};
+            let ProjectContent::Binary { media_type, bytes } = w
+                .read_project_content(id, "", path_query, ProjectRead::Download)
+                .await?
+            else {
+                return Err(ApiError(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "invalid download".into(),
+                ));
+            };
+            return Ok((
+                [
+                    (header::CONTENT_TYPE, media_type),
+                    (header::CONTENT_DISPOSITION, "attachment"),
+                    (header::CACHE_CONTROL, "no-store"),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                ],
+                bytes,
+            )
+                .into_response());
+        }
         ("GET", ["projects", id, "file-location"]) => json!(w.file_location(id, path_query).await?),
         ("GET", ["projects", id, "checkout-file"]) => json!(w.checkout_file(id, path_query).await?),
         ("GET", ["projects", id, operation @ ("image" | "checkout-image")]) => {

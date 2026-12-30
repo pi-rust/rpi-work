@@ -47,6 +47,8 @@ Tap PNG/JPEG thumbnails to zoom. Missing, hidden or damaged images show a placeh
 
 Long-press a loaded image and choose **Download image**, or tap the download button at the top right of the preview. Android 10 and later save to **Downloads/WorkrPi**. On older Android versions and iOS, choose a destination in the system file picker. The app saves the image as received, regardless of preview zoom or cropping.
 
+If a project file is too large to preview or its format is unsupported, tap **Download file** to save the original, up to 40 MiB. Android 10 and later save to **Downloads/WorkrPi**. On older Android versions and iOS, choose a destination in the system file picker. This feature requires a node that supports project file downloads.
+
 Goal notices show Started, Continuing, Auto-continued or Status update. Tap the heading to read the objective and notes. Status updates open by default. Automatic continuation appears only during the current turn.
 
 When a session supports Goal and has an unfinished objective, the Goal bar sits between the follow-up queue and the composer. Tap the title to read the objective and notes. Pause, resume, edit or clear the goal from the bar. Editing opens a separate dialog and keeps the current draft and attachments. Replacement restarts the timer, preserves the token budget and resets turn and time limits. The queue collapses independently. Goal actions never become follow-up messages.

@@ -3,7 +3,7 @@ use std::{path::PathBuf, sync::Arc};
 use work_client::{
     ClientError, LocalWorkspace, PROJECT_IMAGE_MAX_BYTES, WorkClient, WorkspaceClient,
 };
-use work_node_service::{HttpServer, ServerConfig};
+use work_node_service::{CollaborationScope, HttpServer, ServerConfig};
 
 fn status(error: ClientError) -> u16 {
     match error {
@@ -152,6 +152,69 @@ async fn project_images_preserve_auth_scope_and_binary_text_separation() {
     assert_eq!(response.headers()["cache-control"], "no-store");
     assert_eq!(response.headers()["x-content-type-options"], "nosniff");
     assert_eq!(response.bytes().await.unwrap().as_ref(), png);
+    // A PDF larger than the preview limit is returned as an opaque download.
+    let filename = "理赔原型 #1.pdf";
+    let mut pdf = vec![0; 2 * 1024 * 1024];
+    pdf[..5].copy_from_slice(b"%PDF-");
+    std::fs::write(project_root.join(filename), &pdf).unwrap();
+    std::fs::write(project_root.join(".env.local"), b"test fixture").unwrap();
+    std::fs::File::create(project_root.join("oversized.pdf"))
+        .unwrap()
+        .set_len(40 * 1024 * 1024 + 1)
+        .unwrap();
+    let url = format!("{base}api/v1/projects/{}/download", project.id);
+    let get = |path| raw.get(&url).query(&[("path", path)]);
+    assert_eq!(
+        reqwest::Client::new()
+            .get(&url)
+            .query(&[("path", filename)])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        status(http.file(&project.id, filename).await.unwrap_err()),
+        413
+    );
+    let file = get(filename)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(file.headers()["content-type"], "application/octet-stream");
+    assert_eq!(file.headers()["content-disposition"], "attachment");
+    assert_eq!(file.headers()["cache-control"], "no-store");
+    assert_eq!(file.bytes().await.unwrap().as_ref(), pdf);
+    for (path, expected) in [
+        (".env.local", 403),
+        ("../outside.png", 403),
+        ("missing.pdf", 404),
+        ("oversized.pdf", 413),
+    ] {
+        assert_eq!(get(path).send().await.unwrap().status(), expected, "{path}");
+    }
+    server
+        .sharing_control()
+        .set_scope(CollaborationScope {
+            projects: Some(vec![project.id.clone()]),
+            ..CollaborationScope::default()
+        })
+        .unwrap();
+    assert_eq!(get(filename).send().await.unwrap().status(), 401);
+    raw.post(format!("{base}api/v1/auth"))
+        .header("x-rpi-web", "1")
+        .json(&serde_json::json!({"password":"image-password"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(get(filename).send().await.unwrap().status(), 403);
+    server.sharing_control().set_enabled(false);
+    assert_eq!(get(filename).send().await.unwrap().status(), 403);
     server.drain().await.unwrap();
     local.shutdown().await;
 }

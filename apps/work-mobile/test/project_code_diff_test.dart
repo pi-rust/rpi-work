@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:work_mobile/src/conversation/transcript.dart';
 import 'package:work_mobile/src/node/work_node.dart';
@@ -12,6 +13,9 @@ import 'package:work_mobile/src/work_code_view.dart';
 import 'package:work_mobile/src/work_language.dart';
 
 import 'support/node_tls.dart';
+
+const _largeFile = 'docs/理赔原型.pdf';
+const _pdf = [37, 80, 68, 70, 45, 0, 255];
 
 const _bundle = 'dist/WorkrPi-rpi-agent-flow.app';
 
@@ -26,6 +30,8 @@ const _article =
 Future<WorkNode> _browserNode({
   List<String>? images,
   List<String?>? folderPages,
+  List<String>? downloads,
+  int downloadStatus = HttpStatus.ok,
 }) async {
   const id = 'browser-test';
   final tls = await NodeTls.start();
@@ -45,6 +51,23 @@ Future<WorkNode> _browserNode({
       );
     }
     final path = uri.queryParameters['path'];
+    if (path == _largeFile && uri.pathSegments.last == 'file') {
+      response.statusCode = HttpStatus.requestEntityTooLarge;
+      await response.close();
+      return;
+    }
+    if (downloads != null && uri.pathSegments.last == 'download') {
+      downloads.add(path!);
+      response.statusCode = downloadStatus;
+      response.headers.contentType = ContentType.binary;
+      if (downloadStatus == HttpStatus.ok) {
+        response.add(_pdf.take(4).toList());
+        await response.flush();
+        response.add(_pdf.skip(4).toList());
+      }
+      await response.close();
+      return;
+    }
     if (images != null && uri.path == '/api/v1/projects/one/image') {
       images.add(path!);
       response.headers.contentType = ContentType('image', 'png');
@@ -150,6 +173,78 @@ Future<WorkNode> _browserNode({
 }
 
 void main() {
+  for (final status in [HttpStatus.ok, HttpStatus.notFound]) {
+    testWidgets('oversized PDF uses the project download route ($status)', (
+      t,
+    ) async {
+      final downloads = <String>[];
+      final node = (await t.runAsync(
+        () => _browserNode(downloads: downloads, downloadStatus: status),
+      ))!;
+      final cache = Directory.systemTemp.createTempSync(
+        'project-download-test-',
+      );
+      addTearDown(() => cache.deleteSync(recursive: true));
+      const paths = MethodChannel('plugins.flutter.io/path_provider');
+      const export = MethodChannel('rpi_work/image_download');
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(paths, (_) async => cache.path);
+      String? exported;
+      messenger.setMockMethodCallHandler(export, (call) async {
+        expect(call.method, 'saveFile');
+        exported = call.arguments as String;
+        expect(File(exported!).readAsBytesSync(), _pdf);
+        return 'downloads';
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(paths, null);
+        messenger.setMockMethodCallHandler(export, null);
+      });
+      await t.runAsync(
+        () => t.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ProjectBrowserPane(
+                node: node,
+                projectId: 'one',
+                initialPath: _largeFile,
+                authorizationLost: () => fail('unexpected authorization loss'),
+              ),
+            ),
+          ),
+        ),
+      );
+      final button = find.text('下载文件');
+      Future<void> waitFor(Finder finder) => t.runAsync(() async {
+        for (var i = 0; i < 100 && finder.evaluate().isEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+          await t.pump();
+        }
+        expect(finder, findsOneWidget);
+      });
+      await waitFor(button);
+      expect(find.text('内容过大，无法预览。'), findsOneWidget);
+      expect(find.text('重试'), findsNothing);
+      expect(downloads, isEmpty);
+      await t.runAsync(() => t.tap(button));
+      await waitFor(
+        find.text(
+          status == HttpStatus.ok
+              ? '文件已保存到「下载/WorkrPi」。'
+              : '找不到文件，或当前节点版本不支持文件下载。',
+        ),
+      );
+      expect(downloads, [_largeFile]);
+      if (status == HttpStatus.ok) {
+        expect(exported, endsWith('/理赔原型.pdf'));
+      } else {
+        expect(exported, isNull);
+      }
+      expect(cache.listSync(), isEmpty);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   test(
     'project folder links accept a trailing slash but keep path restrictions',
     () {

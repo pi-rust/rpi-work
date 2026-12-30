@@ -201,15 +201,30 @@ private final class ImageDownload: NSObject, UIDocumentPickerDelegate, UIAdaptiv
   func register(with registrar: FlutterPluginRegistrar) {
     let channel = FlutterMethodChannel(name: "rpi_work/image_download", binaryMessenger: registrar.messenger())
     channel.setMethodCallHandler { [weak self] call, result in
-      guard call.method == "save" else { result(FlutterMethodNotImplemented); return }
+      guard call.method == "save" || call.method == "saveFile" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
       guard let self = self, self.pending == nil,
-            let args = call.arguments as? [String: Any],
+            let presenter = registrar.viewController, presenter.viewIfLoaded?.window != nil,
+            presenter.presentedViewController == nil else {
+        result(FlutterError(code: "file_save_failed", message: nil, details: nil))
+        return
+      }
+      if call.method == "saveFile" {
+        guard let path = call.arguments as? String, let file = Self.stagedFile(path) else {
+          result(FlutterError(code: "file_save_failed", message: nil, details: nil))
+          return
+        }
+        self.pending = result
+        self.present(file, from: presenter)
+        return
+      }
+      guard let args = call.arguments as? [String: Any],
             let bytes = args["bytes"] as? FlutterStandardTypedData, !bytes.data.isEmpty,
             let suffix = args["extension"] as? String, !suffix.isEmpty,
             suffix.allSatisfy({ $0.isASCII && $0.isLetter }),
-            let type = UTType(filenameExtension: suffix), type.conforms(to: .image),
-            let presenter = registrar.viewController, presenter.viewIfLoaded?.window != nil,
-            presenter.presentedViewController == nil else {
+            let type = UTType(filenameExtension: suffix), type.conforms(to: .image) else {
         result(FlutterError(code: "image_save_failed", message: nil, details: nil))
         return
       }
@@ -226,18 +241,33 @@ private final class ImageDownload: NSObject, UIDocumentPickerDelegate, UIAdaptiv
         }
         DispatchQueue.main.async {
           self.temporaryFile = url
-          guard presenter.viewIfLoaded?.window != nil, presenter.presentedViewController == nil else {
-            self.finish(nil)
-            return
-          }
-          let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
-          picker.delegate = self
-          self.picker = picker
-          presenter.present(picker, animated: true)
-          picker.presentationController?.delegate = self
+          self.present(url, from: presenter)
         }
       }
     }
+  }
+
+  private static func stagedFile(_ path: String) -> URL? {
+    let file = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
+    let directory = file.deletingLastPathComponent()
+    let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+      .resolvingSymlinksInPath().standardizedFileURL
+    guard directory.lastPathComponent.hasPrefix("work-project-download-"),
+          directory.deletingLastPathComponent().path == cache?.path,
+          (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { return nil }
+    return file
+  }
+
+  private func present(_ file: URL, from presenter: UIViewController) {
+    guard presenter.viewIfLoaded?.window != nil, presenter.presentedViewController == nil else {
+      finish(nil)
+      return
+    }
+    let picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
+    picker.delegate = self
+    self.picker = picker
+    presenter.present(picker, animated: true)
+    picker.presentationController?.delegate = self
   }
 
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
