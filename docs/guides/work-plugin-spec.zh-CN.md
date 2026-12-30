@@ -171,6 +171,39 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 
 | `slot` | 贡献 | 作用域与要求 |
 | --- | --- | --- |
+| `workspace.center.tabs` | 中央主视图页签 | `panel` |
+| `workspace.editor.tabs` | 文件区编辑器页签 | `panel` |
+| `workspace.bottom.panels` | 底部可收起面板 | `panel` |
+| `command.palette` | 命令面板中可搜索的动作 | `action` |
+| `command.shortcuts` | 快捷键 mod-shift- 加小写字母，内置命令优先 | `action` |
+| `context.menu` | 消息的插件操作菜单，可复制整条消息 | `session` |
+| `conversation.message.renderer` | 在用户或助手消息旁追加模板卡片 | `session` |
+| `conversation.tool.renderer` | 按工具名匹配已完成或失败的结果，追加模板卡片 | `session` |
+| `conversation.input.activity` | 草稿有内容时显示 | `UI` |
+| `conversation.header.actions` | 会话标题栏操作 | `action` |
+| `conversation.statusbar` | 会话输入区状态项 | `session` |
+| `statusbar.items` | 工作台底部状态项 | `UI` |
+| `notification.provider` | 短时通知旁的操作，插件收不到通知正文 | `action` |
+| `file.tree.menu` | 文件或目录的右键菜单 | `project` |
+| `file.tree.actions` | 文件或目录行悬停操作 | `project` |
+| `file.tree.decorations` | 文件或目录行标记 | `project` |
+| `editor.toolbar` | 当前源码编辑器工具栏 | `project` |
+| `editor.context.menu` | 源码右键菜单 | `project` |
+| `editor.selection.actions` | 选中源码后出现在工具栏，按 UTF-8 字节定位 | `project` |
+| `editor.tab.menu` | 源码标签右键菜单 | `project` |
+| `conversation.selection.actions` | 选中消息文字后右键 | `session` |
+| `conversation.message.header` | 用户或助手消息上方 | `session` |
+| `conversation.message.footer` | 用户或助手消息下方 | `session` |
+| `conversation.message.decorations` | 消息标记 | `session` |
+| `conversation.activity.summary` | 折叠工具组的紧凑操作或标记 | `session` |
+| `conversation.empty` | 空会话引导 | `UI` |
+| `git.toolbar` | Git 与变更工具栏 | `project` |
+| `git.file.menu` | 变更文件菜单 | `project` |
+| `git.diff.actions` | 当前差异的路径、暂存状态和可选变更块序号 | `project` |
+| `attachment.actions` | 消息附件操作 | `project / session` |
+| `image.viewer.actions` | 大图工具栏 | `project / session` |
+| `markdown.preview.actions` | 项目 Markdown 预览操作 | `project / session` |
+| `markdown.code.actions` | 助手回复代码块操作 | `project / session` |
 | `home.cards` | 首页和项目欢迎页卡片 | `device` 或 `project` 常用 |
 | `project.create.actions` | 本机添加项目窗口的可选操作 | `project`，仅 `openPanel` |
 | `project.tree.actions` | 当前本机项目展开后的操作 | `project`，仅 `openPanel` |
@@ -202,12 +235,24 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 浏览器插件可通过 `browser.toolbar` 和 `browser.menu` 将交互面板绑定到可见网页。详见[侧栏浏览器自动化](browser-automation.zh-CN.md)。
 
 - `ui` 贡献项必填 `id`、`slot` 和 `title`。`scope` 默认为 `device`，可设为 `project`、`sessionMaybe` 或 `session`。`sessionMaybe` 允许没有项目或会话。空绑定获得首个会话时保留当前实例。随后切换会话或回到空会话时会重新挂载同一项目内的面板。`order` 默认为 `0`，越小越靠前。插件页可隐藏单项并调整排序值。
-- `text` 是宿主渲染的纯文本。`metric` 可选 `inputTokens`、`outputTokens`、`contextPercent`。指标缺失时仅在有其他内容可显示时挂载。
+- `text` 是宿主渲染的纯文本。`metric` 可选 `inputTokens`、`outputTokens`、`contextPercent`、`ttftMs`、`tps`、`tpm`、`reasoningTokens`。指标缺失时仅在有其他内容可显示时挂载。
 - `action` 支持 `openPanel`、`openSettings`、`insertDraft`、`copyText`、`copyMessage`。前两项的 `target` 是同一插件内对应贡献项的 ID，并须在来源作用域内可用。`insertDraft` 和 `copyText` 使用 `text`。`copyMessage` 只可在消息菜单使用，复制用户选中的那条消息。
 - `fields` 的 `toggle` 必填 `id`、`label` 和布尔 `default`。`choice` 还须给出非空 `options`，且字符串 `default` 必须在选项中。可用 `when: { "section": "设置贡献 ID", "field": "开关 ID", "equals": true }` 把某个贡献的可见性绑定到本插件的设置开关。
 - 首次安装 v2 后，当前 CLI 与桌面使用 `gpui-plugin-archives-v2.json`。原注册文件保留为旧版客户端的回退快照，旧版对该文件的后续修改只影响旧版视图。
 
 关闭 `inspector.tabs` 标签只影响当前工作台。关闭当前标签会释放插件面板并返回之前的工作台页签，关闭其他标签不会切换当前面板。插件仍然启用，原有配置和授权保持不变。关闭按钮由桌面端提供，插件无需修改清单。
+
+### 点击动作和诊断
+
+[选区统计示例](../../examples/work-plugin-context/plugin.json) · [面板代码](../../examples/work-plugin-context/panels/count.html)
+
+新增上下文动作要求宿主和安装器 `>=0.1.94`。在 `plugin.json` 为可交互入口配置 `{"type":"runAction","target":"main"}`。目标为同插件、同作用域的右栏、中央、编辑器或底部交互面板。文件标记、消息标记与空会话仅支持展示或静态的 `openPanel`、`openSettings`。其他新槽位也可使用静态动作。工具组摘要可只展示标题。
+
+在 `panels/component.json` 的 `actions` 中声明 `"take":{"capability":"desktop.takeUiAction"}` 并单独授权。点击后重新挂载目标面板。面板就绪后调用 `await work.call('take', {})` 一次领取 `{action,slot,context}`。`action` 是贡献 ID。`context.kind` 和字段见 [SDK 类型](../../crates/foundation/work-plugin-api/sdk/work.d.mts)。没有待领取动作返回 `null`。普通打开和旧斜杠授权不会提供上下文。选区和代码最多 16 KiB，可能包含未保存的文字。只提供被点的项目相对路径，不代替文件读写授权。工具摘要只提供计数。
+
+图片和附件内容另需 `desktop.readUiAttachment`。授权后可用返回的 `reference` 和从 0 开始的字节 `offset` 分块读取 `{base64,next,done}`，每块最多 24 KiB。图片查看器提供当前栅格的 BGRA 字节和宽高。消息附件仅提供不超过 10 MiB 的内联数据，不跟随网址或打开磁盘路径。上下文与引用最长有效 30 秒，切换绑定、撤权、关闭或替换实例后失效。不得保存或记录引用。
+
+桌面工具 `plugins.slots` 返回宿主版本、一级槽位、面板类型及宿主子槽的键类型。提供 `plugin` 查询指定插件的贡献和未生效原因，包括 `hidden`、`scopeUnavailable`、`grantRequired`、`unknownSlot`、`keyMismatch`、`replaced`。`eligible` 只表示符合登记和静态匹配条件，实际展示还取决于当前界面、键和可用数据。`plugins.panels` 的 `slot` 可区分面板位置。
 
 ### 左侧图标栏
 
@@ -245,7 +290,7 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 
 用 `scope: "session"` 的 `nested.components` 声明 `toolProgressStyle: "bar"` 或 `"ring"`，再用 `operation: "replace"` 覆盖一个或两个位置。组件读取宿主已验证的百分比。普通声明式组件可用 `wrap` 在原样式外加入内容。多个替换沿用槽位的优先级规则，停用贡献会回到下一个可用替换或宿主样式。
 
-`delegate_task` 的百分比来自工具输出 JSON 中的 `progressPercent`，最终结果也可通过 `details.progressPercent` 提供。宿主接受 0 到 100 的整数。缺少百分比时保留运行图标，进度样式组件等待后续数据。运行中收到带有 `rpi-delegation-progress` 标记的耗时估算时，详情和条形进度用 `≈` 标记估算值。
+各工具可通过 `partialResult.details.progressPercent` 和 `result.details.progressPercent` 报告实际进度。`subagent` 等工具没有上报时保留运行图标。`delegate_task` 仍兼容旧协议，百分比来自工具输出 JSON 中的 `progressPercent`，最终结果也可通过 `details.progressPercent` 提供。宿主接受 0 到 100 的整数。缺少百分比时保留运行图标，进度样式组件等待后续数据。运行中收到带有 `rpi-delegation-progress` 标记的耗时估算时，详情和条形进度用 `≈` 标记估算值。
 
 桌面端标题栏的小进度环只显示数字，悬停可查看完整百分比和进度来源。展开「结果」显示进度时，标题栏隐藏小环。工具组折叠且只有一个工具在运行时，委派进度也显示在组摘要中。多个工具同时运行时可展开查看各自的进度。完成时状态位显示对勾，展开结果可以查看最终报告的百分比。调用参数和输出仍由宿主提供。[条形进度插件示例](../../examples/work-plugin-tool-progress/plugin.json)
 
@@ -315,7 +360,7 @@ rpi-work install ./review-workbench-panel.tar
 {"type":"ui","slot":"composer.completions","id":"reviewer","scope":"project","title":"@reviewer","text":"评审 Agent"}
 ```
 
-动态候选由绑定项目的交互面板发布。在 `panels/component.json` 的 `actions` 中声明 `"update":{"capability":"desktop.setComposerCompletions"}` 并授权。通过已连接的面板端口发送下列消息。
+五种面板位置中已挂载、绑定项目且有授权的交互面板均可发布动态候选。在 `panels/component.json` 的 `actions` 中声明 `"update":{"capability":"desktop.setComposerCompletions"}` 并授权。通过已连接的面板端口发送下列消息。
 
 ```js
 port.postMessage({type: 'call', id: '1', action: 'update', arguments: {items: [
@@ -333,7 +378,7 @@ port.postMessage({type: 'call', id: '1', action: 'update', arguments: {items: [
 
 #### 项目入口和项目会话
 
-下面的 `contributions` 分别声明添加项目、项目树和右键菜单入口。目标必须是同一插件的 `project` 级 `inspector.tabs`。普通添加项目流程不变。在添加项目窗口选择插件操作时，只有项目注册成功且窗口仍在原位置才会打开面板，不自动新建普通会话。仅声明 `home.cards` 不会添加这些入口。右键菜单绑定被点击的项目。面板可通过 `desktop.observeWorkspace` 返回的 `projectAction` 区分来源，值为触发打开的项目操作 ID，常规打开时为空。
+下面的 `contributions` 分别声明添加项目、项目树和右键菜单入口。目标必须是同一插件的 `project` 级右栏、中央、编辑器或底部面板。普通添加项目流程不变。在添加项目窗口选择插件操作时，只有项目注册成功且窗口仍在原位置才会打开面板，不自动新建普通会话。仅声明 `home.cards` 不会添加这些入口。右键菜单绑定被点击的项目。面板可通过 `desktop.observeWorkspace` 返回的 `projectAction` 区分来源，值为触发打开的项目操作 ID，常规打开时为空。
 
 ```json
 [
@@ -411,7 +456,7 @@ port.postMessage({type: 'call', id: '1', action: 'update', arguments: {items: [
 | `desktop.observeInput` | `input` | 当前草稿的 `text` 和 `truncated`，最多 4096 字节。 |
 | `desktop.observeTheme` | `theme` | 当前主题 ID、明暗模式和颜色，格式与普通主题消息一致。 |
 
-`desktop.` 命名空间由桌面宿主保留。`localOnly: true` 要求当前面板绑定本机节点。桌面按当前导航计算节点、项目和会话，组件请求只携带动作 ID 和参数。作用域由对应的 `inspector.tabs` 或 `sidebar.tabs` 贡献声明。
+`desktop.` 命名空间由桌面宿主保留。`localOnly: true` 要求当前面板绑定本机节点。桌面按当前导航计算节点、项目和会话，组件请求只携带动作 ID 和参数。作用域由对应的 `inspector.tabs`、`sidebar.tabs`、`workspace.center.tabs`、`workspace.editor.tabs` 或 `workspace.bottom.panels` 贡献声明。
 
 导入时，确认按钮会为当前 TAR 的 SHA-256 授权预览列出的全部能力。安装新摘要时重新确认。CLI 对每个能力传入一次 `--grant-panel`，批量更新只处理无需重新授权的插件。
 

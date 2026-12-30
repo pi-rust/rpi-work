@@ -202,7 +202,11 @@ impl Shell {
         cx.notify();
     }
 
-    fn close_image_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn close_image_viewer(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(viewer) = self.attachment_panel.viewer.take() else {
             return;
         };
@@ -384,6 +388,20 @@ impl Shell {
                     ),
                 )
             })
+            .children(viewer.image.as_ref().and_then(|image| {
+                let size = image.size(0);
+                self.plugin_context_group(
+                    work_plugin_api::UiSlot::ImageViewerActions,
+                    crate::shell::desktop_plugins::ActionTarget::Image {
+                        name: super::plugin_attachment_name(&viewer.entries[viewer.index].label),
+                        index: viewer.index,
+                        width: size.width.0 as u32,
+                        height: size.height.0 as u32,
+                        raster: image.clone(),
+                    },
+                    cx,
+                )
+            }))
             .child(self.navigation_tooltip(close, self.tr("关闭图片预览", "Close Image Preview")));
         Some(
             div()

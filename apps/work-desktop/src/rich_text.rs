@@ -57,7 +57,7 @@ impl Shell {
         view: &MarkdownView,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let code_outlet = |language: &str, index, code| {
+        let code_outlet = |language: &str, index, raw: &str, code| {
             let instance = format!("{key}/{index}/{language}");
             let input = super::desktop_plugins::Input {
                 instance: Some(&instance),
@@ -70,6 +70,19 @@ impl Shell {
                 vec![code],
                 cx,
             );
+            let actions = work_plugin_api::UiSlot::MarkdownCodeActions;
+            if self.has_plugin_slot(actions) {
+                elements.extend(self.plugin_context_group(
+                    actions,
+                    crate::shell::desktop_plugins::ActionTarget::Code {
+                        row: key.to_owned(),
+                        index,
+                        language: language.to_owned(),
+                        text: raw.to_owned(),
+                    },
+                    cx,
+                ));
+            }
             elements.extend(self.plugin_items(
                 work_plugin_api::UiSlot::MarkdownCodeAfter,
                 input,
@@ -481,7 +494,7 @@ fn code_highlights<'a>(
         .collect()
 }
 
-type CodeOutlet<'a> = dyn Fn(&str, usize, AnyElement) -> Vec<AnyElement> + 'a;
+type CodeOutlet<'a> = dyn Fn(&str, usize, &str, AnyElement) -> Vec<AnyElement> + 'a;
 
 struct Answer<'a> {
     key: &'a str,
@@ -610,10 +623,10 @@ impl Markdown<'_> {
             } => {
                 let index = self.code_index.get();
                 self.code_index.set(index + 1);
-                let code = self.code(code, language, tokens);
+                let element = self.code(code, language, tokens);
                 let content = match &self.answer {
-                    Some(answer) => (answer.code_outlet)(language, index, code),
-                    None => vec![code],
+                    Some(answer) => (answer.code_outlet)(language, index, code, element),
+                    None => vec![element],
                 };
                 return Some(div().min_w_0().children(content).into_any_element());
             }

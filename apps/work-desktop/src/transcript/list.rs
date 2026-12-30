@@ -807,7 +807,17 @@ impl Shell {
                     && (context.is_some() || !browsing && self.runtime.load_error.is_none())
                     && !has_messages
                     && progress_label.is_none(),
-                |column| column.child(self.text(empty_text, 14.0, palette.muted)),
+                |column| {
+                    column
+                        .child(self.text(empty_text, 14.0, palette.muted))
+                        .when(!browsing, |column| {
+                            column.children(self.plugin_group(
+                                "plugin-empty-session",
+                                UiSlot::ConversationEmpty,
+                                cx,
+                            ))
+                        })
+                },
             )
     }
 

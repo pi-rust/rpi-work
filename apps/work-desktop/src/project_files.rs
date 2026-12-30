@@ -13,10 +13,12 @@ use gpui::{
 use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use work_client::{ClientError, Diff, FileContent, FileListing, GitStatus, WorkspaceClient};
 use work_core::api::{ChangedFile, GitFileHistory, ProjectSearchQuery, ProjectSearchResults};
+use work_plugin_api::UiSlot;
 use work_viewmodel::conversation::markdown::FileReference;
 use work_viewmodel::diff_view::LineCounts;
 use work_viewmodel::{diff_view, file_view};
 
+use super::desktop_plugins::ActionTarget;
 use super::rich_text::ReadingScroll;
 use super::{Overlay, Shell, Sidebar};
 use crate::icons::icon;
@@ -329,6 +331,7 @@ fn split_source_path(path: &str) -> (&str, &str) {
 pub(super) struct Panel {
     pub(super) tab: Tab,
     route: Option<Route>,
+    plugin_scope: Option<lookup::Scope>,
     tree: file_tree::Tree,
     search: Option<lookup::Search>,
     history: Option<lookup::History>,
@@ -363,6 +366,10 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    pub(in crate::shell) fn plugin_sequence(&self) -> u64 {
+        self.sequence
+    }
+
     pub(super) fn has_open_document(&self, project: &str, path: &str) -> bool {
         self.documents
             .keys()
@@ -408,7 +415,26 @@ impl Panel {
     }
 }
 
+// Node listings use slash-separated names. Reject ambiguous input instead of
+// normalizing it to another file or exposing a checkout path to a plugin.
+pub(in crate::shell) fn plugin_relative_path(path: &str) -> bool {
+    !path.starts_with('~')
+        && !path.contains([':', '\\'])
+        && !path.contains(char::is_control)
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
 impl Shell {
+    fn file_plugin_scope(&self) -> Option<&lookup::Scope> {
+        let scope = self.files.plugin_scope.as_ref()?;
+        (self.project_lookup_scope().as_ref() == Some(scope)).then_some(scope)
+    }
+
+    pub(in crate::shell) fn git_toolbar_plugins(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        self.file_plugin_scope()?;
+        self.plugin_context_group(UiSlot::GitToolbar, ActionTarget::Git, cx)
+    }
+
     pub(super) fn project_keyboard_enabled(&self) -> bool {
         self.navigation_keyboard_enabled() && self.layout.overlay != Some(Overlay::Navigation)
     }
@@ -807,6 +833,7 @@ impl Shell {
         self.files.diff_scroll = ScrollHandle::new();
         self.files.diff_hunk = None;
         self.files.diff_hunk_offsets = Rc::default();
+        self.files.plugin_scope = self.project_lookup_scope();
         self.files.route = route.clone();
         self.prune_source_documents();
         self.files.sequence += 1;
@@ -1087,6 +1114,7 @@ impl Shell {
                         let pinned = tabs.pinned.contains(path);
                         let can_reopen = !tabs.closed.is_empty();
                         let menu_target = close.clone();
+                        let menu_scope = self.file_plugin_scope().cloned();
                         let shell = cx.entity().downgrade();
                         let viewport = tabs.scroll.clone();
                         let actions = [
@@ -1190,7 +1218,7 @@ impl Shell {
                         let reopen = self.tr("重新打开已关闭的文件", "Reopen Closed File");
                         let row = row
                             .when(pinned, |row| row.child(icon("pin", 12.0, palette.muted)))
-                            .context_menu(move |menu, window, _| {
+                            .context_menu(move |menu, window, cx| {
                                 if !keyboard
                                     || !viewport.bounds().contains(&window.mouse_position())
                                 {
@@ -1261,9 +1289,9 @@ impl Shell {
                                         },
                                     ))
                                     .separator();
-                                actions
-                                    .into_iter()
-                                    .fold(menu, |menu, (action, label, enabled)| {
+                                let menu = actions.into_iter().fold(
+                                    menu,
+                                    |menu, (action, label, enabled)| {
                                         let shell = shell.clone();
                                         let target = menu_target.clone();
                                         menu.item(
@@ -1284,7 +1312,32 @@ impl Shell {
                                                 },
                                             ),
                                         )
-                                    })
+                                    },
+                                );
+                                let Some(owner) = shell.upgrade() else {
+                                    return menu;
+                                };
+                                let current = owner.read(cx);
+                                if menu_scope.is_none()
+                                    || current.file_plugin_scope() != menu_scope.as_ref()
+                                    || current.files.tab != Tab::Files
+                                    || !plugin_relative_path(&menu_target.path)
+                                    || !current
+                                        .files
+                                        .source_tabs
+                                        .get(&menu_target.project)
+                                        .is_some_and(|tabs| tabs.paths.contains(&menu_target.path))
+                                {
+                                    return menu;
+                                }
+                                current.plugin_context_menu(
+                                    menu,
+                                    UiSlot::EditorTabMenu,
+                                    ActionTarget::Editor {
+                                        path: menu_target.path.clone(),
+                                    },
+                                    shell.clone(),
+                                )
                             });
                         div()
                             .id(SharedString::from(format!("source-menu:{path}")))
@@ -1553,6 +1606,7 @@ impl Shell {
                 div()
                     .flex()
                     .gap_1()
+                    .children(self.git_toolbar_plugins(cx))
                     .child(self.project_toolbar_button("git-layout-settings", "settings", self.tr("自定义 Git 面板", "Customize Git Panel"), true)
                         .on_click(cx.listener(|shell, _, window, cx| shell.open_git_layout_settings(window, cx))))
                     .child(
@@ -1706,6 +1760,9 @@ impl Shell {
                                 }))
                         }),
                     )
+                    .children(self.git_plugin_diff().and_then(|target| {
+                        self.plugin_context_group(UiSlot::GitDiffActions, target, cx)
+                    }))
                     .when_some(patch, |bar, patch| {
                         let copy = patch.original.clone();
                         bar.child(
@@ -2552,6 +2609,29 @@ fn message_file_links_open_in_the_files_pane_and_reject_escapes(cx: &mut gpui::T
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_paths_preserve_relative_names_and_reject_ambiguous_targets() {
+        for path in ["@src/中文.md", "src/a b.rs", ".github/workflows/build.yml"] {
+            assert!(plugin_relative_path(path), "{path}");
+        }
+        for path in [
+            "",
+            "/tmp/checkout/x",
+            "../x",
+            "dir/../x",
+            "dir/./x",
+            "a//b",
+            "~/x",
+            r"C:\repo\x",
+            "C:/repo/x",
+            r"\\host\x",
+            "a\0b",
+            "a\nb",
+        ] {
+            assert!(!plugin_relative_path(path), "{path:?}");
+        }
+    }
 
     #[test]
     fn close_file_tabs_uses_the_clicked_tab_and_preserves_the_active_neighbor() {

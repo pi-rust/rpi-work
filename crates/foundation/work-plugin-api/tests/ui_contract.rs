@@ -592,11 +592,17 @@ fn project_actions_only_open_project_panels() {
             json!({"scope":"project","action":{"type":"openPanel","target":"overview"}}),
         );
         let panel = ui("overview", "inspector.tabs", json!({"scope":"project"}));
-        assert!(
-            manifest(2, vec![entry.clone(), panel.clone()])
-                .validate(HOST)
-                .is_ok()
-        );
+        for target in UiSlot::PANELS {
+            let mut candidate = panel.clone();
+            candidate["slot"] = json!(target);
+            assert_eq!(
+                manifest(2, vec![entry.clone(), candidate])
+                    .validate(HOST)
+                    .is_ok(),
+                *target != UiSlot::SidebarTabs,
+                "{wire} -> {target:?}"
+            );
+        }
         for scope in ["device", "session", "sessionMaybe"] {
             let mut other = panel.clone();
             other["scope"] = json!(scope);
@@ -769,4 +775,124 @@ fn executable_slash_commands_require_scoped_local_targets_and_unique_names() {
                 .is_err()
         );
     }
+}
+
+#[test]
+fn slot_catalog_matches_serde_and_keeps_legacy_aliases() {
+    let mut names = std::collections::BTreeSet::new();
+    assert_eq!(UiSlot::ALL.len(), 60);
+    for &slot in UiSlot::ALL {
+        let name = slot.wire_name();
+        assert!(names.insert(name));
+        assert_eq!(json!(slot), name);
+        assert_eq!(serde_json::from_value::<UiSlot>(json!(name)).unwrap(), slot);
+    }
+    let legacy: UiSlot = serde_json::from_value(json!("browser.toolbar.actions")).unwrap();
+    assert_eq!(legacy.wire_name(), "browser.toolbar");
+    assert_eq!(UiSlot::ALL.iter().filter(|s| s.is_contextual()).count(), 17);
+    assert_eq!(UiSlot::ALL.iter().filter(|s| s.is_decoration()).count(), 2);
+}
+
+#[test]
+fn desktop_action_slots_limit_context_scope_and_static_actions() {
+    let scopes = ["device", "project", "sessionMaybe", "session"];
+    for (wire, allowed) in [
+        ("file.tree.menu", &["project"][..]),
+        ("file.tree.actions", &["project"]),
+        ("file.tree.decorations", &["project"]),
+        ("editor.toolbar", &["project"]),
+        ("editor.context.menu", &["project"]),
+        ("editor.selection.actions", &["project"]),
+        ("editor.tab.menu", &["project"]),
+        ("git.toolbar", &["project"]),
+        ("git.file.menu", &["project"]),
+        ("git.diff.actions", &["project"]),
+        ("conversation.selection.actions", &["session"]),
+        ("conversation.message.header", &["session"]),
+        ("conversation.message.footer", &["session"]),
+        ("conversation.message.decorations", &["session"]),
+        ("conversation.activity.summary", &["session"]),
+        ("conversation.empty", &scopes),
+        ("attachment.actions", &["project", "session"]),
+        ("image.viewer.actions", &["project", "session"]),
+        ("markdown.preview.actions", &["project", "session"]),
+        ("markdown.code.actions", &["project", "session"]),
+    ] {
+        let slot: UiSlot = serde_json::from_value(json!(wire)).unwrap();
+        let decoration = wire.ends_with(".decorations");
+        let contextual = !decoration && wire != "conversation.empty";
+        assert_eq!(slot.is_decoration(), decoration);
+        assert_eq!(slot.is_contextual(), contextual);
+        for scope in scopes {
+            let panel = ui("panel", "inspector.tabs", json!({"scope":scope}));
+            let section = ui("section", "settings.sections", json!({}));
+            for (action, permitted) in [
+                (
+                    Value::Null,
+                    !contextual || wire == "conversation.activity.summary",
+                ),
+                (json!({"type":"runAction","target":"panel"}), contextual),
+                (json!({"type":"openPanel","target":"panel"}), true),
+                (json!({"type":"openSettings","target":"section"}), true),
+                (json!({"type":"runCommand","target":"panel"}), false),
+                (json!({"type":"copyText","text":"x"}), false),
+                (json!({"type":"insertDraft","text":"x"}), false),
+                (json!({"type":"copyMessage"}), false),
+            ] {
+                let entry = ui("action", wire, json!({"scope":scope,"action":action}));
+                assert_eq!(
+                    manifest(2, vec![entry, panel.clone(), section.clone()])
+                        .validate(HOST)
+                        .is_ok(),
+                    permitted && allowed.contains(&scope),
+                    "{wire} {scope} {action}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn run_action_only_targets_a_same_scope_inspector_or_workspace_panel() {
+    let action = json!({"type":"runAction","target":"panel"});
+    assert_eq!(
+        json!(UiAction::RunAction {
+            target: "panel".into()
+        }),
+        action
+    );
+    assert!(
+        serde_json::from_value::<UiAction>(
+            json!({"type":"runAction","target":"panel","context":{}})
+        )
+        .is_err()
+    );
+    for scope in ["project", "session"] {
+        let entry = ui(
+            "review",
+            "attachment.actions",
+            json!({"scope":scope,"action":action}),
+        );
+        assert!(manifest(2, vec![entry.clone()]).validate(HOST).is_err());
+        for slot in UiSlot::PANELS.iter().chain([&UiSlot::SettingsSections]) {
+            for other in ["device", "project", "sessionMaybe", "session"] {
+                let panel = ui("panel", slot.wire_name(), json!({"scope":other}));
+                assert_eq!(
+                    manifest(2, vec![entry.clone(), panel])
+                        .validate(HOST)
+                        .is_ok(),
+                    scope == other
+                        && (*slot == UiSlot::InspectorTabs || UiSlot::WORKSPACE.contains(slot)),
+                    "{scope} -> {slot:?} {other}"
+                );
+            }
+        }
+    }
+    let old = ui(
+        "review",
+        "conversation.message.actions",
+        json!({"scope":"session","action":action}),
+    );
+    let panel = ui("panel", "inspector.tabs", json!({"scope":"session"}));
+    assert!(manifest(2, vec![old, panel]).validate(HOST).is_err());
 }

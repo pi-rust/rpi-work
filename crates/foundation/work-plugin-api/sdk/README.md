@@ -404,7 +404,7 @@ if (models.length) {
 
 ## 工作区和会话扩展点
 
-[项目笔记示例](../../../../examples/work-plugin-workspace/README.md)覆盖下列 schema 2 插槽。交互文档在 `panels/component.json` 中的面板 ID 和槽位必须与 `plugin.json` 的 UI 贡献完全相同。每个可见面板独立持有导航绑定、句柄和订阅。新面板均沿用原生审批和失效检查。浏览器操作与项目子入口仍由右侧检查器管理。
+[项目笔记示例](../../../../examples/work-plugin-workspace/README.md)覆盖下列 schema 2 插槽。交互文档在 `panels/component.json` 中的面板 ID 和槽位必须与 `plugin.json` 的 UI 贡献完全相同。每个可见面板独立持有导航绑定、句柄和订阅。新面板均沿用原生审批和失效检查。浏览器操作仍由右侧检查器管理。`project.create.actions`、`project.tree.actions` 和 `project.row.menu` 可通过 `openPanel` 打开同插件的 `project` 级右栏、中央、编辑器或底部面板。
 
 | 插槽 | 使用方式 |
 |---|---|
@@ -425,3 +425,24 @@ if (models.length) {
 渲染器在原始内容旁添加带插件来源标注的原生卡片，不替换审批信息或消息原文。`text` 可包含 `{{text}}`、`{{kind}}` 以及 `{{json.total}}` 这样的顶层 JSON 标量。模板不执行代码，不递归展开，不把原文发给 WebView。缺少指定字段或输出超过限制时隐藏卡片。单个替换值最多 2048 字节，卡片最多 4096 字节。
 
 当 `text` 整体为 `{{table.rows}}` 时，宿主将 `rows` 中字段一致的对象数组画成表格，最多 12 行、6 列。`{{bars.counts}}` 将 `counts` 中的非负数值按最大值绘制成横向条形图，最多 12 项。两种模板都只接受不超过 32 KiB 的 JSON。可在卡片上声明静态的 `openPanel` 操作。按钮的目标来自已校验清单，输出内容无法改写动作或参数。
+
+
+### 上下文操作
+
+下表列出可声明 `runAction` 的槽位。`action` 也可使用静态的 `openPanel` 或 `openSettings`。`conversation.activity.summary` 可以省略 `action`，其余表内槽位必须指定操作。
+
+| `scope` | 槽位 |
+|---|---|
+| `project` | `file.tree.menu`、`file.tree.actions`、`editor.toolbar`、`editor.context.menu`、`editor.selection.actions`、`editor.tab.menu`、`git.toolbar`、`git.file.menu`、`git.diff.actions` |
+| `session` | `conversation.selection.actions`、`conversation.message.header`、`conversation.message.footer`、`conversation.activity.summary` |
+| `project` 或 `session` | `attachment.actions`、`image.viewer.actions`、`markdown.preview.actions`、`markdown.code.actions` |
+
+`file.tree.decorations` 使用 `project`，`conversation.message.decorations` 使用 `session`。这两个装饰槽和 `conversation.empty` 可纯展示或声明静态操作，均不传递上下文。
+
+在 `plugin.json` 中给入口声明 `"action":{"type":"runAction","target":"review"}`。`review` 必须是同一插件、相同 `scope` 的交互面板，位于 `inspector.tabs`、`workspace.center.tabs`、`workspace.editor.tabs` 或 `workspace.bottom.panels`。在 `panels/component.json` 的 `actions` 中另行声明 `"takeAction":{"capability":"desktop.takeUiAction"}`，需要用户单独授权。`desktop.takeSlashCommand` 的授权仅适用于斜杠命令。
+
+用户触发操作后，目标面板可用 `await work.call('takeAction', {})` 一次读取 `{action, slot, context}`。`action` 为入口贡献 ID，`slot` 为清单槽位名，按 `context.kind` 区分上下文。没有待处理的操作时返回 `null`。
+
+图片和附件内容另需 `desktop.readUiAttachment`。授权后可用返回的 `reference` 和从 0 开始的字节 `offset` 分块读取 `{base64,next,done}`，每块最多 24 KiB。图片查看器提供当前栅格的 BGRA 字节和宽高。消息附件仅提供不超过 10 MiB 的内联数据，不跟随网址或打开磁盘路径。上下文与引用最长有效 30 秒，切换绑定、撤权、关闭或替换实例后失效。不得保存或记录引用。
+
+桌面工具 `plugins.slots` 返回宿主版本、一级槽位、面板类型及宿主子槽的键类型。提供 `plugin` 查询指定插件的贡献和未生效原因，包括 `hidden`、`scopeUnavailable`、`grantRequired`、`unknownSlot`、`keyMismatch`、`replaced`。`eligible` 只表示符合登记和静态匹配条件，实际展示还取决于当前界面、键和可用数据。`plugins.panels` 的 `slot` 可区分面板位置。

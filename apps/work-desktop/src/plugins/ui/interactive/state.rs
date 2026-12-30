@@ -133,11 +133,24 @@ impl StateField {
                 let project = shell.project.and_then(|index| shell.snapshot.projects.get(index))
                     .filter(|project| !project.removed)
                     .map(|project| json!({"id": project.id, "name": bounded_text(&project.name, 512)}));
-                let inspector = shell
-                    .plugin_ui
-                    .document_for(token)
-                    .is_some_and(|doc| doc.slot == super::UiSlot::InspectorTabs);
-                json!({"connected": shell.node.is_some(), "local": shell.node.as_ref().is_some_and(crate::data::Node::is_local), "nodeId": shell.snapshot.node_id, "project": project, "projectAction": inspector.then_some(&shell.plugin_ui.project_action), "projectEntry":inspector.then(|| shell.plugin_ui.project_entries.selection())})
+                let document = shell.plugin_ui.document_for(token).filter(|doc| {
+                    doc.revision == shell.desktop_plugins.archives.revision
+                        && shell.plugin_ui.surface(doc.slot) == Some(&doc.surface)
+                        && shell.plugin_surface(&doc.surface, doc.slot).is_some()
+                });
+                let action = document.and_then(|doc| {
+                    let (target, action) = shell.plugin_ui.project_action.as_ref()?;
+                    Arc::ptr_eq(target, &doc.request).then_some(action)
+                });
+                let inspector =
+                    document.is_some_and(|doc| doc.slot == super::UiSlot::InspectorTabs);
+                json!({
+                    "connected": shell.node.is_some(),
+                    "local": shell.node.as_ref().is_some_and(crate::data::Node::is_local),
+                    "nodeId": shell.snapshot.node_id, "project": project,
+                    "projectAction": action,
+                    "projectEntry": inspector.then(|| shell.plugin_ui.project_entries.selection())
+                })
             }
             Self::Chat if shell.session.is_some() && shell.transcript.session == shell.session => {
                 let rows = shell.transcript.rows.iter().rev().filter_map(|row| match row {
@@ -255,4 +268,89 @@ fn subscriptions<'a>(
             .as_ref()?
             .subscriptions,
     )
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn project_actions_follow_only_the_target_workspace_document(cx: &mut gpui::TestAppContext) {
+    use super::super::plugin_tabs_fixture;
+    use crate::shell::{desktop_plugins::Store, workbench::Workbench};
+    use work_plugin_api::UiSlot;
+
+    let cx = plugin_tabs_fixture(cx, false, true);
+    let view = cx.update(|window, cx| {
+        Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active()
+    });
+    let store = Store(serde_json::from_value(json!({"records":[{
+        "manifest":{"schemaVersion":2,"id":"workspace-kit","name":"Workspace Kit","version":"1.0.0",
+            "engines":{"work":"*"},"contributions":[
+                {"type":"ui","id":"create","slot":"project.create.actions","scope":"project","title":"Create","action":{"type":"openPanel","target":"center"}},
+                {"type":"ui","id":"tree","slot":"project.tree.actions","scope":"project","title":"Tree","action":{"type":"openPanel","target":"editor"}},
+                {"type":"ui","id":"menu","slot":"project.row.menu","scope":"project","title":"Menu","action":{"type":"openPanel","target":"bottom"}},
+                {"type":"ui","id":"center","slot":"workspace.center.tabs","scope":"project","title":"Center"},
+                {"type":"ui","id":"editor","slot":"workspace.editor.tabs","scope":"project","title":"Editor"},
+                {"type":"ui","id":"bottom","slot":"workspace.bottom.panels","scope":"project","title":"Bottom"}
+            ]},"enabled":true,"sha256":"a".repeat(64),"inspector_grants":["desktop.observeWorkspace"]
+    }]})).unwrap());
+    cx.update(|_, cx| {
+        view.update(cx, |shell, cx| {
+            shell.desktop_plugins.set_archives(store);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let row = cx.debug_bounds("project-controls-1").unwrap().center();
+    cx.simulate_mouse_down(row, gpui::MouseButton::Right, Default::default());
+    cx.simulate_mouse_up(row, gpui::MouseButton::Right, Default::default());
+    cx.run_until_parked();
+    let item = cx.debug_bounds("project-menu-row-1").unwrap().center();
+    cx.simulate_click(item, Default::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |shell, cx| {
+            let action = |shell: &Shell, slot| {
+                let doc = shell.plugin_ui.document(slot).unwrap();
+                assert_eq!(doc.surface.binding.project.as_deref(), Some("pi-rust"));
+                assert!(doc.surface.binding.session.is_none());
+                let state = StateField::Workspace.value(shell, &doc.request);
+                assert!(state["projectEntry"].is_null());
+                state["projectAction"].clone()
+            };
+            assert_eq!(shell.project, Some(1));
+            assert!(shell.session.is_none());
+            assert_eq!(action(shell, UiSlot::BottomPanels), "menu");
+            let create = shell
+                .project_destinations(UiSlot::ProjectCreateActions)
+                .remove(0);
+            shell.set_project_destination(create.clone(), window, cx);
+            assert_eq!(action(shell, UiSlot::CenterTabs), "create");
+            assert!(action(shell, UiSlot::BottomPanels).is_null());
+            let tree = shell
+                .project_destinations(UiSlot::ProjectTreeActions)
+                .remove(0);
+            shell.set_project_destination(tree, window, cx);
+            assert_eq!(action(shell, UiSlot::EditorTabs), "tree");
+            assert!(action(shell, UiSlot::CenterTabs).is_null());
+            assert!(shell.plugin_ui.inspector.is_none());
+            assert!(shell.desktop_inspector_open());
+
+            // A normal reopen of the same contribution cannot replay the menu action.
+            let slot = UiSlot::EditorTabs;
+            let editor = shell.plugin_ui.surface(slot).unwrap().clone();
+            shell.plugin_ui.close_dock(slot);
+            shell.show_plugin_panel(editor, window, cx);
+            shell.sync_plugin_panel(slot, true, true, cx);
+            assert!(action(shell, slot).is_null());
+            shell.set_project_destination(create.clone(), window, cx);
+            assert_eq!(action(shell, UiSlot::CenterTabs), "create");
+            shell.desktop_plugins.set_archives(Store::default());
+            assert!(action(shell, UiSlot::CenterTabs).is_null());
+            shell.reconcile_plugin_surfaces();
+            shell.set_project_destination(create, window, cx);
+            assert!(!shell.plugin_ui.dock_open(UiSlot::CenterTabs));
+        });
+    });
 }

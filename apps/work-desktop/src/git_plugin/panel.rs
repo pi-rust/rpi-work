@@ -133,6 +133,7 @@ impl Shell {
                 div()
                     .flex()
                     .gap_1()
+                    .children(self.git_toolbar_plugins(cx))
                     .child(
                         self.git_icon_button(
                             "git-back",

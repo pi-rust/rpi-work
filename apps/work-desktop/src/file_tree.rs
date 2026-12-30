@@ -8,7 +8,7 @@ use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use work_client::FileListing;
 use work_core::api::FileEntry;
 
-use super::{Contents, Pending, Route, Shell};
+use super::{ActionTarget, Contents, Pending, Route, Shell, UiSlot, plugin_relative_path};
 use crate::{icons::icon, shell::file_format::FileFormat, theme::Palette};
 
 #[path = "file_tree_cache.rs"]
@@ -294,6 +294,22 @@ impl Shell {
         shell: gpui::WeakEntity<Self>,
         cx: &gpui::App,
     ) -> PopupMenu {
+        let menu = if self.tree_scope().is_some()
+            && plugin_relative_path(&entry.path)
+            && matches!(entry.kind.as_str(), "file" | "directory")
+        {
+            self.plugin_context_menu(
+                menu,
+                UiSlot::FileTreeMenu,
+                ActionTarget::File {
+                    path: entry.path.clone(),
+                    directory: entry.kind == "directory",
+                },
+                shell.clone(),
+            )
+        } else {
+            menu
+        };
         let relative = entry.path.clone();
         let mut menu = menu.item(
             PopupMenuItem::new(self.tr("复制相对路径", "Copy Relative Path")).on_click(
@@ -729,6 +745,12 @@ impl Shell {
                         let menu_scroll = scroll.clone();
                         let reveal = self.files.tree.reveal.as_deref() == Some(entry.path.as_str());
                         let reveal_path = entry.path.clone();
+                        let extras = |slot| {
+                            if !self.has_plugin_slot(slot) || !matches!(entry.kind.as_str(),"file"|"directory") || self.tree_scope().is_none() {return None;}
+                            self.plugin_context_group(slot,ActionTarget::File{path:entry.path.clone(),directory:folder},cx)
+                        };
+                        let actions=extras(UiSlot::FileTreeActions);
+                        let marks=extras(UiSlot::FileTreeDecorations);
                         div()
                             .id(SharedString::from(format!("tree-menu:{}", entry.path)))
                             .child(div().flex().items_center().child(
@@ -786,7 +808,10 @@ impl Shell {
                                         .when(self.files.tree.context_menu.is_none(), |row| {
                                             self.navigation_tooltip(row, entry.path.clone())
                                         }),
-                            ).when(reveal, |row| {
+                            ).children(marks).when_some(actions,|row,actions| {
+                                const ACTION_GROUP:&str="plugin-tree-actions";
+                                row.group(ACTION_GROUP).child(div().opacity(0.).group_hover(ACTION_GROUP,|s|s.opacity(1.)).in_focus(|s|s.opacity(1.)).child(actions))
+                            }).when(reveal, |row| {
                                 let shell = cx.entity().downgrade();
                                 row.on_children_prepainted(move |bounds, window, cx| {
                                     let viewport = scroll.bounds();

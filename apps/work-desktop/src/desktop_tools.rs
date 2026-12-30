@@ -126,8 +126,9 @@ actions! {
     ResourceChange => ("resources.change", "operation, reference, kind?", "为已安装资源打开 update、reinstall、copy 或 remove 确认页；reference 来自 resources.list", "Open confirmation for updating, reinstalling, copying or removing a resource"),
     PluginTools => ("plugins.tools", "plugin?", "列出已授权工具提供者，传入插件 ID 读取工具签名和当前注册标识", "List authorized providers or pass a plugin ID to get tool signatures and current registrations"),
     PluginCallTool => ("plugins.call_tool", "plugin, name, registration, input", "确认后调用 plugins.tools 返回的当前工具，input 为对象", "Call an approved current registration from plugins.tools with an input object"),
+    PluginSlots => ("plugins.slots", "plugin?", "列出宿主槽位和指定插件的贡献诊断", "List desktop slots and diagnose an optional plugin"),
     PluginPanels => ("plugins.panels", "", "列出当前可用插件面板的插件 ID、面板 ID 和选中状态", "List available plugin panels, their IDs, scope and selection"),
-    PluginOpen => ("plugins.open_panel", "plugin, panel", "用 plugins.panels 返回的 plugin 和 panel 打开右栏插件面板", "Open an inspector panel using plugin and panel from plugins.panels"),
+    PluginOpen => ("plugins.open_panel", "plugin, panel", "用 plugins.panels 返回的 plugin 和 panel 打开插件面板", "Open a plugin panel using plugin and panel from plugins.panels"),
     PluginGrants => ("plugins.permissions", "id", "查看指定插件当前版本登记的面板授权，不修改权限", "Read recorded panel grants for an installed plugin version"),
     PluginEnabled => ("plugins.set_enabled", "id, enabled", "启用或停用已安装桌面插件", "Enable or disable an installed desktop plugin"),
     InstallState => ("resources.status", "", "查看安装操作是否仍在执行、等待确认或已结束", "Show installation progress or pending confirmation"),
@@ -192,7 +193,12 @@ impl Action {
                 "registration" if self == Self::PluginCallTool => {
                     value.as_str().is_some_and(work_plugin_api::is_digest)
                 }
-                "plugin" | "name" if matches!(self, Self::PluginCallTool | Self::PluginTools) => {
+                "plugin" | "name"
+                    if matches!(
+                        self,
+                        Self::PluginCallTool | Self::PluginTools | Self::PluginSlots
+                    ) =>
+                {
                     value.as_str().is_some_and(work_plugin_api::is_plugin_id)
                 }
                 "changes" | "definition" => value.is_object(),
@@ -764,6 +770,7 @@ impl Shell {
                 return Err("Project queries require asynchronous dispatch".into());
             }
             PluginTools | PluginCallTool => return Err("Use asynchronous tool dispatch".into()),
+            PluginSlots => self.desktop_plugin_slots(args["plugin"].as_str())?,
             PluginPanels => self.desktop_plugin_panels(),
             PluginOpen => {
                 let target = self

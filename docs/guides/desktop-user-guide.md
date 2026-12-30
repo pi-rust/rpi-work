@@ -123,6 +123,8 @@ Select the target tab or pane and click **Upload Local Image** in the right pane
 
 ## Resources and plugins
 
+Plugins can add actions to the file tree, source editor, message selections, Git diffs and image previews. Check the plugin name before clicking. Granting access to clicked content can share selected text or code, including unsaved edits, with the target panel. Reading image and attachment bytes requires a separate grant. Revoke access in plugin details.
+
 Resource cards show catalog tags. WorkrPi, Desktop or Universal indicates desktop support. Cards marked **No desktop UI** list interfaces only for TUI, Web or mobile. Missing platform tags show **Desktop support unknown**. Check the node platform and version before installing.
 
 1. Open **Settings → Integrations → Resource Catalog → Discover**. Search by type or category and check project and node-wide installations. Choose Install, verify the node, scope, origin and version, then **Trust and Install**. Global resources are available to all projects on that node. Track progress under **Downloads**. Find official skill bundles under **Installed → Skills**.

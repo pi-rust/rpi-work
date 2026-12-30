@@ -37,6 +37,24 @@ impl Shell {
         } else {
             spacing
         };
+        let message_slot = |slot| {
+            if !self.has_plugin_slot(slot) || hidden {
+                return None;
+            }
+            let role = match row {
+                Row::User { .. } => "user",
+                Row::Assistant { .. } => "assistant",
+                _ => return None,
+            };
+            self.plugin_context_group(
+                slot,
+                crate::shell::desktop_plugins::ActionTarget::Message {
+                    row: row.key().to_owned(),
+                    role,
+                },
+                cx,
+            )
+        };
         let outer = div()
             .id(SharedString::from(row.key().to_owned()))
             .when(self.preferences.minimal_activity, |row| {
@@ -128,7 +146,10 @@ impl Shell {
                     )
                 },
             )
+            .children(message_slot(UiSlot::ConversationMessageHeader))
+            .children(message_slot(UiSlot::ConversationMessageDecorations))
             .child(self.fade_activity(content, fade && !progress_message))
+            .children(message_slot(UiSlot::ConversationMessageFooter))
             .map(|outer| self.message_actions_and_plugins(outer, messages, index, row, cx))
     }
 
@@ -178,6 +199,7 @@ impl Shell {
                         attachments,
                         prompt_width,
                         self.local_image_project(),
+                        Some(cx),
                     ))
                 })
                 .map(|row| {
@@ -234,7 +256,7 @@ impl Shell {
                 let body = self
                     .assistant_body(key, &view.answer_body(source), cx)
                     .when(!attachments.is_empty(), |row| {
-                        row.child(self.attachment_cards(history, attachments, message_width))
+                        row.child(self.attachment_cards(history, attachments, message_width, cx))
                     });
                 self.reply_with_actions(body, messages, index, row, cx)
             }

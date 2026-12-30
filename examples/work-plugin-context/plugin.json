@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 2,
+  "id": "example.context",
+  "name": "选区统计",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.94, <0.2.0"},
+  "contributions": [
+    {"type":"ui","slot":"workspace.bottom.panels","scope":"project","id":"editor","title":"源码统计"},
+    {"type":"ui","slot":"workspace.bottom.panels","scope":"session","id":"chat","title":"对话统计"},
+    {"type":"ui","slot":"editor.selection.actions","scope":"project","id":"editor-count","title":"统计选区","action":{"type":"runAction","target":"editor"}},
+    {"type":"ui","slot":"conversation.selection.actions","scope":"session","id":"message-count","title":"统计选区","action":{"type":"runAction","target":"chat"}},
+    {"type":"ui","slot":"markdown.code.actions","scope":"session","id":"code-count","title":"统计代码","action":{"type":"runAction","target":"chat"}}
+  ]
+}

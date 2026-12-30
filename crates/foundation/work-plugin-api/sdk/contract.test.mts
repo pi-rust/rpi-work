@@ -9,10 +9,18 @@ export async function usePanel(client: PanelClient) {
     job:'desktop.jobs.create', resumeJob:'desktop.jobs.resume', state:'desktop.state.get', setState:'desktop.state.set',
     make:'desktop.workspaces.create', bindTree:'desktop.workspaces.session', applyTree:'desktop.workspaces.apply',
     directory:'desktop.sessions.list', attach:'desktop.sessions.attach', acquire:'desktop.sessions.acquire',
+    takeAction:'desktop.takeUiAction',
     runtime:'desktop.runtime.status', message:'desktop.runtime.message',
     tools:'desktop.tools.list', read:'desktop.tools.call', receipt:'desktop.tools.status',
     steer:'desktop.sessions.steer', inspect:'desktop.capabilities.get', browser:'desktop.browser.read'
   }>;
+  const invocation = await panel.call('takeAction',{});
+  if (invocation) {
+    const fields:string[] = [invocation.action,invocation.slot,invocation.context.kind];
+    void fields;
+  }
+  // @ts-expect-error The host selects the pending action for this panel.
+  await panel.call('takeAction',{target:'other'});
   if ((await panel.call('runtime',{})).running) await panel.call('message',{input:'latest'});
   // @ts-expect-error Runtime commands cannot redirect to a different plugin.
   await panel.call('message',{input:1,plugin:'other'});

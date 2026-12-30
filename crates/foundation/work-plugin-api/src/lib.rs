@@ -21,8 +21,8 @@ pub use ui::{
     ToolProgressStyle, UiAction, UiCondition, UiField, UiIcon, UiMetric, UiScope, UiSlot,
 };
 pub use work_component_api::{
-    BROWSER_OPERATIONS, PROJECT_OPERATIONS, ProjectCapability, ProjectQuery, SESSION_OPERATIONS,
-    TAKE_SLASH_COMMAND,
+    BROWSER_OPERATIONS, PROJECT_OPERATIONS, ProjectCapability, ProjectQuery, READ_UI_ATTACHMENT,
+    SESSION_OPERATIONS, TAKE_SLASH_COMMAND, TAKE_UI_ACTION,
 };
 pub use work_node_api::api::NativeKind;
 

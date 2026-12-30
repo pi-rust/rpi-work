@@ -1,5 +1,8 @@
 //! GPUI outlets and host actions for registered desktop plugins.
+mod actions;
+pub(in crate::shell) use actions::{ActionTarget, MAX_SELECTION_BYTES};
 mod cards;
+mod diagnostics;
 mod interactive;
 mod slash;
 mod workspace;
@@ -30,16 +33,7 @@ use work_viewmodel::{
 
 use super::super::{Overlay, Shell, static_html, tool_progress::Progress};
 
-pub(super) const HOST_OUTLETS: &[(UiSlot, &str)] = &[
-    (UiSlot::HomeCards, "home-cards"),
-    (UiSlot::SidebarFooterActions, "sidebar-footer"),
-    (UiSlot::ComposerControls, "composer-controls"),
-    (UiSlot::SessionRowMenu, "session-row-menu"),
-    (UiSlot::SessionTitleView, "session-view"),
-    (UiSlot::InspectorMenu, "inspector-menu"),
-    (UiSlot::MarkdownCodeBlock, "markdown-code-block"),
-    (UiSlot::MarkdownCodeAfter, "markdown-code-after"),
-];
+use work_plugin_api::slots::HOST_OUTLETS;
 
 fn action_icon_path(icon: UiIcon) -> &'static str {
     match icon {
@@ -221,7 +215,8 @@ pub(in crate::shell) struct State {
     docks: HashMap<UiSlot, Surface>,
     documents: HashMap<UiSlot, Option<InspectorDocument>>,
     browser_target: Option<BrowserTarget>,
-    project_action: Option<String>,
+    // A reopened panel has a new request, even for the same project and contribution.
+    project_action: Option<(Arc<()>, String)>,
     project_entries: project_entries::Entries,
     #[cfg(feature = "agent-flow-preview")]
     session_links: HashMap<(Key, String, String), (u64, String)>,
@@ -252,6 +247,7 @@ struct BrowserTarget {
 
 struct InspectorDocument {
     slash: Option<slash::Invocation>,
+    invocation: Option<actions::Invocation>,
     slot: UiSlot,
     surface: Surface,
     revision: u64,
@@ -850,7 +846,12 @@ impl Shell {
         elements: Vec<AnyElement>,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
-        if !self.desktop_plugins.has_host_slots {
+        if !self.desktop_plugins.has_host_slots
+            || (matches!(
+                outlet,
+                UiSlot::MarkdownCodeBlock | UiSlot::MarkdownCodeAfter
+            ) && !self.desktop_plugins.has_transcript_slots)
+        {
             return elements;
         }
         let Some((_, slot)) = HOST_OUTLETS.iter().find(|(slot, _)| *slot == outlet) else {
@@ -885,7 +886,7 @@ impl Shell {
         elements: Vec<AnyElement>,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
-        if !self.desktop_plugins.has_host_slots {
+        if !self.desktop_plugins.has_transcript_slots {
             return elements;
         }
         let Some(binding) = self.plugin_binding(UiScope::Session) else {
@@ -1683,7 +1684,7 @@ impl Shell {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                 }
             }
-            Some(UiAction::RunCommand { .. }) | None => {}
+            Some(UiAction::RunAction { .. } | UiAction::RunCommand { .. }) | None => {}
         }
         cx.notify();
     }
@@ -1741,6 +1742,22 @@ impl Shell {
         cx.notify();
     }
 
+    fn project_panel_slot(&self, key: &Key) -> Option<UiSlot> {
+        std::iter::once(UiSlot::InspectorTabs)
+            .chain(UiSlot::WORKSPACE)
+            .find(|slot| {
+                self.desktop_plugins.entry(key, *slot).is_some_and(|entry| {
+                    matches!(
+                        entry.view,
+                        Contribution::Ui {
+                            scope: UiScope::Project,
+                            ..
+                        }
+                    )
+                })
+            })
+    }
+
     pub(in crate::shell) fn project_destinations(&self, slot: UiSlot) -> Vec<ProjectDestination> {
         if !slot.is_project_action() {
             return Vec::new();
@@ -1761,7 +1778,7 @@ impl Shell {
                     plugin: entry.plugin.to_owned(),
                     contribution: target.clone(),
                 };
-                self.desktop_plugins.entry(&key, UiSlot::InspectorTabs)?;
+                self.project_panel_slot(&key)?;
                 Some(ProjectDestination {
                     slot,
                     source: entry.key(),
@@ -1772,10 +1789,12 @@ impl Shell {
             })
             .collect()
     }
+
     pub(in crate::shell) fn set_project_destination(
         &mut self,
         destination: ProjectDestination,
         window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
         if !self
             .project_destinations(destination.slot)
@@ -1783,15 +1802,24 @@ impl Shell {
         {
             return;
         }
-        if let Some(surface) = self.resolve_plugin_target(
-            destination.source.plugin,
-            destination.target,
-            UiSlot::InspectorTabs,
-        ) {
-            self.set_plugin_panel(surface, window);
-            self.plugin_ui.project_action = Some(destination.source.contribution);
-        }
+        let key = Key {
+            plugin: destination.source.plugin,
+            contribution: destination.target,
+        };
+        let (Some(slot), Some(binding)) = (
+            self.project_panel_slot(&key),
+            self.plugin_binding(UiScope::Project),
+        ) else {
+            return;
+        };
+        self.show_plugin_panel(Surface { key, binding }, window, cx);
+        self.sync_plugin_panel(slot, true, self.plugin_panel_visible(slot, window), cx);
+        self.plugin_ui.project_action = self
+            .plugin_ui
+            .document(slot)
+            .map(|doc| (doc.request.clone(), destination.source.contribution));
     }
+
     pub(in crate::shell) fn desktop_plugin_panels(&self) -> Value {
         let panels = UiSlot::PANELS.iter().copied()
             .flat_map(|slot| self.desktop_plugins.entries(slot).map(move |entry| (slot,entry)))
@@ -1802,7 +1830,7 @@ impl Shell {
                 let selected = self.plugin_ui.surface(slot)
                     .is_some_and(|current| current.key == key && current.binding == binding);
                 Some(serde_json::json!({"plugin":entry.plugin, "panel":id, "title":title,
-                    "scope":scope, "selected":selected, "closed":self.plugin_ui.closed_tabs.contains(&key)}))
+                    "scope":scope,"slot":slot,"selected":selected, "closed":self.plugin_ui.closed_tabs.contains(&key)}))
             }).collect::<Vec<_>>();
         serde_json::json!({"panels":panels})
     }
@@ -2043,6 +2071,7 @@ impl Shell {
         });
         *self.plugin_ui.document_mut(slot) = Some(InspectorDocument {
             slash: None,
+            invocation: None,
             slot,
             surface,
             revision,
@@ -2871,10 +2900,10 @@ fn project_card_binds_without_a_session(cx: &mut gpui::TestAppContext) {
             assert_eq!(tree[0].title, "tree");
             let mut stale = tree[0].clone();
             stale.revision = stale.revision.wrapping_add(1);
-            shell.set_project_destination(stale, window);
+            shell.set_project_destination(stale, window, cx);
             assert!(shell.plugin_ui.inspector.is_none());
             assert_eq!(destinations.len(), 1);
-            shell.set_project_destination(destinations[0].clone(), window);
+            shell.set_project_destination(destinations[0].clone(), window, cx);
             let surface = shell.plugin_ui.inspector.as_ref().unwrap();
             assert_eq!(surface.key.contribution, "overview");
             assert_eq!(surface.binding.project.as_deref(), Some("pi-rust"));
@@ -2911,7 +2940,12 @@ fn project_menu_opens_panel_for_right_clicked_project(cx: &mut gpui::TestAppCont
         let surface = shell.plugin_ui.inspector.as_ref().unwrap();
         assert_eq!(surface.binding.project.as_deref(), Some("pi-rust"));
         assert_eq!(surface.key.contribution, "overview");
-        assert_eq!(shell.plugin_ui.project_action.as_deref(), Some("menu"));
+        let (request, action) = shell.plugin_ui.project_action.as_ref().unwrap();
+        assert_eq!(action, "menu");
+        assert!(Arc::ptr_eq(
+            request,
+            &shell.plugin_ui.inspector_document.as_ref().unwrap().request
+        ));
     });
 }
 
@@ -2927,7 +2961,7 @@ fn project_children_open_only_their_own_panel(cx: &mut gpui::TestAppContext) {
             .active();
         view.update(cx, |shell, cx| {
             let entry = shell.project_destinations(UiSlot::ProjectRowMenu).remove(0);
-            shell.set_project_destination(entry, window);
+            shell.set_project_destination(entry, window, cx);
             shell
                 .update_project_entries(
                     serde_json::json!({"items":[{"id":"weekly","title":"Weekly review"}]}),

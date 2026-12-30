@@ -249,6 +249,27 @@ enum Block {
     Inline(Arc<Value>),
 }
 
+// Only the explicit attachment block is eligible. Never follow an embedded
+// URL or reopen a path from the client machine for a panel.
+#[derive(Clone)]
+pub(in crate::shell) struct PluginAttachment(Block);
+
+impl PluginAttachment {
+    pub(in crate::shell) fn bytes(&self) -> Option<Vec<u8>> {
+        if let Some(text) = self.0.text() {
+            return (text.len() <= MAX_IMAGE_BYTES).then(|| text.as_bytes().to_vec());
+        }
+        let data = self.0.encoded()?;
+        if data.len() > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
+            return None;
+        }
+        STANDARD
+            .decode(data)
+            .ok()
+            .filter(|bytes| bytes.len() <= MAX_IMAGE_BYTES)
+    }
+}
+
 impl Block {
     fn history<'a>(
         history: &'a Arc<Vec<Value>>,
@@ -277,6 +298,12 @@ impl Block {
             .map(|(_, text)| text)
             .or_else(|| value["text"].as_str())
     }
+}
+
+// A link caption may itself contain a signed URL. Do not expose its query
+// or fragment as part of the attachment metadata.
+fn plugin_attachment_name(raw: &str) -> String {
+    name(raw.split(['?', '#']).next().unwrap_or_default())
 }
 
 fn name(raw: &str) -> String {
@@ -2065,6 +2092,7 @@ impl Shell {
         attachments: &[UserAttachment],
         max_width: f32,
         project: Option<Arc<Path>>,
+        cx: Option<&Context<Self>>,
     ) -> Div {
         self.attachment_card_list(
             attachments
@@ -2074,6 +2102,7 @@ impl Shell {
             None,
             false,
             project,
+            cx,
         )
     }
 
@@ -2082,8 +2111,16 @@ impl Shell {
         history: &Arc<Vec<Value>>,
         attachments: &[ContentRef],
         max_width: f32,
+        cx: &Context<Self>,
     ) -> Div {
-        self.preview_attachment_cards(history, attachments, max_width, self.local_image_project())
+        self.attachment_card_list(
+            Block::history(history, attachments),
+            max_width,
+            None,
+            false,
+            self.local_image_project(),
+            Some(cx),
+        )
     }
 
     pub(super) fn preview_attachment_cards(
@@ -2099,6 +2136,7 @@ impl Shell {
             None,
             false,
             project,
+            None,
         )
     }
 
@@ -2107,8 +2145,8 @@ impl Shell {
         history: &Arc<Vec<Value>>,
         attachments: &[ContentRef],
         live_images: Vec<Value>,
-        read_path: Option<&str>,
-        snapshot_label: Option<&'static str>,
+        (read_path, snapshot_label): (Option<&str>, Option<&'static str>),
+        cx: &Context<Self>,
         max_width: f32,
     ) -> Div {
         let fallback = read_path
@@ -2121,6 +2159,7 @@ impl Shell {
             Some((live_images, fallback, snapshot_label)),
             read_path.is_some(),
             self.local_image_project(),
+            Some(cx),
         )
     }
 
@@ -2131,6 +2170,7 @@ impl Shell {
         tool: Option<(Vec<Value>, Option<SharedString>, Option<&'static str>)>,
         inline_read: bool,
         project: Option<Arc<Path>>,
+        cx: Option<&Context<Self>>,
     ) -> Div {
         let palette = self.palette;
         let (images, fallback_name, snapshot_label) = tool.unwrap_or_default();
@@ -2172,6 +2212,30 @@ impl Shell {
                                 .and_then(block_kind)
                                 .is_some_and(|kind| matches!(kind, Kind::File(_)))
                             && source.text().is_some();
+                        let actions = cx.and_then(|cx| {
+                            let slot = work_plugin_api::UiSlot::AttachmentActions;
+                            if !self.has_plugin_slot(slot) {
+                                return None;
+                            }
+                            let value = source.value()?;
+                            let (filename, kind) = block_display(value);
+                            self.plugin_context_group(
+                                slot,
+                                super::desktop_plugins::ActionTarget::Attachment {
+                                    name: plugin_attachment_name(
+                                        filename.as_deref().unwrap_or_else(|| kind.label("")),
+                                    ),
+                                    mime: block_mime(value)
+                                        .chars()
+                                        .take(128)
+                                        .filter(|c| !c.is_control())
+                                        .collect(),
+                                    index,
+                                    source: Some(PluginAttachment(source.clone())),
+                                },
+                                cx,
+                            )
+                        });
                         div()
                             .id(("attachment", index))
                             .max_w_full()
@@ -2191,6 +2255,7 @@ impl Shell {
                                 snapshot_label,
                                 gallery: image_index.map(|index| (gallery.clone(), index)),
                             })
+                            .children(actions)
                     }),
             )
     }
@@ -2204,6 +2269,22 @@ mod tests {
         conversation::transcript_view::{self, Part},
         transcript::TranscriptOrder,
     };
+
+    #[test]
+    fn plugin_attachments_never_resolve_paths_or_forward_url_parameters() {
+        assert_eq!(
+            plugin_attachment_name("https://example.test/img/a.png?size=42#x"),
+            "a.png"
+        );
+        let link = PluginAttachment(Block::Inline(Arc::new(
+            json!({"type":"image","url":"https://example.test/a.png"}),
+        )));
+        assert!(link.bytes().is_none());
+        let inline = PluginAttachment(Block::Inline(Arc::new(
+            json!({"type":"image","data":"AQID"}),
+        )));
+        assert_eq!(inline.bytes().unwrap(), [1, 2, 3]);
+    }
 
     #[test]
     fn read_images_match_the_call_or_latest_exact_path_in_the_loaded_rows() {

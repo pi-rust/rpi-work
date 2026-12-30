@@ -686,7 +686,7 @@ impl Shell {
             None
         } else {
             sole_running_tool(&tools).and_then(|tool| {
-                let progress = self.delegate_progress(tool)?;
+                let progress = self.tool_card_progress(tool)?;
                 Some((
                     tool,
                     tool_progress::Progress {
@@ -716,6 +716,21 @@ impl Shell {
                 .line_clamp(1)
                 .truncate(),
             )
+            .when(
+                !open && self.has_plugin_slot(work_plugin_api::UiSlot::ConversationActivitySummary),
+                |button| {
+                    button.children(self.plugin_context_group(
+                        work_plugin_api::UiSlot::ConversationActivitySummary,
+                        crate::shell::desktop_plugins::ActionTarget::Activity {
+                            calls: tools.len(),
+                            thoughts,
+                            running: tools.iter().filter(|t| t.status == "running").count(),
+                            failed: tools.iter().filter(|t| t.status == "failed").count(),
+                        },
+                        cx,
+                    ))
+                },
+            )
             .when_some(status, |button, status| {
                 button.child(self.tool_state_icon(status, false))
             })
@@ -724,7 +739,7 @@ impl Shell {
                 button
                     .when(tools.len() > 1, |row| {
                         row.child(self.text(
-                            self.tr("委派", "Delegate"),
+                            self.activity_name_for_meter(&tool.name),
                             self.preferences.activity_size() - 2.0,
                             palette.muted,
                         ))
@@ -733,7 +748,7 @@ impl Shell {
                         work_plugin_api::slots::TOOL_MESSAGE_STATUS,
                         PluginInput {
                             instance: Some(&instance),
-                            tool: Some("delegate_task"),
+                            tool: Some(tool.name.strip_prefix("functions.").unwrap_or(&tool.name)),
                             message: None,
                         },
                         Some(meter),
@@ -754,6 +769,13 @@ impl Shell {
             )
             .children(self.activity_duration(duration, false, cx))
             .child(self.activity_arrow(key, open, 11.0))
+    }
+
+    fn activity_name_for_meter(&self, name: &str) -> &'static str {
+        match name.strip_prefix("functions.").unwrap_or(name) {
+            "delegate_task" | "subagent" => self.tr("委派", "Delegate"),
+            _ => self.tr("进度", "Progress"),
+        }
     }
 
     fn activity_count(&self, label: &str, count: usize) -> String {

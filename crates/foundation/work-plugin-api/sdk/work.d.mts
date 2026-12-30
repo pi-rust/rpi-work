@@ -118,7 +118,23 @@ export type TraceCursor = {beforeId:string,leafId:string};
 export type LangfuseCursor = {token:string,beforeMs:number};
 /** Only the selected command and the explicitly submitted single-line arguments. */
 export type SlashInvocation = {command:string, args:string};
+/** One explicit invocation for this panel. Inspect kind before reading slot-specific fields. */
+export type UiAttachmentReference = {reference?:string,size?:number};
+export type UiActionTarget =
+  {kind:'file',path:string,directory:boolean} | {kind:'editor'|'markdown',path:string} |
+  {kind:'editorSelection',path:string,start:number,end:number,text:string} |
+  {kind:'git'} | {kind:'diff',path:string,staged:boolean,hunk:number|null} |
+  {kind:'message',role:'user'|'assistant',row:string} | {kind:'selection',row:string,text:string} |
+  {kind:'code',row:string,index:number,language:string,text:string} |
+  {kind:'activity',calls:number,thoughts:number,running:number,failed:number} |
+  (UiAttachmentReference & ({kind:'attachment',name:string,index:number,mime:string} |
+    {kind:'image',name:string,index:number,width:number,height:number}));
+export type UiActionInvocation = {action:string,slot:string,context:UiActionTarget};
 export type ProjectOperations = {
+  /** Requires its own grant. Returns null when no invocation is pending. */
+  'desktop.takeUiAction': [NoArgs,UiActionInvocation|null];
+  /** A separate grant. The reference expires with the invocation or when the panel closes. */
+  'desktop.readUiAttachment': [{reference:string,offset:number},{base64:string,next:number,done:boolean}];
   'desktop.takeSlashCommand': [NoArgs,SlashInvocation|null];
   'desktop.insertDraft': [{text:string},{inserted:true}];
   'desktop.setComposerCompletions': [{items:{token:string,description?:string}[]},{count:number}];

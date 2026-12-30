@@ -1,28 +1,40 @@
 use gpui::{Div, PathBuilder, canvas, div, point, prelude::*, px, relative};
 use serde::Deserialize;
 use serde_json::Value;
-use work_core::DelegateProgress;
+use work_core::{ToolProgress, api::events::reported_progress_percent};
 use work_plugin_api::ToolProgressStyle;
 use work_viewmodel::conversation::transcript_view::ToolView;
 
 use super::Shell;
 
-fn reported_percent(output: &str, details: Option<&Value>) -> Option<u8> {
+fn tool_key(name: &str) -> &str {
+    name.strip_prefix("functions.").unwrap_or(name)
+}
+
+fn matching_result(message: &Value, id: &str, name: &str) -> bool {
+    matches!(
+        message["role"].as_str(),
+        Some("tool" | "toolResult" | "tool_result")
+    ) && message["toolCallId"].as_str() == Some(id)
+        && (message["toolName"].is_null()
+            || message["toolName"]
+                .as_str()
+                .is_some_and(|tool| tool_key(tool) == tool_key(name)))
+}
+
+// Only delegate_task historically used plain JSON output as a progress channel.
+fn delegate_percent(output: &str) -> Option<u8> {
     #[derive(Deserialize)]
     struct Report {
         #[serde(rename = "progressPercent")]
         percent: u8,
     }
-    details
-        .and_then(work_core::api::events::progress_percent)
-        .or_else(|| {
-            let text = output.trim_start();
-            if !text.starts_with('{') {
-                return None;
-            }
-            let report = serde_json::from_str::<Report>(text).ok()?;
-            (report.percent <= 100).then_some(report.percent)
-        })
+    let text = output.trim_start();
+    if !text.starts_with('{') {
+        return None;
+    }
+    let report = serde_json::from_str::<Report>(text).ok()?;
+    (report.percent <= 100).then_some(report.percent)
 }
 
 #[derive(Clone, Copy)]
@@ -39,25 +51,23 @@ impl Progress {
         status: &str,
         output: &str,
         details: Option<&Value>,
-        projected: Option<DelegateProgress>,
+        projected: Option<ToolProgress>,
     ) -> Option<Self> {
-        if name != "delegate_task" {
-            return None;
-        }
-        let projected = projected.filter(|progress| match progress {
-            DelegateProgress::Estimated(_) => status == "running",
-            DelegateProgress::Reported(_) => matches!(status, "completed" | "failed"),
-        });
-        // The final event's details are authoritative even if its text contains an older value.
-        let value = match projected {
-            Some(value @ DelegateProgress::Reported(_)) => value,
-            estimate => reported_percent(output, details)
-                .map(DelegateProgress::Reported)
-                .or(estimate)?,
-        };
-        let (percent, estimated) = match value {
-            DelegateProgress::Estimated(p) => (p, true),
-            DelegateProgress::Reported(p) => (p, false),
+        let delegate = tool_key(name) == "delegate_task";
+        let (percent, estimated) = match (status, projected) {
+            ("completed" | "failed", Some(ToolProgress::Final(p)))
+            | ("running", Some(ToolProgress::Running(p))) => (p, false),
+            ("cancelled", _) => return None,
+            _ => {
+                let reported = details
+                    .and_then(reported_progress_percent)
+                    .or_else(|| delegate.then(|| delegate_percent(output)).flatten());
+                match (reported, status, projected) {
+                    (Some(p), _, _) => (p, false),
+                    (None, "running", Some(ToolProgress::Estimated(p))) if delegate => (p, true),
+                    _ => return None,
+                }
+            }
         };
         Some(Self {
             percent,
@@ -176,26 +186,30 @@ impl Progress {
 }
 
 impl Shell {
-    pub(super) fn delegate_progress(&self, block: &ToolView) -> Option<Progress> {
-        let name = block.name.strip_prefix("functions.").unwrap_or(&block.name);
-        if name != "delegate_task" {
+    pub(super) fn tool_card_progress(&self, block: &ToolView) -> Option<Progress> {
+        if block.id.trim().is_empty() || tool_key(&block.name).trim().is_empty() {
             return None;
         }
         let context = self.transcript.user_history.context.as_deref();
         let history = context.map_or(&self.transcript.history, |page| &page.messages);
-        let details = block
-            .result_message
-            .and_then(|index| history.get(index))
-            .and_then(|message| message.get("details"));
+        let details = if let Some(index) = block.result_message {
+            let message = history.get(index)?;
+            if !matching_result(message, &block.id, &block.name) {
+                return None;
+            }
+            message.get("details")
+        } else {
+            None
+        };
         let projected = if context.is_none() && block.result_message.is_none() {
             self.runtime
                 .frame
                 .as_ref()
-                .and_then(|frame| frame.projection.delegate_progress(&block.id))
+                .and_then(|frame| frame.projection.tool_progress(&block.id, &block.name))
         } else {
             None
         };
-        Progress::resolve(name, block.status, &block.output, details, projected)
+        Progress::resolve(&block.name, block.status, &block.output, details, projected)
     }
 }
 
@@ -238,22 +252,75 @@ mod tests {
             (r#"{"turns":2,"maxTurns":4}"#, None),
             ("Partial stream output", None),
         ] {
-            assert_eq!(reported_percent(output, None), expected);
+            assert_eq!(delegate_percent(output), expected);
             assert!(Progress::resolve("other", "running", output, None, None).is_none());
         }
         assert_eq!(
-            reported_percent("final output", Some(&json!({"progressPercent":75}))),
+            Progress::resolve(
+                "delegate_task",
+                "completed",
+                "final output",
+                Some(&json!({"progressPercent":75})),
+                None
+            )
+            .map(|p| p.percent),
             Some(75)
         );
     }
+
+    #[test]
+    fn measured_progress_is_bound_to_tool_and_lifecycle() {
+        let resolve = |status, projected| {
+            Progress::resolve(
+                "functions.subagent",
+                status,
+                r#"{"progressPercent":17}"#,
+                None,
+                Some(projected),
+            )
+            .map(|p| (p.percent, p.estimated, p.completed))
+        };
+        assert_eq!(
+            resolve("running", ToolProgress::Running(100)),
+            Some((100, false, false))
+        );
+        assert_eq!(
+            resolve("failed", ToolProgress::Final(0)),
+            Some((0, false, false))
+        );
+        assert_eq!(resolve("completed", ToolProgress::Running(42)), None);
+        assert_eq!(resolve("running", ToolProgress::Final(42)), None);
+        assert_eq!(resolve("running", ToolProgress::Estimated(42)), None);
+        assert_eq!(resolve("cancelled", ToolProgress::Running(42)), None);
+        let result = json!({"role":"toolResult", "toolCallId":"call", "toolName":"functions.subagent", "details":{"progressPercent":23}});
+        assert!(matching_result(&result, "call", "subagent"));
+        assert!(!matching_result(&result, "other", "subagent"));
+        assert!(!matching_result(&result, "call", "read"));
+        assert!(!matching_result(
+            &json!({"role":"assistant", "toolCallId":"call"}),
+            "call",
+            "subagent"
+        ));
+        assert!(matching_result(
+            &json!({"role":"tool", "toolCallId":"call"}),
+            "call",
+            "subagent"
+        ));
+        assert_eq!(
+            Progress::resolve("subagent", "completed", "done", result.get("details"), None)
+                .map(|p| p.percent),
+            Some(23)
+        );
+    }
+
     #[test]
     fn planned_and_observed_progress_keep_their_provenance() {
         let resolve = |status, output, projected| {
             Progress::resolve("delegate_task", status, output, None, projected)
                 .map(|p| (p.percent, p.estimated, p.completed))
         };
-        let estimate = Some(DelegateProgress::Estimated(32));
-        let final_report = Some(DelegateProgress::Reported(88));
+        let estimate = Some(ToolProgress::Estimated(32));
+        let final_report = Some(ToolProgress::Final(88));
         assert_eq!(
             resolve("running", "Working", estimate),
             Some((32, true, false))

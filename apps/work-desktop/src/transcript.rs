@@ -1557,6 +1557,14 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (shell, cx) = live_window(cx);
+        // This case compares a standalone expanded read with a collapsed edit.
+        cx.update(|_, cx| {
+            shell.update(cx, |shell, _| {
+                shell.preferences.minimal_activity = false;
+                shell.preferences.expand_tool_activity = false;
+                shell.preferences.merge_commands_and_reasoning = false;
+            })
+        });
         let mut history = Vec::new();
         for i in 0..20 {
             let tool = if i % 2 == 0 { "read" } else { "edit" };
@@ -2516,6 +2524,7 @@ mod tests {
         cx.update(|_, cx| {
             shell.update(cx, |shell, cx| {
                 shell.preferences.minimal_activity = false;
+                shell.preferences.merge_commands_and_reasoning = false;
                 shell.preferences.expand_tool_activity = false;
                 shell.apply_frame(shell.session.unwrap(), frame, cx);
             })

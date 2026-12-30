@@ -254,21 +254,31 @@ impl Archive {
 
     fn validate_contents(&self) -> Result<(), String> {
         for item in &self.manifest.contributions {
-            if let crate::Contribution::Ui {
-                action: Some(crate::UiAction::RunCommand { target }),
+            let crate::Contribution::Ui {
+                action: Some(action),
                 ..
             } = item
-                && !self.inspector.as_ref().is_some_and(|bundle| {
-                    bundle.html(target).is_some()
-                        && bundle
-                            .actions()
-                            .values()
-                            .any(|action| action.capability == crate::TAKE_SLASH_COMMAND)
-                })
-            {
+            else {
+                continue;
+            };
+            let (kind, target, permission) = match action {
+                crate::UiAction::RunCommand { target } => {
+                    ("Command", target, crate::TAKE_SLASH_COMMAND)
+                }
+                crate::UiAction::RunAction { target } => {
+                    ("UI action", target, crate::TAKE_UI_ACTION)
+                }
+                _ => continue,
+            };
+            if !self.inspector.as_ref().is_some_and(|bundle| {
+                bundle.html(target).is_some()
+                    && bundle
+                        .actions()
+                        .values()
+                        .any(|action| action.capability == permission)
+            }) {
                 return Err(format!(
-                    "Command target {target} requires an interactive panel with {}",
-                    crate::TAKE_SLASH_COMMAND
+                    "{kind} target {target} requires an interactive panel with {permission}"
                 ));
             }
         }

@@ -2,89 +2,87 @@ use super::{Contribution, identifier, text};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
-pub enum UiSlot {
-    #[serde(rename = "workspace.center.tabs")]
-    CenterTabs,
-    #[serde(rename = "workspace.editor.tabs")]
-    EditorTabs,
-    #[serde(rename = "workspace.bottom.panels")]
-    BottomPanels,
-    #[serde(rename = "command.palette")]
-    CommandPalette,
-    #[serde(rename = "command.shortcuts")]
-    CommandShortcuts,
-    #[serde(rename = "context.menu")]
-    ContextMenu,
-    #[serde(rename = "conversation.message.renderer")]
-    MessageRenderer,
-    #[serde(rename = "conversation.tool.renderer")]
-    ToolRenderer,
-    #[serde(rename = "conversation.input.activity")]
-    InputActivity,
-    #[serde(rename = "conversation.header.actions")]
-    HeaderActions,
-    #[serde(rename = "conversation.statusbar")]
-    ConversationStatus,
-    #[serde(rename = "statusbar.items")]
-    StatusItems,
-    #[serde(rename = "notification.provider")]
-    NotificationProvider,
+macro_rules! ui_slots {
+    ($($variant:ident => $wire:literal $(, alias = $alias:literal)?;)*) => {
+        /// Top-level desktop contribution slots in a schema v2 manifest.
+        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+        pub enum UiSlot {
+            $(#[serde(rename = $wire $(, alias = $alias)?)] $variant,)*
+        }
 
-    #[serde(rename = "home.cards")]
-    HomeCards,
-    #[serde(rename = "project.create.actions")]
-    ProjectCreateActions,
-    #[serde(rename = "project.tree.actions")]
-    ProjectTreeActions,
-    #[serde(rename = "project.row.menu")]
-    ProjectRowMenu,
-    #[serde(rename = "sidebar.entries")]
-    SidebarEntries,
-    #[serde(rename = "sidebar.rail.actions")]
-    SidebarRailActions,
-    #[serde(rename = "sidebar.footer.actions")]
-    SidebarFooterActions,
-    #[serde(rename = "conversation.message.actions")]
-    ConversationMessageActions,
-    #[serde(rename = "conversation.turn.after")]
-    ConversationTurnAfter,
-    #[serde(rename = "conversation.tool.result")]
-    ConversationToolResult,
-    #[serde(rename = "inspector.tabs")]
-    InspectorTabs,
-    #[serde(rename = "sidebar.tabs")]
-    SidebarTabs,
-    #[serde(rename = "browser.menu")]
-    BrowserMenu,
-    #[serde(rename = "browser.toolbar", alias = "browser.toolbar.actions")]
-    BrowserToolbar,
-    #[serde(rename = "composer.actions")]
-    ComposerActions,
-    #[serde(rename = "composer.commands")]
-    ComposerCommands,
-    #[serde(rename = "composer.completions")]
-    ComposerCompletions,
-    #[serde(rename = "composer.footer.items")]
-    ComposerFooterItems,
-    #[serde(rename = "settings.menu.items")]
-    SettingsMenuItems,
-    #[serde(rename = "settings.sections")]
-    SettingsSections,
-    #[serde(rename = "nested.components")]
-    NestedComponents,
-    #[serde(rename = "session.row.menu")]
-    SessionRowMenu,
-    #[serde(rename = "session.title.view")]
-    SessionTitleView,
-    #[serde(rename = "inspector.menu")]
-    InspectorMenu,
-    #[serde(rename = "composer.controls")]
-    ComposerControls,
-    #[serde(rename = "markdown.code.block")]
-    MarkdownCodeBlock,
-    #[serde(rename = "markdown.code.after")]
-    MarkdownCodeAfter,
+        impl UiSlot {
+            /// All supported slots, once per canonical name.
+            pub const ALL: &'static [Self] = &[$(Self::$variant,)*];
+
+            /// Canonical manifest name, including for slots read through a legacy alias.
+            pub fn wire_name(self) -> &'static str {
+                match self { $(Self::$variant => $wire,)* }
+            }
+        }
+    };
+}
+
+ui_slots! {
+    CenterTabs => "workspace.center.tabs";
+    EditorTabs => "workspace.editor.tabs";
+    BottomPanels => "workspace.bottom.panels";
+    CommandPalette => "command.palette";
+    CommandShortcuts => "command.shortcuts";
+    ContextMenu => "context.menu";
+    MessageRenderer => "conversation.message.renderer";
+    ToolRenderer => "conversation.tool.renderer";
+    InputActivity => "conversation.input.activity";
+    HeaderActions => "conversation.header.actions";
+    ConversationStatus => "conversation.statusbar";
+    StatusItems => "statusbar.items";
+    NotificationProvider => "notification.provider";
+    HomeCards => "home.cards";
+    ProjectCreateActions => "project.create.actions";
+    ProjectTreeActions => "project.tree.actions";
+    ProjectRowMenu => "project.row.menu";
+    SidebarEntries => "sidebar.entries";
+    SidebarRailActions => "sidebar.rail.actions";
+    SidebarFooterActions => "sidebar.footer.actions";
+    ConversationMessageActions => "conversation.message.actions";
+    ConversationTurnAfter => "conversation.turn.after";
+    ConversationToolResult => "conversation.tool.result";
+    InspectorTabs => "inspector.tabs";
+    SidebarTabs => "sidebar.tabs";
+    BrowserMenu => "browser.menu";
+    BrowserToolbar => "browser.toolbar", alias = "browser.toolbar.actions";
+    ComposerActions => "composer.actions";
+    ComposerCommands => "composer.commands";
+    ComposerCompletions => "composer.completions";
+    ComposerFooterItems => "composer.footer.items";
+    SettingsMenuItems => "settings.menu.items";
+    SettingsSections => "settings.sections";
+    NestedComponents => "nested.components";
+    SessionRowMenu => "session.row.menu";
+    SessionTitleView => "session.title.view";
+    InspectorMenu => "inspector.menu";
+    ComposerControls => "composer.controls";
+    MarkdownCodeBlock => "markdown.code.block";
+    MarkdownCodeAfter => "markdown.code.after";
+    FileTreeMenu => "file.tree.menu";
+    FileTreeActions => "file.tree.actions";
+    FileTreeDecorations => "file.tree.decorations";
+    EditorToolbar => "editor.toolbar";
+    EditorContextMenu => "editor.context.menu";
+    EditorSelectionActions => "editor.selection.actions";
+    EditorTabMenu => "editor.tab.menu";
+    ConversationSelectionActions => "conversation.selection.actions";
+    ConversationMessageHeader => "conversation.message.header";
+    ConversationMessageFooter => "conversation.message.footer";
+    ConversationMessageDecorations => "conversation.message.decorations";
+    ConversationActivitySummary => "conversation.activity.summary";
+    ConversationEmpty => "conversation.empty";
+    GitToolbar => "git.toolbar";
+    GitFileMenu => "git.file.menu";
+    GitDiffActions => "git.diff.actions";
+    AttachmentActions => "attachment.actions";
+    ImageViewerActions => "image.viewer.actions";
+    MarkdownPreviewActions => "markdown.preview.actions";
+    MarkdownCodeActions => "markdown.code.actions";
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -133,11 +131,25 @@ pub enum UiMetric {
     deny_unknown_fields
 )]
 pub enum UiAction {
-    RunCommand { target: String },
-    OpenPanel { target: String },
-    OpenSettings { target: String },
-    InsertDraft { text: String },
-    CopyText { text: String },
+    RunCommand {
+        target: String,
+    },
+    /// Deliver an explicit contextual action to a same-scope panel of this plugin.
+    RunAction {
+        target: String,
+    },
+    OpenPanel {
+        target: String,
+    },
+    OpenSettings {
+        target: String,
+    },
+    InsertDraft {
+        text: String,
+    },
+    CopyText {
+        text: String,
+    },
     CopyMessage {},
 }
 
@@ -172,6 +184,38 @@ pub struct UiCondition {
 }
 
 impl UiSlot {
+    /// Whether an explicit user action can deliver slot context to a panel.
+    pub fn is_contextual(self) -> bool {
+        matches!(
+            self,
+            Self::FileTreeMenu
+                | Self::FileTreeActions
+                | Self::EditorToolbar
+                | Self::EditorContextMenu
+                | Self::EditorSelectionActions
+                | Self::EditorTabMenu
+                | Self::ConversationSelectionActions
+                | Self::ConversationMessageHeader
+                | Self::ConversationMessageFooter
+                | Self::ConversationActivitySummary
+                | Self::GitToolbar
+                | Self::GitFileMenu
+                | Self::GitDiffActions
+                | Self::AttachmentActions
+                | Self::ImageViewerActions
+                | Self::MarkdownPreviewActions
+                | Self::MarkdownCodeActions
+        )
+    }
+
+    /// File tree and message decorations never deliver context to a panel.
+    pub fn is_decoration(self) -> bool {
+        matches!(
+            self,
+            Self::FileTreeDecorations | Self::ConversationMessageDecorations
+        )
+    }
+
     pub fn is_project_action(self) -> bool {
         matches!(
             self,
@@ -198,34 +242,54 @@ impl UiSlot {
         })
     }
 
-    fn requires_session(self) -> bool {
-        matches!(
-            self,
+    fn permits_scope(self, scope: UiScope) -> bool {
+        match self {
+            Self::FileTreeMenu
+            | Self::FileTreeActions
+            | Self::FileTreeDecorations
+            | Self::EditorToolbar
+            | Self::EditorContextMenu
+            | Self::EditorSelectionActions
+            | Self::EditorTabMenu
+            | Self::GitToolbar
+            | Self::GitFileMenu
+            | Self::GitDiffActions => scope == UiScope::Project,
+            Self::AttachmentActions
+            | Self::ImageViewerActions
+            | Self::MarkdownPreviewActions
+            | Self::MarkdownCodeActions => matches!(scope, UiScope::Project | UiScope::Session),
             Self::MessageRenderer
-                | Self::ToolRenderer
-                | Self::ConversationStatus
-                | Self::ContextMenu
-                | Self::ConversationMessageActions
-                | Self::ConversationTurnAfter
-                | Self::ConversationToolResult
-        )
+            | Self::ToolRenderer
+            | Self::ConversationStatus
+            | Self::ContextMenu
+            | Self::ConversationMessageActions
+            | Self::ConversationTurnAfter
+            | Self::ConversationToolResult
+            | Self::ConversationSelectionActions
+            | Self::ConversationMessageHeader
+            | Self::ConversationMessageFooter
+            | Self::ConversationMessageDecorations
+            | Self::ConversationActivitySummary => scope == UiScope::Session,
+            _ => true,
+        }
     }
 
     fn requires_action(self) -> bool {
-        matches!(
-            self,
-            Self::CommandPalette
-                | Self::CommandShortcuts
-                | Self::ContextMenu
-                | Self::HeaderActions
-                | Self::NotificationProvider
-                | Self::SidebarEntries
-                | Self::SidebarRailActions
-                | Self::SidebarFooterActions
-                | Self::ConversationMessageActions
-                | Self::ComposerActions
-                | Self::SettingsMenuItems
-        )
+        (self.is_contextual() && self != Self::ConversationActivitySummary)
+            || matches!(
+                self,
+                Self::CommandPalette
+                    | Self::CommandShortcuts
+                    | Self::ContextMenu
+                    | Self::HeaderActions
+                    | Self::NotificationProvider
+                    | Self::SidebarEntries
+                    | Self::SidebarRailActions
+                    | Self::SidebarFooterActions
+                    | Self::ConversationMessageActions
+                    | Self::ComposerActions
+                    | Self::SettingsMenuItems
+            )
     }
 
     /// Desktop panel slots that can host a component bundle.
@@ -257,10 +321,19 @@ impl UiAction {
         if slot.is_panel() || slot == UiSlot::SettingsSections {
             return false;
         }
-        if matches!(slot, UiSlot::SidebarRailActions | UiSlot::SettingsMenuItems) {
-            return matches!(self, Self::OpenPanel { .. } | Self::OpenSettings { .. });
+
+        if slot.is_contextual()
+            || slot.is_decoration()
+            || matches!(
+                slot,
+                UiSlot::ConversationEmpty | UiSlot::SidebarRailActions | UiSlot::SettingsMenuItems
+            )
+        {
+            return matches!(self, Self::OpenPanel { .. } | Self::OpenSettings { .. })
+                || (slot.is_contextual() && matches!(self, Self::RunAction { .. }));
         }
         match self {
+            Self::RunAction { .. } => false,
             Self::RunCommand { .. } => slot == UiSlot::ComposerCommands,
             Self::OpenPanel { .. } | Self::OpenSettings { .. } => true,
             Self::InsertDraft { text: body } | Self::CopyText { text: body } => {
@@ -276,7 +349,9 @@ impl UiAction {
     fn target_slots(&self) -> Option<(&str, &'static [UiSlot])> {
         match self {
             Self::RunCommand { target } => Some((target, &[UiSlot::InspectorTabs])),
-            Self::OpenPanel { target } => Some((target, UiSlot::PANELS)),
+            Self::OpenPanel { target } | Self::RunAction { target } => {
+                Some((target, UiSlot::PANELS))
+            }
             Self::OpenSettings { target } => Some((target, &[UiSlot::SettingsSections])),
             _ => None,
         }
@@ -366,7 +441,8 @@ pub(super) fn valid_contribution(contribution: &Contribution) -> bool {
     }
     if !text(title, 120, false)
         || body.as_deref().is_some_and(|body| !text(body, 2048, true))
-        || ((slot.requires_session() || metric.is_some()) && *scope != UiScope::Session)
+        || !slot.permits_scope(*scope)
+        || (metric.is_some() && *scope != UiScope::Session)
         || (*slot == UiSlot::SidebarRailActions && icon.is_none())
         || (icon.is_some()
             && (!matches!(
@@ -518,15 +594,17 @@ pub(super) fn validate_targets(contributions: &[Contribution]) -> Result<(), Str
             continue;
         };
         if !targets.get(target).is_some_and(|(slot, target_scope)| {
+            if source.is_project_action() || matches!(action, UiAction::RunAction { .. }) {
+                return scope == target_scope
+                    && (*slot == UiSlot::InspectorTabs || UiSlot::WORKSPACE.contains(slot));
+            }
             expected_slots.contains(slot)
-                && (!source.is_project_action() || *slot == UiSlot::InspectorTabs)
                 && (*slot != UiSlot::SidebarTabs
                     || matches!(
                         source,
                         UiSlot::SidebarRailActions | UiSlot::ComposerCommands
                     ))
                 && scope.permits_target(*target_scope)
-                && (!source.is_project_action() || *target_scope == UiScope::Project)
         }) {
             return Err(format!(
                 "Invalid action target {target:?} for contribution {id}"

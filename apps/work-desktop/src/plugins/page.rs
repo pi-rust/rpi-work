@@ -2021,6 +2021,14 @@ impl Shell {
             "desktop.insertDraft" => ("向会话输入框填入草稿", "Insert a conversation draft"),
             "desktop.notify" => ("显示桌面通知", "Show desktop notifications"),
             "desktop.observeTools" => ("查看会话工具调用状态", "View conversation tool activity"),
+            work_plugin_api::READ_UI_ATTACHMENT => (
+                "读取你点击的图片或附件内容（需要插件动作授权）",
+                "Read the clicked image or attachment (also requires UI action access)",
+            ),
+            work_plugin_api::TAKE_UI_ACTION => (
+                "在点击插件动作后一次性读取目标、选中文字或代码（可能含未保存内容）",
+                "Read the clicked target, selected text or code once, including unsaved selections",
+            ),
             work_plugin_api::TAKE_SLASH_COMMAND => (
                 "接收你主动执行的本插件斜杠命令和参数，不读取其他草稿",
                 "Receive this plugin’s submitted slash commands and arguments, without reading other drafts",
@@ -2291,6 +2299,26 @@ impl Shell {
 
     fn plugin_entry_location(&self, slot: UiSlot) -> &'static str {
         let (zh, en) = match slot {
+            UiSlot::FileTreeMenu => ("文件树菜单", "File tree menu"),
+            UiSlot::FileTreeActions => ("文件行操作", "File row actions"),
+            UiSlot::FileTreeDecorations => ("文件标记", "File decorations"),
+            UiSlot::EditorToolbar => ("编辑器工具栏", "Editor toolbar"),
+            UiSlot::EditorContextMenu => ("编辑器菜单", "Editor menu"),
+            UiSlot::EditorSelectionActions => ("代码选区操作", "Editor selection actions"),
+            UiSlot::EditorTabMenu => ("编辑器标签菜单", "Editor tab menu"),
+            UiSlot::ConversationSelectionActions => ("消息选区操作", "Message selection actions"),
+            UiSlot::ConversationMessageHeader => ("消息上方", "Message header"),
+            UiSlot::ConversationMessageFooter => ("消息下方", "Message footer"),
+            UiSlot::ConversationMessageDecorations => ("消息标记", "Message decorations"),
+            UiSlot::ConversationActivitySummary => ("工具组摘要", "Activity summary"),
+            UiSlot::ConversationEmpty => ("空会话", "Empty conversation"),
+            UiSlot::GitToolbar => ("Git工具栏", "Git toolbar"),
+            UiSlot::GitFileMenu => ("Git文件菜单", "Git file menu"),
+            UiSlot::GitDiffActions => ("差异操作", "Diff actions"),
+            UiSlot::AttachmentActions => ("附件操作", "Attachment actions"),
+            UiSlot::ImageViewerActions => ("图片预览操作", "Image viewer actions"),
+            UiSlot::MarkdownPreviewActions => ("Markdown预览操作", "Markdown preview actions"),
+            UiSlot::MarkdownCodeActions => ("代码块操作", "Code block actions"),
             UiSlot::CenterTabs => ("中央工作区", "Center tabs"),
             UiSlot::EditorTabs => ("编辑器页签", "Editor tabs"),
             UiSlot::BottomPanels => ("底部面板", "Bottom panels"),

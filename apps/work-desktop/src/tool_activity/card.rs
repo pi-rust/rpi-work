@@ -122,7 +122,7 @@ impl Shell {
             .flatten();
         let animate = matches!(timing, Some(tool_timing::ToolTiming::Running(_)));
         let elapsed = timing.and_then(|timing| self.tool_duration_label(timing, false, cx));
-        let progress = self.delegate_progress(block);
+        let progress = self.tool_card_progress(block);
         let live_images = std::mem::take(&mut result.live_images);
 
         let detail_data = ToolDetail {

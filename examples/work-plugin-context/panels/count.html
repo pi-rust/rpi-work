@@ -1,0 +1,24 @@
+<!doctype html><meta charset="utf-8"><title>选区统计</title>
+<style>body{color-scheme:light dark;font:14px/1.6 system-ui;margin:16px}output{font-weight:600}</style>
+<output aria-live="polite">请选中源码或消息文字，再选择「统计选区」。</output>
+<script>
+function connect(event) {
+  if (event.source !== parent || event.data?.type !== 'rpi-component-init' ||
+      event.data.protocol !== 1 || event.ports.length !== 1) return;
+  window.removeEventListener('message', connect);
+  const port = event.ports[0];
+  const output = document.querySelector('output');
+  port.onmessage = ({data}) => {
+    if (data?.type !== 'result' || data.id !== '1') return;
+    const context = data.value?.context;
+    if (data.error) output.textContent = '无法读取本次选区，请检查授权。';
+    else if (['selection', 'editorSelection', 'code'].includes(context?.kind) && typeof context.text === 'string') {
+      output.textContent = `共 ${Array.from(context.text).length} 个字符`;
+    }
+    port.close();
+  };
+  port.postMessage({type:'call', id:'1', action:'take', arguments:{}});
+}
+window.addEventListener('message', connect);
+parent.postMessage({type:'rpi-component-ready',protocol:1}, '*');
+</script>

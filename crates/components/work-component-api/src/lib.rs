@@ -97,6 +97,11 @@ pub const SESSION_OPERATIONS: &[&str] = &[
 /// One explicit desktop command delivered to its own inspector, never the raw draft.
 pub const TAKE_SLASH_COMMAND: &str = "desktop.takeSlashCommand";
 
+/// Consume a user-invoked UI action in its target panel under a separate grant.
+pub const TAKE_UI_ACTION: &str = "desktop.takeUiAction";
+/// Read only a bounded chunk of the image or attachment the user chose.
+pub const READ_UI_ATTACHMENT: &str = "desktop.readUiAttachment";
+
 /// Stable inspector actions that do not require a dedicated operation dispatcher.
 pub const INSPECTOR_OPERATIONS: &[&str] = &[
     "desktop.insertDraft",
@@ -104,6 +109,8 @@ pub const INSPECTOR_OPERATIONS: &[&str] = &[
     "desktop.observeTools",
     "desktop.setComposerCompletions",
     TAKE_SLASH_COMMAND,
+    TAKE_UI_ACTION,
+    READ_UI_ATTACHMENT,
     "desktop.usageNodes",
     "desktop.queryUsage",
     "desktop.queryUsageEntries",

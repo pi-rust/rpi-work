@@ -552,3 +552,40 @@ fn tool_progress_plugin_replaces_both_exact_keyed_slots_and_falls_back() {
         );
     }
 }
+
+#[test]
+fn known_host_slots_describe_keys_without_rejecting_future_outlets() {
+    use work_plugin_api::slots::{HOST_SLOT_OWNER, HOST_SLOTS};
+    let slots = HOST_SLOTS
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(HOST_SLOTS.len(), 10);
+    assert_eq!(slots.len(), 10);
+    for slot in [
+        "home-cards",
+        "sidebar-footer",
+        "composer-controls",
+        "session-view",
+        "inspector-menu",
+    ] {
+        assert_eq!(slots[slot], None);
+    }
+    assert_eq!(slots["session-row-menu"], Some("session"));
+    for slot in ["markdown-code-block", "markdown-code-after"] {
+        assert_eq!(slots[slot], Some("language"));
+    }
+    for slot in ["tool-message-status", "tool-message-progress"] {
+        assert_eq!(slots[slot], Some("tool"));
+    }
+    let manifest = SlotManifest {
+        contributions: vec![contribution(
+            "future",
+            HOST_SLOT_OWNER,
+            "future-slot",
+            "view",
+        )],
+        ..Default::default()
+    };
+    manifest.validate("example.desktop").unwrap();
+}

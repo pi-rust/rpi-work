@@ -6,7 +6,7 @@ pub use work_component_api::Action as InspectorAction;
 use work_component_api::{Bundle, Manifest as ComponentManifest};
 
 use crate::archive::portable_path;
-use crate::{Contribution, Manifest, UiSlot};
+use crate::{Contribution, Manifest};
 
 mod client;
 
@@ -118,10 +118,8 @@ impl InspectorBundle {
         }
         if component.panels.iter().any(|panel| {
             !manifest.contributions.iter().any(|item| {
-                matches!(item, Contribution::Ui { id, slot, .. } if *id == panel.id && matches!(
-                    (slot, panel.slot.as_str()),
-                    (UiSlot::InspectorTabs, "inspector.tabs") | (UiSlot::SidebarTabs, "sidebar.tabs") | (UiSlot::CenterTabs, "workspace.center.tabs") | (UiSlot::EditorTabs, "workspace.editor.tabs") | (UiSlot::BottomPanels, "workspace.bottom.panels")
-                ))
+                matches!(item, Contribution::Ui { id, slot, .. }
+                    if *id == panel.id && slot.is_panel() && slot.wire_name() == panel.slot)
             })
         }) {
             return Err("Each component panel must match its contribution ID and slot".into());

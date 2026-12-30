@@ -1,22 +1,24 @@
 //! Sidebar code editing. The node owns persistence and compares the on-disk revision.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::Range};
 
 use futures_util::future::{FutureExt, Shared};
 use gpui::{
-    AnyElement, ClipboardItem, Context, Corner, DismissEvent, Div, Entity, Focusable, MouseButton,
-    Pixels, Point, PromptButton, PromptLevel, SharedString, Subscription, Task, Window, anchored,
-    deferred, div, prelude::*, px,
+    AnyElement, ClipboardItem, Context, Corner, DismissEvent, Div, Entity, EntityInputHandler,
+    Focusable, MouseButton, Pixels, Point, PromptButton, PromptLevel, SharedString, Subscription,
+    Task, Window, anchored, deferred, div, prelude::*, px,
 };
 use gpui_component::{
     Theme,
-    input::{Copy, Input, InputEvent, InputState, Paste, Position, Search},
+    input::{Copy, Input, InputEvent, InputState, Paste, Position, RopeExt, Search},
     menu::{PopupMenu, PopupMenuItem},
 };
 use sha2::{Digest, Sha256};
 use work_core::api::{PROJECT_FILE_SAVE_ACTION, PROJECT_TEXT_MAX_BYTES, ProjectFileSave};
 
-use super::{Contents, Route, Shell};
+use super::{ActionTarget, Contents, Route, Shell, Tab, UiSlot, lookup, plugin_relative_path};
+
+use crate::shell::desktop_plugins::MAX_SELECTION_BYTES as PLUGIN_SELECTION_MAX_BYTES;
 
 #[path = "source_symbols.rs"]
 mod symbols;
@@ -44,6 +46,10 @@ pub(super) type Documents = HashMap<DocumentId, Document>;
 pub(super) struct Document {
     pub(super) input: Entity<InputState>,
     _subscription: Subscription,
+    _selection_observer: Subscription,
+    edit_revision: u64,
+    selection: Option<Range<usize>>,
+    scope: Option<lookup::Scope>,
     sequence: u64,
     language: &'static str,
     saved: SharedString,
@@ -107,7 +113,49 @@ fn editor_value(source: &str) -> (SharedString, bool) {
     )
 }
 
+fn plugin_selection_text(value: &str, range: Range<usize>) -> Option<&str> {
+    if range.is_empty() || range.len() > PLUGIN_SELECTION_MAX_BYTES {
+        return None;
+    }
+    value.get(range)
+}
+
 impl Shell {
+    fn plugin_editor(&self) -> Option<(&Document, DocumentId)> {
+        let scope = self.file_plugin_scope()?;
+        let (document, id) = self.active_document()?;
+        if !matches!(self.files.tab, Tab::Files | Tab::Changes)
+            || document.scope.as_ref() != Some(scope)
+            || id.project != scope.project
+            || !plugin_relative_path(&id.path)
+            || self.text_preview_mode(&id.path).is_some()
+            || !matches!(&self.files.result, Some(Ok(Contents::Source(file))) if file.path == id.path)
+        {
+            return None;
+        }
+        Some((document, id))
+    }
+
+    pub(in crate::shell) fn editor_plugin_selection(&self, cx: &gpui::App) -> Option<ActionTarget> {
+        let (document, id) = self.plugin_editor()?;
+        let range = document.selection.clone()?;
+        let text = plugin_selection_text(&document.value, range.clone())?;
+        let input = document.input.read(cx);
+        if ![range.start, range.end].contains(&input.cursor())
+            || input.text().len() != document.value.len()
+            || input.text().try_slice(range.clone()).ok()? != text
+        {
+            return None;
+        }
+        Some(ActionTarget::EditorSelection {
+            path: id.path,
+            text: text.to_owned(),
+            version: (document.input.entity_id(), document.edit_revision),
+            start: range.start,
+            end: range.end,
+        })
+    }
+
     pub(super) fn active_document_id(&self) -> Option<DocumentId> {
         let Some(Route::Source(path)) = &self.files.route else {
             return None;
@@ -170,9 +218,44 @@ impl Shell {
                 return;
             };
             if document.input == input {
+                document.edit_revision = document.edit_revision.wrapping_add(1);
                 document.value = input.read(cx).value();
                 document.outline = None;
                 cx.notify();
+            }
+        });
+        // Selection changes (including keyboard-only changes) notify the input
+        // without an InputEvent::Change. Only the window-bound handler exposes
+        // its UTF-16 selection. Keep byte offsets, never a copy of the text.
+        let observed_id = id.clone();
+        let selection_observer = cx.observe_in(&input, window, move |shell, input, window, cx| {
+            let Some(document) = shell
+                .files
+                .documents
+                .get_mut(&observed_id)
+                .filter(|document| document.input == input)
+            else {
+                return;
+            };
+            let selection = input.update(cx, |input, cx| {
+                if input.marked_text_range(window, cx).is_some() {
+                    return None;
+                }
+                let range = input.selected_text_range(false, window, cx)?.range;
+                if range.is_empty() {
+                    return None;
+                }
+                let text = input.text();
+                Some(
+                    text.offset_utf16_to_offset(range.start)
+                        ..text.offset_utf16_to_offset(range.end),
+                )
+            });
+            if document.selection != selection {
+                document.selection = selection;
+                if shell.has_plugin_slot(UiSlot::EditorSelectionActions) {
+                    cx.notify();
+                }
             }
         });
         self.files.documents.insert(
@@ -180,6 +263,10 @@ impl Shell {
             Document {
                 input,
                 _subscription: subscription,
+                _selection_observer: selection_observer,
+                edit_revision: 0,
+                selection: None,
+                scope: self.files.plugin_scope.clone(),
                 sequence,
                 language,
                 sha256: digest(&file.content),
@@ -550,6 +637,21 @@ impl Shell {
                 .flex_none()
                 .items_center()
                 .gap(px(3.0))
+                .children(self.plugin_editor().and_then(|(_, id)| {
+                    self.plugin_context_group(
+                        UiSlot::EditorToolbar,
+                        ActionTarget::Editor { path: id.path },
+                        cx,
+                    )
+                }))
+                .when(
+                    self.has_plugin_slot(UiSlot::EditorSelectionActions),
+                    |row| {
+                        row.children(self.editor_plugin_selection(cx).and_then(|target| {
+                            self.plugin_context_group(UiSlot::EditorSelectionActions, target, cx)
+                        }))
+                    },
+                )
                 .when(symbols::navigable(document.language), |row| {
                     row.child(
                         self.navigation_tooltip(
@@ -769,8 +871,11 @@ impl Shell {
         let search = self.tr("在文件中查找", "Find in File");
         let go_to = self.tr("转到指定行…", "Go to Line…");
         let copy_line = self.tr("复制路径和行号", "Copy Path and Line");
+        let owner = shell.clone();
+        let current = &*self;
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
-            menu.action_context(focus)
+            let menu = menu
+                .action_context(focus)
                 .item(PopupMenuItem::new(copy).action(Box::new(Copy)))
                 .item(
                     PopupMenuItem::new(paste)
@@ -791,7 +896,16 @@ impl Shell {
                 .item(PopupMenuItem::new(copy_line).on_click(move |_, _, cx| {
                     let line = view.read(cx).cursor_position().line.saturating_add(1);
                     cx.write_to_clipboard(ClipboardItem::new_string(format!("{path}:{line}")));
-                }))
+                }));
+            let Some((_, id)) = current.plugin_editor() else {
+                return menu;
+            };
+            current.plugin_context_menu(
+                menu,
+                UiSlot::EditorContextMenu,
+                ActionTarget::Editor { path: id.path },
+                owner,
+            )
         });
         let target = id.clone();
         let dismiss = cx.subscribe_in(
@@ -1054,6 +1168,19 @@ mod exit_tests {
     use super::*;
 
     #[test]
+    fn selection_is_nonempty_utf8_and_bounded_in_bytes() {
+        let text = "a中文🌱";
+        assert_eq!(plugin_selection_text(text, 1..7), Some("中文"));
+        assert_eq!(plugin_selection_text(text, 7..11), Some("🌱"));
+        for range in [0..0, 2..7, 1..10, 1..usize::MAX, 7..12] {
+            assert_eq!(plugin_selection_text(text, range), None);
+        }
+        let large = "🌱".repeat(PLUGIN_SELECTION_MAX_BYTES / 4 + 1);
+        assert!(plugin_selection_text(&large, 0..PLUGIN_SELECTION_MAX_BYTES).is_some());
+        assert!(plugin_selection_text(&large, 0..large.len()).is_none());
+    }
+
+    #[test]
     fn approval_covers_only_the_same_editor_contents_and_disk_version() {
         let edit = Edit {
             id: DocumentId {
@@ -1107,7 +1234,7 @@ fn sidebar_editor_shortcuts(cx: &mut gpui::TestAppContext) {
             .read(cx)
             .active()
     });
-    let source = "let a = 1;\n// 中文";
+    let source = "let a = 1;\n// 中文🌱";
     cx.update(|window, cx| {
         view.update(cx, |shell, cx| {
             shell.project = Some(0);
@@ -1128,8 +1255,12 @@ fn sidebar_editor_shortcuts(cx: &mut gpui::TestAppContext) {
         })
     });
     cx.run_until_parked();
+    cx.update(|_, cx| assert!(view.read(cx).editor_plugin_selection(cx).is_none()));
     cx.simulate_keystrokes("secondary-a secondary-c");
     cx.update(|_, cx| {
+        assert!(matches!(view.read(cx).editor_plugin_selection(cx),
+            Some(ActionTarget::EditorSelection { path, text, start: 0, end, .. })
+            if path == "test.rs" && text == source && end == source.len()));
         assert_eq!(
             cx.read_from_clipboard()
                 .and_then(|item| item.text())
@@ -1139,7 +1270,10 @@ fn sidebar_editor_shortcuts(cx: &mut gpui::TestAppContext) {
     });
     let text = |cx: &gpui::App| view.read(cx).source_editor_text().unwrap();
     cx.simulate_keystrokes("secondary-x");
-    cx.update(|_, cx| assert_eq!(text(cx).as_ref(), ""));
+    cx.update(|_, cx| {
+        assert_eq!(text(cx).as_ref(), "");
+        assert!(view.read(cx).editor_plugin_selection(cx).is_none());
+    });
     cx.simulate_keystrokes("secondary-z");
     cx.update(|_, cx| assert_eq!(text(cx).as_ref(), source));
     cx.simulate_keystrokes(if cfg!(target_os = "macos") {

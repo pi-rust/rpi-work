@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1, "id": "example.context", "version": "1.0.0",
+  "title": "选区统计", "description": "只统计本次点击所选的内容，不保存原文。",
+  "panels": [
+    {"id":"editor","title":"源码统计","slot":"workspace.bottom.panels","entry":"count.html","protocol":1},
+    {"id":"chat","title":"对话统计","slot":"workspace.bottom.panels","entry":"count.html","protocol":1}
+  ],
+  "actions":{"take":{"capability":"desktop.takeUiAction"}}
+}

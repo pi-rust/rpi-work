@@ -433,6 +433,7 @@ impl Shell {
                                             attachments,
                                             attachment_width,
                                             preview.project.clone(),
+                                            None,
                                         )
                                     }),
                                 ),

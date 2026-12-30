@@ -743,10 +743,26 @@ fn slash_commands_share_the_template_namespace_and_require_their_own_grant() {
     assert!(install_manifest(dir, &other, SECOND_HASH, None, None).is_err());
     check_panel_grant(
         work_plugin_api::TAKE_SLASH_COMMAND,
-        &["desktop.setComposerCompletions", "desktop.observeInput"],
+        &[
+            "desktop.setComposerCompletions",
+            "desktop.observeInput",
+            work_plugin_api::TAKE_UI_ACTION,
+        ],
     );
     check_panel_grant(
         "desktop.setComposerCompletions",
         &[work_plugin_api::TAKE_SLASH_COMMAND],
+    );
+}
+
+#[test]
+fn contextual_actions_require_an_independent_revocable_panel_grant() {
+    check_panel_grant(
+        work_plugin_api::READ_UI_ATTACHMENT,
+        &[work_plugin_api::TAKE_UI_ACTION, "desktop.observeChat"],
+    );
+    check_panel_grant(
+        work_plugin_api::TAKE_UI_ACTION,
+        &[work_plugin_api::TAKE_SLASH_COMMAND, "desktop.observeInput"],
     );
 }

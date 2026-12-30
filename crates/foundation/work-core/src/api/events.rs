@@ -138,13 +138,15 @@ pub fn normalize_event(event_type: &str, data: &Value) -> Result<EventKind, Even
         }),
         "tool_execution_update" => {
             let result = data.get("partialResult");
-            let estimated_progress_percent = result
-                .and_then(|result| result.get("details"))
-                .filter(|details| details["kind"] == "rpi-delegation-progress")
+            let details = result.and_then(|result| result.get("details"));
+            let estimated_progress_percent = details
+                .filter(|details| details["kind"] == DELEGATION_ESTIMATE)
                 .and_then(progress_percent)
                 .filter(|percent| *percent < 100);
             Ok(EventKind::ToolOutput {
                 tool_id: required_string(object, "toolCallId")?,
+                tool_name: string("toolName").map(str::to_owned),
+                reported_progress_percent: details.and_then(reported_progress_percent),
                 content: result.map(tool_result_text).unwrap_or_default(),
                 mode: OutputMode::Snapshot,
                 estimated_progress_percent,
@@ -160,9 +162,10 @@ pub fn normalize_event(event_type: &str, data: &Value) -> Result<EventKind, Even
                 })
             });
             Ok(EventKind::ToolFinished {
+                tool_name: string("toolName").map(str::to_owned),
                 reported_progress_percent: data
                     .pointer("/result/details")
-                    .and_then(progress_percent),
+                    .and_then(reported_progress_percent),
                 tool_id: required_string(object, "toolCallId")?,
                 result: object
                     .and_then(|map| map.get("result"))
@@ -482,6 +485,18 @@ pub fn has_tool_call_content(value: &Value) -> bool {
             )
         })
     })
+}
+
+// The delegate's time estimate is never a measured tool percentage.
+const DELEGATION_ESTIMATE: &str = "rpi-delegation-progress";
+
+/// Read a measured percentage from structured tool result details, excluding estimates.
+#[must_use]
+pub fn reported_progress_percent(details: &Value) -> Option<u8> {
+    if details["kind"] == DELEGATION_ESTIMATE {
+        return None;
+    }
+    progress_percent(details)
 }
 
 /// A percentage explicitly supplied by a tool, including its 0 and 100 endpoints.

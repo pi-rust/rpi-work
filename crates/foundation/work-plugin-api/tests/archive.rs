@@ -575,3 +575,84 @@ fn command_archive_requires_a_matching_interactive_target_and_explicit_permissio
     let archive = parse(Some(component)).unwrap();
     assert!(archive.inspector_bundle().unwrap().is_interactive("tools"));
 }
+
+#[test]
+fn contextual_action_archive_requires_the_actual_target_and_its_own_permission() {
+    use serde_json::json;
+    use work_plugin_api::{TAKE_SLASH_COMMAND, TAKE_UI_ACTION};
+    let parse = |slot: &str, panel: &str, permission: Option<&str>| {
+        let mut tar = tar::Builder::new(Vec::new());
+        let plugin = json!({"schemaVersion":2,"name":"Review","id":"review","version":"1.0.0","engines":{"work":"*"},
+        "contributions":[
+            {"type":"ui","id":"review","slot":"editor.toolbar","title":"Review","scope":"project","action":{"type":"runAction","target":"view"}},
+            {"type":"ui","id":"view","slot":slot,"title":"View","scope":"project"},
+            {"type":"ui","id":"other","slot":slot,"title":"Other","scope":"project"}
+        ]});
+        add(&mut tar, "plugin.json", plugin.to_string().as_bytes());
+        if let Some(permission) = permission {
+            let component = json!({"schemaVersion":1,"id":"review","version":"1.0.0","title":"Review","description":"Review changes",
+                "panels":[{"id":panel,"title":"View","entry":"index.html","slot":slot,"protocol":1}],
+                "actions":{"take":{"capability":permission,"localOnly":true}}});
+            add(
+                &mut tar,
+                "panels/component.json",
+                component.to_string().as_bytes(),
+            );
+            add(&mut tar, "panels/index.html", b"<p>Review</p>");
+        }
+        Archive::parse(&tar.into_inner().unwrap(), HOST)
+    };
+    for slot in [
+        "inspector.tabs",
+        "workspace.center.tabs",
+        "workspace.editor.tabs",
+        "workspace.bottom.panels",
+    ] {
+        let archive = parse(slot, "view", Some(TAKE_UI_ACTION)).unwrap();
+        assert!(archive.inspector_bundle().unwrap().is_interactive("view"));
+        for (panel, permission) in [
+            ("view", None),
+            ("view", Some(TAKE_SLASH_COMMAND)),
+            ("other", Some(TAKE_UI_ACTION)),
+        ] {
+            assert!(
+                parse(slot, panel, permission)
+                    .err()
+                    .unwrap()
+                    .contains(TAKE_UI_ACTION)
+            );
+        }
+    }
+}
+
+#[test]
+fn selection_example_uses_bounded_actions_in_distinct_scopes() {
+    let mut tar = tar::Builder::new(Vec::new());
+    for (name, data) in [
+        (
+            "plugin.json",
+            include_bytes!("../../../../examples/work-plugin-context/plugin.json").as_slice(),
+        ),
+        (
+            "panels/component.json",
+            include_bytes!("../../../../examples/work-plugin-context/panels/component.json")
+                .as_slice(),
+        ),
+        (
+            "panels/count.html",
+            include_bytes!("../../../../examples/work-plugin-context/panels/count.html").as_slice(),
+        ),
+    ] {
+        add(&mut tar, name, data);
+    }
+    let data = tar.into_inner().unwrap();
+    assert!(Archive::parse(&data, "0.1.93").is_err());
+    let archive = Archive::parse(&data, "0.1.94").unwrap();
+    let bundle = archive.inspector_bundle().unwrap();
+    assert!(bundle.is_interactive("chat") && bundle.is_interactive("editor"));
+    assert_eq!(bundle.actions().len(), 1);
+    assert_eq!(
+        bundle.actions()["take"].capability,
+        work_plugin_api::TAKE_UI_ACTION
+    );
+}

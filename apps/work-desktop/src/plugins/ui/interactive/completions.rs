@@ -1,5 +1,5 @@
 //! The panel publishes candidates. Queries, keystrokes and edits stay in GPUI.
-use super::{Document, Shell, UiSlot};
+use super::{Document, InspectorDocument, Shell, UiSlot};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -40,27 +40,50 @@ impl Registration {
 }
 
 impl Shell {
-    fn mounted_completions(&self, slot: UiSlot) -> Option<(&str, &Registration)> {
-        let doc = self.plugin_ui.document(slot)?;
-        let Ok(Some(Document::Interactive(panel))) = doc.result.as_ref()? else {
-            return None;
-        };
-        let mount = panel.mount.as_ref()?;
-        if mount.completions.items.is_empty()
-            || panel.error.is_some()
-            || doc.revision != self.desktop_plugins.archives.revision
-            || self.plugin_ui.surface(slot) != Some(&doc.surface)
-            || self.plugin_surface(&doc.surface, slot).is_none()
-        {
-            return None;
-        }
-        Some((&doc.surface.key.plugin, &mount.completions))
+    pub(in crate::shell) fn plugin_completions(&self, prefix: &str) -> Vec<(String, String)> {
+        self.collect_plugin_completions(prefix, |doc| {
+            let Ok(Some(Document::Interactive(panel))) = doc.result.as_ref()? else {
+                return None;
+            };
+            if panel.error.is_some() {
+                return None;
+            }
+            Some((&panel.sha256, &panel.mount.as_ref()?.completions))
+        })
     }
 
-    pub(in crate::shell) fn plugin_completions(&self, prefix: &str) -> Vec<(String, String)> {
-        let dynamic = [UiSlot::InspectorTabs, UiSlot::SidebarTabs]
-            .into_iter()
-            .filter_map(|slot| self.mounted_completions(slot))
+    fn collect_plugin_completions<'a>(
+        &'a self,
+        prefix: &str,
+        mounted: impl Fn(&'a InspectorDocument) -> Option<(&'a str, &'a Registration)>,
+    ) -> Vec<(String, String)> {
+        let archives = &self.desktop_plugins.archives;
+        let dynamic = UiSlot::PANELS
+            .iter()
+            .filter_map(|&slot| {
+                let doc = self.plugin_ui.document(slot)?;
+                let (digest, list) = mounted(doc)?;
+                let binding = &doc.surface.binding;
+                let plugin = doc.surface.key.plugin.as_str();
+                if list.items.is_empty()
+                    || binding.project.is_none()
+                    || (!binding.follows_session() && doc.navigation != self.navigation_revision)
+                    || doc.revision != archives.revision
+                    || self.plugin_ui.surface(slot) != Some(&doc.surface)
+                    || self.plugin_surface(&doc.surface, slot).is_none()
+                    || !archives.records().iter().any(|record| {
+                        record.enabled
+                            && record.manifest.id == plugin
+                            && record.sha256 == digest
+                            && record
+                                .inspector_grants
+                                .contains("desktop.setComposerCompletions")
+                    })
+                {
+                    return None;
+                }
+                Some((plugin, list))
+            })
             .flat_map(|(plugin, list)| {
                 list.items
                     .iter()
@@ -115,4 +138,102 @@ mod tests {
             assert!(Registration::parse(invalid).is_err());
         }
     }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn panel_completions_keep_priority_and_drop_stale_grants(cx: &mut gpui::TestAppContext) {
+    use super::super::plugin_tabs_fixture;
+    use crate::shell::{desktop_plugins::Store, workbench::Workbench};
+    use serde_json::json;
+
+    let cx = plugin_tabs_fixture(cx, false, false);
+    let digest = "a".repeat(64);
+    let mut items = vec![
+        json!({"type":"ui","id":"fallback","slot":"composer.completions",
+        "scope":"project","title":"@SHARED","text":"fallback"}),
+    ];
+    let mut registrations = std::collections::HashMap::new();
+    for (index, &slot) in UiSlot::PANELS.iter().enumerate() {
+        let id = format!("panel-{index}");
+        items.push(json!({"type":"ui","id":id,"title":id,"scope":"project","slot":slot}));
+        registrations.insert(
+            slot,
+            Registration::parse(json!({"items":[
+                {"token":"@shared","description":id}, {"token":format!("@{id}")}
+            ]}))
+            .unwrap(),
+        );
+    }
+    let catalog = |grants: &[&str], revision| {
+        Store(serde_json::from_value(json!({
+        "revision":revision,"records":[{"manifest":{"schemaVersion":2,"id":"suggest","name":"Suggest",
+            "version":"1.0.0","engines":{"work":"*"},"contributions":items},
+            "enabled":true,"sha256":digest,"inspector_grants":grants}]
+    })).unwrap())
+    };
+    let granted = &["desktop.setComposerCompletions"];
+    cx.update(|window, cx| {
+        let view = Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active();
+        view.update(cx, |shell, cx| {
+            shell.desktop_plugins.set_archives(catalog(granted, 1));
+            // GPUI's test window has no native WebView. Supply only its published data.
+            let collect = |shell: &Shell| {
+                shell.collect_plugin_completions("@", |doc| {
+                    Some((digest.as_str(), registrations.get(&doc.slot)?))
+                })
+            };
+            let open = |shell: &mut Shell,
+                        slot,
+                        window: &mut gpui::Window,
+                        cx: &mut gpui::Context<Shell>| {
+                let index = UiSlot::PANELS.iter().position(|s| *s == slot).unwrap();
+                let panel = shell
+                    .resolve_panel_target("suggest".into(), format!("panel-{index}"))
+                    .unwrap();
+                shell.show_plugin_panel(panel, window, cx);
+                shell.sync_plugin_panel(slot, true, true, cx);
+            };
+            for slot in [
+                UiSlot::BottomPanels,
+                UiSlot::CenterTabs,
+                UiSlot::SidebarTabs,
+                UiSlot::InspectorTabs,
+            ] {
+                open(shell, slot, window, cx);
+            }
+            let tokens = |shell: &Shell| {
+                collect(shell)
+                    .into_iter()
+                    .map(|(token, _)| token)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                tokens(shell),
+                ["@shared", "@panel-0", "@panel-1", "@panel-2", "@panel-4"]
+            );
+            assert_eq!(collect(shell)[0].1, "suggest · panel-0");
+            open(shell, UiSlot::EditorTabs, window, cx);
+            assert_eq!(
+                tokens(shell),
+                ["@shared", "@panel-1", "@panel-2", "@panel-3", "@panel-4"]
+            );
+            assert_eq!(collect(shell)[0].1, "suggest · panel-1");
+            shell.plugin_ui.close_dock(UiSlot::CenterTabs);
+            assert_eq!(
+                tokens(shell),
+                ["@shared", "@panel-1", "@panel-3", "@panel-4"]
+            );
+            // Query before reconciliation to exercise the read-side permission checks.
+            shell.desktop_plugins.set_archives(catalog(&[], 1));
+            assert_eq!(tokens(shell), ["@SHARED"]);
+            shell.desktop_plugins.set_archives(catalog(granted, 2));
+            assert_eq!(tokens(shell), ["@SHARED"]);
+            shell.desktop_plugins.set_archives(Store::default());
+            assert!(tokens(shell).is_empty());
+        });
+    });
 }

@@ -31,6 +31,8 @@ Use paths relative to the project and tab IDs from `browser.list`. Resource kind
 - `files.read` reads saved text. `git.diff` requires `staged` to select the index (`true`) or working tree (`false`). Both require a project-relative `path` and return `content`, full `sha256` and `nextOffset`. Continue with the byte `offset` until `nextOffset` is null. Restart if the digest changes.
 - `git.status` lists the branch and changes with a file-based `offset`. Use `git.history` for a file’s commit history or `files.open_history` to display it in the inspector. Both take `path`. Set `compare` to `true` on `files.open_history` to compare against HEAD.
 - `sessions.info` returns current session metadata. `sessions.resources` requests the resource configuration screen without changing selections.
+- `plugins.slots` lists host slots and panel types. Pass `plugin` to inspect scope, grant and replacement states. `eligible` describes registration only.
+- Plugins can add actions to the file tree, source editor, message selections, Git diffs and image previews. Check the plugin name before clicking. Granting access to clicked content can share selected text or code, including unsaved edits, with the target panel. Reading image and attachment bytes requires a separate grant. Revoke access in plugin details.
 - `plugins.panels` lists available tabs. Pass `plugin` and `panel` from a row to `plugins.open_panel`. `plugins.permissions` takes the plugin `id` and returns recorded grants for its installed version. `open_requested` acknowledges navigation only.
 
 ```json

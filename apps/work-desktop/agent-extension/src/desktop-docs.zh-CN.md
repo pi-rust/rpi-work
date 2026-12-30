@@ -43,6 +43,8 @@
 - `files.read` 只读磁盘上已保存的文本。`git.diff` 还要求 `staged`，传 `true` 读取暂存区，传 `false` 读取未暂存差异。两者都传项目相对路径 `path`，返回 `content`、全文 `sha256` 和 `nextOffset`。用字节偏移 `offset` 续读到 `nextOffset` 为空，摘要改变时重新读取。
 - `git.status` 查看分支和改动，`offset` 按文件计数。`git.history` 获取 `path` 的提交记录。`files.open_history` 在右栏显示历史，传 `compare:true` 可与 HEAD 对比。
 - `sessions.info` 读取当前会话元数据。`sessions.resources` 请求打开「当前会话能力」，不会更改选择。
+- `plugins.slots` 列出宿主槽位和面板类型。传入 `plugin` 可查指定插件的作用域、授权和替换状态。`eligible` 表示满足登记条件。
+- 插件可以在文件树、源码、消息选区、Git 差异和图片预览中提供操作。点击前请核对插件名称。允许读取点击内容会向目标面板提供本次选区或代码，可能包含未保存的文字。读取图片和附件内容需要额外授权。可在插件详情撤销授权。
 - `plugins.panels` 列出当前可用面板。将返回的 `plugin` 和 `panel` 传给 `plugins.open_panel`。`plugins.permissions` 接收插件 `id`，显示当前已登记版本的面板授权。`open_requested` 表示已请求打开，实际加载取决于面板和宿主。
 
 ```json

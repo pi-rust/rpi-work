@@ -46,6 +46,8 @@ fn text_and_tool_events_keep_stable_order() {
             tool_id: "shell-1".into(),
             content: "running".into(),
             mode: OutputMode::Snapshot,
+            tool_name: None,
+            reported_progress_percent: None,
             estimated_progress_percent: None,
         },
     ));
@@ -56,6 +58,8 @@ fn text_and_tool_events_keep_stable_order() {
             tool_id: "shell-1".into(),
             content: "\npassed".into(),
             mode: OutputMode::Append,
+            tool_name: None,
+            reported_progress_percent: None,
             estimated_progress_percent: None,
         },
     ));

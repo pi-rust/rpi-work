@@ -1503,8 +1503,7 @@ impl Shell {
                                 .get(project)
                                 .is_some_and(|p| !p.removed && p.id == id)
                         {
-                            shell.set_project_destination(destination.clone(), window);
-                            cx.notify();
+                            shell.set_project_destination(destination.clone(), window, cx);
                         }
                     }));
                 tree.rows.push((key, button.into_any_element().into()));
@@ -2341,8 +2340,7 @@ impl Shell {
                                 .project
                                 .is_some_and(|i| shell.snapshot.projects[i].id == id)
                             {
-                                shell.set_project_destination(destination, window);
-                                cx.notify();
+                                shell.set_project_destination(destination, window, cx);
                             }
                         });
                         return;
@@ -2350,7 +2348,7 @@ impl Shell {
                     self.open_project_welcome(index, window, cx);
                 }
                 if self.project == Some(index) {
-                    self.set_project_destination(destination, window);
+                    self.set_project_destination(destination, window, cx);
                 }
             }
             ProjectAction::ResourceConfiguration => {

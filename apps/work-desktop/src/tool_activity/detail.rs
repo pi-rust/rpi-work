@@ -240,9 +240,12 @@ impl Shell {
                         history,
                         attachments,
                         live_images,
-                        read_tool.then(|| detail.path()),
-                        (read_tool && detail.project_link)
-                            .then(|| self.tr("读取快照", "Read Snapshot")),
+                        (
+                            read_tool.then(|| detail.path()),
+                            (read_tool && detail.project_link)
+                                .then(|| self.tr("读取快照", "Read Snapshot")),
+                        ),
+                        cx,
                         READING_WIDTH,
                     ),
                 )

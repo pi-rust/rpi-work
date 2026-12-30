@@ -162,6 +162,7 @@ impl InspectorDocument {
     pub(super) fn sync_mount(&mut self, active: bool) {
         if !active {
             self.slash = None;
+            self.invocation = None;
         }
         if let Some(panel) = self.interactive()
             && (!active || panel.error.is_some())
@@ -875,6 +876,21 @@ async fn invoke(
                     ));
                 }
                 match action.capability.as_str() {
+                    work_plugin_api::READ_UI_ATTACHMENT => {
+                        let read = serde_json::from_value(arguments)
+                            .map_err(|_| "Invalid attachment request")?;
+                        shell
+                            .read_ui_attachment(token, &read, cx)
+                            .map(Dispatch::Immediate)
+                            .ok_or_else(|| "Attachment unavailable".into())
+                    }
+                    work_plugin_api::TAKE_UI_ACTION => {
+                        serde_json::from_value::<EmptyArguments>(arguments)
+                            .map_err(|_| "Expected no arguments")?;
+                        Ok(Dispatch::Immediate(
+                            shell.take_ui_action(token, cx).unwrap_or(Value::Null),
+                        ))
+                    }
                     work_plugin_api::TAKE_SLASH_COMMAND => {
                         serde_json::from_value::<EmptyArguments>(arguments)
                             .map_err(|_| "Expected no arguments")?;

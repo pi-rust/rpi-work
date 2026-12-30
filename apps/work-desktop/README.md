@@ -115,6 +115,8 @@ Open container management from the dropdown or grid button. Select containers in
 
 ## Resources and plugins
 
+Plugins can add actions to the file tree, source editor, message selections, Git diffs and image previews. Check the plugin name before clicking. Granting access to clicked content can share selected text or code, including unsaved edits, with the target panel. Reading image and attachment bytes requires a separate grant. Revoke access in plugin details.
+
 1. Open **Settings → Integrations → Resource Catalog → Discover**. Search by type or category and check project and node-wide installations. Choose Install, verify the node, scope, origin and version, then **Trust and Install**. Global resources are available to all projects on that node. Track progress under **Downloads**. Find official skill bundles under **Installed → Skills**.
 2. Open **Settings → Integrations → Resource Configuration**. Choose **Project Defaults** for new sessions or expand the project and choose **Conversation Settings** for an existing session. Right-clicking a project or session provides shortcuts.
 3. Confirm the target, select one main package, then skills and extensions. Search within a category or browse the catalog and return to finish editing. Save defaults or apply to the idle session. Undo unsaved changes if needed.

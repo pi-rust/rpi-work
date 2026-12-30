@@ -1,5 +1,5 @@
 //! Keep the change list and patch independent of transcript and animation frames.
-use super::{Diff, Route, Shell, diff_view};
+use super::{ActionTarget, Contents, Diff, Route, Shell, Tab, diff_view, plugin_relative_path};
 use gpui::{
     AnyElement, AnyView, Context, Entity, Render, SharedString, WeakEntity, Window, div, prelude::*,
 };
@@ -36,6 +36,32 @@ impl Render for Review {
 }
 
 impl Shell {
+    pub(in crate::shell) fn git_plugin_diff(&self) -> Option<ActionTarget> {
+        self.file_plugin_scope()?;
+        let files = &self.files;
+        let Route::Diff { path, staged } = files.route.as_ref()? else {
+            return None;
+        };
+        let Contents::Diff(diff) = files.result.as_ref()?.as_ref().ok()? else {
+            return None;
+        };
+        let status = files.changes.as_ref()?;
+        if files.tab != Tab::Changes
+            || !status.is_repository
+            || !status
+                .files
+                .iter()
+                .any(|file| file.path == *path && if *staged { file.staged } else { file.unstaged })
+        {
+            return None;
+        }
+        let patch = files.review_cache.patch.get()?;
+        if !Arc::ptr_eq(diff, &patch.original) {
+            return None;
+        }
+        patch.plugin_target(path, *staged, files.diff_hunk)
+    }
+
     pub(super) fn cached_review_scroll(&self, cx: &mut Context<Self>) -> AnyElement {
         // The source editor owns its own input, focus and loading updates.
         if matches!(self.files.route, Some(Route::Source(_))) {
@@ -78,6 +104,22 @@ pub(super) struct Prepared {
 }
 
 impl Prepared {
+    fn plugin_target(&self, path: &str, staged: bool, hunk: Option<usize>) -> Option<ActionTarget> {
+        if self.original.path != path
+            || !plugin_relative_path(path)
+            || self.original.staged.is_some_and(|value| value != staged)
+            || self.original.patch.is_empty()
+            || hunk.is_some_and(|index| index >= self.hunks.len())
+        {
+            return None;
+        }
+        Some(ActionTarget::Diff {
+            path: path.to_owned(),
+            staged,
+            hunk,
+        })
+    }
+
     pub(super) fn new(diff: &Arc<Diff>) -> Self {
         let view = diff_view::present(&diff.patch, &diff.path);
         let mut rows = Vec::with_capacity(view.rows.len());
@@ -194,6 +236,18 @@ mod tests {
                 " same\n".repeat(39),
             ),
         }
+    }
+
+    #[test]
+    fn diff_actions_match_the_current_file_side_and_hunk() {
+        let view = Prepared::new(&Arc::new(patch()));
+        assert!(
+            matches!(view.plugin_target("x", false, Some(1)), Some(ActionTarget::Diff { path, staged: false, hunk: Some(1) }) if path == "x")
+        );
+        assert!(view.plugin_target("x", false, None).is_some());
+        assert!(view.plugin_target("other", false, None).is_none());
+        assert!(view.plugin_target("x", true, None).is_none());
+        assert!(view.plugin_target("x", false, Some(2)).is_none());
     }
 
     #[test]

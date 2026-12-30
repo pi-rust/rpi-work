@@ -11,7 +11,8 @@ use std::{
     ops::Deref,
 };
 pub(super) use ui::{
-    DevicePreferences, Input, PluginCommand, ProjectDestination, SlashCommand, State, Surface,
+    ActionTarget, DevicePreferences, Input, MAX_SELECTION_BYTES, PluginCommand, ProjectDestination,
+    SlashCommand, State, Surface,
 };
 
 use ui::{Entry, Key};
@@ -48,6 +49,7 @@ pub(super) struct Catalog {
     navigation_plugins: Vec<usize>,
     nested: ui::NestedState,
     has_host_slots: bool,
+    has_transcript_slots: bool,
 }
 
 impl Catalog {
@@ -200,7 +202,8 @@ impl Catalog {
             });
         }
         use work_plugin_api::slots::{
-            HOST_SLOT_OWNER, SlotDeclaration, SlotManifest, SlotMode, TOOL_MESSAGE_SLOTS,
+            HOST_SLOT_OWNER, HOST_SLOTS, SlotDeclaration, SlotManifest, SlotMode,
+            TOOL_MESSAGE_SLOTS,
         };
         let mut registrations = HashMap::new();
         self.has_host_slots = records.iter().any(|record| {
@@ -211,10 +214,9 @@ impl Catalog {
                 })
         });
         if self.has_host_slots {
-            let slots = ui::HOST_OUTLETS
+            let slots = HOST_SLOTS
                 .iter()
-                .map(|&(_, name)| name)
-                .chain(TOOL_MESSAGE_SLOTS)
+                .map(|&(name, _)| name)
                 .map(|name| SlotDeclaration {
                     id: name.into(),
                     component: name.into(),
@@ -255,6 +257,22 @@ impl Catalog {
                 registrations.insert(record.manifest.id.clone(), (record.sha256.clone(), slots));
             }
         }
+        // A sidebar-only nested contribution must not turn off transcript
+        // virtualization. Inspect only enabled, unhidden placements.
+        self.has_transcript_slots = registrations.values().any(|(_, manifest)| {
+            manifest.contributions.iter().any(|item| {
+                work_plugin_api::canonical_plugin_id(&item.target.owner) == HOST_SLOT_OWNER
+                    && (TOOL_MESSAGE_SLOTS.contains(&item.target.slot.as_str())
+                        || work_plugin_api::slots::HOST_OUTLETS
+                            .iter()
+                            .any(|(slot, name)| {
+                                matches!(
+                                    slot,
+                                    UiSlot::MarkdownCodeBlock | UiSlot::MarkdownCodeAfter
+                                ) && item.target.slot == *name
+                            }))
+            })
+        });
         self.nested.register(registrations);
     }
 
@@ -266,12 +284,19 @@ impl Catalog {
     }
 
     pub(super) fn has_transcript_outlets(&self) -> bool {
-        self.has_host_slots
+        self.has_transcript_slots
             || [
                 UiSlot::MessageRenderer,
                 UiSlot::ToolRenderer,
                 UiSlot::ContextMenu,
                 UiSlot::ConversationMessageActions,
+                UiSlot::ConversationMessageHeader,
+                UiSlot::ConversationMessageFooter,
+                UiSlot::ConversationMessageDecorations,
+                UiSlot::ConversationActivitySummary,
+                UiSlot::ConversationEmpty,
+                UiSlot::AttachmentActions,
+                UiSlot::MarkdownCodeActions,
                 UiSlot::ConversationTurnAfter,
                 UiSlot::ConversationToolResult,
                 UiSlot::MarkdownCodeBlock,

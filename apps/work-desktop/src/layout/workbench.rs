@@ -746,6 +746,11 @@ impl Shell {
                     .py_4()
                     .child(div().flex_1().min_h_0())
                     .child(self.conversation_welcome(cx))
+                    .children(self.plugin_group(
+                        "plugin-welcome-session",
+                        UiSlot::ConversationEmpty,
+                        cx,
+                    ))
                     .when_some(
                         self.plugin_group("plugin-home-cards", UiSlot::HomeCards, cx),
                         |area, cards| {

@@ -10,6 +10,30 @@ pub const TOOL_MESSAGE_STATUS: &str = "tool-message-status";
 pub const TOOL_MESSAGE_PROGRESS: &str = "tool-message-progress";
 pub const TOOL_MESSAGE_SLOTS: [&str; 2] = [TOOL_MESSAGE_STATUS, TOOL_MESSAGE_PROGRESS];
 
+macro_rules! host_outlets {
+    ($($location:ident => ($slot:literal, $key:expr)),+ $(,)?) => {
+        /// Direct UI locations that also accept declarative child components.
+        pub const HOST_OUTLETS: &[(crate::UiSlot,&str)] = &[$((crate::UiSlot::$location,$slot)),+];
+        /// Supported host children and their exact key types. Keep unknown
+        /// foreign slots readable for plugins targeting newer hosts.
+        pub const HOST_SLOTS: &[(&str,Option<&str>)] = &[
+            $(($slot,$key)),+,
+            (TOOL_MESSAGE_STATUS,Some("tool")),
+            (TOOL_MESSAGE_PROGRESS,Some("tool")),
+        ];
+    };
+}
+host_outlets! {
+    HomeCards => ("home-cards",None),
+    SidebarFooterActions => ("sidebar-footer",None),
+    ComposerControls => ("composer-controls",None),
+    SessionRowMenu => ("session-row-menu",Some("session")),
+    SessionTitleView => ("session-view",None),
+    InspectorMenu => ("inspector-menu",None),
+    MarkdownCodeBlock => ("markdown-code-block",Some("language")),
+    MarkdownCodeAfter => ("markdown-code-after",Some("language")),
+}
+
 pub const MAX_SLOT_DECLARATIONS: usize = 32;
 pub const MAX_SLOT_CONTRIBUTIONS: usize = 32;
 pub const MAX_NESTED_SLOT_DEPTH: usize = 16;

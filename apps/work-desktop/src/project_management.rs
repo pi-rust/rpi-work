@@ -524,7 +524,7 @@ impl Shell {
         form.folders = None;
         cx.spawn(async move |this, cx| {
             let result = work.await;
-            let _ = this.update(cx, |shell, cx| {
+            let open = this.update(cx, |shell, cx| {
                 shell.project_form.registering = false;
                 match result {
                     Ok(ResultState::Registered(project)) => {
@@ -558,10 +558,7 @@ impl Shell {
                                 cx,
                             ) && let Some(destination) = destination
                             {
-                                let _ = window.update(cx, |_, window, _| {
-                                    shell.set_project_destination(destination, window)
-                                });
-                                cx.notify();
+                                return Some((destination, shell.navigation_revision));
                             }
                         }
                     }
@@ -595,7 +592,17 @@ impl Shell {
                     }
                 }
                 cx.notify();
+                None
             });
+            if let Ok(Some((destination, selected))) = open {
+                let _ = window.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |shell, cx| {
+                        if shell.navigation_revision == selected {
+                            shell.set_project_destination(destination, window, cx);
+                        }
+                    });
+                });
+            }
         })
         .detach();
         cx.notify();

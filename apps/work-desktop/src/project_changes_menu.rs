@@ -5,7 +5,9 @@ use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use work_client::GitStatus;
 use work_core::api::{ChangedFile, ProjectGitAction};
 
-use super::{DocumentId, Route, Shell, Tab};
+use work_plugin_api::UiSlot;
+
+use super::{ActionTarget, DocumentId, Route, Shell, Tab, plugin_relative_path};
 use crate::icons::icon;
 use crate::shell::change_location::Change;
 use crate::shell::git_plugin::{Request, Response};
@@ -334,6 +336,25 @@ impl Shell {
                         }),
                 );
             }
+        }
+        if self.files.tab == Tab::Changes
+            && self.file_plugin_scope().is_some()
+            && plugin_relative_path(&file.path)
+            && self
+                .files
+                .changes
+                .as_ref()
+                .is_some_and(|status| status.is_repository && status.files.contains(file))
+        {
+            return self.plugin_context_menu(
+                menu,
+                UiSlot::GitFileMenu,
+                ActionTarget::File {
+                    path: file.path.clone(),
+                    directory: false,
+                },
+                shell,
+            );
         }
         menu
     }

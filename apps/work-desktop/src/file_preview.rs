@@ -19,7 +19,9 @@ use image::ImageFormat;
 #[cfg(test)]
 use work_viewmodel::conversation::markdown;
 
-use super::{Contents, Route, Shell, split_source_path};
+use super::{
+    ActionTarget, Contents, Route, Shell, UiSlot, plugin_relative_path, split_source_path,
+};
 use crate::shell::{
     document_preview::{Document, Format as TextPreview},
     message_attachments::{PreviewLink, image_viewer::ImageEntry, original_raster},
@@ -229,7 +231,7 @@ impl Shell {
     }
 
     pub(super) fn preview_switch(&self, path: &str, cx: &Context<Self>) -> Option<AnyElement> {
-        TextPreview::for_path(path)?;
+        let format = TextPreview::for_path(path)?;
         let id = self.active_document_id()?;
         let shows_source = self.files.show_source.contains(&id);
         Some(
@@ -267,6 +269,13 @@ impl Shell {
                         ))
                     }),
                 )
+                .when(!shows_source && format == TextPreview::Markdown
+                    && id.path == path && plugin_relative_path(path)
+                    && self.file_plugin_scope().is_some_and(|scope| scope.project == id.project)
+                    && matches!(&self.files.result, Some(Ok(Contents::Source(file))) if file.path == path), |row| {
+                    row.children(self.plugin_context_group(UiSlot::MarkdownPreviewActions,
+                        ActionTarget::Markdown { path: path.to_owned() }, cx))
+                })
                 .into_any_element(),
         )
     }

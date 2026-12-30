@@ -158,6 +158,39 @@ Install with `rpi-work install ./review-workbench-ui.tar` or import in the deskt
 
 | Slot | Behavior |
 | --- | --- |
+| `workspace.center.tabs` | Center workspace tab (panel) |
+| `workspace.editor.tabs` | Editor tab in Files (panel) |
+| `workspace.bottom.panels` | Collapsible bottom panel (panel) |
+| `command.palette` | Searchable command with an action (action) |
+| `command.shortcuts` | Shortcut with mod-shift- and one lowercase letter. Built-in commands take precedence (action) |
+| `context.menu` | Message plugin menu, supports copying the whole message (session) |
+| `conversation.message.renderer` | Add a template card beside a user or assistant message (session) |
+| `conversation.tool.renderer` | Add a template card for a completed or failed tool by name (session) |
+| `conversation.input.activity` | Visible when the draft has content (UI) |
+| `conversation.header.actions` | Conversation title bar action (action) |
+| `conversation.statusbar` | Conversation composer status (session) |
+| `statusbar.items` | Workbench status item (UI) |
+| `notification.provider` | Action next to a transient notice. The notice text remains private (action) |
+| `file.tree.menu` | File or directory context menu (project) |
+| `file.tree.actions` | File or directory row hover actions (project) |
+| `file.tree.decorations` | File or directory decorations (project) |
+| `editor.toolbar` | Active source editor toolbar (project) |
+| `editor.context.menu` | Source editor context menu (project) |
+| `editor.selection.actions` | Toolbar action on selected source with UTF-8 byte offsets (project) |
+| `editor.tab.menu` | Source tab context menu (project) |
+| `conversation.selection.actions` | Context menu on selected message text (session) |
+| `conversation.message.header` | Above a user or assistant message (session) |
+| `conversation.message.footer` | Below a user or assistant message (session) |
+| `conversation.message.decorations` | Message decoration (session) |
+| `conversation.activity.summary` | Compact action or badge on a collapsed tool group (session) |
+| `conversation.empty` | Empty conversation prompt (UI) |
+| `git.toolbar` | Git and Changes toolbar (project) |
+| `git.file.menu` | Changed file menu (project) |
+| `git.diff.actions` | Diff path, staged state and optional hunk index (project) |
+| `attachment.actions` | Message attachment actions (project / session) |
+| `image.viewer.actions` | Image viewer toolbar (project / session) |
+| `markdown.preview.actions` | Project Markdown preview actions (project / session) |
+| `markdown.code.actions` | Code block actions in assistant replies (project / session) |
 | `home.cards` | Home and project welcome cards |
 | `project.create.actions` | Optional action in local project registration. Requires `project` scope and `openPanel`. |
 | `project.tree.actions` | Action in the expanded current local project. Requires `project` scope and `openPanel`. |
@@ -183,11 +216,23 @@ Use `browser.toolbar` and `browser.menu` to open a panel bound to the visible pa
 
 Each UI item needs `id`, `slot` and `title`. Scope defaults to `device` and supports `project`, `session` or `sessionMaybe`. The last allows empty binding and keeps its first session instance. Later binding changes remount the panel. Lower `order` sorts first (default 0). Hide or reorder items in plugin settings.
 
-Render plain `text` and optional `metric` (`inputTokens`, `outputTokens`, `contextPercent`). Missing metrics require other visible content. Actions `openPanel` and `openSettings` target in-scope contributions in the same plugin. `insertDraft` and `copyText` use text. `copyMessage` is limited to the selected message menu.
+Render plain `text` and optional `metric` (`inputTokens`, `outputTokens`, `contextPercent`, `ttftMs`, `tps`, `tpm`, `reasoningTokens`). Missing metrics require other visible content. Actions `openPanel` and `openSettings` target in-scope contributions in the same plugin. `insertDraft` and `copyText` use text. `copyMessage` is limited to the selected message menu.
 
 A toggle needs ID, label and Boolean default. A choice needs nonempty options containing the string default. Use `when: {"section":"prefs","field":"enabled","equals":true}` for visibility. Values are device-local by plugin, section and field. `onboarding.text` explains setup and `onboarding.settings` links to a device section. Dismissal persists. After first v2 install, `gpui-plugin-archives-v2.json` becomes authoritative. Older clients retain their separate snapshot.
 
 Closing an `inspector.tabs` tab affects only the current workbench. Closing the active tab releases its panel and returns to the previous workbench tab. Closing another tab keeps the current panel active. The plugin stays enabled and retains its settings and permissions. The desktop provides the close button automatically.
+
+### Click actions and diagnostics
+
+[Selection counter example](../../examples/work-plugin-context/plugin.json) · [Panel](../../examples/work-plugin-context/panels/count.html)
+
+The new context actions require a host and installer at `>=0.1.94`. Set an entry's action to `{"type":"runAction","target":"main"}`. The target must be an interactive inspector, center, editor or bottom panel in the same plugin and scope. File and message decorations and the empty conversation slot support display or static `openPanel` and `openSettings` actions only. Other new slots can also use static actions. The activity summary can display a label alone.
+
+Declare `"take":{"capability":"desktop.takeUiAction"}` in the `actions` of `panels/component.json` and request a separate grant. A click mounts a fresh target panel. Once ready, call `await work.call('take', {})` to receive `{action,slot,context}` once. `action` identifies the contribution. See [SDK types](../../crates/foundation/work-plugin-api/sdk/work.d.mts) for `context.kind` and fields. The result is `null` without a pending invocation. Opening the panel normally or granting slash commands does not grant context access. Code and selections are capped at 16 KiB and may contain unsaved text. Project-relative paths convey no file access. Activity summaries provide counts only.
+
+Reading attachment or image bytes requires the additional `desktop.readUiAttachment` grant. Supply the returned `reference` and a byte `offset` starting at 0 to receive `{base64,next,done}` in chunks of up to 24 KiB. The viewer exposes the current BGRA raster with its dimensions. Message attachments expose only inline data up to 10 MiB. The host never follows URLs or opens disk paths for this operation. Invocations and references expire within 30 seconds and become invalid on binding changes, revocation, closure or replacement. Never persist or log references.
+
+Use the desktop tool `plugins.slots` to list the host version, slots, panel types and host outlet key types. Pass `plugin` to inspect contributions and states such as `hidden`, `scopeUnavailable`, `grantRequired`, `unknownSlot`, `keyMismatch` and `replaced`. `eligible` describes registration and static matching only. Actual rendering depends on the active view, key and data. The `slot` in `plugins.panels` identifies each panel position.
 
 ### Left rail icons
 
@@ -219,7 +264,7 @@ Reserved `workrpi.host` list slots include `home-cards`, `sidebar-footer`, `comp
 
 ### Tool progress
 
-Key `tool-message-status` and `tool-message-progress` by exact tool name after stripping `functions.`. Replace either with session-scoped nested `toolProgressStyle` of `bar` or `ring`. Wrappers and fallback priority still apply. For `delegate_task`, `progressPercent` or final `details.progressPercent` must be an integer 0–100. Missing progress retains the running icon. Hover for the source, expand results for details or see a single running tool in the group summary. Completion shows a check. [Example](../../examples/work-plugin-tool-progress/plugin.json)
+Key `tool-message-status` and `tool-message-progress` by exact tool name after stripping `functions.`. Replace either with session-scoped nested `toolProgressStyle` of `bar` or `ring`. Wrappers and fallback priority still apply. Tools can report actual progress through `partialResult.details.progressPercent` and `result.details.progressPercent`. Tools such as `subagent` retain the running indicator until they report progress. For `delegate_task`, `progressPercent` or final `details.progressPercent` must be an integer 0–100. Missing progress retains the running icon. Hover for the source, expand results for details or see a single running tool in the group summary. Completion shows a check. [Example](../../examples/work-plugin-tool-progress/plugin.json)
 
 ### Development reload
 
@@ -227,7 +272,7 @@ Set `RPI_WORK_PLUGIN_DEV_ARCHIVE` to an absolute local TAR before startup. Repla
 
 ## Rich panels
 
-Include `panels/component.json` and referenced UTF-8 HTML. Use Bundle schema 1 with matching ID and three-part version. Each panel uses `inspector.tabs` or `sidebar.tabs`, protocol 1, matching contribution ID and entry relative to `panels/`. Maximum 16 panels, 64 KiB per entry, 2 MiB JSON bundle. Omit `runtime`.
+Include `panels/component.json` and referenced UTF-8 HTML. Use Bundle schema 1 with matching ID and three-part version. Each panel uses `inspector.tabs`, `sidebar.tabs`, `workspace.center.tabs`, `workspace.editor.tabs` or `workspace.bottom.panels`, protocol 1, matching contribution ID and entry relative to `panels/`. Maximum 16 panels, 64 KiB per entry, 2 MiB JSON bundle. Omit `runtime`.
 
 ```sh
 COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-panel.tar \
@@ -296,7 +341,7 @@ See the [example manifest](../../examples/work-plugin-completions/plugin.json) a
 
 #### Project actions and sessions
 
-These independent `contributions` target a `project` inspector tab in the same plugin. The normal Add Project button keeps its behavior. In the Add Project dialog, a plugin destination opens only after successful registration with unchanged navigation and skips automatic conversation creation. The context menu targets the clicked project. `desktop.observeWorkspace` exposes the source contribution ID in `projectAction`, or null for an ordinary open. A `home.cards` contribution does not populate these slots.
+These `contributions` can open a `project` inspector, center, editor or bottom panel in the same plugin. The normal Add Project button keeps its behavior. In the Add Project dialog, a plugin destination opens only after successful registration with unchanged navigation and skips automatic conversation creation. The context menu targets the clicked project. `desktop.observeWorkspace` exposes the source contribution ID in `projectAction`, or null for an ordinary open. A `home.cards` contribution does not populate these slots.
 
 ```json
 [

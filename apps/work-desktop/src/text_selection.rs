@@ -544,6 +544,7 @@ impl SelectionFragments {
         let context_layout = layout.clone();
         let cursor_layout = layout.clone();
         let fragments = Rc::clone(&self.fragments);
+        let menu_fragments = fragments.clone();
         let click_state = state.clone();
         let hover_state = state.clone();
         let link_target = self.link_target;
@@ -722,6 +723,48 @@ impl SelectionFragments {
                 .absolute(),
             )
             .context_menu(move |menu, window, cx| {
+                let selected = (|| {
+                    let owner = window
+                        .root::<gpui_component::Root>()
+                        .flatten()
+                        .and_then(|root| crate::workbench(root.read(cx), cx))?;
+                    let shell = owner.read(cx);
+                    let slot = work_plugin_api::UiSlot::ConversationSelectionActions;
+                    if !shell.has_plugin_slot(slot)
+                        || !shell.transcript.focus.contains_focused(window, cx)
+                    {
+                        return None;
+                    }
+                    let selection = context_state.read(cx);
+                    let row = selection.row.as_ref()?;
+                    if !selection.focus.is_focused(window) || !selection.has_selection() {
+                        return None;
+                    }
+                    let fragments = menu_fragments.borrow();
+                    let fragment = fragments.get(index)?;
+                    let offset =
+                        byte_offset(&context_layout, &fragment.source, window.mouse_position());
+                    if !selection.range(index, &fragment.source)?.contains(&offset) {
+                        return None;
+                    }
+                    let text = selection.selected_text(&fragments)?;
+                    Some((
+                        owner.clone(),
+                        super::desktop_plugins::ActionTarget::Selection {
+                            row: row.to_string(),
+                            text,
+                        },
+                    ))
+                })();
+                let menu = match selected {
+                    Some((owner, target)) => owner.read(cx).plugin_context_menu(
+                        menu,
+                        work_plugin_api::UiSlot::ConversationSelectionActions,
+                        target,
+                        owner.downgrade(),
+                    ),
+                    None => menu,
+                };
                 let Some(links) = context_links.as_ref() else {
                     return menu;
                 };
