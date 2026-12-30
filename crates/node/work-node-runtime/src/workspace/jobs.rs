@@ -21,6 +21,9 @@ use work_component_api::jobs::{Operation, PROJECT_FIELD};
 use work_node_api::api::HostResponse;
 
 const MAX_JOBS: usize = 128;
+// Keep ten attempts including the live one. Bound archived output per job on disk.
+const MAX_PREVIOUS_RUNS: usize = 9;
+const MAX_ARCHIVED_FIELD_BYTES: usize = 16 * 1024;
 // Job execution must not hold a session forever if a provider never settles.
 const RUN_TIMEOUT: Duration = Duration::from_secs(180);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -59,6 +62,51 @@ struct Job {
     next_at: Option<DateTime<Utc>>,
     #[serde(default)]
     last_run: Option<Run>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    previous_runs: Vec<Run>,
+}
+
+impl Job {
+    fn queue(&mut self, id: String) {
+        if let Some(mut previous) = self.last_run.take() {
+            for text in [
+                &mut previous.stdout,
+                &mut previous.stderr,
+                &mut previous.error,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if text.len() > MAX_ARCHIVED_FIELD_BYTES {
+                    truncate_text(text, MAX_ARCHIVED_FIELD_BYTES);
+                    previous.output_truncated = true;
+                }
+            }
+            self.previous_runs.insert(0, previous);
+            self.previous_runs.truncate(MAX_PREVIOUS_RUNS);
+        }
+        self.last_run = Some(Run {
+            id,
+            status: Status::Queued,
+            started_at: None,
+            finished_at: None,
+            exit_code: None,
+            stdout: None,
+            stderr: None,
+            error: None,
+            output_truncated: false,
+        });
+    }
+
+    // An interval that elapsed during this run must not cause an immediate retry loop.
+    fn skip_elapsed_interval(&mut self, now: DateTime<Utc>) {
+        if let Schedule::Every { seconds } = self.schedule
+            && self.enabled
+            && self.next_at.is_some_and(|due| due <= now)
+        {
+            self.next_at = Some(now + TimeDelta::seconds(i64::from(seconds)));
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -128,14 +176,14 @@ impl JobService {
         };
         // No worker survives a node restart. A stale running marker blocks future triggers.
         let mut recovered = false;
-        for run in state
-            .jobs
-            .iter_mut()
-            .filter_map(|job| job.last_run.as_mut())
-        {
-            if matches!(run.status, Status::Queued | Status::Running) {
+        for job in &mut state.jobs {
+            if let Some(run) = &mut job.last_run
+                && matches!(run.status, Status::Queued | Status::Running)
+            {
+                let now = Utc::now();
                 run.status = Status::Interrupted;
-                run.finished_at = Some(Utc::now());
+                run.finished_at = Some(now);
+                job.skip_elapsed_interval(now);
                 recovered = true;
             }
         }
@@ -265,29 +313,32 @@ impl JobService {
             .iter()
             .find(|job| job.project == project && job.id == id)
             .ok_or("任务不存在。")?;
+        if let Some(requested) = args.get("runId") {
+            let id = requested.as_str().ok_or("job_invalid_run_id")?;
+            let run = job
+                .last_run
+                .iter()
+                .chain(&job.previous_runs)
+                .find(|run| run.id == id)
+                .ok_or("job_run_not_found")?
+                .clone();
+            drop(state);
+            return bounded_detail(Some(run), |run| json!({"run":run}));
+        }
         let revision = state.revision;
         let mut job = job.clone();
         drop(state);
-        // Trim only the returned copy. Older clients read the run from either location.
-        loop {
-            let detail = json!({"revision":revision, "job":job, "nextAt":job.next_at, "lastRun":job.last_run});
-            if serde_json::to_vec(&detail)
-                .map_err(|error| error.to_string())?
-                .len()
-                <= MAX_REPLY_BYTES
-            {
-                return Ok(detail);
-            }
-            let run = job.last_run.as_mut().ok_or("job_detail_too_large")?;
-            let output = [&mut run.stdout, &mut run.stderr, &mut run.error]
-                .into_iter()
-                .flatten()
-                .filter(|value| !value.is_empty())
-                .max_by_key(|value| value.len())
-                .ok_or("job_detail_too_large")?;
-            truncate_text(output, output.len() / 2);
-            run.output_truncated = true;
-        }
+        // Only send summaries with the live result. Fetch archived output by ID on demand.
+        let previous: Vec<_> = std::mem::take(&mut job.previous_runs).into_iter().map(|run| {
+            json!({"id":run.id, "status":run.status, "startedAt":run.started_at, "finishedAt":run.finished_at})
+        }).collect();
+        let latest = job.last_run.take();
+        let mut value = json!(job);
+        bounded_detail(latest, |run| {
+            // Older clients read the live run from either location.
+            value["lastRun"] = json!(run);
+            json!({"revision":revision, "job":value, "nextAt":job.next_at, "lastRun":run, "previousRuns":previous})
+        })
     }
 
     fn save(&self, project: &str, args: &Value) -> Result<Value, String> {
@@ -368,6 +419,7 @@ impl JobService {
                 revision: next_revision,
                 next_at,
                 last_run: None,
+                previous_runs: Vec::new(),
             });
         }
         state.revision = state.revision.saturating_add(1);
@@ -445,17 +497,7 @@ impl JobService {
         {
             return Err("任务已经在运行。".into());
         }
-        job.last_run = Some(Run {
-            id: run_id.clone(),
-            status: Status::Queued,
-            started_at: None,
-            finished_at: None,
-            exit_code: None,
-            stdout: None,
-            stderr: None,
-            error: None,
-            output_truncated: false,
-        });
+        job.queue(run_id.clone());
         let result = json!({"runId": run_id});
         state.receipts.insert(receipt_key, result.clone());
         trim_receipts(&mut state.receipts);
@@ -490,8 +532,10 @@ impl JobService {
                 {
                     token.store(true, std::sync::atomic::Ordering::Release);
                 }
+                let now = Utc::now();
                 run.status = Status::Cancelled;
-                run.finished_at = Some(Utc::now());
+                run.finished_at = Some(now);
+                job.skip_elapsed_interval(now);
             }
         }
         let result = json!({"requested": true});
@@ -558,17 +602,7 @@ impl JobService {
                             Arc::new(std::sync::atomic::AtomicBool::new(false)),
                         );
                     }
-                    job.last_run = Some(Run {
-                        id: run_id.clone(),
-                        status: Status::Queued,
-                        started_at: None,
-                        finished_at: None,
-                        exit_code: None,
-                        stdout: None,
-                        stderr: None,
-                        error: None,
-                        output_truncated: false,
-                    });
+                    job.queue(run_id.clone());
                     job.next_at = next_at(&job.schedule, now, Some(now)).ok().flatten();
                     due.push((job.project.clone(), job.id.clone(), run_id));
                 }
@@ -782,7 +816,8 @@ impl JobService {
             }
             return;
         }
-        run.finished_at = Some(Utc::now());
+        let now = Utc::now();
+        run.finished_at = Some(now);
         match result {
             Ok((code, stdout, stderr, truncated)) => {
                 run.exit_code = Some(code);
@@ -802,6 +837,7 @@ impl JobService {
                 run.error = Some(error);
             }
         }
+        job.skip_elapsed_interval(now);
         let _ = self.persist_locked(&state);
         if let Ok(mut cancellations) = self.cancellations.lock() {
             cancellations.remove(run_id);
@@ -955,6 +991,31 @@ async fn wait_for_cancellation(token: Arc<std::sync::atomic::AtomicBool>) {
             return;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn bounded_detail(
+    mut result: Option<Run>,
+    mut build: impl FnMut(&Option<Run>) -> Value,
+) -> Result<Value, String> {
+    loop {
+        let detail = build(&result);
+        if serde_json::to_vec(&detail)
+            .map_err(|error| error.to_string())?
+            .len()
+            <= MAX_REPLY_BYTES
+        {
+            return Ok(detail);
+        }
+        let run = result.as_mut().ok_or("job_detail_too_large")?;
+        let output = [&mut run.stdout, &mut run.stderr, &mut run.error]
+            .into_iter()
+            .flatten()
+            .filter(|value| !value.is_empty())
+            .max_by_key(|value| value.len())
+            .ok_or("job_detail_too_large")?;
+        truncate_text(output, output.len() / 2);
+        run.output_truncated = true;
     }
 }
 
@@ -1137,6 +1198,73 @@ mod tests {
             next_at(&daily, due, Some(due)).unwrap(),
             Some("2026-11-28T16:05:00Z".parse().unwrap())
         );
+    }
+
+    #[test]
+    fn overdue_intervals_preserve_timeout_and_results_across_restarts() {
+        let root = tempfile::tempdir().unwrap();
+        let service = JobService::open(root.path()).unwrap();
+        let old: State = serde_json::from_value(json!({"revision":1,"jobs":[{
+            "id":"test","project":"a","title":"test","enabled":true,"revision":1,
+            "action":{"type":"prompt","text":"test"},"schedule":{"type":"every","seconds":60},
+            "nextAt":"2026-01-01T00:00:00Z","lastRun":{"id":"slow","status":"running"}
+        }]}))
+        .unwrap();
+        *service.state.lock().unwrap() = old;
+        service.finish("a", "test", "slow", Err(RunFailure::TimedOut));
+        service.dispatch_due();
+        let detail = service.get("a", &json!({"id":"test"})).unwrap();
+        assert_eq!(detail["lastRun"]["status"], "timed_out");
+        assert_eq!(
+            detail["nextAt"]
+                .as_str()
+                .unwrap()
+                .parse::<DateTime<Utc>>()
+                .unwrap(),
+            detail["lastRun"]["finishedAt"]
+                .as_str()
+                .unwrap()
+                .parse::<DateTime<Utc>>()
+                .unwrap()
+                + TimeDelta::seconds(60)
+        );
+        service.state.lock().unwrap().jobs[0].next_at = Some(Utc::now());
+        service.dispatch_due();
+        let run_id = service.state.lock().unwrap().jobs[0]
+            .last_run
+            .as_ref()
+            .unwrap()
+            .id
+            .clone();
+        service.finish(
+            "a",
+            "test",
+            &run_id,
+            Ok((0, "中\n".repeat(MAX_REPLY_BYTES), String::new(), false)),
+        );
+        service
+            .run("a", &json!({"id":"test","revision":1}))
+            .unwrap();
+        drop(service);
+        let service = JobService::open(root.path()).unwrap();
+        let detail = service.get("a", &json!({"id":"test"})).unwrap();
+        assert_eq!(detail["lastRun"]["status"], "interrupted");
+        assert_eq!(detail["previousRuns"][0]["id"], run_id);
+        assert_eq!(detail["previousRuns"][1]["status"], "timed_out");
+        assert!(detail["job"].get("previousRuns").is_none());
+        let request = json!({"id":"test","runId":run_id});
+        assert!(service.get("b", &request).is_err());
+        let output = service.get("a", &request).unwrap();
+        assert_eq!(output["run"]["outputTruncated"], true);
+        assert!(output["run"]["stdout"].as_str().unwrap().starts_with('中'));
+        assert!(output.to_string().len() <= MAX_REPLY_BYTES);
+        let mut state = service.state.lock().unwrap();
+        for i in 0..MAX_PREVIOUS_RUNS {
+            state.jobs[0].queue(i.to_string());
+        }
+        assert_eq!(state.jobs[0].previous_runs.len(), MAX_PREVIOUS_RUNS);
+        drop(state);
+        assert!(service.get("a", &request).is_err());
     }
 
     #[test]
