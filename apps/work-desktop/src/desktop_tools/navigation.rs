@@ -21,6 +21,10 @@ pub(in crate::shell) struct AgentNavigation {
 }
 
 impl Shell {
+    pub(super) fn agent_owns_page(&self) -> bool {
+        self.current_agent_navigation().is_some()
+    }
+
     fn covering_page(&self) -> Option<Page> {
         if self.settings.open {
             Some(Page::Settings)

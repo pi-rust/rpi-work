@@ -1,6 +1,6 @@
 """Run the embedded extension against a real WorkrPi window and a local model fixture.
 
-Usage: python3 tests/e2e/desktop-tools.py [--browser-only] /absolute/work-desktop /absolute/rpi
+Usage: python3 tests/e2e/desktop-tools.py [--browser-only|--project-only|--ui-only] /absolute/work-desktop /absolute/rpi
        python3 tests/e2e/desktop-tools.py --native-browser   (macOS)
 Requires a graphical session on macOS, Windows or Linux and Python 3.11+.
 """
@@ -260,6 +260,30 @@ def check_results(server):
     for (action, args), result in zip(server.calls, server.seen[1:], strict=True):
         if action in EXPECTED_STATUS:
             assert result["status"] == EXPECTED_STATUS[action], (action, result)
+        elif action == "ui.tree":
+            assert result["surface"] == "workbench", result
+            ids = {item["id"] for item in result["elements"]}
+            assert {"workbench.settings.open", "conversation"} <= ids, ids
+            assert "fixture draft" not in json.dumps(result)
+        elif action == "ui.find":
+            assert any(item["id"] == "preferences.animations" for item in result["elements"]), result
+        elif action == "ui.inspect":
+            assert result["element"]["state"] == "narrow", result
+        elif action == "ui.wait_for":
+            if args.get("state") == "absent":
+                assert result["element"] is None, result
+            else:
+                assert result["element"]["id"] == args["id"], result
+                if args.get("state") == "false":
+                    assert result["element"]["state"] is False
+        elif action == "ui.click":
+            assert result["status"] in ("dispatched", "opened", "closed"), result
+        elif action == "ui.scroll":
+            assert result["status"] == "scrolled" and result["top"] >= 0, result
+        elif action == "ui.fill":
+            assert not result["submitted"] and result["status"] == "filled", result
+        elif action in ("ui.toggle", "ui.select"):
+            assert result["status"] == "saved" and result["state"] == args.get("value", args.get("checked")), result
         elif action == "workspace.state":
             assert result["session"] == server.session and result["project"]
         elif action == "projects.list":
@@ -426,7 +450,7 @@ def run_native_browser():
         assert "/clicked" in server.events and server.scrolled.wait(timeout=3), server.events
 
 
-def run(desktop, rpi, *, browser_only=False, project_only=False):
+def run(desktop, rpi, *, browser_only=False, project_only=False, ui_only=False):
     with tempfile.TemporaryDirectory(prefix="wrdt-") as directory, ExitStack() as stack:
         root = Path(directory).resolve()
         agent, project, config, temp = (root / name for name in ("agent", "project", "config", "tmp"))
@@ -605,6 +629,26 @@ def run(desktop, rpi, *, browser_only=False, project_only=False):
             ("mcp.update", {"name": "example", "url": origin + "/updated"}),
             ("mcp.list", {}),
         ]
+        if ui_only:
+            server.calls = [
+                ("capabilities", {}), ("ui.tree", {}),
+                ("ui.click", {"id": "workbench.settings.open"}),
+                ("ui.click", {"id": "settings-appearance"}),
+                ("ui.find", {"role": "switch", "query":"animations"}),
+                ("ui.toggle", {"id": "preferences.animations", "checked": False}),
+                ("ui.wait_for", {"id": "preferences.animations", "state": "false"}),
+                ("ui.select", {"id": "preferences.messageWidth", "value": "narrow"}),
+                ("ui.inspect", {"id": "preferences.messageWidth"}),
+                ("ui.scroll", {"id": "settings.content", "dy": 180}),
+                ("ui.click", {"id": "settings.close"}),
+                ("ui.wait_for", {"id": "settings-appearance", "state": "absent"}),
+                ("ui.click", {"id": "workbench.search"}),
+                ("ui.fill", {"id": "search.input", "text": "fixture"}),
+                ("ui.click", {"id": "search.close"}),
+                ("ui.wait_for", {"id": "composer.input"}),
+                ("ui.fill", {"id": "composer.input", "text": "fixture draft"}),
+                ("ui.tree", {}),
+            ]
         if browser_only:
             # The library is unpacked before the native workbench's first layout.
             # The full suite spends this time on settings and project checks.
@@ -635,7 +679,10 @@ def run(desktop, rpi, *, browser_only=False, project_only=False):
 
         until(completed, 100)
         check_results(server)
-        if not browser_only and not project_only:
+        if ui_only:
+            preferences = json.loads((config / "settings.json").read_text())
+            assert preferences["messageWidth"] == "narrow" and preferences["animations"] is False
+        if not browser_only and not project_only and not ui_only:
             assert json.loads((agent / "mcp.json").read_text())["mcpServers"]["example"]["url"] == origin + "/updated"
             assert json.loads((config / "settings.json").read_text())["messageWidth"] == "narrow"
         print(f"PASS {len(server.calls)} calls across {len({name for name, _ in server.calls})} actions")
@@ -647,5 +694,6 @@ if __name__ == "__main__":
     else:
         browser_only = sys.argv[1:2] == ["--browser-only"]
         project_only = sys.argv[1:2] == ["--project-only"]
-        paths = sys.argv[2:] if browser_only or project_only else sys.argv[1:]
-        run(*(str(Path(path).resolve()) for path in paths), browser_only=browser_only, project_only=project_only)
+        ui_only = sys.argv[1:2] == ["--ui-only"]
+        paths = sys.argv[2:] if browser_only or project_only or ui_only else sys.argv[1:]
+        run(*(str(Path(path).resolve()) for path in paths), browser_only=browser_only, project_only=project_only, ui_only=ui_only)

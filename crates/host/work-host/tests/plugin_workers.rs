@@ -282,6 +282,7 @@ impl Fixture {
     }
     async fn live_tools(&self) {
         let listing = self.control(Command::ListTools).await.unwrap();
+        assert_eq!(listing["tools"][0]["action"], "plugin/provider/double");
         let registration = listing["tools"][0]["registration"].as_str().unwrap();
         let invoke = |input| Command::CallTool {
             name: "double".into(),

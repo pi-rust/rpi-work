@@ -59,8 +59,12 @@ impl Manager {
         let worker = self.workers.get(id).ok_or("Missing worker")?;
         let tools = worker
             .tools
-            .values()
-            .map(|tool| &tool.descriptor)
+            .iter()
+            .map(|(name, tool)| {
+                let mut descriptor = tool.descriptor.clone();
+                descriptor["action"] = json!(format!("plugin/{id}/{name}"));
+                descriptor
+            })
             .collect::<Vec<_>>();
         Ok(json!({"plugin":id,"tools":tools}))
     }

@@ -51,6 +51,20 @@ const {actions, session} = await work.call('inspect', {handle});
 const canStop = session.stop && actions.stop?.capability === 'desktop.sessions.stop';
 ```
 
+## 向工作台登记面板按钮
+
+先在面板清单的 `actions` 中声明 `"publish":{"capability":"desktop.setUiControls"}` 并由用户授权。使用同一个 `PanelClient` 管理面板按钮，点击时复用面板自己的处理函数。
+
+```js
+import {registerUiButtons} from './work.mjs'
+const withdraw = await registerUiButtons(client, 'publish', [
+  {id: 'refresh', label: '刷新报表', onClick: refreshReport}
+])
+// 面板不再提供这些操作时调用 await withdraw()
+```
+
+宿主只接受按钮 ID 和标签。当前本机会话可用 `ui.find` 找到带插件命名空间和注册代次的 ID，经用户确认后用 `ui.click` 触发。原始事件为 `hostState`，`field` 为 `uiControl`，`value` 含 `registration` 和 `id`。注销只能清除自己的注册代次。插件不能借此读取或操作其他界面。
+
 ## 项目面板 API
 
 下表每项都需要单独声明 `localOnly:true` 并在安装时授权。仅支持绑定当前本机项目的 `scope:"project"` 面板。宿主选择项目、工作目录和节点。请求不接受项目 ID、会话 ID、绝对路径或额外字段。归档变更、授权撤销或切换项目后旧面板无法继续获取结果。请求参数的 JSON 编码最多 16 KiB，响应最多 64 KiB，超限会报错。

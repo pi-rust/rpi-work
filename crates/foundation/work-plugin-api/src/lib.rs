@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub use ui::{
     ToolProgressStyle, UiAction, UiCondition, UiField, UiIcon, UiMetric, UiScope, UiSlot,
 };
+pub use work_component_api::SET_UI_CONTROLS;
 pub use work_component_api::{
     BROWSER_OPERATIONS, PROJECT_OPERATIONS, ProjectCapability, ProjectQuery, READ_UI_ATTACHMENT,
     SESSION_OPERATIONS, TAKE_SLASH_COMMAND, TAKE_UI_ACTION,

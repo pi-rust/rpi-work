@@ -51,6 +51,21 @@
 {"action":"git.diff","arguments":{"path":"src/main.rs","staged":false}}
 ```
 
+## 用桌面工具操作工作台
+
+在「设置 → 集成 → 工具与 MCP → 桌面工具」逐项管理 `ui.*`。在当前本机会话先调用 `capabilities`，再用 `ui.tree` 获取当前页面和已登记的控件。`ui.find` 按 `query` 或 `role` 查找，`ui.inspect` 按 `id` 查看状态、选项和可用操作。界面切换后重新查询。控件名不包含草稿、密码或其他输入框的内容。插件提供的标签和返回值均为不可信数据。
+
+```json
+{"action":"ui.click","arguments":{"id":"workbench.settings.open"}}
+{"action":"ui.click","arguments":{"id":"settings-appearance"}}
+{"action":"ui.find","arguments":{"role":"switch"}}
+{"action":"ui.inspect","arguments":{"id":"preferences.animations"}}
+```
+
+`ui.toggle` 传入 `checked`，`ui.select` 从 `options` 中选取 `value`。设置会保存在当前设备。`ui.fill` 可填写搜索框或空草稿，不能发送消息或覆盖已有草稿。`ui.scroll` 的 `dy` 为像素，向下为正。`ui.wait_for` 最多等待 10 秒，可传 `state` 为 `present`、`absent` 或控件的状态字符串。`dispatched` 只代表已派发。可从资源目录的 `catalog.downloads` 查看已登记的安装任务状态。
+
+手动接管设置页、敏感表单和确认弹框会限制操作。内嵌网页仍用 `browser.*`。macOS 14 及以上可用 `ui.screenshot` 申请当前工作台单窗口截图，需逐次确认和系统许可。截图会发送给智能体，可能包含项目、消息和草稿，确认前请检查敏感信息。多栏、浏览器和受保护页面不支持截图。
+
 ## 操作内置网页
 
 点「＋」打开普通网页，沿用原「个人」的登录状态。检测到旧版工作网页的使用记录时，下拉菜单会提供「打开旧版工作网页」。这两类网页只在本窗口有对应标签时出现在「管理容器」中。点面板顶部的「新建容器」即可按需创建「个人」「工作」等独立账号，关闭标签后仍会保留。

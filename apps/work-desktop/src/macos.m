@@ -317,3 +317,56 @@ bool work_mac_install_icons(
     workbenchStatusItem = item;
     return true;
 }
+
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+// Workbench screenshots are one-shot and limited to the exact, visible host
+// window. Never substitute a display, another app or a window under the mouse.
+void work_mac_capture_window(void *view, void *context,
+                             void (*reply)(void *, const uint8_t *, size_t)) {
+    NSWindow *host = ((__bridge NSView *)view).window;
+    if (!host || !host.isVisible || host.isMiniaturized || host.attachedSheet) {
+        reply(context, NULL, 0);
+        return;
+    }
+    if (@available(macOS 14.0, *)) {
+        CGWindowID windowID = (CGWindowID)host.windowNumber;
+        __weak NSWindow *weakHost = host;
+        [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES
+            completionHandler:^(SCShareableContent *content, NSError *error) {
+                SCWindow *target = nil;
+                for (SCWindow *candidate in content.windows) {
+                    if (candidate.windowID == windowID && candidate.onScreen &&
+                        candidate.owningApplication.processID == NSProcessInfo.processInfo.processIdentifier) {
+                        target = candidate;
+                        break;
+                    }
+                }
+                if (error || !target || !weakHost || CGRectIsEmpty(target.frame)) {
+                    reply(context, NULL, 0);
+                    return;
+                }
+                SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:target];
+                SCStreamConfiguration *config = [SCStreamConfiguration new];
+                // Bound the longest edge before encoding for the desktop reply.
+                const CGFloat maxEdge = 1920;
+                CGSize size = target.frame.size;
+                CGFloat scale = MIN(filter.pointPixelScale, maxEdge / MAX(size.width, size.height));
+                config.width = MAX(1, round(size.width * scale));
+                config.height = MAX(1, round(size.height * scale));
+                config.showsCursor = NO;
+                [SCScreenshotManager captureImageWithFilter:filter configuration:config
+                    completionHandler:^(CGImageRef image, NSError *captureError) {
+                        if (!image || captureError || !weakHost) {
+                            reply(context, NULL, 0);
+                            return;
+                        }
+                        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:image];
+                        NSData *data = [rep representationUsingType:NSBitmapImageFileTypeJPEG
+                            properties:@{NSImageCompressionFactor:@0.85}];
+                        reply(context, data.bytes, data.length);
+                    }];
+            }];
+    } else {
+        reply(context, NULL, 0);
+    }
+}

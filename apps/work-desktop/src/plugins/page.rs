@@ -2033,6 +2033,10 @@ impl Shell {
                 "接收你主动执行的本插件斜杠命令和参数，不读取其他草稿",
                 "Receive this plugin’s submitted slash commands and arguments, without reading other drafts",
             ),
+            work_plugin_api::SET_UI_CONTROLS => (
+                "向当前会话公布本面板按钮，经逐次确认后接收点击",
+                "Expose this panel’s buttons to the current conversation and receive individually approved clicks",
+            ),
             "desktop.setComposerCompletions" => {
                 ("设置输入框的补全建议", "Set composer suggestions")
             }
@@ -2834,6 +2838,44 @@ impl Shell {
                         .debug_selector(|| format!("plugin-install-bar-{surface}")),
                 )
             })
+    }
+
+    pub(in crate::shell) fn plugin_task_controls(
+        &self,
+        controls: &mut Vec<crate::shell::desktop_tools::ui::Control>,
+    ) {
+        use crate::shell::desktop_tools::ui::Control;
+        let page = &self.resource_settings.plugins;
+        if let Some(job) = &page.download {
+            controls.push(Control::status(
+                "plugins.transfer".into(),
+                self.tr("插件下载", "Plugin transfer").into(),
+                job.status(),
+            ));
+        }
+        if let Some(preview) = page.awaiting_review() {
+            let manifest = preview.archive.manifest();
+            controls.push(Control::status(
+                format!("install/{}", manifest.id),
+                manifest.name.clone(),
+                "review",
+            ));
+        }
+        for job in page.installations.iter().rev() {
+            let manifest = job.preview.archive.manifest();
+            let state = match job.stage {
+                InstallationStage::Queued => "queued",
+                InstallationStage::Installing => "installing",
+                InstallationStage::Registering => "registering",
+                InstallationStage::Finished(Ok(_)) => "installed",
+                InstallationStage::Finished(Err(_)) => "failed",
+            };
+            controls.push(Control::status(
+                format!("install/{}/{}", manifest.id, manifest.version),
+                manifest.name.clone(),
+                state,
+            ));
+        }
     }
 
     pub(super) fn plugin_task_count(&self) -> usize {

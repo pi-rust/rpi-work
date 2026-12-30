@@ -15,7 +15,7 @@ pub(super) struct Panel {
     pub(super) open: bool,
     close_focus: FocusHandle,
     result_focus: Vec<FocusHandle>,
-    scroll: ScrollHandle,
+    pub(super) scroll: ScrollHandle,
 }
 
 impl Panel {

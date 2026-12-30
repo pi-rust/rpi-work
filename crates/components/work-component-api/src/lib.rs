@@ -94,6 +94,9 @@ pub const SESSION_OPERATIONS: &[&str] = &[
     "desktop.events.unsubscribe",
 ];
 
+/// Publish buttons for the current panel only. This grants no host control access.
+pub const SET_UI_CONTROLS: &str = "desktop.setUiControls";
+
 /// One explicit desktop command delivered to its own inspector, never the raw draft.
 pub const TAKE_SLASH_COMMAND: &str = "desktop.takeSlashCommand";
 
@@ -108,6 +111,7 @@ pub const INSPECTOR_OPERATIONS: &[&str] = &[
     "desktop.notify",
     "desktop.observeTools",
     "desktop.setComposerCompletions",
+    SET_UI_CONTROLS,
     TAKE_SLASH_COMMAND,
     TAKE_UI_ACTION,
     READ_UI_ATTACHMENT,

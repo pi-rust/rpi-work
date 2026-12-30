@@ -659,3 +659,31 @@ export async function* streamText(panel, actions, input, signal) {
     await cancellation;
   }
 }
+
+// The entire button set belongs to one mounted panel. An older disposer must
+// never clear the next registration, even if both sets reused the same IDs.
+const uiSets = new WeakMap();
+export async function registerUiButtons(client, action, buttons) {
+  const handlers = new Map();
+  const items = buttons.map(({id, label, onClick}) => {
+    if (typeof onClick !== 'function' || handlers.has(id)) throw new TypeError('Expected unique buttons with click handlers');
+    handlers.set(id, onClick);
+    return {id, label};
+  });
+  const {registration} = await client.call(action, {items});
+  if (!registration || typeof registration !== 'string') throw new Error('Missing UI registration');
+  uiSets.get(client)?.stop();
+  const stop = client.onEvent(event => {
+    if (event.type !== 'hostState' || event.field !== 'uiControl' ||
+        event.value?.registration !== registration) return;
+    handlers.get(event.value.id)?.();
+  });
+  const entry = {stop};
+  uiSets.set(client, entry);
+  return async () => {
+    if (uiSets.get(client) !== entry) return;
+    uiSets.delete(client);
+    stop();
+    await client.call(action, {items:[], expected:registration});
+  };
+}

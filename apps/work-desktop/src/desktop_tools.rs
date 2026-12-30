@@ -22,6 +22,8 @@ mod project_queries;
 
 #[path = "desktop_tools/navigation.rs"]
 mod navigation;
+#[path = "desktop_tools/ui.rs"]
+pub(super) mod ui;
 pub(super) use navigation::AgentNavigation;
 
 macro_rules! actions {
@@ -47,6 +49,17 @@ macro_rules! actions {
 }
 actions! {
     Capabilities => ("capabilities", "", "列出动作、设置分类和当前可用的工作台命令", "List available actions, commands and settings sections"),
+    UiTree => ("ui.tree", "", "列出当前工作台的可自动化控件，不读取输入内容", "List automation controls in this workbench without input contents"),
+    UiFind => ("ui.find", "query?, role?", "按控件名称、ID 或角色查找", "Find workbench controls by name, ID or role"),
+    UiInspect => ("ui.inspect", "id", "读取当前控件的状态和可用操作", "Inspect a current control's state and operations"),
+    UiClick => ("ui.click", "id", "触发已登记的工作台按钮，保留原有确认", "Activate a registered workbench button with normal confirmations"),
+    UiFill => ("ui.fill", "id, text", "填写搜索框或空草稿，不发送内容", "Fill a search field or an empty draft without submitting"),
+    UiSelect => ("ui.select", "id, value", "选择控件列出的选项", "Choose a listed control option"),
+    UiToggle => ("ui.toggle", "id, checked", "将开关设置为指定状态", "Set a switch to a specific state"),
+    UiScroll => ("ui.scroll", "id, dy", "按像素滚动工作台区域，正值向下", "Scroll a workbench region in pixels, positive down"),
+    UiWait => ("ui.wait_for", "id, state?, timeout_ms?", "等待控件出现、消失或达到指定状态", "Wait for a control to appear, disappear or reach a state"),
+    #[cfg(target_os="macos")]
+    UiScreenshot => ("ui.screenshot", "", "经逐次确认后截取当前工作台窗口（macOS 14 及以上）", "Capture this workbench window after one-time approval (macOS 14+)"),
     ReadPrefs => ("preferences.get", "", "读取可修改的桌面偏好", "Read editable desktop preferences"),
     WritePrefs => ("preferences.update", "changes", "批量保存外观、工具活动、通知、审阅及更新偏好，字段见 preferences.get", "Save appearance, tool activity, notification, review and update preferences"),
     State => ("workspace.state", "", "获取当前项目、会话和右栏标签", "Show the active project, conversation and inspector tab"),
@@ -150,8 +163,10 @@ impl Action {
     }
 
     fn resolve(id: &str, disabled: &BTreeSet<String>) -> Result<Self, String> {
-        let action = Self::parse(id).ok_or("Unknown desktop action")?;
-        if disabled.contains(id) {
+        let action = Self::parse(id)
+            .or_else(|| plugin_tools::alias(id).map(|_| Self::PluginCallTool))
+            .ok_or("Unknown desktop action")?;
+        if disabled.contains(id) || disabled.contains(action.id()) {
             return Err(format!(
                 "Desktop action {id} is disabled in Desktop Tools settings"
             ));
@@ -161,6 +176,9 @@ impl Action {
 
     fn validate(self, arguments: &Value) -> Result<(), String> {
         let values = arguments.as_object().ok_or("arguments must be an object")?;
+        if self == Self::UiFind && values.is_empty() {
+            return Err("Expected query or role".into());
+        }
         let parameters = self
             .parameters()
             .split(',')
@@ -201,6 +219,16 @@ impl Action {
                 {
                     value.as_str().is_some_and(work_plugin_api::is_plugin_id)
                 }
+                "id" if self.id().starts_with("ui.") => value.as_str().is_some_and(ui::valid_id),
+                "role" | "state" => value.as_str().is_some_and(|s| {
+                    !s.is_empty()
+                        && s.len() <= 48
+                        && s.bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                }),
+                "text" if self == Self::UiFill => value
+                    .as_str()
+                    .is_some_and(|s| s.len() <= 4096 && !s.chars().any(char::is_control)),
                 "changes" | "definition" => value.is_object(),
                 "headers" => value
                     .as_object()
@@ -417,7 +445,7 @@ impl Shell {
 
     fn dispatch_workbench_request(
         &mut self,
-        request: Request,
+        mut request: Request,
         panel: Option<std::sync::Arc<()>>,
         respond: impl FnOnce(Reply) + Send + 'static,
         window: &mut Window,
@@ -425,6 +453,10 @@ impl Shell {
     ) {
         if !Workbench::shows(cx.entity_id(), window, cx) {
             respond(Err("Open the calling node in the workbench first".into()));
+            return;
+        }
+        if let Err(error) = plugin_tools::bind_alias(&mut request) {
+            respond(Err(error));
             return;
         }
         let (session, action) = match self.validated_request(&request) {
@@ -448,6 +480,16 @@ impl Shell {
                 return;
             }
             self.dispatch_project_query(session, request, query, respond, window, cx);
+            return;
+        }
+        if action.id().starts_with("ui.") {
+            if panel.is_some() {
+                respond(Err(
+                    "Workbench controls are unavailable to panel callers".into()
+                ));
+            } else {
+                self.dispatch_ui(request, action, respond, window, cx);
+            }
             return;
         }
         self.record_browser_action(action, cx);
@@ -667,6 +709,12 @@ impl Shell {
                 }
                 json!({"status":"dispatched","id":id})
             }
+            UiTree | UiFind | UiInspect | UiClick | UiFill | UiSelect | UiToggle | UiScroll
+            | UiWait => {
+                return Err("Use the foreground UI dispatcher".into());
+            }
+            #[cfg(target_os = "macos")]
+            UiScreenshot => return Err("Use the foreground UI dispatcher".into()),
             ReadPrefs => return self.desktop_preferences(None, window, cx),
             WritePrefs => {
                 return self.desktop_preferences(

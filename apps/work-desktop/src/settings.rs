@@ -2149,6 +2149,76 @@ impl Shell {
             && self.mcp_settings.editing()
     }
 
+    pub(super) fn automation_sections(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        Section::NAVIGATION
+            .iter()
+            .flat_map(|(_, links)| links.iter())
+            .filter(|link| link.section.visible())
+            .map(|link| (link.id, self.tr(link.labels.0, link.labels.1)))
+    }
+
+    pub(super) fn automation_section(&self) -> Option<&'static str> {
+        Section::NAVIGATION
+            .iter()
+            .flat_map(|(_, links)| links.iter())
+            .find(|link| link.section == self.settings.section)
+            .map(|link| link.id)
+    }
+
+    pub(super) fn automation_preferences(&self) -> Vec<super::desktop_tools::ui::Control> {
+        use super::desktop_tools::ui::Control;
+        let locale = self.preferences.locale;
+        match self.settings.section {
+            Section::General => vec![
+                Control::choice(
+                    "locale",
+                    Field::Language.label(locale),
+                    locale.id(),
+                    &Locale::OPTIONS.map(Locale::id),
+                ),
+                Control::switch(
+                    "showContext",
+                    Field::Context.label(locale),
+                    self.preferences.show_context,
+                ),
+            ],
+            Section::Appearance => vec![
+                Control::choice(
+                    "color",
+                    Field::Color.label(locale),
+                    self.preferences.color.id(),
+                    &[
+                        ColorMode::System.id(),
+                        ColorMode::Light.id(),
+                        ColorMode::Dark.id(),
+                    ],
+                ),
+                Control::choice(
+                    "messageWidth",
+                    Field::MessageWidth.label(locale),
+                    self.preferences.message_width.id(),
+                    &MessageWidth::OPTIONS.map(MessageWidth::id),
+                ),
+                Control::switch(
+                    "animations",
+                    Field::Animations.label(locale),
+                    self.preferences.animations,
+                ),
+                Control::switch(
+                    "codeNumbers",
+                    Field::CodeNumbers.label(locale),
+                    self.preferences.code_numbers,
+                ),
+                Control::switch(
+                    "wrapCode",
+                    Field::WrapCode.label(locale),
+                    self.preferences.wrap_code,
+                ),
+            ],
+            _ => vec![],
+        }
+    }
+
     pub(super) fn desktop_settings_sections() -> Vec<serde_json::Value> {
         Section::NAVIGATION
             .iter()

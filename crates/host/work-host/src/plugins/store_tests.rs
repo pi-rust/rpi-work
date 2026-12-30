@@ -766,3 +766,14 @@ fn contextual_actions_require_an_independent_revocable_panel_grant() {
         &[work_plugin_api::TAKE_SLASH_COMMAND, "desktop.observeInput"],
     );
 }
+
+#[test]
+fn panel_automation_requires_a_separate_grant() {
+    check_panel_grant(
+        work_plugin_api::SET_UI_CONTROLS,
+        &[
+            "desktop.setComposerCompletions",
+            work_plugin_api::TAKE_SLASH_COMMAND,
+        ],
+    );
+}

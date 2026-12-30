@@ -118,7 +118,7 @@ pub(super) struct Panel {
     pending: Option<Task<()>>,
     catalog: Option<Result<NativeCatalog, ()>>,
     detail: Option<Detail>,
-    scroll: ScrollHandle,
+    pub(super) scroll: ScrollHandle,
     installed_page: (String, usize),
     install_form: Option<install::Form>,
     uninstall_return: Option<install::Form>,
@@ -131,8 +131,8 @@ pub(super) struct Panel {
     quick: bool,
     suggested: Option<portal::InstalledChoice>,
     browsing_for: Option<configuration::BrowseOrigin>,
-    downloads: bool,
-    updates_only: bool,
+    pub(super) downloads: bool,
+    pub(super) updates_only: bool,
     known_updates: HashSet<(ManagementTarget, ResourceTab)>,
     project_default_writes: HashMap<ProjectTarget, Task<()>>,
     portal: portal::Panel,
@@ -761,7 +761,7 @@ impl Shell {
             })
     }
 
-    fn browsing_online(&self) -> bool {
+    pub(super) fn browsing_online(&self) -> bool {
         if self.resource_tab == Some(ResourceTab::Plugins) {
             !self.resource_settings.plugins.installed
         } else {
@@ -769,7 +769,7 @@ impl Shell {
         }
     }
 
-    fn change_catalog_view(
+    pub(super) fn change_catalog_view(
         &mut self,
         tab: ResourceTab,
         online: bool,
@@ -1195,9 +1195,10 @@ impl Shell {
         .child(self.resource_page_content(tab, compact, cx))
     }
 
-    fn resource_category_tabs(&self, selected: ResourceTab, cx: &Context<Self>) -> Div {
-        let palette = self.palette;
-        let categories = [
+    pub(super) fn resource_categories(
+        &self,
+    ) -> [(ResourceTab, &'static str, &'static str, &'static str); 5] {
+        [
             (
                 ResourceTab::All,
                 "catalog-type-all",
@@ -1228,49 +1229,52 @@ impl Shell {
                 "grid-2x2",
                 self.tr("插件", "Plugins"),
             ),
-        ];
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .mb_2()
-            .children(categories.into_iter().map(|(tab, id, mark, label)| {
-                let active = tab == selected;
-                self.button_frame(id)
-                    .debug_selector(|| id.into())
-                    .flex_1()
-                    .min_w(px(108.))
-                    .h(px(48.))
-                    .gap_2()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(if active { palette.info } else { palette.line })
-                    .bg(if active {
-                        palette.info.opacity(0.10)
-                    } else {
-                        palette.subtle
-                    })
-                    .when(!active, |button| button.hover(|b| b.bg(palette.hover)))
-                    .focus(|button| button.border_color(palette.info))
-                    .tab_index(0)
-                    .child(icon(
-                        mark,
-                        16.,
-                        if active { palette.info } else { palette.muted },
-                    ))
-                    .child(
-                        self.text(label, 14., palette.text)
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        shell.change_catalog_view(
-                            tab,
-                            shell.browsing_online(),
-                            shell.resource_settings.updates_only,
-                            cx,
-                        );
-                    }))
-            }))
+        ]
+    }
+
+    fn resource_category_tabs(&self, selected: ResourceTab, cx: &Context<Self>) -> Div {
+        let palette = self.palette;
+        div().flex().flex_wrap().gap_2().mb_2().children(
+            self.resource_categories()
+                .into_iter()
+                .map(|(tab, id, mark, label)| {
+                    let active = tab == selected;
+                    self.button_frame(id)
+                        .debug_selector(|| id.into())
+                        .flex_1()
+                        .min_w(px(108.))
+                        .h(px(48.))
+                        .gap_2()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(if active { palette.info } else { palette.line })
+                        .bg(if active {
+                            palette.info.opacity(0.10)
+                        } else {
+                            palette.subtle
+                        })
+                        .when(!active, |button| button.hover(|b| b.bg(palette.hover)))
+                        .focus(|button| button.border_color(palette.info))
+                        .tab_index(0)
+                        .child(icon(
+                            mark,
+                            16.,
+                            if active { palette.info } else { palette.muted },
+                        ))
+                        .child(
+                            self.text(label, 14., palette.text)
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.change_catalog_view(
+                                tab,
+                                shell.browsing_online(),
+                                shell.resource_settings.updates_only,
+                                cx,
+                            );
+                        }))
+                }),
+        )
     }
 
     fn resource_segments(&self, buttons: impl IntoIterator<Item = gpui::Stateful<Div>>) -> Div {

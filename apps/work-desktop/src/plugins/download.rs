@@ -70,6 +70,20 @@ impl PluginDownload {
         matches!(self.target, DownloadTarget::Batch { .. })
     }
 
+    pub(super) fn status(&self) -> &'static str {
+        if *self.cancel.borrow() {
+            return "cancelling";
+        }
+        if matches!(self.target, DownloadTarget::Batch { writing: true, .. }) {
+            return "installing";
+        }
+        match self.phase {
+            ArchiveProgress::Resolving => "resolving",
+            ArchiveProgress::Transferring { .. } => "downloading",
+            ArchiveProgress::Verifying => "verifying",
+        }
+    }
+
     fn can_cancel(&self) -> bool {
         if *self.cancel.borrow() {
             return false;

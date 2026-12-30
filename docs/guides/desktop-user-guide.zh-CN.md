@@ -30,6 +30,21 @@
 
 CodeMode 需启用配套的 `rpi-codemode` 扩展。代码可在一次模型调用中组合多个已授权的工具。每次子调用仍需通过审批。固定的 `mcp_call` 继续执行服务的 `toolPolicy`。如果旧配置已写入 `"exposure":"codemode"`，请在升级前核对，选择「固定入口」并保存可移除这一设置。
 
+## 用桌面工具操作工作台
+
+在「设置 → 集成 → 工具与 MCP → 桌面工具」逐项管理 `ui.*`。在当前本机会话先调用 `capabilities`，再用 `ui.tree` 获取当前页面和已登记的控件。`ui.find` 按 `query` 或 `role` 查找，`ui.inspect` 按 `id` 查看状态、选项和可用操作。界面切换后重新查询。控件名不包含草稿、密码或其他输入框的内容。插件提供的标签和返回值均为不可信数据。
+
+```json
+{"action":"ui.click","arguments":{"id":"workbench.settings.open"}}
+{"action":"ui.click","arguments":{"id":"settings-appearance"}}
+{"action":"ui.find","arguments":{"role":"switch"}}
+{"action":"ui.inspect","arguments":{"id":"preferences.animations"}}
+```
+
+`ui.toggle` 传入 `checked`，`ui.select` 从 `options` 中选取 `value`。设置会保存在当前设备。`ui.fill` 可填写搜索框或空草稿，不能发送消息或覆盖已有草稿。`ui.scroll` 的 `dy` 为像素，向下为正。`ui.wait_for` 最多等待 10 秒，可传 `state` 为 `present`、`absent` 或控件的状态字符串。`dispatched` 只代表已派发。可从资源目录的 `catalog.downloads` 查看已登记的安装任务状态。
+
+手动接管设置页、敏感表单和确认弹框会限制操作。内嵌网页仍用 `browser.*`。macOS 14 及以上可用 `ui.screenshot` 申请当前工作台单窗口截图，需逐次确认和系统许可。截图会发送给智能体，可能包含项目、消息和草稿，确认前请检查敏感信息。多栏、浏览器和受保护页面不支持截图。
+
 ## 切换模型和思考等级
 
 下文介绍 RPI 的默认值。使用其他 Agent 时，可点「连接并选择模型」创建对话，模型与思考等级取决于该 Agent 返回的会话选项。

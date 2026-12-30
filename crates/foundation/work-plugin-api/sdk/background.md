@@ -194,6 +194,8 @@ const withdraw = work.tools.register({
 work.on('deactivate', withdraw)
 ```
 
+新宿主还返回 `action`，可直接向 `plugin/<插件 ID>/<工具名>` 传 `{registration,input}`，沿用 `plugins.call_tool` 的权限和确认流程。旧宿主仍支持原调用。
+
 `plugins.call_tool` 接受 `{plugin,name,registration,input}`。宿主核对当前可见的本机会话、动作权限、归档摘要、注册标识和参数类型，用户逐次核对完整输入，确认后才交给后台脚本。插件面板不能通过浏览器动作调用这些工具。每个插件最多注册 16 项，输入限制 8 KiB，结果限制 16 KiB。注销、重载、退出或撤权后旧注册标识失效，即使名称相同也需要重新查询。该路径只传入已核准的输入，不交付会话历史或凭据。智能体取消请求或切换会话后，仍在审批或排队的旧请求不能继续提交。已经执行的操作不会回滚。
 
 可信 Rust 动态库可通过配套原生 SDK 在当前会话中直接注册工具。参见 [Rust 示例与兼容范围](../../../../examples/work-plugin-native-hooks/README.md)。原生工具仍受会话工具选择限制。

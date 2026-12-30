@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 mod agent_flow;
 pub(super) mod background;
 mod completions;
+mod controls;
 mod project;
 mod sessions;
 mod state;
@@ -81,6 +82,7 @@ struct Mount {
     history_watch: BTreeMap<std::path::PathBuf, Task<()>>,
     subscriptions: BTreeMap<StateField, Subscription>,
     completions: completions::Registration,
+    controls: Option<controls::Registration>,
     last_notice: Option<std::time::Instant>,
     theme: PanelTheme,
 }
@@ -601,6 +603,7 @@ impl Shell {
             history_watch: BTreeMap::new(),
             subscriptions: BTreeMap::new(),
             completions: Default::default(),
+            controls: None,
             last_notice: None,
             theme,
         });
@@ -897,6 +900,23 @@ async fn invoke(
                         Ok(Dispatch::Immediate(
                             shell.take_slash_command(token).unwrap_or(Value::Null),
                         ))
+                    }
+                    work_plugin_api::SET_UI_CONTROLS => {
+                        let mount = shell
+                            .plugin_ui
+                            .document_for_mut(token)
+                            .and_then(InspectorDocument::interactive)
+                            .and_then(|panel| panel.mount.as_mut())
+                            .ok_or("Inspector panel closed")?;
+                        let registration = controls::Registration::parse(
+                            arguments,
+                            shell.navigation_revision,
+                            mount.controls.as_ref(),
+                        )?;
+                        let receipt = registration.receipt();
+                        mount.controls = Some(registration);
+                        cx.notify();
+                        Ok(Dispatch::Immediate(receipt))
                     }
                     "desktop.setComposerCompletions" => {
                         if surface.binding.project.is_none() {

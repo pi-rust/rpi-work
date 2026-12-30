@@ -4,6 +4,30 @@ use gpui::{Context, PromptButton, PromptLevel, Window, prelude::*};
 use serde_json::json;
 use work_host::plugins::background::{Command, TOOL_GRANT};
 
+// Plugin aliases never enter the built-in namespace. Keep the original
+// request's session, expiry and cancellation handle during normalization.
+pub(super) fn alias(id: &str) -> Option<(&str, &str)> {
+    let (plugin, name) = id.strip_prefix("plugin/")?.split_once('/')?;
+    (work_plugin_api::is_plugin_id(plugin) && work_plugin_api::is_plugin_id(name))
+        .then_some((plugin, name))
+}
+
+pub(super) fn bind_alias(request: &mut Request) -> Result<(), String> {
+    let Some((plugin, name)) = alias(&request.action) else {
+        return Ok(());
+    };
+    let fields = request
+        .arguments
+        .as_object_mut()
+        .ok_or("Expected plugin tool arguments")?;
+    if fields.contains_key("plugin") || fields.contains_key("name") {
+        return Err("Plugin identity is fixed by the action".into());
+    }
+    fields.insert("plugin".into(), json!(plugin));
+    fields.insert("name".into(), json!(name));
+    Ok(())
+}
+
 impl Shell {
     pub(super) fn dispatch_plugin_tool(
         &mut self,

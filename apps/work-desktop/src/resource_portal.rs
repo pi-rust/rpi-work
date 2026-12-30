@@ -2127,7 +2127,11 @@ impl Shell {
         self.resource_settings.portal_install.unread || self.resource_settings.plugins.unread
     }
 
-    pub(super) fn show_resource_downloads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn show_resource_downloads(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let panel = &mut self.resource_settings;
         panel.portal_install.unread = false;
         panel.plugins.unread = false;

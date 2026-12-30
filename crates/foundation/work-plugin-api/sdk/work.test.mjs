@@ -256,3 +256,33 @@ test('disposal during early event delivery releases once and returns no stale su
   assert.deepEqual(sent.map(m => m.action),['watch','off']);
   client.close();
 });
+
+test('registered panel buttons reject stale clicks and withdraw only their own generation', async () => {
+  const {registerUiButtons} = await import('./work.mjs');
+  const sent = [];
+  const port = {postMessage:message => sent.push(message),close(){}};
+  const client = createClient(port);
+  const finish = (id,registration) => port.onmessage({data:{type:'result',id,value:{registration}}});
+  const click = registration => port.onmessage({data:{type:'hostState',field:'uiControl',value:{id:'refresh',registration}}});
+  let calls = 0;
+  const buttons = [{id:'refresh',label:'Refresh',onClick:() => calls++}];
+  const first = registerUiButtons(client,'publish',buttons);
+  assert.deepEqual(sent[0].arguments.items,[{id:'refresh',label:'Refresh'}]);
+  finish('1','old');
+  const dispose = await first;
+  click('old');
+  const second = registerUiButtons(client,'publish',buttons);
+  finish('2','current');
+  const close = await second;
+  await dispose();
+  click('old');
+  click('current');
+  assert.equal(calls,2);
+  const cleanup = close();
+  assert.deepEqual(sent[2].arguments,{items:[],expected:'current'});
+  finish('3','empty');
+  await cleanup;
+  click('current');
+  assert.equal(calls,2);
+  client.close();
+});

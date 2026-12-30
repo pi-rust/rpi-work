@@ -137,6 +137,7 @@ export type ProjectOperations = {
   'desktop.readUiAttachment': [{reference:string,offset:number},{base64:string,next:number,done:boolean}];
   'desktop.takeSlashCommand': [NoArgs,SlashInvocation|null];
   'desktop.insertDraft': [{text:string},{inserted:true}];
+  'desktop.setUiControls': [{expected?:string,items:{id:string,label:string}[]},{count:number,registration:string}];
   'desktop.setComposerCompletions': [{items:{token:string,description?:string}[]},{count:number}];
   'desktop.setProjectEntries': [{items:{id:string,title:string}[]},{count:number}];
   'desktop.listProjectModels': [NoArgs,{models:Model[],truncated:boolean}];
@@ -270,3 +271,7 @@ export type ProjectClient<A extends Record<string,keyof ProjectOperations>> = Om
   call<K extends keyof A & string>(action:K,args:ProjectOperations[A[K]][0],timeoutMs?:number):Promise<ProjectOperations[A[K]][1]>;
 };
 export function streamText(panel:PanelClient,actions:{stream:string,read:string,cancel:string},input:ProjectOperations['desktop.models.stream'][0],signal?:AbortSignal):AsyncGenerator<ProjectOperations['desktop.models.read'][1],void,void>;
+
+/** Replace this mounted panel's desktop automation buttons. The returned function withdraws only this registration. */
+export function registerUiButtons(client:Pick<PanelClient,'call'|'onEvent'>, action:string,
+  buttons:ReadonlyArray<{id:string,label:string,onClick:()=>void}>): Promise<()=>Promise<void>>;

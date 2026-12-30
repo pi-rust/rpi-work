@@ -214,3 +214,45 @@ pub(crate) fn show_workbench() {
     // SAFETY: This is called from GPUI's AppKit reopen handler.
     unsafe { work_mac_show_workbench() };
 }
+
+type CaptureReply = oneshot::Sender<Option<Vec<u8>>>;
+
+pub(crate) fn capture_window(
+    window: &Window,
+) -> Result<oneshot::Receiver<Option<Vec<u8>>>, String> {
+    unsafe extern "C" {
+        fn work_mac_capture_window(
+            view: *mut c_void,
+            context: *mut c_void,
+            reply: extern "C" fn(*mut c_void, *const u8, usize),
+        );
+    }
+    extern "C" fn complete(raw: *mut c_void, bytes: *const u8, len: usize) {
+        // Leave space for base64 and metadata under the 6 MiB reply limit.
+        const MAX_JPEG: usize = 4 * 1024 * 1024;
+        // SAFETY: the native callback consumes the boxed sender exactly once.
+        let sender = unsafe { Box::from_raw(raw.cast::<CaptureReply>()) };
+        let data = (!bytes.is_null() && (1..=MAX_JPEG).contains(&len)).then(|| {
+            // SAFETY: NSData is retained by the caller for the duration of this callback.
+            unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec()
+        });
+        let _ = sender.send(data);
+    }
+    let RawWindowHandle::AppKit(host) = HasWindowHandle::window_handle(window)
+        .map_err(|_| "Window unavailable")?
+        .as_raw()
+    else {
+        return Err("Expected an AppKit window".into());
+    };
+    let (tx, rx) = oneshot::channel();
+    // SAFETY: GPUI owns the NSView on the main thread. AppKit captures only
+    // a weak reference to the window and returns ownership of tx via complete.
+    unsafe {
+        work_mac_capture_window(
+            host.ns_view.as_ptr(),
+            Box::into_raw(Box::new(tx)).cast(),
+            complete,
+        )
+    };
+    Ok(rx)
+}
