@@ -332,14 +332,35 @@ impl Shell {
             .map(|row| (row.key().to_owned(), row.has_durable_key()))
             .collect();
 
-        let measurement = self.measure_rows(messages, window, cx);
+        let focused_child = self.transcript.focus.contains_focused(window, cx)
+            && !self.transcript.focus.is_focused(window);
+        let selection = focused_child
+            .then(|| self.transcript.selection.focused(window, cx))
+            .flatten();
+        let selecting = selection.as_ref().is_some_and(|text| text.selecting);
+        if selecting {
+            reading.hold_selection(scroll);
+        }
+        // Keep the selected text mounted even when scrolled off screen. Other
+        // focused controls still require the original full keyboard layout.
+        let selected_row = selection
+            .and_then(|text| text.row)
+            .and_then(|key| row_keys.iter().position(|(row, _)| row == key.as_str()));
+        let measurement = if !focused_child || selected_row.is_some() {
+            self.measure_rows(messages)
+        } else {
+            None
+        };
         let first = measurement.as_ref().map_or(0, |input| input.first);
         if first > 0 {
             window.request_animation_frame();
         }
-        let heights = measurement.as_ref().map_or_else(Vec::new, |input| {
+        let mut heights = measurement.as_ref().map_or_else(Vec::new, |input| {
             reading.reusable_row_heights(scroll, input, &row_keys)
         });
+        if let Some(height) = selected_row.and_then(|index| heights.get_mut(index)) {
+            *height = None;
+        }
         let placeholders = heights
             .iter()
             .enumerate()
@@ -430,7 +451,7 @@ impl Shell {
             && !page.tail_finished
             && has_messages
             && !reading.disclosure_changed()
-            && distance > px(0.)
+            && (selecting || distance > px(0.))
             && scroll.offset().y < px(0.)
             && let Some(previous) = scroll.bounds_for_item(usize::from(align_latest))
         {
@@ -450,12 +471,7 @@ impl Shell {
         (transcript, has_messages)
     }
 
-    fn measure_rows(
-        &self,
-        messages: &Messages<'_>,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Option<Rc<transcript::RowMeasurement>> {
+    fn measure_rows(&self, messages: &Messages<'_>) -> Option<Rc<transcript::RowMeasurement>> {
         let Messages {
             ref page,
             ref actions,
@@ -479,10 +495,6 @@ impl Shell {
         (rows.len() >= 32
             && show_live
             && keyboard
-            // The transcript itself owns arrow and page scrolling. Keep a
-            // focused child mounted for keyboard interaction with its controls.
-            && (!self.transcript.focus.contains_focused(window, cx)
-                || self.transcript.focus.is_focused(window))
             && !self.desktop_plugins.has_transcript_outlets()
             && matches!(
                 phase,

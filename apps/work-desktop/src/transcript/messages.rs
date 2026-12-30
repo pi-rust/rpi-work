@@ -150,7 +150,10 @@ impl Shell {
                         .py_1()
                         .text_size(px(self.preferences.font_size()))
                         .line_height(px(self.preferences.line_height()))
-                        .child(super::rich_text::selectable_plain(text, palette)),
+                        .child(
+                            super::rich_text::selectable_plain(text, palette)
+                                .tracked_by(&self.transcript.selection, Some(key)),
+                        ),
                 )
             })
     }

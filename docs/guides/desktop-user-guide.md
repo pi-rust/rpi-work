@@ -71,6 +71,8 @@ Choose **Minimal** under **Settings → Appearance → Execution display** or us
 
 In **Settings → Appearance**, turn on **Group tool calls and reasoning together** to show consecutive tool calls and reasoning on one line in Grouped mode. The summary shows up to two counts. Hover over a combined total for the breakdown or click to expand the steps in order. This option defaults to off. Replies, questions, checklists, skills and image previews stay separate.
 
+While you select or keep message text highlighted, new replies leave your reading position in place. Press Esc to clear the selection. Click **Jump to Latest Message** to follow the reply again.
+
 Enter sends and Shift+Enter inserts a line break. Let the input method finish composing first. Use `@` to reference project files or **+** to attach. Supported sessions also accept files pasted from the system file manager, dragged files and pasted screenshots. Copy images and files from messages using their copy buttons. Link-only attachments copy as URLs.
 
 By default, pasting at least 24 KiB of text adds `pasted-text.txt` to the draft. If typed text reaches the same threshold, choose **Convert Draft Text to Attachment** below the editor to move the message into `draft-text.txt`. To move only part of a message, select it and right-click **Convert Selection to Attachment**. Small text attachments can travel inline. A local node can read larger attachments from a file reference up to 24 MiB. Choose a threshold under **Settings → General → Chat → Long text attachment threshold**, or set `pasteTextAttachmentKiB` to an integer from 1 to 32 in Advanced Edit.

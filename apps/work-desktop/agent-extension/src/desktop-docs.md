@@ -192,6 +192,8 @@ During compaction, a pulsing dot appears beside **Compacting context** in the co
 
 With `rpi-btw` loaded, use `/btw question` for a separate answer while work continues. Open with `/btw` and stop with `/btw cancel`.
 
+While you select or keep message text highlighted, new replies leave your reading position in place. Press Esc to clear the selection. Click **Jump to Latest Message** to follow the reply again.
+
 **Settings → Appearance → Interface animations** is on by default for all conversations on this device. Turn it off for instant menu, selection and tool detail changes. Running indicators stay still while progress and timers keep updating. The desktop respects the system preference for reduced motion.
 
 Type `/` in an empty draft for commands including `/new`, `/status` and `/review`. Under Appearance choose narrow, standard, wide or full message width. Use Execution display or ⋯ beside the conversation title to choose Minimal, Grouped or Expanded. In **Settings → Appearance**, turn on **Group tool calls and reasoning together** to show consecutive tool calls and reasoning on one line in Grouped mode. The summary shows up to two counts. Hover over a combined total for the breakdown or click to expand the steps in order. In Minimal mode, open the progress line below the question or the elapsed time of a finished turn for details. About shows the local host path and updates.

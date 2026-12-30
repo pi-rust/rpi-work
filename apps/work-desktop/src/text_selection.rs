@@ -187,7 +187,29 @@ impl Drag {
     }
 }
 
+// Only the most recent mouse selection can own focus in this conversation.
+// A weak handle lets recycled rows release their text and keyboard handlers.
+#[derive(Clone, Default)]
+pub(super) struct SelectionTracker(Rc<RefCell<Option<gpui::WeakEntity<Selection>>>>);
+
+impl SelectionTracker {
+    pub(super) fn focused(&self, window: &Window, cx: &App) -> Option<FocusedText> {
+        let state = self.0.borrow().as_ref()?.upgrade()?;
+        let selection = state.read(cx);
+        selection.focus.is_focused(window).then(|| FocusedText {
+            row: selection.row.clone(),
+            selecting: selection.drag.is_some() || selection.has_selection(),
+        })
+    }
+}
+
+pub(super) struct FocusedText {
+    pub row: Option<SharedString>,
+    pub selecting: bool,
+}
+
 struct Selection {
+    row: Option<SharedString>,
     focus: FocusHandle,
     endpoints: Option<(Endpoint, Endpoint)>,
     drag: Option<Drag>,
@@ -252,6 +274,8 @@ pub(super) struct SelectableRegion {
     contents: AnyElement,
     fragments: SelectionFragments,
     state_key: SharedString,
+    tracker: Option<SelectionTracker>,
+    row: Option<SharedString>,
 }
 
 impl SelectableRegion {
@@ -274,7 +298,15 @@ impl SelectableRegion {
             contents: contents(fragments.clone()),
             fragments,
             state_key: state_key.into(),
+            tracker: None,
+            row: None,
         }
+    }
+
+    pub(super) fn tracked_by(mut self, tracker: &SelectionTracker, row: Option<&str>) -> Self {
+        self.tracker = Some(tracker.clone());
+        self.row = row.map(|key| SharedString::from(key.to_owned()));
+        self
     }
 }
 
@@ -284,6 +316,7 @@ impl RenderOnce for SelectableRegion {
             SharedString::from(format!("text-selection/{}", self.state_key)),
             cx,
             |_, cx| Selection {
+                row: self.row,
                 focus: cx.focus_handle(),
                 endpoints: None,
                 drag: None,
@@ -298,6 +331,15 @@ impl RenderOnce for SelectableRegion {
         let fragments = self.fragments.fragments;
         div()
             .track_focus(&focus)
+            .when_some(self.tracker, |region, tracker| {
+                let weak = state.downgrade();
+                region.on_mouse_down(MouseButton::Left, move |_, window, _| {
+                    // The fragment takes focus before the event bubbles here.
+                    if focus.is_focused(window) {
+                        tracker.0.replace(Some(weak.clone()));
+                    }
+                })
+            })
             .w_full()
             .min_w_0()
             .on_key_down(move |event, window, cx| {

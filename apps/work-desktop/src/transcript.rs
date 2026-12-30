@@ -41,6 +41,7 @@ pub(super) struct State {
     pub(super) search: transcript_search::Find,
     pub(super) user_history: user_history::History,
     pub(super) reading_keyboard_focus: bool,
+    pub(super) selection: super::text_selection::SelectionTracker,
     pub(super) reading: Reading,
     pub(super) view: gpui::Entity<View>,
     pub(super) indicators: super::status_animation::Layer,
@@ -75,6 +76,7 @@ impl State {
             search: transcript_search::Find::new(cx),
             user_history: user_history::History::new(cx),
             reading_keyboard_focus: false,
+            selection: Default::default(),
             reading: Reading::default(),
             indicators: Default::default(),
             view: cx.new(|_| View {
@@ -95,6 +97,7 @@ impl State {
     }
 
     pub(super) fn switch(&mut self, previous: Option<usize>, next: Option<usize>, live: bool) {
+        self.selection = Default::default();
         self.reading.switch(previous, next, &self.scroll, live);
         self.scroll = ScrollHandle::new();
         if live {
@@ -768,6 +771,20 @@ impl Reading {
     /// Expanding a long section at the bottom should keep its title in view.
     pub(super) fn preserve_offset(&self, scroll: &ScrollHandle) {
         self.restore_on_layout(scroll, Position::Offset(scroll.offset().y));
+    }
+
+    // A selection at the live edge is a reading anchor, not a request to
+    // follow new text. Respect explicit jumps and any manual scroll since layout.
+    pub(super) fn hold_selection(&self, scroll: &ScrollHandle) {
+        let mut state = self.viewport.borrow_mut();
+        let offset = scroll.offset().y;
+        if state.restore.is_none()
+            && state.last_layout_offset == Some(offset)
+            && let Some(geometry) = &state.geometry
+            && !geometry.has_later_content(offset)
+        {
+            state.restore = Some(geometry.anchor(offset));
+        }
     }
 
     pub(super) fn preserve_top_on_prepend(&self, scroll: &ScrollHandle) {
@@ -2039,6 +2056,206 @@ mod tests {
         reply.push_str("- 继续生成\n");
         send(&reply, cx);
         assert_eq!(scroll.offset().y, -scroll.max_offset().height);
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn selecting_reply_text_keeps_the_page_still(cx: &mut gpui::TestAppContext) {
+        use gpui::MouseButton;
+        let (shell, cx) = live_window(cx);
+        let frame = streaming_frames();
+        let send = |text: &str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                shell.update(cx, |shell, cx| {
+                    shell.apply_frame(shell.session.unwrap(), frame(text), cx);
+                })
+            });
+            cx.run_until_parked();
+        };
+        let mut reply =
+            "Selecting this message should keep the same line under the pointer. ".repeat(16);
+        send(&reply, cx);
+        let scroll = cx.update(|_, cx| shell.read(cx).transcript.scroll.clone());
+        let body = cx.debug_bounds("assistant-body").unwrap();
+        let start = point(body.left() + px(20.), body.bottom() - px(60.));
+        let end = start + point(px(120.), px(0.));
+        assert!(scroll.bounds().contains(&start));
+        let before = scroll.offset().y;
+        assert_eq!(before, -scroll.max_offset().height);
+        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, before, "press");
+        cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, before, "drag");
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        });
+        assert!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .is_some_and(|text| !text.is_empty())
+        );
+        cx.update(|_, cx| {
+            let t = &shell.read(cx).transcript;
+            assert!(t.reading.viewport.borrow().measured_rows.is_some());
+        });
+        reply.push_str("\n\nMore output while dragging.");
+        send(&reply, cx);
+        assert_eq!(scroll.offset().y, before, "streaming during selection");
+        cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        reply.push_str("\n\nMore output while reading the selection.");
+        send(&reply, cx);
+        assert_eq!(scroll.offset().y, before, "streaming after mouse up");
+        assert!(scroll.max_offset().height > -before);
+        // Explicit scrolling stays available and must not snap back on a frame.
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: start,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(48.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, before + px(48.));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, before + px(48.));
+        let latest = cx.debug_bounds("transcript-latest").unwrap();
+        cx.simulate_click(latest.center(), Default::default());
+        cx.run_until_parked();
+        reply.push_str("\n\nFollowing again.");
+        send(&reply, cx);
+        assert_eq!(scroll.offset().y, -scroll.max_offset().height);
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn selecting_history_preserves_the_row_and_copy_across_scroll(cx: &mut gpui::TestAppContext) {
+        let (shell, cx) = live_window(cx);
+        let mut update = streaming_frames()("");
+        update.projection.phase = work_core::RunPhase::Ready;
+        update.projection.blocks.clear();
+        let expected = "第 63 条历史消息。选中后滚出屏幕仍能复制。".repeat(20);
+        Arc::make_mut(&mut update.history)[63]["content"] = json!(expected);
+        cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.apply_frame(shell.session.unwrap(), update, cx);
+                shell.show_latest_messages();
+                shell.repaint_transcript(cx);
+            })
+        });
+        cx.run_until_parked();
+        // The first pass measures all history. Exercise the normal virtualized
+        // page with the measured offscreen rows in place before interacting.
+        cx.update(|_, cx| shell.update(cx, |shell, cx| shell.repaint_transcript(cx)));
+        cx.run_until_parked();
+        let scroll = cx.update(|_, cx| shell.read(cx).transcript.scroll.clone());
+        let body = cx.debug_bounds("assistant-body").unwrap();
+        let position = point(body.left() + px(36.), body.bottom() - px(60.));
+        let check = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let t = &shell.read(cx).transcript;
+                let selected = t.selection.focused(window, cx).expect("text focus");
+                assert_eq!(
+                    selected.row.as_ref().unwrap().as_str(),
+                    t.rows.last().unwrap().key()
+                );
+                assert!(selected.selecting);
+                assert!(t.reading.viewport.borrow().measured_rows.is_some());
+            });
+        };
+        assert!(scroll.bounds().contains(&position));
+        let before = scroll.offset();
+        cx.simulate_mouse_move(position, None, Default::default());
+        cx.run_until_parked();
+        assert_eq!(scroll.offset(), before, "hover");
+        cx.simulate_click(position, Default::default());
+        cx.run_until_parked();
+        assert_eq!(scroll.offset(), before, "click");
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        });
+        cx.run_until_parked();
+        check(cx);
+        assert_eq!(scroll.offset(), before);
+        assert_eq!(cx.debug_bounds("assistant-body").unwrap(), body);
+        let delta = scroll.bounds().size.height * 3.;
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), delta)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, before.y + delta);
+        check(cx);
+        cx.update(|_, cx| shell.update(cx, |shell, cx| shell.repaint_transcript(cx)));
+        cx.run_until_parked();
+        check(cx);
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        });
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(expected.as_str())
+        );
+        assert_eq!(scroll.offset().y, before.y + delta);
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn a_click_or_cleared_selection_does_not_disable_live_follow(cx: &mut gpui::TestAppContext) {
+        let (shell, cx) = live_window(cx);
+        let frame = streaming_frames();
+        let send = |text: &str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                shell.update(cx, |shell, cx| {
+                    shell.apply_frame(shell.session.unwrap(), frame(text), cx);
+                })
+            });
+            cx.run_until_parked();
+        };
+        let mut reply = "A long reply with selectable text. ".repeat(18);
+        send(&reply, cx);
+        let scroll = cx.update(|_, cx| shell.read(cx).transcript.scroll.clone());
+        let body = cx.debug_bounds("assistant-body").unwrap();
+        let position = point(body.left() + px(15.), body.bottom() - px(35.));
+        for select_all in [false, true] {
+            cx.simulate_click(position, Default::default());
+            if select_all {
+                cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                    "cmd-a"
+                } else {
+                    "ctrl-a"
+                });
+                cx.run_until_parked();
+                cx.update(|window, cx| {
+                    assert!(
+                        shell
+                            .read(cx)
+                            .transcript
+                            .selection
+                            .focused(window, cx)
+                            .unwrap()
+                            .selecting
+                    )
+                });
+                cx.simulate_keystrokes("escape");
+            }
+            cx.run_until_parked();
+            let previous = scroll.offset().y;
+            reply.push_str("\n\nAnother paragraph that keeps streaming.");
+            send(&reply, cx);
+            assert!(scroll.offset().y < previous);
+            assert_eq!(scroll.offset().y, -scroll.max_offset().height);
+        }
     }
 
     #[cfg(feature = "ui-tests")]

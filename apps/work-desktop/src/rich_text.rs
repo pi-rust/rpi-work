@@ -216,14 +216,14 @@ impl Shell {
             .font(self.preferences.body_font())
             .text_size(px(font_size))
             .line_height(px(line_height))
-            .child(selection)
+            .child(selection.tracked_by(&self.transcript.selection, Some(key)))
             .when(view.plain, |answer| {
                 answer.child(self.text("内容较复杂，已按原文显示。", 12.0, self.palette.muted))
             })
     }
 
     pub(super) fn selectable_message(&self, text: &str) -> impl IntoElement {
-        selectable_plain(text, self.palette)
+        selectable_plain(text, self.palette).tracked_by(&self.transcript.selection, None)
     }
 
     pub(super) fn user_message_text(
@@ -340,32 +340,37 @@ impl Shell {
                         .debug_selector(|| format!("{id}-content"))
                         .when(wrap, |text| text.flex_1().min_w_0())
                         .when(!wrap, |text| text.flex_none())
-                        .child(SelectableRegion::new(
-                            format!("code/{id}"),
-                            palette,
-                            self.tr("在默认浏览器中打开", "Open in Default Browser"),
-                            FileActionLabels {
-                                copy_path: self.tr("复制路径", "Copy Path").into(),
-                                reveal: self.tr("在文件夹中显示", "Reveal in File Manager").into(),
-                                open: self.tr("打开", "Open").into(),
-                            },
-                            |fragments| {
-                                SelectableCode {
-                                    text: display,
-                                    block: TextBlock::Code,
-                                    highlights,
-                                    fragments,
-                                    wrapped_numbers,
-                                }
-                                .into_any_element()
-                            },
-                        )),
+                        .child(
+                            SelectableRegion::new(
+                                format!("code/{id}"),
+                                palette,
+                                self.tr("在默认浏览器中打开", "Open in Default Browser"),
+                                FileActionLabels {
+                                    copy_path: self.tr("复制路径", "Copy Path").into(),
+                                    reveal: self
+                                        .tr("在文件夹中显示", "Reveal in File Manager")
+                                        .into(),
+                                    open: self.tr("打开", "Open").into(),
+                                },
+                                |fragments| {
+                                    SelectableCode {
+                                        text: display,
+                                        block: TextBlock::Code,
+                                        highlights,
+                                        fragments,
+                                        wrapped_numbers,
+                                    }
+                                    .into_any_element()
+                                },
+                            )
+                            .tracked_by(&self.transcript.selection, None),
+                        ),
                 ),
         }
     }
 }
 
-pub(super) fn selectable_plain(text: &str, palette: Palette) -> impl IntoElement {
+pub(super) fn selectable_plain(text: &str, palette: Palette) -> SelectableRegion {
     SelectableRegion::new(
         format!("plain/{:x}", stable_text_key(text)),
         palette,
