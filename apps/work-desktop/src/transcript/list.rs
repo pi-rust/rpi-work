@@ -401,7 +401,17 @@ impl Shell {
         // range when a short transcript grows beyond the viewport. Keep it
         // fixed while inspecting a disclosure, then let it shrink naturally.
         let minimal = self.preferences.minimal_activity;
-        let align_latest = minimal && show_live && (has_messages || self.minimal_run_active());
+        // Collapsed command groups can reduce a whole turn to a handful of
+        // rows. Keep those rows near the composer, just like a minimal turn.
+        let grouped_turn = !minimal
+            && !self.preferences.expand_tool_activity
+            && rows
+                .iter()
+                .rev()
+                .take_while(|row| !row.starts_turn())
+                .any(Row::has_tools);
+        let align_latest =
+            show_live && (grouped_turn || minimal && (has_messages || self.minimal_run_active()));
         let leading = align_latest.then(|| {
             let inspecting = messages
                 .folds
@@ -440,7 +450,7 @@ impl Shell {
         // A disclosure click needs the real height so the hidden area closes.
         let distance = scroll.max_offset().height + scroll.offset().y;
         let column = if show_live
-            && (!minimal
+            && ((!minimal && !grouped_turn)
                 || matches!(
                     rows.last(),
                     Some(Row::Assistant {

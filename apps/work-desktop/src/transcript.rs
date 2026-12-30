@@ -1923,6 +1923,58 @@ mod tests {
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
+    fn folded_commands_reclaim_the_space_above_the_composer(cx: &mut gpui::TestAppContext) {
+        use work_core::{MessageBlock, RunPhase, ToolStatus};
+        let (shell, cx) = live_window(cx);
+        cx.simulate_resize(gpui::size(px(1100.), px(1150.)));
+        let mut frame = streaming_frames()("");
+        frame.history = Arc::new(vec![
+            json!({"role":"user","entryId":"request","content":"Check the project"}),
+        ]);
+        frame.projection.phase = RunPhase::Tool;
+        frame.projection.blocks = (0..25)
+            .map(|i| MessageBlock::ToolCall {
+                id: format!("cmd-{i}"),
+                name: "bash".into(),
+                arguments: r#"{"command":"pwd"}"#.into(),
+                output: "done".into(),
+                status: ToolStatus::Completed,
+            })
+            .collect();
+        cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.preferences = Default::default();
+                shell.preferences.minimal_activity = false;
+                shell.preferences.expand_tool_activity = false;
+                shell.preferences.merge_commands_and_reasoning = true;
+                shell.apply_frame(shell.session.unwrap(), frame, cx);
+            })
+        });
+        cx.run_until_parked();
+        let header = "activity-summary-combined/tool/cmd-0";
+        let scroll = cx.update(|_, cx| shell.read(cx).transcript.scroll.clone());
+        for step in 0..3 {
+            let button = cx.debug_bounds(header).unwrap();
+            if step == 1 {
+                assert!(cx.debug_bounds("tool-card-tool/cmd-0").is_some());
+            } else {
+                let composer = cx.update(|_, cx| shell.read(cx).test_composer_bounds());
+                assert!(composer.top() >= button.bottom());
+                assert!(
+                    composer.top() - button.bottom() < px(96.),
+                    "{composer:?} {button:?}"
+                );
+                assert_eq!(scroll.max_offset().height, px(0.));
+            }
+            if step < 2 {
+                cx.simulate_click(button.center(), Default::default());
+                cx.run_until_parked();
+            }
+        }
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
     fn minimal_switch_restores_a_folded_running_turn_above_the_composer(
         cx: &mut gpui::TestAppContext,
     ) {

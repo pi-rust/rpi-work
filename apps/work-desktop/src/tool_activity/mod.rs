@@ -361,7 +361,8 @@ impl Shell {
             .w_full()
             .flex()
             .flex_col()
-            .gap_2();
+            .gap_2()
+            .when(self.preferences.merge_activity(), |group| group.gap_1());
         let now = Instant::now();
         let live = self.transcript.user_history.context.is_none();
         let mut sections =
