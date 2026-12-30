@@ -67,6 +67,17 @@ struct Job {
 }
 
 impl Job {
+    // A scheduled run can change without advancing the configuration revision.
+    // Older panels omit runId. An explicit null expects a job that has never run.
+    fn check_run(&self, args: &Value) -> Result<(), String> {
+        if let Some(expected) = args.get("runId")
+            && *expected != json!(self.last_run.as_ref().map(|run| &run.id))
+        {
+            return Err("job_run_changed".into());
+        }
+        Ok(())
+    }
+
     fn queue(&mut self, id: String) {
         if let Some(mut previous) = self.last_run.take() {
             for text in [
@@ -477,14 +488,6 @@ impl JobService {
             return Ok(receipt.clone());
         }
         check_revision(args, state.revision)?;
-        let run_id = new_id();
-        self.cancellations
-            .lock()
-            .map_err(|_| "任务服务已失效。")?
-            .insert(
-                run_id.clone(),
-                Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            );
         let job = state
             .jobs
             .iter_mut()
@@ -497,6 +500,14 @@ impl JobService {
         {
             return Err("任务已经在运行。".into());
         }
+        let run_id = new_id();
+        self.cancellations
+            .lock()
+            .map_err(|_| "任务服务已失效。")?
+            .insert(
+                run_id.clone(),
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            );
         job.queue(run_id.clone());
         let result = json!({"runId": run_id});
         state.receipts.insert(receipt_key, result.clone());
@@ -525,6 +536,7 @@ impl JobService {
             .iter_mut()
             .find(|job| job.project == project && job.id == id)
             .ok_or("任务不存在。")?;
+        job.check_run(args)?;
         if let Some(run) = &mut job.last_run {
             if matches!(run.status, Status::Queued | Status::Running) {
                 if let Ok(cancellations) = self.cancellations.lock()
@@ -554,23 +566,21 @@ impl JobService {
             return Ok(receipt.clone());
         }
         check_revision(args, state.revision)?;
-        if state.jobs.iter().any(|job| {
-            job.project == project
-                && job.id == id
-                && job
-                    .last_run
-                    .as_ref()
-                    .is_some_and(|run| matches!(run.status, Status::Queued | Status::Running))
-        }) {
+        let index = state
+            .jobs
+            .iter()
+            .position(|job| job.project == project && job.id == id)
+            .ok_or("任务不存在。")?;
+        let job = &state.jobs[index];
+        job.check_run(args)?;
+        if job
+            .last_run
+            .as_ref()
+            .is_some_and(|run| matches!(run.status, Status::Queued | Status::Running))
+        {
             return Err("运行中的任务不能删除。".into());
         }
-        let before = state.jobs.len();
-        state
-            .jobs
-            .retain(|job| !(job.project == project && job.id == id));
-        if before == state.jobs.len() {
-            return Err("任务不存在。".into());
-        }
+        state.jobs.remove(index);
         state.revision = state.revision.saturating_add(1);
         let result = json!({"revision": state.revision});
         state.receipts.insert(receipt_key, result.clone());
@@ -799,6 +809,10 @@ impl JobService {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
+        // A cancelled job can already have been deleted or run again during shutdown.
+        if let Ok(mut cancellations) = self.cancellations.lock() {
+            cancellations.remove(run_id);
+        }
         let Some(job) = state
             .jobs
             .iter_mut()
@@ -811,9 +825,6 @@ impl JobService {
         };
         if run.status == Status::Cancelled {
             let _ = self.persist_locked(&state);
-            if let Ok(mut cancellations) = self.cancellations.lock() {
-                cancellations.remove(run_id);
-            }
             return;
         }
         let now = Utc::now();
@@ -839,9 +850,6 @@ impl JobService {
         }
         job.skip_elapsed_interval(now);
         let _ = self.persist_locked(&state);
-        if let Ok(mut cancellations) = self.cancellations.lock() {
-            cancellations.remove(run_id);
-        }
     }
 
     fn clone_arc(&self) -> Arc<Self> {
@@ -1265,6 +1273,52 @@ mod tests {
         assert_eq!(state.jobs[0].previous_runs.len(), MAX_PREVIOUS_RUNS);
         drop(state);
         assert!(service.get("a", &request).is_err());
+    }
+
+    #[test]
+    fn paused_job_requires_cancellation_of_the_confirmed_run_before_delete() {
+        let root = tempfile::tempdir().unwrap();
+        let service = JobService::open(root.path()).unwrap();
+        let saved = service
+            .save(
+                "a",
+                &json!({"title":"test", "schedule":{"type":"every","seconds":60},
+            "action":{"type":"prompt","text":"test"}}),
+            )
+            .unwrap();
+        let id = &saved["id"];
+        let run = service.run("a", &saved).unwrap();
+        let run_id = run["runId"].as_str().unwrap();
+        let paused = service
+            .enable("a", &json!({"id":id, "revision":1, "enabled":false}))
+            .unwrap();
+        let mut args = json!({"id":id,"revision":paused["revision"],"runId":run_id});
+        assert!(service.delete("a", &args).is_err());
+        assert!(service.cancel("b", &args).is_err());
+        args["runId"] = json!("old");
+        assert_eq!(service.cancel("a", &args).unwrap_err(), "job_run_changed");
+        assert!(!service.is_cancelled(run_id));
+        args["runId"] = json!(run_id);
+        service.cancel("a", &args).unwrap();
+        assert!(service.is_cancelled(run_id));
+        assert_eq!(
+            service.get("a", &json!({"id":id})).unwrap()["lastRun"]["status"],
+            "cancelled"
+        );
+        args["runId"] = Value::Null;
+        assert_eq!(service.delete("a", &args).unwrap_err(), "job_run_changed");
+        args["runId"] = json!(run_id);
+        service.delete("a", &args).unwrap();
+        service.finish(
+            "a",
+            id.as_str().unwrap(),
+            run_id,
+            Err(RunFailure::Cancelled),
+        );
+        assert!(service.cancellations.lock().unwrap().is_empty());
+        drop(service);
+        let reopened = JobService::open(root.path()).unwrap();
+        assert_eq!(reopened.list("a").unwrap()["jobs"], json!([]));
     }
 
     #[test]
