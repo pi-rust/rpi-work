@@ -3362,6 +3362,10 @@ impl Shell {
         self.set_plugin_enabled(id.into(), enabled, cx);
         Ok(serde_json::json!({"status":"change_requested","id":id,"enabled":enabled}))
     }
+    pub(in crate::shell) fn desktop_installed_plugins(&self) -> serde_json::Value {
+        serde_json::json!({"resources":self.desktop_plugins.archives.records().iter().map(|r|serde_json::json!({"id":r.manifest.id,"name":r.manifest.name,"version":r.manifest.version,"enabled":r.enabled})).collect::<Vec<_>>()})
+    }
+
     pub(in crate::shell) fn desktop_plugin_action(
         &mut self,
         action: &str,
@@ -3370,9 +3374,7 @@ impl Shell {
     ) -> Result<serde_json::Value, String> {
         if action == "resources.list" {
             self.select_plugin_source(false, cx);
-            return Ok(
-                serde_json::json!({"resources":self.desktop_plugins.archives.records().iter().map(|r|serde_json::json!({"id":r.manifest.id,"name":r.manifest.name,"version":r.manifest.version,"enabled":r.enabled})).collect::<Vec<_>>()}),
-            );
+            return Ok(self.desktop_installed_plugins());
         }
         if action == "resources.refresh" {
             self.select_plugin_source(true, cx);

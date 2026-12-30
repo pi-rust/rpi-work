@@ -10,6 +10,9 @@ use super::{Shell, session_creation::SessionCreation};
 #[derive(Default)]
 pub(super) struct Tabs {
     ids: Vec<String>,
+    // A catalog entry alone never authorizes desktop reads. Retain the identity
+    // of a mounted local session across focus changes, but not explicit closes.
+    readers: HashMap<String, Rc<()>>,
     scroll: ScrollHandle,
     revealed: Rc<Cell<Option<(usize, Pixels)>>>,
 }
@@ -30,6 +33,28 @@ enum Close {
 }
 
 impl Tabs {
+    pub(super) fn bind_reader(&mut self, id: &str) {
+        self.readers.entry(id.to_owned()).or_default();
+    }
+
+    pub(super) fn reader(&self, id: &str) -> Option<&Rc<()>> {
+        self.readers.get(id)
+    }
+
+    pub(super) fn contains(&self, id: &str) -> bool {
+        self.ids.iter().any(|tab| tab == id)
+    }
+
+    pub(super) fn retire_reader(&mut self, id: &str) {
+        if self.readers.contains_key(id) && !self.contains(id) {
+            self.readers.remove(id);
+        }
+    }
+
+    pub(super) fn clear_readers(&mut self) {
+        self.readers.clear();
+    }
+
     pub(super) fn open(&mut self, id: &str) {
         if !self.ids.iter().any(|tab| tab == id) {
             self.ids.push(id.to_owned());
@@ -64,6 +89,7 @@ impl Tabs {
     }
 
     pub(super) fn remove(&mut self, id: &str) -> Option<usize> {
+        self.readers.remove(id);
         let index = self.ids.iter().position(|tab| tab == id)?;
         self.ids.remove(index);
         self.revealed.set(None);
@@ -72,14 +98,20 @@ impl Tabs {
 
     fn close(&mut self, id: &str, action: Close) -> Option<usize> {
         let position = self.ids.iter().position(|tab| tab == id)?;
-        match action {
-            Close::Current => {
-                self.remove(id)?;
+        let mut i = 0;
+        self.ids.retain(|tab| {
+            let remove = match action {
+                Close::Current => i == position,
+                Close::Others => i != position,
+                Close::Right => i > position,
+                Close::All => true,
+            };
+            i += 1;
+            if remove {
+                self.readers.remove(tab);
             }
-            Close::Others => self.ids.retain(|tab| tab == id),
-            Close::Right => self.ids.truncate(position + 1),
-            Close::All => self.ids.clear(),
-        }
+            !remove
+        });
         self.revealed.set(None);
         Some(position.min(self.ids.len().saturating_sub(1)))
     }
@@ -497,6 +529,30 @@ mod tests {
         assert_eq!(tabs.remove("a"), Some(0));
         assert_eq!(tabs.remove("a"), None);
         assert_eq!(tabs.ids, ["c"]);
+    }
+
+    #[test]
+    fn reader_lifetime_follows_tabs_and_explicit_closure() {
+        let mut tabs = Tabs::default();
+        for id in ["a", "b", "c"] {
+            tabs.open(id);
+            tabs.bind_reader(id);
+        }
+        let old = tabs.reader("a").unwrap().clone();
+        tabs.retire_reader("a");
+        assert!(tabs.reader("a").is_some());
+        tabs.close("b", Close::Right);
+        assert!(tabs.reader("c").is_none());
+        tabs.close("b", Close::Others);
+        assert!(tabs.reader("a").is_none());
+        tabs.open("a");
+        tabs.bind_reader("a");
+        assert!(!std::rc::Rc::ptr_eq(&old, tabs.reader("a").unwrap()));
+        tabs.close("a", Close::All);
+        assert!(tabs.readers.is_empty());
+        tabs.bind_reader("a");
+        tabs.retire_reader("a");
+        assert!(tabs.reader("a").is_none());
     }
 
     #[test]

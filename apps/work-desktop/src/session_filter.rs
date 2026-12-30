@@ -535,7 +535,15 @@ impl Shell {
             changed = true;
             self.session_catalog_revision = self.session_catalog_revision.wrapping_add(1);
         }
-        for (session, activity) in sessions.iter_mut().zip(activities) {
+        for (index, (session, activity)) in sessions.iter_mut().zip(activities).enumerate() {
+            if self.session != Some(index)
+                && !matches!(
+                    activity,
+                    Some(SessionActivity::Running | SessionActivity::AwaitingApproval)
+                )
+            {
+                self.session_tabs.retire_reader(&session.id);
+            }
             // A missing row can have history references. Keep its index and show unknown activity.
             changed |= session.activity != activity;
             session.activity = activity;

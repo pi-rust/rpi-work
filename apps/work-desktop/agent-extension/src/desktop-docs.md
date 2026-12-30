@@ -4,7 +4,9 @@
 
 ## Desktop actions
 
-Check Settings → Integrations → Tools & MCP → Desktop Tools for enabled actions. Use `desktop-tools` for the selected local session. Inspect context, run commands, open settings, manage projects and conversations, navigate files and reviews, control browser tabs, inspect providers, configure MCP, prepare resource installs, refresh collaboration or check for updates.
+Check Settings → Integrations → Tools & MCP → Desktop Tools for enabled actions. Use `desktop-tools` from a desktop-hosted local session. Inspect context, run commands, open settings, manage projects and conversations, navigate files and reviews, control browser tabs, inspect providers, configure MCP, prepare resource installs, refresh collaboration or check for updates.
+
+After you switch tabs, columns or projects, an open or still-running local conversation can use `desktop-tools` to read its own session details, project files, Git data, installed resources and approved plugin tool listings. In the background, `capabilities` lists only permitted read operations. Activate the calling conversation to open a file or settings, control the browser, make changes or invoke a plugin tool. Closing a tab, archiving a conversation or disabling an action invalidates affected pending reads.
 
 ```json
 {"action":"files.open","arguments":{"path":"src/main.rs","line":42}}

@@ -1824,11 +1824,19 @@ impl Shell {
     }
 
     pub(in crate::shell) fn desktop_plugin_panels(&self) -> Value {
+        self.desktop_plugin_panels_for(self.project, self.session)
+    }
+
+    pub(in crate::shell) fn desktop_plugin_panels_for(
+        &self,
+        project: Option<usize>,
+        session: Option<usize>,
+    ) -> Value {
         let panels = UiSlot::PANELS.iter().copied()
             .flat_map(|slot| self.desktop_plugins.entries(slot).map(move |entry| (slot,entry)))
             .filter_map(|(slot,entry)| {
                 let Contribution::Ui { id, title, scope, .. } = entry.view else { return None };
-                let binding = self.plugin_binding(*scope)?;
+                let binding = self.plugin_binding_for(*scope,project,session)?;
                 let key = entry.key();
                 let selected = self.plugin_ui.surface(slot)
                     .is_some_and(|current| current.key == key && current.binding == binding);

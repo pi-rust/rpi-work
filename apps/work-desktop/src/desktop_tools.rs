@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::Path, time::Duration};
 use work_host::setup::DesktopSetup;
 
+#[path = "desktop_tools/caller.rs"]
+mod caller;
 #[path = "desktop_tools/plugin_tools.rs"]
 mod plugin_tools;
 #[path = "desktop_project_queries.rs"]
@@ -406,19 +408,19 @@ impl Shell {
                 if cx
                     .update(|window, cx| {
                         let Some(owner) = this.upgrade() else { return };
-                        let target = Workbench::from_window(window, cx)
-                            .map(|workbench| workbench.read(cx).active())
-                            .filter(|active| Workbench::same_node(active, &owner, cx))
-                            .unwrap_or(owner);
-                        target.update(cx, |shell, cx| {
-                            if let Err(error) =
-                                desktop_tools_protocol::serve(&root, |request, response| {
-                                    shell.handle_desktop_request(request, response, window, cx)
-                                })
-                            {
-                                eprintln!("desktop-tools inbox: {error}");
-                            }
-                        })
+                        if let Err(error) =
+                            desktop_tools_protocol::serve(&root, |request, response| {
+                                caller::route(
+                                    &owner,
+                                    request,
+                                    move |reply| response.send(reply),
+                                    window,
+                                    cx,
+                                );
+                            })
+                        {
+                            eprintln!("desktop-tools inbox: {error}");
+                        }
                     })
                     .is_err()
                 {
@@ -427,22 +429,6 @@ impl Shell {
             }
         }));
     }
-    fn handle_desktop_request(
-        &mut self,
-        request: Request,
-        response: desktop_tools_protocol::Response,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.dispatch_workbench_request(
-            request,
-            None,
-            move |reply| response.send(reply),
-            window,
-            cx,
-        );
-    }
-
     fn dispatch_workbench_request(
         &mut self,
         mut request: Request,
@@ -471,7 +457,7 @@ impl Shell {
                 respond(Err("Plugin tool request unavailable".into()));
                 return;
             }
-            self.dispatch_plugin_tool(request, action, respond, window, cx);
+            self.dispatch_plugin_tool(request, action, None, respond, window, cx);
             return;
         }
         if let Some(query) = action.project_query(&request.arguments) {
@@ -608,26 +594,44 @@ impl Shell {
             .ok_or_else(|| "Specify a browser tab id".into())
     }
 
-    fn validated_request(&self, request: &Request) -> Result<(usize, Action), String> {
+    fn validated_action(&self, request: &Request) -> Result<Action, String> {
         if request.expired() {
             return Err("Desktop request expired or cancelled".into());
         }
         if !self.node.as_ref().is_some_and(crate::data::Node::is_local) {
             return Err("This window is not connected to the supervised local node".into());
         }
-        let session = self
-            .session
-            .filter(|&i| {
-                self.snapshot
-                    .sessions
-                    .get(i)
-                    .is_some_and(|s| s.id == request.session && !s.deleted)
-            })
-            .ok_or("Open the calling session in the local workbench first")?;
+        if self.local_node_unavailable() {
+            return Err(caller::OFFLINE.into());
+        }
         let action = Action::resolve(&request.action, &self.preferences.disabled_desktop_actions)?;
         action.validate(&request.arguments)?;
         self.check_browser_automation(action)?;
+        Ok(action)
+    }
+
+    fn validated_request(&self, request: &Request) -> Result<(usize, Action), String> {
+        let action = self.validated_action(request)?;
+        let session = self
+            .session
+            .filter(|&index| {
+                self.snapshot
+                    .sessions
+                    .get(index)
+                    .is_some_and(|s| s.id == request.session && s.visible())
+                    && self.closing_agent.as_ref() != Some(&request.session)
+            })
+            .ok_or(caller::FOREGROUND)?;
         Ok((session, action))
+    }
+    fn desktop_sessions(&self, project: Option<&str>) -> Value {
+        json!({"sessions":self.snapshot.sessions.iter().filter(|s|!s.deleted && !s.project_removed && project==Some(s.project_id.as_str())).map(|s|json!({"id":s.id,"title":s.title,"archived":s.archived})).collect::<Vec<_>>()})
+    }
+    fn desktop_session_info(&self, session: usize) -> Value {
+        let item = &self.snapshot.sessions[session];
+        json!({"id":item.id, "projectId":item.project_id, "title":item.title,
+                       "activity":item.activity, "archived":item.archived, "pinned":item.pinned,
+                       "createdAt":item.created_at, "updatedAt":item.updated_at})
     }
     fn desktop_action(
         &mut self,
@@ -758,9 +762,7 @@ impl Shell {
                 self.quick_session_edit(session, false, cx);
                 json!({"status":"requested","pinned":pinned})
             }
-            Sessions => {
-                json!({"sessions":self.snapshot.sessions.iter().filter(|s|!s.deleted&& project.is_some_and(|p|s.project_id==p.id)).map(|s|json!({"id":s.id,"title":s.title,"archived":s.archived})).collect::<Vec<_>>()})
-            }
+            Sessions => self.desktop_sessions(project.map(|p| p.id.as_str())),
             SessionOpen => {
                 let id = required(args, "id")?;
                 let target = self
@@ -777,12 +779,7 @@ impl Shell {
                 self.select_session(target, cx);
                 json!({"status":"selected","id":id})
             }
-            SessionInfo => {
-                let item = &self.snapshot.sessions[session];
-                json!({"id":item.id, "projectId":item.project_id, "title":item.title,
-                       "activity":item.activity, "archived":item.archived, "pinned":item.pinned,
-                       "createdAt":item.created_at, "updatedAt":item.updated_at})
-            }
+            SessionInfo => self.desktop_session_info(session),
             SessionResources => {
                 if !self.snapshot.sessions[session].visible() {
                     return Err("Current conversation is unavailable".into());

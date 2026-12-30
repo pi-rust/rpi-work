@@ -201,6 +201,15 @@ impl DesktopRead {
 
 type Job = tokio::task::JoinHandle<Result<Value, String>>;
 impl Node {
+    #[cfg(all(test, feature = "ui-tests"))]
+    pub(crate) fn desktop_tool_test_node(origin: &str) -> Self {
+        let mut node = Self::column_test_node();
+        node.client = WorkspaceClient::Remote(
+            work_client::WorkClient::local_control(origin, &"t".repeat(32)).unwrap(),
+        );
+        node
+    }
+
     pub(crate) fn desktop_project_read(
         &self,
         query: DesktopRead,

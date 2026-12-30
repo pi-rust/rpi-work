@@ -1,0 +1,282 @@
+use super::*;
+use crate::data::Snapshot;
+use std::{
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+// Real WorkspaceClient requests against an isolated, local-control-only fixture.
+// Only the caller's project has a route. The foreground project must never be read.
+fn local_node() -> Node {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let node = Node::desktop_tool_test_node(&format!("http://{}", listener.local_addr().unwrap()));
+    node.provider_request_runtime()
+        .spawn(serve_project(listener));
+    node
+}
+
+async fn serve_project(listener: std::net::TcpListener) {
+    let server = tokio::net::TcpListener::from_std(listener).unwrap();
+    while let Ok((mut socket, _)) = server.accept().await {
+        let mut lines = BufReader::new(&mut socket).lines();
+        let Some(line) = lines.next_line().await.unwrap() else {
+            continue;
+        };
+        while lines
+            .next_line()
+            .await
+            .unwrap()
+            .is_some_and(|h| !h.is_empty())
+        {}
+        let body = match line.split_whitespace().nth(1).unwrap() {
+            "/api/v1/sessions/dark" => json!({
+                "sessionId":"dark", "projectId":"rpi-work", "createdAt":1,
+                "updatedAt":1,"lastSeq":1,"status":"running"
+            }),
+            "/api/v1/projects" => {
+                json!({"projects":[{"id":"rpi-work","name":"Caller","path":"/caller"}]})
+            }
+            "/api/v1/projects/rpi-work/file?path=note.txt" => {
+                json!({"path":"note.txt","content":"from caller"})
+            }
+            _ => json!(null),
+        }
+        .to_string();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = socket.write_all(response.as_bytes()).await;
+    }
+}
+
+fn fixture(cx: &mut gpui::TestAppContext) -> (Entity<Shell>, &mut gpui::VisualTestContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::updates::Updates::initialize(vec![], cx);
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            let mut snapshot = Snapshot::fixture();
+            snapshot.projects[0].path = "/caller".into();
+            let mut shell = Shell::new(snapshot, None, window.appearance(), cx);
+            shell.node = Some(local_node());
+            shell.session_tabs.bind_reader("dark");
+            shell.session = Some(3);
+            shell.project = Some(1);
+            shell
+        });
+        Workbench::root(view, window, cx)
+    });
+    let view = cx.update(|window, cx| {
+        Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active()
+    });
+    (view, cx)
+}
+
+fn submit(
+    cx: &mut gpui::VisualTestContext,
+    view: &Entity<Shell>,
+    action: &str,
+    args: serde_json::Value,
+) -> mpsc::Receiver<Reply> {
+    let (tx, rx) = mpsc::channel();
+    cx.update(|window, cx| {
+        route(
+            view,
+            Request::new("dark", action, args),
+            move |reply| tx.send(reply).unwrap(),
+            window,
+            cx,
+        )
+    });
+    rx
+}
+fn finish(cx: &mut gpui::VisualTestContext, rx: &mpsc::Receiver<Reply>) -> Reply {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        cx.run_until_parked();
+        match rx.try_recv() {
+            Ok(reply) => return reply,
+            Err(mpsc::TryRecvError::Empty) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5))
+            }
+            _ => panic!("missing desktop reply"),
+        }
+    }
+}
+
+#[gpui::test]
+fn background_reads_use_original_project_without_switching_focus(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = fixture(cx);
+    let call = |cx: &mut gpui::VisualTestContext, action, args| {
+        let rx = submit(cx, &view, action, args);
+        finish(cx, &rx).unwrap()
+    };
+    let caps = call(cx, "capabilities", json!({}));
+    assert_eq!(caps["background"], true);
+    let actions = caps["actions"].as_array().unwrap();
+    assert!(actions.iter().any(|a| a["action"] == "files.read"));
+    for denied in [
+        "files.open",
+        "browser.screenshot",
+        "plugins.call_tool",
+        "settings.open",
+        "files.save",
+        "sessions.open",
+    ] {
+        assert!(!actions.iter().any(|a| a["action"] == denied));
+        assert_eq!(
+            submit(cx, &view, denied, json!({}))
+                .try_recv()
+                .unwrap()
+                .unwrap_err(),
+            FOREGROUND
+        );
+    }
+    assert_eq!(call(cx, "sessions.info", json!({}))["id"], "dark");
+    assert_eq!(
+        call(cx, "files.read", json!({"path":"note.txt"}))["content"],
+        "from caller"
+    );
+    assert!(call(cx, "plugins.panels", json!({}))["panels"].is_array());
+    assert!(call(cx, "resources.list", json!({"kind":"plugin"}))["resources"].is_array());
+    assert!(call(cx, "plugins.tools", json!({}))["providers"].is_array());
+    cx.update(|_, cx| {
+        let shell = view.read(cx);
+        assert_eq!((shell.session, shell.project), (Some(3), Some(1)));
+        assert!(!shell.settings.open);
+    });
+}
+
+#[gpui::test]
+fn close_reopen_revocation_and_project_change_discard_pending_reads(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = fixture(cx);
+    for change in 0..4 {
+        let rx = submit(cx, &view, "files.read", json!({"path":"note.txt"}));
+        cx.update(|_, cx| {
+            view.update(cx, |shell, _| match change {
+                0 => {
+                    shell.session_tabs.remove("dark");
+                    shell.session_tabs.bind_reader("dark");
+                }
+                1 => {
+                    shell.snapshot.projects[0].path = "/replaced".into();
+                }
+                2 => {
+                    shell
+                        .preferences
+                        .disabled_desktop_actions
+                        .insert("files.read".into());
+                }
+                _ => shell.node = Some(local_node()),
+            })
+        });
+        assert!(finish(cx, &rx).is_err());
+        cx.update(|_, cx| {
+            view.update(cx, |shell, _| {
+                shell.snapshot.projects[0].path = "/caller".into();
+                shell.preferences.disabled_desktop_actions.clear();
+            })
+        });
+    }
+    cx.update(|window, cx| {
+        let request = Request::new("architecture", "capabilities", json!({}));
+        assert!(matches!(target(&view,&request,window,cx),Err(e) if e==CLOSED));
+        view.update(cx, |shell, _| shell.node = Some(Node::column_test_node()));
+        assert!(matches!(target(&view,&request,window,cx),Err(e) if e==OFFLINE));
+    });
+}
+
+#[gpui::test]
+fn split_routes_each_inbox_ticket_without_activating_the_caller(cx: &mut gpui::TestAppContext) {
+    use desktop_tools_protocol::{Call, prepare, serve};
+    let (first, cx) = fixture(cx);
+    cx.simulate_resize(gpui::size(gpui::px(1500.), gpui::px(900.)));
+    cx.update(|window, cx| {
+        first.update(cx, |shell, _| {
+            shell.session = Some(0);
+            shell.project = Some(0);
+        });
+        Workbench::split(first.clone(), "architecture".into(), window, cx);
+    });
+    cx.run_until_parked();
+    let active = cx.update(|window, cx| {
+        Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active()
+    });
+    assert_ne!(first, active);
+    let dir = tempfile::tempdir().unwrap();
+    prepare(dir.path()).unwrap();
+    let submit =
+        |id| Call::submit(dir.path(), &Request::new(id, "sessions.info", json!({}))).unwrap();
+    let a = submit("dark");
+    let b = submit("architecture");
+    cx.update(|window, cx| {
+        serve(dir.path(), |request, response| {
+            route(
+                &first,
+                request,
+                move |result| response.send(result),
+                window,
+                cx,
+            );
+        })
+        .unwrap()
+    });
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        cx.run_until_parked();
+        if let Some(result) = a.reply().unwrap() {
+            assert_eq!(result.unwrap()["id"], "dark");
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(b.reply().unwrap().unwrap().unwrap()["id"], "architecture");
+    cx.update(|window, cx| assert!(Workbench::shows(active.entity_id(), window, cx)));
+}
+
+#[gpui::test]
+fn switching_after_dispatch_keeps_the_original_reader_but_not_ui_navigation(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (view, cx) = fixture(cx);
+    // Dispatch and switch inside one window update so the async result cannot
+    // arrive before the change of focus, regardless of the loopback latency.
+    for action in ["files.read", "files.open"] {
+        let (tx, rx) = mpsc::channel();
+        cx.update(|window, cx| {
+            view.update(cx, |shell, _| {
+                shell.session = Some(0);
+                shell.project = Some(0);
+            });
+            route(
+                &view,
+                Request::new("dark", action, json!({"path":"note.txt"})),
+                move |result| tx.send(result).unwrap(),
+                window,
+                cx,
+            );
+            view.update(cx, |shell, _| {
+                shell.session = Some(3);
+                shell.project = Some(1);
+                shell.navigation_revision += 1;
+            });
+        });
+        let result = finish(cx, &rx);
+        if action == "files.read" {
+            assert_eq!(result.unwrap()["content"], "from caller");
+        } else {
+            assert_eq!(result.unwrap_err(), FOREGROUND);
+        }
+    }
+}

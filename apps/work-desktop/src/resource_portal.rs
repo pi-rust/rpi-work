@@ -1310,6 +1310,29 @@ impl Shell {
         })
     }
 
+    pub(in crate::shell) fn desktop_catalog_rows(
+        list: &NativeCatalog,
+        tab: ResourceTab,
+    ) -> serde_json::Value {
+        let bundled: &[&str] = if tab == ResourceTab::Extensions {
+            &["desktop-tools"]
+        } else {
+            &[]
+        };
+        let resources: Vec<_> = installed_catalog_rows(list, tab)
+            .into_iter()
+            .map(|resource| {
+                serde_json::json!({
+                    "name": resource.name,
+                    "reference": resource.reference,
+                    "scope": resource.scope,
+                    "installed": true
+                })
+            })
+            .collect();
+        serde_json::json!({"bundled": bundled, "resources": resources})
+    }
+
     pub(in crate::shell) fn desktop_resources(
         &mut self,
         action: &str,
@@ -1348,18 +1371,7 @@ impl Shell {
             let list = catalog
                 .as_ref()
                 .map_err(|_| "Could not read resource catalog")?;
-            let resources: Vec<_> = installed_catalog_rows(list, tab)
-                .into_iter()
-                .map(|resource| {
-                    serde_json::json!({
-                        "name": resource.name,
-                        "reference": resource.reference,
-                        "scope": resource.scope,
-                        "installed": true
-                    })
-                })
-                .collect();
-            return Ok(serde_json::json!({"bundled": bundled, "resources": resources}));
+            return Ok(Self::desktop_catalog_rows(list, tab));
         }
         if action == "resources.refresh" {
             self.refresh_resource_catalogs(cx);

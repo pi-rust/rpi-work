@@ -1,4 +1,4 @@
-//! Dynamic tools can be discovered by an agent only in the active local workbench.
+//! Discovery can follow a verified caller. Execution always requires the foreground.
 use super::{Action, Reply, Request, Shell, Workbench};
 use gpui::{Context, PromptButton, PromptLevel, Window, prelude::*};
 use serde_json::json;
@@ -33,6 +33,7 @@ impl Shell {
         &mut self,
         request: Request,
         action: Action,
+        caller: Option<super::caller::Caller>,
         respond: impl FnOnce(Reply) + Send + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -120,9 +121,16 @@ impl Shell {
                 }
                 let check =
                     |shell: &Shell, window: &Window, cx: &gpui::App| -> Result<(), String> {
+                        if shell.desktop_plugins.archives.revision != revision {
+                            return Err("Plugin registration changed".into());
+                        }
+                        if let Some(caller) = &caller
+                            && action == Action::PluginTools
+                        {
+                            return caller.check(shell, &request, window, cx).map(drop);
+                        }
                         if !Workbench::shows(entity, window, cx)
                             || shell.navigation_revision != navigation
-                            || shell.desktop_plugins.archives.revision != revision
                         {
                             return Err("Plugin tool request expired".into());
                         }

@@ -668,6 +668,7 @@ impl Shell {
         login: Option<crate::data::Snapshot>,
         cx: &mut Context<Self>,
     ) {
+        self.session_tabs.clear_readers();
         let Some(previous) = self.node.replace(node.clone()) else {
             return;
         };
@@ -688,6 +689,7 @@ impl Shell {
                     .is_some_and(|connection| connection.same_connection(&previous))
                 {
                     view.update(cx, |peer, cx| {
+                        peer.session_tabs.clear_readers();
                         peer.node = Some(node.clone());
                         if let Some(catalog) = &login {
                             peer.reconcile_login(catalog, cx);

@@ -338,6 +338,9 @@ impl Shell {
         if let Some((node, index)) = self.node.as_ref().zip(self.session) {
             let session_id = self.snapshot.sessions[index].id.clone();
             let remote = !node.is_local();
+            if !remote {
+                self.session_tabs.bind_reader(&session_id);
+            }
             let (load, mut sync) = SessionLoad::new(node.page_slot(&self.snapshot, index));
             let binding = self.runtime.binding;
             let timing = load.timing;

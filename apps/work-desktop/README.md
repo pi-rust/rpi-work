@@ -162,6 +162,8 @@ Open **Settings → General → Background Mode** in the local workbench on macO
 
 Help sessions share the `scratch` folder under local configuration. Deleting a session keeps its files. Selected local sessions can use `desktop-docs` for help and `desktop-tools` for enabled actions. Custom resources may restrict tools.
 
+After you switch tabs, columns or projects, an open or still-running local conversation can use `desktop-tools` to read its own session details, project files, Git data, installed resources and approved plugin tool listings. In the background, `capabilities` lists only permitted read operations. Activate the calling conversation to open a file or settings, control the browser, make changes or invoke a plugin tool. Closing a tab, archiving a conversation or disabling an action invalidates affected pending reads.
+
 Desktop stores drafts under `gpui-drafts`. Check delivery before allowing a retry. PNG, JPEG and UTF-8 text are supported. Remote images are oriented and scaled without changing originals. Limits are 4 images per message, 2000 px per side, 1 MiB each and 2 MiB total. Type `@directory/` and select with Enter or Tab. Accepted sends clear submitted references. Unknown results retain them.
 
 Type `/` in an empty draft, navigate with arrows, select with Tab or Enter, dismiss with Esc. Use `/new`, `/status`, `/review`, `/skills`, `/skills name [instructions]` or `/skill:name [instructions]`. The host lists loaded skills or falls back to catalog candidates on older versions. Explicit calls send `SKILL.md` and your instructions to the model. Answer `rpi-ask-user` questions individually. Deferring preserves the response and ordinary draft.

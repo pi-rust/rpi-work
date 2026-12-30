@@ -8,7 +8,7 @@ use work_plugin_api::ProjectQuery;
 use work_viewmodel::conversation::markdown::FileReference;
 
 impl Action {
-    fn read_capability(self) -> Option<ProjectQuery> {
+    pub(super) fn read_capability(self) -> Option<ProjectQuery> {
         Some(match self {
             Self::FileList => ProjectQuery::List,
             Self::FileRead => ProjectQuery::Read,
@@ -56,9 +56,9 @@ impl Shell {
     fn query_project(&self, session: usize) -> Option<&crate::data::ProjectItem> {
         let caller = self.snapshot.sessions.get(session)?;
         self.snapshot
-            .projects
-            .get(self.project?)
-            .filter(|p| !p.removed && p.id == caller.project_id && caller.visible())
+            .registered_projects()
+            .map(|(_, p)| p)
+            .find(|p| p.id == caller.project_id && caller.visible())
     }
 
     pub(super) fn dispatch_project_query(
@@ -74,6 +74,18 @@ impl Shell {
             respond(Err("Select the calling session's local project".into()));
             return;
         };
+        let opening = request.action == Action::File.id();
+        if opening
+            && !self.project.is_some_and(|i| {
+                self.snapshot
+                    .projects
+                    .get(i)
+                    .is_some_and(|p| p.id == project.id)
+            })
+        {
+            respond(Err("Select the calling session's local project".into()));
+            return;
+        }
         let op = match query {
             Ok(op) => op,
             Err(error) => {
@@ -82,6 +94,14 @@ impl Shell {
             }
         };
         let owner = cx.entity_id();
+        let binding = if opening {
+            None
+        } else {
+            match super::caller::Caller::capture(self, &request.session, owner) {
+                Ok(binding) => Some(binding),
+                Err(error) => return respond(Err(error)),
+            }
+        };
         let revision = self.navigation_revision;
         let id = project.id.clone();
         let root = project.path.clone();
@@ -97,6 +117,10 @@ impl Shell {
             };
             let result = this
                 .update_in(cx, |shell, window, cx| {
+                    if let Some(binding) = binding {
+                        binding.check(shell, &request, window, cx)?;
+                        return result;
+                    }
                     let (current, action) = shell.validated_request(&request)?;
                     if request.expired()
                         || !Workbench::shows(owner, window, cx)
