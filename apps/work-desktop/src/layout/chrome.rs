@@ -281,6 +281,7 @@ impl Shell {
                             self.icon_button("navigation", "panel-left", 28.0),
                             true,
                         )
+                        .debug_selector(|| "header-navigation-toggle".into())
                         .track_focus(&self.navigation.toggle)
                         .on_click(cx.listener(
                             move |this, _, window, cx| this.toggle_navigation(compact, window, cx),
@@ -672,6 +673,69 @@ mod connection_tests {
             assert!(link.reading().is_none());
             assert_ne!(link.status(Locale::ZhCn), link.status(Locale::EnUs));
         }
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn composer_chrome_tracks_draft_and_navigation_drawers(cx: &mut gpui::TestAppContext) {
+        use crate::shell::workbench::Workbench;
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    None,
+                    window.appearance(),
+                    cx,
+                )
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, id: &'static str| {
+            let center = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_click(center, Default::default());
+            cx.run_until_parked();
+        };
+        assert!(cx.debug_bounds("send-disabled").is_some());
+        assert!(cx.debug_bounds("fold-navigation").is_none());
+        cx.update(|window, cx| {
+            let view = Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            view.update(cx, |shell, cx| {
+                shell.set_test_goal_frame(work_core::RunPhase::Ready);
+                shell
+                    .drafts
+                    .edit(shell.draft_key())
+                    .input
+                    .replace(None, "draft");
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("send-enabled").is_some());
+        cx.simulate_resize(gpui::size(px(700.), px(800.)));
+        cx.run_until_parked();
+        click(cx, "header-navigation-toggle");
+        click(cx, "fold-navigation");
+        // GPUI keeps old selector bounds across frames. Verify the live drawer and focus.
+        cx.update(|window, cx| {
+            let view = Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            let shell = view.read(cx);
+            assert!(shell.layout.overlay.is_none());
+            assert!(!shell.navigation.scope.contains_focused(window, cx));
+            assert!(shell.navigation.toggle.is_focused(window));
+        });
     }
 
     #[cfg(feature = "ui-tests")]

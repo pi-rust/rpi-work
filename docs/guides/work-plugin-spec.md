@@ -236,7 +236,7 @@ Use the desktop tool `plugins.slots` to list the host version, slots, panel type
 
 ### Left rail icons
 
-Starting with 0.1.72, `sidebar.tabs` opens a 280–340 px column between navigation and chat. Each side can host one plugin panel with independent scope checks, grants and replies. Narrow windows may temporarily fold navigation to preserve conversation space. The left column hides at 700 px or less. Changing projects or disabling the plugin releases the project panel.
+Starting with 0.1.72, `sidebar.tabs` opens a 280–340 px column between navigation and chat. Each side can host one plugin panel with independent scope checks, grants and replies. Narrow windows may temporarily fold navigation to preserve conversation space. The left column docks at 922 px and above, leaving at least 600 px for chat. Above 700 and below 922 px the column folds automatically. Click the plugin icon to open a drawer. At 700 px or less the rail and left column are hidden. Changing projects or disabling the plugin releases the project panel.
 
 Panel IDs and slots in `panels/component.json` must match the plugin contributions. The left column uses existing grants and has no access to the right inspector’s browser bindings, project subentries or Agent Flow context. Existing `inspector.tabs` plugins keep their original behavior.
 

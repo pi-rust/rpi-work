@@ -144,6 +144,7 @@ The title shows the project and session, prefixed by the node for remote or mult
 
 - Use **+** beside Projects to add a folder or node. Use the project row's **+** for a conversation. The header's **…** controls grouping and sorting. Running conversations stay in **Recent** even when their project is expanded. Other conversations shown in the project tree are omitted from **Recent**. **Pinned** and **Needs Attention** keep their own groups.
 - Choose **+ → New Project Group** beside Projects, or right-click a project and choose **Project Group**. Name the group, pick a color or enter `#RRGGBB`, select projects from the same node and save. Click the group name to collapse it. Use **…** beside the group to rename it, change its color or members, or dissolve it. Each project belongs to at most one group on this device. Dissolving a group keeps all projects and conversations.
+- Toggle the sidebar from the left of the title bar. The navigation drawer also has a close button inside. When the left plugin panel folds, click its rail icon to open a drawer and press Esc to dismiss it.
 - Turn on **Settings → General → Open conversations in new tabs** to keep the current tab when switching conversations. This is off by default. An open conversation reuses its tab. You can also ⌘-click a sidebar conversation (Ctrl-click on Windows/Linux) or right-click it and press `T`.
 - Right-click a conversation tab to create a tab, rename a conversation, or close the selected tab, other tabs, tabs to the right or all tabs. Closing a tab keeps the conversation. Use `⌘T` to create a tab and `⌘W` to close it (`Ctrl+T` and `Ctrl+W` on Windows/Linux). Use `Ctrl+Tab` and `Ctrl+Shift+Tab` to switch tabs.
 - Right-click a sidebar conversation to open **Conversation Capabilities**. Expand **Manage Conversation** to copy the conversation ID or link, view usage, stop a running task or view a pending approval. Click **⋯** beside the current conversation title to check its status.
@@ -191,6 +192,8 @@ On the RPI welcome screen, selections stay with the new draft for this node and 
 The panel lists the selected agent’s models on the right and marks the current one with a check. Click or drag the slider at the bottom to adjust reasoning. The picker stays open. Click outside or press Esc to dismiss it. In an RPI session, changing the model or reasoning level also updates the corresponding node default. Other sessions keep their selections. During a run, settings wait until idle. Click the undo icon (**Discard pending settings**) to cancel. To change only the default for new conversations, click **Change** beside **Global Default Model**.
 
 ## Drafts, follow-ups and approvals
+
+Hover over a dimmed send arrow for details. If **Draft not saved** appears above the composer, copy your text before closing the window. The warning clears when the save succeeds.
 
 Enter sends and Shift+Enter inserts a line break. Let the input method finish composing first. Use `@` to reference project files, **+** to attach, or drag files and paste screenshots in supported sessions. Copy images and files from messages using their copy buttons. Link-only attachments copy as URLs.
 

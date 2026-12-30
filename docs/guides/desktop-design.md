@@ -9,6 +9,7 @@ This guide describes the GPUI desktop layout, components, states and motion. Dim
 | Area | Dimensions | When space is limited |
 | --- | --- | --- |
 | Rail and navigation | Rail 42, navigation 275 by default, minimum 220 | Initial layout uses a drawer at widths up to 700, collapses below 1200 and expands from 1200. Respect manual toggles and resizing. |
+| Left plugin panel | Docked 280–340, drawer 340 | Dock only when the rail, panel and chat fit in at least 922 px. At smaller widths fold the panel and offer a drawer while the rail is visible. |
 | Conversation | Reading widths of 560, 720 (default), 960 or full | Fit both text and composer to the available space. In immersive mode, text can fill the pane while the composer retains its reading width. |
 | Inspector | Default 340, minimum 320 | Leave at least 600 for a docked conversation. Switch to a drawer when both panes cannot fit. |
 | Spacing | Common gaps are 4 between icons and labels, 8 between controls, 12 or 16 around groups | Truncate long labels on one line and make the full content available. Allow metrics and choices to wrap without overlapping buttons. |
@@ -40,7 +41,7 @@ Use the semantic colors in [Palette](../../apps/work-desktop/src/theme.rs). The 
 | Code blocks | Default message size minus 3, monospace | `code_size`. Version 2 uses code size and scale. Use a secondary fill without a second nested border. |
 | Navigation and metrics | Conversation titles 13, section titles and common secondary text 12, metric icons 13 | Metric height 24, icon gap 4. Use an 8 px group gap below a composer width of 720 and 12 otherwise. |
 | Buttons and tool cards | Basic button height 28, radius 6. Tool card radius 8 | Keep hit areas separate. Expanded progress uses a 4 px bar and collapsed progress can use a compact ring. Respect plugin display choices. |
-| Composer | Radius 19, border 1 | Emphasize the outline and add a light shadow on focus. Restore the idle style on blur. Preserve send button position and the reversed monochrome colors in Codex. |
+| Composer | Radius 19, border 1 | Emphasize the outline and add a light shadow on focus. Restore the idle style on blur. Preserve send button position and the reversed monochrome colors in Codex. Use a subtle background and muted arrow for disabled sends. Show draft save failures above the composer independently of footer status. |
 | Settings and segments | Navigation row 32, choice 34, both 44 in compact windows. Switch track 34 × 20, knob 14 | Group exclusive choices on a track. Measure the actual buttons to position the selected surface. Keep labels, hit targets and focus rings stationary. Show switch state in text as well. |
 | Menus and anchored panels | Radius 10, 1 px `line`, `bg`, medium shadow | Use `Palette::menu_surface` for session, project, icon, filter, model, browser container and host plugin menus. Callers own anchoring, dismissal, keyboard handling and scrolling. |
 | Modal dialogs | Radius 14, 1 px `line`, `bg`, large shadow | Use `Palette::dialog_surface` for project, session, question, startup, provider, sharing, search and review dialogs. Keep actions reachable as content grows. |

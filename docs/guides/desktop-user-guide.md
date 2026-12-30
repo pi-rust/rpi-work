@@ -62,6 +62,8 @@ The panel lists the selected agent’s models on the right and marks the current
 
 **Settings → Appearance → Interface animations** is on by default for all conversations on this device. Turn it off for instant menu, selection and tool detail changes. Running indicators stay still while progress and timers keep updating. The desktop respects the system preference for reduced motion.
 
+Toggle the sidebar from the left of the title bar. The navigation drawer also has a close button inside. When the left plugin panel folds, click its rail icon to open a drawer and press Esc to dismiss it.
+
 A thin line marks the active conversation in the sidebar. If the conversation appears twice, the second entry highlights only its icon. The composer gains an outline when it has keyboard focus.
 
 The title shows the project and session, prefixed by the node for remote or multi-node work. Hover for the full path. Verify the target before editing, installing, committing, pushing or removing anything.
@@ -82,6 +84,8 @@ Choose **New Scratch Folder** from **New Conversation** or **Help** on the local
 Click **⋯** beside the conversation title to see the working folder. On the local node, choose **Reveal in File Manager**. Deleting a conversation keeps the folder and its files. Check for other conversations and forks before cleaning it up. Drafts and their unsent attachments use project and session storage in the application data folder.
 
 ## Drafts, follow-ups and approvals
+
+Hover over a dimmed send arrow for details. If **Draft not saved** appears above the composer, copy your text before closing the window. The warning clears when the save succeeds.
 
 Choose **Minimal** under **Settings → Appearance → Execution display** or use **⋯** beside the conversation title. The current reply streams below the question. Click the progress line or the elapsed time after completion to inspect reasoning, tools and earlier steps. Final replies, changed files, approvals and errors remain visible. This preference applies to the current device.
 

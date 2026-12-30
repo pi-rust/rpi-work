@@ -218,7 +218,9 @@ impl Shell {
         let width = f32::from(window.viewport_size().width);
         let visible = match slot {
             UiSlot::SidebarTabs => {
-                self.sidebar_plugin_width(width) > 0. && self.layout.overlay.is_none()
+                (self.sidebar_plugin_width(width) > 0. && self.layout.overlay.is_none())
+                    || (self.sidebar_plugin_uses_drawer(width)
+                        && self.layout.overlay == Some(Overlay::PluginSidebar))
             }
             UiSlot::InspectorTabs if self.inspector_uses_drawer(width) => {
                 self.layout.overlay == Some(Overlay::Inspector)

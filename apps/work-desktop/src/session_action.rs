@@ -509,6 +509,7 @@ impl Shell {
                     .and_then(|index| self.runtime.actions.get(&index))
                     .is_some_and(Request::stopping));
         let spinning = stopping || action == RunButtonAction::Resuming;
+        let disabled_send = action == RunButtonAction::Send && !enabled;
         let button = div()
             .id(if stop { "stop" } else { "send" })
             .flex()
@@ -517,7 +518,23 @@ impl Shell {
             .justify_center()
             .size(px(28.0))
             .rounded_full()
-            .bg(if stop { palette.hover } else { palette.text })
+            .when(action == RunButtonAction::Send, |button| {
+                button.debug_selector(move || {
+                    if enabled {
+                        "send-enabled"
+                    } else {
+                        "send-disabled"
+                    }
+                    .into()
+                })
+            })
+            .bg(if disabled_send {
+                palette.subtle
+            } else if stop {
+                palette.hover
+            } else {
+                palette.text
+            })
             .when(spinning, |button| {
                 let color = if stop { palette.muted } else { palette.bg };
                 button.child(self.status_spinner(
@@ -535,7 +552,9 @@ impl Shell {
                 button.child(crate::icons::icon(
                     icon,
                     15.0,
-                    if !stop {
+                    if disabled_send {
+                        palette.muted
+                    } else if !stop {
                         palette.bg
                     } else if can_abort {
                         palette.text
@@ -567,12 +586,25 @@ impl Shell {
             RunButtonAction::Stop => self.tr("停止运行（Esc）", "Stop Run (Esc)"),
             RunButtonAction::Resume => self.tr("继续", "Resume"),
             RunButtonAction::Resuming => self.tr("正在恢复…", "Resuming…"),
+            RunButtonAction::Send
+                if disabled_send
+                    && !controls.reason.is_empty()
+                    && controls.reason != work_viewmodel::session_controls::UNSETTLED_REASON =>
+            {
+                self.localize_session_reason(&controls.reason)
+            }
+            RunButtonAction::Send if disabled_send && !has_content => {
+                self.tr("输入消息后发送", "Enter a message to send")
+            }
+            RunButtonAction::Send if disabled_send => {
+                self.tr("暂时无法发送", "Sending unavailable")
+            }
             RunButtonAction::Send if self.pending_text_question().is_some() => {
                 self.tr("回答问题", "Answer Question")
             }
             RunButtonAction::Send => self.tr("发送", "Send"),
         };
-        self.navigation_tooltip(button, label)
+        self.navigation_tooltip(button, label.to_owned())
     }
 
     pub(super) fn approvals(

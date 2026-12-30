@@ -1636,6 +1636,9 @@ impl Shell {
                     }
                     if slot == UiSlot::SidebarRailActions
                         && self.plugin_ui.sidebar.as_ref() == Some(&surface)
+                        && (self.layout.overlay == Some(Overlay::PluginSidebar)
+                            || self.sidebar_plugin_width(f32::from(window.viewport_size().width))
+                                > 0.)
                     {
                         self.dismiss_plugin_sidebar(window);
                         cx.notify();
@@ -1868,6 +1871,10 @@ impl Shell {
                 self.plugin_ui.close_sidebar();
                 self.plugin_ui.sidebar = Some(surface);
             }
+            if self.sidebar_plugin_uses_drawer(f32::from(window.viewport_size().width)) {
+                self.layout.overlay = Some(Overlay::PluginSidebar);
+                self.layout.plugin_sidebar_focus.focus(window);
+            }
             cx.notify();
             return;
         }
@@ -1878,6 +1885,9 @@ impl Shell {
     pub(in crate::shell) fn dismiss_plugin_sidebar(&mut self, window: &mut Window) -> bool {
         if !self.sidebar_plugin_open() {
             return false;
+        }
+        if self.layout.overlay == Some(Overlay::PluginSidebar) {
+            self.layout.overlay = None;
         }
         self.plugin_ui.close_sidebar();
         self.focus_composer(window);
@@ -2693,21 +2703,59 @@ fn sidebar_tabs_open_in_a_left_column_without_using_the_inspector(cx: &mut gpui:
             .request
             .clone()
     });
-    for width in [1440., 940., 720., 600., 1800.] {
+    for width in [1440., 940., 922., 921., 720., 701., 700., 600., 701., 1800.] {
         cx.simulate_resize(gpui::size(px(width), px(900.)));
         cx.run_until_parked();
         let chat = cx
             .debug_bounds("conversation-content")
             .expect("conversation");
-        let minimum = if width >= 940. { 600. } else { 350. };
+        let minimum = if width > 700. { 600. } else { width };
         assert!(chat.size.width >= px(minimum), "{width} {chat:?}");
-        if width > 700. {
+        if width >= 922. {
             let pane = cx.debug_bounds("plugin-sidebar-pane").expect("left column");
             assert!(pane.right() <= chat.left());
             assert!(pane.size.width >= px(280.) && pane.size.width <= px(340.));
         } else {
-            assert_eq!(chat.size.width, px(width));
-            cx.update(|_, cx| assert!(view.read(cx).plugin_ui.sidebar_document.is_none()));
+            let rail_width = if width > 700. { 42. } else { 0. };
+            assert_eq!(chat.size.width, px(width - rail_width));
+            // GPUI retains old debug bounds, so check the live mount and focus tree.
+            let assert_folded = |cx: &mut gpui::VisualTestContext| {
+                cx.update(|window, cx| {
+                    let shell = view.read(cx);
+                    assert!(shell.layout.overlay.is_none());
+                    assert_eq!(shell.sidebar_plugin_width(width), 0.);
+                    assert!(!shell.plugin_panel_visible(UiSlot::SidebarTabs, window));
+                    assert!(
+                        !shell
+                            .layout
+                            .plugin_sidebar_focus
+                            .contains_focused(window, cx)
+                    );
+                    assert!(shell.plugin_ui.sidebar_document.is_none());
+                });
+            };
+            assert_folded(cx);
+            if width == 720. {
+                click(cx, rail);
+                let pane = cx.debug_bounds("plugin-sidebar-pane").expect("drawer");
+                assert_eq!(pane.left(), chat.left());
+                assert_eq!(cx.debug_bounds("conversation-content").unwrap(), chat);
+                cx.update(|window, cx| {
+                    let shell = view.read(cx);
+                    assert!(shell.layout.overlay == Some(Overlay::PluginSidebar));
+                    assert!(
+                        shell
+                            .layout
+                            .plugin_sidebar_focus
+                            .contains_focused(window, cx)
+                    );
+                    assert!(shell.plugin_ui.sidebar_document.is_some());
+                });
+                cx.simulate_keystrokes("escape");
+                cx.run_until_parked();
+                assert_folded(cx);
+                assert_eq!(cx.debug_bounds("conversation-content").unwrap(), chat);
+            }
         }
     }
     click(cx, "plugin-rail/chart-column/Token 用量");

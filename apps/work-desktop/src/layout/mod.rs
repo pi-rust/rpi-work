@@ -12,6 +12,9 @@ pub(super) const NAVIGATION_WIDTH: f32 = 275.0;
 pub(super) const MIN_NAVIGATION_WIDTH: f32 = 220.0;
 pub(super) const WORKBENCH_RAIL_WIDTH: f32 = 42.0;
 pub(super) const SIDEBAR_PANEL_WIDTH: f32 = 340.0;
+const MIN_SIDEBAR_PANEL_WIDTH: f32 = 280.;
+const SIDEBAR_DOCK_WIDTH: f32 =
+    WORKBENCH_RAIL_WIDTH + MIN_SIDEBAR_PANEL_WIDTH + MIN_DOCKED_CHAT_WIDTH;
 pub(super) const MIN_DOCKED_CHAT_WIDTH: f32 = 600.0;
 pub(super) const MIN_INSPECTOR_WIDTH: f32 = 320.0;
 
@@ -37,6 +40,7 @@ impl NavigationLayout {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Overlay {
     Navigation,
+    PluginSidebar,
     Inspector,
 }
 
@@ -84,6 +88,7 @@ pub(super) struct State {
     pub(super) immersive_overlay: Option<Overlay>,
     pub(super) immersive_toggle: gpui::FocusHandle,
     pub(super) inspector_focus: gpui::FocusHandle,
+    pub(super) plugin_sidebar_focus: gpui::FocusHandle,
     pub(super) inspector_fullscreen: bool,
     pub(super) inspector_width: Option<f32>,
     pub(super) file_tree_width: Option<f32>,
@@ -103,6 +108,7 @@ impl State {
             immersive_overlay: None,
             immersive_toggle: cx.focus_handle().tab_stop(true),
             inspector_focus: cx.focus_handle(),
+            plugin_sidebar_focus: cx.focus_handle(),
             inspector_fullscreen: false,
             inspector_width: None,
             file_tree_width: None,
@@ -161,11 +167,15 @@ impl Shell {
             )
     }
 
+    pub(super) fn sidebar_plugin_uses_drawer(&self, width: f32) -> bool {
+        self.sidebar_plugin_open() && width > COMPACT_NAVIGATION_WIDTH && width < SIDEBAR_DOCK_WIDTH
+    }
+
     pub(super) fn sidebar_plugin_width(&self, width: f32) -> f32 {
         if !self.sidebar_plugin_open()
             || self.layout.immersive
             || self.layout.inspector_fullscreen
-            || width <= COMPACT_NAVIGATION_WIDTH
+            || width < SIDEBAR_DOCK_WIDTH
         {
             return 0.;
         }
@@ -175,7 +185,7 @@ impl Shell {
         } else {
             0.
         };
-        (available - reserve).clamp(280., SIDEBAR_PANEL_WIDTH)
+        (available - reserve).clamp(MIN_SIDEBAR_PANEL_WIDTH, SIDEBAR_PANEL_WIDTH)
     }
 
     pub(super) fn inspector_uses_drawer(&self, width: f32) -> bool {
@@ -229,7 +239,13 @@ impl Shell {
     ) {
         self.exit_inspector_fullscreen(window);
         let width = f32::from(window.viewport_size().width);
-        if !narrow && self.sidebar_plugin_open() && self.docked_navigation_width(width) == 0. {
+        if self.layout.overlay == Some(Overlay::PluginSidebar) {
+            self.dismiss_drawer(window);
+        }
+        if !narrow
+            && self.sidebar_plugin_width(width) > 0.
+            && self.docked_navigation_width(width) == 0.
+        {
             self.layout.navigation_open = Some(true);
             if self.docked_navigation_width(width) == 0. {
                 self.dismiss_plugin_sidebar(window);
@@ -332,6 +348,11 @@ impl Shell {
         let width = window.viewport_size().width;
         let visible = match self.layout.overlay {
             Some(Overlay::Navigation) => width <= px(COMPACT_NAVIGATION_WIDTH),
+            Some(Overlay::PluginSidebar) => {
+                self.layout.overlay = None;
+                self.focus_composer(window);
+                return true;
+            }
             Some(Overlay::Inspector) => true,
             None => false,
         };
@@ -385,6 +406,7 @@ impl Shell {
                 .take()
                 .filter(|overlay| match overlay {
                     Overlay::Navigation => width <= px(COMPACT_NAVIGATION_WIDTH),
+                    Overlay::PluginSidebar => self.sidebar_plugin_uses_drawer(f32::from(width)),
                     Overlay::Inspector => true,
                 });
         let drawer = self.inspector_uses_drawer(f32::from(width));
@@ -392,6 +414,7 @@ impl Shell {
         match self.layout.overlay {
             Some(Overlay::Navigation) => self.navigation.first.focus(window),
             Some(Overlay::Inspector) => self.layout.inspector_focus.focus(window),
+            Some(Overlay::PluginSidebar) => self.layout.plugin_sidebar_focus.focus(window),
             None if self.layout.immersive_toggle.is_focused(window) => self.focus_composer(window),
             None => {}
         }

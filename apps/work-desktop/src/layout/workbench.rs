@@ -133,6 +133,15 @@ impl Shell {
         let width = f32::from(window.viewport_size().width);
         let height = f32::from(window.viewport_size().height);
         let compact = self.sync_navigation_mode(width, window, cx);
+        // A resize can fold a docked panel, but only an explicit open shows a drawer.
+        if self.layout.overlay == Some(Overlay::PluginSidebar)
+            && !self.sidebar_plugin_uses_drawer(width)
+        {
+            self.layout.overlay = None;
+            if compact || !self.sidebar_plugin_open() {
+                self.focus_composer(window);
+            }
+        }
         let drawer = self.inspector_uses_drawer(width);
         self.sync_inspector_layout(drawer);
         let inspector_open = self.desktop_inspector_open();
@@ -229,7 +238,10 @@ impl Shell {
                     && self.plugin_ui.inspector.is_none(),
             ),
             (UiSlot::InspectorTabs, inspector_visible),
-            (UiSlot::SidebarTabs, geometry.sidebar_panel > 0.),
+            (
+                UiSlot::SidebarTabs,
+                geometry.sidebar_panel > 0. || self.layout.overlay == Some(Overlay::PluginSidebar),
+            ),
         ] {
             self.sync_plugin_panel(slot, visible, self.plugin_panel_visible(slot, window), cx);
         }
@@ -415,7 +427,8 @@ impl Shell {
                 || self.dismiss_focused_attachment_preview(window, cx)
                 || self.dismiss_drawer(window)
                 || self.exit_immersive(window)
-                || self.dismiss_plugin_sidebar(window)
+                || (self.sidebar_plugin_width(f32::from(window.viewport_size().width)) > 0.
+                    && self.dismiss_plugin_sidebar(window))
                 || self.stop_from_escape(window, cx))
         {
             cx.stop_propagation();
@@ -446,7 +459,6 @@ impl Shell {
         let inspector_fullscreen = inspector == Inspector::Fullscreen;
         let inspector_drawer = inspector == Inspector::Drawer;
         let docked = inspector == Inspector::Docked;
-        let palette = self.palette;
         div()
             .id("workbench-body")
             .relative()
@@ -458,21 +470,7 @@ impl Shell {
                 body.child(self.sidebar(navigation, cx))
             })
             .when(sidebar_panel > 0.0, |body| {
-                body.child(
-                    div()
-                        .id("plugin-sidebar-pane")
-                        .debug_selector(|| "plugin-sidebar-pane".into())
-                        .flex()
-                        .flex_col()
-                        .flex_none()
-                        .h_full()
-                        .w(px(sidebar_panel))
-                        .overflow_hidden()
-                        .bg(palette.bg)
-                        .border_r_1()
-                        .border_color(palette.line)
-                        .children(self.plugin_panel_content(UiSlot::SidebarTabs, window, cx)),
-                )
+                body.child(self.plugin_sidebar_pane(sidebar_panel, window, cx))
             })
             .when(!inspector_fullscreen, |body| {
                 body.child(self.workspace_main(window, cx, |shell, window, cx| {
@@ -507,10 +505,36 @@ impl Shell {
                 ))
             })
             .when(
-                (compact && self.layout.overlay == Some(Overlay::Navigation)) || inspector_drawer,
+                (compact && self.layout.overlay == Some(Overlay::Navigation))
+                    || inspector_drawer
+                    || self.layout.overlay == Some(Overlay::PluginSidebar),
                 |body| self.workbench_drawer(body, geometry, window, cx),
             )
     }
+
+    fn plugin_sidebar_pane(
+        &self,
+        width: f32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let palette = self.palette;
+        div()
+            .id("plugin-sidebar-pane")
+            .debug_selector(|| "plugin-sidebar-pane".into())
+            .flex()
+            .flex_col()
+            .track_focus(&self.layout.plugin_sidebar_focus)
+            .flex_none()
+            .h_full()
+            .w(px(width))
+            .overflow_hidden()
+            .bg(palette.bg)
+            .border_r_1()
+            .border_color(palette.line)
+            .children(self.plugin_panel_content(UiSlot::SidebarTabs, window, cx))
+    }
+
     fn workbench_drawer(
         &mut self,
         body: Stateful<Div>,
@@ -529,6 +553,10 @@ impl Shell {
                 .id("workbench-scrim")
                 .absolute()
                 .inset_0()
+                .when(
+                    self.layout.overlay == Some(Overlay::PluginSidebar),
+                    |scrim| scrim.left(px(geometry.rail)),
+                )
                 .bg(gpui::rgba(0x00000028))
                 .occlude()
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -548,6 +576,24 @@ impl Shell {
                     .child(self.sidebar(NAVIGATION_WIDTH, cx)),
             )
         })
+        .when(
+            self.layout.overlay == Some(Overlay::PluginSidebar),
+            |body| {
+                body.child(
+                    div()
+                        .absolute()
+                        .left(px(geometry.rail))
+                        .top_0()
+                        .bottom_0()
+                        .occlude()
+                        .child(self.plugin_sidebar_pane(
+                            crate::shell::layout::SIDEBAR_PANEL_WIDTH,
+                            window,
+                            cx,
+                        )),
+                )
+            },
+        )
         .when(inspector_drawer, |body| {
             body.child(
                 div()

@@ -4,16 +4,14 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
 use gpui::BackgroundExecutor;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 
 use crate::data::Snapshot;
 
@@ -30,7 +28,7 @@ struct WriterState<T> {
     description: &'static str,
     queue: Mutex<WriteQueue<T>>,
     disk: Mutex<()>,
-    failed: AtomicBool,
+    failed: watch::Sender<bool>,
 }
 
 struct WriteQueue<T> {
@@ -62,13 +60,17 @@ impl<T: Send + 'static> CheckpointWriter<T> {
                     running: false,
                 }),
                 disk: Mutex::new(()),
-                failed: AtomicBool::new(false),
+                failed: watch::Sender::new(false),
             }),
         }
     }
 
     pub(super) fn failed(&self) -> bool {
-        self.inner.failed.load(Ordering::Relaxed)
+        *self.inner.failed.borrow()
+    }
+
+    pub(super) fn failure_changes(&self) -> watch::Receiver<bool> {
+        self.inner.failed.subscribe()
     }
 
     pub(super) fn busy(&self) -> bool {
@@ -119,18 +121,16 @@ impl<T: Send + 'static> CheckpointWriter<T> {
     }
 
     fn write(&self, value: &T) -> bool {
-        match (self.inner.write)(&self.inner.path, value) {
-            Ok(()) => {
-                self.inner.failed.store(false, Ordering::Relaxed);
-                true
-            }
-            Err(error) => {
-                if !self.inner.failed.swap(true, Ordering::Relaxed) {
-                    eprintln!("Could not save {}: {error}", self.inner.description);
-                }
-                false
-            }
+        let result = (self.inner.write)(&self.inner.path, value);
+        let failed = result.is_err();
+        let changed = self
+            .inner
+            .failed
+            .send_if_modified(|previous| std::mem::replace(previous, failed) != failed);
+        if changed && let Err(error) = &result {
+            eprintln!("Could not save {}: {error}", self.inner.description);
         }
+        result.is_ok()
     }
 }
 

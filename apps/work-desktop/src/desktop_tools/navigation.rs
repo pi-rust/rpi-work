@@ -99,6 +99,7 @@ impl Shell {
             Page::Session => self.tr("会话管理", "Conversation management"),
             Page::Project => self.tr("项目设置", "Project settings"),
             Page::Drawer(Overlay::Navigation) => self.tr("导航栏", "Navigation"),
+            Page::Drawer(Overlay::PluginSidebar) => self.tr("左侧插件栏", "Left plugin panel"),
             Page::Drawer(Overlay::Inspector) => self.tr("右侧面板", "Inspector"),
         };
         let message = format!("{}{}", self.tr("Agent 已打开 · ", "Agent opened · "), label);

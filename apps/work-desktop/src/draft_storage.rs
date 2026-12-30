@@ -171,11 +171,8 @@ impl Drafts {
         self.selecting.contains(&key)
     }
 
-    pub(super) fn save_failed(&self, key: DraftKey) -> bool {
-        self.storage
-            .as_ref()
-            .and_then(|s| s.entries.get(&key))
-            .is_some_and(|entry| entry.writer.failed())
+    pub(super) fn writer(&self, key: DraftKey) -> Option<&DraftWriter> {
+        Some(&self.storage.as_ref()?.entries.get(&key)?.writer)
     }
 
     pub(super) fn persist(&mut self, key: DraftKey, queue: &message_queue::Panel) -> bool {
@@ -504,6 +501,59 @@ mod tests {
             }),
             ..Drafts::default()
         }
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn draft_failure_stays_visible_with_operation_status_until_recovery(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{AppContext as _, px, size};
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("drafts");
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut shell = Shell::new(Workspace::fixture(), None, window.appearance(), cx);
+                shell.snapshot.node_id = Some("fixture".into());
+                shell.drafts = stored_drafts(&directory);
+                let key = shell.draft_key();
+                shell.drafts.restore(key, &shell.snapshot);
+                shell
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(size(px(701.), px(650.)));
+        cx.run_until_parked();
+        let writer = cx.update(|window, cx| {
+            let view = crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            let shell = view.read(cx);
+            shell.drafts.writer(shell.draft_key()).unwrap().clone()
+        });
+        assert!(cx.debug_bounds("draft-save-warning").is_none());
+        assert!(cx.debug_bounds("composer-operation-status").is_some());
+        let initial = cx.debug_bounds("composer-content").unwrap();
+        let mut value = Snapshot::default();
+        value.document.text = "local only".into();
+        fs::write(&directory, "blocks directory creation").unwrap();
+        assert!(!writer.write_now(value));
+        cx.run_until_parked();
+        let warning = cx.debug_bounds("draft-save-warning").unwrap();
+        assert!(cx.debug_bounds("composer-content").unwrap().size.height > initial.size.height);
+        assert!(warning.bottom() <= cx.debug_bounds("composer-operation-status").unwrap().top());
+        fs::remove_file(&directory).unwrap();
+        assert!(writer.write_now(Snapshot::default()));
+        cx.run_until_parked();
+        assert!(!writer.failed());
+        assert_eq!(cx.debug_bounds("composer-content").unwrap(), initial);
+        assert!(cx.debug_bounds("composer-operation-status").is_some());
     }
 
     #[test]

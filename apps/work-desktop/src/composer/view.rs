@@ -133,16 +133,8 @@ impl State {
 }
 
 impl Shell {
-    fn composer_footer(
-        &self,
-        width: f32,
-        status: Option<(&str, &str)>,
-        draft_save_failed: bool,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn composer_footer(&self, width: f32, status: Option<(&str, &str)>, cx: &Context<Self>) -> Div {
         let palette = self.palette;
-        let save_error = self.tr("无法保存本机草稿。", "Could not save the local draft.");
-        let status = status.or_else(|| draft_save_failed.then_some((save_error, save_error)));
         div()
             .flex()
             .flex_none()
@@ -187,11 +179,6 @@ impl Shell {
                     )),
             )
             .when_some(status, |row, (label, detail)| {
-                let tooltip = if draft_save_failed && detail != save_error {
-                    format!("{detail}\n{save_error}")
-                } else {
-                    detail.to_owned()
-                };
                 row.child(
                     self.navigation_tooltip(
                         div()
@@ -204,7 +191,7 @@ impl Shell {
                                     .line_clamp(1)
                                     .truncate(),
                             ),
-                        tooltip,
+                        detail.to_owned(),
                     ),
                 )
             })
@@ -298,7 +285,7 @@ impl Shell {
                             .focus(|button| button.bg(palette.hover))
                             .gap_1()
                             .child(icon("gauge", 13.0, palette.muted))
-                            .child(self.text(sizes, METRIC_TEXT_SIZE, palette.muted))
+                            .child(self.text(sizes, METRIC_TEXT_SIZE, palette.text))
                             .on_click(cx.listener(|shell, _, window, cx| {
                                 shell.open_session_context(window, cx)
                             })),
@@ -394,7 +381,7 @@ impl Shell {
             )
     }
 
-    fn localize_session_reason<'a>(&self, reason: &'a str) -> &'a str {
+    pub(super) fn localize_session_reason<'a>(&self, reason: &'a str) -> &'a str {
         let (chinese, english) = match reason {
             "会话尚未同步，请重新核对" => (
                 "会话尚未同步，请重新核对",
@@ -558,7 +545,23 @@ impl Shell {
         let draft = self.drafts.get(&key);
         let controls = self.session_controls();
         let welcome = self.node.is_some() && self.project.is_some() && self.session.is_none();
-        let draft_save_failed = self.drafts.save_failed(key);
+        let draft_save_failed = self.drafts.writer(key).is_some_and(|writer| {
+            // Invalidate only the mounted composer on failure or recovery. Notifying
+            // Shell itself would trigger its autosave observer and retry the write.
+            let id = gpui::hash(&(cx.entity_id(), key));
+            let subscription = window.use_keyed_state(("draft-save", id), cx, |_, cx| {
+                let mut changes = writer.failure_changes();
+                cx.spawn(async move |state: gpui::WeakEntity<Task<()>>, cx| {
+                    while changes.changed().await.is_ok() {
+                        if state.update(cx, |_, cx| cx.notify()).is_err() {
+                            break;
+                        }
+                    }
+                })
+            });
+            subscription.read(cx);
+            writer.failed()
+        });
         let has_content = draft.is_some_and(Draft::has_content);
         let checking = self
             .session
@@ -589,6 +592,7 @@ impl Shell {
             .child(
                 div()
                     .id(key.composer_id())
+                    .debug_selector(|| "composer-content".into())
                     .flex()
                     .flex_col()
                     // Give percentage-width children the final width during layout.
@@ -602,8 +606,19 @@ impl Shell {
                     .children(self.file_reference_menu(cx))
                     .children(self.composer_command_menu(cx))
                     .children(self.composer_error_banner(cx))
+                    .when(draft_save_failed, |area| {
+                        area.child(div()
+                            .debug_selector(|| "draft-save-warning".into())
+                            .flex().items_center().gap_2().px_3().py_1().mb_1()
+                            .rounded_md().bg(palette.warning_bg)
+                            .child(icon("circle-alert", 14., palette.warning))
+                            .child(self.text(self.tr(
+                                "草稿未保存，关闭窗口前请先复制内容。",
+                                "Draft not saved. Copy your text before closing the window.",
+                            ), 12., palette.text).min_w_0()))
+                    })
                     .child(self.composer_editor(draft, &controls, toolbar, window, cx))
-                    .child(self.composer_footer(reading_width, status, draft_save_failed, cx)),
+                    .child(self.composer_footer(reading_width, status, cx)),
             )
     }
 

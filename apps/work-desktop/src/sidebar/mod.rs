@@ -224,19 +224,22 @@ impl Shell {
                     .when(self.node.is_some(), |tools| {
                         tools.child(self.session_filter_button(cx))
                     })
-                    .child(
-                        self.navigation_tooltip(
-                            self.navigation_control(
-                                self.icon_button("fold-navigation", "panel-left", 25.0),
-                                true,
-                            )
-                            .h(px(28.0))
-                            .on_click(cx.listener(
-                                |shell, _, window, cx| shell.close_navigation(window, cx),
-                            )),
-                            self.tr("收起侧栏", "Hide Sidebar"),
-                        ),
-                    )
+                    .when(self.layout.overlay == Some(Overlay::Navigation), |tools| {
+                        tools.child(
+                            self.navigation_tooltip(
+                                self.navigation_control(
+                                    self.icon_button("fold-navigation", "panel-left", 25.0)
+                                        .debug_selector(|| "fold-navigation".into()),
+                                    true,
+                                )
+                                .h(px(28.0))
+                                .on_click(cx.listener(
+                                    |shell, _, window, cx| shell.close_navigation(window, cx),
+                                )),
+                                self.tr("收起侧栏", "Hide Sidebar"),
+                            ),
+                        )
+                    })
                     .children(self.session_filter_controls(cx).map(|menu| {
                         gpui::deferred(self.motion.appear("session-filter-enter", menu))
                             .with_priority(1)
