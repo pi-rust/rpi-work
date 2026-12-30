@@ -5076,9 +5076,13 @@ class _ConversationScreenState extends State<ConversationScreen>
                             ),
                             child: Align(
                               alignment: AlignmentDirectional.centerStart,
-                              child: _ExecutionWaiting(
-                                label: stopping ? stoppingLabel : runningLabel,
-                                stopping: stopping,
+                              child: RepaintBoundary(
+                                child: _ExecutionWaiting(
+                                  label: stopping
+                                      ? stoppingLabel
+                                      : runningLabel,
+                                  stopping: stopping,
+                                ),
                               ),
                             ),
                           ),
@@ -6392,7 +6396,8 @@ class _ElapsedLabelState extends State<_ElapsedLabel> {
         });
       }
     }
-    return widget.label(context, elapsed);
+    final label = widget.label(context, elapsed);
+    return widget.running ? RepaintBoundary(child: label) : label;
   }
 }
 

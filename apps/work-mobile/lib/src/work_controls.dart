@@ -236,16 +236,18 @@ class _WorkRunningDotState extends State<WorkRunningDot> {
         ? (const Color(0xff6be59e), const Color(0xff40a56b))
         : (const Color(0xff086939), const Color(0xff24834e));
     return Center(
-      child: AnimatedContainer(
-        duration: _pulse == null
-            ? Duration.zero
-            : const Duration(milliseconds: 650),
-        curve: Curves.easeInOut,
-        width: 9,
-        height: 9,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: _bright ? bright : dim,
+      child: RepaintBoundary(
+        child: AnimatedContainer(
+          duration: _pulse == null
+              ? Duration.zero
+              : const Duration(milliseconds: 650),
+          curve: Curves.easeInOut,
+          width: 9,
+          height: 9,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: _bright ? bright : dim,
+          ),
         ),
       ),
     );

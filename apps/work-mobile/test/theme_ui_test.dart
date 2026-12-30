@@ -11,6 +11,32 @@ import 'package:work_mobile/src/work_theme.dart';
 import 'support/empty_recent_nodes.dart';
 
 void main() {
+  testWidgets('Android touch feedback uses a plain ripple in both themes', (
+    t,
+  ) async {
+    for (final brightness in Brightness.values) {
+      var tapped = false;
+      await t.pumpWidget(
+        MaterialApp(
+          theme: workTheme(brightness),
+          home: Scaffold(
+            body: InkWell(
+              onTap: () => tapped = true,
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final theme = Theme.of(t.element(find.text('Open')));
+      expect(theme.platform, TargetPlatform.android);
+      expect(theme.splashFactory, same(InkRipple.splashFactory));
+      await t.tap(find.text('Open'));
+      await t.pumpAndSettle();
+      expect(tapped, isTrue);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   test('091 light Codex palette matches GPUI chrome and contrast', () {
     final theme = workTheme(Brightness.light);
     final colors = theme.colorScheme;

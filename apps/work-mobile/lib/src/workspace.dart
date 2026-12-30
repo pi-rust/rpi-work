@@ -659,19 +659,31 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         },
       );
       if (!mounted || revision != _catalogRevision) return;
-      setState(() {
-        _catalog = catalog;
-        _catalogSyncedAt = catalog.syncedAt ?? DateTime.now();
-        _tabs.removeWhere(
-          (id) =>
-              id != _selected?.id && !catalog.sessions.any((s) => s.id == id),
-        );
-        _connectionStatus.value = WorkNodeConnectionStatus.connected;
-        _error = null;
-        if (!catalog.projects.any((project) => project.id == _projectId)) {
-          _projectId = null;
-        }
-      });
+      final previous = _catalog;
+      final syncedAt = catalog.syncedAt ?? DateTime.now();
+      final sameDay = DateUtils.isSameDay(_catalogSyncedAt, syncedAt);
+      _catalogSyncedAt = syncedAt;
+      // A quiet poll still advances sync time, caching and task alerts. Avoid
+      // rebuilding the active conversation when the catalog is unchanged.
+      if (!_online ||
+          _error != null ||
+          _selected == null ||
+          !sameDay ||
+          previous == null ||
+          !_sameCatalogContent(previous, catalog)) {
+        setState(() {
+          _catalog = catalog;
+          _tabs.removeWhere(
+            (id) =>
+                id != _selected?.id && !catalog.sessions.any((s) => s.id == id),
+          );
+          _connectionStatus.value = WorkNodeConnectionStatus.connected;
+          _error = null;
+          if (!catalog.projects.any((project) => project.id == _projectId)) {
+            _projectId = null;
+          }
+        });
+      }
       node.recovery.verified();
       _bindWelcome();
       if (node.keepsHistory && !node.recovery.recovering) {
@@ -2129,71 +2141,67 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             _closeConversation();
           }
         },
-        child: _ConversationReveal(
-          key: ValueKey('reveal-${selected.id}'),
-          child: ConversationScreen(
-            key: ValueKey((current.projectId, current.id)),
-            scaffoldKey: _narrowDrawer,
-            node: node,
-            session: current,
-            projectRoot: current.projectId == null
-                ? null
-                : _projectPath(current.projectId!),
-            submission: _submission(current.projectId, current.id),
-            close: _closeConversation,
-            previewChanged: (preview) {
-              if (preview.isEmpty) {
-                _previews.remove(selected.id);
-              } else {
-                _previews[selected.id] = preview;
-              }
-            },
-            switchSession: _showSessionSwitcher,
-            startAgent: current.projectId == null
-                ? null
-                : (backend) {
-                    if (mounted &&
-                        _selected?.id == current.id &&
-                        widget.node == node) {
-                      _newSession(
-                        inProject: current.projectId,
-                        backend: backend,
-                      );
-                    }
-                  },
-            showSettings: _showSettings,
-            forkFromQuestion: (entryId) => _forkFromQuestion(current, entryId),
-            drawer: wide ? null : _sessionDrawer(),
-            sidebar: _showSidebar ? _sessionSidebar() : null,
-            toggleSidebar: wide ? _toggleSidebar : null,
-            projectPane: _projectPane(node, current),
-            sessionTabs: wide ? _tabBar(node, current) : null,
-            aggregateTools: _aggregateTools.value,
-            expandToolDetails: !_aggregateTools.value,
-            sessionStatusChanged: (status) =>
-                _sessionStatusChanged(selected.id, status),
-            turnCompleted: () => unawaited(_refresh(afterCompletion: true)),
-            authorizationLost: widget.authorizationLost,
-            authorizationRevision: widget.authorizationRevision,
-            reauthorize: widget.reauthorize,
-            openProject: current.projectId == null
-                ? null
-                : () => _openFiles(node, current),
-            openProjectLink: (href) {
-              if (_openSessionLink(node, current, href)) return true;
-              final project = current.projectId;
-              if (project == null) return false;
-              final link = projectFileLink(
-                href,
-                projectRoot: _projectPath(project),
-              );
-              if (link == null) return false;
-              unawaited(
-                _openFiles(node, current, path: link.path, line: link.line),
-              );
-              return true;
-            },
-          ),
+        // Paint the new scaffold immediately. Fading the whole pane from zero
+        // exposes the window background, including behind the app bar.
+        child: ConversationScreen(
+          key: ValueKey((current.projectId, current.id)),
+          scaffoldKey: _narrowDrawer,
+          node: node,
+          session: current,
+          projectRoot: current.projectId == null
+              ? null
+              : _projectPath(current.projectId!),
+          submission: _submission(current.projectId, current.id),
+          close: _closeConversation,
+          previewChanged: (preview) {
+            if (preview.isEmpty) {
+              _previews.remove(selected.id);
+            } else {
+              _previews[selected.id] = preview;
+            }
+          },
+          switchSession: _showSessionSwitcher,
+          startAgent: current.projectId == null
+              ? null
+              : (backend) {
+                  if (mounted &&
+                      _selected?.id == current.id &&
+                      widget.node == node) {
+                    _newSession(inProject: current.projectId, backend: backend);
+                  }
+                },
+          showSettings: _showSettings,
+          forkFromQuestion: (entryId) => _forkFromQuestion(current, entryId),
+          drawer: wide ? null : _sessionDrawer(),
+          sidebar: _showSidebar ? _sessionSidebar() : null,
+          toggleSidebar: wide ? _toggleSidebar : null,
+          projectPane: _projectPane(node, current),
+          sessionTabs: wide ? _tabBar(node, current) : null,
+          aggregateTools: _aggregateTools.value,
+          expandToolDetails: !_aggregateTools.value,
+          sessionStatusChanged: (status) =>
+              _sessionStatusChanged(selected.id, status),
+          turnCompleted: () => unawaited(_refresh(afterCompletion: true)),
+          authorizationLost: widget.authorizationLost,
+          authorizationRevision: widget.authorizationRevision,
+          reauthorize: widget.reauthorize,
+          openProject: current.projectId == null
+              ? null
+              : () => _openFiles(node, current),
+          openProjectLink: (href) {
+            if (_openSessionLink(node, current, href)) return true;
+            final project = current.projectId;
+            if (project == null) return false;
+            final link = projectFileLink(
+              href,
+              projectRoot: _projectPath(project),
+            );
+            if (link == null) return false;
+            unawaited(
+              _openFiles(node, current, path: link.path, line: link.line),
+            );
+            return true;
+          },
         ),
       );
     }
@@ -3030,6 +3038,43 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   }
 }
 
+bool _sameCatalogContent(WorkspaceCatalog a, WorkspaceCatalog b) {
+  if (a.projects.length != b.projects.length ||
+      a.sessions.length != b.sessions.length) {
+    return false;
+  }
+  for (var i = 0; i < a.projects.length; i++) {
+    final left = a.projects[i];
+    final right = b.projects[i];
+    if (left.id != right.id ||
+        left.name != right.name ||
+        left.path != right.path) {
+      return false;
+    }
+  }
+  for (var i = 0; i < a.sessions.length; i++) {
+    final left = a.sessions[i];
+    final right = b.sessions[i];
+    if (left.id != right.id ||
+        left.projectId != right.projectId ||
+        left.title != right.title ||
+        left.status != right.status ||
+        left.activity != right.activity ||
+        left.error != right.error ||
+        left.pendingResume != right.pendingResume ||
+        left.pinned != right.pinned ||
+        left.archived != right.archived ||
+        left.lastSeq != right.lastSeq ||
+        left.updatedAt != right.updatedAt ||
+        left.createdAt != right.createdAt ||
+        left.lastUserMessageAt != right.lastUserMessageAt ||
+        !mapEquals(left.latestSettlement, right.latestSettlement)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 int _compareSessions(SessionSummary a, SessionSummary b) {
   if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
   final bySent = b.lastSentAt.compareTo(a.lastSentAt);
@@ -3120,57 +3165,6 @@ class _NavigationBranch extends StatelessWidget {
           );
     return tooltip == null ? target : Tooltip(message: tooltip!, child: target);
   }
-}
-
-class _ConversationReveal extends StatefulWidget {
-  const _ConversationReveal({super.key, required this.child});
-
-  final Widget child;
-
-  @override
-  State<_ConversationReveal> createState() => _ConversationRevealState();
-}
-
-class _ConversationRevealState extends State<_ConversationReveal>
-    with SingleTickerProviderStateMixin {
-  late final _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 190),
-  );
-  late final _curve = CurvedAnimation(
-    parent: _controller,
-    curve: Curves.easeOutCubic,
-  );
-  late final _slide = Tween(
-    begin: const Offset(0.035, 0),
-    end: Offset.zero,
-  ).animate(_curve);
-  bool _started = false;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_started) return;
-    _started = true;
-    if (MediaQuery.of(context).disableAnimations) {
-      _controller.value = 1;
-    } else {
-      _controller.forward();
-    }
-  }
-
-  @override
-  void dispose() {
-    _curve.dispose();
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => FadeTransition(
-    opacity: _curve,
-    child: SlideTransition(position: _slide, child: widget.child),
-  );
 }
 
 class _NameDialog extends StatefulWidget {

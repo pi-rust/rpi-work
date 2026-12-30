@@ -59,7 +59,12 @@ ThemeData workTheme(
   final muted = scheme.onSurfaceVariant;
   final line = scheme.outlineVariant;
   final strongLine = scheme.outline;
-  final base = ThemeData(colorScheme: scheme, useMaterial3: true);
+  final base = ThemeData(
+    colorScheme: scheme,
+    useMaterial3: true,
+    // Keep touch feedback without Android Material 3's sparkling shader.
+    splashFactory: InkRipple.splashFactory,
+  );
   const heading = FontWeight.w600;
   const medium = FontWeight.w500;
   const shape = RoundedRectangleBorder(borderRadius: workControlRadius);

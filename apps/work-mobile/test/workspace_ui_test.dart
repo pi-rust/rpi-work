@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:crypto/crypto.dart';
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
@@ -12,6 +13,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 import 'package:work_mobile/main.dart';
@@ -3072,6 +3074,84 @@ void main() {
     },
   );
 
+  for (final brightness in Brightness.values) {
+    testWidgets('conversation paints an opaque first frame in $brightness', (
+      t,
+    ) async {
+      _setViewport(t, const Size(390, 820));
+      final node = _Node(
+        _catalog(
+          sessions: [_session('a', 'First work'), _session('b', 'Second work')],
+        ),
+      );
+      const frame = ValueKey('workspace-frame');
+      final theme = workTheme(brightness);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          home: RepaintBoundary(
+            key: frame,
+            child: WorkspaceScreen(
+              node: node,
+              disconnect: (_) {},
+              authorizationLost: () {},
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      Future<void> checkFrame(Duration elapsed, String session) async {
+        await t.pump(elapsed);
+        expect(
+          t
+              .widget<ConversationScreen>(find.byType(ConversationScreen))
+              .session
+              .id,
+          session,
+        );
+        final boundary = t.renderObject<RenderRepaintBoundary>(
+          find.byKey(frame),
+        );
+        final image = boundary.toImageSync();
+        final width = image.width;
+        final y = image.height ~/ 2;
+        final data = await t.runAsync(
+          () => image.toByteData(format: ui.ImageByteFormat.rawRgba),
+        );
+        image.dispose();
+        // Sample both margins away from the text and loading indicator.
+
+        for (final x in [2, width - 3]) {
+          final rgba = data!.getUint32((y * width + x) * 4);
+          final pixel = Color.fromARGB(
+            rgba & 255,
+            rgba >> 24,
+            (rgba >> 16) & 255,
+            (rgba >> 8) & 255,
+          );
+          expect(
+            pixel,
+            theme.scaffoldBackgroundColor,
+            reason: 'session $session, frame $elapsed, x=$x',
+          );
+        }
+      }
+
+      await t.tap(find.text('First work'));
+      await checkFrame(Duration.zero, 'a');
+      await checkFrame(const Duration(milliseconds: 16), 'a');
+      await checkFrame(const Duration(milliseconds: 80), 'a');
+      await t.pumpAndSettle();
+      await _openDrawer(t);
+      await t.tap(_drawerText('Second work').hitTestable().first);
+      await checkFrame(Duration.zero, 'b');
+      await checkFrame(const Duration(milliseconds: 16), 'b');
+      await t.pumpAndSettle();
+      expect(node.openedSessions, ['a', 'b']);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   testWidgets(
     'switching conversations keeps the list state and marks the current session',
     (tester) async {
@@ -3604,6 +3684,45 @@ void main() {
     },
   );
 
+  testWidgets('quiet catalog polls do not rebuild an unchanged conversation', (
+    t,
+  ) async {
+    _setViewport(t, const Size(390, 820));
+    WorkspaceCatalog catalog(String title) => _catalog(
+      sessions: [
+        _session(
+          'a',
+          title,
+          seq: 3,
+          latestSettlement: {'outcome': 'completed', 'seq': 3},
+        ),
+      ],
+    );
+    final node = _TimingNode(catalog('Active chat'))..seq = 3;
+    await _show(t, node);
+    await t.tap(find.text('Active chat'));
+    await t.pumpAndSettle();
+    final conversation = find.byType(ConversationScreen);
+    final first = t.widget<ConversationScreen>(conversation);
+    final answer = find.text('done', findRichText: true);
+    final before = t.getRect(answer);
+    for (var i = 0; i < 2; i++) {
+      node.data = catalog('Active chat');
+      await t.pump(const Duration(seconds: 5));
+      await t.pump();
+      expect(node.catalogCalls, i + 2);
+      expect(t.widget<ConversationScreen>(conversation), same(first));
+      expect(t.getRect(answer), before);
+    }
+    node.data = catalog('Changed title');
+    await t.pump(const Duration(seconds: 5));
+    await t.pump();
+    expect(find.text('Changed title'), findsOneWidget);
+    expect(t.getRect(answer), before);
+    expect(node.openedSessions, ['a']);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets(
     'idle catalogs slow down and a stale read cannot overwrite a new LAN',
     (t) async {
@@ -3706,6 +3825,33 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('running dot repaints independently of stationary page content', (
+    t,
+  ) async {
+    const page = ValueKey('stationary-page');
+    await t.pumpWidget(
+      const MaterialApp(
+        home: RepaintBoundary(
+          key: page,
+          child: Scaffold(body: Center(child: WorkRunningDot())),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final boundary = t.renderObject<RenderRepaintBoundary>(find.byKey(page));
+    boundary.debugResetMetrics();
+    final dot = find.descendant(
+      of: find.byType(WorkRunningDot),
+      matching: find.byType(DecoratedBox),
+    );
+    final initial = t.widget<DecoratedBox>(dot).decoration;
+    await t.pump(const Duration(milliseconds: 850));
+    await t.pump(const Duration(milliseconds: 325));
+    expect(t.widget<DecoratedBox>(dot).decoration, isNot(initial));
+    expect(boundary.debugAsymmetricPaintCount, 0);
+    expect(boundary.debugSymmetricPaintCount, 0);
+  });
 
   testWidgets('045 the running dot breathes and stays legible in both themes', (
     tester,

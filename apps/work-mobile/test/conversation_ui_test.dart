@@ -5958,6 +5958,36 @@ void main() {
     expect(node.prompts, ['原文']);
   });
 
+  testWidgets('background queue reads leave the visible timeline in place', (
+    t,
+  ) async {
+    _display(t, const Size(390, 820), scale: 1);
+    final prefs = ValueNotifier(const WorkPreferences(minimalActivity: true));
+    addTearDown(prefs.dispose);
+    final node = _Node()
+      ..commands = {'prompt', 'get_queue', 'cancel_queued'}
+      ..frame = _snapshot(status: 'running', messages: [_saved])
+      ..queueItems = [_QueueItem('first', 'queued')];
+    await _open(t, node, preferences: prefs);
+    await t.pumpAndSettle();
+    final message = find.text('已保存的消息');
+    final before = t.getRect(message);
+    final heading = t.getRect(find.text('后续消息'));
+    final read = node.pendingQueueRead = Completer<List<QueuedMessage>>();
+    node.emit('queue_enqueued', 8);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 16));
+    expect(_enabled(t, _icon('移除')), isFalse);
+    expect(t.getRect(message), before);
+    expect(t.getRect(find.text('后续消息')), heading);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    read.complete(node.queueItems);
+    await t.pumpAndSettle();
+    expect(_enabled(t, _icon('移除')), isTrue);
+    expect(t.getRect(message), before);
+    expect(t.takeException(), isNull);
+  });
+
   for (final hasQueuedMessage in [false, true]) {
     testWidgets(
       'queue read failure during disconnect only shows known work ($hasQueuedMessage)',
@@ -6126,34 +6156,48 @@ void main() {
     expect(_icon('立即发送'), findsNothing);
   });
 
-  for (final confirmed in [false, true]) {
-    testWidgets(
-      'uncertain steer checks the queue kind without replay ($confirmed)',
-      (t) async {
-        final node = runningWithQueue()..queueFailure = _unknown;
-        final submission = await _open(t, node, draft: '另一个草稿');
-        await t.pumpAndSettle();
-        await t.tap(_icon('立即发送'));
-        await t.pumpAndSettle();
-        expect(find.text('更改方向 · 等待节点确认'), findsOneWidget);
-        node.queueItems.add(
-          _QueueItem('new', '更改方向', confirmed ? 'steer' : 'followUp'),
-        );
-        node.emit('queue_enqueued', 8);
-        await t.pump(const Duration(seconds: 1));
-        await t.pumpAndSettle();
-        expect(submission.queueOutcomeUnknown, !confirmed);
-        node.emit('agent_settled', 9);
-        await t.pumpAndSettle();
-        expect(node.deliveryModes, ['steer']);
-        expect(node.prompts, isEmpty);
-        expect(submission.draft, '另一个草稿');
-        expect(
-          find.text('更改方向 · 已暂停'),
-          confirmed ? findsNothing : findsOneWidget,
-        );
-      },
-    );
+  for (final beforeReadback in [true, false]) {
+    for (final confirmed in [false, true]) {
+      testWidgets(
+        'uncertain steer checks the queue kind without replay ($confirmed, event before readback: $beforeReadback)',
+        (t) async {
+          final node = runningWithQueue()..queueFailure = _unknown;
+          final submission = await _open(t, node, draft: '另一个草稿');
+          await t.pumpAndSettle();
+          await t.tap(_icon('立即发送'));
+          // Control the receipt timer independently of the button animation.
+          await t.pump();
+          await t.pump();
+          if (!beforeReadback) {
+            await t.pump(const Duration(seconds: 1));
+            await t.pumpAndSettle();
+          }
+          expect(node.afterSequences, beforeReadback ? [7] : [7, 7]);
+          expect(find.text('更改方向 · 等待节点确认'), findsOneWidget);
+          node.queueItems.add(
+            _QueueItem('new', '更改方向', confirmed ? 'steer' : 'followUp'),
+          );
+          // The mock stream has no replay buffer. Snapshots taken after event 8
+          // must include its cursor so that settlement 9 remains contiguous.
+          node.frame = _snapshot(seq: 8, status: 'running');
+          node.emit('queue_enqueued', 8);
+          await t.pump();
+          await t.pump(const Duration(seconds: 1));
+          await t.pumpAndSettle();
+          expect(node.afterSequences, beforeReadback ? [7, 8] : [7, 7]);
+          expect(submission.queueOutcomeUnknown, !confirmed);
+          node.emit('agent_settled', 9);
+          await t.pumpAndSettle();
+          expect(node.deliveryModes, ['steer']);
+          expect(node.prompts, isEmpty);
+          expect(submission.draft, '另一个草稿');
+          expect(
+            find.text('更改方向 · 已暂停'),
+            confirmed ? findsNothing : findsOneWidget,
+          );
+        },
+      );
+    }
   }
 
   testWidgets('Send next spins on the selected row during dispatch', (t) async {

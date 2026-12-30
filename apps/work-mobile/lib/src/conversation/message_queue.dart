@@ -529,7 +529,10 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
                   ),
                 ),
               ),
-            if (_reading || _writing) const LinearProgressIndicator(),
+            // Background reads can run on every assistant message. Keep the
+            // queue height stable except during writes and error recovery.
+            if (_writing || (_reading && error != null))
+              const LinearProgressIndicator(),
             if (error != null || notice != null)
               Semantics(
                 liveRegion: true,
