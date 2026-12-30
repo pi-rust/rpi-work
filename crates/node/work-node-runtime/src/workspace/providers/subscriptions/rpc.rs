@@ -2,9 +2,9 @@
 use super::{
     super::{LIMIT, PROVIDER_RPC_ARGS, id_ok, registered_oauth},
     AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, EXCHANGE_TIMEOUT, Instant, JoinHandle,
-    LocalWorkspace, Login, LoginOutput, START_TIMEOUT, SUBSCRIPTION_LOGIN_TIMEOUT,
-    SUBSCRIPTION_URL_LIMIT, Stdio, WorkspaceError, conflict, flow_id, invalid, lock_provider_files,
-    oneshot, rejected, snapshot, timeout_at, unavailable,
+    LocalWorkspace, Login, LoginOutput, SUBSCRIPTION_LOGIN_TIMEOUT, SUBSCRIPTION_URL_LIMIT, Stdio,
+    WorkspaceError, conflict, flow_id, invalid, lock_provider_files, oneshot, rejected, snapshot,
+    timeout_at, unavailable,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -231,7 +231,7 @@ impl LocalWorkspace {
                 (
                     Pending::new(self, provider, expected_revision)?,
                     None,
-                    START_TIMEOUT,
+                    work_node_api::api::PROVIDER_LOGIN_START_TIMEOUT,
                 )
             }
             ProviderLogin::Exchange { flow_id, value } => {
@@ -256,7 +256,10 @@ impl LocalWorkspace {
         login.input.try_send((value, tx)).map_err(|_| rejected())?;
         let display = timeout_at(login.deadline.min(Instant::now() + limit), rx)
             .await
-            .map_err(|_| unavailable())?
+            .map_err(|_| super::LocalError::Service {
+                kind: rpi_extcore::reply::ReplyKind::Timeout,
+                message: "provider authorization timed out".into(),
+            })?
             .map_err(|_| rejected())??;
         if let Some(display) = display {
             let flow_id = login.flow_id.clone();

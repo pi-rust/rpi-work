@@ -14,6 +14,67 @@ fn authorization_host(provider: &str, display: &OAuthDisplay) -> Option<String> 
     Some(url.origin().ascii_serialization())
 }
 
+// Only map typed failures. Provider error bodies may contain credentials.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Failure {
+    Timeout,
+    Conflict,
+    Access,
+    Unsupported,
+    Start,
+    Exchange,
+    InvalidResponse,
+    Connection,
+}
+
+impl Failure {
+    fn from_error(error: &work_client::ClientError, exchange: bool) -> Self {
+        use rpi_extcore::reply::ReplyKind;
+        use work_client::{ClientError, LocalError};
+        let rejected = if exchange {
+            Self::Exchange
+        } else {
+            Self::Start
+        };
+        match error {
+            ClientError::Api { status, .. } => match status.as_u16() {
+                400 => rejected,
+                401 | 403 => Self::Access,
+                404 | 405 | 501 => Self::Unsupported,
+                409 | 412 => Self::Conflict,
+                408 | 504 => Self::Timeout,
+                _ => Self::Connection,
+            },
+            ClientError::Local(LocalError::Service { kind, .. }) => match kind {
+                ReplyKind::Timeout => Self::Timeout,
+                ReplyKind::Conflict => Self::Conflict,
+                ReplyKind::AccessDenied => Self::Access,
+                ReplyKind::InvalidInput => rejected,
+                _ => Self::Connection,
+            },
+            ClientError::Local(LocalError::Unsupported(_)) | ClientError::Unsupported { .. } => {
+                Self::Unsupported
+            }
+            ClientError::RequestTimeout(_) => Self::Timeout,
+            ClientError::Http(error) if error.is_timeout() => Self::Timeout,
+            _ => Self::Connection,
+        }
+    }
+
+    pub(super) fn message(self, shell: &Shell) -> &'static str {
+        match self {
+            Self::Timeout => shell.tr("授权请求超时。请先刷新模型核对登录状态，再检查节点网络。", "Authorization timed out. Refresh Models to check sign-in before checking the node network."),
+            Self::Conflict => shell.tr("供应商配置已变化或有其他登录正在进行。请关闭登录窗口，刷新模型后重试。", "The provider configuration changed or another sign-in is in progress. Close this dialog and refresh Models before retrying."),
+            Self::Access => shell.tr("当前连接没有供应商管理权限。请核对节点和登录权限。", "This connection cannot manage providers. Check the node and your access."),
+            Self::Unsupported => shell.tr("节点无法启动此授权方式。请确认运行时和扩展版本，刷新模型后重试。", "The node cannot start this sign-in method. Check the runtime and extension versions, then refresh Models."),
+            Self::Start => shell.tr("节点未能启动授权。请在该节点检查供应商扩展所需的 SDK 和运行环境，然后重试。", "The node could not start sign-in. Check the SDK and runtime required by the provider extension on that node, then retry."),
+            Self::Exchange => shell.tr("节点未能完成登录。请核对浏览器授权和确认码，必要时重新登录。", "The node could not finish sign-in. Check browser approval and the code, then sign in again if needed."),
+            Self::InvalidResponse => shell.tr("授权响应无效，已停止登录。请刷新模型并重新授权。", "The authorization response was invalid. Refresh Models and start sign-in again."),
+            Self::Connection => shell.tr("无法确认节点的授权响应。请检查连接并刷新模型。", "Could not confirm the node's authorization response. Check the connection and refresh Models."),
+        }
+    }
+}
+
 enum Outcome {
     Prompt(Box<Authorization>),
     Saved(ProviderCatalog),
@@ -194,7 +255,10 @@ impl Shell {
         let client = node.resource_client();
         let (request, deadline, previous) = match (&dialog.state, value) {
             (
-                LoginState::Choose | LoginState::Unavailable | LoginState::CallbackFailed(_),
+                LoginState::Choose
+                | LoginState::Unavailable
+                | LoginState::RuntimeFailed(_)
+                | LoginState::CallbackFailed(_),
                 None,
             ) => (
                 ProviderLogin::Begin {
@@ -224,23 +288,24 @@ impl Shell {
         let request_runtime = runtime.clone();
         let id = provider.clone();
         let job = runtime.spawn(async move {
-            let limit = if previous.is_some() {
+            let exchange = previous.is_some();
+            let limit = if exchange {
                 EXCHANGE_TIMEOUT
             } else {
-                START_TIMEOUT
+                work_core::api::PROVIDER_LOGIN_START_TIMEOUT + LOGIN_TRANSPORT_GRACE
             };
             let step = tokio::time::timeout_at(
                 deadline.min(tokio::time::Instant::now() + limit),
                 client.provider_login(request),
             )
             .await
-            .ok()?
-            .ok()?;
+            .map_err(|_| Failure::Timeout)?
+            .map_err(|error| Failure::from_error(&error, exchange))?;
             match step {
                 ProviderLoginStep::Interaction { flow_id, display } => {
                     if let Some(mut old) = previous {
                         if old.challenge.flow_id != flow_id {
-                            return None;
+                            return Err(Failure::InvalidResponse);
                         }
                         // Transfer cancellation to the continuation of this same flow.
                         old.challenge.flow_id.clear();
@@ -255,8 +320,11 @@ impl Shell {
                         deadline,
                         client,
                     };
-                    authorization_host(&id, auth.display.as_ref()?)?;
-                    Some(Outcome::Prompt(Box::new(auth)))
+                    auth.display
+                        .as_ref()
+                        .and_then(|display| authorization_host(&id, display))
+                        .ok_or(Failure::InvalidResponse)?;
+                    Ok(Outcome::Prompt(Box::new(auth)))
                 }
                 ProviderLoginStep::Authenticated { revision } => {
                     let catalog = work_viewmodel::config_requests::bounded(
@@ -264,7 +332,7 @@ impl Shell {
                         client.provider_catalog(),
                     )
                     .await;
-                    Some(match catalog {
+                    Ok(match catalog {
                         Ok(catalog)
                             if catalog.revision == revision
                                 && catalog.providers.iter().any(|entry| {
@@ -282,7 +350,7 @@ impl Shell {
         dialog.listener = None;
         dialog.state = LoginState::Starting {
             _task: cx.spawn(async move |this, cx| {
-                let outcome = job.await.ok().flatten();
+                let outcome = job.await.unwrap_or(Err(Failure::Connection));
                 let _ = this.update(cx, |shell, cx| {
                     let same_node = origin == shell.navigation_node_key()
                         && shell.node.as_ref().is_some_and(|n| {
@@ -302,8 +370,8 @@ impl Shell {
                         return;
                     }
                     match outcome {
-                        Some(Outcome::Prompt(auth)) => dialog.state = LoginState::Authorize(auth),
-                        Some(Outcome::Saved(catalog)) => {
+                        Ok(Outcome::Prompt(auth)) => dialog.state = LoginState::Authorize(auth),
+                        Ok(Outcome::Saved(catalog)) => {
                             panel.leave_for_write(Some(&provider));
                             panel.catalog_node = Some(origin);
                             panel.catalog = Some(Ok(catalog));
@@ -313,12 +381,12 @@ impl Shell {
                             });
                             shell.refresh_saved_picker_models(cx);
                         }
-                        Some(Outcome::Unconfirmed) => {
+                        Ok(Outcome::Unconfirmed) => {
                             panel.leave();
                             panel.needs_refresh = true;
                             panel.notice = Some(Notice::SubscriptionUnconfirmed);
                         }
-                        None => dialog.state = LoginState::Unavailable,
+                        Err(reason) => dialog.state = LoginState::RuntimeFailed(reason),
                     }
                     cx.notify();
                 });
@@ -331,6 +399,59 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sign_in_diagnostics_depend_on_status_and_step_not_response_text() {
+        use work_client::{ClientError, LocalError};
+        let remote = |status| ClientError::Api {
+            status: reqwest::StatusCode::from_u16(status).unwrap(),
+            message: "untrusted provider body".into(),
+        };
+        for error in [
+            remote(400),
+            ClientError::Local(LocalError::Service {
+                kind: rpi_extcore::reply::ReplyKind::InvalidInput,
+                message: "anything".into(),
+            }),
+        ] {
+            assert_eq!(Failure::from_error(&error, false), Failure::Start);
+            assert_eq!(Failure::from_error(&error, true), Failure::Exchange);
+        }
+        for (status, expected) in [
+            (403, Failure::Access),
+            (409, Failure::Conflict),
+            (501, Failure::Unsupported),
+            (504, Failure::Timeout),
+            (500, Failure::Connection),
+        ] {
+            assert_eq!(Failure::from_error(&remote(status), false), expected);
+        }
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn directory_remains_visible_only_during_refresh_of_the_same_connection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::data::{Node, Snapshot};
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![],cx);
+            let view = cx.new(|cx| Shell::new(Snapshot::fixture(),None,gpui::WindowAppearance::Light,cx));
+            view.update(cx,|shell,cx| {
+                let first = Node::column_test_node();
+                let second = Node::column_test_node();
+                shell.provider_settings.directory_runtime=Some(first.provider_request_runtime().handle().id());
+                shell.provider_settings.quick_setup=Some(QuickSetup::Ready(ProviderDirectory {providers:vec!["known".into()],oauth:None}));
+                shell.node=Some(first);
+                shell.load_quick_providers(cx);
+                assert!(matches!(&shell.provider_settings.quick_setup, Some(QuickSetup::Ready(dir)) if dir.providers == ["known"]));
+                shell.node=Some(second);
+                shell.load_quick_providers(cx);
+                assert!(matches!(shell.provider_settings.quick_setup,Some(QuickSetup::Loading)));
+            });
+        });
+    }
 
     #[test]
     fn subscriptions_follow_registry_even_without_model_definitions() {

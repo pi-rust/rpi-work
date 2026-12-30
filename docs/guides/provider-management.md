@@ -29,6 +29,17 @@ The picker combines the model catalog, the `/providers` inventory and OAuth regi
 - For Codex, keep the dialog open while signing in. WorkrPi receives the redirect on this computer’s loopback port `1455`, even when you use a remote node. If the port is busy, close other Codex sign-in windows and retry.
 - Node-side rpi handles OAuth. The entries are `openai-codex` and `antigravity`, separate from the `openai` key. Antigravity requires `RPI_ANTIGRAVITY_OAUTH_CLIENT_ID` and `RPI_ANTIGRAVITY_OAUTH_CLIENT_SECRET` in the extension build or node environment.
 
+On the same connection the picker keeps its last list visible during refresh. Switching nodes or reconnecting starts a new lookup. The node shares overlapping model scans and checks the registration again at sign-in. After a timeout, refresh Models to verify the current state before retrying.
+
+### WorkBuddy China subscription
+
+The provider uses Tencent’s official Agent SDK for account sign-in, model discovery and requests. A sign-in option only confirms that the extension registered it. Check the machine running `rpi`.
+
+1. Load a version of `rpi-provider` that supports WorkBuddy. The old `rpi-providers 0.1.10` lacks this registration.
+2. Ensure Node.js 22 is on the node process’s `PATH`. GUI and terminal environments can differ.
+3. Install the SDK version required by the extension under `${RPI_CODING_AGENT_DIR:-$HOME/.rpi/agent}/workbuddy`. For example, `rpi-provider 0.1.20` uses `@tencent-ai/agent-sdk@0.3.322`. See the [extension instructions](https://github.com/pi-rust/rpi-extension/blob/rpi-provider-v0.1.20/packages/rpi-provider/README.md). Other providers do not need this SDK.
+4. Refresh Models, select WorkBuddy, verify the domain, approve in the browser and click **Check Sign-In**. The SDK manages credentials. WorkrPi checks the saved account binding on the node.
+
 ### Custom providers
 
 Use a unique ID, display name, HTTP(S) base URL and `anthropic-messages`, `openai-completions` or `openai-responses`. Ollama, llama.cpp and LM Studio may appear locally. Leave the key empty for unauthenticated services. For a remote node, save the address first and fetch models from Manage so the node can reach it.

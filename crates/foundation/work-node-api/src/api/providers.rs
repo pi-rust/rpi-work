@@ -301,6 +301,8 @@ impl OAuthDisplay {
     }
 }
 
+/// Allow the provider SDK's initial browser challenge (up to 45 s) plus RPC startup.
+pub const PROVIDER_LOGIN_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(50);
 /// The node and browser client must expire the same one-shot login attempt.
 pub const SUBSCRIPTION_LOGIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(9 * 60);
 /// Upper bound on a subscription URL accepted by the node and desktop.

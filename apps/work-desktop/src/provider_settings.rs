@@ -38,6 +38,8 @@ pub(super) struct Panel {
     definition: Option<definition::Editor>,
     subscription: Option<quick_setup::Dialog>,
     quick_setup: Option<quick_setup::QuickSetup>,
+    directory_runtime: Option<tokio::runtime::Id>,
+    directory_read: Option<Task<()>>,
     add_step: Option<ProviderAddStep>,
     advanced_setup: bool,
     closing_setup: bool,
@@ -266,6 +268,7 @@ impl Shell {
         }
         self.provider_settings.refresh_after_read = false;
         let origin = self.navigation_node_key();
+        let runtime_id = node.provider_request_runtime().handle().id();
         let read = node.read_provider_catalog();
         self.load_settings_levels(cx);
         self.provider_settings.pending = Some(cx.spawn(async move |this, cx| {
@@ -274,7 +277,10 @@ impl Shell {
                 Err(_) => Err(None),
             };
             let _ = this.update(cx, |shell, cx| {
-                let same_node = origin == shell.navigation_node_key();
+                let same_node = origin == shell.navigation_node_key()
+                    && shell.node.as_ref().is_some_and(|node| {
+                        node.provider_request_runtime().handle().id() == runtime_id
+                    });
                 let panel = &mut shell.provider_settings;
                 panel.pending = None;
                 if !same_node {

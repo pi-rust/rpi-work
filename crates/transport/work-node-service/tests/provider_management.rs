@@ -213,6 +213,8 @@ async fn isolated_provider_worker() {
         .run_until(generation::verify(&root))
         .await;
     #[cfg(unix)]
+    concurrent_discovery(&root).await;
+    #[cfg(unix)]
     tokio::task::LocalSet::new()
         .run_until(runtime_login(&root))
         .await;
@@ -703,6 +705,59 @@ JSON
         )
     );
     server.drain().await.unwrap();
+    local.shutdown().await;
+}
+
+#[cfg(unix)]
+async fn concurrent_discovery(root: &std::path::Path) {
+    use std::{os::unix::fs::PermissionsExt, time::Duration};
+    let executable = root.join("discovery");
+    std::fs::write(&executable, r#"#!/bin/sh
+set -eu
+case "$*" in
+ *--list-models*)
+    echo scan >> "$0.scans"
+    sleep 0.3
+    printf '%s\n' 'provider  model  context  max-out  thinking  images' 'builtin  demo  8K  1K  no  no';;
+ *'--mode rpc'*)
+    read -r first; read -r second
+    echo '{"type":"response","id":"work-auth","command":"get_auth_status","success":true,"data":{"providers":[{"provider":"native-login","oauthAvailable":true}]}}'
+    echo '{"type":"response","id":"work-providers","command":"execute_command","success":true,"data":{"kind":"message","markdown":true,"text":"| `extra` | Extra | `api` |"}}'
+    # Neither a slow teardown nor a waiting RPC loop should block the directory.
+    exec sleep 12;;
+ *) exit 1;;
+esac
+"#).unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let local = LocalWorkspace::with_session_dir(
+        executable,
+        root.join("parallel"),
+        Some(root.join("parallel-history")),
+    )
+    .unwrap();
+    let owner = local.node_owner();
+    let (catalog, directory) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(owner.provider_catalog(), owner.provider_directory())
+    })
+    .await
+    .expect("directory must finish before the RPC process exits");
+    assert_eq!(catalog.unwrap().available_models[0].id, "demo");
+    let directory = directory.unwrap();
+    assert_eq!(directory.providers, ["builtin", "extra", "native-login"]);
+    assert_eq!(directory.oauth.unwrap()[0].id, "native-login");
+    let scans = || {
+        std::fs::read_to_string(root.join("discovery.scans"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    assert_eq!(scans(), 1);
+    owner.provider_catalog().await.unwrap();
+    assert_eq!(
+        scans(),
+        2,
+        "a later refresh always reads the current model list"
+    );
     local.shutdown().await;
 }
 

@@ -92,6 +92,7 @@ fn settings_can_select_a_builtin_model_without_a_saved_definition() {
 
 fn store(root: &Path) -> Store {
     Store {
+        model_scan: Mutex::default(),
         root: Some(root.join("agent")),
         salt: [41; 32],
         gate: Arc::new(tokio::sync::Mutex::new(())),

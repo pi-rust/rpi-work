@@ -13,10 +13,11 @@ use std::{
     fs::{File, OpenOptions},
     io::{Read, Write},
     process::Stdio,
-    sync::Arc,
+    sync::{Arc, Weak},
     time::Duration,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{Mutex, OnceCell};
 use work_node_api::api::{
     CredentialLocation, NativeReleaseBlock, NativeReleaseReport, OAuthProvider, ProviderAction,
     ProviderCatalog, ProviderDefaults, ProviderDefinition, ProviderDirectory, ProviderEntry,
@@ -28,7 +29,14 @@ mod subscriptions;
 
 const LIMIT: u64 = 2 * 1024 * 1024;
 const MAX_PROVIDERS: usize = 1024;
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
+
+// Overlapping directory/catalog reads share one process. A weak reference
+// cannot keep output alive after the last caller leaves, even on cancellation.
+type ModelScan = OnceCell<Option<Arc<str>>>;
+
 pub(super) struct Store {
+    model_scan: Mutex<Weak<ModelScan>>,
     root: Option<PathBuf>,
     salt: [u8; 32],
     pub gate: Arc<tokio::sync::Mutex<()>>,
@@ -48,6 +56,7 @@ impl Store {
             LocalError::Initialization("provider revision entropy unavailable".into())
         })?;
         Ok(Self {
+            model_scan: Mutex::default(),
             root,
             salt,
             gate: Arc::new(tokio::sync::Mutex::new(())),
@@ -964,7 +973,7 @@ impl LocalWorkspace {
         args: &[&str],
         input: Option<&[u8]>,
     ) -> Option<String> {
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(DISCOVERY_TIMEOUT, async {
             let mut child = rpi_extcore::process::background_command(&self.inner.executable)
                 .current_dir(&self.inner.data)
                 .env("RPI_CODING_AGENT_DIR", agent_dir)
@@ -985,13 +994,35 @@ impl LocalWorkspace {
                 child.stdin.take()?.write_all(input).await.ok()?;
             }
             let mut output = Vec::new();
-            child
-                .stdout
-                .take()?
-                .take(LIMIT + 1)
-                .read_to_end(&mut output)
-                .await
-                .ok()?;
+            let mut stdout = BufReader::new(child.stdout.take()?.take(LIMIT + 1));
+            if input.is_some() {
+                // Some hosts keep their extension workers alive after replying.
+                // Finish as soon as both bounded RPC replies have arrived.
+                let mut inventory = false;
+                let mut auth = false;
+                loop {
+                    let start = output.len();
+                    if stdout.read_until(b'\n', &mut output).await.ok()? == 0 {
+                        break;
+                    }
+                    if output.len() as u64 > LIMIT {
+                        return None;
+                    }
+                    let Ok(frame) = serde_json::from_slice::<Value>(&output[start..]) else {
+                        continue;
+                    };
+                    if frame["type"] != "response" || !frame["success"].is_boolean() {
+                        continue;
+                    }
+                    inventory |= frame["id"] == "work-providers";
+                    auth |= frame["id"] == "work-auth" && frame["command"] == "get_auth_status";
+                    if inventory && auth {
+                        return String::from_utf8(output).ok();
+                    }
+                }
+            } else {
+                stdout.read_to_end(&mut output).await.ok()?;
+            }
             if output.len() as u64 > LIMIT || !child.wait().await.ok()?.success() {
                 return None;
             }
@@ -999,6 +1030,26 @@ impl LocalWorkspace {
         })
         .await
         .ok()?
+    }
+
+    async fn model_scan(&self, agent_dir: &Path) -> Option<Arc<str>> {
+        let scan = {
+            let mut slot = self.inner.providers.model_scan.lock().await;
+            if let Some(scan) = slot.upgrade().filter(|scan| !scan.initialized()) {
+                scan
+            } else {
+                let scan = Arc::new(OnceCell::new());
+                *slot = Arc::downgrade(&scan);
+                scan
+            }
+        };
+        scan.get_or_init(|| async {
+            self.provider_discovery_output(agent_dir, &["--list-models"], None)
+                .await
+                .map(Arc::from)
+        })
+        .await
+        .clone()
     }
 
     pub async fn provider_available(&self) -> Result<Vec<String>, WorkspaceError> {
@@ -1021,7 +1072,7 @@ impl LocalWorkspace {
                 PROVIDER_RPC_ARGS,
                 Some(b"{\"id\":\"work-providers\",\"type\":\"execute_command\",\"command\":\"/providers\"}\n{\"id\":\"work-auth\",\"type\":\"get_auth_status\"}\n"),
             ),
-            self.provider_discovery_output(agent_dir, &["--list-models"], None),
+            self.model_scan(agent_dir),
         );
         let oauth = extension.as_deref().and_then(oauth_directory);
         let extension = extension.as_deref().and_then(extension_provider_ids);
@@ -1082,7 +1133,7 @@ impl LocalWorkspace {
         let Ok(agent_dir) = self.inner.providers.root() else {
             return Vec::new();
         };
-        self.provider_discovery_output(agent_dir, &["--list-models"], None)
+        self.model_scan(agent_dir)
             .await
             .as_deref()
             .and_then(model_table)

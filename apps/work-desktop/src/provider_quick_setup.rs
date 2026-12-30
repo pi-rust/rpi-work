@@ -17,6 +17,7 @@ mod callback;
 #[path = "provider_oauth.rs"]
 mod oauth;
 
+const LOGIN_TRANSPORT_GRACE: Duration = Duration::from_secs(10);
 const START_TIMEOUT: Duration = Duration::from_secs(25);
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(50);
 
@@ -101,7 +102,7 @@ pub(super) fn entry_name<'a>(id: &'a str, entry: Option<&'a ProviderEntry>) -> &
 }
 
 pub(super) enum QuickSetup {
-    Loading { _task: Task<()> },
+    Loading,
     Ready(ProviderDirectory),
     Failed(Option<String>),
 }
@@ -189,6 +190,7 @@ enum LoginState {
     Starting { _task: Task<()> },
     Authorize(Box<Authorization>),
     CallbackFailed(callback::Failure),
+    RuntimeFailed(oauth::Failure),
     Unavailable,
 }
 
@@ -219,29 +221,39 @@ impl Shell {
             work_viewmodel::config_requests::bounded("读取可用供应商", client.provider_directory())
                 .await
         });
-        self.provider_settings.quick_setup = Some(QuickSetup::Loading {
-            _task: cx.spawn(async move |this, cx| {
-                let setup = match read.await {
-                    Ok(Ok(ids)) => QuickSetup::Ready(ids),
-                    Ok(Err(error)) => QuickSetup::Failed(Some(error.to_string())),
-                    Err(_) => QuickSetup::Failed(None),
-                };
-                let _ =
-                    this.update(cx, |shell, cx| {
-                        if shell.node.as_ref().is_none_or(|n| {
-                            n.provider_request_runtime().handle().id() != runtime_id
-                        }) {
-                            shell.provider_settings.quick_setup = None;
-                            if shell.model_settings_open() {
-                                shell.load_quick_providers(cx);
-                            }
-                            return;
+        let panel = &mut self.provider_settings;
+        // Reopening Models on the same connection should not blank a usable
+        // directory. Only IDs and public sign-in metadata are retained here.
+        if panel.directory_runtime != Some(runtime_id)
+            || !matches!(panel.quick_setup, Some(QuickSetup::Ready(_)))
+        {
+            panel.quick_setup = Some(QuickSetup::Loading);
+        }
+        panel.directory_runtime = Some(runtime_id);
+        panel.directory_read = Some(cx.spawn(async move |this, cx| {
+            let setup = match read.await {
+                Ok(Ok(ids)) => QuickSetup::Ready(ids),
+                Ok(Err(error)) => QuickSetup::Failed(Some(error.to_string())),
+                Err(_) => QuickSetup::Failed(None),
+            };
+            let _ =
+                this.update(cx, |shell, cx| {
+                    let panel = &mut shell.provider_settings;
+                    panel.directory_read = None;
+                    if shell.node.as_ref().is_none_or(|node| {
+                        node.provider_request_runtime().handle().id() != runtime_id
+                    }) {
+                        panel.quick_setup = None;
+                        panel.directory_runtime = None;
+                        if shell.model_settings_open() {
+                            shell.load_quick_providers(cx);
                         }
-                        shell.provider_settings.quick_setup = Some(setup);
-                        cx.notify();
-                    });
-            }),
-        });
+                    } else {
+                        panel.quick_setup = Some(setup);
+                    }
+                    cx.notify();
+                });
+        }));
         cx.notify();
     }
 
@@ -372,7 +384,7 @@ impl Shell {
         }
         let body = match &self.provider_settings.quick_setup {
             None => panel,
-            Some(QuickSetup::Loading { .. }) => panel.child(self.text(
+            Some(QuickSetup::Loading) => panel.child(self.text(
                 self.tr(
                     "正在读取节点支持的供应商…",
                     "Loading the node’s available providers…",
@@ -1181,6 +1193,9 @@ impl Shell {
                 13.0,
                 palette.muted,
             )),
+            LoginState::RuntimeFailed(reason) => form
+                .child(self.text(format!("{} · {}", self.navigation_node_label(), dialog.provider), 13., palette.muted))
+                .child(self.text(reason.message(self), 13., palette.danger)),
             LoginState::Unavailable => form
                 .child(self.text(
                     self.tr(
@@ -1262,6 +1277,7 @@ impl Shell {
                         dialog.state,
                         LoginState::CheckFailed
                             | LoginState::Unavailable
+                            | LoginState::RuntimeFailed(_)
                             | LoginState::CallbackFailed(_)
                     ),
                     |actions| {
