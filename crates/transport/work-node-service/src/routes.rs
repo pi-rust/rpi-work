@@ -285,6 +285,7 @@ async fn dispatch(
         && matches!(
             path.split('/').collect::<Vec<_>>().as_slice(),
             ["sessions", _, "message-summaries" | "message-window"]
+                | ["projects", _, "attachment-image"]
                 | [
                     "sessions",
                     _,
@@ -1114,11 +1115,37 @@ async fn perform(
         }
         ("GET", ["projects", id, "file-location"]) => json!(w.file_location(id, path_query).await?),
         ("GET", ["projects", id, "checkout-file"]) => json!(w.checkout_file(id, path_query).await?),
-        ("GET", ["projects", id, operation @ ("image" | "checkout-image")]) => {
-            let image = if *operation == "image" {
-                w.image(id, path_query).await?
-            } else {
-                w.checkout_image(id, path_query).await?
+        (
+            "GET",
+            [
+                "projects",
+                id,
+                operation @ ("image" | "checkout-image" | "attachment-image"),
+            ],
+        ) => {
+            let image = match *operation {
+                "attachment-image" => {
+                    if query.len() != 3 {
+                        return Err(ApiError(
+                            StatusCode::BAD_REQUEST,
+                            "invalid attachment query".into(),
+                        ));
+                    }
+                    let field = |key: &str| {
+                        query.get(key).map(String::as_str).ok_or_else(|| {
+                            ApiError(StatusCode::BAD_REQUEST, "invalid attachment query".into())
+                        })
+                    };
+                    w.session_attachment_image(
+                        id,
+                        field("sessionId")?,
+                        field("sha256")?,
+                        field("name")?,
+                    )
+                    .await?
+                }
+                "image" => w.image(id, path_query).await?,
+                _ => w.checkout_image(id, path_query).await?,
             };
             return Ok((
                 [

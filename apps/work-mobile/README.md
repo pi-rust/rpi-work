@@ -45,6 +45,8 @@ The computer processes accepted messages independently. The phone refreshes the 
 
 Tap PNG/JPEG thumbnails to zoom. Missing, hidden or damaged images show a placeholder. Text attachments and references remain in the message. Tap **Load local network image** in an assistant reply to fetch the image directly from the displayed address, then tap to zoom. This supports HTTP(S) raster images on literal private IPv4 addresses with ports of 1024 or higher. Redirects are disabled. Other external images show alternative text. HTTP(S) links open in the system browser.
 
+Screenshots sent with **Send now** on the desktop appear as thumbnails in the user message. Tap to zoom or download. The app reuses an image already read in that turn or requests the session’s PNG or JPEG copy from a compatible node. Unavailable attachments show their filename without the computer’s directory.
+
 Long-press a loaded image and choose **Download image**, or tap the download button at the top right of the preview. Android 10 and later save to **Downloads/WorkrPi**. On older Android versions and iOS, choose a destination in the system file picker. The app saves the image as received, regardless of preview zoom or cropping.
 
 If a project file is too large to preview or its format is unsupported, tap **Download file** to save the original, up to 40 MiB. Android 10 and later save to **Downloads/WorkrPi**. On older Android versions and iOS, choose a destination in the system file picker. This feature requires a node that supports project file downloads.

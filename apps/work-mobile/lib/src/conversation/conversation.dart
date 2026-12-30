@@ -3157,7 +3157,8 @@ class _ConversationScreenState extends State<ConversationScreen>
     if (transcript == null) return;
     final generation = _generation;
     final liveGoal = _visibleGoal(transcript);
-    final messages = _displayRows(transcript).reversed
+    final displayRows = _displayRows(transcript);
+    final messages = displayRows.reversed
         .map((row) => row.message)
         .where(
           (message) =>
@@ -3165,6 +3166,9 @@ class _ConversationScreenState extends State<ConversationScreen>
               (!message.isAutoGoal || identical(message, liveGoal)),
         )
         .toList();
+    final desktopImages = desktopAttachmentImages(
+      displayRows.map((row) => row.message),
+    );
     String query = '';
     String matchedQuery = '';
     final matches = <(ChatMessage, String)>[];
@@ -3234,6 +3238,9 @@ class _ConversationScreenState extends State<ConversationScreen>
                 ),
                 ChatMessageTile(
                   message: message,
+                  desktopImages: desktopImages[message],
+                  loadDesktopImage: _desktopImageLoader,
+                  attachmentScope: (widget.node, widget.authorizationRevision),
                   synthesizeReply: widget.node.synthesizeReply,
                   openProjectLink: widget.openProjectLink,
                 ),
@@ -3821,6 +3828,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       sessionId: _id,
       nativeHistory: _hasNativeHistory,
       groupTools: widget.aggregateTools && !widget.expandToolDetails,
+      loadDesktopImage: _desktopImageLoader,
       initialQuestion: initialQuestion,
       onLocate: !_minimal
           ? null
@@ -4203,6 +4211,35 @@ class _ConversationScreenState extends State<ConversationScreen>
       startAgent: widget.startAgent,
       picker: picker,
     );
+  }
+
+  Future<Uint8List> Function(String, String)? get _desktopImageLoader {
+    final project = widget.session.projectId;
+    if (project == null || !_caughtUp || _showingCache) return null;
+    final node = widget.node;
+    final session = _id;
+    final generation = _generation;
+    return (digest, name) async {
+      bool current() =>
+          _current(generation) &&
+          _caughtUp &&
+          widget.node == node &&
+          _id == session;
+      if (!current()) throw const FormatException();
+      try {
+        final bytes = await node.sessionAttachmentImage(
+          project,
+          session,
+          digest,
+          name,
+        );
+        if (!current()) throw const FormatException();
+        return bytes;
+      } on NodeException catch (error) {
+        if (current() && error.authorizationLost) widget.authorizationLost();
+        rethrow;
+      }
+    };
   }
 
   Future<Uint8List> _projectImage(String path) async {
@@ -5284,6 +5321,9 @@ class _ConversationScreenState extends State<ConversationScreen>
       _prependHistory(rows);
     }
     final hasMore = _hasEarlier;
+    final desktopImages = desktopAttachmentImages(
+      rows.map((row) => row.message),
+    );
     final layout = _TimelineItems();
     void addRow(
       TranscriptRow row, {
@@ -5325,6 +5365,13 @@ class _ConversationScreenState extends State<ConversationScreen>
           synthesizeReply: widget.node.synthesizeReply,
           openProjectLink: widget.openProjectLink,
           loadProjectImage: _loadProjectImage,
+          desktopImages: desktopImages[message],
+          loadDesktopImage: _desktopImageLoader,
+          attachmentScope: (
+            widget.node,
+            widget.authorizationRevision,
+            _generation,
+          ),
           projectRoot: widget.projectRoot,
           readImage: message.role == 'assistant'
               ? (path) => transcript.readImageBefore(
@@ -5655,7 +5702,9 @@ class _ConversationScreenState extends State<ConversationScreen>
                   id: question.entryId,
                   preview: (BuildContext context) => question.preview.isEmpty
                       ? context.tr('图片附件', 'Image attachment')
-                      : skillPreview(question.preview),
+                      : skillPreview(
+                          desktopAttachmentPreview(question.preview),
+                        ),
                 ),
             ...questions,
           ];

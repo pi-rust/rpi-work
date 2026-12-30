@@ -132,6 +132,14 @@ are in-memory and owner-epoch-scoped, not durable exactly-once execution.
 See [realtime protocol](realtime.md) for discovery, authentication, reservation,
 execution and reconnect boundaries.
 
+`GET /api/v1/projects/{id}/attachment-image` accepts only `sessionId`, `sha256`
+and `name` on a fully authorized project connection. The node verifies that
+session's project, derives its private staging path, and checks the regular
+file and digest before returning a PNG or JPEG with `Cache-Control: no-store`.
+Scoped guests and the browser listener have no access. Older nodes may return
+404, in which case mobile can still show the filename or a matching public
+image from the same turn. This endpoint never accepts an absolute path.
+
 An authenticated `GET /api/v1/projects/{id}/download?path={relativePath}`
 returns the original bytes of a browsable regular project file as an opaque
 attachment. It uses the existing workspace download limit of 40 MiB and the

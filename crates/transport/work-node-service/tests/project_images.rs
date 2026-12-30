@@ -1,4 +1,7 @@
 //! Real owner + authenticated HTTP image contract; no agent process is started.
+#[path = "../../../../tests/support/legacy_fixture.rs"]
+mod legacy_fixture;
+use sha2::{Digest, Sha256};
 use std::{path::PathBuf, sync::Arc};
 use work_client::{
     ClientError, LocalWorkspace, PROJECT_IMAGE_MAX_BYTES, WorkClient, WorkspaceClient,
@@ -30,6 +33,10 @@ async fn project_images_preserve_auth_scope_and_binary_text_separation() {
         .create_project("images", Some(project_root.to_str().unwrap()), false)
         .await
         .unwrap();
+    let session =
+        legacy_fixture::seed_legacy(&root.path().join("data"), &project.id, "image-session");
+    let other =
+        legacy_fixture::seed_legacy(&root.path().join("data"), &project.id, "other-session");
     let name = "image # & space.PNG";
     let png = b"\x89PNG\r\n\x1a\n\0binary\xff";
     std::fs::write(project_root.join(name), png).unwrap();
@@ -141,6 +148,59 @@ async fn project_images_preserve_auth_scope_and_binary_text_separation() {
         .unwrap()
         .error_for_status()
         .unwrap();
+    assert_eq!(
+        local
+            .get_session(&session)
+            .await
+            .unwrap()
+            .project_id
+            .as_deref(),
+        Some(project.id.as_str())
+    );
+    let sha = format!("{:x}", Sha256::digest(png));
+    let url = format!("{base}api/v1/projects/{}/attachment-image", project.id);
+    let attachment = |session: &str, filename: &str| {
+        raw.get(&url).query(&[
+            ("sessionId", session),
+            ("name", filename),
+            ("sha256", sha.as_str()),
+        ])
+    };
+    assert_eq!(reqwest::get(&url).await.unwrap().status(), 401);
+    assert_eq!(
+        attachment(&session, "../file.png")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(attachment(&other, name).send().await.unwrap().status(), 404);
+    // An isolated child owns the staging root; never touch the user's profile.
+    if let Some(root) = std::env::var_os("WORK_TEST_ATTACHMENT_ROOT") {
+        let root = PathBuf::from(root);
+        assert_eq!(
+            work_client::session_attachments::staging_root().unwrap(),
+            root.join("tmp")
+        );
+        let scope = work_client::session_attachments::scope(&project.id, &session);
+        for storage in ["config", "tmp"] {
+            let folder = root.join(storage).join(&scope).join(&sha);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(name), png).unwrap();
+            let image = attachment(&session, name).send().await.unwrap();
+            assert_eq!(image.status(), 200);
+            assert_eq!(image.headers()["cache-control"], "no-store");
+            assert_eq!(image.headers()["content-type"], "image/png");
+            assert_eq!(image.bytes().await.unwrap().as_ref(), png);
+            assert_eq!(attachment(&other, name).send().await.unwrap().status(), 404);
+            std::fs::write(folder.join(name), b"changed").unwrap();
+            assert_eq!(
+                attachment(&session, name).send().await.unwrap().status(),
+                404
+            );
+        }
+    }
     let response = raw
         .get(format!("{base}api/v1/projects/{}/image", project.id))
         .query(&[("path", name)])
@@ -213,8 +273,29 @@ async fn project_images_preserve_auth_scope_and_binary_text_separation() {
         .error_for_status()
         .unwrap();
     assert_eq!(get(filename).send().await.unwrap().status(), 403);
+    assert_eq!(
+        attachment(&session, name).send().await.unwrap().status(),
+        403
+    );
     server.sharing_control().set_enabled(false);
     assert_eq!(get(filename).send().await.unwrap().status(), 403);
     server.drain().await.unwrap();
     local.shutdown().await;
+}
+
+#[test]
+fn scoped_attachment_storage() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .env("WORK_TEST_ATTACHMENT_ROOT", &root)
+        .env("RPI_WORK_HOME", &root)
+        .env_remove("RPI_WORK_CONFIG_DIR")
+        .args([
+            "--exact",
+            "project_images_preserve_auth_scope_and_binary_text_separation",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
 }

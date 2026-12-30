@@ -29,6 +29,7 @@ import 'runtime_usage.dart';
 import 'skill_prompt.dart';
 import 'tool_icons.dart';
 
+part 'desktop_attachments.dart';
 part 'minimal_turn.dart';
 part 'message_goal.dart';
 part 'message_reading.dart';
@@ -1057,9 +1058,14 @@ class ChatMessage {
   final bool _incompleteDraft;
   final List<_HistoryImage> _images;
 
+  late final _DesktopFiles? _desktopFiles = role == 'user' && _sessionId != null
+      ? _desktopFilesFromBody(_rawBody)
+      : null;
+  String get _caption => _desktopFiles?.caption ?? _body;
+
   late final _TextAttachments? _textAttachments =
       role == 'user' && !_incompleteDraft
-      ? _splitTextAttachments(_body, _images.length)
+      ? _splitTextAttachments(_caption, _images.length)
       : null;
 
   /// Recover the original user draft before replacing any composer content.
@@ -1097,8 +1103,11 @@ class ChatMessage {
       _failure == null &&
       (!_blocks.hasText || _body.trim().isEmpty);
 
-  (String, String, Object?) get _historyKey =>
-      (_goal?.name ?? role, text, _timestamp);
+  (String, String, Object?) get _historyKey => (
+    _goal?.name ?? role,
+    _desktopFiles == null ? text : _rawBody,
+    _timestamp,
+  );
   final String? toolName;
   final String? toolStatus;
   final String? toolArguments;
@@ -1177,7 +1186,13 @@ class ChatMessage {
   String get text => textFor();
 
   String textFor({BuildContext? context}) {
-    final body = _body;
+    final references = _desktopFiles;
+    final body = references == null
+        ? _body
+        : [
+            if (references.caption.isNotEmpty) references.caption,
+            for (final file in references.files) '[${file.name}]',
+          ].join('\n');
     if (isTool && body.trim().isEmpty) return toolError ?? '';
     if (!_hasImage) return body;
     final caption = body.trimRight();
@@ -1378,6 +1393,9 @@ class ChatMessageTile extends StatelessWidget {
     this.synthesizeReply,
     this.openProjectLink,
     this.loadProjectImage,
+    this.loadDesktopImage,
+    this.desktopImages,
+    this.attachmentScope,
     this.projectRoot,
     this.readImage,
     this.durationLabel,
@@ -1405,6 +1423,10 @@ class ChatMessageTile extends StatelessWidget {
   final SynthesizeReply? synthesizeReply;
   final bool Function(String? href)? openProjectLink;
   final Future<Uint8List> Function(String)? loadProjectImage;
+  final Future<Uint8List> Function(String digest, String name)?
+  loadDesktopImage;
+  final Map<String, Uint8List>? desktopImages;
+  final Object? attachmentScope;
   final String? projectRoot;
   final Uint8List? Function(String)? readImage;
   final String? durationLabel;
@@ -1511,26 +1533,27 @@ class ChatMessageTile extends StatelessWidget {
     final quote =
         message._complete &&
             onQuoteInComposer != null &&
-            message._body.isNotEmpty
+            message._caption.isNotEmpty
         ? WorkMenuItem<VoidCallback>(
             label: context.tr('引用到输入框', 'Quote in composer'),
             value: () => onQuoteInComposer!(
-              '> ${message._body.replaceAll(RegExp(r'\r\n?|\n'), '\n> ')}\n\n',
+              '> ${message._caption.replaceAll(RegExp(r'\r\n?|\n'), '\n> ')}\n\n',
             ),
             icon: LucideIcons300.quote,
           )
         : null;
     final primaryActions = <WorkMenuItem<VoidCallback>>[
       if (user) ...[
-        workCopyItem(
-          context,
-          message._hasImage
-              ? context.tr('复制消息文字', 'Copy message text')
-              : context.tr('复制消息', 'Copy message'),
-          message._body,
-          enabled: message._body.isNotEmpty,
-        ),
-        if (onEditInComposer != null)
+        if (message._desktopFiles == null || message._caption.isNotEmpty)
+          workCopyItem(
+            context,
+            message._hasImage
+                ? context.tr('复制消息文字', 'Copy message text')
+                : context.tr('复制消息', 'Copy message'),
+            message._caption,
+            enabled: message._caption.isNotEmpty,
+          ),
+        if (onEditInComposer != null && message._desktopFiles == null)
           WorkMenuItem(
             label: message._hasImage
                 ? context.tr(
@@ -1538,8 +1561,8 @@ class ChatMessageTile extends StatelessWidget {
                     'Editing unavailable for image attachments',
                   )
                 : context.tr('在输入框中编辑', 'Edit in composer'),
-            value: () => onEditInComposer!(message._body),
-            enabled: !message._hasImage && message._body.isNotEmpty,
+            value: () => onEditInComposer!(message._caption),
+            enabled: !message._hasImage && message._caption.isNotEmpty,
             icon: LucideIcons300.pencil,
           ),
         if (onBranchFromQuestion != null &&
@@ -1560,7 +1583,10 @@ class ChatMessageTile extends StatelessWidget {
           : context.tr('回复操作', 'Reply actions'),
       [
         ...primaryActions,
-        if (user && message._complete && onRestoreInComposer != null)
+        if (user &&
+            message._complete &&
+            onRestoreInComposer != null &&
+            message._desktopFiles == null)
           WorkMenuItem(
             label: context.tr('重新提问', 'Ask again'),
             value: () => onRestoreInComposer!(message),
@@ -1631,12 +1657,12 @@ class ChatMessageTile extends StatelessWidget {
       final images = message._incompleteDraft
           ? const <_HistoryImage>[]
           : message._images;
-      final stored = message._textAttachments;
-      final attachments = stored;
+      final desktop = message._desktopFiles;
+      final attachments = message._textAttachments;
       final hasImages = images.any((image) => image.bytes != null);
       final caption =
           attachments?.caption ??
-          (hasImages ? message._body.trimRight() : text);
+          (hasImages || desktop != null ? message._caption.trimRight() : text);
       final label = SelectableText(
         caption,
         style: reading,
@@ -1647,7 +1673,7 @@ class ChatMessageTile extends StatelessWidget {
           editor.hideToolbar,
         ),
       );
-      final content = attachments == null && !hasImages
+      final content = attachments == null && !hasImages && desktop == null
           ? label
           : Column(
               mainAxisSize: MainAxisSize.min,
@@ -1663,6 +1689,24 @@ class ChatMessageTile extends StatelessWidget {
                     if (attachments != null)
                       for (final file in attachments.files)
                         _TextAttachmentCard(file: file),
+                    if (desktop != null)
+                      for (final (index, file) in desktop.files.indexed)
+                        _DesktopAttachment(
+                          key: ValueKey((
+                            attachmentScope,
+                            message._sessionId,
+                            index,
+                            file,
+                          )),
+                          file: file,
+                          bytes: message._incompleteDraft
+                              ? null
+                              : desktopImages?[file.path],
+                          load: message._incompleteDraft
+                              ? null
+                              : loadDesktopImage,
+                          multiple: images.length + desktop.files.length > 1,
+                        ),
                     for (final (index, image)
                         in (hasImages ? images : const <_HistoryImage>[])
                             .indexed)

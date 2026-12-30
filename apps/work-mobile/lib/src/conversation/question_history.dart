@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math';
+import 'dart:typed_data';
 
 // Use the same Material theme as the conversation.
 // ignore: deprecated_member_use
@@ -39,6 +40,7 @@ Future<void> showQuestionHistory(
   required bool nativeHistory,
   required List<ChatMessage> messages,
   bool groupTools = true,
+  Future<Uint8List> Function(String, String)? loadDesktopImage,
   ({String entryId, String leafId})? initialQuestion,
   ValueChanged<QuestionLocation>? onLocate,
   VoidCallback? onReturnToLatest,
@@ -55,6 +57,7 @@ Future<void> showQuestionHistory(
         sessionId: sessionId,
         nativeHistory: nativeHistory,
         groupTools: groupTools,
+        loadDesktopImage: loadDesktopImage,
         messages: loadedMessages,
         initialQuestion: initialQuestion,
         onLocate: onLocate,
@@ -74,6 +77,7 @@ class _QuestionHistory extends StatefulWidget {
     required this.nativeHistory,
     required this.messages,
     required this.groupTools,
+    this.loadDesktopImage,
     required this.initialQuestion,
     this.onLocate,
     this.onReturnToLatest,
@@ -86,6 +90,7 @@ class _QuestionHistory extends StatefulWidget {
   final String sessionId;
   final bool nativeHistory;
   final bool groupTools;
+  final Future<Uint8List> Function(String, String)? loadDesktopImage;
   final List<ChatMessage> messages;
   final ({String entryId, String leafId})? initialQuestion;
   final ValueChanged<QuestionLocation>? onLocate;
@@ -583,7 +588,7 @@ class _QuestionHistoryState extends State<_QuestionHistory>
                     .runes
                     .take(140),
               )
-            : skillPreview(question!.preview);
+            : skillPreview(desktopAttachmentPreview(question!.preview));
         final hasImages = question?.hasImages ?? false;
         final trimmed = preview.trim();
         final text = trimmed.isEmpty
@@ -650,6 +655,7 @@ class _QuestionHistoryState extends State<_QuestionHistory>
         !minimal && widget.groupTools && preferences.mergeCommandsAndReasoning;
     final items = <({Key key, WidgetBuilder builder})>[];
     final selected = _anchorIndex == null ? null : _rows[_anchorIndex!];
+    final desktopImages = desktopAttachmentImages(_rows);
     var questionIndex = 0;
     void addItem(Key key, WidgetBuilder builder) =>
         items.add((key: key, builder: builder));
@@ -667,6 +673,9 @@ class _QuestionHistoryState extends State<_QuestionHistory>
         final tile = ChatMessageTile(
           message: message,
           hideThinking: minimal && !open,
+          desktopImages: desktopImages[message],
+          loadDesktopImage: widget.loadDesktopImage,
+          attachmentScope: widget.node,
           collapseActivity: minimal,
           progressReply:
               minimal && parent != null && message.role == 'assistant',

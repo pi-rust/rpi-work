@@ -57,7 +57,7 @@ The title shows the project and session, prefixed by the node for remote or mult
 - Use the session menu to rename, pin, archive or restore. Archives sync across devices. Recover hidden projects and archives at the bottom of the sidebar. Hiding affects only this device. Removing a project from the node hides it everywhere but keeps files and history. Add the same directory to regain access.
 - Open **Context** below the composer for the current node and model. Open Settings via the gear or **⌘,** / **Ctrl+,**.
 - Choose **New Scratch Folder** from **New Conversation** or **Help** on the local node. Each choice creates a dated subfolder with a short ID under **Settings → General → Scratch Conversation Directory** and a separate **Scratch Project** in the sidebar. Messages and forks keep that folder. Other devices use the project path recorded by the node. Turn off **Separate folder for each scratch conversation** to share the root folder again. Existing conversations keep their original folders. You can also select another folder or the current project.
-- Click **⋯** beside the conversation title to see the working folder. On the local node, choose **Reveal in File Manager**. Deleting a conversation keeps the folder and its files. Check for other conversations and forks before cleaning it up. Drafts and attachment copies still use project and session storage in the application data folder.
+- Click **⋯** beside the conversation title to see the working folder. On the local node, choose **Reveal in File Manager**. Deleting a conversation keeps the folder and its files. Check for other conversations and forks before cleaning it up. Drafts and their unsent attachments use project and session storage in the application data folder.
 
 ### Keyboard navigation and session details
 
@@ -76,7 +76,7 @@ Desktop restores drafts by node, project and session, including attachment copie
 | During a run | What happens |
 | --- | --- |
 | Enter | Eligible text appears as **Node · Queued**. Attachments, pending settings or earlier local items lead to **Local · Waiting**, up to 8 local follow-ups per session. Failed saves leave the draft intact. |
-| Up arrow on a queued message | Sends text and text file contents to the current task. For local sessions, the desktop saves image and binary copies in the WorkrPi data directory under `attachments/`, grouped by project and conversation and sends absolute paths for the agent to read. Remote images wait for the next turn. Slash commands, pending approvals and settings can block immediate delivery. After acknowledgment the message appears as **Sent · Awaiting processing**. Running tools may finish first. |
+| Up arrow on a queued message | Sends text and text file contents to the current task. For local sessions, the desktop stages image and binary copies by project and conversation under `~/.rpi/workrpi/tmp/attachments/` or `tmp/attachments/` inside `RPI_WORK_HOME`. The agent receives absolute paths. Previous copies stay in their original locations. Remote images wait for the next turn. Slash commands, pending approvals and settings can block immediate delivery. After acknowledgment the message appears as **Sent · Awaiting processing**. Running tools may finish first. |
 | Play, pencil or × | Prioritize next turn, restore to draft or remove. |
 | **Stop Run (Esc)** | Press the square or Esc. Returned messages go to the original session draft. |
 | Switch sessions or restart | Local items wait for the original session even after switching. Disconnecting or exiting stops delivery. After restart, **Local · Review** items are paused. Check history, queue and model before acting on each one. |
@@ -186,6 +186,7 @@ Fresh installs use `~/.rpi/workrpi/` under the user home (`%USERPROFILE%` on Win
 | `config/` | Settings, connections, drafts, reading position and plugins |
 | `data/node/` | Project and session registry, resource copies and sharing |
 | `runtime/` | Managed host versions and selection |
+| `tmp/attachments/` | Copies of screenshots and binary files sent by path in local conversations |
 | `cache/updates/` | Downloads and updater files |
 
 Upgrades retain existing config, data and runtime directories under `~/Library/Application Support/rpi-work/`, `%LOCALAPPDATA%\rpi-work` or the XDG config and data roots (`~/.config`, `~/.local/share`). Set absolute `RPI_WORK_HOME` consistently before starting desktop, CLI and node. `RPI_WORK_CONFIG_DIR` and `RPI_WORK_DATA_DIR` take precedence. Existing data, attachments referenced by older messages, rpi data and browser caches stay in place.

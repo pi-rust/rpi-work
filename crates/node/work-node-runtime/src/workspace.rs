@@ -57,6 +57,7 @@ mod resources;
 mod rpidive;
 mod rpidive_mcp;
 mod saved_sessions;
+pub mod session_attachments;
 mod session_selection;
 mod session_tools;
 mod slash;

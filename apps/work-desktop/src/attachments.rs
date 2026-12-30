@@ -23,6 +23,7 @@ use image::{
 use rpi_extcore::prompt::{self, PromptBlock, PromptContent};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use work_client::session_attachments::{self, ATTACHMENTS, MAX_PROJECT_FILE};
 
 use super::{
     DraftKey, Shell,
@@ -32,10 +33,9 @@ use super::{
 use crate::icons::icon;
 
 const LEGACY_ATTACHMENTS: &str = "rpi-attachments";
-const ATTACHMENTS: &str = "attachments";
 
 pub(super) fn attachment_work_dir() -> Option<PathBuf> {
-    work_client::native_config_directory().filter(|path| path.is_absolute())
+    session_attachments::staging_root()
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -46,16 +46,11 @@ pub(crate) struct AttachmentDirectory {
 
 impl AttachmentDirectory {
     pub(super) fn for_session(work: PathBuf, project: &str, session: &str) -> Self {
-        // IDs may contain separators or names that are reserved on Windows.
-        let component = |id: &str| format!("{:x}", Sha256::digest(id.as_bytes()));
-        let scope = Path::new(ATTACHMENTS)
-            .join(component(project))
-            .join(component(session));
+        let scope = session_attachments::scope(project, session);
         Self { work, scope }
     }
 }
 
-const MAX_PROJECT_FILE: usize = 24 * 1024 * 1024;
 pub(crate) const MAX_PROJECT_TOTAL: usize = 48 * 1024 * 1024;
 const PROMPT_IMAGE_SIDE: u32 = 2000;
 const MAX_SOURCE_PIXELS: u64 = 32 * 1024 * 1024;

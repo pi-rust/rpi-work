@@ -44,6 +44,10 @@ pub fn native_config_directory() -> Option<std::path::PathBuf> {
     directory(Directory::Config)
 }
 
+/// Local attachment staging shared with the node serving this desktop.
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+pub use work_node_runtime::workspace::session_attachments;
+
 mod components;
 mod desktop_workspace;
 mod extensions;

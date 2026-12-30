@@ -14,6 +14,8 @@ import 'package:work_mobile/src/work_language.dart';
 
 import 'support/node_tls.dart';
 
+const _screenshot =
+    'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR4nGMwXvUOjhiQOQC0ug5ZNh9CuQAAAABJRU5ErkJggg==';
 const _largeFile = 'docs/理赔原型.pdf';
 const _pdf = [37, 80, 68, 70, 45, 0, 255];
 
@@ -28,6 +30,7 @@ const _article =
     '[打开说明的第二行](./notes.md#L2)\n';
 
 Future<WorkNode> _browserNode({
+  List<Uri>? screenshots,
   List<String>? images,
   List<String?>? folderPages,
   List<String>? downloads,
@@ -68,14 +71,18 @@ Future<WorkNode> _browserNode({
       await response.close();
       return;
     }
+    if (screenshots != null &&
+        uri.path == '/api/v1/projects/one/attachment-image') {
+      screenshots.add(uri);
+      response.headers.contentType = ContentType('image', 'png');
+      response.add(base64Decode(_screenshot));
+      await response.close();
+      return;
+    }
     if (images != null && uri.path == '/api/v1/projects/one/image') {
       images.add(path!);
       response.headers.contentType = ContentType('image', 'png');
-      response.add(
-        base64Decode(
-          'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR4nGMwXvUOjhiQOQC0ug5ZNh9CuQAAAABJRU5ErkJggg==',
-        ),
-      );
+      response.add(base64Decode(_screenshot));
       await response.close();
       return;
     }
@@ -173,6 +180,27 @@ Future<WorkNode> _browserNode({
 }
 
 void main() {
+  test('session images request only the content ID and reject a substituted response', () async {
+    final requests = <Uri>[];
+    final node = await _browserNode(screenshots: requests);
+    final png = base64Decode(_screenshot);
+    final hash = sha256.convert(png).toString();
+    Future<Uint8List> load(String id, String name) =>
+        node.sessionAttachmentImage('one', 'session', id, name);
+    expect(await load(hash, '截图.png'), png);
+    expect(requests.single.queryParameters, {
+      'sessionId': 'session',
+      'name': '截图.png',
+      'sha256': hash,
+    });
+    for (final name in ['../截图.png', r'..\截图.png', '/tmp/picture.png']) {
+      await expectLater(load(hash, name), throwsA(isA<NodeException>()));
+    }
+    expect(requests, hasLength(1));
+    await expectLater(load('0' * 64, '截图.png'), throwsA(isA<NodeException>()));
+    expect(requests, hasLength(2));
+  });
+
   for (final status in [HttpStatus.ok, HttpStatus.notFound]) {
     testWidgets('oversized PDF uses the project download route ($status)', (
       t,

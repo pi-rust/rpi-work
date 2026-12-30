@@ -86,6 +86,7 @@ Future<({String text, List<DraftAttachment> attachments})> _restoreDraft(
     'The original attachments could not be recovered.',
   );
   if (message.role != 'user' ||
+      message._desktopFiles != null ||
       message._incompleteDraft ||
       message._hasImage && message._images.isEmpty ||
       message._images.length > 4) {

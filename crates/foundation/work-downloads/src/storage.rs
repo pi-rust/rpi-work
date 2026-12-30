@@ -23,6 +23,8 @@ pub enum Directory {
     Node,
     Runtime,
     Updates,
+    /// Per-user staging; never write new files to legacy config directories.
+    Temporary,
 }
 
 /// Resolves a desktop directory without moving files. Existing installations keep their data paths.
@@ -61,6 +63,7 @@ fn resolve(
         Directory::Node => "data/node",
         Directory::Runtime => "runtime",
         Directory::Updates => "cache/updates",
+        Directory::Temporary => "tmp",
     };
     if let Some(root) = path("RPI_WORK_HOME") {
         return root.is_absolute().then(|| root.join(suffix));
@@ -73,6 +76,9 @@ fn resolve(
     let unified = home
         .as_ref()
         .map(|home| home.join(".rpi/workrpi").join(suffix));
+    if kind == Directory::Temporary {
+        return unified.filter(|path| path.is_absolute());
+    }
     let legacy_base = match platform {
         Platform::Windows => path("LOCALAPPDATA")
             .or_else(|| (kind == Directory::Node).then(|| home.clone()).flatten()),
@@ -101,6 +107,7 @@ fn resolve(
             Directory::Node => root.join("node"),
             Directory::Runtime => root.join("runtime"),
             Directory::Updates => root.join("updates"),
+            Directory::Temporary => unreachable!(),
         }
     });
     if kind != Directory::Updates
@@ -140,6 +147,7 @@ mod tests {
                 (Directory::Node, "data/node", data, "node"),
                 (Directory::Runtime, "runtime", data, "runtime"),
                 (Directory::Updates, "cache/updates", "", "updates"),
+                (Directory::Temporary, "tmp", "", "tmp"),
             ] {
                 let expected = home.join(".rpi/workrpi").join(unified);
                 assert_eq!(
@@ -149,11 +157,13 @@ mod tests {
                 let legacy = home.join(legacy_base).join("rpi-work").join(legacy_suffix);
                 assert_eq!(
                     resolve(kind, platform, env, |_| true),
-                    Some(if kind == Directory::Updates {
-                        expected
-                    } else {
-                        legacy
-                    })
+                    Some(
+                        if matches!(kind, Directory::Updates | Directory::Temporary) {
+                            expected
+                        } else {
+                            legacy
+                        }
+                    )
                 );
             }
         }
@@ -173,6 +183,7 @@ mod tests {
             (Directory::Node, "node-override"),
             (Directory::Runtime, "runtime"),
             (Directory::Updates, "cache/updates"),
+            (Directory::Temporary, "tmp"),
         ] {
             assert_eq!(
                 resolve(kind, PLATFORM, env, |_| panic!("explicit path should win")),

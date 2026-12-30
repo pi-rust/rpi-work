@@ -1069,7 +1069,17 @@ fn staged_preview(
 }
 
 fn staged_path(project: &Path, path: &str) -> std::io::Result<PathBuf> {
-    resolve_staged_path(project, attachment_work_dir().as_deref(), Path::new(path))
+    let path = Path::new(path);
+    // Old absolute references remain rooted in the selected config profile.
+    let work = attachment_work_dir();
+    if path.is_relative() || work.as_ref().is_some_and(|root| path.starts_with(root)) {
+        return resolve_staged_path(project, work.as_deref(), path);
+    }
+    resolve_staged_path(
+        project,
+        work_client::native_config_directory().as_deref(),
+        path,
+    )
 }
 
 pub(super) fn resolve_staged_path(

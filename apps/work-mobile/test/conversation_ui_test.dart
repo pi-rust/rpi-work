@@ -20,6 +20,7 @@ import 'package:work_mobile/src/work_preferences.dart';
 import 'package:work_mobile/src/conversation/agent_model_picker.dart';
 import 'package:work_mobile/src/conversation/attachment_tile.dart';
 import 'package:work_mobile/src/conversation/conversation.dart';
+import 'package:work_mobile/src/conversation/message_images.dart';
 import 'package:work_mobile/src/conversation/transcript.dart';
 import 'package:work_mobile/src/conversation/draft_attachment.dart';
 import 'package:work_mobile/src/conversation/draft_store.dart';
@@ -2665,6 +2666,65 @@ void main() {
     expect(t.getCenter(title).dy, closeTo(t.getCenter(find.text('5 s')).dy, 1));
     expect(find.textContaining('工具过程 ·'), findsNothing);
   });
+
+  testWidgets(
+    'a desktop steer screenshot appears in the user bubble when its public read finishes',
+    (t) async {
+      _display(t, const Size(390, 844), scale: 1);
+      final path =
+          '/home/demo/.rpi/workrpi/tmp/attachments/${'a' * 64}/${'b' * 64}/${'c' * 64}/截图.png';
+      final node = _Node()
+        ..frame = _snapshot(
+          status: 'running',
+          messages: [
+            {
+              'role': 'user',
+              'entryId': 'user-id',
+              'content': '项目附件 · 截图.png\n路径：$path',
+            },
+          ],
+        );
+      await _open(t, node);
+      await t.pumpAndSettle();
+      final bubble = find.byWidgetPredicate(
+        (widget) => widget is ChatMessageTile && widget.message.role == 'user',
+      );
+      final image = find.descendant(
+        of: bubble,
+        matching: find.byType(MessageImage),
+      );
+      expect(image, findsNothing);
+      expect(find.text('截图.png'), findsOneWidget);
+      expect(
+        find.textContaining('attachments/', findRichText: true),
+        findsNothing,
+      );
+      node.emit('tool_execution_start', 8, {
+        'toolName': 'read',
+        'toolCallId': 'shot',
+        'args': {'path': path},
+      });
+      node.emit('tool_execution_end', 9, {
+        'toolCallId': 'shot',
+        'isError': false,
+        'result': {
+          'content': [
+            {
+              'type': 'image',
+              'mimeType': 'image/png',
+              'data': 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR4nGMwXvUOjhiQOQC0ug5ZNh9CuQAAAABJRU5ErkJggg==',
+            },
+          ],
+        },
+      });
+      await t.pumpAndSettle();
+      expect(image.hitTestable(), findsOneWidget);
+      await t.tap(image);
+      await t.pumpAndSettle();
+      expect(find.byTooltip('下载图片'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
 
   testWidgets('tool progress updates collapsed and open rows in place', (
     t,

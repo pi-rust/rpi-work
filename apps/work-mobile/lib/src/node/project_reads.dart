@@ -168,6 +168,46 @@ extension ProjectReads on WorkNode {
     },
   );
 
+  /// Retrieve only the named content-addressed copy for the selected session.
+  /// Absolute paths from conversation text never reach the filesystem API.
+  Future<Uint8List> sessionAttachmentImage(
+    String projectId,
+    String sessionId,
+    String digest,
+    String name,
+  ) async {
+    if (!_validRealtimeId(sessionId) ||
+        !_secretPattern.hasMatch(digest) ||
+        name.isEmpty ||
+        name.contains(RegExp(r'[\\/:<>"|?*]')) ||
+        _controlPattern.hasMatch(name) ||
+        name.startsWith('.') ||
+        utf8.encode(name).length > 240) {
+      throw const NodeException(_invalidResponse);
+    }
+    final generation = _generation;
+    final transport = _transport;
+    final revision = recovery.revision;
+    final bytes = await _projectGet(
+      projectId,
+      ['attachment-image'],
+      query: {'sessionId': sessionId, 'sha256': digest, 'name': name},
+      accept: 'image/png, image/jpeg',
+      mediaTypes: const {'image/png', 'image/jpeg'},
+      limit: _projectImageLimit,
+      decode: (bytes, mime) {
+        if (RasterImageFormat.detect(bytes)?.mime != mime ||
+            sha256.convert(bytes).toString() != digest) {
+          throw const NodeException(_invalidResponse);
+        }
+        return bytes;
+      },
+    );
+    _requireTransport(transport, revision: revision);
+    if (generation != _generation || needsAuthorization) throw _httpError(401);
+    return bytes;
+  }
+
   Future<Uint8List> projectImage(String projectId, String path) => _projectGet(
     projectId,
     ['image'],
