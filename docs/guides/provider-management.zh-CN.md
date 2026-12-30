@@ -19,12 +19,12 @@
 
 ### WorkBuddy 中国区订阅
 
-WorkBuddy 通过腾讯官方 Agent SDK 完成账号授权、模型发现和请求。看到「授权登录」只说明节点扩展注册了入口。请在实际运行 `rpi` 的节点上核对以下条件。
+先确认实际运行 `rpi` 的节点加载了哪个版本的 `rpi-provider`。WorkrPi 和供应商扩展独立更新。看到登录入口只说明扩展已注册该授权方式。
 
-1. 节点加载支持 WorkBuddy 的 `rpi-provider`。仅有旧版 `rpi-providers 0.1.10` 时需要更新扩展。
-2. 节点进程能从 `PATH` 找到 Node.js 22。图形应用和终端的搜索路径可能不同。
-3. 在该节点的 Agent 目录下安装扩展要求的 SDK。例如 `rpi-provider 0.1.20` 使用 `@tencent-ai/agent-sdk@0.3.322`，安装位置为 `${RPI_CODING_AGENT_DIR:-$HOME/.rpi/agent}/workbuddy`。版本和安装命令见[扩展说明](https://github.com/pi-rust/rpi-extension/blob/rpi-provider-v0.1.20/packages/rpi-provider/README.zh-CN.md)。其他供应商无需安装此 SDK。
-4. 在「模型」页刷新并选择 WorkBuddy，核对授权域名，在浏览器完成登录后点「已完成授权，检查登录」。SDK 管理登录凭据，工作台只核对节点保存的账号绑定状态。
+- **原生接入版**（[上游 PR #682](https://github.com/pi-rust/rpi-extension/pull/682)）直接通过 HTTPS 连接腾讯，无需 Node.js、npm 或腾讯 SDK。旧版的账号绑定标识无法直接用于授权，切换到原生版后需重新登录一次。原生版仅支持中国区公共服务，未安装该版本时仍按节点当前扩展的要求操作。
+- **SDK 桥接版**（例如 `rpi-provider 0.1.20`）需要节点进程能从 `PATH` 找到 Node.js 22，且 Agent 目录的 `workbuddy` 子目录中已有对应 SDK。版本和安装命令见[旧版扩展说明](https://github.com/pi-rust/rpi-extension/blob/rpi-provider-v0.1.20/packages/rpi-provider/README.zh-CN.md)。旧版 `rpi-providers 0.1.10` 不提供 WorkBuddy 注册。
+
+在「模型」页刷新，选择 WorkBuddy，核对授权域名，在浏览器完成登录后点「已完成授权，检查登录」。授权仍在等待时可再次检查。切换账号后请重新加载已有会话的模型列表。
 
 ### 普通模式
 

@@ -33,12 +33,12 @@ On the same connection the picker keeps its last list visible during refresh. Sw
 
 ### WorkBuddy China subscription
 
-The provider uses Tencent’s official Agent SDK for account sign-in, model discovery and requests. A sign-in option only confirms that the extension registered it. Check the machine running `rpi`.
+Check the `rpi-provider` version loaded on the node running `rpi`. WorkrPi and the extension update independently. An entry in the picker confirms registration only.
 
-1. Load a version of `rpi-provider` that supports WorkBuddy. The old `rpi-providers 0.1.10` lacks this registration.
-2. Ensure Node.js 22 is on the node process’s `PATH`. GUI and terminal environments can differ.
-3. Install the SDK version required by the extension under `${RPI_CODING_AGENT_DIR:-$HOME/.rpi/agent}/workbuddy`. For example, `rpi-provider 0.1.20` uses `@tencent-ai/agent-sdk@0.3.322`. See the [extension instructions](https://github.com/pi-rust/rpi-extension/blob/rpi-provider-v0.1.20/packages/rpi-provider/README.md). Other providers do not need this SDK.
-4. Refresh Models, select WorkBuddy, verify the domain, approve in the browser and click **Check Sign-In**. The SDK manages credentials. WorkrPi checks the saved account binding on the node.
+- **Native integration** ([upstream PR #682](https://github.com/pi-rust/rpi-extension/pull/682)) connects to Tencent over HTTPS without Node.js, npm or the Agent SDK. Sign in once after upgrading because a legacy SDK account identifier cannot authorize a direct request. This integration targets the public mainland service. Follow the requirements of the installed extension until the native build is available on your node.
+- **SDK bridge** (for example `rpi-provider 0.1.20`) requires Node.js 22 on the node process’s `PATH` and a compatible SDK under the agent directory’s `workbuddy` subdirectory. See the [legacy instructions](https://github.com/pi-rust/rpi-extension/blob/rpi-provider-v0.1.20/packages/rpi-provider/README.md). The old `rpi-providers 0.1.10` lacks this registration.
+
+Refresh Models, select WorkBuddy, verify the domain, approve in the browser and click **Check Sign-In**. Check again if approval is still pending. After switching accounts reload the model list in existing sessions.
 
 ### Custom providers
 
