@@ -446,7 +446,17 @@ impl Shell {
                     )
                     .child(
                         Checkbox::new(id)
-                            .label(self.tr("永久", "Permanent"))
+                            .small()
+                            .items_center()
+                            .child(self.text(
+                                self.tr("永久", "Permanent"),
+                                13.,
+                                if busy {
+                                    self.palette.muted
+                                } else {
+                                    self.palette.text
+                                },
+                            ))
                             .checked(field.permanent)
                             .disabled(busy)
                             .on_click(cx.listener(move |shell, checked, _, cx| {
@@ -633,6 +643,7 @@ impl Shell {
                                             inv.editor = Editor {
                                                 scope: scope.clone(),
                                                 device: Some((id.clone(), revision)),
+                                                ..Editor::default()
                                             };
                                             cx.notify();
                                         }
@@ -715,7 +726,14 @@ mod tests {
             crate::updates::Updates::initialize(vec![], cx);
         });
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let view = cx.new(|cx| Shell::new(Snapshot::fixture(), None, window.appearance(), cx));
+            let mut snapshot = Snapshot::fixture();
+            for index in 0..8 {
+                let mut project = snapshot.projects[0].clone();
+                project.id = format!("project-{index}");
+                project.name = "Long project name ".repeat(8);
+                snapshot.projects.push(project);
+            }
+            let view = cx.new(|cx| Shell::new(snapshot, None, window.appearance(), cx));
             Workbench::root(view, window, cx)
         });
         let view = cx.update(|window, cx| {
@@ -752,6 +770,18 @@ mod tests {
             assert!(!editor.valid(&shell.snapshot));
         });
         let first = cx.debug_bounds("share-entry-0").unwrap();
+        let last_visible = cx.debug_bounds("share-entry-4").unwrap();
+        let access = cx.debug_bounds("share-permission-0").unwrap();
+        assert!(first.size.height >= px(28.));
+        assert_eq!(first.size, last_visible.size);
+        let picker = cx.debug_bounds("share-choices").unwrap();
+        assert_eq!(picker.top(), first.top());
+        assert_eq!(picker.bottom(), last_visible.bottom());
+        assert!(picker.bottom() < access.top());
+        assert_eq!(
+            cx.debug_bounds("share-target-0").unwrap().size,
+            cx.debug_bounds("share-target-2").unwrap().size
+        );
         cx.simulate_click(
             gpui::point(first.left() + px(8.), first.center().y),
             Default::default(),
@@ -766,6 +796,32 @@ mod tests {
                 InvitationTarget::Projects([shell.snapshot.projects[0].id.clone()].into())
             );
         });
+        assert_eq!(cx.debug_bounds("share-permission-0").unwrap(), access);
+        cx.simulate_click(
+            gpui::point(first.right() - px(20.), first.center().y),
+            Default::default(),
+        );
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let shell = view.read(cx);
+            let editor = &shell.node_share.invitations.as_ref().unwrap().editor;
+            assert!(!editor.valid(&shell.snapshot));
+        });
+        cx.simulate_mouse_move(picker.center(), None, Default::default());
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: picker.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), -picker.size.height)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("share-entry-9").unwrap(), last_visible);
+        let sessions = cx.debug_bounds("share-target-2").unwrap();
+        cx.simulate_click(sessions.center(), Default::default());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("share-entry-0").unwrap().top(),
+            cx.debug_bounds("share-choices").unwrap().top()
+        );
     }
 
     #[test]
