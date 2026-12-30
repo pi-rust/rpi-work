@@ -1115,6 +1115,7 @@ impl Shell {
 
     pub(super) fn browser_surface_available(&self) -> bool {
         self.project_keyboard_enabled()
+            && !self.attachment_panel.image_viewer_open()
             && self.browser.tab_menu.is_none()
             && self.browser.profile_form.is_none()
             && self.browser.manager.is_none()

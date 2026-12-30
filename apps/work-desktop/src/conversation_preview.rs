@@ -576,10 +576,30 @@ mod tests {
             view
         });
         cx.run_until_parked();
+        let inspector = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let shell = view.read(cx);
+                (shell.desktop_inspector_open(), shell.layout.overlay)
+            })
+        };
+        let before = inspector(cx);
+        assert!(before.0 || before.1 == Some(crate::shell::Overlay::Inspector));
         let image = cx.debug_bounds("attachment-image").unwrap();
         cx.simulate_click(image.center(), Default::default());
         cx.run_until_parked();
-        assert!(cx.update(|_, cx| view.read(cx).files.tab == Tab::Attachment));
+        cx.update(|_, cx| {
+            let shell = view.read(cx);
+            assert!(shell.attachment_panel.image_viewer_open());
+            assert_eq!(shell.files.tab, Tab::ConversationPreview);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let shell = view.read(cx);
+            assert!(!shell.attachment_panel.image_viewer_open());
+            assert_eq!(shell.files.tab, Tab::ConversationPreview);
+        });
+        assert!(inspector(cx) == before);
     }
 
     #[test]

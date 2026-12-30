@@ -1747,7 +1747,7 @@ impl RenderOnce for DocumentImage {
             button,
             keyboard,
             open: move |shell: &mut Shell, window, cx| {
-                shell.open_image_viewer(Arc::clone(&entries), 0, image.clone(), false, window, cx);
+                shell.open_image_viewer(Arc::clone(&entries), 0, image.clone(), window, cx);
             },
         }
         .into_any_element()

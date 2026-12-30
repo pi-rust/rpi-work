@@ -329,7 +329,7 @@ impl Shell {
                 let entries = Arc::from([ImageEntry::new(label.clone(), move || {
                     original_raster(&bytes)
                 })]);
-                shell.open_image_viewer(entries, 0, raster.clone(), false, window, cx);
+                shell.open_image_viewer(entries, 0, raster.clone(), window, cx);
             },
         }
         .into_any_element()

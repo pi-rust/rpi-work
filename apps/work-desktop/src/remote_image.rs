@@ -237,12 +237,7 @@ impl Picture {
             button,
             keyboard,
             open: move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
-                shell.show_attachment(
-                    title.clone(),
-                    OpenAttachment::Preview(PreviewContent::Image(image.clone())),
-                    window,
-                    cx,
-                );
+                shell.show_image_attachment(title.clone(), image.clone(), None, window, cx);
             },
         }
     }
@@ -535,7 +530,6 @@ mod tests {
         use crate::{
             Workbench,
             data::{Node, Snapshot},
-            shell::project_files::Tab,
         };
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -629,12 +623,14 @@ mod tests {
                 "{paths:?}"
             );
         }
+        let tab = cx.update(|window, cx| owner(window, cx).unwrap().read(cx).files.tab);
         let file = cx.debug_bounds("image-file-preview").unwrap();
         cx.simulate_click(file.center(), Default::default());
         cx.run_until_parked();
         cx.update(|window, cx| {
             owner(window, cx).unwrap().update(cx, |shell, _| {
-                assert_eq!(shell.files.tab, Tab::Attachment);
+                assert!(shell.attachment_panel.image_viewer_open());
+                assert_eq!(shell.files.tab, tab);
                 let current = ProjectSource::current(shell, "p.png", true).unwrap();
                 shell.navigation_revision += 1;
                 assert_ne!(ProjectSource::current(shell, "p.png", true), Some(current));
@@ -646,11 +642,12 @@ mod tests {
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
-    fn clicking_the_image_filename_opens_the_inspector(cx: &mut gpui::TestAppContext) {
+    fn clicking_the_image_filename_opens_the_viewer_without_changing_tabs(
+        cx: &mut gpui::TestAppContext,
+    ) {
         use crate::{
             Workbench,
             data::{Node, Snapshot},
-            shell::project_files::Tab,
         };
         use serde_json::json;
 
@@ -692,14 +689,15 @@ mod tests {
         });
         cx.simulate_resize(gpui::size(px(1440.), px(900.)));
         cx.run_until_parked();
+        let tab = cx.update(|window, cx| owner(window, cx).unwrap().read(cx).files.tab);
         let filename = cx.debug_bounds("image-file-preview").unwrap();
         cx.simulate_click(filename.center(), Default::default());
         cx.run_until_parked();
         cx.update(|window, cx| {
-            assert_eq!(
-                owner(window, cx).unwrap().read(cx).files.tab,
-                Tab::Attachment
-            );
+            let view = owner(window, cx).unwrap();
+            let shell = view.read(cx);
+            assert!(shell.attachment_panel.image_viewer_open());
+            assert_eq!(shell.files.tab, tab);
         });
     }
 

@@ -58,6 +58,10 @@ impl Item {
 }
 
 impl Panel {
+    pub(in crate::shell) fn image_viewer_open(&self) -> bool {
+        self.viewer.is_some()
+    }
+
     fn begin(&mut self, label: String, content: OpenAttachment) -> u64 {
         self.revision += 1;
         let mut item = Item {
@@ -224,19 +228,6 @@ impl Shell {
         }
     }
 
-    pub(super) fn show_attachment(
-        &mut self,
-        label: String,
-        content: OpenAttachment,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> u64 {
-        if let OpenAttachment::Preview(PreviewContent::Image(image)) = content {
-            return self.show_image_attachment(label, image, None, window, cx);
-        }
-        self.show_attachment_in_inspector(label, content, window, cx)
-    }
-
     pub(super) fn show_image_attachment(
         &mut self,
         label: String,
@@ -244,20 +235,15 @@ impl Shell {
         gallery: Option<(Arc<[ImageEntry]>, usize)>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> u64 {
+    ) {
+        // The overlay owns its raster. Opening a dock behind it would resize
+        // and rewrap the transcript twice, invalidating the reading position.
         let (entries, index) =
-            gallery.unwrap_or_else(|| (Arc::from([ImageEntry::rendered(label.clone())]), 0));
-        let revision = self.show_attachment_in_inspector(
-            label,
-            OpenAttachment::Preview(PreviewContent::Image(image.clone())),
-            window,
-            cx,
-        );
-        self.open_image_viewer(entries, index, image, true, window, cx);
-        revision
+            gallery.unwrap_or_else(|| (Arc::from([ImageEntry::rendered(label)]), 0));
+        self.open_image_viewer(entries, index, image, window, cx);
     }
 
-    fn show_attachment_in_inspector(
+    pub(super) fn show_attachment(
         &mut self,
         label: String,
         content: OpenAttachment,
@@ -539,7 +525,7 @@ impl Shell {
                     keyboard,
                     open: move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
                         let entries = Arc::from([ImageEntry::rendered(label.clone())]);
-                        shell.open_image_viewer(entries, 0, image.clone(), false, window, cx);
+                        shell.open_image_viewer(entries, 0, image.clone(), window, cx);
                     },
                 }
                 .into_any_element()

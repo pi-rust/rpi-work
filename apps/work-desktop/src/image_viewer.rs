@@ -44,7 +44,6 @@ pub(super) struct Viewer {
     drag: Option<Point<Pixels>>,
     focus: FocusHandle,
     return_focus: Option<WeakFocusHandle>,
-    pub(super) close_attachment: bool,
 }
 
 #[derive(Default)]
@@ -126,7 +125,6 @@ impl Shell {
         entries: Arc<[ImageEntry]>,
         index: usize,
         image: Arc<RenderImage>,
-        close_attachment: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -142,7 +140,6 @@ impl Shell {
             drag: None,
             focus: focus.clone(),
             return_focus,
-            close_attachment,
         });
         focus.focus(window);
         self.load_viewer_image(cx);
@@ -209,9 +206,7 @@ impl Shell {
         let Some(viewer) = self.attachment_panel.viewer.take() else {
             return;
         };
-        if viewer.close_attachment {
-            self.close_attachment_preview(window, cx);
-        } else if let Some(focus) = viewer.return_focus.and_then(|focus| focus.upgrade()) {
+        if let Some(focus) = viewer.return_focus.and_then(|focus| focus.upgrade()) {
             focus.focus(window);
         }
         cx.notify();
@@ -334,6 +329,10 @@ impl Shell {
                 label,
             )
         };
+        let close = self
+            .icon_button("image-viewer-close", "x", 26.)
+            .debug_selector(|| "image-viewer-close".into())
+            .on_click(cx.listener(|shell, _, window, cx| shell.close_image_viewer(window, cx)));
         let toolbar = div()
             .h(px(TOOLBAR))
             .flex_none()
@@ -385,12 +384,7 @@ impl Shell {
                     ),
                 )
             })
-            .child(self.navigation_tooltip(
-                self.icon_button("image-viewer-close", "x", 26.).on_click(
-                    cx.listener(|shell, _, window, cx| shell.close_image_viewer(window, cx)),
-                ),
-                self.tr("关闭图片预览", "Close Image Preview"),
-            ));
+            .child(self.navigation_tooltip(close, self.tr("关闭图片预览", "Close Image Preview")));
         Some(
             div()
                 .id("image-viewer")
@@ -470,6 +464,116 @@ mod tests {
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
+    fn message_image_viewer_preserves_reading_position(cx: &mut gpui::TestAppContext) {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use serde_json::json;
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(160, 100)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let mut snapshot = crate::data::Snapshot::fixture().column_catalog();
+        let mut history: Vec<_> = (0..32).map(|i| json!({
+            "role": if i % 2 == 0 { "user" } else { "assistant" },
+            "entryId": format!("item-{i}"), "content": "A long line of text that wraps when the inspector opens. ".repeat(10)
+        })).collect();
+        history.push(json!({"role":"user","entryId":"image","content":[
+            {"type":"image","mimeType":"image/png","data":STANDARD.encode(png.into_inner())}
+        ]}));
+        history
+            .push(json!({"role":"assistant","entryId":"end","content":"Last message\n".repeat(9)}));
+        snapshot.history = Arc::new(history);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut shell = Shell::new(snapshot, None, window.appearance(), cx);
+                shell.layout.overview_open = false;
+                shell
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(size(px(1440.), px(960.)));
+        cx.run_until_parked();
+        let shell = cx.update(|window, cx| {
+            crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active()
+        });
+        let scroll = cx.update(|_, cx| shell.read(cx).transcript.scroll.clone());
+        assert!(scroll.max_offset().height > scroll.bounds().size.height);
+        for (distance, close) in [
+            (px(0.), "escape"),
+            (px(180.), "backdrop"),
+            (px(180.), "button"),
+        ] {
+            cx.update(|_, cx| {
+                shell.update(cx, |shell, cx| {
+                    shell
+                        .transcript
+                        .reading
+                        .scroll_to(&scroll, distance - scroll.max_offset().height);
+                    shell.repaint_transcript(cx);
+                })
+            });
+            cx.run_until_parked();
+            let position = || {
+                (
+                    scroll.bounds().size,
+                    scroll.max_offset().height,
+                    scroll.offset().y,
+                )
+            };
+            let before = position();
+            let thumbnail = cx
+                .debug_bounds("attachment-image")
+                .expect("message thumbnail");
+            assert!(
+                scroll.bounds().contains(&thumbnail.center()),
+                "{thumbnail:?} {before:?}"
+            );
+            cx.simulate_click(thumbnail.center(), Default::default());
+            cx.run_until_parked();
+            let stage = cx.debug_bounds("image-viewer-stage").unwrap();
+            let during = position();
+            cx.update(|_, cx| assert!(!shell.read(cx).browser_surface_available()));
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position: stage.center(),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(120.))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            assert_eq!(position(), before, "zoom must not scroll the conversation");
+            match close {
+                "escape" => cx.simulate_keystrokes("escape"),
+                "button" => {
+                    let button = cx.debug_bounds("image-viewer-close").unwrap();
+                    cx.simulate_click(button.center(), Default::default());
+                }
+                _ => cx.simulate_click(point(px(15.), px(120.)), Default::default()),
+            }
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let shell = shell.read(cx);
+                assert!(shell.attachment_panel.viewer.is_none());
+                assert!(shell.browser_surface_available());
+                assert!(!shell.desktop_inspector_open());
+                assert_eq!(shell.transcript.reading.later_content(), distance > px(0.));
+            });
+            assert_eq!(position(), before, "after close, during preview {during:?}");
+            assert_eq!(
+                during, before,
+                "opening an image must not reflow the conversation"
+            );
+            assert_eq!(cx.debug_bounds("attachment-image").unwrap(), thumbnail);
+        }
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
     fn viewer_zooms_and_switches_images_and_escape_closes_it(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             gpui_component::init(cx);
@@ -503,7 +607,7 @@ mod tests {
                 .read(cx)
                 .active();
             shell.update(cx, |shell, cx| {
-                shell.open_image_viewer(entries, 0, raster, false, window, cx);
+                shell.open_image_viewer(entries, 0, raster, window, cx);
             });
             shell
         });
