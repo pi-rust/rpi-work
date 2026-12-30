@@ -13,9 +13,9 @@ use work_client::{
 };
 use work_core::api::realtime::{OperationRef, OperationStatus};
 use work_core::api::{
-    HostResponse, NativeCatalog, PackageAppearance, PendingDialog, PortalInstallReceipt,
-    ProviderCatalog, ProviderMutation, ProviderReceipt, SessionActivity, SessionSlashCommands,
-    SessionSummary,
+    HostResponse, NativeCatalog, PackageAppearance, PendingDialog, PortalDownloadCancel,
+    PortalDownloadProgress, PortalInstallReceipt, ProviderCatalog, ProviderMutation,
+    ProviderReceipt, SessionActivity, SessionSlashCommands, SessionSummary,
 };
 use work_core::{ApplyResult, MessageBlock, RunProjection, ToolStatus};
 use work_viewmodel::observability::metrics::{Context, MessageUsage, Metrics};
@@ -46,6 +46,38 @@ type PortalInstallResult = (
     Result<Option<PortalInstallReceipt>, ClientError>,
     Option<NativeCatalog>,
 );
+
+pub(super) type PortalCancelReply = oneshot::Sender<Result<PortalDownloadCancel, ClientError>>;
+
+pub(super) fn portal_install_cancelled(receipt: &work_core::api::NativeReceipt) -> bool {
+    !receipt.success && receipt.observation["data"]["outcome"] == "cancelled"
+}
+
+async fn cancel_portal_download(
+    client: &WorkspaceClient,
+    id: &str,
+) -> Result<PortalDownloadCancel, ClientError> {
+    // A separate HTTP request may arrive before the download is registered.
+    // Retry only an explicit Missing, never an ambiguous error or the install.
+    const REGISTRATION_RETRIES: [Duration; 4] = [
+        Duration::from_millis(100),
+        Duration::from_millis(200),
+        Duration::from_millis(400),
+        Duration::from_millis(800),
+    ];
+    work_viewmodel::config_requests::bounded("取消资源下载", async {
+        let mut outcome = client.cancel_portal_download(id).await?;
+        for delay in REGISTRATION_RETRIES {
+            if outcome != PortalDownloadCancel::Missing {
+                break;
+            }
+            tokio::time::sleep(delay).await;
+            outcome = client.cancel_portal_download(id).await?;
+        }
+        Ok(outcome)
+    })
+    .await
+}
 
 // Dropping a Tokio JoinHandle alone detaches the read.
 pub(super) struct AbortRead(pub(super) AbortHandle);
@@ -1283,7 +1315,8 @@ impl Node {
         project: Option<String>,
         request: work_core::api::PortalInstall,
         download: String,
-        progress: watch::Sender<Option<work_core::api::PortalDownloadProgress>>,
+        progress: watch::Sender<Option<PortalDownloadProgress>>,
+        mut cancel: mpsc::Receiver<PortalCancelReply>,
     ) -> JoinHandle<PortalInstallResult> {
         self.runtime.spawn(async move {
             // The write is authoritative. Polling is best effort, including when
@@ -1293,6 +1326,7 @@ impl Node {
                 loop {
                     tokio::time::sleep(Duration::from_millis(delay)).await;
                     match client.portal_download_progress(&download).await {
+                        Ok(Some(PortalDownloadProgress::Cancelled)) => return true,
                         Ok(Some(phase)) => {
                             progress.send_if_modified(|previous| {
                                 if *previous == Some(phase) {
@@ -1302,19 +1336,42 @@ impl Node {
                                 true
                             });
                         }
-                        Err(ClientError::Api { status, .. }) if status.as_u16() == 404 => break,
+                        Err(ClientError::Api { status, .. }) if status.as_u16() == 404 => {
+                            return false;
+                        }
                         _ => {}
                     }
                 }
+            };
+            // Cancellation belongs to this write and its original connection.
+            // Stop retries and progress polling as soon as either side settles.
+            let stop = async {
+                while let Some(reply) = cancel.recv().await {
+                    let result = cancel_portal_download(&client, &download).await;
+                    let cancelled = matches!(result, Ok(PortalDownloadCancel::Cancelled));
+                    let _ = reply.send(result);
+                    if cancelled {
+                        return true;
+                    }
+                }
+                false
             };
             let write = client.portal_install_cancellable(project.as_deref(), request, &download);
             tokio::pin!(write);
             let receipt = tokio::select! {
                 biased;
-                result = &mut write => result,
-                () = observe => write.await,
+                result = &mut write => Some(result),
+                true = stop => None,
+                true = observe => None,
             };
-            if matches!(receipt, Ok(None)) {
+            drop(cancel);
+            let Some(receipt) = receipt else {
+                let _ = progress.send(Some(PortalDownloadProgress::Cancelled));
+                return (write.await, None);
+            };
+            if matches!(receipt, Ok(None))
+                || matches!(&receipt, Ok(Some(r)) if portal_install_cancelled(&r.native))
+            {
                 return (receipt, None);
             }
             let _ = progress.send(None);
@@ -1328,20 +1385,6 @@ impl Node {
             .await
             .ok();
             (receipt, observed)
-        })
-    }
-
-    pub(super) fn cancel_portal_download(
-        &self,
-        client: WorkspaceClient,
-        download: String,
-    ) -> JoinHandle<Result<work_core::api::PortalDownloadCancel, ClientError>> {
-        self.runtime.spawn(async move {
-            work_viewmodel::config_requests::bounded(
-                "取消资源下载",
-                client.cancel_portal_download(&download),
-            )
-            .await
         })
     }
 

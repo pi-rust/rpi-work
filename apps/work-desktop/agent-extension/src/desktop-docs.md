@@ -215,6 +215,8 @@ Resource cards show catalog tags. WorkrPi, Desktop or Universal indicates deskto
 3. Confirm the target, select one main package, then skills and extensions. Search within a category or browse the catalog and return to finish editing. Save defaults or apply to the idle session. Undo unsaved changes if needed.
 4. Open current session capabilities from the session menu or Context. **Show loaded items** lists skills, tools and extensions. Closed hosts may show saved selections only. The local MCP count indicates configuration, not connectivity. **Manage capabilities** changes this session after save and verification. **Restore project defaults** previews counts and resets resources, tool policy and guidance on confirmation. Model, reasoning, defaults and other sessions stay unchanged. Later default changes do not propagate.
 
+In **Downloads**, choose **Cancel Download** or **Cancel waiting**. You can install again once the node confirms cancellation. If cancellation remains unconfirmed, retry cancellation or check **Installed**. Once writing starts, wait for the installation result.
+
 For plugins, open **Discover → Plugins** or **Installed → Plugins → Import plugin TAR**. Refresh the list if needed. Review bundled resources, dependencies and panel permissions before confirming. Track installation in the preview or catalog. Open the panel from its plugin entry and revoke panel permissions in plugin details.
 
 Select **Cancel Download** on the plugin card or in Downloads. During a batch update, **Cancel Batch** stops the current download and skips later updates. Once installation starts, **Cancel Remaining** lets the current installation finish. Completed updates are preserved.

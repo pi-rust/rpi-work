@@ -2,6 +2,7 @@ use super::{
     ManagementTarget, ResourceTab, Shell, install::resource_install_rejected,
     installed_catalog_rows,
 };
+use crate::data::{PortalCancelReply, portal_install_cancelled};
 use crate::shell::feature_entries::matches_extension_name;
 use crate::shell::{InstallFeedback, settings::Locale};
 use gpui::prelude::*;
@@ -186,7 +187,7 @@ impl BatchUpdate {
 struct Download {
     id: String,
     target: InstallTarget,
-    client: work_client::WorkspaceClient,
+    cancel: tokio::sync::mpsc::Sender<PortalCancelReply>,
     // None means the node replied and the desktop is reading the catalog back.
     phase: Option<Progress>,
     cancelling: bool,
@@ -1852,8 +1853,10 @@ impl Shell {
         });
         let (progress, mut phase) = tokio::sync::watch::channel(initial);
         let (complete, result) = tokio::sync::oneshot::channel();
+        // Only one cancellation can be in flight per job.
+        let (cancel, requests) = tokio::sync::mpsc::channel(1);
         let write = node.install_portal_resource(
-            client.clone(),
+            client,
             target.project.clone(),
             PortalInstall {
                 name: name.clone(),
@@ -1867,14 +1870,17 @@ impl Shell {
             },
             id.clone(),
             progress,
+            requests,
         );
         let pending_target = target.clone();
         let mut target = target;
         let finish_id = id.clone();
         let chinese = self.tr("zh", "en") == "zh";
+        let connection = node.clone();
         let task = cx.spawn(async move |this, cx| {
             while phase.changed().await.is_ok() {
                 let next = *phase.borrow_and_update();
+                if next == Some(Progress::Cancelled) { break; }
                 let _ = this.update(cx, |shell, cx| {
                     if let Some(job) = shell
                         .resource_settings
@@ -1888,9 +1894,26 @@ impl Shell {
                     }
                 });
             }
-            let (receipt, observed) = match write.await {
-                Ok((receipt, observed)) => (Some(receipt), observed),
-                Err(_) => (None, None),
+            let confirmed = *phase.borrow() == Some(Progress::Cancelled);
+            let (receipt, observed) = if confirmed {
+                // Release the row immediately. A scope wait can still return a
+                // receipt naming idle sessions that need to be rebound.
+                let connection = connection.clone();
+                let node_key = target.node.clone();
+                let this = this.clone();
+                cx.spawn(async move |cx| {
+                    if let Ok((Ok(Some(receipt)), _)) = write.await {
+                        let _ = this.update(cx, |shell, cx| {
+                            shell.rebind_after_portal_receipt(&connection, &node_key, &receipt.native, cx);
+                        });
+                    }
+                }).detach();
+                (Some(Ok(None)), None)
+            } else {
+                match write.await {
+                    Ok((receipt, observed)) => (Some(receipt), observed),
+                    Err(_) => (None, None),
+                }
             };
             let release = target.release();
             let verb = if target.copying {
@@ -1995,12 +2018,8 @@ impl Shell {
                     .as_ref()
                     .and_then(|receipt| receipt.as_ref().ok())
                     .and_then(Option::as_ref);
-                if target.node == shell.navigation_node_key()
-                    && released.is_some_and(|receipt| {
-                        shell.resource_receipt_released_session(&receipt.native)
-                    })
-                {
-                    shell.rebind_session(cx);
+                if let Some(receipt) = released {
+                    shell.rebind_after_portal_receipt(&connection, &target.node, &receipt.native, cx);
                 }
                 if feedback == InstallFeedback::Success && target.update.is_some() {
                     shell.resource_settings.known_updates.retain(|(scope, _)| {
@@ -2019,7 +2038,7 @@ impl Shell {
                 if let Some(review) = shell.resource_settings.portal.form.as_mut()
                     && review_focus.as_ref() == Some(&review.back)
                 {
-                    if in_use {
+                    if in_use || cancelled {
                         review.state = ReviewState::Retry;
                         if review.update.is_none() {
                             shell.read_destination_catalog(cx);
@@ -2044,13 +2063,31 @@ impl Shell {
                 id,
                 phase: initial,
                 target: pending_target,
-                client,
+                cancel,
                 cancelling: false,
                 cancel_message: None,
                 _task: task,
             });
         cx.notify();
         Ok(result)
+    }
+
+    fn rebind_after_portal_receipt(
+        &mut self,
+        connection: &crate::data::Node,
+        node_key: &str,
+        receipt: &work_core::api::NativeReceipt,
+        cx: &mut Context<Self>,
+    ) {
+        if node_key == self.navigation_node_key()
+            && self
+                .node
+                .as_ref()
+                .is_some_and(|node| node.same_connection(connection))
+            && self.resource_receipt_released_session(receipt)
+        {
+            self.rebind_session(cx);
+        }
     }
 
     pub(in crate::shell) fn extension_downloading(&self, name: &str) -> bool {
@@ -2392,7 +2429,6 @@ impl Shell {
     }
 
     fn stop_portal_download(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(node) = &self.node else { return };
         let Some(job) = self
             .resource_settings
             .portal_install
@@ -2402,52 +2438,60 @@ impl Shell {
         else {
             return;
         };
+        let (reply, response) = tokio::sync::oneshot::channel();
+        if job.cancel.try_send(reply).is_err() {
+            job.cancel_message = Some(
+                self.preferences
+                    .locale
+                    .text(
+                        "节点暂时无法取消此任务，请核对安装结果。",
+                        "Cannot cancel this task. Check the installation result.",
+                    )
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
         job.cancelling = true;
         job.cancel_message = None;
         let id = id.to_owned();
-        let task = node.cancel_portal_download(job.client.clone(), id.clone());
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            // A closed reply means the write or progress poll won the race.
+            // Confirmed cancellation also settles through the progress channel.
+            let Ok(result) = response.await else { return };
             let _ = this.update(cx, |shell, cx| {
+                let locale = shell.preferences.locale;
                 let Some(job) = shell
                     .resource_settings
                     .portal_install
                     .pending
                     .iter_mut()
                     .find(|job| job.id == id)
-                else {
+                else { return };
+                job.cancelling = false;
+                if !job.cancellable() {
+                    cx.notify();
                     return;
-                };
-                match result {
-                    Ok(Ok(PortalDownloadCancel::Cancelled)) => {
-                        // The node accepted cancellation. Show the terminal state
-                        // immediately while its install task finishes cleanup.
-                        job.phase = Some(Progress::Cancelled);
-                        job.cancelling = false;
-                        job.cancel_message = None;
-                    }
-                    Ok(Ok(PortalDownloadCancel::Installing)) => {
-                        job.phase = Some(Progress::Installing);
-                        job.cancelling = false;
-                        job.cancel_message = Some("下载已进入安装阶段，无法再取消。".into());
-                    }
-                    Ok(Ok(PortalDownloadCancel::Missing)) => {
-                        // The node already retired the download. Do not leave
-                        // the desktop button spinning against a missing job.
-                        job.phase = Some(Progress::Cancelled);
-                        job.cancelling = false;
-                        job.cancel_message =
-                            Some("下载任务已结束或失效，请刷新资源目录核对结果。".into());
-                    }
-                    Err(error) => {
-                        job.cancelling = false;
-                        job.cancel_message = Some(format!("取消请求失败：{error}。请刷新后重试。"));
-                    }
-                    Ok(Err(error)) => {
-                        job.cancelling = false;
-                        job.cancel_message = Some(format!("取消请求失败：{error}。请刷新后重试。"));
-                    }
                 }
+                let message = match result {
+                    Ok(PortalDownloadCancel::Cancelled) => return,
+                    Ok(PortalDownloadCancel::Installing) => {
+                        job.phase = Some(Progress::Installing);
+                        locale.text(
+                            "下载已进入安装阶段，无法再取消。",
+                            "Installation has started and cannot be cancelled.",
+                        )
+                    }
+                    Ok(PortalDownloadCancel::Missing) => locale.text(
+                        "节点未找到此任务，取消未确认。请重试或核对安装结果。",
+                        "The node could not find this task. Retry cancellation or check the installation result.",
+                    ),
+                    Err(_) => locale.text(
+                        "取消请求失败，请重试或核对安装结果。",
+                        "Cancellation failed. Retry or check the installation result.",
+                    ),
+                };
+                job.cancel_message = Some(message.into());
                 cx.notify();
             });
         })
@@ -2496,10 +2540,6 @@ impl Shell {
             *feedback,
         ))
     }
-}
-
-fn portal_install_cancelled(receipt: &work_core::api::NativeReceipt) -> bool {
-    !receipt.success && receipt.observation["data"]["outcome"] == "cancelled"
 }
 
 fn portal_install_in_use(receipt: &work_core::api::NativeReceipt) -> bool {
@@ -2741,6 +2781,153 @@ mod tests {
     }
 
     #[cfg(feature = "ui-tests")]
+    fn delayed_download_node() -> (
+        crate::data::Node,
+        tokio::sync::oneshot::Sender<()>,
+        std::sync::mpsc::Receiver<(&'static str, String)>,
+    ) {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let node = crate::data::Node::remote_test_node(&format!(
+            "http://{}",
+            listener.local_addr().unwrap()
+        ));
+        let (release, receipt) = tokio::sync::oneshot::channel();
+        let (events, requests) = std::sync::mpsc::channel();
+        node.provider_request_runtime().spawn(async move {
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+            let mut receipt = Some(receipt);
+            let mut registered = false;
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut request = String::new();
+                reader.read_line(&mut request).await.unwrap();
+                let mut len = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).await.unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = n.trim().parse().unwrap();
+                    }
+                }
+                reader.read_exact(&mut vec![0; len]).await.unwrap();
+                let path = request.split_whitespace().nth(1).unwrap();
+                let Some(id) = path.strip_prefix("/api/v1/portal/downloads/") else {
+                    continue;
+                };
+                let body = if request.starts_with("GET ") {
+                    r#""downloading""#
+                } else if let Some(id) = id.strip_suffix("/cancel") {
+                    events.send(("cancel", id.to_owned())).unwrap();
+                    if std::mem::replace(&mut registered, true) {
+                        r#""cancelled""#
+                    } else {
+                        r#""missing""#
+                    }
+                } else {
+                    events.send(("install", id.to_owned())).unwrap();
+                    let wait = receipt.take().expect("must not replay installation");
+                    tokio::spawn(async move {
+                        let _ = wait.await;
+                        let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnull").await;
+                    });
+                    continue;
+                };
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        (node, release, requests)
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn download_cancel_survives_registration_race_and_delayed_receipt(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::workbench::Workbench;
+        use std::time::{Duration, Instant};
+
+        let (node, release, requests) = delayed_download_node();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    Some(node),
+                    window.appearance(),
+                    cx,
+                )
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(940.), px(700.)));
+        let (view, id, mut result) = cx.update(|window, cx| {
+            let view = Workbench::from_window(window, cx).unwrap().read(cx).active();
+            let (id, result) = view.update(cx, |shell, cx| {
+                shell.open_resource_downloads(window, cx);
+                let target = InstallTarget {
+                    origin: None, installed_choice: None, node: shell.navigation_node_key(),
+                    project: None, scope: NativeScope::Global,
+                    kind: NativeKind::Extension, update: None, copying: false,
+                    entry: serde_json::from_value(json!({
+                        "name":"rpi-mcp-adapter","type":"extension","version":"0.2.17",
+                        "repository":"https://github.com/pi-rust/rpi-extension","buildMode":"prebuilt"
+                    })).unwrap(),
+                    destination: "Test".into(),
+                };
+                let client = shell.node.as_ref().unwrap().resource_client();
+                let result = shell.start_portal_install(target, client, None, Some(cx.focus_handle()), cx).unwrap();
+                (shell.resource_settings.portal_install.pending[0].id.clone(), result)
+            });
+            (view, id, result)
+        });
+        cx.run_until_parked();
+        let button = cx
+            .debug_bounds(format!("cancel-download-{id}").leak() as &str)
+            .unwrap();
+        cx.simulate_click(button.center(), Default::default());
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < deadline {
+            cx.run_until_parked();
+            if cx.update(|_, cx| view.read(cx).resource_download_count() == 0) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let requests: Vec<_> = requests.try_iter().collect();
+        assert_eq!(
+            requests.iter().filter(|(op, _)| *op == "cancel").count(),
+            2,
+            "{requests:?}"
+        );
+        assert_eq!(requests.len(), 3);
+        assert!(requests.iter().all(|(_, job)| job == &id));
+        let message = result.try_recv().unwrap().1;
+        assert!(message.starts_with("已取消下载") || message.starts_with("Download cancelled"));
+        cx.update(|_, cx| {
+            let shell = view.read(cx);
+            let install = &shell.resource_settings.portal_install;
+            assert_eq!(shell.resource_download_count(), 0);
+            assert!(!install.in_progress(None));
+            assert_eq!(install.results.len(), 1);
+            assert!(install.active(&install.results[0].0.entry).is_none());
+        });
+        release.send(()).unwrap();
+        cx.run_until_parked();
+    }
+
+    #[cfg(feature = "ui-tests")]
     #[gpui::test]
     fn downloads_show_progress_and_stop_cancellation_during_native_write(
         cx: &mut gpui::TestAppContext,
@@ -2765,6 +2952,7 @@ mod tests {
         let viewport = gpui::size(px(940.), px(700.));
         cx.simulate_resize(viewport);
         cx.run_until_parked();
+        let (cancel, mut requests) = tokio::sync::mpsc::channel(1);
         let view = cx.update(|window, cx| {
             let view = Workbench::from_window(window, cx).unwrap().read(cx).active();
             view.update(cx, |shell, cx| {
@@ -2780,7 +2968,7 @@ mod tests {
                         })).unwrap(),
                         destination: "Local / claims".into(),
                     },
-                    client: shell.node.as_ref().unwrap().resource_client(),
+                    cancel,
                     phase: Some(Progress::Downloading), cancelling: false, cancel_message: None,
                     _task: Task::ready(()),
                 };
@@ -2829,6 +3017,32 @@ mod tests {
             if phase == Some(Progress::WaitingForScope) {
                 let hint = cx.debug_bounds("portal-task-wait-test").unwrap();
                 assert!(hint.bottom() < viewport.height && hint.top() >= bar.bottom());
+                for response in [
+                    Ok(PortalDownloadCancel::Missing),
+                    Err(work_client::ClientError::Protocol("test".into())),
+                    Ok(PortalDownloadCancel::Installing),
+                ] {
+                    let installing = matches!(response, Ok(PortalDownloadCancel::Installing));
+                    let button = cx.debug_bounds("cancel-download-test").unwrap();
+                    cx.simulate_click(button.center(), Default::default());
+                    cx.run_until_parked();
+                    requests.try_recv().unwrap().send(response).unwrap();
+                    cx.run_until_parked();
+                    cx.update(|_, cx| {
+                        let job = &view.read(cx).resource_settings.portal_install.pending[0];
+                        assert!(!job.cancelling);
+                        assert!(job.cancel_message.is_some());
+                        assert_eq!(job.cancellable(), !installing);
+                        assert_eq!(
+                            job.phase,
+                            if installing {
+                                Some(Progress::Installing)
+                            } else {
+                                phase
+                            }
+                        );
+                    });
+                }
             }
         }
     }

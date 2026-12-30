@@ -18,6 +18,8 @@ If the only tag is **TUI**, the review warns that the resource’s interface wor
 
 **Downloads** shows transfer, verification, installation and catalog readback. The bar shows a percentage when the node reports both byte counts. Otherwise it animates while the task is running. If the catalog service returns HTTP 500, refresh the catalog later.
 
+In **Downloads**, choose **Cancel Download** or **Cancel waiting**. If the node has yet to register the task, the desktop briefly retries cancellation. Once the node confirms, the task leaves the active list and you can install again. If cancellation remains unconfirmed, retry cancellation or check **Installed**.
+
 **Downloaded, waiting to install** means the release passed verification. Let active tasks finish and exit RPI sessions using the project in terminals or editors. For global installations, other projects on the same node can also hold the resource lock.
 
 When native management explicitly reports a lock conflict before writing, the node retries with the same download for up to two minutes. You can cancel while waiting. Once writing begins, wait for catalog readback. If the scope stays busy, release it and use **Review installation** to confirm scope and version again.
