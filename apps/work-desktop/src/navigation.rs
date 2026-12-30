@@ -32,6 +32,8 @@ use crate::{
 
 #[path = "navigation/display.rs"]
 mod display;
+#[path = "navigation/groups.rs"]
+pub(super) mod groups;
 #[path = "navigation/viewport.rs"]
 mod viewport;
 pub(super) use display::{Layout, SessionOrder};
@@ -102,6 +104,7 @@ pub(super) struct Panel {
     display_trigger: FocusHandle,
     display_menu: Option<display::Menu>,
     icon_menu: Option<icons::IconMenu>,
+    group_editor: Option<groups::Editor>,
     pub(super) scroll: ScrollHandle,
     heights: viewport::Heights,
     last_focus: Option<FocusHandle>,
@@ -205,6 +208,7 @@ impl Panel {
             display_trigger: cx.focus_handle(),
             display_menu: None,
             icon_menu: None,
+            group_editor: None,
             scroll: ScrollHandle::new(),
             heights: Default::default(),
             last_focus: None,
@@ -269,6 +273,7 @@ pub(super) struct Preferences {
     archived_projects: BTreeMap<String, BTreeSet<String>>,
     pub(super) node_names: BTreeMap<String, String>,
     icons: icons::IconPreferences,
+    groups: groups::Groups,
 }
 
 impl Preferences {
@@ -286,11 +291,12 @@ impl Preferences {
                 .unwrap_or_default(),
             node_names: serde_json::from_value(value["nodeNames"].clone()).unwrap_or_default(),
             icons: serde_json::from_value(value["icons"].clone()).unwrap_or_default(),
+            groups: serde_json::from_value(value["projectGroups"].clone()).unwrap_or_default(),
         }
     }
 
     pub(super) fn value(&self) -> Value {
-        json!({
+        let mut value = json!({
             "layout": self.layout.key(),
             "sessionOrder": self.order.key(),
             "collapsedSections": self.collapsed_sections,
@@ -299,7 +305,11 @@ impl Preferences {
             "archivedProjects": self.archived_projects,
             "nodeNames": self.node_names,
             "icons": self.icons,
-        })
+        });
+        if !self.groups.is_empty() {
+            value["projectGroups"] = json!(self.groups);
+        }
+        value
     }
 
     fn pinned(&self, node: &str, project: &str) -> bool {
@@ -325,6 +335,7 @@ enum ProjectAction {
     Plugin(super::desktop_plugins::ProjectDestination),
     ResourceConfiguration,
     Rename,
+    Group,
     Icon,
     Pin,
     OpenFolder,
@@ -354,6 +365,7 @@ impl ProjectAction {
                 locale.text("项目默认资源", "Project Default Resources"),
             ),
             Self::Rename => ("pencil", locale.text("重命名项目", "Rename Project")),
+            Self::Group => ("layers", locale.text("项目分组…", "Project Group…")),
             Self::Icon => ("appearance", locale.text("更换图标", "Change Icon")),
             Self::Pin if pinned => ("pin", locale.text("取消置顶项目", "Unpin Project")),
             Self::Pin => ("pin", locale.text("置顶项目", "Pin Project")),
@@ -689,6 +701,7 @@ impl Shell {
             && !self.project_form.open
             && self.project_form.removal.is_none()
             && !self.node_connection_dialog_open()
+            && self.navigation.group_editor.is_none()
             && !self.node_name_dialog_open()
             && !self.session_management.open()
             && self.question.is_none()
@@ -705,7 +718,8 @@ impl Shell {
             .collapsed_sections
             .remove(Section::Projects.key());
         let group = navigation.collapsed_nodes.remove(&node);
-        if section || group {
+        let revealed = navigation.reveal_group(&node, &self.snapshot.projects[project].id);
+        if section || group || revealed {
             self.save_device_preferences();
         }
     }
@@ -950,6 +964,8 @@ impl Shell {
                 projects.sort_by_key(|(_, project)| !navigation.pinned(&node, &project.id));
             }
         }
+        let project_count = projects.len();
+        let projects = navigation.project_tree(&node, projects);
         let filter = self.session_filter.filter();
         let mut shortcuts = Vec::new();
         for view in node_views
@@ -971,12 +987,14 @@ impl Shell {
         shortcuts.sort_by_key(|row| Reverse(navigation.order.timestamp(row.session)));
         let mut by_project = BTreeMap::<&str, Vec<_>>::new();
         if tree_open {
-            by_project.extend(
-                projects
-                    .iter()
-                    .filter(|(_, project)| self.navigation.open_projects.contains(&project.id))
-                    .map(|(_, project)| (project.id.as_str(), Vec::new())),
-            );
+            by_project.extend(projects.iter().filter_map(|row| match row {
+                groups::Row::Project(_, project, _)
+                    if self.navigation.open_projects.contains(&project.id) =>
+                {
+                    Some((project.id.as_str(), Vec::new()))
+                }
+                _ => None,
+            }));
         }
         if !by_project.is_empty() {
             for row in shortcuts.iter().filter(|row| row.inactive.is_none()) {
@@ -1061,7 +1079,7 @@ impl Shell {
                                     .truncate(),
                             )
                             .child(
-                                self.text(projects.len().to_string(), 11.0, palette.muted)
+                                self.text(project_count.to_string(), 11.0, palette.muted)
                                     .flex_none(),
                             )
                             .when(multiple_nodes, |button| {
@@ -1117,7 +1135,23 @@ impl Shell {
                 } else {
                     2
                 };
-                for (index, project) in projects {
+                for row in projects {
+                    let (index, project, depth) = match row {
+                        groups::Row::Heading(id, group, count) => {
+                            tree.rows.push(self.group_heading(
+                                &cx.entity(),
+                                id,
+                                group,
+                                count,
+                                depth,
+                                cx,
+                            ));
+                            continue;
+                        }
+                        groups::Row::Project(index, project, nested) => {
+                            (index, project, depth + usize::from(nested))
+                        }
+                    };
                     let sessions = by_project.get(project.id.as_str());
                     tree.rows.push((
                         ("project-row", index).into(),
@@ -1395,7 +1429,17 @@ impl Shell {
             }
         }
         let depth = if grouped { 2 } else { 1 };
-        for (index, project) in projects {
+        for row in navigation.project_tree(&node, projects) {
+            let (index, project, depth) = match row {
+                groups::Row::Heading(id, group, count) => {
+                    tree.rows
+                        .push(self.group_heading(view, id, group, count, depth, cx));
+                    continue;
+                }
+                groups::Row::Project(index, project, nested) => {
+                    (index, project, depth + usize::from(nested))
+                }
+            };
             let row_id =
                 SharedString::from(format!("inactive-project-{:?}-{index}", view.entity_id()));
             let opened = target.navigation.open_projects.contains(&project.id);
@@ -2038,6 +2082,7 @@ impl Shell {
             (ProjectAction::ResourceConfiguration, target.node.is_some()),
             (ProjectAction::Rename, target.node.is_some()),
             (ProjectAction::Icon, true),
+            (ProjectAction::Group, true),
             (ProjectAction::Pin, true),
             (ProjectAction::OpenFolder, local && path.is_absolute()),
             (ProjectAction::CopyPath, !project.path.is_empty()),
@@ -2185,7 +2230,14 @@ impl Shell {
                                         palette.muted
                                     },
                                 ))
-                                .child(self.text(label.to_owned(), 13.0, color).truncate())
+                                .child(
+                                    self.text(label.to_owned(), 13.0, color).truncate().when(
+                                        action == ProjectAction::Group,
+                                        |text| {
+                                            text.debug_selector(|| "project-group-action".into())
+                                        },
+                                    ),
+                                )
                                 .on_click(cx.listener(
                                     move |shell, _, window, cx| {
                                         shell.run_project_menu_action(action.clone(), window, cx);
@@ -2232,6 +2284,7 @@ impl Shell {
             && !matches!(
                 action,
                 ProjectAction::SwitchNode
+                    | ProjectAction::Group
                     | ProjectAction::Pin
                     | ProjectAction::Archive
                     | ProjectAction::CopyPath
@@ -2285,6 +2338,11 @@ impl Shell {
         let id = project.id.clone();
         match action {
             ProjectAction::SwitchNode => self.switch_sidebar_node(view.clone(), window, cx),
+            ProjectAction::Group => {
+                let node = target.navigation_node_key();
+                let group = self.preferences.navigation.group_for(&node, &id);
+                self.edit_project_group(view, group, Some(id), window, cx);
+            }
             ProjectAction::Pin => {
                 let node = target.navigation_node_key();
                 toggle(

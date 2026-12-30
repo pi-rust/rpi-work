@@ -385,6 +385,7 @@ impl Shell {
             && !modifiers.modified()
             && !self.focused_input_is_marked(window)
             && (self.browser.dismiss_manager()
+                || self.close_project_group(window, cx)
                 || self.close_node_name(window, cx)
                 || self.dismiss_node_connection_dialog(window, cx)
                 || self.dismiss_project_removal(window)
@@ -846,6 +847,9 @@ impl Shell {
             )
             .when_some(self.project_removal_dialog(cx), |body, dialog| {
                 body.child(gpui::deferred(dialog).with_priority(100))
+            })
+            .when_some(self.project_group_dialog(cx), |body, dialog| {
+                body.child(gpui::deferred(dialog).with_priority(110))
             })
             .when_some(self.node_name_dialog(cx), |body, dialog| {
                 body.child(gpui::deferred(dialog).with_priority(110))

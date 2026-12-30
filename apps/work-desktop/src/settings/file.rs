@@ -350,6 +350,14 @@ pub(super) fn validate(value: &Value) -> io::Result<()> {
                 )));
             }
         }
+        if navigation
+            .get("projectGroups")
+            .is_some_and(|value| !crate::shell::navigation::groups::valid(value))
+        {
+            return Err(invalid(
+                "navigation.projectGroups 的名称、颜色或项目归属无效。",
+            ));
+        }
         if navigation.get("nodeNames").is_some_and(|value| {
             value.as_object().is_none_or(|names| {
                 names.values().any(|name| {
@@ -489,6 +497,13 @@ fn merge_changes(document: &mut Value, baseline: &Value, edited: &Value) {
                 edited,
             );
         }
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+impl crate::shell::Shell {
+    pub(in crate::shell) fn use_test_settings(&mut self, path: PathBuf) {
+        (self.settings.file, self.preferences) = SettingsFile::load(Some(path));
     }
 }
 

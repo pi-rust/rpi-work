@@ -113,6 +113,7 @@ impl MenuKind {
             Self::Add => connected
                 .then_some(Choice::AddProject)
                 .into_iter()
+                .chain(connected.then_some(Choice::AddGroup))
                 .chain([Choice::AddNode])
                 .collect(),
             Self::Display => [Layout::Projects, Layout::Nodes, Layout::Merged]
@@ -129,6 +130,7 @@ enum Choice {
     Layout(Layout),
     Order(SessionOrder),
     AddProject,
+    AddGroup,
     AddNode,
 }
 
@@ -151,7 +153,7 @@ impl Shell {
             MenuKind::Add => (
                 "sidebar-add",
                 "plus",
-                self.tr("添加项目或节点", "Add Project or Node"),
+                self.tr("添加项目、分组或节点", "Add Project, Group or Node"),
             ),
             MenuKind::Display => (
                 "sidebar-display",
@@ -325,6 +327,11 @@ impl Shell {
                             Choice::AddProject => {
                                 ("folder", self.tr("添加项目", "Add Project"), false)
                             }
+                            Choice::AddGroup => (
+                                "layers",
+                                self.tr("新建项目分组…", "New Project Group…"),
+                                false,
+                            ),
                             Choice::AddNode => ("plus", self.tr("添加节点", "Add Node"), false),
                         };
                         div()
@@ -367,6 +374,13 @@ impl Shell {
                                             Choice::AddProject => {
                                                 shell.open_add_project(window, cx)
                                             }
+                                            Choice::AddGroup => shell.edit_project_group(
+                                                &cx.entity(),
+                                                None,
+                                                None,
+                                                window,
+                                                cx,
+                                            ),
                                             Choice::AddNode => shell.open_add_node(window, cx),
                                         }
                                     },
@@ -458,7 +472,7 @@ mod tests {
     fn add_and_display_menus_keep_separate_keyboard_targets() {
         assert_eq!(
             MenuKind::Add.choices(true),
-            [Choice::AddProject, Choice::AddNode]
+            [Choice::AddProject, Choice::AddGroup, Choice::AddNode]
         );
         assert_eq!(MenuKind::Add.choices(false), [Choice::AddNode]);
         let display = MenuKind::Display.choices(true);
