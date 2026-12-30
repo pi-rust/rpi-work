@@ -200,6 +200,80 @@ void main() {
     expect(openHistory, findsOneWidget);
   });
 
+  testWidgets('loaded question history shares combined reasoning groups', (
+    t,
+  ) async {
+    final transcript = Transcript.fromSnapshot(
+      SessionSnapshot(
+        sessionId: session,
+        lastSeq: 0,
+        events: const [],
+        pendingDialogs: const [],
+        hasMore: false,
+        messages: const [
+          {'role': 'user', 'entryId': 'q', 'content': 'Fixture question'},
+          {
+            'role': 'assistant',
+            'entryId': 'n',
+            'content': [
+              {'type': 'thinking', 'thinking': 'history note'},
+            ],
+          },
+          {
+            'role': 'toolResult',
+            'toolCallId': 'b',
+            'toolName': 'bash',
+            'content': 'done',
+            'isError': false,
+          },
+          {'role': 'assistant', 'entryId': 'r', 'content': 'Fixture reply'},
+        ],
+      ),
+    );
+    await t.pumpWidget(
+      WorkPreferencesScope(
+        preferences: const WorkPreferences(mergeCommandsAndReasoning: true),
+        child: MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showQuestionHistory(
+                  context,
+                  node: _UnusedNode(),
+                  sessionId: session,
+                  nativeHistory: false,
+                  messages: transcript.messages,
+                ),
+                child: const Text('Open history'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.text('Open history'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Fixture question'));
+    await t.pumpAndSettle();
+    final group = find.text('运行命令 1 次 · 思考 1 次');
+    expect(group.hitTestable(), findsOneWidget);
+    expect(find.text('思考过程'), findsNothing);
+    expect(find.text('Fixture reply'), findsOneWidget);
+    final y = t.getTopLeft(group).dy;
+    await t.tap(group);
+    await t.pumpAndSettle();
+    expect(t.getTopLeft(group).dy, closeTo(y, 1));
+    expect(
+      t.getTopLeft(find.text('思考过程')).dy,
+      lessThan(t.getTopLeft(find.text('bash')).dy),
+    );
+    await t.tap(group);
+    await t.pumpAndSettle();
+    expect(t.getTopLeft(group).dy, closeTo(y, 1));
+    expect(find.text('思考过程'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
   for (final native in [false, true]) {
     testWidgets(
       'minimal history folds the selected turn and preserves its position (native: $native)',

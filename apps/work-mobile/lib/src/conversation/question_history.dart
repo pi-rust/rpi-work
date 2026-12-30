@@ -7,11 +7,13 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
 import '../node/work_node.dart';
+import '../work_controls.dart' show WorkDisclosureChevron;
 import '../work_language.dart';
 import '../work_preferences.dart';
 import 'minimal_activity.dart';
 import 'transcript.dart';
 import 'skill_prompt.dart';
+import 'tool_icons.dart';
 
 const _questionPageSize = 10;
 const _contextPageSize = 48;
@@ -36,6 +38,7 @@ Future<void> showQuestionHistory(
   required String sessionId,
   required bool nativeHistory,
   required List<ChatMessage> messages,
+  bool groupTools = true,
   ({String entryId, String leafId})? initialQuestion,
   ValueChanged<QuestionLocation>? onLocate,
   VoidCallback? onReturnToLatest,
@@ -51,6 +54,7 @@ Future<void> showQuestionHistory(
         node: node,
         sessionId: sessionId,
         nativeHistory: nativeHistory,
+        groupTools: groupTools,
         messages: loadedMessages,
         initialQuestion: initialQuestion,
         onLocate: onLocate,
@@ -69,6 +73,7 @@ class _QuestionHistory extends StatefulWidget {
     required this.sessionId,
     required this.nativeHistory,
     required this.messages,
+    required this.groupTools,
     required this.initialQuestion,
     this.onLocate,
     this.onReturnToLatest,
@@ -80,6 +85,7 @@ class _QuestionHistory extends StatefulWidget {
   final WorkNode node;
   final String sessionId;
   final bool nativeHistory;
+  final bool groupTools;
   final List<ChatMessage> messages;
   final ({String entryId, String leafId})? initialQuestion;
   final ValueChanged<QuestionLocation>? onLocate;
@@ -638,7 +644,10 @@ class _QuestionHistoryState extends State<_QuestionHistory>
   }
 
   Widget _buildWindow() {
-    final minimal = WorkPreferences.of(context).minimalActivity;
+    final preferences = WorkPreferences.of(context);
+    final minimal = preferences.minimalActivity;
+    final merge =
+        !minimal && widget.groupTools && preferences.mergeCommandsAndReasoning;
     final items = <({Key key, WidgetBuilder builder})>[];
     final selected = _anchorIndex == null ? null : _rows[_anchorIndex!];
     var questionIndex = 0;
@@ -659,7 +668,8 @@ class _QuestionHistoryState extends State<_QuestionHistory>
           message: message,
           hideThinking: minimal && !open,
           collapseActivity: minimal,
-          progressReply: parent != null && message.role == 'assistant',
+          progressReply:
+              minimal && parent != null && message.role == 'assistant',
           replyFooter: footer?.call(context),
           earlierTodoUpdates: row.previousTodoUpdates,
           synthesizeReply: widget.node.synthesizeReply,
@@ -705,8 +715,60 @@ class _QuestionHistoryState extends State<_QuestionHistory>
         );
       }
     } else {
-      for (final row in rows) {
-        addMessage(row, null);
+      for (final group in transcriptActivityGroups(
+        rows,
+        mergeCommandsAndReasoning: merge,
+        groupTools: false,
+      )) {
+        final first = group.first.message;
+        if (group.length == 1) {
+          addMessage(group.single, null);
+          continue;
+        }
+        final key = ValueKey((
+          'combined-activity',
+          first.role,
+          first.id ?? first,
+        ));
+        final open = _openGroups.contains(key);
+        final tools = group
+            .where((row) => row.message.isTool)
+            .map((row) => row.message)
+            .toList();
+        addItem(
+          key,
+          (context) => Semantics(
+            expanded: open,
+            child: ListTile(
+              dense: true,
+              leading: const Icon(LucideIcons300.layers, size: 16),
+              title: Text(
+                toolGroupSummary(
+                  context,
+                  tools.map((tool) => tool.toolName),
+                  thoughts: group.length - tools.length,
+                ),
+              ),
+              trailing: WorkDisclosureChevron(expanded: open),
+              onTap: () {
+                final anchor = activityAnchor(context, key);
+                setState(() {
+                  _scroll.anchor = anchor;
+                  if (open) {
+                    _openGroups.remove(key);
+                  } else {
+                    _openGroups.add(key);
+                  }
+                });
+              },
+            ),
+          ),
+        );
+        if (open) {
+          for (final row in group) {
+            addMessage(row, null, parent: key);
+          }
+        }
       }
     }
     if (items.isEmpty) {
@@ -718,7 +780,7 @@ class _QuestionHistoryState extends State<_QuestionHistory>
         ),
       );
     }
-    final activity = minimal ? _scroll.anchor : null;
+    final activity = minimal || merge ? _scroll.anchor : null;
     final index = activity == null
         ? -1
         : items.indexWhere((item) => item.key == activity.key);

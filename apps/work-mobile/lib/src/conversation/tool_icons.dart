@@ -100,7 +100,11 @@ IconData toolKindIcon(String? name, Object? arguments) =>
     ? LucideIcons300.bookOpen
     : toolKind(name).icon;
 
-String toolGroupSummary(BuildContext context, Iterable<String?> names) {
+String toolGroupSummary(
+  BuildContext context,
+  Iterable<String?> names, {
+  int thoughts = 0,
+}) {
   final counts = <ToolKind, int>{};
   var remaining = 0;
   for (final name in names) {
@@ -125,7 +129,10 @@ String toolGroupSummary(BuildContext context, Iterable<String?> names) {
     remaining -= count;
     labels.add(context.tr('${kind.zh} $count 次', '${kind.en} ×$count'));
   }
-  return labels.join(' · ') + (remaining == 0 ? '' : ' +$remaining');
+  final tools = labels.join(' · ') + (remaining == 0 ? '' : ' +$remaining');
+  return thoughts == 0
+      ? tools
+      : context.tr('$tools · 思考 $thoughts 次', '$tools · Reasoning ×$thoughts');
 }
 
 Color toolSuccessColor(Brightness brightness) =>

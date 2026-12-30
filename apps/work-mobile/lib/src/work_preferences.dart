@@ -22,6 +22,7 @@ class WorkPreferences {
     this.showMessageTime = false,
     this.readingLayout = false,
     this.minimalActivity = false,
+    this.mergeCommandsAndReasoning = false,
     this.userAvatar = 'none',
     this.assistantAvatar = 'none',
     this.wrapCode = false,
@@ -51,6 +52,7 @@ class WorkPreferences {
   final bool showMessageTime;
   final bool readingLayout;
   final bool minimalActivity;
+  final bool mergeCommandsAndReasoning;
   final String userAvatar;
   final String assistantAvatar;
   final bool wrapCode;
@@ -102,6 +104,7 @@ class WorkPreferences {
     bool? showMessageTime,
     bool? readingLayout,
     bool? minimalActivity,
+    bool? mergeCommandsAndReasoning,
     String? userAvatar,
     String? assistantAvatar,
     bool? wrapCode,
@@ -130,6 +133,8 @@ class WorkPreferences {
     showMessageTime: showMessageTime ?? this.showMessageTime,
     readingLayout: readingLayout ?? this.readingLayout,
     minimalActivity: minimalActivity ?? this.minimalActivity,
+    mergeCommandsAndReasoning:
+        mergeCommandsAndReasoning ?? this.mergeCommandsAndReasoning,
     userAvatar: userAvatar ?? this.userAvatar,
     assistantAvatar: assistantAvatar ?? this.assistantAvatar,
     wrapCode: wrapCode ?? this.wrapCode,
@@ -166,6 +171,7 @@ class WorkPreferences {
       showMessageTime: flag('showMessageTime'),
       readingLayout: flag('readingLayout'),
       minimalActivity: flag('minimalActivity'),
+      mergeCommandsAndReasoning: flag('mergeCommandsAndReasoning'),
       userAvatar: choice('userAvatar', avatars),
       assistantAvatar: choice('assistantAvatar', avatars),
       wrapCode: flag('wrapCode'),
@@ -200,6 +206,7 @@ class WorkPreferences {
     'showMessageTime': showMessageTime,
     'readingLayout': readingLayout,
     'minimalActivity': minimalActivity,
+    'mergeCommandsAndReasoning': mergeCommandsAndReasoning,
     'userAvatar': userAvatar,
     'assistantAvatar': assistantAvatar,
     'wrapCode': wrapCode,

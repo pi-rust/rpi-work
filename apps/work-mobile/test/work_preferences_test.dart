@@ -42,6 +42,7 @@ void main() {
           showMessageTime: true,
           readingLayout: true,
           minimalActivity: true,
+          mergeCommandsAndReasoning: true,
           userAvatar: 'person',
           assistantAvatar: 'sparkles',
           wrapCode: true,
@@ -72,6 +73,7 @@ void main() {
       expect(restored.showMessageTime, true);
       expect(restored.readingLayout, true);
       expect(restored.minimalActivity, true);
+      expect(restored.mergeCommandsAndReasoning, isTrue);
       expect(restored.userAvatar, 'person');
       expect(restored.assistantAvatar, 'sparkles');
       expect(restored.wrapCode, true);
@@ -96,6 +98,7 @@ void main() {
           'accentColor': 'invalid',
           'showMessageTime': 'invalid',
           'readingLayout': 'invalid',
+          'mergeCommandsAndReasoning': 'invalid',
           'userAvatar': 'invalid',
           'assistantAvatar': 'invalid',
           'wrapCode': 'invalid',
@@ -112,6 +115,7 @@ void main() {
         }),
       );
       final partial = await open().load();
+      expect(partial.mergeCommandsAndReasoning, isFalse);
       expect(partial.messageFontSize, 16);
       expect(partial.themeMode, ThemeMode.system);
       expect(partial.taskAlerts, isTrue);
@@ -391,6 +395,13 @@ void main() {
       await tester.tap(find.text('全部展开'));
       await tester.pumpAndSettle();
       expect(store.saved.minimalActivity, isFalse);
+      expect(grouped.value, isFalse);
+      final merge = find.widgetWithText(SwitchListTile, '合并连续命令和思考');
+      await tester.ensureVisible(merge);
+      expect(tester.widget<SwitchListTile>(merge).value, isFalse);
+      await tester.tap(merge);
+      await tester.pumpAndSettle();
+      expect(store.saved.mergeCommandsAndReasoning, isTrue);
       expect(grouped.value, isFalse);
       expect(tester.takeException(), isNull);
     },

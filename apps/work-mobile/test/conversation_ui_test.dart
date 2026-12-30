@@ -2773,6 +2773,117 @@ void main() {
     expect(find.byTooltip('已完成'), findsOneWidget);
   });
 
+  testWidgets(
+    'grouped commands and reasoning expand in order and follow the display setting',
+    (t) async {
+      _display(t, const Size(460, 1120), scale: 1);
+      final prefs = ValueNotifier(const WorkPreferences());
+      final aggregate = ValueNotifier(true);
+      addTearDown(prefs.dispose);
+      addTearDown(aggregate.dispose);
+      final node = _Node()
+        ..frame = _snapshot(
+          messages: [
+            _saved,
+            _toolResult('first', 'bash'),
+            {
+              'role': 'assistant',
+              'entryId': 'note',
+              'content': [
+                {'type': 'thinking', 'thinking': '核对输出'},
+              ],
+            },
+            _toolResult('second', 'shell', failed: true),
+            {'role': 'assistant', 'entryId': 'answer', 'content': '最终回复'},
+          ],
+        );
+      await _open(
+        t,
+        node,
+        preferences: prefs,
+        aggregateTools: aggregate,
+        draft: '保留草稿',
+      );
+      await t.pumpAndSettle();
+      final header = find.text('运行命令 2 次 · 思考 1 次');
+      final thought = find.text('思考过程');
+      expect(header, findsNothing);
+      expect(thought, findsOneWidget);
+      prefs.value = prefs.value.copyWith(mergeCommandsAndReasoning: true);
+      await t.pumpAndSettle();
+      expect(header.hitTestable(), findsOneWidget);
+      expect(thought, findsNothing);
+      expect(find.text('最终回复'), findsOneWidget);
+      expect(find.byTooltip('有未成功的工具'), findsOneWidget);
+      await t.tap(header);
+      await t.pumpAndSettle();
+      expect(
+        t.getTopLeft(find.text('bash')).dy,
+        lessThan(t.getTopLeft(thought).dy),
+      );
+      expect(
+        t.getTopLeft(thought).dy,
+        lessThan(t.getTopLeft(find.text('shell')).dy),
+      );
+      await t.tap(thought);
+      await t.pumpAndSettle();
+      expect(find.text('核对输出', findRichText: true), findsOneWidget);
+      await t.tap(header);
+      await t.pumpAndSettle();
+      expect(thought, findsNothing);
+      expect(find.text('最终回复'), findsOneWidget);
+      prefs.value = prefs.value.copyWith(minimalActivity: true);
+      await t.pumpAndSettle();
+      expect(header, findsNothing);
+      expect(find.text('执行过程'), findsOneWidget);
+      prefs.value = prefs.value.copyWith(minimalActivity: false);
+      aggregate.value = false;
+      await t.pumpAndSettle();
+      expect(header, findsNothing);
+      expect(thought, findsOneWidget);
+      expect(t.widget<TextField>(_input).controller!.text, '保留草稿');
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'the first streamed reply token immediately leaves the combined group',
+    (t) async {
+      _display(t, const Size(420, 1000), scale: 1);
+      final prefs = ValueNotifier(
+        const WorkPreferences(mergeCommandsAndReasoning: true),
+      );
+      addTearDown(prefs.dispose);
+      final node = _Node()
+        ..frame = _snapshot(
+          status: 'running',
+          messages: [_saved, _toolResult('previous-shell', 'bash')],
+        );
+      await _open(t, node, preferences: prefs);
+      await t.pump();
+      node.emit('message_update', 8, {
+        'messageId': 'reply',
+        'eventType': 'thinking_delta',
+        'delta': '检查结果',
+      });
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 32));
+      expect(find.text('运行命令 1 次 · 思考 1 次'), findsOneWidget);
+      expect(find.text('检查结果', findRichText: true), findsNothing);
+      node.emit('message_update', 9, {
+        'messageId': 'reply',
+        'eventType': 'text_delta',
+        'contentIndex': 1,
+        'delta': '已完成',
+      });
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 32));
+      expect(find.text('运行命令 1 次 · 思考 1 次'), findsNothing);
+      expect(find.text('已完成', findRichText: true), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets('grouped tools preserve message boundaries and toggle live', (
     t,
   ) async {

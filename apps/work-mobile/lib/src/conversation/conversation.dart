@@ -147,7 +147,7 @@ class SessionSubmission extends ChangeNotifier {
   final _attachments = <DraftAttachment>[];
   final _reclaimedImages = <ReclaimedQueueImage>[];
   bool? _expandActivities;
-  final _activityOverrides = <String, bool>{};
+  final _activityOverrides = <Key, bool>{};
   final _openTurns = <Object>{};
   final _openGroups = <Key>{};
   // Only stable row identities and their offsets survive a session switch.
@@ -155,12 +155,12 @@ class SessionSubmission extends ChangeNotifier {
   int _readingLimit = _initialHistoryLimit;
   Object _activityRevision = Object();
 
-  void _setActivities(bool open, {String? id}) {
-    if (id == null) {
+  void _setActivities(bool open, {Key? key}) {
+    if (key == null) {
       _expandActivities = open;
       _activityOverrides.clear();
     } else {
-      _activityOverrides[id] = open;
+      _activityOverrides[key] = open;
     }
     _activityRevision = Object();
   }
@@ -1647,6 +1647,9 @@ class _ConversationScreenState extends State<ConversationScreen>
         previousReply != null &&
         !identical(reply, previousReply) &&
         reply.id == previousReply.id &&
+        // A reply switching from reasoning to prose can leave a mixed group.
+        (!_mergeCommandsAndReasoning ||
+            previousReply.reasoningOnly == reply.reasoningOnly) &&
         // The first visible token after reasoning creates a new minimal row.
         (!WorkPreferences.of(context).minimalActivity ||
             previousReply.text.trim().isEmpty == reply.text.trim().isEmpty)) {
@@ -3817,6 +3820,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       node: widget.node,
       sessionId: _id,
       nativeHistory: _hasNativeHistory,
+      groupTools: widget.aggregateTools && !widget.expandToolDetails,
       initialQuestion: initialQuestion,
       onLocate: !_minimal
           ? null
@@ -5209,6 +5213,14 @@ class _ConversationScreenState extends State<ConversationScreen>
       ? transcript.liveGoal
       : null;
 
+  bool get _mergeCommandsAndReasoning {
+    final preferences = WorkPreferences.of(context);
+    return widget.aggregateTools &&
+        !widget.expandToolDetails &&
+        !preferences.minimalActivity &&
+        preferences.mergeCommandsAndReasoning;
+  }
+
   _TimelineItems _timelineItems(
     Transcript transcript,
     List<PendingDialog> dialogs, {
@@ -5219,6 +5231,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   }) {
     // Local echoes can move as receipts arrive. Build transient layouts fresh.
     final streamingReply = transcript.streamingReply;
+    final merge = _mergeCommandsAndReasoning;
     final liveGoal = _visibleGoal(transcript);
     final key = _submission._localPrompts.isEmpty && dialogs.isEmpty
         ? (
@@ -5228,6 +5241,7 @@ class _ConversationScreenState extends State<ConversationScreen>
             streamingReply,
             widget.aggregateTools,
             widget.expandToolDetails,
+            merge,
             minimal,
             minimal && stopping,
             minimal && transcript.running,
@@ -5449,34 +5463,50 @@ class _ConversationScreenState extends State<ConversationScreen>
         );
       }
     } else if (widget.aggregateTools) {
-      for (final group in transcriptActivityGroups(rows)) {
-        if (!group.first.message.groupWithTools) {
-          addRow(group.single);
+      for (final group in transcriptActivityGroups(
+        rows,
+        mergeCommandsAndReasoning: merge,
+      )) {
+        final first = group.first;
+        final thoughts = group.length == 1
+            ? 0
+            : group.where((row) => row.message.reasoningOnly).length;
+        final combined = thoughts > 0;
+        if (!combined && !first.message.groupWithTools) {
+          addRow(first);
           continue;
         }
-        final first = group.first;
-        final id = (first.previousTodoUpdates.firstOrNull ?? first.message).id!;
-        final calls = <ChatMessage>[];
-        for (final row in group) {
-          calls.addAll(row.previousTodoUpdates);
-          calls.add(row.message);
-        }
+        final key = combined
+            ? ValueKey(('combined-activity', _rowKey(first.message)))
+            : ValueKey((
+                'activity',
+                (first.previousTodoUpdates.firstOrNull ?? first.message).id!,
+              ));
+        final calls = <ChatMessage>[
+          for (final row in group)
+            if (row.message.isTool) ...[
+              ...row.previousTodoUpdates,
+              row.message,
+            ],
+        ];
         final open =
-            _submission._activityOverrides[id] ??
+            _submission._activityOverrides[key] ??
             _submission._expandActivities ??
             calls.any((tool) => tool.opensToolGroup);
         layout.add(
-          ValueKey(('activity', id)),
-          (_) => Builder(
-            builder: (context) => _activityHeader(
-              transcript: transcript,
-              tools: calls,
-              open: open,
-              onTap: () {
-                _revealExpansion(context, !open, groupRows: group.length);
-                setState(() => _submission._setActivities(!open, id: id));
-              },
-            ),
+          key,
+          (context) => _activityHeader(
+            transcript: transcript,
+            tools: calls,
+            thoughts: thoughts,
+            thinking:
+                combined &&
+                group.any((row) => identical(row.message, streamingReply)),
+            open: open,
+            onTap: () {
+              _revealExpansion(context, !open, groupRows: group.length);
+              setState(() => _submission._setActivities(!open, key: key));
+            },
           ),
         );
         if (open) {
@@ -5775,12 +5805,18 @@ class _ConversationScreenState extends State<ConversationScreen>
   Widget _activityHeader({
     required Transcript transcript,
     required List<ChatMessage> tools,
+    int thoughts = 0,
+    bool thinking = false,
     required bool open,
     required VoidCallback onTap,
   }) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final label = toolGroupSummary(context, tools.map((tool) => tool.toolName));
+    final label = toolGroupSummary(
+      context,
+      tools.map((tool) => tool.toolName),
+      thoughts: thoughts,
+    );
     final states = tools.map((tool) => tool.toolStatus).toSet();
     final delegated = tools.any(
       (tool) => normalizeToolName(tool.toolName) == 'delegate_task',
@@ -5815,7 +5851,9 @@ class _ConversationScreenState extends State<ConversationScreen>
         ? active.first
         : null;
     Widget runningIcon() => Tooltip(
-      message: context.tr('工具运行中', 'Tools running'),
+      message: running
+          ? context.tr('工具运行中', 'Tools running')
+          : context.tr('正在思考', 'Thinking'),
       child: const SizedBox.square(dimension: 14, child: WorkRunningDot()),
     );
     final ids = [for (final tool in tools) tool.id!];
@@ -5875,7 +5913,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                         );
                       },
                     )
-                  else if (running)
+                  else if (running || (thinking && _caughtUp))
                     runningIcon(),
                   _ActivityElapsed(trace: _trace, ids: ids, running: running),
                   WorkDisclosureChevron(expanded: open),

@@ -51,9 +51,46 @@ typedef TranscriptRow = ({
   List<ChatMessage> previousTodoUpdates,
 });
 
-/// Adjacent public tool cards in display order. Message boundaries are preserved.
+/// Group adjacent tools and optionally fold mixed runs of commands and
+/// reasoning. Replies, special cards and image results delimit mixed runs.
 Iterable<List<TranscriptRow>> transcriptActivityGroups(
-  List<TranscriptRow> rows,
+  List<TranscriptRow> rows, {
+  bool mergeCommandsAndReasoning = false,
+  bool groupTools = true,
+}) sync* {
+  Iterable<List<TranscriptRow>> ordinary(int start, int end) => groupTools
+      ? _adjacentTools(rows.getRange(start, end))
+      : rows.getRange(start, end).map((row) => [row]);
+  var ordinaryStart = 0;
+  if (mergeCommandsAndReasoning) {
+    var end = 0;
+    while (end < rows.length) {
+      final start = end;
+      var thoughts = 0;
+      while (end < rows.length) {
+        final message = rows[end].message;
+        if (message.reasoningOnly) {
+          thoughts++;
+        } else if (!message.groupWithTools ||
+            toolKind(message.toolName) != ToolKind.shell ||
+            message._images.isNotEmpty) {
+          break;
+        }
+        end++;
+      }
+      if (thoughts > 0 && end - start > thoughts) {
+        yield* ordinary(ordinaryStart, start);
+        yield rows.sublist(start, end);
+        ordinaryStart = end;
+      }
+      end++; // Leave the boundary in the ordinary slice.
+    }
+  }
+  yield* ordinary(ordinaryStart, rows.length);
+}
+
+Iterable<List<TranscriptRow>> _adjacentTools(
+  Iterable<TranscriptRow> rows,
 ) sync* {
   var tools = <TranscriptRow>[];
   for (final row in rows) {
@@ -1052,6 +1089,14 @@ class ChatMessage {
       role == 'assistant' &&
       (_thinking?.blocks.hasText == true ||
           (_blocks.hasText && _tagged?.$1.isNotEmpty == true));
+
+  /// Only visible reasoning without a public reply can join a command group.
+  bool get reasoningOnly =>
+      _hasThinking &&
+      !_hasImage &&
+      _failure == null &&
+      (!_blocks.hasText || _body.trim().isEmpty);
+
   (String, String, Object?) get _historyKey =>
       (_goal?.name ?? role, text, _timestamp);
   final String? toolName;

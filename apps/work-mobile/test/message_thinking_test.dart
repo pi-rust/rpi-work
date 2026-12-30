@@ -40,6 +40,61 @@ Future<void> _show(WidgetTester t, Transcript transcript) => showContent(
 );
 
 void main() {
+  test('mixed runs stop at image tools, other tools and replies', () {
+    Json tool(String id, String name, {bool image = false}) => {
+      'role': 'toolResult',
+      'toolCallId': id,
+      'toolName': name,
+      'isError': false,
+      'content': image
+          ? [
+              {'type': 'image', 'mimeType': 'image/png', 'data': 'AAAA'},
+            ]
+          : 'output',
+    };
+    Json note(String id, {bool redacted = false}) => {
+      'role': 'assistant',
+      'entryId': id,
+      'content': [
+        {
+          'type': 'thinking',
+          'thinking': 'thought',
+          if (redacted) 'redacted': true,
+        },
+      ],
+    };
+    final rows = _history([
+      note('alone'),
+      tool('read', 'read'),
+      tool('a', 'functions.bash'),
+      note('first'),
+      tool('image', 'bash', image: true),
+      note('second'),
+      tool('b', 'bash'),
+      _answer('Report'),
+      tool('c', 'bash'),
+      note('hidden', redacted: true),
+    ]).timelineRows;
+    final groups = transcriptActivityGroups(
+      rows,
+      mergeCommandsAndReasoning: true,
+    );
+    expect(
+      groups
+          .map((group) => group.map((row) => row.message.id).toList())
+          .toList(),
+      [
+        ['alone'],
+        ['read'],
+        ['a', 'first'],
+        ['image'],
+        ['second', 'b'],
+        ['a'],
+        ['c'],
+      ],
+    );
+  });
+
   final header = find.text('Reasoning');
   testWidgets(
     'nested partial frames show progress even without top-level deltas',
