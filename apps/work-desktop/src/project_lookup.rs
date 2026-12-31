@@ -13,7 +13,7 @@ use gpui_component::{
 use work_client::Diff;
 use work_core::api::{ProjectSearchMode, ProjectSearchQuery};
 
-use super::{Contents, Route, Shell, Tab};
+use super::{Contents, Route, Shell, Tab, UiSlot, plugin_commit_id, plugin_relative_path};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Scope {
@@ -335,6 +335,11 @@ impl Shell {
                 pane.child(self.text(search.directory.clone(), 12.0, self.palette.muted))
             })
             .child(Input::new(&search.input))
+            .when(self.file_plugin_scope() == Some(&search.scope), |pane| {
+                let directory =
+                    plugin_relative_path(&search.directory).then_some(search.directory.as_str());
+                pane.children(self.project_outlet(UiSlot::FileSearchActions, directory, cx))
+            })
             .child(
                 div()
                     .id("project-search-results")
@@ -452,6 +457,9 @@ impl Shell {
         let Some(history) = self.files.history.as_ref() else {
             return div().into_any_element();
         };
+        let current = self.file_plugin_scope() == Some(&history.scope)
+            && matches!(&self.files.route, Some(Route::FileHistory(path)) if path == &history.path)
+            && plugin_relative_path(&history.path);
         let loading = history.request.is_some();
         let compare = self.tr("与上次提交比较", "Compare with Last Commit");
         let mut entries = div().flex().flex_col().gap_1();
@@ -502,6 +510,13 @@ impl Shell {
                             }))
                         }),
                     );
+                    if current && let Some(key) = plugin_commit_id(&commit.id) {
+                        entries = entries.children(self.project_outlet(
+                            UiSlot::FileHistoryDecorations,
+                            Some(key),
+                            cx,
+                        ));
+                    }
                 }
                 if result.truncated {
                     entries = entries.child(self.project_note(
@@ -579,6 +594,13 @@ impl Shell {
                             .min_w_0()
                             .truncate(),
                     )
+                    .when(current, |bar| {
+                        bar.children(self.project_outlet(
+                            UiSlot::FileHistoryActions,
+                            Some(&history.path),
+                            cx,
+                        ))
+                    })
                     .child(
                         self.project_toolbar_button(
                             "compare-last-file-commit",

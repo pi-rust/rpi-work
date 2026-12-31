@@ -9,7 +9,7 @@ use gpui::{
 use gpui_component::menu::ContextMenuExt;
 use work_core::api::ChangedFile;
 
-use super::{Route, Shell, changes_menu, split_source_path};
+use super::{Route, Shell, UiSlot, changes_menu, plugin_relative_path, split_source_path};
 use crate::{icons::icon, shell::change_location::Change, theme::Palette};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -78,13 +78,18 @@ fn list_rows<'a>(
     rows
 }
 
+pub(super) fn is_conflict(status: &str) -> bool {
+    matches!(
+        status,
+        "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU" | "conflicted" | "unmerged"
+    )
+}
+
 // A two-column Git status can combine an index rename/addition with later edits.
 // Keep the structural change visible. Unmerged pairs take precedence over either column.
 fn status_marker(status: &str, p: Palette) -> (&'static str, Hsla, &'static str, &'static str) {
     match status {
-        "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU" | "conflicted" | "unmerged" => {
-            ("circle-alert", p.danger, "合并冲突", "Merge conflict")
-        }
+        s if is_conflict(s) => ("circle-alert", p.danger, "合并冲突", "Merge conflict"),
         "??" | "untracked" => ("circle-help", p.success, "未跟踪", "Untracked"),
         "!!" | "ignored" => ("eye", p.muted, "已忽略", "Ignored"),
         s if s == "deleted" || s.contains('D') => ("trash", p.danger, "已删除", "Deleted"),
@@ -253,6 +258,19 @@ impl Shell {
         div()
             .id(SharedString::from(format!("changed-file:{}", file.path)))
             .child(row)
+            // A sibling avoids bubbling the action click into the file opener.
+            .when(
+                is_conflict(&file.status)
+                    && plugin_relative_path(&file.path)
+                    && self.git_outlet_project().is_some(),
+                |item| {
+                    item.children(self.project_outlet(
+                        UiSlot::GitConflictActions,
+                        Some(&file.path),
+                        cx,
+                    ))
+                },
+            )
             .into_any_element()
     }
 }

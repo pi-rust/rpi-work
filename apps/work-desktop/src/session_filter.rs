@@ -4,6 +4,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use gpui::{Context, Div, FocusHandle, Hsla, Stateful, Task, Window, div, prelude::*, px};
 use work_core::{SettlementOutcome, api::SessionActivity};
+use work_plugin_api::UiSlot;
 
 use super::Shell;
 use crate::data::{AbortRead, CatalogRun, SessionItem, SettlementReplay};
@@ -189,7 +190,8 @@ impl Shell {
         let palette = self.palette;
         let active = self.session_filter.filter != Filter::All || self.session_filter.menu_open;
         self.navigation_control(
-            self.icon_button("filter-sessions", "list-checks", 25.0),
+            self.icon_button("filter-sessions", "list-checks", 25.0)
+                .debug_selector(|| "filter-sessions".into()),
             true,
         )
         .h(px(28.0))
@@ -238,6 +240,23 @@ impl Shell {
                                     shell.set_session_filter(filter, cx);
                                 }))
                         }),
+                )
+                // Plugin filtering lives in its panel and never changes the node activity filter.
+                .when_some(
+                    self.plugin_outlet(UiSlot::SessionFilterProviders, None, cx),
+                    |menu, providers| {
+                        menu.child(
+                            div()
+                                .id("session-filter-providers")
+                                .debug_selector(|| "session-filter-providers".into())
+                                .child(providers)
+                                .on_click(cx.listener(|shell, _, _, cx| {
+                                    if shell.close_session_filter_menu() {
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                    },
                 )
         })
     }
@@ -790,7 +809,8 @@ impl Shell {
                                 shell.focus_composer(window);
                             }
                         })),
-                ),
+                )
+                .children(self.plugin_outlet(UiSlot::SessionResultActions, Some(&session.id), cx)),
         )
     }
 }
@@ -888,6 +908,69 @@ mod tests {
         merge_catalog_metadata,
     };
     use crate::data::Snapshot;
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn session_filter_provider_opens_its_panel_without_changing_activity_filter(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::Shell;
+        use crate::{Workbench, data::Node, shell::desktop_plugins::Store};
+        use gpui::{AppContext as _, px};
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut shell = Shell::new(Snapshot::fixture(), None, window.appearance(), cx);
+                shell.node = Some(Node::column_test_node());
+                shell.session_filter.filter = Filter::Running;
+                shell
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+        cx.run_until_parked();
+        let trigger = cx.debug_bounds("filter-sessions").unwrap();
+        cx.simulate_click(trigger.center(), Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("session-filter-providers").is_none());
+        let store = Store(serde_json::from_value(json!({"revision":1,"records":[{
+            "manifest":{
+                "schemaVersion":2,"id":"filter-kit","name":"Filter Kit","version":"1.0.0",
+                "engines":{"work":"*"},"contributions":[
+                    {"type":"ui","id":"filter","title":"Filter by tag","slot":"session.filter.providers",
+                     "action":{"type":"openPanel","target":"tags"}},
+                    {"type":"ui","id":"tags","title":"Tags","slot":"workspace.floating.panel"}
+                ]
+            },"enabled":true,"sha256":"a".repeat(64)
+        }]})).unwrap());
+        let view = cx.update(|window, cx| {
+            let view = Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            view.update(cx, |shell, cx| {
+                assert!(shell.session_filter.menu_open);
+                shell.desktop_plugins.set_archives(store);
+                cx.notify();
+            });
+            view
+        });
+        cx.run_until_parked();
+        let provider = cx.debug_bounds("session-filter-providers").unwrap();
+        cx.simulate_click(provider.center(), Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("floating-plugin").is_some());
+        cx.update(|_, cx| {
+            let shell = view.read(cx);
+            assert_eq!(shell.session_filter.filter(), Filter::Running);
+            assert!(!shell.session_filter.menu_open);
+        });
+    }
 
     #[test]
     fn attention_distinguishes_dialogs_from_waiting_for_model_output() {

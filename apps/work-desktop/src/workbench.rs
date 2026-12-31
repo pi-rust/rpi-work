@@ -7,6 +7,9 @@ use super::Shell;
 
 #[path = "conversation_columns.rs"]
 mod columns;
+#[path = "workspace_native.rs"]
+mod native;
+pub(super) use native::NativePanel;
 
 pub(crate) struct Workbench {
     window: gpui::AnyWindowHandle,
@@ -231,6 +234,9 @@ impl RenderOnce for Surface {
 
 impl Shell {
     fn deactivate_node_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workbench_search.native.is_some() {
+            self.close_workbench_search(window, cx);
+        }
         self.window_active = false;
         self.sync_changes_watch(false, cx);
         self.composer.inputs.stop_blink();

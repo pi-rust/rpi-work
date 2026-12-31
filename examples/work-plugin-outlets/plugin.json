@@ -1,0 +1,78 @@
+{
+  "schemaVersion": 2,
+  "id": "example.outlets",
+  "version": "1.0.0",
+  "name": "Review rehearsal",
+  "engines": { "work": ">=0.1.94, <0.2.0" },
+  "contributions": [
+    { "type": "ui", "scope": "device", "slot": "inspector.tabs", "id": "guide", "title": "Review guide",
+      "text": "Use a disposable project. Check the scope, try a small change, then verify the result. This sample opens a checklist without reading the current page, selection or file." },
+    { "type": "ui", "scope": "device", "slot": "inspector.tabs", "id": "device-receipt", "title": "Demo receipt" },
+    { "type": "ui", "scope": "project", "slot": "inspector.tabs", "id": "project-receipt", "title": "Project receipt" },
+
+    { "type": "ui", "scope": "device", "slot": "session.capabilities.sections", "id": "check-count", "title": "Practice",
+      "component": { "kind": "metric", "label": "Sample checks", "value": "3" } },
+    { "type": "ui", "scope": "session", "slot": "conversation.search.actions", "id": "search-guide", "title": "Checklist",
+      "action": { "type": "openPanel", "target": "guide" } },
+    { "type": "ui", "scope": "session", "slot": "conversation.compaction.after", "id": "reminder", "title": "Review tip",
+      "component": { "kind": "alert", "level": "info", "message": "Check that the summary still includes the acceptance criteria." } },
+
+    { "type": "ui", "scope": "device", "slot": "resource.detail.sections", "id": "scope-check", "title": "Practice only",
+      "component": { "kind": "checkbox", "id": "checked", "label": "I reviewed the scope" },
+      "action": { "type": "runAction", "target": "device-receipt" } },
+    { "type": "ui", "scope": "device", "slot": "skill.preview.actions", "id": "skill-guide", "title": "Checklist",
+      "action": { "type": "openPanel", "target": "guide" } },
+    { "type": "ui", "scope": "device", "slot": "mcp.tool.actions", "id": "tool-guide", "title": "Checklist",
+      "action": { "type": "openPanel", "target": "guide" } },
+    { "type": "ui", "scope": "device", "slot": "extension.detail.sections", "id": "extension-guide", "title": "Checklist",
+      "action": { "type": "openPanel", "target": "guide" } },
+
+    { "type": "ui", "scope": "device", "slot": "provider.detail.sections", "id": "practice-plan", "title": "Practice only",
+      "component": { "kind": "select", "id": "plan", "label": "Test plan", "options": ["Quick", "Full"] },
+      "action": { "type": "runAction", "target": "device-receipt" } },
+    { "type": "ui", "scope": "device", "slot": "provider.usage.providers", "id": "trend", "title": "Demo trend",
+      "component": { "kind": "sparkline", "values": [2, 3, 1, 4, 5, 3, 6] } },
+    { "type": "ui", "scope": "device", "slot": "model.picker.sections", "id": "model-notes", "title": "Practice",
+      "component": { "kind": "empty", "message": "No sample model notes yet." } },
+    { "type": "ui", "scope": "device", "slot": "composer.model.actions", "id": "model-guide", "title": "Checklist",
+      "action": { "type": "openPanel", "target": "guide" } },
+    { "type": "ui", "scope": "device", "slot": "browser.selection.actions", "id": "page-guide", "title": "Checklist",
+      "action": { "type": "openPanel", "target": "guide" } },
+
+    { "type": "ui", "scope": "project", "slot": "editor.codelens", "id": "line-guide", "title": "Checklist",
+      "action": { "type": "openPanel", "target": "guide" } },
+    { "type": "ui", "scope": "project", "slot": "editor.outline.providers", "id": "sample-label", "title": "Practice only",
+      "component": { "kind": "input", "id": "label", "label": "Fictional label", "placeholder": "Example A" },
+      "action": { "type": "runAction", "target": "project-receipt" } },
+    { "type": "ui", "scope": "project", "slot": "file.search.actions", "id": "file-guide", "title": "Checklist",
+      "action": { "type": "openPanel", "target": "guide" } },
+    { "type": "ui", "scope": "project", "slot": "git.history.actions", "id": "commit-guide", "title": "Checklist",
+      "action": { "type": "openPanel", "target": "guide" } },
+    { "type": "ui", "scope": "project", "slot": "review.summary.sections", "id": "practice-review", "title": "Practice only",
+      "component": { "kind": "form", "fields": [
+        { "kind": "input", "id": "label", "label": "Fictional label", "placeholder": "Example B" },
+        { "kind": "select", "id": "plan", "label": "Test plan", "options": ["Quick", "Full"] },
+        { "kind": "checkbox", "id": "checked", "label": "I reviewed the scope" }
+      ] },
+      "action": { "type": "runAction", "target": "project-receipt" } },
+
+    { "type": "ui", "scope": "device", "slot": "workspace.window", "id": "check-chart", "title": "Demo chart",
+      "component": { "kind": "chart", "style": "bar", "label": "Sample checks per round", "values": [1, 3, 2, 4] } },
+    { "type": "ui", "scope": "device", "slot": "workspace.modal", "id": "check-tabs", "title": "Review steps",
+      "component": { "kind": "tabs", "items": [
+        { "label": "Before", "body": "Choose a disposable project and note the expected result." },
+        { "label": "After", "body": "Compare the result with your notes." }
+      ] } },
+    { "type": "ui", "scope": "device", "slot": "workspace.drawer", "id": "check-modes", "title": "Review plans",
+      "component": { "kind": "segmented", "items": [
+        { "label": "Quick", "body": "Try one change and inspect its effect." },
+        { "label": "Full", "body": "Also check empty input, cancellation and access denial." }
+      ] } },
+    { "type": "ui", "scope": "device", "slot": "workspace.notification.items", "id": "check-timeline", "title": "Demo timeline",
+      "component": { "kind": "timeline", "items": [
+        { "label": "1. Scope", "body": "Review permissions." },
+        { "label": "2. Trial", "body": "Try a sample change." },
+        { "label": "3. Result", "body": "Check the receipt." }
+      ] } }
+  ]
+}

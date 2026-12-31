@@ -62,6 +62,39 @@ impl Shell {
         patch.plugin_target(path, *staged, files.diff_hunk)
     }
 
+    pub(in crate::shell) fn review_comment_key(
+        &self,
+        diff: &Arc<Diff>,
+        staged: bool,
+        index: usize,
+    ) -> Option<String> {
+        let ActionTarget::Diff {
+            path,
+            staged: current,
+            ..
+        } = self.git_plugin_diff()?
+        else {
+            return None;
+        };
+        let patch = self.files.review_cache.patch.get()?;
+        if staged != current
+            || !Arc::ptr_eq(diff, &patch.original)
+            || patch.feedback_revision.is_none()
+        {
+            return None;
+        }
+        let row = &patch.rows[patch
+            .rows
+            .binary_search_by_key(&index, |row| row.index)
+            .ok()?];
+        let side = if staged { "index" } else { "worktree" };
+        let (version, line) = row
+            .new_number
+            .map(|line| ("new", line))
+            .or_else(|| row.old_number.map(|line| ("old", line)))?;
+        Some(format!("{path}#{side}-{version}-L{line}"))
+    }
+
     pub(super) fn cached_review_scroll(&self, cx: &mut Context<Self>) -> AnyElement {
         // The source editor owns its own input, focus and loading updates.
         if matches!(self.files.route, Some(Route::Source(_))) {

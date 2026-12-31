@@ -6,11 +6,14 @@ use std::collections::BTreeSet;
 const ENTRY: &str = "background/main.js";
 const PROJECT_ENTRY: &str = "background/project.js";
 
-/// Workers may publish scoped display items. Browser and interactive panel actions stay private.
+/// Project workers can subscribe to content-free activity and explicit clicks independently.
+/// Browser operations and interactive panel actions stay private.
 #[must_use]
 pub fn host_permission(capability: &str) -> Option<String> {
-    if !(capability == crate::SET_UI_ITEMS
-        || crate::SESSION_OPERATIONS.contains(&capability)
+    if !(matches!(
+        capability,
+        crate::SET_UI_ITEMS | crate::OBSERVE_LIFECYCLE | Background::RECEIVE_UI_ACTION
+    ) || crate::SESSION_OPERATIONS.contains(&capability)
         || crate::PROJECT_OPERATIONS.contains(&capability))
         || matches!(
             capability,
@@ -45,6 +48,9 @@ pub enum Activation {
 }
 
 impl Background {
+    /// Worker-only subscription to explicit clicks on this plugin's runWorker contributions.
+    pub const RECEIVE_UI_ACTION: &'static str = "desktop.receiveUiAction";
+
     #[must_use]
     pub fn project_actions(&self) -> Vec<String> {
         self.permissions
@@ -169,5 +175,38 @@ impl Archive {
                     .ok_or_else(|| "Expected a UTF-8 background/main.js of at most 256 KiB".into())
             })
             .transpose()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_subscriptions_are_independent_and_do_not_grant_panel_actions() {
+        for (action, permission) in [
+            (crate::OBSERVE_LIFECYCLE, "background.host.observeLifecycle"),
+            (
+                Background::RECEIVE_UI_ACTION,
+                "background.host.receiveUiAction",
+            ),
+        ] {
+            let worker = Background {
+                activation: Activation::Project,
+                permissions: vec!["background.run".into(), permission.into()],
+            };
+            worker.validate("example.worker", None).unwrap();
+            assert_eq!(worker.project_actions(), [action]);
+            assert_eq!(host_permission(action).as_deref(), Some(permission));
+        }
+        for action in [
+            crate::TAKE_UI_ACTION,
+            crate::READ_UI_ATTACHMENT,
+            "desktop.observeInput",
+        ] {
+            assert_eq!(host_permission(action), None);
+        }
+        assert!(!crate::PROJECT_OPERATIONS.contains(&Background::RECEIVE_UI_ACTION));
+        assert!(!crate::SESSION_OPERATIONS.contains(&Background::RECEIVE_UI_ACTION));
     }
 }

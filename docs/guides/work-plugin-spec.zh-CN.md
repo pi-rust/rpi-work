@@ -272,6 +272,18 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 
 关闭 `inspector.tabs` 标签只影响当前工作台。关闭当前标签会释放插件面板并返回之前的工作台页签，关闭其他标签不会切换当前面板。插件仍然启用，原有配置和授权保持不变。关闭按钮由桌面端提供，插件无需修改清单。
 
+### 更多工作台入口、条件与实例
+
+[81 个新增槽位和试用步骤](work-plugin-outlets.zh-CN.md) · [示例插件](../../examples/work-plugin-outlets/plugin.json)
+
+本版共支持 171 个一级槽位和 19 类组件。30 个槽位可使用 `component`，可通过 `plugins.slots` 查看。插件使用新增字段时请声明 `engines.work` 为 `>=0.1.94, <0.2.0`，旧清单及其原有授权范围保持不变。
+
+- `showIf` 支持 `{"kind":"and","rules":[...]}`、`{"kind":"or","rules":[...]}` 和 `{"kind":"not","rule":...}`。每组 1 至 8 个子条件，根节点深度 0，最多深度 4、共 32 个节点。每个条件仍需适用于当前槽位。条件不授予数据权限。
+- `desktop.setUiItems` 的每项可带 `instance`，例如 `{"id":"cost","instance":"session-42","label":"120 tokens"}`。选用宿主提供的稳定标识，最长 1024 个 UTF-8 字节。按贡献 ID 和实例去重，精确匹配优先于默认值。相同优先级时面板优先。仅允许同一本机项目可见会话的跨行展示。未公开的自定义模型名不会作为标识传递。搜索候选支持 `category`（64 字节）和 `icon`，图标可用 `clock`、`workflow`、`chartColumn`。搜索词保留在宿主。
+- 新增 `metric`、`sparkline`、`chart`、`timeline`、`empty`、`alert` 允许动态更新。图表最多 96 个数值。`tabs`、`segmented`、`input`、`select`、`checkbox` 和 `form` 只能静态声明。仅确认后才会把输入字段交给同插件目标面板一次领取。不要输入密码、票据或密钥。
+- 本机项目后台分别申请 `background.host.observeLifecycle` 和 `background.host.receiveUiAction`。用户启动项目后台后，脚本可通过 `ctx.call('desktop.observeLifecycle',{subscribe:true})` 或 `ctx.call('desktop.receiveUiAction',{subscribe:true})` 订阅。`ctx.onEvent` 的字段为 `lifecycle` 或 `uiAction`。传 `false` 取消。`{"type":"runWorker"}` 仅用于新增的非浏览器 `project` 或 `session` 入口，传递 `{action,slot,instance}`，不会发送表单或正文。关闭面板不影响脚本。停止、撤权、切换项目、会话或节点后失效。每次只核验一次点击，冷却 100 毫秒。
+- 浏览器入口使用 `openPanel` 打开右栏。若需要选区，单独声明 `desktop.browser.selection` 和 `localOnly:true`。从 `browser.selection.actions` 打开后 30 秒内，以空对象调用一次。只返回仍在当前标签同一来源页面中选中的可见文本。无选区、目标变化、权限不足或超时均拒绝。输入控件、编辑区域和隐藏内容不返回。普通网页读取授权不包含此能力。
+
 ### 工作台组件和事件
 
 [工作台观察器](../../examples/work-plugin-workbench/plugin.json)演示 18 个入口，要求宿主和安装器 `>=0.1.94, <0.2.0`。未使用新字段和权限的旧插件沿用原有行为。`plugins.slots` 中 `component` 为真的入口可声明原生组件。仅支持数据和预先校验的面板链接。

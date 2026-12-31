@@ -171,3 +171,7 @@ fn floating_panel_closes_without_changing_transcript_bounds(cx: &mut gpui::TestA
         assert_eq!((scroll.bounds(), scroll.offset()), before);
     }
 }
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[path = "workspace_native_tests.rs"]
+mod workspace_native_tests;

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use gpui::{Context, Div, Window, div, prelude::*, px};
 use work_client::Diff;
+use work_plugin_api::UiSlot;
 use work_viewmodel::diff_view;
 
 use super::{
@@ -198,6 +199,17 @@ impl Shell {
             Target::Diff { .. } => "行内反馈",
             Target::Page => "页面批注",
         };
+        let actions = match &comment.target {
+            Target::Diff { diff, staged, row }
+                if !comment.verifying && self.has_plugin_slot(UiSlot::ReviewCommentActions) =>
+            {
+                self.review_comment_key(diff, *staged, *row)
+                    .and_then(|key| {
+                        self.project_outlet(UiSlot::ReviewCommentActions, Some(&key), cx)
+                    })
+            }
+            _ => None,
+        };
         let over_limit = comment.input.text.chars().count() > 2000;
         let enabled = !comment.verifying && !over_limit && comment.input.can_send();
         div()
@@ -243,6 +255,7 @@ impl Shell {
                             .p_2()
                             .child(self.input_element(cx)),
                     )
+                    .children(actions)
                     .when_some(
                         if over_limit {
                             Some("反馈最多 2000 字。")

@@ -11,6 +11,7 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputState};
 use serde_json::{Map, Value, json};
+use work_plugin_api::UiSlot;
 
 use super::{
     Shell,
@@ -395,12 +396,16 @@ impl Shell {
                     if !enabled {
                         label.push_str(self.tr(" · 已停用", " · Disabled"));
                     }
+                    // The local configuration lists servers, not discovered tools. Scope the
+                    // plugin's tool entry to this server without exposing its settings.
+                    let key = super::resource_settings::outlet_key(("mcp", name));
                     let name = name.clone();
                     let args = path.to_str().map(|path| json!({"configPath": path, "server": name}));
                     let copy_id = gpui::SharedString::from(format!("mcp-copy-{name}"));
-                    div().flex().flex_col().gap_1().pt_2().border_t_1().border_color(palette.line)
+                    div().id(gpui::SharedString::from(format!("mcp-server-{key}"))).flex().flex_col().gap_1().pt_2().border_t_1().border_color(palette.line)
                         .child(self.text(name.clone(), 13.0, palette.text).truncate())
                         .child(self.text(label, 12.0, palette.muted).truncate())
+                        .children(self.resource_outlet(UiSlot::McpServerStatus, Some(&key), cx))
                         .child(div().flex().flex_wrap().gap_2().when(endpoint.is_some(), |row| row.child(
                             self.setting_choice(gpui::SharedString::from(format!("mcp-edit-{name}")), self.tr("编辑服务器", "Edit Server"), false)
                                 .on_click(cx.listener(move |shell, _, window, cx| shell.edit_mcp_server(Some(name.clone()), window, cx)))
@@ -410,7 +415,9 @@ impl Shell {
                                     let prompt = shell.tr("请用 mcp_list 查看这个 MCP 服务器提供的工具。参数为", "Use mcp_list to discover this MCP server’s tools with these arguments:");
                                     cx.write_to_clipboard(ClipboardItem::new_string(format!("{prompt} {args}")));
                                 }))
-                        )))
+                        ))
+                        .children(self.resource_outlet(UiSlot::McpServerActions, Some(&key), cx))
+                        .children(self.resource_outlet(UiSlot::McpToolActions, Some(&key), cx)))
                 }))
             })
             .when_some(panel.editor.as_ref(), |card, editor| card.child(div().flex().flex_col().gap_2()
@@ -588,6 +595,57 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn local_server_without_discovered_tools_mounts_plugin_actions(cx: &mut gpui::TestAppContext) {
+        use crate::shell::resource_settings::outlet_tests::{fixture, plugin};
+        let (view, cx) = fixture(cx);
+        let root = tempfile::tempdir().unwrap();
+        let slots = [
+            UiSlot::McpServerActions,
+            UiSlot::McpServerStatus,
+            UiSlot::McpToolActions,
+        ];
+        // Enter with no node so navigation cannot read the real local configuration.
+        cx.update(|window, cx| {
+            view.update(cx, |shell, cx| {
+                shell.desktop_plugins.set_archives(plugin(&slots));
+                shell
+                    .desktop_settings_section("settings-desktop-tools", window, cx)
+                    .unwrap();
+            })
+        });
+        cx.run_until_parked();
+        let tab = cx.debug_bounds("tools-mcp").unwrap();
+        cx.simulate_click(tab.center(), Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("mcp-requires-local").is_some());
+        assert!(
+            slots
+                .iter()
+                .all(|slot| cx.debug_bounds(slot.wire_name()).is_none())
+        );
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell.node = Some(crate::data::Node::share_test_node(root.path()));
+                shell.mcp_settings.config = Some((
+                    root.path().join("fixture.json"),
+                    json!({
+                        "mcpServers": {"example": {"command":"fixture", "args":["example"]}}
+                    }),
+                ));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        for slot in slots {
+            let bounds = cx
+                .debug_bounds(slot.wire_name())
+                .unwrap_or_else(|| panic!("missing {slot:?}"));
+            assert!(bounds.size.width > gpui::px(0.) && bounds.size.height > gpui::px(0.));
+        }
+    }
 
     #[test]
     fn only_changed_mcp_inputs_are_kept_as_window_drafts() {

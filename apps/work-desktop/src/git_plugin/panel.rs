@@ -4,7 +4,8 @@ use gpui::{Context, Div, FontWeight, IntoElement, Stateful, div, prelude::*, px}
 use work_core::api::{GitCommit, ProjectGit, ProjectGitAction};
 
 use super::{Form, Request, Shell, Tab};
-use crate::icons::icon;
+use crate::{icons::icon, shell::project_files::plugin_commit_id};
+use work_plugin_api::UiSlot;
 
 impl Shell {
     pub(in crate::shell) fn git_entry(&self, cx: &mut Context<Self>) -> Div {
@@ -32,6 +33,8 @@ impl Shell {
     pub(in crate::shell) fn git_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let plugin = &self.git_plugin;
         let palette = self.palette;
+        let current =
+            plugin.project.is_some() && self.git_outlet_project() == plugin.project.as_deref();
         div()
             .id("project-git-panel")
             .flex()
@@ -45,6 +48,9 @@ impl Shell {
             .when_some(plugin.state.as_ref(), |panel, state| {
                 panel
                     .child(self.git_current_branch(state))
+                    .when(current, |panel| {
+                        panel.children(self.git_overview_plugins(state.branch.as_deref(), cx))
+                    })
                     .child(self.git_action_buttons(state, cx))
                     .child(self.text(
                         format!(
@@ -70,7 +76,7 @@ impl Shell {
                 panel.child(self.text(error.clone(), 12.0, palette.danger))
             })
             .when_some(plugin.state.as_ref(), |panel, state| {
-                panel.child(self.git_history(&state.commits))
+                panel.child(self.git_history(&state.commits, current, cx))
             })
     }
 
@@ -510,7 +516,7 @@ impl Shell {
             })
     }
 
-    fn git_history(&self, commits: &[GitCommit]) -> Div {
+    fn git_history(&self, commits: &[GitCommit], current: bool, cx: &Context<Self>) -> Div {
         let palette = self.palette;
         div()
             .flex()
@@ -543,6 +549,11 @@ impl Shell {
                     .border_b_1()
                     .border_color(palette.line)
                     .child(self.text(entry.subject.clone(), 13.0, palette.text))
+                    .when(current, |item| {
+                        item.children(plugin_commit_id(&entry.id).and_then(|key| {
+                            self.project_outlet(UiSlot::GitHistoryActions, Some(key), cx)
+                        }))
+                    })
                     .child(
                         self.text(
                             format!("{short} · {} · {date}", entry.author),

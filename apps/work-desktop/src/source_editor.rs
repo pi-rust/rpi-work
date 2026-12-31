@@ -49,6 +49,7 @@ pub(super) struct Document {
     _selection_observer: Subscription,
     edit_revision: u64,
     selection: Option<Range<usize>>,
+    cursor_row: usize,
     scope: Option<lookup::Scope>,
     sequence: u64,
     language: &'static str,
@@ -76,7 +77,34 @@ struct Outline {
     _load: Task<()>,
 }
 
+const EDITOR_GROUP: &str = "source-editor-hover";
+
 impl Document {
+    // GPUI uses UTF-8 byte offsets and an exclusive selection end. A selection
+    // ending at column zero does not include that next line.
+    fn plugin_lines(&self, cx: &gpui::App) -> (usize, String) {
+        let input = self.input.read(cx);
+        let text = input.text();
+        let line = text.offset_to_point(input.cursor()).row + 1;
+        let Some(range) = self.selection.as_ref().filter(|range| {
+            !range.is_empty()
+                && range.end <= text.len()
+                && [range.start, range.end].contains(&input.cursor())
+        }) else {
+            return (line, line.to_string());
+        };
+        let first = text.offset_to_point(range.start).row + 1;
+        let last = text.offset_to_point(range.end - 1).row + 1;
+        (
+            line,
+            if first == last {
+                first.to_string()
+            } else {
+                format!("{first}-L{last}")
+            },
+        )
+    }
+
     fn dirty(&self) -> bool {
         self.value != self.saved
     }
@@ -251,11 +279,16 @@ impl Shell {
                         ..text.offset_utf16_to_offset(range.end),
                 )
             });
-            if document.selection != selection {
-                document.selection = selection;
-                if shell.has_plugin_slot(UiSlot::EditorSelectionActions) {
-                    cx.notify();
-                }
+            let input = input.read(cx);
+            let row = input.text().offset_to_point(input.cursor()).row;
+            let moved = document.cursor_row != row;
+            let changed = document.selection != selection;
+            document.cursor_row = row;
+            document.selection = selection;
+            if (changed && shell.has_plugin_slot(UiSlot::EditorSelectionActions))
+                || ((moved || changed) && shell.has_editor_line_plugins())
+            {
+                cx.notify();
             }
         });
         self.files.documents.insert(
@@ -266,6 +299,7 @@ impl Shell {
                 _selection_observer: selection_observer,
                 edit_revision: 0,
                 selection: None,
+                cursor_row: 0,
                 scope: self.files.plugin_scope.clone(),
                 sequence,
                 language,
@@ -668,22 +702,28 @@ impl Shell {
                         }))
                     },
                 )
-                .when(symbols::navigable(document.language), |row| {
-                    row.child(
-                        self.navigation_tooltip(
-                            self.icon_button("file-symbols", "list", 24.0)
-                                .tab_index(0)
-                                .tab_stop(keyboard)
-                                .when(document.outline.is_some(), |button| {
-                                    button.bg(palette.hover)
-                                })
-                                .on_click(cx.listener(move |shell, _, window, cx| {
-                                    shell.toggle_source_outline(&outline_id, window, cx)
-                                })),
-                            self.tr("查找函数和变量", "Find Functions and Variables"),
-                        ),
-                    )
-                })
+                .when(
+                    symbols::navigable(document.language)
+                        || (self.has_plugin_slot(UiSlot::EditorOutlineProviders)
+                            && self.plugin_editor().is_some()),
+                    |row| {
+                        row.child(
+                            self.navigation_tooltip(
+                                self.icon_button("file-symbols", "list", 24.0)
+                                    .debug_selector(|| "source-open-outline".into())
+                                    .tab_index(0)
+                                    .tab_stop(keyboard)
+                                    .when(document.outline.is_some(), |button| {
+                                        button.bg(palette.hover)
+                                    })
+                                    .on_click(cx.listener(move |shell, _, window, cx| {
+                                        shell.toggle_source_outline(&outline_id, window, cx)
+                                    })),
+                                self.tr("查找函数和变量", "Find Functions and Variables"),
+                            ),
+                        )
+                    },
+                )
                 .child(
                     self.navigation_tooltip(
                         self.icon_button("reload-source", "refresh-cw", 24.0)
@@ -950,6 +990,71 @@ impl Shell {
         cx.notify();
     }
 
+    fn has_editor_line_plugins(&self) -> bool {
+        [
+            UiSlot::EditorGutter,
+            UiSlot::EditorInlineDecorations,
+            UiSlot::EditorCodelens,
+            UiSlot::EditorHover,
+        ]
+        .into_iter()
+        .any(|slot| self.has_plugin_slot(slot))
+    }
+
+    // InputState paints its own gutter and text. Keep the plugin controls outside
+    // its hit area, including during selection, composition and horizontal scroll.
+    pub(super) fn editor_line_plugins(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if !self.has_editor_line_plugins() {
+            return None;
+        }
+        let (document, id) = self.plugin_editor()?;
+        let (line, lines) = document.plugin_lines(cx);
+        let label = if lines.contains('-') {
+            format!(
+                "{} {}",
+                self.tr("选中行", "Lines"),
+                lines.replace("-L", "–")
+            )
+        } else {
+            format!("{} {line}", self.tr("行", "Line"))
+        };
+        let cursor = format!("{}#L{line}", id.path);
+        let selected = format!("{}#L{lines}", id.path);
+        let gutter = self.project_outlet(UiSlot::EditorGutter, Some(&cursor), cx);
+        let inline = self.project_outlet(UiSlot::EditorInlineDecorations, Some(&selected), cx);
+        let lens = self.project_outlet(UiSlot::EditorCodelens, Some(&cursor), cx);
+        let hover = self.project_outlet(UiSlot::EditorHover, Some(&cursor), cx);
+        if gutter.is_none() && inline.is_none() && lens.is_none() && hover.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .id("editor-line-tools")
+                .debug_selector(move || format!("editor-line-tools:{lines}"))
+                .flex()
+                .flex_wrap()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .bg(self.palette.subtle)
+                .children(gutter)
+                .child(self.text(label, 11., self.palette.muted))
+                .children(inline)
+                .children(lens)
+                .when_some(hover, |row, hover| {
+                    row.child(
+                        div()
+                            .opacity(0.)
+                            .group_hover(EDITOR_GROUP, |style| style.opacity(1.))
+                            .in_focus(|style| style.opacity(1.))
+                            .child(hover),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn source_editor_body(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let (document, id) = self.active_document()?;
         let writable = self.source_writable(&id, cx);
@@ -971,6 +1076,7 @@ impl Shell {
         Some(
             div()
                 .id("sidebar-code-editor")
+                .group(EDITOR_GROUP)
                 .debug_selector(|| "sidebar-code-editor".into())
                 .flex()
                 .flex_col()
@@ -992,6 +1098,7 @@ impl Shell {
                         .as_ref()
                         .map(|outline| self.source_outline(document, &id, outline, cx)),
                 )
+                .children(self.editor_line_plugins(cx))
                 .child(
                     div()
                         .flex_1()
@@ -1076,6 +1183,31 @@ impl Shell {
     }
 
     fn source_outline(
+        &self,
+        document: &Document,
+        id: &DocumentId,
+        outline: &Outline,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        // Outline providers remain available when the built-in parser is still
+        // working or does not support this language.
+        let providers = self.plugin_editor().and_then(|(_, id)| {
+            self.project_outlet(UiSlot::EditorOutlineProviders, Some(&id.path), cx)
+        });
+        let native = self.native_source_outline(document, id, outline, cx);
+        match providers {
+            Some(providers) => div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .child(providers)
+                .child(native)
+                .into_any_element(),
+            None => native,
+        }
+    }
+
+    fn native_source_outline(
         &self,
         document: &Document,
         id: &DocumentId,
@@ -1274,6 +1406,15 @@ fn sidebar_editor_shortcuts(cx: &mut gpui::TestAppContext) {
     cx.update(|_, cx| assert!(view.read(cx).editor_plugin_selection(cx).is_none()));
     cx.simulate_keystrokes("secondary-a secondary-c");
     cx.update(|_, cx| {
+        assert_eq!(
+            view.read(cx)
+                .active_document()
+                .unwrap()
+                .0
+                .plugin_lines(cx)
+                .1,
+            "1-L2"
+        );
         assert!(matches!(view.read(cx).editor_plugin_selection(cx),
             Some(ActionTarget::EditorSelection { path, text, start: 0, end, .. })
             if path == "test.rs" && text == source && end == source.len()));

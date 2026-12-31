@@ -28,6 +28,44 @@ pub(super) use cards::ProviderSearch;
 pub(super) use definition::Field as DefinitionField;
 pub(super) use switching::configured_model_options;
 
+fn public_provider_id(id: &str) -> Option<&str> {
+    quick_setup::known_provider_name(id).map(|_| id)
+}
+
+// A saved or runtime model ID can be arbitrary private text. Until the node
+// supplies public provenance, expose only exact published IDs. Unknown models
+// still get the same controls without a target key. This never filters choices.
+const PUBLIC_MODEL_IDS: &[&str] = &[
+    "gpt-4o",
+    "gpt-4o-mini",
+    "gpt-4.1",
+    "gpt-4.1-mini",
+    "gpt-4.1-nano",
+    "gpt-5",
+    "gpt-5-mini",
+    "gpt-5-nano",
+    "gpt-5-codex",
+    "gpt-5.1",
+    "gpt-5.2",
+    "o3",
+    "o4-mini",
+    "claude-sonnet-4-5",
+    "claude-opus-4-5",
+    "claude-haiku-4-5",
+    "gemini-2.5-flash",
+    "gemini-2.5-pro",
+    "deepseek-chat",
+    "deepseek-reasoner",
+];
+
+pub(super) fn public_model_id(id: &str) -> Option<&str> {
+    PUBLIC_MODEL_IDS.contains(&id).then_some(id)
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[path = "provider_plugin_tests.rs"]
+mod plugin_tests;
+
 #[derive(Default)]
 pub(super) struct Panel {
     pending: Option<Task<()>>,
@@ -1282,6 +1320,24 @@ impl Shell {
 #[cfg(test)]
 mod navigation_tests {
     use super::*;
+
+    #[test]
+    fn only_public_catalog_identifiers_become_plugin_targets() {
+        assert_eq!(public_provider_id("openai"), Some("openai"));
+        assert_eq!(public_model_id("gpt-4o"), Some("gpt-4o"));
+        for private in [
+            "",
+            "private-alias",
+            "https://example.test",
+            "name@example.test",
+            "sk-fixture",
+            "gpt-4o/private",
+            "{\"error\":true}",
+        ] {
+            assert_eq!(public_provider_id(private), None);
+            assert_eq!(public_model_id(private), None);
+        }
+    }
 
     #[test]
     fn picker_uses_only_confirmed_models_from_the_selected_node() {

@@ -7,6 +7,7 @@ mod diagnostics;
 mod floating;
 mod interactive;
 pub(in crate::shell) use interactive::lifecycle::Lifecycle;
+mod outlets;
 mod presentation;
 mod slash;
 mod workspace;
@@ -249,6 +250,7 @@ struct BrowserTarget {
     revision: u64,
     epoch: u64,
     origin: String,
+    selection_deadline: Option<std::time::Instant>,
     key: Key,
 }
 
@@ -685,7 +687,7 @@ impl Shell {
             if !self.display_condition(entry.view, &binding, None) {
                 return None;
             }
-            let display = self.live_presentation(&key, &binding);
+            let display = self.live_item_for(&key,&binding,input.instance);
             if display.is_some_and(|item| !item.visible) {
                 return None;
             }
@@ -701,7 +703,8 @@ impl Shell {
             if metric.is_some() && value.is_none() && text.is_none() && action.is_none() {
                 return None;
             }
-            let clickable = action.is_some() || slot.is_panel();
+            let form=matches!(entry.view,Contribution::Ui{component:Some(view),..} if view.requires_submit());
+            let clickable = !form && (action.is_some() || slot.is_panel());
             let palette = self.palette;
             let title = title.clone();
             let label = match value {
@@ -1381,6 +1384,23 @@ impl Shell {
         .then_some(target.id)
     }
 
+    pub(in crate::shell) fn claim_browser_selection(&mut self, id: u64, token: &Arc<()>) -> bool {
+        if !self.plugin_browser_bound(id)
+            || !self
+                .plugin_ui
+                .inspector_document
+                .as_ref()
+                .is_some_and(|doc| Arc::ptr_eq(&doc.request, token))
+        {
+            return false;
+        }
+        self.plugin_ui
+            .browser_target
+            .as_mut()
+            .and_then(|t| t.selection_deadline.take())
+            .is_some_and(|limit| std::time::Instant::now() < limit)
+    }
+
     pub(in crate::shell) fn plugin_browser_bound(&self, id: u64) -> bool {
         self.plugin_browser_tab() == Some(id)
             && self
@@ -1768,8 +1788,8 @@ impl Shell {
         match action {
             Some(UiAction::OpenPanel { target }) => {
                 if let Some(surface) = self.resolve_panel_target(source.key.plugin, target) {
-                    if self.settings_plugin_open() {
-                        self.close_settings(window, cx);
+                    if !self.exit_plugin_settings(window, cx) {
+                        return;
                     }
                     if slot == UiSlot::SidebarRailActions
                         && self.plugin_ui.sidebar.as_ref() == Some(&surface)
@@ -1781,7 +1801,7 @@ impl Shell {
                         cx.notify();
                         return;
                     }
-                    let target = if matches!(slot, UiSlot::BrowserToolbar | UiSlot::BrowserMenu) {
+                    let target = if slot.browser_bound() {
                         let Some(id) = self.selected_browser_tab() else {
                             return;
                         };
@@ -1792,10 +1812,15 @@ impl Shell {
                             navigation: self.navigation_revision,
                             revision: self.desktop_plugins.archives.revision,
                             epoch: self.browser.automation_epoch,
+                            selection_deadline: (slot == UiSlot::BrowserSelectionActions)
+                                .then(|| std::time::Instant::now() + actions::ACTION_LIFETIME),
                         })
                     } else {
                         None
                     };
+                    if slot == UiSlot::BrowserSelectionActions {
+                        self.plugin_ui.inspector_document = None;
+                    }
                     self.show_plugin_panel(surface, window, cx);
                     if target.is_some() {
                         self.plugin_ui.browser_target = target;
@@ -1824,7 +1849,10 @@ impl Shell {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                 }
             }
-            Some(UiAction::RunAction { .. } | UiAction::RunCommand { .. }) | None => {}
+            Some(
+                UiAction::RunWorker {} | UiAction::RunAction { .. } | UiAction::RunCommand { .. },
+            )
+            | None => {}
         }
         cx.notify();
     }
@@ -2171,6 +2199,12 @@ impl Shell {
         active: bool,
         cx: &mut Context<Self>,
     ) {
+        if slot == UiSlot::InspectorTabs
+            && !active
+            && let Some(target) = self.plugin_ui.browser_target.as_mut()
+        {
+            target.selection_deadline = None;
+        }
         if let Some(document) = self.plugin_ui.document_mut(slot) {
             document.sync_mount(active);
         }

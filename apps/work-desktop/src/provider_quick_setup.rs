@@ -73,7 +73,11 @@ fn legacy_provider(id: &str) -> Option<SubscriptionProvider> {
 }
 
 pub(super) fn provider_name(id: &str) -> &str {
-    match id {
+    known_provider_name(id).unwrap_or(id)
+}
+
+pub(super) fn known_provider_name(id: &str) -> Option<&'static str> {
+    Some(match id {
         "anthropic" => "Anthropic",
         "openai" => "OpenAI",
         "deepseek" => "DeepSeek",
@@ -86,11 +90,8 @@ pub(super) fn provider_name(id: &str) -> &str {
         "siliconflow" => "SiliconFlow",
         "groq" => "Groq",
         "opencode-go" => "OpenCode Go",
-        _ => match legacy_provider(id) {
-            Some(provider) => subscription_name(provider),
-            None => id,
-        },
-    }
+        _ => subscription_name(legacy_provider(id)?),
+    })
 }
 
 pub(super) fn entry_name<'a>(id: &'a str, entry: Option<&'a ProviderEntry>) -> &'a str {

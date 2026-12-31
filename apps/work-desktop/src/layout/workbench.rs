@@ -293,6 +293,7 @@ impl Shell {
             self.composer.goal.open_when_bound = false;
             self.open_goal_dialog(window, cx);
         }
+        let native = self.workspace_native_panel(window, cx);
         let geometry = self.workbench_geometry(window, cx);
         self.sync_inspector_surfaces(&geometry, window, cx);
         let Geometry {
@@ -325,7 +326,7 @@ impl Shell {
             .flex_col()
             .size(relative(1.0))
             .bg(palette.bg)
-            .child(self.header(window, width, inspector_visible, cx))
+            .child(self.workspace_header(window, width, inspector_visible, cx))
             .child(self.workbench_body(&geometry, welcome, window, cx))
             .when(
                 navigation > 0.0 || self.layout.overlay == Some(Overlay::Navigation),
@@ -349,6 +350,9 @@ impl Shell {
             })
             .when_some(self.floating_overlay(window, cx), |body, panel| {
                 body.child(gpui::deferred(panel).with_priority(3))
+            })
+            .when_some(native, |body, panel| {
+                body.child(gpui::deferred(panel).with_priority(100))
             })
             .when_some(self.image_viewer_overlay(window, cx), |body, viewer| {
                 body.child(gpui::deferred(viewer).with_priority(90))
@@ -473,7 +477,9 @@ impl Shell {
             .flex()
             .flex_1()
             .min_h(px(0.0))
-            .when(rail > 0.0, |body| body.child(self.rail(cx)))
+            .when(rail > 0.0, |body| {
+                body.child(self.workspace_activity_bar(cx))
+            })
             .when(navigation > 0.0, |body| {
                 body.child(self.sidebar(navigation, cx))
             })
@@ -750,6 +756,11 @@ impl Shell {
                             })
                             .children(tabs),
                     )
+                    .children(self.plugin_outlet(
+                        UiSlot::WorkspaceSplitActions,
+                        Some(&cx.entity_id().as_u64().to_string()),
+                        cx,
+                    ))
                     .child(
                         self.navigation_tooltip(
                             self.navigation_control(
@@ -822,6 +833,10 @@ impl Shell {
             })
             .when(!welcome, |area| {
                 area.child(self.transcript_element(inset, reading_width, window, cx))
+            })
+            .when(welcome || self.empty_workbench(), |area| {
+                area.children(self.plugin_outlet(UiSlot::WorkspaceWelcomeSections, None, cx))
+                    .children(self.plugin_outlet(UiSlot::WorkspaceDashboardCards, None, cx))
             })
             .when(
                 navigation == 0.0
@@ -931,11 +946,14 @@ impl Shell {
                     body.child(gpui::deferred(dialog).with_priority(110))
                 }
             })
-            .when(self.workbench_search.open, |body| {
-                body.child(
-                    gpui::deferred(self.workbench_search_dialog(window, cx)).with_priority(110),
-                )
-            })
+            .when(
+                self.workbench_search.open && self.workbench_search.native.is_none(),
+                |body| {
+                    body.child(
+                        gpui::deferred(self.workbench_search_dialog(window, cx)).with_priority(110),
+                    )
+                },
+            )
             .when(self.session_context.open, |body| {
                 body.child(
                     gpui::deferred(self.session_context_dialog(window, cx)).with_priority(110),

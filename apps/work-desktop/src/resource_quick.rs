@@ -189,6 +189,7 @@ impl Shell {
                     })),
                 )
             })
+            .children(self.resource_configuration_actions(cx))
             .child(div().flex_1())
             .when(dirty, |row| {
                 row.child(self.revert_resource_button(cx)).child(

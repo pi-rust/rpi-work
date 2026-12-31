@@ -8,11 +8,18 @@ use gpui::prelude::*;
 pub(in crate::shell) struct PluginCommand {
     pub title: String,
     pub detail: String,
+    pub category: Option<String>,
+    pub icon: Option<super::UiIcon>,
     pub(super) surface: Surface,
     pub(super) slot: UiSlot,
     pub(super) revision: (u64, u64),
     pub(super) context: Option<super::actions::ContextAction>,
     pub(super) publisher: Option<std::sync::Weak<()>>,
+}
+impl PluginCommand {
+    pub(in crate::shell) fn glyph(&self) -> &'static str {
+        self.icon.map_or("blocks", super::action_icon_path)
+    }
 }
 impl State {
     pub(in crate::shell) fn close_dock(&mut self, slot: UiSlot) {
@@ -50,19 +57,15 @@ impl Shell {
         {
             return false;
         }
-        command.publisher.as_ref().is_none_or(|publisher| {
-            let plugin = entry.plugin;
-            self.plugin_ui.workers.get(plugin).is_some_and(|worker| {
-                worker.publication.owns(publisher) && worker.presentation_live(self)
-            }) || (self.context_granted(plugin, work_plugin_api::SET_UI_ITEMS)
-                && UiSlot::PANELS.iter().any(|&slot| {
-                    self.plugin_ui.document(slot).is_some_and(|doc| {
-                        doc.surface.key.plugin == plugin
-                            && doc.surface.binding == command.surface.binding
-                            && doc.publication.owns(publisher)
-                    })
-                }))
-        })
+        match &command.publisher {
+            Some(publisher) => self.search_publisher_current(&command.surface, publisher),
+            None => {
+                command.slot != UiSlot::SearchProviders
+                    || self
+                        .live_presentation(&command.surface.key, &command.surface.binding)
+                        .is_none()
+            }
+        }
     }
     pub(in crate::shell) fn plugin_commands(&self, slot: UiSlot) -> Vec<PluginCommand> {
         self.desktop_plugins
@@ -91,6 +94,8 @@ impl Shell {
                 Some(PluginCommand {
                     context: None,
                     publisher: None,
+                    category: None,
+                    icon: None,
                     title: title.clone(),
                     detail,
                     surface,

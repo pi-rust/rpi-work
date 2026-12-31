@@ -12,6 +12,7 @@ use gpui::{
 };
 use work_client::{ClientError, RuntimeState, SessionConfiguration, WorkspaceClient};
 use work_core::api::realtime::OperationRef;
+use work_plugin_api::UiSlot;
 use work_viewmodel::config_requests::{CatalogAccess, ConfigField, bounded};
 use work_viewmodel::session_controls::SessionControls;
 use work_viewmodel::session_receipts::interpret_receipt;
@@ -691,6 +692,19 @@ impl Shell {
                 && self.runtime.load_error.is_none());
         let pending_model = self.composer_choice(ConfigField::Model);
         let pending_thinking = self.composer_choice(ConfigField::Thinking);
+        // Agent options, stale observations and localized fallback labels aren't model IDs.
+        let model_key = match pending_model {
+            Some(Choice::Model { id, .. }) => Some(id.as_str()),
+            Some(_) => None,
+            None => self
+                .composer
+                .config
+                .observed
+                .as_ref()
+                .filter(|item| item.backend == "rpi")
+                .and_then(|item| item.runtime.model_id.as_deref()),
+        }
+        .and_then(super::provider_settings::public_model_id);
         let model = pending_model
             .and_then(|choice| match choice {
                 Choice::Agent {
@@ -727,7 +741,11 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(2.))
-            .child(self.config_control(model, thinking, cx))
+            .child(self.config_control(model, thinking, model_key, cx))
+            .when_some(
+                self.model_outlet(UiSlot::ComposerModelActions, model_key, cx),
+                |bar, actions| bar.min_w_0().flex_wrap().child(actions),
+            )
             .when(self.can_check_config(controls), |bar| {
                 bar.child(
                     self.button("verify-config", self.tr("核对配置", "Verify Settings"))
@@ -737,7 +755,13 @@ impl Shell {
             .text_color(palette.muted)
     }
 
-    fn config_control(&self, model: &str, thinking: Option<&str>, cx: &mut Context<Self>) -> Div {
+    fn config_control(
+        &self,
+        model: &str,
+        thinking: Option<&str>,
+        model_key: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let palette = self.palette;
         let backend = self.composer_backend();
         let menu = self.composer.config.menu.as_ref();
@@ -787,6 +811,43 @@ impl Shell {
             ))
             .when_some(menu, |control, menu| {
                 let trigger_bounds = Rc::new(Cell::new(None));
+                let picker = self
+                    .config_menu(menu, trigger_bounds.clone(), cx)
+                    .into_any_element();
+                // Suggestions live outside the selectable rows and keyboard cursor.
+                let sections = self.model_outlet(UiSlot::ModelPickerSections, model_key, cx);
+                let routing = self.model_outlet(UiSlot::ModelRoutingProviders, model_key, cx);
+                let picker = if sections.is_some() || routing.is_some() {
+                    let bounds = trigger_bounds.clone();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(picker)
+                        .child(
+                            palette.menu_surface(
+                                div()
+                                    .id("model-picker-plugins")
+                                    .occlude()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .p_1()
+                                    .overflow_x_scroll()
+                                    .children(sections)
+                                    .children(routing),
+                            ),
+                        )
+                        // The picker dismisses on an outside mouse-down. Include the
+                        // plugin strip in its trigger region through the click event.
+                        .on_children_prepainted(move |children, _, _| {
+                            if let Some((trigger, strip)) = bounds.get().zip(children.last()) {
+                                bounds.set(Some(trigger.union(strip)));
+                            }
+                        })
+                        .into_any_element()
+                } else {
+                    picker
+                };
                 control
                     .on_children_prepainted({
                         let trigger_bounds = trigger_bounds.clone();
@@ -797,7 +858,7 @@ impl Shell {
                             anchored()
                                 .anchor(Corner::BottomLeft)
                                 .snap_to_window_with_margin(px(8.0))
-                                .child(self.config_menu(menu, trigger_bounds, cx)),
+                                .child(picker),
                         )),
                     )
             })

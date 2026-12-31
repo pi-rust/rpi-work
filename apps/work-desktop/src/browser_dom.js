@@ -78,11 +78,12 @@
         // JSON returned through the native backend must decode as Unicode in Rust.
         return text.slice(0, max).replace(/[\uD800-\uDFFF]/gu, '\uFFFD');
     }
-    function visibleText(root, limit) {
+    function visibleText(root, limit, selected) {
         if (root.closest(privateText) || !ancestorClip(root)) return {text: '', truncated: false};
         let text = '', truncated = false;
         const range = document.createRange();
         function appendNode(node) {
+            if (selected && !selected.intersectsNode(node)) return;
             const el = node.parentElement, clip = clipContents(el, ancestorClip(el));
             const css = style(el);
             if (!clip || css.visibility !== 'visible' || css.fontSize === '0px' || (css.webkitTextSecurity && css.webkitTextSecurity !== 'none')) return;
@@ -107,7 +108,9 @@
                 if (end - start > capacity) truncated = true;
                 part += node.substringData(start, Math.min(end - start, Math.max(0, capacity)));
             }
-            appendRange(0, node.length);
+            const first = selected?.startContainer === node ? selected.startOffset : 0;
+            const last = selected?.endContainer === node ? selected.endOffset : node.length;
+            if (first < last) appendRange(first, last);
             part = part.replace(/\s+/gu, ' ').trim();
             if (part) text += (text ? ' ' : '') + part;
             if (text.length > limit) truncated = true;
@@ -361,6 +364,16 @@
         const el = matches[0];
         if (input.kind === 'read_text') {
             if (input.selector && !visibleBox(el)) return error('visibility');
+            if (input.selectionOnly) {
+                const selection = document.getSelection();
+                if (!selection || selection.rangeCount !== 1 || selection.isCollapsed ||
+                    document.activeElement?.closest(privateText)) return error('missing');
+                const selected = selection.getRangeAt(0);
+                if (!el.contains(selected.commonAncestorContainer)) return error('unsupported');
+                const value = visibleText(el, 8192, selected);
+                if (!value.text) return error('missing');
+                return JSON.stringify({status: 'text', ...value});
+            }
             return JSON.stringify({status: 'text', ...visibleText(el, 8192)});
         }
         if (input.kind === 'wait_for') return success(visibleBox(el) ? 'visible' : 'waiting');

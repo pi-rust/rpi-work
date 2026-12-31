@@ -1,4 +1,4 @@
-//! Per-mount, local activity notifications. No persisted history, arguments or user text.
+//! Per-mount and per-worker, local activity notifications. No persisted history, arguments or user text.
 use super::{InspectorDocument, Shell, UiSlot};
 use crate::data::{Node, SessionFrame};
 use serde::Serialize;
@@ -105,7 +105,22 @@ impl Stream {
                 .and_then(|s| s.model_id.clone()),
         })
     }
-    fn take_batch(&mut self, generation: &Arc<()>) -> Option<Value> {
+    pub(super) fn generation(&self) -> Arc<()> {
+        self.generation.clone()
+    }
+    pub(super) fn push(&mut self, event: Lifecycle) {
+        self.pending.push(event);
+    }
+    pub(super) fn has_pending(&mut self, model: Option<String>) -> bool {
+        if let Some(model) = model {
+            if self.model.as_ref().is_some_and(|old| old != &model) {
+                self.push(Lifecycle::ModelChanged);
+            }
+            self.model = Some(model);
+        }
+        !self.pending.events.is_empty()
+    }
+    pub(super) fn take_batch(&mut self, generation: &Arc<()>) -> Option<Value> {
         (Arc::ptr_eq(generation, &self.generation) && !self.pending.events.is_empty())
             .then(|| self.pending.drain())
     }
@@ -153,6 +168,12 @@ impl Shell {
         }
     }
     pub(in crate::shell) fn record_plugin_event(&mut self, event: Lifecycle) {
+        if self.settings.open
+            && let Ok(Value::String(kind)) = serde_json::to_value(event)
+        {
+            self.record_plugin_debug_event(&kind);
+        }
+        self.record_worker_event(event);
         let Some(node) = self.node.as_ref().filter(|node| node.is_local()) else {
             return;
         };
@@ -204,13 +225,7 @@ pub(super) fn pending(shell: &mut Shell, token: &Arc<()>) -> Option<Arc<()>> {
         .latest_runtime_state()
         .and_then(|s| s.model_id.clone());
     let stream = current(shell, token)?.lifecycle.as_mut()?;
-    if let Some(model) = model {
-        if stream.model.as_ref().is_some_and(|old| old != &model) {
-            stream.pending.push(Lifecycle::ModelChanged);
-        }
-        stream.model = Some(model);
-    }
-    (!stream.pending.events.is_empty()).then(|| stream.generation.clone())
+    stream.has_pending(model).then(|| stream.generation())
 }
 pub(super) fn deliver(shell: &mut Shell, token: &Arc<()>, generation: &Arc<()>, admitted: bool) {
     let Some(mount) = current(shell, token) else {
@@ -279,6 +294,15 @@ fn lifecycle_is_local_and_cannot_deliver_across_navigation(cx: &mut gpui::TestAp
             assert!(Stream::new(shell).is_err());
             shell.node = Some(Node::share_test_node(root.path()));
             let mut stream = Stream::new(shell).unwrap();
+            let mut replacement = Stream::new(shell).unwrap();
+            replacement.model = None;
+            assert!(!replacement.has_pending(Some("first".into())));
+            assert!(replacement.has_pending(Some("next".into())));
+            assert!(replacement.take_batch(&stream.generation()).is_none());
+            assert_eq!(
+                replacement.take_batch(&replacement.generation()).unwrap(),
+                json!({"events":[{"seq":1,"kind":"session.modelChanged"}],"dropped":0})
+            );
             let old = stream.generation.clone();
             stream.pending.push(Lifecycle::FileSaved);
             stream.follow(shell.navigation_revision + 1);

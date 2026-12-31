@@ -15,6 +15,7 @@ use serde_json::Value;
 use work_client::{
     ClientError, LocalError, MessageSummaryPage, MessageSummaryQuery, MessageWindowQuery,
 };
+use work_plugin_api::UiSlot;
 use work_viewmodel::conversation::skill_prompt;
 use work_viewmodel::transcript::TranscriptOrder;
 
@@ -188,6 +189,23 @@ enum Target {
     Live(String),
     Native(String, Option<String>),
     Legacy(Rc<ContextPage>, String),
+}
+
+impl Target {
+    // Native summaries and loaded rows must use the same ID across pagination. Never expose
+    // page offsets, local row numbers or the user message itself as plugin identifiers.
+    fn plugin_key(&self) -> Option<&str> {
+        let id = match self {
+            Self::Native(id, _) => id.as_str(),
+            Self::Live(key) | Self::Legacy(_, key) => key.strip_prefix("user/")?,
+        };
+        // Match the host slot key limit in work_plugin_api::slots::valid_key.
+        ((1..=128).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)))
+        .then_some(id)
+    }
 }
 
 impl Tick {
@@ -1016,6 +1034,8 @@ impl Shell {
         let palette = self.palette;
         let width =
             (window.viewport_size().width - rail.right() - px(16.0)).clamp(px(160.0), px(320.0));
+        // The rail has a fixed hit area. Put interactive additions on its hover/focus card.
+        let key = tick.target.plugin_key();
         let card = div()
             .w(width)
             .flex()
@@ -1028,6 +1048,7 @@ impl Shell {
             .border_color(palette.strong_line)
             .bg(palette.subtle)
             .shadow_md()
+            .children(self.plugin_outlet(UiSlot::SessionHistoryDecorations, key, cx))
             .child(
                 self.text(tick.preview.clone(), 13.0, palette.text)
                     .line_clamp(2)
@@ -1036,6 +1057,7 @@ impl Shell {
             .when_some(reply, |card, reply| {
                 card.child(self.text(reply, 12.0, palette.muted).line_clamp(3))
             })
+            .children(self.plugin_outlet(UiSlot::SessionHistoryActions, key, cx))
             .map(|card| self.motion.appear("history-preview", card));
         // Include the gap so moving from a tick onto the preview never hits the
         // transcript underneath. The deferred card receives hover before the rail.
@@ -1230,6 +1252,25 @@ mod tests {
     use super::{Locale, preview};
 
     #[test]
+    fn history_outlets_keep_the_entry_identity_when_the_summary_becomes_live() {
+        use super::Target;
+        let native = Target::Native("turn-7".into(), Some("leaf".into()));
+        let live = Target::Live("user/turn-7".into());
+        assert_eq!(native.plugin_key(), Some("turn-7"));
+        assert_eq!(live.plugin_key(), native.plugin_key());
+        assert!(Target::Native("x".repeat(128), None).plugin_key().is_some());
+        assert!(Target::Native("x".repeat(129), None).plugin_key().is_none());
+        for key in [
+            "row/7",
+            "user/",
+            "user//private/file",
+            "user/https://example.test",
+        ] {
+            assert_eq!(Target::Live(key.into()).plugin_key(), None);
+        }
+    }
+
+    #[test]
     fn history_selection_respects_theme_timing_and_zero_duration() {
         use super::{Duration, Instant, RailMotion};
         let start = Instant::now();
@@ -1307,6 +1348,7 @@ fn history_wheel_stays_on_the_timeline_and_preview(cx: &mut gpui::TestAppContext
         view.update(cx, |shell, cx| {
             let before = shell.history_ticks();
             assert_eq!(before.len(), 30);
+            assert_eq!(before[0].target.plugin_key(), Some("question-0"));
             assert!(Rc::ptr_eq(&before, &shell.history_ticks()));
             let locale = shell.preferences.locale;
             shell.preferences.locale = if locale == Locale::ZhCn {

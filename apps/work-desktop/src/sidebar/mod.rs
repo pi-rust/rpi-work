@@ -210,6 +210,7 @@ impl Shell {
             .border_r_1()
             .border_color(palette.line)
             .child(self.sidebar_header(cx))
+            .children(self.plugin_outlet(UiSlot::WorkspaceLayoutPresets, None, cx))
             .children(self.plugin_group("plugin-sidebar-entries", UiSlot::SidebarEntries, cx))
             .child(self.sidebar_conversation_actions(cx))
             .child(lists)

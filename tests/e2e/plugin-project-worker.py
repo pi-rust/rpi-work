@@ -49,10 +49,13 @@ with tempfile.TemporaryDirectory() as temp, ThreadingHTTPServer(('127.0.0.1', 0)
     manifest = json.loads((example / 'plugin.json').read_text())
     install(first, manifest)
     manifest['version'] = '1.1.0'
-    manifest['background']['permissions'].append('background.host.setUiItems')
+    manifest['background']['permissions'].extend(['background.host.setUiItems', 'background.host.observeLifecycle',
+                                                   'background.host.receiveUiAction'])
     manifest['contributions'] = [
         dict(type='ui',slot='composer.above',scope='project',id='watch',title='Idle'),
-        dict(type='ui',slot='composer.above',scope='device',id='global',title='Device')]
+        dict(type='ui',slot='composer.above',scope='device',id='global',title='Device'),
+        dict(type='ui',slot='workspace.titlebar.actions',scope='project',id='refresh',title='Refresh',
+             action={'type':'runWorker'})]
 
     manifest['limits']['directTools'] = ['read']
     manifest['limits']['models'] = [{'provider':'fixture','id':'fixture'}]
@@ -66,6 +69,9 @@ with tempfile.TemporaryDirectory() as temp, ThreadingHTTPServer(('127.0.0.1', 0)
       const {count} = await ctx.call('desktop.setUiItems',{items:[{id:'watch',label:'Watching'}]})
       if (count !== 1) throw new Error('missing publication')
       for (const denied of [()=>ctx.call('desktop.setUiItems',{items:[{id:'global',label:'Out of scope'}]}),
+                           ()=>ctx.call('desktop.observeLifecycle',{subscribe:true,project:'foreign'}),
+                           ()=>ctx.call('desktop.receiveUiAction',{subscribe:true,fields:{}}),
+                           ()=>ctx.call('desktop.receiveUiAction',{subscribe:1}),
                            ()=>ctx.call('desktop.takeUiAction',{}),()=>ctx.files.read({path:'private.txt'}),()=>ctx.call('desktop.files.save',{}),
                            ()=>ctx.sessions.observe({handle:'foreign'}),()=>ctx.sessions.create({tools:'edit',projectId:'other'})]) {
         let refused = false
@@ -100,6 +106,30 @@ with tempfile.TemporaryDirectory() as temp, ThreadingHTTPServer(('127.0.0.1', 0)
       for await(const frame of ctx.models.streamText({model:models[0],revision,prompt:'worker model fixture',maxOutputTokens:32,maxTotalTokens:512})) answer+=frame.delta
       if (answer!=='test answer') throw new Error('incorrect text')
       await ctx.state.set({key:'counter',value:(initial.value || 0)+1,revision:initial.revision})
+      let gotClick = false, gotBatch = false
+      const ready = new Promise(resolve => ctx.onEvent(({type,field,value}) => {
+        if (field !== 'uiAction' && field !== 'lifecycle') return
+        if (type !== 'hostState') throw new Error('unexpected envelope')
+        if (field === 'uiAction') {
+          if (gotClick || Object.keys(value).length !== 3 || value.action !== 'refresh' ||
+              value.slot !== 'workspace.titlebar.actions' || value.instance !== 'fixture-key') throw new Error('wrong click')
+          gotClick = true
+        } else {
+          if (gotBatch || Object.keys(value).length !== 2 || value.dropped !== 1 || value.events.length !== 64 ||
+              value.events.some((event,i) => Object.keys(event).length !== 2 || event.seq !== i+2 ||
+                event.kind !== 'file.saved')) throw new Error('wrong lifecycle batch')
+          gotBatch = true
+        }
+        if (gotClick && gotBatch) resolve()
+      }))
+      for (const action of ['desktop.observeLifecycle','desktop.receiveUiAction']) {
+        if (!(await ctx.call(action,{subscribe:true})).subscribed) throw new Error('subscribe')
+      }
+      ctx.log('subscriptions ready')
+      await ready
+      for (const action of ['desktop.observeLifecycle','desktop.receiveUiAction']) {
+        if ((await ctx.call(action,{subscribe:false})).subscribed !== false) throw new Error('unsubscribe')
+      }
       ctx.log('worker verified')
       await ctx.sleep(60000)
     })'''

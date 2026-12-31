@@ -252,6 +252,18 @@ A toggle needs ID, label and Boolean default. A choice needs nonempty options co
 
 Closing an `inspector.tabs` tab affects only the current workbench. Closing the active tab releases its panel and returns to the previous workbench tab. Closing another tab keeps the current panel active. The plugin stays enabled and retains its settings and permissions. The desktop provides the close button automatically.
 
+### Additional workbench outlets, conditions and instances
+
+[81 new outlets and walkthrough](work-plugin-outlets.md) · [Example plugin](../../examples/work-plugin-outlets/plugin.json)
+
+The desktop supports 171 top-level slots and 19 component kinds. Check `plugins.slots` for the 30 slots accepting `component`. Set `engines.work` to `>=0.1.94, <0.2.0` for these additions. Existing manifests and grants retain their previous scope.
+
+- Combine `showIf` rules with `{"kind":"and","rules":[...]}`, `{"kind":"or","rules":[...]}` and `{"kind":"not","rule":...}`. Each group accepts 1–8 rules. The root has depth 0, maximum depth is 4 and the tree is limited to 32 nodes. All predicates must apply to the slot. Visibility never grants access.
+- Each `desktop.setUiItems` item accepts an optional `instance`, for example `{"id":"cost","instance":"session-42","label":"120 tokens"}`. Use a host target identifier of at most 1024 UTF-8 bytes. ID and instance must be unique together. Exact matches precede defaults. Panels take precedence at the same specificity. Cross-row updates apply only to visible sessions in the same local project. Private model names are omitted. Search candidates accept `category` (64 bytes) and `icon` (`clock`, `workflow`, `chartColumn`). Search queries stay local.
+- The new `metric`, `sparkline`, `chart`, `timeline`, `empty` and `alert` components support live data. Charts take up to 96 values. Declare `tabs`, `segmented`, `input`, `select`, `checkbox` and `form` statically. A user confirmation delivers fields once to the same plugin’s target panel. Never enter credentials.
+- Local project workers request `background.host.observeLifecycle` and `background.host.receiveUiAction` independently. Once the user starts the worker, call `ctx.call('desktop.observeLifecycle',{subscribe:true})` or `ctx.call('desktop.receiveUiAction',{subscribe:true})`. Listen for `lifecycle` or `uiAction` using `ctx.onEvent`. Pass `false` to unsubscribe. `{"type":"runWorker"}` is limited to new non-browser `project` and `session` outlets. It sends `{action,slot,instance}` without form values or message content. Closing a panel leaves the worker available. Stopping it, revocation or changing node, session or project invalidates delivery. Each worker admits one click at a time with a 100 ms cooldown.
+- Browser outlets open the right inspector with `openPanel`. Declare `desktop.browser.selection` with `localOnly:true` separately. Call with `{}` once within 30 seconds of opening from `browser.selection.actions`. Only selected visible text from the same active tab and origin is eligible. An empty selection, expired gesture, changed target or missing permission fails closed. Editable, hidden and form contents are excluded. Ordinary page reads do not grant selection access.
+
 ### Workbench components and events
 
 The [workbench observer](../../examples/work-plugin-workbench/plugin.json) demonstrates 18 outlets for host and installer `>=0.1.94, <0.2.0`. Existing manifests retain their behavior and permissions. Entries marked `component` by `plugins.slots` accept native content.

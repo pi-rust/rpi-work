@@ -342,6 +342,7 @@ fn dom_arguments(args: &Value) -> Result<Value, String> {
                     .ok_or("checked must be a boolean")?
             )
         }
+        "read_text" if args["selectionOnly"] == true => input["selectionOnly"] = json!(true),
         "read_text" | "click_element" | "focus" | "wait_for" | "scroll_into_view" | "submit" => (),
         _ => return Err("Unknown browser operation".into()),
     }

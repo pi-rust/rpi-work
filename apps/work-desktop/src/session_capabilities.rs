@@ -573,6 +573,11 @@ impl Shell {
             ))
             .child(card)
             .child(self.live_access_controls(form, cx))
+            .children(self.plugin_outlet(
+                work_plugin_api::UiSlot::SessionCapabilitiesSections,
+                Some(&form.session),
+                cx,
+            ))
             .when(dirty, |b| {
                 b.child(self.text(
                     self.tr(

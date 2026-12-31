@@ -5,16 +5,25 @@ use gpui::{
     div, point, prelude::*, px,
 };
 
-use super::{Shell, project_files::Tab, workbench::Workbench};
+use super::{
+    Shell,
+    project_files::Tab,
+    workbench::{NativePanel, Workbench},
+};
 use crate::icons::icon;
+use work_plugin_api::UiSlot;
 
 const SEARCH_CONTEXT: &str = "WorkrPiWorkbenchSearch";
+const MAX_CATEGORY_WIDTH: f32 = 100.;
 gpui::actions!(workbench, [NextSearchControl, PreviousSearchControl]);
 
 pub(super) struct Panel {
     pub(super) open: bool,
     plugin_results: Vec<super::desktop_plugins::PluginCommand>,
-    close_focus: FocusHandle,
+    // Search and native workspace dialogs share the workbench's modal focus and
+    // native-surface exclusion. Only search accepts input or activates results.
+    pub(super) native: Option<NativePanel>,
+    pub(super) close_focus: FocusHandle,
     result_focus: Vec<FocusHandle>,
     pub(super) scroll: ScrollHandle,
 }
@@ -23,6 +32,7 @@ impl Panel {
     pub(super) fn new(cx: &Context<Shell>) -> Self {
         Self {
             open: false,
+            native: None,
             plugin_results: Vec::new(),
             close_focus: cx.focus_handle(),
             result_focus: Vec::new(),
@@ -273,7 +283,9 @@ impl Shell {
     }
 
     pub(super) fn search_input_open(&self) -> bool {
-        self.settings.open || self.workbench_search.open || self.node_connection_dialog_open()
+        self.settings.open
+            || (self.workbench_search.open && self.workbench_search.native.is_none())
+            || self.node_connection_dialog_open()
     }
 
     pub(super) fn dismiss_menus_for_search(&mut self, window: &mut Window) {
@@ -313,9 +325,11 @@ impl Shell {
 
     pub(super) fn close_workbench_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.workbench_search.open = false;
-        self.workbench_search.plugin_results.clear();
+        if self.workbench_search.native.take().is_none() {
+            self.workbench_search.plugin_results.clear();
+            self.search.clear();
+        }
         self.composer.inputs.end_drag();
-        self.search.clear();
         self.focus_composer(window);
         cx.notify();
     }
@@ -401,13 +415,18 @@ impl Shell {
                     .plugin_results
                     .iter()
                     .filter(|cmd| {
-                        matches(&cmd.title, &cmd.detail) && self.search_plugin_available(cmd)
+                        (matches(&cmd.title, &cmd.detail)
+                            || cmd
+                                .category
+                                .as_ref()
+                                .is_some_and(|category| category.to_lowercase().contains(&query)))
+                            && self.search_plugin_available(cmd)
                     })
                     .take(PLUGIN_RESULT_LIMIT)
                     .map(|command| ResultRow {
                         title: command.title.clone(),
                         detail: command.detail.clone(),
-                        glyph: "blocks",
+                        glyph: command.glyph(),
                         target: Target::Plugin(Box::new(command.clone())),
                     }),
             );
@@ -435,7 +454,7 @@ impl Shell {
                     .map(|command| ResultRow {
                         title: command.title.clone(),
                         detail: command.detail.clone(),
-                        glyph: "blocks",
+                        glyph: command.glyph(),
                         target: Target::Plugin(Box::new(command)),
                     }),
             );
@@ -476,6 +495,7 @@ impl Shell {
         } else if self.collaboration_modal_focus().is_none() && self.settings.open {
             self.activate_settings_search(select, window, cx);
         } else if self.workbench_search.open
+            && self.workbench_search.native.is_none()
             && self.search.buffer.is_committed()
             && let Some(target) = self
                 .workbench_search_results(window, cx)
@@ -574,6 +594,22 @@ impl Shell {
         }
     }
 
+    fn workspace_search_actions(
+        &self,
+        content: gpui::AnyElement,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id("workspace-search-actions")
+            .min_w_0()
+            .child(content)
+            .on_click(cx.listener(|shell, _, window, cx| {
+                if shell.workbench_search.open {
+                    shell.close_workbench_search(window, cx);
+                }
+            }))
+    }
+
     pub(super) fn workbench_search_dialog(
         &mut self,
         window: &Window,
@@ -592,7 +628,14 @@ impl Shell {
                     Target::Command(command) => gpui::ElementId::from(command.id),
                     _ => gpui::ElementId::from(("workbench-search-result", index)),
                 };
-                self.button(id, "")
+                // Never expose query text, remote identifiers or result labels to plugins.
+                let key = match &row.target {
+                    Target::Command(command) => Some(command.id),
+                    _ => None,
+                };
+                let actions = self.plugin_outlet(UiSlot::WorkspaceSearchResultActions, key, cx);
+                let button = self
+                    .button(id, "")
                     .track_focus(focus)
                     .focus(|button| button.bg(palette.hover).border_color(palette.muted))
                     .border_1()
@@ -607,6 +650,19 @@ impl Shell {
                             .min_w_0()
                             .truncate(),
                     )
+                    .when_some(
+                        match &row.target {
+                            Target::Plugin(command) => command.category.clone(),
+                            _ => None,
+                        },
+                        |button, category| {
+                            button.child(
+                                self.text(category, 12., palette.info)
+                                    .max_w(px(MAX_CATEGORY_WIDTH))
+                                    .truncate(),
+                            )
+                        },
+                    )
                     .when(!row.detail.is_empty(), |button| {
                         button.child(
                             self.text(row.detail, 12.0, palette.muted)
@@ -616,7 +672,20 @@ impl Shell {
                     })
                     .on_click(cx.listener(move |shell, _, window, cx| {
                         shell.select_workbench_result(row.target.clone(), window, cx)
-                    }))
+                    }));
+                let Some(actions) = actions else {
+                    return button.into_any_element();
+                };
+                div()
+                    .id(("workspace-result-row", index))
+                    .debug_selector(move || format!("workspace-result-row-{index}"))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .flex_none()
+                    .child(button.flex_1().min_w_0())
+                    .child(self.workspace_search_actions(actions, cx))
+                    .into_any_element()
             })
             .collect();
         self.workbench_search.result_focus = result_focus;
@@ -713,6 +782,16 @@ impl Shell {
                             )
                             .child(icon("search", 15.0, palette.muted))
                             .child(self.search_input_element(cx)),
+                    )
+                    .when_some(
+                        self.plugin_outlet(UiSlot::WorkspaceQuickpickProviders, None, cx),
+                        |panel, providers| {
+                            panel.child(
+                                div()
+                                    .debug_selector(|| "workspace-quickpick".into())
+                                    .child(self.workspace_search_actions(providers, cx)),
+                            )
+                        },
                     )
                     .child(
                         div()

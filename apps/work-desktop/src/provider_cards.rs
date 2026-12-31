@@ -10,6 +10,7 @@ use work_core::api::{
     CredentialLocation, ProviderApi, ProviderCatalog, ProviderEntry, ProviderModel,
     ProviderModelRef, StoredCredential,
 };
+use work_plugin_api::UiSlot;
 
 use super::{CredentialChange, Panel, Shell, quick_setup};
 use crate::shell::editor::SearchInput;
@@ -816,6 +817,7 @@ impl Shell {
         let id = provider.id.clone();
         let open = cx
             .listener(move |shell, _, window, cx| shell.open_provider_management(&id, window, cx));
+        let provider_key = super::public_provider_id(&provider.id);
         let header = div()
             .flex()
             .items_center()
@@ -873,6 +875,7 @@ impl Shell {
                                 .child(self.text(status, 11.0, palette.muted)),
                         )
                     })
+                    .children(self.model_outlet(UiSlot::ProviderCardDecorations, provider_key, cx))
                     .when(provider.diagnostic.is_some(), |bar| {
                         bar.child(crate::icons::icon("circle-alert", 14.0, palette.danger))
                     })
@@ -908,6 +911,7 @@ impl Shell {
                             )),
                         )
                     })
+                    .children(self.model_outlet(UiSlot::ProviderCardActions, provider_key, cx))
                     .child(
                         self.provider_icon_action(
                             SharedString::from(format!("provider-management-{}", provider.id)),
@@ -1183,6 +1187,34 @@ impl Shell {
             )
     }
 
+    pub(in crate::shell) fn model_outlet(
+        &self,
+        slot: UiSlot,
+        key: Option<&str>,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let content = self.plugin_outlet(slot, key, cx)?;
+        Some(
+            div()
+                .debug_selector(move || slot.wire_name().to_owned())
+                .min_w_0()
+                .max_w_full()
+                .child(content),
+        )
+    }
+
+    pub(super) fn model_row_plugins(&self, row: Div, id: &str, cx: &Context<Self>) -> Div {
+        let key = super::public_model_id(id);
+        [
+            UiSlot::ModelRowDecorations,
+            UiSlot::ModelRowActions,
+            UiSlot::ModelBenchmarkActions,
+        ]
+        .into_iter()
+        .filter_map(|slot| self.model_outlet(slot, key, cx))
+        .fold(row, |row, plugin| row.flex_wrap().child(plugin))
+    }
+
     pub(super) fn provider_models(
         &self,
         provider: &ProviderEntry,
@@ -1302,6 +1334,7 @@ impl Shell {
                                 };
                                 row.child(self.text(status, 11.0, palette.muted).flex_none())
                             })
+                            .map(|row| self.model_row_plugins(row, &model.id, cx))
                             .child(self.favorite_button(&provider.id, &model.id, index, cx))
                             .when(
                                 !self.provider_settings.editing()

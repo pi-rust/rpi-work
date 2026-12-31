@@ -10,7 +10,9 @@ pub use limits::Limits;
 pub mod slots;
 mod ui;
 mod ui_component;
-pub use ui_component::{UiButton, UiComponent, UiNode};
+pub use ui_component::{
+    UiButton, UiCheckbox, UiComponent, UiControl, UiInput, UiItem, UiNode, UiSelect,
+};
 
 pub use archive::{
     Archive, ExtensionChange, ExtensionChanges, MAX_ARCHIVE_BYTES, extension_identity,
@@ -25,8 +27,9 @@ pub use ui::{
 };
 pub use work_component_api::SET_UI_CONTROLS;
 pub use work_component_api::{
-    BROWSER_OPERATIONS, OBSERVE_LIFECYCLE, PROJECT_OPERATIONS, ProjectCapability, ProjectQuery,
-    READ_UI_ATTACHMENT, SESSION_OPERATIONS, SET_UI_ITEMS, TAKE_SLASH_COMMAND, TAKE_UI_ACTION,
+    BROWSER_OPERATIONS, BROWSER_SELECTION, OBSERVE_LIFECYCLE, PROJECT_OPERATIONS,
+    ProjectCapability, ProjectQuery, READ_UI_ATTACHMENT, SESSION_OPERATIONS, SET_UI_ITEMS,
+    TAKE_SLASH_COMMAND, TAKE_UI_ACTION,
 };
 pub use work_node_api::api::NativeKind;
 
@@ -397,6 +400,21 @@ impl Manifest {
                     if *id == onboarding.settings)))
         {
             return Err("Onboarding requires text and a device settings section".into());
+        }
+        if self.contributions.iter().any(|entry| {
+            matches!(
+                entry,
+                Contribution::Ui {
+                    action: Some(UiAction::RunWorker {}),
+                    ..
+                }
+            )
+        }) && !self.background.as_ref().is_some_and(|bg| {
+            bg.project_actions()
+                .iter()
+                .any(|op| op == Background::RECEIVE_UI_ACTION)
+        }) {
+            return Err("Missing project worker action permission".into());
         }
         ui::validate_targets(&self.contributions)
     }

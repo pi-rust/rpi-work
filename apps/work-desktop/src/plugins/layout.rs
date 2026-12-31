@@ -1,4 +1,8 @@
 //! Device layout controls shared by plugin management and installed plugin cards.
+#[path = "layout/presets.rs"]
+mod presets;
+pub(super) use presets::Layouts;
+
 use super::{HOST_VERSION, Shell};
 use gpui::{Context, CursorStyle, Div, Render, SharedString, Window, div, prelude::*, px};
 use work_host::plugins::Preferences;
@@ -174,6 +178,7 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_2()
+            .child(self.layout_presets_bar(cx))
             .child(self.text(help, 13., self.palette.muted))
             .when(rows.is_empty(), |body| {
                 body.child(self.text(

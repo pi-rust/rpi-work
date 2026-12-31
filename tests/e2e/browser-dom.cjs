@@ -25,6 +25,17 @@ function exercise(run, upload) {
     equal(list.elements.some(row => $(row.selector) === $('#hidden')), false, 'hidden element omitted');
     equal(dom('elements', 'h1').elements[0].text, 'Browser form', 'custom selector');
     equal(dom('elements', undefined, {limit: 1}).truncated, true, 'element cap');
+    const selection = document.getSelection();
+    const readSelection = () => dom('read_text', undefined, {selectionOnly:true});
+    selection.removeAllRanges();
+    equal(readSelection().error,'missing','empty selection cannot read the whole page');
+    selection.setBaseAndExtent($('h1').firstChild, 0, $('h1').firstChild, 7);
+    equal(readSelection().text,'Browser','read exact visible selection');
+    selection.selectAllChildren($('#editor'));
+    equal(readSelection().error,'missing','editor selection stays private');
+    selection.selectAllChildren(document.body);
+    equal(readSelection().text.includes('PRIVATE'),false,'selection respects hidden and private content');
+    selection.removeAllRanges();
     const pageText = dom('read_text');
     equal(pageText.status, 'text', 'text response');
     equal(pageText.text.includes('Browser form'), true, 'visible text');

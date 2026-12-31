@@ -87,12 +87,34 @@ work.on('activate', async ctx => {
 
 此例需要 `background.run`、`background.host.sessions.create`、`background.host.sessions.observe` 和 `background.host.sessions.release`。`ctx.capabilities` 列出授予本入口的动作名，`ctx.call('desktop.state.get', {key:'position'})` 与 `ctx.state.get({key:'position'})` 等价。参数和结果沿用[桌面 API](README.md)，项目脚本只暴露已授权方法。可用命名空间包括 `sessions`、`tools`、`models`、`files`、`git`、`network`、`resources`、`workspaces`、`state`、`config`、`checkpoints`、`jobs`、`tasks`、`agent`、`secrets` 和 `events`。不支持浏览器、任意节点命令、界面控制和 `sessions.open`，关联会话需使用 `list` 和 `attach` 取得本次绑定的句柄。
 
-- `ctx.tools.call(name,args)` 必须显式声明 `limits.directTools`，参数内容在确认前再次校验。`ctx.onEvent(fn)` 接收 `toolResult`、`sessionEvent` 和 `projectEvent`；请先注册监听，再发起操作。返回注销函数。订阅、查询结果和取消都需要对应的独立授权。
+- `ctx.tools.call(name,args)` 必须显式声明 `limits.directTools`，参数内容在确认前再次校验。`ctx.onEvent(fn)` 接收 `toolResult`、`sessionEvent`、`projectEvent`、`lifecycle` 和 `uiAction`。请先注册监听，再发起操作。返回注销函数。订阅、查询结果和取消都需要对应的独立授权。
 - `ctx.models.streamText(input)` 依赖 `models.stream`、`models.read`、`models.cancel` 三项授权。支持 `for await` 逐帧读取，提前退出时尝试取消。目录、域名、模型和命令限制沿用 `limits`。
 - `ctx.sleep(ms)` 支持 50 毫秒至 24 小时，最多 64 个待处理计时器。`ctx.signal` 提供 `aborted`、`throwIfAborted()` 和 `abort` 事件。停止时尽力执行 `work.on('dispose', fn)`，停止后拒绝继续提交调用。
 - 每个实例最多 8 个待处理请求，按提交顺序执行，支持 `Promise.all`。每秒最多提交 64 个请求，参数最多 16 KiB，单次等待上限 240 秒。等待宿主期间不会阻塞其他插件。每次唤醒限制 4096 个微任务，单次脚本执行仍有时限。纯项目插件可以运行固定测试任务，`kind:'worker'` 的持久步骤需要额外的设备入口。
 
 类型声明见 [project-worker.d.mts](project-worker.d.mts)。项目脚本单独编译并声明 `declare const work: import('./project-worker.mjs').ProjectWorker`，不要与设备入口的全局声明合并。
+
+### 项目生命周期与显式点击
+
+两项订阅独立授权。按需添加 `background.host.observeLifecycle` 或 `background.host.receiveUiAction`，在 `background/project.js` 中只调用已获授权的接口。订阅均返回 `{subscribed:boolean}`。传 `{subscribe:false}` 取消对应订阅，重复开启会清空该订阅的待发记录。`ctx.onEvent` 返回的函数仅注销本地监听器。
+
+```js
+work.on('activate', async ctx => {
+  ctx.onEvent(({field, value}) => {
+    if (field === 'lifecycle') {
+      for (const {seq, kind} of value.events) ctx.log(`${seq} ${kind}`)
+    }
+    if (field === 'uiAction' && value.action === 'refresh') ctx.log('收到刷新请求')
+  })
+  await ctx.call('desktop.observeLifecycle', {subscribe:true})
+  await ctx.call('desktop.receiveUiAction', {subscribe:true})
+})
+```
+
+- `lifecycle` 沿用[面板生命周期事件](README.md)的 `{events:[{seq,kind}],dropped}`。每次订阅从序号 1 开始，每 250 毫秒最多发送一批。最多缓存 64 条，溢出时丢弃最早的记录并累计 `dropped`。只包含活动种类和计数，不传递正文、路径、模型名、参数或结果。
+- `uiAction` 仅在用户点击本插件声明了 `"action":{"type":"runWorker"}` 的项目或会话级扩展项时发送。例如 `{"type":"ui","id":"refresh","slot":"workspace.titlebar.actions","scope":"project","title":"刷新","action":{"type":"runWorker"}}`。事件值为 `{action,slot,instance}`，分别是贡献 ID、槽位名和宿主提供的非敏感实例标识。无标识时 `instance` 为 `null`。不传递表单、选区、附件或面板数据。每个插件只处理一个待核验点击，投递后至少间隔 100 毫秒才重新启用。点击不启动脚本，不替代其他操作的授权和确认。
+
+两类事件均以 `{type:'hostState',field,value}` 交付，仅适用于当前本机绑定。脚本未订阅时无法接收点击。撤权、停止或切换绑定后旧订阅失效。事件不持久化，通道满时可能丢失，不保证重放。面板不能调用 `desktop.receiveUiAction`，项目脚本不能调用 `desktop.takeUiAction`。
 
 ## 面板调用
 

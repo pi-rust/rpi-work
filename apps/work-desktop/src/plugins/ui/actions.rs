@@ -18,7 +18,7 @@ use std::{
 use work_plugin_api::TAKE_UI_ACTION;
 
 pub(in crate::shell) const MAX_SELECTION_BYTES: usize = 16 * 1024;
-const ACTION_LIFETIME: Duration = Duration::from_secs(30);
+pub(super) const ACTION_LIFETIME: Duration = Duration::from_secs(30);
 const MAX_INLINE_WIDTH: f32 = 160.;
 const MAX_INLINE_ITEMS: usize = 2;
 const MORE_WIDTH: f32 = 24.;
@@ -29,6 +29,14 @@ const MAX_BADGE_WIDTH: f32 = 84.;
 pub(in crate::shell) enum ActionTarget {
     Session {
         id: String,
+    },
+    Outlet {
+        instance: Option<String>,
+    },
+    Form {
+        #[serde(skip)]
+        source: Option<Box<ActionTarget>>,
+        fields: Value,
     },
     Composer,
     DraftAttachment {
@@ -124,6 +132,22 @@ pub(in crate::shell) enum ActionTarget {
 }
 
 impl ActionTarget {
+    pub(super) fn instance(&self) -> Option<&str> {
+        match self {
+            Self::Form { source, .. } => source.as_deref().and_then(Self::instance),
+            Self::Outlet { instance } => instance.as_deref(),
+            Self::Session { id }
+            | Self::Tool { call_id: id, .. }
+            | Self::File { path: id, .. }
+            | Self::Editor { path: id }
+            | Self::EditorSelection { path: id, .. }
+            | Self::Diff { path: id, .. }
+            | Self::Markdown { path: id }
+            | Self::Message { row: id, .. }
+            | Self::Turn { row: id, .. } => Some(id),
+            _ => None,
+        }
+    }
     fn valid_for(&self, slot: UiSlot) -> bool {
         use UiSlot as S;
         match self {
@@ -146,6 +170,13 @@ impl ActionTarget {
                     && !name.chars().any(char::is_control)
             }
             Self::QueueItem { id } => slot == S::ComposerQueueActions && !id.is_empty(),
+            Self::Outlet { instance } => {
+                slot.is_outlet()
+                    && instance
+                        .as_deref()
+                        .is_none_or(super::presentation::valid_instance)
+            }
+            Self::Form { .. } => slot.supports_component(),
             Self::Composer => slot == S::ComposerContextMenu,
             Self::DraftSelection {
                 text, start, end, ..
@@ -244,6 +275,7 @@ pub(super) struct ContextAction {
     revision: (u64, u64),
     connection: Option<crate::data::Node>,
     sequence: u64,
+    browser: Option<(u64, u64, Option<String>)>,
     target: Rc<ActionTarget>,
 }
 
@@ -302,7 +334,12 @@ impl Shell {
             if live.is_some_and(|item| !item.visible) {
                 continue;
             }
-            let mut push = |result_id: &str, label: &str, detail: &str, dynamic: bool| {
+            let mut push = |result_id: &str,
+                            label: &str,
+                            detail: &str,
+                            dynamic: bool,
+                            category: Option<String>,
+                            icon: Option<super::UiIcon>| {
                 let surface = Surface {
                     key: key.clone(),
                     binding: binding.clone(),
@@ -317,11 +354,14 @@ impl Shell {
                     revision,
                     connection: self.node.clone(),
                     sequence: self.files.plugin_sequence(),
+                    browser: None,
                     target: Rc::new(ActionTarget::Search {
                         id: result_id.to_owned(),
                     }),
                 };
                 entries.push(super::workspace::PluginCommand {
+                    category,
+                    icon,
                     title: label.to_owned(),
                     detail: if detail.is_empty() {
                         entry.plugin.to_owned()
@@ -337,7 +377,14 @@ impl Shell {
             };
             if let Some(items) = live.filter(|item| !item.results.is_empty()) {
                 for hit in &items.results {
-                    push(&hit.id, &hit.title, &hit.detail, true);
+                    push(
+                        &hit.id,
+                        &hit.title,
+                        &hit.detail,
+                        true,
+                        hit.category.clone(),
+                        hit.icon,
+                    );
                 }
             } else {
                 push(
@@ -345,6 +392,8 @@ impl Shell {
                     live.and_then(|item| item.label.as_ref()).unwrap_or(title),
                     text.as_deref().unwrap_or_default(),
                     live.is_some(),
+                    None,
+                    None,
                 );
             }
         }
@@ -398,7 +447,7 @@ impl Shell {
                 if !self.display_condition(entry.view, &source.binding, Some(&target)) {
                     return None;
                 }
-                let display = self.live_presentation(&source.key, &source.binding);
+                let display = self.live_item_for(&source.key, &source.binding,target.instance());
                 if display.is_some_and(|item| !item.visible) {
                     return None;
                 }
@@ -416,6 +465,7 @@ impl Shell {
                     ContextAction {
                         source,
                         slot,
+                        browser:slot.browser_bound().then(||self.browser_snapshot()).flatten(),
                         target: target.clone(),
                         revision: (
                             self.desktop_plugins.archives.revision,
@@ -424,7 +474,7 @@ impl Shell {
                         sequence: self.files.plugin_sequence(),
                         connection: self.node.clone(),
                     },
-                    action.is_some(),
+                    action.is_some() && !matches!(entry.view,Contribution::Ui{component:Some(view),..} if view.requires_submit()) && (!matches!(action,Some(UiAction::RunWorker{})) || self.worker_action_available(entry.plugin)),
                 ))
             })
             .collect()
@@ -514,7 +564,7 @@ impl Shell {
                     key.contribution
                 ));
                 let icon = self
-                    .live_presentation(key, &action.source.binding)
+                    .live_item_for(key, &action.source.binding, action.target.instance())
                     .and_then(|item| item.icon);
                 let item = if clickable {
                     self.button(id.clone(), "")
@@ -616,11 +666,15 @@ impl Shell {
         {
             return None;
         }
-        let node = self.node.as_ref()?;
-        if !action.connection.as_ref()?.same_connection(node)
-            || (!node.is_local() && !self.remote_online())
+        if action.slot.browser_bound()
+            && (action.browser.is_none() || self.browser_snapshot() != action.browser)
         {
             return None;
+        }
+        match (&action.connection, &self.node) {
+            (Some(original), Some(node)) if original.same_connection(node) => {}
+            (None, None) if action.slot.is_outlet() => {}
+            _ => return None,
         }
         match action.target.as_ref() {
             ActionTarget::QueueItem { id } if !self.plugin_queue_item_current(id) => return None,
@@ -648,7 +702,11 @@ impl Shell {
             return None;
         }
         if self
-            .live_presentation(&action.source.key, &action.source.binding)
+            .live_item_for(
+                &action.source.key,
+                &action.source.binding,
+                action.target.instance(),
+            )
             .is_some_and(|item| !item.visible)
         {
             return None;
@@ -660,6 +718,25 @@ impl Shell {
         else {
             return None;
         };
+        // Static device navigation does not read a node or deliver a payload.
+        let device_navigation = action.slot.is_outlet()
+            && action.source.binding.scope == work_plugin_api::UiScope::Device
+            && matches!(
+                callback,
+                UiAction::OpenPanel { .. } | UiAction::OpenSettings { .. }
+            );
+        if !device_navigation
+            && !self
+                .node
+                .as_ref()
+                .is_some_and(|n| n.is_local() || self.remote_online())
+        {
+            return None;
+        }
+        let is_form = matches!(entry.view,Contribution::Ui{component:Some(view),..} if view.requires_submit());
+        if is_form != matches!(action.target.as_ref(), ActionTarget::Form { .. }) {
+            return None;
+        }
         if matches!(callback, UiAction::RunAction { .. })
             && !self.context_granted(entry.plugin, TAKE_UI_ACTION)
         {
@@ -678,6 +755,16 @@ impl Shell {
             return;
         };
         let target = match callback {
+            UiAction::RunWorker {} => {
+                self.dispatch_worker_action(
+                    &action.source.key.plugin,
+                    &action.source.key.contribution,
+                    action.slot,
+                    action.target.instance(),
+                    cx,
+                );
+                return;
+            }
             UiAction::RunAction { target } => Some(target.clone()),
             UiAction::OpenSettings { .. } | UiAction::OpenPanel { .. } => None,
             _ => return,
@@ -728,6 +815,13 @@ impl Shell {
         {
             return;
         }
+        if action.slot.is_outlet()
+            && action.source.binding.scope == work_plugin_api::UiScope::Project
+            && action.slot.file_outlet()
+            && action.sequence != self.files.plugin_sequence()
+        {
+            return;
+        }
         if matches!(
             &*action.target,
             ActionTarget::File { .. }
@@ -738,6 +832,40 @@ impl Shell {
         ) && action.sequence != self.files.plugin_sequence()
         {
             return;
+        }
+        if action.slot.is_outlet() {
+            if matches!(
+                action.slot,
+                UiSlot::SessionForkActions | UiSlot::SessionExportProviders
+            ) {
+                self.dismiss_session_menu(window);
+            }
+            if action.slot == UiSlot::SessionFilterProviders {
+                self.close_session_filter_menu();
+            }
+            if action.slot == UiSlot::ComposerModelActions
+                || action.slot == UiSlot::ModelPickerSections
+                || action.slot == UiSlot::ModelRoutingProviders
+            {
+                self.composer.config.close_menu();
+            }
+            if self.workbench_search.open {
+                self.close_workbench_search(window, cx);
+            }
+            if matches!(
+                action.slot,
+                UiSlot::SessionArchiveActions
+                    | UiSlot::SessionImportProviders
+                    | UiSlot::SessionCapabilitiesSections
+            ) {
+                self.close_session_management();
+            }
+            if self.settings_plugin_open()
+                && target.is_some()
+                && !self.exit_plugin_settings(window, cx)
+            {
+                return;
+            }
         }
         if action.slot == UiSlot::ImageViewerActions {
             self.close_image_viewer(window, cx);
@@ -994,7 +1122,7 @@ mod tests {
             view.update(cx, |shell, _| {
                 shell.desktop_plugins.set_archives(fixture(&[]));
                 let info = shell.desktop_plugin_slots(Some("action-kit")).unwrap();
-                assert_eq!(info["slots"].as_array().unwrap().len(), 90);
+                assert_eq!(info["slots"].as_array().unwrap().len(), 171);
                 assert_eq!(info["hostSlots"].as_array().unwrap().len(), 10);
                 assert_eq!(info["contributions"][1]["state"], "grantRequired");
                 assert_eq!(info["placements"][0]["state"], "replaced");

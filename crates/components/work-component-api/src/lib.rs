@@ -9,9 +9,12 @@ use std::{
 pub const MAX_BUNDLE: usize = 2 * 1024 * 1024;
 pub const UI_PROTOCOL: u32 = 1;
 
+/// One visible, non-editable selection after clicking the bound browser outlet.
+pub const BROWSER_SELECTION: &str = "desktop.browser.selection";
 pub const BROWSER_OPERATIONS: &[&str] = &[
     "desktop.browser.observe",
     "desktop.browser.read",
+    BROWSER_SELECTION,
     "desktop.browser.interact",
     "desktop.browser.navigate",
     "desktop.browser.capture",

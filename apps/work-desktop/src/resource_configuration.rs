@@ -2099,6 +2099,16 @@ impl Shell {
             ))
     }
 
+    fn resource_configuration_actions(&self, cx: &Context<Self>) -> Option<Div> {
+        let editor = self.resource_settings.editor.as_ref()?;
+        let key = super::outlet_key(editor.key());
+        self.resource_outlet(
+            work_plugin_api::UiSlot::ResourceConfigurationActions,
+            Some(&key),
+            cx,
+        )
+    }
+
     fn resource_editor_toolbar(
         &self,
         can_reload: bool,
@@ -2132,6 +2142,7 @@ impl Shell {
                         shell.return_to_resource_sessions(window, cx);
                     })),
             )
+            .children(self.resource_configuration_actions(cx))
             .child(div().flex_1())
             .when(
                 session.is_some() && !overview && can_reload && !uninstall,

@@ -3,7 +3,9 @@
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
+    hash::{BuildHasher, Hash, RandomState},
     rc::Rc,
+    sync::LazyLock,
 };
 
 use gpui::{
@@ -15,6 +17,7 @@ use gpui_component::{
     menu::{PopupMenu, PopupMenuItem},
 };
 use work_core::api::{NativeCatalog, NativeKind, NativeResource, NativeScope, PortalPackage};
+use work_plugin_api::UiSlot;
 use work_viewmodel::resources::catalog::{display_name, installation_origin, installed_resources};
 
 use super::{
@@ -33,6 +36,17 @@ mod install;
 mod plugins;
 #[path = "resource_portal.rs"]
 mod portal;
+
+// Resource references and local server names are untrusted. Give plugins an
+// opaque instance ID stable across renders, scoped to this host process.
+pub(super) fn outlet_key(identity: impl Hash) -> String {
+    static KEYS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    format!("{:016x}", KEYS.hash_one(identity))
+}
+
+fn installed_key(resource: &NativeResource) -> String {
+    outlet_key(("installed", &resource.reference))
+}
 
 fn batch_update_tool(
     busy: bool,
@@ -538,6 +552,63 @@ impl Shell {
             .justify_end()
             .items_center()
             .gap_2()
+    }
+
+    pub(super) fn resource_outlet(
+        &self,
+        slot: UiSlot,
+        key: Option<&str>,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let content = self.plugin_outlet(slot, key, cx)?;
+        Some(
+            div()
+                .debug_selector(move || slot.wire_name().to_owned())
+                .min_w_0()
+                .max_w_full()
+                .child(content),
+        )
+    }
+
+    fn resource_card_outlets(&self, key: &str, update: bool, cx: &Context<Self>) -> Option<Div> {
+        let marks = self.resource_outlet(UiSlot::ResourceCardDecorations, Some(key), cx);
+        let actions = self.resource_outlet(UiSlot::ResourceCardActions, Some(key), cx);
+        let updates = if update {
+            self.resource_outlet(UiSlot::ResourceUpdateActions, Some(key), cx)
+        } else {
+            None
+        };
+        (marks.is_some() || actions.is_some() || updates.is_some()).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .children(marks)
+                .children(actions)
+                .children(updates)
+        })
+    }
+
+    fn resource_install_review(
+        &self,
+        key: Option<&str>,
+        cx: &Context<Self>,
+    ) -> Option<gpui::Stateful<Div>> {
+        // Bound plugin content independently of the host's warnings and confirmation row.
+        const REVIEW_MAX_HEIGHT: f32 = 120.;
+        let review = self.plugin_outlet(UiSlot::ResourceInstallReview, key, cx)?;
+        Some(
+            div()
+                .id("plugin-resource-review")
+                .debug_selector(|| UiSlot::ResourceInstallReview.wire_name().to_owned())
+                .w_full()
+                .min_w_0()
+                .max_h(px(REVIEW_MAX_HEIGHT))
+                .overflow_x_hidden()
+                .overflow_y_scroll()
+                .child(review),
+        )
     }
 
     fn catalog_card(
@@ -1672,6 +1743,7 @@ impl Shell {
             );
         let select = self
             .button("select-installed-resource", "")
+            .debug_selector(|| "select-installed-resource".into())
             .flex_1()
             .min_w_0()
             .h_auto()
@@ -1741,6 +1813,7 @@ impl Shell {
                     .children(self.resource_update_button(resource, cx))
                     .child(toggle),
             )
+            .children(self.resource_card_outlets(&installed_key(resource), offer.is_some(), cx))
             .when_some(expanded, |row, detail| {
                 row.child(
                     self.resource_detail(resource, &detail.inspection, false, cx)
@@ -1893,6 +1966,11 @@ impl Shell {
                         cx.notify();
                     })),
             )
+            .children(self.resource_card_outlets(
+                &installed_key(resource),
+                self.resource_update_offer(resource).is_some(),
+                cx,
+            ))
             .when_some(expanded, |row, detail| {
                 row.child(self.resource_detail(resource, &detail.inspection, true, cx))
             })
@@ -1906,6 +1984,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Div {
         let palette = self.palette;
+        let key = installed_key(resource);
         let pending = matches!(inspection, Inspection::Pending { .. });
         let reference = resource.reference.clone();
         let can_inspect = self.resource_project_target().is_some()
@@ -1933,7 +2012,11 @@ impl Shell {
             .when(show_update, |bar| {
                 bar.children(self.resource_update_button(resource, cx))
             })
-            .children(self.resource_change_buttons(resource, cx));
+            .children(self.resource_change_buttons(resource, cx))
+            .when(ResourceTab::Skills.includes_installed(resource), |bar| {
+                bar.children(self.resource_outlet(UiSlot::SkillPreviewActions, Some(&key), cx))
+                    .children(self.resource_outlet(UiSlot::SkillTestActions, Some(&key), cx))
+            });
         let info = div()
             .flex()
             .flex_col()
@@ -1976,6 +2059,14 @@ impl Shell {
             .bg(palette.subtle)
             .child(info)
             .child(actions)
+            .children(self.resource_outlet(UiSlot::ResourceDetailSections, Some(&key), cx))
+            .when(resource.kind == NativeKind::Extension, |detail| {
+                detail.children(self.resource_outlet(
+                    UiSlot::ExtensionDetailSections,
+                    Some(&key),
+                    cx,
+                ))
+            })
     }
 }
 
@@ -2031,11 +2122,34 @@ fn caption_with_version(resource: &NativeResource, origin: &str) -> String {
         )
 }
 
+#[cfg(all(test, feature = "ui-tests"))]
+#[path = "resource_outlet_tests.rs"]
+pub(super) mod outlet_tests;
+
 #[cfg(test)]
 mod installed_catalog_tests {
     use super::*;
     use serde_json::json;
     use work_core::api::NativeScope;
+
+    #[test]
+    fn outlet_instance_keys_are_opaque_and_ignore_resource_contents() {
+        let mut resource = NativeResource {
+            reference: "project:/example/local/skill".into(),
+            scope: NativeScope::Project,
+            kind: NativeKind::Skill,
+            name: "skill".into(),
+            facts: json!({"source":"local"}),
+        };
+        let id = installed_key(&resource);
+        assert_eq!(id.len(), 16);
+        assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
+        resource.facts = json!({"description":"changed", "path":"/example/other"});
+        assert_eq!(id, installed_key(&resource));
+        assert_ne!(id, outlet_key(("mcp", &resource.reference)));
+        resource.reference = "global:/example/local/skill".into();
+        assert_ne!(id, installed_key(&resource));
+    }
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]

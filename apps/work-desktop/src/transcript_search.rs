@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{data::CompactionDetails, icons::icon};
 use serde_json::Value;
+use work_plugin_api::UiSlot;
 
 #[cfg_attr(test, derive(Debug, PartialEq))]
 struct Hit {
@@ -449,7 +450,10 @@ impl Shell {
                         }
                         cx.notify();
                     })),
-            );
+            )
+            // The query, selected match and tool preview stay in the host.
+            .children(self.conversation_outlet(UiSlot::ConversationSearchProviders, None, cx))
+            .children(self.conversation_outlet(UiSlot::ConversationSearchActions, None, cx));
         div()
             .track_focus(&find.scope)
             .flex()

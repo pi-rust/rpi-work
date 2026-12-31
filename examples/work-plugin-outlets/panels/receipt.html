@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Practice receipt</title>
+<style>
+  body { color-scheme: light dark; font: 14px/1.6 system-ui; margin: 16px; overflow-wrap: anywhere }
+  output { white-space: pre-wrap }
+</style>
+<h2>Practice receipt</h2>
+<output aria-live="polite">Waiting for the host…</output>
+<p>Use fictional labels only. This panel does not save submissions.</p>
+<script>
+const output = document.querySelector('output');
+function receipt(item) {
+  if (item === null) return 'No pending submission. Confirm a practice field to see a receipt.';
+  const context = item?.context;
+  const fields = context?.fields;
+  const invalid = 'Unexpected submission. No fields displayed.';
+  if (context?.kind !== 'form' || !fields || typeof fields !== 'object' || Array.isArray(fields)) return invalid;
+  const label = typeof fields.label === 'string' && !/[\x00-\x1f\x7f-\x9f]/.test(fields.label)
+    && new TextEncoder().encode(fields.label).length <= 256;
+  const plan = ['Quick', 'Full'].includes(fields.plan);
+  const checked = typeof fields.checked === 'boolean';
+  const count = Object.keys(fields).length;
+  switch (item.action) {
+    case 'sample-label':
+      if (item.slot === 'editor.outline.providers' && count === 1 && label) return `Label: ${fields.label}`;
+      break;
+    case 'practice-plan':
+      if (item.slot === 'provider.detail.sections' && count === 1 && plan) return `Plan: ${fields.plan}`;
+      break;
+    case 'scope-check':
+      if (item.slot === 'resource.detail.sections' && count === 1 && checked) return `Reviewed: ${fields.checked}`;
+      break;
+    case 'practice-review':
+      if (item.slot === 'review.summary.sections' && count === 3 && label && plan && checked) {
+        return `Label: ${fields.label}\nPlan: ${fields.plan}\nReviewed: ${fields.checked}`;
+      }
+  }
+  return invalid;
+}
+function connect(event) {
+  if (event.source !== parent || event.data?.type !== 'rpi-component-init' ||
+      event.data.protocol !== 1 || event.ports.length !== 1) return;
+  window.removeEventListener('message', connect);
+  const port = event.ports[0];
+  port.onmessage = ({data}) => {
+    if (data?.type !== 'result' || data.id !== 'take') return;
+    port.onmessage = null;
+    output.textContent = data.error ? 'Check the local connection and action permission.' : receipt(data.value);
+  };
+  port.postMessage({type: 'call', id: 'take', action: 'take', arguments: {}});
+}
+window.addEventListener('message', connect);
+parent.postMessage({type: 'rpi-component-ready', protocol: 1}, '*');
+</script>
+</html>

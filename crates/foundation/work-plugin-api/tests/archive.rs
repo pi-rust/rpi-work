@@ -790,3 +790,45 @@ fn workbench_example_exercises_eighteen_slots_and_minimal_event_grants() {
         work_plugin_api::TAKE_UI_ACTION
     );
 }
+
+#[test]
+fn outlets_example_round_trips_all_new_native_component_kinds() {
+    let mut tar = tar::Builder::new(Vec::new());
+    macro_rules! file {
+        ($p:literal) => {
+            add(
+                &mut tar,
+                $p,
+                include_bytes!(concat!("../../../../examples/work-plugin-outlets/", $p)),
+            )
+        };
+    }
+    file!("plugin.json");
+    file!("panels/component.json");
+    file!("panels/receipt.html");
+    let bytes = tar.into_inner().unwrap();
+    assert!(Archive::parse(&bytes, "0.1.93").is_err());
+    let archive = Archive::parse(&bytes, "0.1.94").unwrap();
+    let components = archive
+        .manifest()
+        .contributions
+        .iter()
+        .filter_map(|item| match item {
+            Contribution::Ui {
+                component: Some(view),
+                ..
+            } => Some(
+                serde_json::to_value(view).unwrap()["kind"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+            ),
+            _ => None,
+        })
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(components.len(), 12);
+    let panel = archive.inspector_bundle().unwrap();
+    assert!(panel.is_interactive("device-receipt"));
+    assert!(panel.is_interactive("project-receipt"));
+    assert_eq!(panel.actions().len(), 1);
+}

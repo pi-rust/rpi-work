@@ -11,6 +11,7 @@ use work_core::api::{
 use super::{Panel, ProviderSearch, Shell, quick_setup};
 use crate::shell::{editor::SearchInput, settings::Locale};
 use work_client::provider_probe::{self, DefinitionError};
+use work_plugin_api::UiSlot;
 
 #[path = "provider_model_list.rs"]
 mod model_list;
@@ -1801,6 +1802,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Div {
         let id = &entry.id;
+        let key = super::public_provider_id(id);
         let editable = draft.is_some();
         let expanded = draft.map_or(self.provider_settings.credentials_open, |d| {
             d.connection_expanded
@@ -1844,6 +1846,7 @@ impl Shell {
                     .flex_1()
                     .min_w(px(136.)),
             )
+            .children(self.model_outlet(UiSlot::ProviderUsageProviders, key, cx))
             .child(button)
             .when_some(draft.filter(|_| !expanded), |header, draft| {
                 header.child(self.fetch_models_button(draft, cx))
@@ -1864,6 +1867,10 @@ impl Shell {
                     })),
                 )
             })
+            .when_some(
+                self.model_outlet(UiSlot::ProviderDetailSections, key, cx),
+                |header, sections| header.child(sections.w_full()),
+            )
     }
 
     pub(super) fn edit_saved_provider_model(

@@ -1,19 +1,25 @@
 //! A project worker belongs to one window navigation, never to the WebView that requested it.
 use super::{
     AbortOnDrop, Shell,
+    lifecycle::{Lifecycle, Stream},
     project::{self, ProjectPanel},
     sessions::Handles,
+    state::Observe,
 };
 use crate::data::{Node, plugin_project::Operation};
 use gpui::{AsyncWindowContext, Context, PromptButton, PromptLevel, Task, WeakEntity, Window};
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::VecDeque, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::VecDeque, rc::Rc, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 use work_host::plugins::{
     Record, Store,
     background::project::{Invocation, ProjectWorker},
 };
+use work_plugin_api::{Background, Contribution, OBSERVE_LIFECYCLE, UiAction, UiScope, UiSlot};
 
+const LIFECYCLE_INTERVAL: Duration = Duration::from_millis(250);
+const ACTION_INTERVAL: Duration = Duration::from_millis(100);
+const RECEIVE_UI_ACTION: &str = Background::RECEIVE_UI_ACTION;
 const STALE: &str = "项目后台任务的授权或工作区已变化。";
 #[derive(Clone)]
 pub(super) struct Binding {
@@ -24,7 +30,18 @@ pub(super) struct Binding {
     events: mpsc::Sender<Value>,
     pub changed: tokio::sync::watch::Receiver<()>,
 }
+struct Activity {
+    stream: RefCell<Stream>,
+    _watch: Task<()>,
+}
+#[derive(Default)]
+struct Actions {
+    generation: Arc<()>,
+    busy: bool,
+}
 pub(in crate::shell) struct Active {
+    activity: Option<Activity>,
+    actions: Option<Actions>,
     pub(in super::super) publication: super::super::presentation::Publication,
     binding: Binding,
     token: Arc<()>,
@@ -62,7 +79,7 @@ impl Binding {
         Ok(owner)
     }
     pub(super) fn live(&self, shell: &Shell, token: &Arc<()>) -> bool {
-        self.owner(shell).is_ok()
+        current(shell, &self.owner, &self.node, self.navigation)
             && !self.events.is_closed()
             && shell
                 .plugin_ui
@@ -109,6 +126,36 @@ impl Binding {
             .background_executor()
             .spawn(async move { Store::admit_project_call(&record, &name) })
             .await?;
+        if matches!(capability, OBSERVE_LIFECYCLE | RECEIVE_UI_ACTION) {
+            let Observe { subscribe } =
+                serde_json::from_value(args).map_err(|_| "Expected a subscribe boolean")?;
+            return shell
+                .update(cx, |shell, cx| {
+                    check(shell)?;
+                    let plugin = &self.owner.plugin;
+                    if capability == OBSERVE_LIFECYCLE {
+                        let activity = subscribe
+                            .then(|| Activity::new(shell, self, token, cx))
+                            .transpose()?;
+                        shell
+                            .plugin_ui
+                            .workers
+                            .get_mut(plugin)
+                            .ok_or(STALE)?
+                            .activity = activity;
+                    } else {
+                        shell
+                            .plugin_ui
+                            .workers
+                            .get_mut(plugin)
+                            .ok_or(STALE)?
+                            .actions = subscribe.then(Actions::default);
+                        cx.notify();
+                    }
+                    Ok(json!({"subscribed":subscribe}))
+                })
+                .map_err(|_| STALE)?;
+        }
         if capability == work_plugin_api::SET_UI_ITEMS {
             return shell
                 .update(cx, |shell, cx| {
@@ -362,6 +409,8 @@ async fn start(
             shell.plugin_ui.workers.insert(
                 owner.plugin.clone(),
                 Active {
+                    activity: None,
+                    actions: None,
                     publication: Default::default(),
                     binding,
                     token,
@@ -391,11 +440,13 @@ async fn run(
         tokio::select! {
             request=worker.requests.recv()=>{
                 let Some(Invocation{action,tool,arguments,mut reply})=request else {break;};
+                let started=std::time::Instant::now();
                 let value=tokio::select!{
                     biased;
                     _=reply.closed()=>break,
                     result=context.invoke(shell,cx,token,&mut handles,(&action,tool.as_deref(),arguments))=>result,
                 };
+                let _=shell.update(cx,|shell,cx|{if context.live(shell,token){shell.record_plugin_metric(&context.record.manifest.id,started.elapsed(),value.is_err());cx.notify();}});
                 let _=reply.send(value);
             }
             line=worker.logs.recv()=>{
@@ -407,7 +458,210 @@ async fn run(
     worker.outcome().await
 }
 
+impl Activity {
+    fn new(
+        shell: &Shell,
+        binding: &Binding,
+        token: &Arc<()>,
+        cx: &mut Context<Shell>,
+    ) -> Result<Self, String> {
+        let stream = Stream::new(shell)?;
+        let generation = stream.generation();
+        let binding = binding.clone();
+        let token = token.clone();
+        let executor = cx.background_executor().clone();
+        let watch = cx.spawn(async move |shell, cx| {
+            loop {
+                executor.timer(LIFECYCLE_INTERVAL).await;
+                let pending = shell.update(cx, |shell, _| {
+                    let activity = shell.worker_activity(&binding, &token, &generation)?;
+                    let model = shell
+                        .latest_runtime_state()
+                        .and_then(|state| state.model_id.clone());
+                    Some(activity.stream.borrow_mut().has_pending(model))
+                });
+                match pending {
+                    Ok(Some(false)) => continue,
+                    Ok(Some(true)) => {}
+                    _ => break,
+                }
+                let record = binding.record.clone();
+                let grant = executor
+                    .spawn(async move { Store::admit_project_call(&record, OBSERVE_LIFECYCLE) })
+                    .await;
+                let _ = shell.update(cx, |shell, cx| {
+                    let Some(activity) = shell.worker_activity(&binding, &token, &generation)
+                    else {
+                        return;
+                    };
+                    if grant.is_err() {
+                        shell.plugin_ui.workers.remove(&binding.owner.plugin);
+                        cx.notify();
+                        return;
+                    }
+                    // Preserve the bounded batch and overflow count while the channel is full.
+                    if let Ok(permit) = binding.events.try_reserve()
+                        && let Some(batch) = activity.stream.borrow_mut().take_batch(&generation)
+                    {
+                        permit.send(json!({"type":"hostState","field":"lifecycle","value":batch}));
+                    }
+                });
+            }
+        });
+        Ok(Self {
+            stream: RefCell::new(stream),
+            _watch: watch,
+        })
+    }
+}
+
 impl Shell {
+    pub(super) fn record_worker_event(&self, event: Lifecycle) {
+        for worker in self.plugin_ui.workers.values() {
+            if let Some(activity) = &worker.activity
+                && worker.binding.live(self, &worker.token)
+            {
+                activity.stream.borrow_mut().push(event);
+            }
+        }
+    }
+
+    fn worker_activity(
+        &self,
+        binding: &Binding,
+        token: &Arc<()>,
+        generation: &Arc<()>,
+    ) -> Option<&Activity> {
+        let activity = self
+            .plugin_ui
+            .workers
+            .get(&binding.owner.plugin)?
+            .activity
+            .as_ref()?;
+        (binding.live(self, token)
+            && Arc::ptr_eq(&activity.stream.borrow().generation(), generation))
+        .then_some(activity)
+    }
+
+    pub(in crate::shell) fn worker_action_available(&self, plugin: &str) -> bool {
+        self.plugin_ui.workers.get(plugin).is_some_and(|run| {
+            run.actions.as_ref().is_some_and(|actions| !actions.busy)
+                && run.binding.live(self, &run.token)
+        })
+    }
+
+    fn worker_action_target(
+        &self,
+        key: &super::super::Key,
+        slot: UiSlot,
+        instance: Option<&str>,
+    ) -> Option<super::super::Binding> {
+        let entry = self.desktop_plugins.entry(key, slot)?;
+        let Contribution::Ui {
+            scope,
+            action: Some(UiAction::RunWorker {}),
+            ..
+        } = entry.view
+        else {
+            return None;
+        };
+        if !slot.is_outlet() || !matches!(scope, UiScope::Project | UiScope::Session) {
+            return None;
+        }
+        let binding = self.plugin_binding(*scope)?;
+        (self.display_condition(
+            entry.view,
+            &binding,
+            Some(&super::super::ActionTarget::Outlet {
+                instance: instance.map(str::to_owned),
+            }),
+        ) && self
+            .live_item_for(key, &binding, instance)
+            .is_none_or(|item| item.visible))
+        .then_some(binding)
+    }
+
+    pub(in crate::shell) fn dispatch_worker_action(
+        &mut self,
+        plugin: &str,
+        contribution: &str,
+        slot: UiSlot,
+        instance: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.worker_action_available(plugin) {
+            return;
+        }
+        let key = super::super::Key {
+            plugin: plugin.into(),
+            contribution: contribution.into(),
+        };
+        let Some(target) = self.worker_action_target(&key, slot, instance) else {
+            return;
+        };
+        let Some(run) = self.plugin_ui.workers.get_mut(plugin) else {
+            return;
+        };
+        let Some(actions) = &mut run.actions else {
+            return;
+        };
+        actions.busy = true;
+        let generation = actions.generation.clone();
+        let token = run.token.clone();
+        let binding = run.binding.clone();
+        let instance = instance.map(str::to_owned);
+        let executor = cx.background_executor().clone();
+        cx.notify();
+        cx.spawn(async move |shell, cx| {
+            let record = binding.record.clone();
+            let grant = executor
+                .spawn(async move { Store::admit_project_call(&record, RECEIVE_UI_ACTION) })
+                .await;
+            let current = |shell: &Shell| {
+                binding.live(shell, &token)
+                    && shell
+                        .plugin_ui
+                        .workers
+                        .get(&key.plugin)
+                        .and_then(|run| run.actions.as_ref())
+                        .is_some_and(|actions| Arc::ptr_eq(&generation, &actions.generation))
+            };
+            let _ = shell.update(cx, |shell, cx| {
+                if !current(shell) {
+                    return;
+                }
+                if grant.is_err() {
+                    shell.plugin_ui.workers.remove(&key.plugin);
+                    cx.notify();
+                } else if shell
+                    .worker_action_target(&key, slot, instance.as_deref())
+                    .as_ref()
+                    == Some(&target)
+                {
+                    binding.emit(
+                        "uiAction",
+                        json!({"action":key.contribution, "slot":slot, "instance":instance}),
+                    );
+                }
+            });
+            drop(grant);
+            executor.timer(ACTION_INTERVAL).await;
+            let _ = shell.update(cx, |shell, cx| {
+                if current(shell)
+                    && let Some(actions) = shell
+                        .plugin_ui
+                        .workers
+                        .get_mut(&key.plugin)
+                        .and_then(|run| run.actions.as_mut())
+                {
+                    actions.busy = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(in crate::shell) fn project_worker_active(&self, id: &str) -> bool {
         self.plugin_ui.workers.contains_key(id)
     }

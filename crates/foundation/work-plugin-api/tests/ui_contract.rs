@@ -780,7 +780,7 @@ fn executable_slash_commands_require_scoped_local_targets_and_unique_names() {
 #[test]
 fn slot_catalog_matches_serde_and_keeps_legacy_aliases() {
     let mut names = std::collections::BTreeSet::new();
-    assert_eq!(UiSlot::ALL.len(), 90);
+    assert_eq!(UiSlot::ALL.len(), 171);
     for &slot in UiSlot::ALL {
         let name = slot.wire_name();
         assert!(names.insert(name));
@@ -789,7 +789,10 @@ fn slot_catalog_matches_serde_and_keeps_legacy_aliases() {
     }
     let legacy: UiSlot = serde_json::from_value(json!("browser.toolbar.actions")).unwrap();
     assert_eq!(legacy.wire_name(), "browser.toolbar");
-    assert_eq!(UiSlot::ALL.iter().filter(|s| s.is_contextual()).count(), 37);
+    assert_eq!(
+        UiSlot::ALL.iter().filter(|s| s.is_contextual()).count(),
+        106
+    );
     assert_eq!(UiSlot::ALL.iter().filter(|s| s.is_decoration()).count(), 3);
 }
 
@@ -1051,4 +1054,60 @@ fn native_components_are_bounded_and_can_only_open_declared_same_scope_panels() 
         json!({"scope":"session","component":{"kind":"progress","percent":1}}),
     );
     assert!(manifest(2, vec![invalid]).validate(HOST).is_err());
+}
+
+#[test]
+fn outlet_predicates_and_project_action_permissions_are_bounded() {
+    let check = |rule: Value| {
+        manifest(
+            2,
+            vec![ui(
+                "cost",
+                "conversation.annotations",
+                json!({"scope":"session","showIf":rule}),
+            )],
+        )
+        .validate(HOST)
+        .is_ok()
+    };
+    let condition = json!({"kind":"sessionRunning"});
+    assert!(check(
+        json!({"kind":"and","rules":[condition,{"kind":"not","rule":{"kind":"sessionPinned"}}]})
+    ));
+    assert!(!check(json!({"kind":"or","rules":[]})));
+    assert!(!check(
+        json!({"kind":"or","rules":[condition,{"kind":"hasSelection"}]})
+    ));
+    assert!(!check(
+        (0..5).fold(condition, |rule, _| json!({"kind":"not","rule":rule}))
+    ));
+    let mut request = manifest(
+        2,
+        vec![ui(
+            "watch",
+            "workspace.titlebar.actions",
+            json!({"scope":"project","action":{"type":"runWorker"}}),
+        )],
+    );
+    assert!(request.validate(HOST).is_err());
+    request.background=Some(serde_json::from_value(json!({"activation":"project","permissions":["background.run","background.host.observeLifecycle"]})).unwrap());
+    assert!(request.validate(HOST).is_err());
+    request
+        .background
+        .as_mut()
+        .unwrap()
+        .permissions
+        .push("background.host.receiveUiAction".into());
+    assert!(request.validate(HOST).is_ok());
+    for slot in ["browser.page.actions", "composer.above"] {
+        request.contributions = vec![
+            serde_json::from_value(ui(
+                "watch",
+                slot,
+                json!({"scope":"project","action":{"type":"runWorker"}}),
+            ))
+            .unwrap(),
+        ];
+        assert!(request.validate(HOST).is_err());
+    }
 }

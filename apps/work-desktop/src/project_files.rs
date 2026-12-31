@@ -39,6 +39,7 @@ pub(super) use file_tree::FileControl;
 mod lookup;
 #[path = "project_plugin_slots.rs"]
 mod plugin_slots;
+pub(super) use plugin_slots::plugin_commit_id;
 #[path = "project_review_cache.rs"]
 mod review_cache;
 #[path = "source_editor.rs"]
@@ -1705,6 +1706,8 @@ impl Shell {
             .flex_1()
             .min_h(px(0.0))
             .child(div().px_2().flex_none().child(summary).child(header))
+            .children(self.git_overview_plugins(status.branch.as_deref(), cx))
+            .children(self.git_project_outlet(UiSlot::ReviewSummarySections, cx))
             .children(self.project_plugin_slot(UiSlot::GitReviewSections, cx))
             .child(self.cached_review_scroll(cx))
             .children(self.project_plugin_slot(UiSlot::GitCommitActions, cx))
@@ -1815,6 +1818,9 @@ impl Shell {
                     .border_color(palette.line)
                     .overflow_hidden()
                     .child(caption)
+                    .children(self.git_plugin_diff().and_then(|_| {
+                        self.project_outlet(UiSlot::ReviewCommentProviders, Some(path), cx)
+                    }))
                     .child(match (result, patch) {
                         (Some(Err(error)), _) => self.project_read_error(error, cx),
                         (_, Some(view)) => self.diff_preview(view, *staged, cx),

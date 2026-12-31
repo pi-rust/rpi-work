@@ -1,6 +1,11 @@
 //! Device-local plugin controls in Settings → Integrations.
+use crate::{data::Node, shell::desktop_plugins::Lifecycle};
 use gpui::{Context, Div, FontWeight, SharedString, Window, div, prelude::*, px};
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 use work_host::plugins::{Preferences, Record, background::Command};
 use work_plugin_api::{Activation, Contribution, UiSlot};
 
@@ -9,13 +14,104 @@ use crate::shell::{desktop_plugins::PLUGIN_UI, resource_settings::ResourceTab};
 
 // Keep only the supervisor's numeric aggregates. Do not retain recent
 // operations, errors, worker logs or any panel/session data.
-#[derive(serde::Deserialize)]
+#[derive(Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Totals {
     calls: u64,
     errors: u64,
     total_us: u64,
     peak_us: u64,
+}
+
+impl Totals {
+    fn record(&mut self, elapsed: Duration, failed: bool) {
+        let micros = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
+        self.calls = self.calls.saturating_add(1);
+        self.errors = self.errors.saturating_add(u64::from(failed));
+        self.total_us = self.total_us.saturating_add(micros);
+        self.peak_us = self.peak_us.max(micros);
+    }
+}
+
+// Bind aggregates and opt-in event history to a single local navigation and registration.
+struct LocalScope {
+    node: Node,
+    navigation: u64,
+    registration: u64,
+    project: Option<usize>,
+}
+
+impl LocalScope {
+    fn capture(shell: &Shell) -> Option<Self> {
+        Some(Self {
+            node: shell.node.as_ref().filter(|node| node.is_local())?.clone(),
+            navigation: shell.navigation_revision,
+            registration: shell.desktop_plugins.archives.revision,
+            project: shell.project,
+        })
+    }
+
+    fn current(&self, shell: &Shell) -> bool {
+        self.navigation == shell.navigation_revision
+            && self.registration == shell.desktop_plugins.archives.revision
+            && self.project == shell.project
+            && shell
+                .node
+                .as_ref()
+                .is_some_and(|node| node.is_local() && self.node.same_connection(node))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ProjectMetrics {
+    scope: Option<LocalScope>,
+    totals: BTreeMap<String, Totals>,
+}
+
+const MAX_DEBUG_EVENTS: usize = 12;
+
+// Derive wire names from the host lifecycle contract. Never retain caller-supplied strings.
+static EVENT_TYPES: LazyLock<Vec<String>> = LazyLock::new(|| {
+    use Lifecycle::*;
+    [
+        SessionOpened,
+        SessionClosed,
+        SessionArchived,
+        ModelChanged,
+        ProjectOpened,
+        TurnStarted,
+        TurnCompleted,
+        TurnFailed,
+        TurnStopped,
+        ToolStarted,
+        ToolCompleted,
+        Compacted,
+        FileSaved,
+        GitChanged,
+        Idle,
+    ]
+    .into_iter()
+    .filter_map(|kind| serde_json::to_value(kind).ok()?.as_str().map(str::to_owned))
+    .collect()
+});
+
+#[derive(Default)]
+struct DebugEvents {
+    count: u64,
+    recent: VecDeque<&'static str>,
+}
+
+impl DebugEvents {
+    fn push(&mut self, kind: &str) {
+        let Some(allowed) = EVENT_TYPES.iter().find(|allowed| allowed.as_str() == kind) else {
+            return;
+        };
+        self.count = self.count.saturating_add(1);
+        if self.recent.len() == MAX_DEBUG_EVENTS {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(allowed.as_str());
+    }
 }
 
 enum Metrics {
@@ -30,6 +126,8 @@ pub(super) struct Debugger {
     digest: String,
     request: Arc<()>,
     metrics: Metrics,
+    local: Option<LocalScope>,
+    events: DebugEvents,
 }
 
 impl Debugger {
@@ -37,6 +135,17 @@ impl Debugger {
         self.plugin == record.manifest.id
             && self.revision == revision
             && self.digest == record.sha256
+    }
+
+    fn supports_project(record: &Record) -> bool {
+        record.enabled
+            && !record.development
+            && record.manifest.background.is_some()
+            && record.inspector_grants.contains("background.run")
+            && record
+                .inspector_grants
+                .iter()
+                .any(|grant| grant.starts_with("background.host."))
     }
 
     fn supports_metrics(record: &Record) -> bool {
@@ -53,6 +162,77 @@ impl Debugger {
 }
 
 impl Shell {
+    /// Record a settled, still-authorized project worker call. The caller checks its worker token.
+    pub(in crate::shell) fn record_plugin_metric(
+        &mut self,
+        plugin: &str,
+        elapsed: Duration,
+        failed: bool,
+    ) {
+        if !self.project_worker_active(plugin)
+            || self
+                .project
+                .and_then(|index| self.snapshot.projects.get(index))
+                .is_none_or(|p| p.removed)
+            || !self
+                .desktop_plugins
+                .archives
+                .records()
+                .iter()
+                .any(|r| r.manifest.id == plugin && Debugger::supports_project(r))
+        {
+            return;
+        }
+        if !self
+            .resource_settings
+            .plugins
+            .project_metrics
+            .scope
+            .as_ref()
+            .is_some_and(|scope| scope.current(self))
+        {
+            let Some(scope) = LocalScope::capture(self) else {
+                return;
+            };
+            self.resource_settings.plugins.project_metrics = ProjectMetrics {
+                scope: Some(scope),
+                ..Default::default()
+            };
+        }
+        self.resource_settings
+            .plugins
+            .project_metrics
+            .totals
+            .entry(plugin.to_owned())
+            .or_default()
+            .record(elapsed, failed);
+    }
+
+    /// Observe only host event types while the local user has this debugger open.
+    pub(in crate::shell) fn record_plugin_debug_event(&mut self, kind: &str) {
+        if !self.settings.open || self.automation_section() != Some("settings-plugin-management") {
+            return;
+        }
+        let Some(debugger) = self.resource_settings.plugins.debugger.as_ref() else {
+            return;
+        };
+        let registry = &self.desktop_plugins.archives;
+        if !debugger
+            .local
+            .as_ref()
+            .is_some_and(|scope| scope.current(self))
+            || !registry
+                .records()
+                .iter()
+                .any(|r| r.enabled && debugger.current(r, registry.revision))
+        {
+            return;
+        }
+        if let Some(debugger) = &mut self.resource_settings.plugins.debugger {
+            debugger.events.push(kind);
+        }
+    }
+
     pub(in crate::shell) fn plugin_management(&self, cx: &Context<Self>) -> Div {
         let catalog = &self.desktop_plugins;
         let records = catalog.archives.records();
@@ -83,12 +263,7 @@ impl Shell {
                 let label = if page.layout_open {self.tr("返回插件列表", "Back to plugins")} else {self.tr("按槽位排列入口", "Arrange entries by slot")};
                 body.child(div().flex().child(self.catalog_text_action("manage-layout",label,true)
                     .debug_selector(|| "manage-layout".into())
-                    .on_click(cx.listener(|shell,_,_,cx| {
-                        let page = &mut shell.resource_settings.plugins;
-                        page.layout_open = !page.layout_open;
-                        page.debugger = None;
-                        cx.notify();
-                    }))))
+                    .on_click(cx.listener(|shell,_,window,cx| shell.toggle_layouts(window, cx)))))
             })
             .when(page.layout_open && !records.is_empty(), |body| body.child(self.plugin_layout(cx)))
             .when(!page.layout_open, |body| body.children(records.iter().map(|record| self.plugin_management_card(record, cx))))
@@ -148,8 +323,15 @@ impl Shell {
             .plugins
             .debugger
             .as_ref()
-            .filter(|debugger| debugger.current(record, self.desktop_plugins.archives.revision));
+            .filter(|debugger| {
+                debugger.current(record, self.desktop_plugins.archives.revision)
+                    && debugger
+                        .local
+                        .as_ref()
+                        .is_none_or(|scope| scope.current(self))
+            });
         let inspecting = debugger.is_some();
+        let inspectable = self.node.as_ref().is_none_or(Node::is_local);
         let plugin = id.clone();
         actions = actions.child(
             self.catalog_text_action(
@@ -159,17 +341,19 @@ impl Shell {
                 } else {
                     self.tr("插件调试", "Debug plugin")
                 },
-                true,
+                inspectable,
             )
             .debug_selector(|| format!("manage-debug/{id}"))
-            .on_click(cx.listener(move |shell, _, _, cx| {
-                if inspecting {
-                    shell.resource_settings.plugins.debugger = None;
-                    cx.notify();
-                } else {
-                    shell.inspect_plugin(&plugin, cx);
-                }
-            })),
+            .when(inspectable, |button| {
+                button.on_click(cx.listener(move |shell, _, _, cx| {
+                    if inspecting {
+                        shell.resource_settings.plugins.debugger = None;
+                        cx.notify();
+                    } else {
+                        shell.inspect_plugin(&plugin, cx);
+                    }
+                }))
+            }),
         );
         if active {
             actions =
@@ -287,6 +471,13 @@ impl Shell {
     }
 
     fn inspect_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.node.as_ref().is_some_and(|node| !node.is_local())
+            || !self.settings.open
+            || self.automation_section() != Some("settings-plugin-management")
+            || self.resource_settings.plugins.layout_open
+        {
+            return;
+        }
         let registry = &self.desktop_plugins.archives;
         let Some(record) = registry.records().iter().find(|r| r.manifest.id == id) else {
             return;
@@ -301,10 +492,12 @@ impl Shell {
             revision,
             request: request.clone(),
             metrics: Metrics::Unavailable,
+            local: LocalScope::capture(self),
+            events: DebugEvents::default(),
         };
         if Debugger::supports_metrics(record)
             && let Some(workers) = cx.try_global::<crate::PluginWorkers>()
-            && let Some(node) = &self.node
+            && let Some(node) = self.node.as_ref().filter(|node| node.is_local())
         {
             let client = workers.0.client.clone();
             debugger.metrics = Metrics::Loading;
@@ -318,6 +511,16 @@ impl Shell {
             cx.spawn(async move |shell, cx| {
                 let totals = job.await.ok().flatten();
                 let _ = shell.update(cx, |shell, cx| {
+                    if !shell
+                        .resource_settings
+                        .plugins
+                        .debugger
+                        .as_ref()
+                        .and_then(|d| d.local.as_ref())
+                        .is_some_and(|scope| scope.current(shell))
+                    {
+                        return;
+                    }
                     let registry = &shell.desktop_plugins.archives;
                     if let Some(current) = &mut shell.resource_settings.plugins.debugger
                         && Arc::ptr_eq(&current.request, &request)
@@ -340,6 +543,29 @@ impl Shell {
         let plugin = record.manifest.id.clone();
         let palette = self.palette;
         let rows = self.plugin_debug_rows(record);
+        let totals_summary = |label: &str, totals: &Totals| {
+            format!(
+                "{label} {} · {} {} · {} {} µs · {} {} µs",
+                totals.calls,
+                self.tr("失败", "Failures"),
+                totals.errors,
+                self.tr("总耗时", "Total"),
+                totals.total_us,
+                self.tr("最长耗时", "Peak"),
+                totals.peak_us
+            )
+        };
+        let local = debugger
+            .local
+            .as_ref()
+            .is_some_and(|scope| scope.current(self))
+            && record.enabled;
+        let project = local
+            && Debugger::supports_project(record)
+            && self
+                .project
+                .and_then(|index| self.snapshot.projects.get(index))
+                .is_some_and(|p| !p.removed);
         let summary = match &debugger.metrics {
             Metrics::Unavailable => self
                 .tr(
@@ -353,17 +579,9 @@ impl Shell {
                     "Reading device worker metrics…",
                 )
                 .to_owned(),
-            Metrics::Ready(totals) => format!(
-                "{} {} · {} {} · {} {} µs · {} {} µs",
-                self.tr("设备后台调用", "Device worker calls"),
-                totals.calls,
-                self.tr("失败", "Failures"),
-                totals.errors,
-                self.tr("总耗时", "Total"),
-                totals.total_us,
-                self.tr("最长耗时", "Peak"),
-                totals.peak_us
-            ),
+            Metrics::Ready(totals) => {
+                totals_summary(self.tr("设备后台调用", "Device worker calls"), totals)
+            }
         };
         let refresh = !matches!(debugger.metrics, Metrics::Loading);
         div()
@@ -379,7 +597,24 @@ impl Shell {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(self.text(summary, 13., palette.text))
+                    .when(!project || Debugger::supports_metrics(record), |row| {
+                        row.child(self.text(summary, 13., palette.text))
+                    })
+                    .when(project, |row| {
+                        let metrics = &self.resource_settings.plugins.project_metrics;
+                        let empty = Totals::default();
+                        let totals = metrics
+                            .scope
+                            .as_ref()
+                            .filter(|scope| scope.current(self))
+                            .and_then(|_| metrics.totals.get(&record.manifest.id))
+                            .unwrap_or(&empty);
+                        row.child(self.text(
+                            totals_summary(self.tr("项目后台调用", "Project worker calls"), totals),
+                            13.,
+                            palette.text,
+                        ))
+                    })
                     .child(
                         self.catalog_text_action(
                             SharedString::from(format!("debug-refresh/{plugin}")),
@@ -396,6 +631,28 @@ impl Shell {
                         }),
                     ),
             )
+            .when(local, |body| {
+                let events = &debugger.events;
+                body.child(self.text(
+                    format!(
+                        "{} ({})",
+                        self.tr(
+                            "本机实时事件 · 最新在前",
+                            "Local live events · newest first"
+                        ),
+                        events.count
+                    ),
+                    13.,
+                    palette.text,
+                ))
+                .children(
+                    events
+                        .recent
+                        .iter()
+                        .rev()
+                        .map(|kind| self.text(*kind, 12., palette.muted)),
+                )
+            })
             .child(self.text(
                 format!(
                     "{} ({})",
@@ -478,8 +735,15 @@ fn hidden_plugin_settings_and_uninstall_destination(cx: &mut gpui::TestAppContex
         }))
         .unwrap(),
     );
+    let layout: serde_json::Value = serde_json::from_slice(
+        &Preferences::default()
+            .export_layout(&store, HOST_VERSION)
+            .unwrap(),
+    )
+    .unwrap();
     let preferences = serde_json::from_value(json!({
-        "plugins": {"review-workbench-ui": {"@ui": {"hidden": true}}}
+        "plugins": {"review-workbench-ui": {"@ui": {"hidden": true}}},
+        "layout_presets": {"Visible": layout}
     }))
     .unwrap();
     let (_, cx) = cx.add_window_view(|window, cx| {
@@ -522,6 +786,21 @@ fn hidden_plugin_settings_and_uninstall_destination(cx: &mut gpui::TestAppContex
         let button = cx.debug_bounds(selector).unwrap();
         cx.simulate_click(button.center(), Default::default());
         cx.run_until_parked();
+        // With no local node even a genuine type must not enter the event viewer.
+        cx.update(|_, cx| {
+            view.update(cx, |shell, _| {
+                shell.record_plugin_debug_event("tool.started");
+                shell.record_plugin_metric("review-workbench-ui", Duration::from_secs(1), true);
+                assert!(
+                    shell
+                        .resource_settings
+                        .plugins
+                        .project_metrics
+                        .totals
+                        .is_empty()
+                );
+            })
+        });
         // GPUI retains old selector bounds. Verify the live state after closing.
         if visible {
             assert!(
@@ -537,6 +816,7 @@ fn hidden_plugin_settings_and_uninstall_destination(cx: &mut gpui::TestAppContex
                 assert!(debug.current(&registry.records()[0], registry.revision));
                 assert!(!debug.current(&registry.records()[0], registry.revision + 1));
                 assert!(matches!(debug.metrics, Metrics::Unavailable));
+                assert_eq!(debug.events.count, 0);
             } else {
                 assert!(shell.resource_settings.plugins.debugger.is_none());
             }
@@ -553,6 +833,39 @@ fn hidden_plugin_settings_and_uninstall_destination(cx: &mut gpui::TestAppContex
             "manage-visible/review-workbench-ui"
         };
         assert!(cx.debug_bounds(active_control).is_some());
+        if visible {
+            for id in ["layout-import", "layout-export", "layout-save"] {
+                assert!(cx.debug_bounds(id).is_some());
+            }
+            for id in ["layout-apply/0", "layout-delete/0"] {
+                let button = cx.debug_bounds(id).unwrap();
+                cx.simulate_click(button.center(), Default::default());
+                cx.run_until_parked();
+                assert!(cx.debug_bounds("layout-confirm").is_some());
+                cx.update(|_, cx| {
+                    assert!(
+                        view.read(cx)
+                            .resource_settings
+                            .plugins
+                            .layouts
+                            .review_pending()
+                    )
+                });
+                let button = cx.debug_bounds("layout-cancel").unwrap();
+                cx.simulate_click(button.center(), Default::default());
+                cx.run_until_parked();
+                cx.update(|_, cx| {
+                    let shell = view.read(cx);
+                    assert!(!shell.plugin_ui.saving);
+                    assert!(!shell.resource_settings.plugins.layouts.review_pending());
+                    assert!(shell.desktop_plugins.ui_hidden("review-workbench-ui"));
+                    assert_eq!(
+                        shell.desktop_plugins.preferences.layout_presets().count(),
+                        1
+                    );
+                });
+            }
+        }
     }
     for selector in [
         "manage-entries/review-workbench-ui",
@@ -609,4 +922,36 @@ fn device_metrics_require_numeric_aggregates() {
         (4, 1, 9, 5)
     );
     assert!(serde_json::from_value::<Totals>(serde_json::json!({"calls":"4","errors":0})).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn project_totals_saturate_and_events_keep_only_known_types() {
+    let mut totals = Totals::default();
+    totals.record(Duration::from_micros(7), false);
+    totals.record(Duration::from_micros(3), true);
+    assert_eq!(
+        (totals.calls, totals.errors, totals.total_us, totals.peak_us),
+        (2, 1, 10, 7)
+    );
+    totals.record(Duration::MAX, true);
+    assert_eq!((totals.total_us, totals.peak_us), (u64::MAX, u64::MAX));
+    let mut events = DebugEvents::default();
+    for kind in [
+        "",
+        "tool",
+        "tool.started extra",
+        "turn.failed\nbody",
+        "session.opened/1",
+    ] {
+        events.push(kind);
+    }
+    assert_eq!(events.count, 0);
+    events.push("session.opened");
+    for _ in 0..MAX_DEBUG_EVENTS {
+        events.push("tool.completed");
+    }
+    assert_eq!(events.count, MAX_DEBUG_EVENTS as u64 + 1);
+    assert_eq!(events.recent.len(), MAX_DEBUG_EVENTS);
+    assert!(events.recent.iter().all(|kind| *kind == "tool.completed"));
 }

@@ -1568,6 +1568,7 @@ impl Shell {
         div()
             .flex()
             .flex_col()
+            .children(self.plugin_outlet(work_plugin_api::UiSlot::SessionImportProviders, None, cx))
             .when(archived.peek().is_none(), |list| {
                 list.child(self.text(
                     self.tr("没有已归档的聊天。", "No archived conversations."),
@@ -1613,6 +1614,11 @@ impl Shell {
                                 )
                             }),
                     )
+                    .children(self.plugin_outlet(
+                        work_plugin_api::UiSlot::SessionArchiveActions,
+                        Some(&session.id),
+                        cx,
+                    ))
                     .child(
                         self.button(("restore-session", index), self.tr("恢复", "Restore"))
                             .when(focus.is_some(), |button| button.h(px(44.0)))

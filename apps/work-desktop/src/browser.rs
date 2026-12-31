@@ -10,6 +10,7 @@ use gpui_component::{
     menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
 };
 use std::{cell::Cell, collections::HashSet, rc::Rc};
+use work_plugin_api::UiSlot;
 use work_viewmodel::conversation::markdown::safe_href;
 
 use super::{Shell, project_files::Tab};
@@ -46,6 +47,8 @@ const READ_CONSOLE: &str = "window.__workrpiReadConsoleErrors?.() ?? null";
 mod profiles;
 use profiles::Profile;
 
+#[path = "browser_plugins.rs"]
+mod plugins;
 #[path = "browser_profile_ui.rs"]
 mod profile_ui;
 use profile_ui::ProfileForm;
@@ -246,6 +249,7 @@ impl Shell {
                             cx.listener(move |shell, _, _, cx| shell.show_project_tab(tab, cx)),
                         ),
                     )
+                    .children(self.browser_plugin_outlet(UiSlot::BrowserTabDecorations, id, cx))
                     .child(
                         self.navigation_control(
                             self.button_frame(("close-browser-tab", id))
@@ -315,6 +319,11 @@ impl Shell {
                         Self::browser_profile_menu(menu, &profile_shell, cx)
                     }),
             )
+            .children(
+                self.selected_browser_tab().and_then(|id| {
+                    self.browser_plugin_outlet(UiSlot::BrowserProfileActions, id, cx)
+                }),
+            )
             .relative()
             .child(
                 gpui::canvas(
@@ -340,6 +349,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let focus = window.focused(cx);
+        let extension = self.browser_plugin_tab_menu(id, cx);
         let owner = cx.weak_entity();
         let view = PopupMenu::build(window, cx, |menu, _, _| {
             let menu = if let Some(focus) = focus {
@@ -347,7 +357,12 @@ impl Shell {
             } else {
                 menu
             };
-            self.build_browser_tab_menu(menu, Some(id), owner)
+            let menu = self.build_browser_tab_menu(menu, Some(id), owner);
+            if let Some(item) = extension {
+                menu.separator().item(item)
+            } else {
+                menu
+            }
         });
         view.focus_handle(cx).focus(window);
         self.watch_browser_tab_menu(&view, cx);
@@ -1136,10 +1151,12 @@ impl Shell {
         if !self.browser_surface_available() {
             return gpui::div().flex_1().into_any_element();
         }
-        if self.browser.tiles.contains(&id) {
-            return self.tiled_browser_contents(id, cx);
-        }
-        self.browser_page(id, cx)
+        let page = if self.browser.tiles.contains(&id) {
+            self.tiled_browser_contents(id, cx)
+        } else {
+            self.browser_page(id, cx)
+        };
+        self.browser_plugin_contents(id, page, cx)
     }
 
     fn browser_page(&self, id: u64, _cx: &Context<Self>) -> AnyElement {
@@ -1399,8 +1416,9 @@ fn browser_address_double_click_replaces_the_whole_url(cx: &mut gpui::TestAppCon
 }
 
 #[cfg(all(test, feature = "ui-tests"))]
-#[gpui::test]
-fn browser_tab_popup_stays_below_the_tabs_and_dismisses(cx: &mut gpui::TestAppContext) {
+fn browser_test_window(
+    cx: &mut gpui::TestAppContext,
+) -> (Entity<Shell>, &mut gpui::VisualTestContext) {
     cx.update(|cx| {
         gpui_component::init(cx);
         crate::updates::Updates::initialize(vec![], cx);
@@ -1426,6 +1444,13 @@ fn browser_tab_popup_stays_below_the_tabs_and_dismisses(cx: &mut gpui::TestAppCo
         shell.update(cx, |shell, _| shell.reveal_inspector(window));
         shell
     });
+    (shell, cx)
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn browser_tab_popup_stays_below_the_tabs_and_dismisses(cx: &mut gpui::TestAppContext) {
+    let (shell, cx) = browser_test_window(cx);
     let position = gpui::point(px(1210.), px(100.));
     cx.update(|window, cx| {
         shell.update(cx, |shell, cx| {

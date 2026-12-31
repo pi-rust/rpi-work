@@ -18,6 +18,19 @@ use work_client::NoticePhase;
 use work_plugin_api::UiSlot;
 use work_viewmodel::conversation::markdown::MarkdownView;
 
+// Session entry and projection IDs may come from a remote node. Allow a single
+// opaque ID after the host namespace, including the local compaction fallback.
+fn conversation_row_key(key: &str) -> Option<&str> {
+    let id = key
+        .strip_prefix("compaction/row/")
+        .or_else(|| key.split_once('/').map(|(_, id)| id))?;
+    (!id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':')))
+    .then_some(key)
+}
+
 impl Shell {
     pub(super) fn message_row(
         &self,
@@ -170,8 +183,76 @@ impl Shell {
                     )
                 },
             )
+            .children(self.conversation_row_outlets(row, cx))
             .children(message_slot(UiSlot::ConversationMessageFooter))
             .map(|outer| self.message_actions_and_plugins(outer, messages, index, row, cx))
+    }
+
+    // Let each outlet shrink within a wrapped message, search or recovery bar.
+    pub(in crate::shell) fn conversation_outlet(
+        &self,
+        slot: UiSlot,
+        key: Option<&str>,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let item = self.plugin_outlet(slot, key, cx)?;
+        Some(
+            div()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .debug_selector(|| {
+                    format!(
+                        "plugin-conversation/{}/{}",
+                        slot.wire_name(),
+                        key.unwrap_or_default()
+                    )
+                })
+                .child(item),
+        )
+    }
+
+    fn conversation_row_outlets(&self, row: &Row, cx: &Context<Self>) -> Option<Div> {
+        if !self.desktop_plugins.has_transcript_outlets() {
+            return None;
+        }
+        let key = conversation_row_key(row.key());
+        let outlet = |slot| self.conversation_outlet(slot, key, cx);
+        match row {
+            Row::Compaction { .. } => return outlet(UiSlot::ConversationCompactionAfter),
+            Row::Failure { .. } => return outlet(UiSlot::ConversationErrorActions),
+            Row::User { .. } | Row::Assistant { .. } => {}
+            _ => return None,
+        }
+        let streaming = matches!(
+            row,
+            Row::Assistant {
+                streaming: true,
+                ..
+            }
+        );
+        let mut items = [
+            UiSlot::ConversationBookmarks,
+            UiSlot::ConversationAnnotations,
+            UiSlot::ConversationReferences,
+            UiSlot::ConversationCitations,
+            UiSlot::ConversationTranslation,
+        ]
+        .into_iter()
+        .chain(streaming.then_some(UiSlot::ConversationStreamingStatus))
+        .filter_map(outlet);
+        let first = items.next()?;
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .min_w_0()
+                .items_center()
+                .gap_1()
+                .when(matches!(row, Row::User { .. }), |bar| bar.justify_end())
+                .child(first)
+                .children(items),
+        )
     }
 
     fn message_content(

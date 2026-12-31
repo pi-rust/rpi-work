@@ -6,7 +6,77 @@ use super::{ActionTarget, Contents, Shell, Tab, UiSlot, plugin_relative_path};
 
 const SECTION_MAX_HEIGHT: f32 = 112.;
 
+// Both history endpoints use git log %H (full SHA-1 or SHA-256 object ID).
+pub(in crate::shell) fn plugin_commit_id(id: &str) -> Option<&str> {
+    (matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(id)
+}
+
 impl Shell {
+    pub(in crate::shell) fn project_outlet(
+        &self,
+        slot: UiSlot,
+        key: Option<&str>,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.has_plugin_slot(slot) {
+            return None;
+        }
+        self.file_plugin_scope()?;
+        let outlet = self.plugin_outlet(slot, key, cx)?;
+        Some(
+            div()
+                .min_w_0()
+                .debug_selector(move || slot.wire_name().to_owned())
+                .child(outlet)
+                .into_any_element(),
+        )
+    }
+
+    pub(in crate::shell) fn git_outlet_project(&self) -> Option<&str> {
+        let scope = self.file_plugin_scope()?;
+        match self.files.tab {
+            Tab::Changes if self.files.changes.as_ref()?.is_repository => Some(&scope.project),
+            Tab::Git if self.git_plugin_available() => Some(&scope.project),
+            _ => None,
+        }
+    }
+
+    // A project identifies the current worktree without exporting repository
+    // roots, absolute checkout paths or upstream URLs.
+    pub(super) fn git_project_outlet(
+        &self,
+        slot: UiSlot,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let project = self.git_outlet_project()?;
+        let key = (plugin_relative_path(project) && !project.contains('/')).then_some(project);
+        self.project_outlet(slot, key, cx)
+    }
+
+    pub(in crate::shell) fn git_overview_plugins(
+        &self,
+        branch: Option<&str>,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        self.git_outlet_project()?;
+        let branch = branch
+            .filter(|name| plugin_relative_path(name))
+            .and_then(|name| self.project_outlet(UiSlot::GitBranchActions, Some(name), cx));
+        let worktree = self.git_project_outlet(UiSlot::GitWorktreeActions, cx);
+        match (branch, worktree) {
+            (Some(branch), Some(worktree)) => Some(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(branch)
+                    .child(worktree)
+                    .into_any_element(),
+            ),
+            (branch, worktree) => branch.or(worktree),
+        }
+    }
+
     fn project_slot_target(&self, slot: UiSlot) -> Option<ActionTarget> {
         let scope = self.file_plugin_scope()?;
         match slot {
@@ -105,6 +175,17 @@ impl Shell {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn history_keys_require_full_git_object_ids() {
+    for size in [40, 64] {
+        let id = "a".repeat(size);
+        assert_eq!(plugin_commit_id(&id), Some(id.as_str()));
+    }
+    assert!(plugin_commit_id("deadbeef").is_none());
+    assert!(plugin_commit_id(&"/".repeat(40)).is_none());
+}
+
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests {
     use super::*;
@@ -125,6 +206,10 @@ mod tests {
     const GIT: [UiSlot; 2] = [UiSlot::GitReviewSections, UiSlot::GitCommitActions];
 
     fn catalog(grants: &[&str]) -> Store {
+        catalog_with_outlets(grants, &[])
+    }
+
+    fn catalog_with_outlets(grants: &[&str], slots: &[UiSlot]) -> Store {
         let mut contributions = vec![json!({"type":"ui", "id":"panel", "scope":"project",
             "slot":UiSlot::BottomPanels, "title":"Tools"})];
         for (slot, id) in EDITOR
@@ -136,6 +221,10 @@ mod tests {
                 json!({"type":"ui", "id":id, "slot":slot, "title":id, "scope":"project",
                 "action":{"type":"runAction", "target":"panel"}}),
             );
+        }
+        for (index, slot) in slots.iter().enumerate() {
+            contributions.push(json!({"type":"ui", "id":format!("tool-{index}"), "slot":slot,
+                "title":"Tool", "scope":"project", "action":{"type":"openPanel", "target":"panel"}}));
         }
         Store(serde_json::from_value(json!({"revision":1,"records":[{
             "manifest":{"schemaVersion":2, "id":"project-kit", "name":"Tools", "version":"1.0.0",
@@ -251,6 +340,290 @@ mod tests {
                 shell.files.route = Some(Route::Source("assets/unknown.bin".into()));
                 shell.desktop_plugins.set_archives(catalog(&[]));
                 assert!(shell.editor_plugin_actions(cx).is_none());
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn editor_outlets_follow_the_cursor_outline_and_removal(cx: &mut gpui::TestAppContext) {
+        use gpui_component::input::Position;
+        let root = tempfile::tempdir().unwrap();
+        let (view, cx) = fixture(cx, root.path());
+        let slots = [
+            UiSlot::EditorGutter,
+            UiSlot::EditorInlineDecorations,
+            UiSlot::EditorCodelens,
+            UiSlot::EditorHover,
+            UiSlot::EditorOutlineProviders,
+        ];
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell
+                    .desktop_plugins
+                    .set_archives(catalog_with_outlets(&[TAKE_UI_ACTION], &slots));
+                shell.files.tab = Tab::Files;
+                shell.files.route = Some(Route::Source("src/main.rs".into()));
+                shell.files.result = Some(Ok(Contents::Source(FileContent {
+                    path: "src/main.rs".into(),
+                    content: "// 🌱\nfn main() {}\n".into(),
+                })));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        for slot in &slots[..4] {
+            assert!(cx.debug_bounds(slot.wire_name()).is_some());
+        }
+        for (row, selector) in [(0, "editor-line-tools:1"), (1, "editor-line-tools:2")] {
+            cx.update(|window, cx| {
+                let input = view.read(cx).active_document().unwrap().0.input.clone();
+                input.update(cx, |input, cx| {
+                    input.set_cursor_position(Position::new(row, 0), window, cx)
+                });
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds(selector).is_some());
+        }
+        let outline = cx.debug_bounds("source-open-outline").unwrap();
+        cx.simulate_click(outline.center(), Default::default());
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds(UiSlot::EditorOutlineProviders.wire_name())
+                .is_some()
+        );
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell.desktop_plugins.set_archives(Store::default());
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                assert!(shell.editor_line_plugins(cx).is_none())
+            })
+        });
+        assert!(cx.debug_bounds("sidebar-code-editor").is_some());
+    }
+
+    #[gpui::test]
+    fn search_and_history_outlets_follow_the_active_file(cx: &mut gpui::TestAppContext) {
+        use work_core::api::{GitCommit, GitFileHistory, GitFileRevision, ProjectSearchMode};
+        let root = tempfile::tempdir().unwrap();
+        let (view, cx) = fixture(cx, root.path());
+        let slots = [
+            UiSlot::FileSearchActions,
+            UiSlot::FileHistoryActions,
+            UiSlot::FileHistoryDecorations,
+        ];
+        cx.update(|window, cx| {
+            view.update(cx, |shell, cx| {
+                shell
+                    .desktop_plugins
+                    .set_archives(catalog_with_outlets(&[TAKE_UI_ACTION], &slots));
+                shell.open_project_search(ProjectSearchMode::Text, "src".into(), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("file.search.actions").is_some());
+        cx.update(|window, cx| {
+            view.update(cx, |shell, cx| {
+                shell.open_file_history("src/main.rs".into(), false, window, cx);
+                shell.files.pending = None;
+                shell.files.sequence += 1;
+                shell.files.result = Some(Ok(Contents::FileHistory(GitFileHistory {
+                    entries: vec![GitFileRevision {
+                        commit: GitCommit {
+                            id: "a".repeat(40),
+                            subject: "Fix".into(),
+                            author: "test".into(),
+                            date: String::new(),
+                        },
+                        path: "src/main.rs".into(),
+                        previous_path: None,
+                    }],
+                    truncated: false,
+                })));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("file.search.actions").is_none());
+        assert!(cx.debug_bounds("file.history.actions").is_some());
+        assert!(cx.debug_bounds("file.history.decorations").is_some());
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell.files.route = Some(Route::FileHistory("other.rs".into()));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("file.history.actions").is_none());
+        assert!(cx.debug_bounds("file.history.decorations").is_none());
+    }
+
+    #[gpui::test]
+    fn git_history_requires_the_current_local_project(cx: &mut gpui::TestAppContext) {
+        use work_core::api::{GitCommit, ProjectGit};
+        let root = tempfile::tempdir().unwrap();
+        let (view, cx) = fixture(cx, root.path());
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell.desktop_plugins.set_archives(catalog_with_outlets(
+                    &[TAKE_UI_ACTION],
+                    &[UiSlot::GitHistoryActions],
+                ));
+                // Bind the local project without requesting a refresh in the Git tab.
+                shell.files.tab = Tab::Files;
+                shell.update_git_plugin(cx);
+                shell.files.tab = Tab::Git;
+                shell.observe_git_state(
+                    ProjectGit {
+                        branch: Some("main".into()),
+                        commits: vec![GitCommit {
+                            id: "b".repeat(40),
+                            subject: "History".into(),
+                            author: "test".into(),
+                            date: String::new(),
+                        }],
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("git.history.actions").is_some());
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell.files.plugin_scope = None;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("git.history.actions").is_none());
+    }
+
+    #[gpui::test]
+    fn conflict_and_review_outlets_require_the_current_patch(cx: &mut gpui::TestAppContext) {
+        use std::sync::Arc;
+        let root = tempfile::tempdir().unwrap();
+        let (view, cx) = fixture(cx, root.path());
+        let diff = Arc::new(work_client::Diff {
+            path: "src/main.rs".into(),
+            staged: Some(false),
+            patch: "--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1 +1 @@\n-old\n+new\n".into(),
+        });
+        let slots = [
+            UiSlot::GitBranchActions,
+            UiSlot::GitConflictActions,
+            UiSlot::GitWorktreeActions,
+            UiSlot::ReviewSummarySections,
+            UiSlot::ReviewCommentProviders,
+            UiSlot::ReviewCommentActions,
+        ];
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell
+                    .desktop_plugins
+                    .set_archives(catalog_with_outlets(&[TAKE_UI_ACTION], &slots));
+                shell.files.tab = Tab::Changes;
+                shell.files.changes = Some(GitStatus {
+                    is_repository: true,
+                    branch: Some("topic/test".into()),
+                    repository_root: None,
+                    worktree_path: None,
+                    files: vec![work_core::api::ChangedFile {
+                        path: diff.path.clone(),
+                        original_path: None,
+                        status: "UU".into(),
+                        staged: false,
+                        unstaged: true,
+                    }],
+                });
+                shell.files.route = Some(Route::Diff {
+                    path: diff.path.clone(),
+                    staged: false,
+                });
+                shell.files.result = Some(Ok(Contents::Diff(diff.clone())));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        for slot in &slots[..5] {
+            assert!(
+                cx.debug_bounds(slot.wire_name()).is_some(),
+                "{}",
+                slot.wire_name()
+            );
+        }
+        cx.update(|window, cx| {
+            view.update(cx, |shell, cx| {
+                let patch = shell.files.review_cache.patch.get().unwrap();
+                let row = patch.rows.last().unwrap().index;
+                assert_eq!(
+                    shell.review_comment_key(&diff, false, row).as_deref(),
+                    Some("src/main.rs#worktree-new-L1")
+                );
+                assert!(shell.review_comment_key(&diff, true, row).is_none());
+                assert!(shell.review_comment_key(&diff, false, usize::MAX).is_none());
+                assert!(
+                    shell
+                        .review_comment_key(&Arc::new((*diff).clone()), false, row)
+                        .is_none()
+                );
+                let session_id = shell.snapshot.sessions[shell.session.unwrap()].id.clone();
+                shell.runtime.frame = Some(crate::data::SessionFrame {
+                    projection: work_core::RunProjection::new(&session_id),
+                    session_id,
+                    history: Default::default(),
+                    message_page: Default::default(),
+                    settlement: None,
+                    access: None,
+                    dialogs: vec![],
+                    pending_resume: false,
+                    event: "ready".into(),
+                    tool_call_id: None,
+                    thinking_boundary: None,
+                    compaction_active: None,
+                    output_tokens: None,
+                    observed_at: std::time::Instant::now(),
+                });
+                shell.open_comment(diff.clone(), false, row, "src/main.rs".into(), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("review.comment.actions").is_some());
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                assert!(shell.cancel_comment());
+                shell.files.changes.as_mut().unwrap().files[0].status = " M".into();
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let shell = view.read(cx);
+            assert!(!super::super::changes_list::is_conflict(
+                &shell.files.changes.as_ref().unwrap().files[0].status
+            ));
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell.snapshot.node_id = Some("other-node".into());
+                assert!(shell.git_outlet_project().is_none());
+                assert!(shell.review_comment_key(&diff, false, 4).is_none());
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                assert!(
+                    shell
+                        .git_project_outlet(UiSlot::ReviewSummarySections, cx)
+                        .is_none()
+                )
             })
         });
     }

@@ -8,6 +8,8 @@ use work_plugin_api::canonical_plugin_id;
 
 use super::{open_lock, settings_directory, write_settings};
 
+mod layout;
+
 const PREFERENCES_FILE: &str = "gpui-plugin-preferences.json";
 
 /// A snapshot of this device's plugin contribution settings.
@@ -17,6 +19,8 @@ pub struct Preferences {
     revision: u64,
     #[serde(default)]
     plugins: BTreeMap<String, BTreeMap<String, ContributionPreferences>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    layout_presets: BTreeMap<String, layout::Layout>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

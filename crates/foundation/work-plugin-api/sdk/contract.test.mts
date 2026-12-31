@@ -21,6 +21,10 @@ export async function usePanel(client: PanelClient) {
   await panel.call('publish',{items:[{id:'job',component:{kind:'progress',percent:50}}]});
   // @ts-expect-error Buttons must be declared and checked during installation.
   await panel.call('publish',{items:[{id:'job',component:{kind:'buttons',items:[]}}]});
+  await panel.call('publish',{items:[{id:'cost',instance:'row-1',component:{kind:'metric',label:'Tokens',value:'120'}},
+    {id:'search',results:[{id:'audit',title:'Audit',category:'Tools',icon:'clock'}]}]});
+  // @ts-expect-error Untrusted publications cannot introduce form controls.
+  await panel.call('publish',{items:[{id:'job',component:{kind:'input',id:'value',label:'Name'}}]});
   const invocation = await panel.call('takeAction',{});
   if (invocation) {
     const fields:string[] = [invocation.action,invocation.slot,invocation.context.kind];
@@ -103,6 +107,9 @@ export function checkWorker(worker:ProjectWorker) {
     await ctx.call('desktop.setUiItems',{items:[{id:'usage',label:'7'}]});
     // @ts-expect-error Workers cannot claim panel gestures.
     await ctx.call('desktop.takeUiAction',{});
+    await ctx.call('desktop.receiveUiAction',{subscribe:true});
+    await ctx.call('desktop.observeLifecycle',{subscribe:true});
+    ctx.onEvent(e=>{if (e.field==='uiAction') void e.value.action;});
     const state = await ctx.call('desktop.state.get',{key:'offset'});
     if (ctx.state.set) await ctx.state.set({key:'offset',revision:state.revision,value:1});
     if (ctx.models.streamText) {

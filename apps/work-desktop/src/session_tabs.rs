@@ -445,6 +445,11 @@ impl Shell {
                             tooltip,
                         ),
                     )
+                    .children(self.plugin_outlet(
+                        work_plugin_api::UiSlot::SessionTabDecorations,
+                        Some(&session.id),
+                        cx,
+                    ))
                     .child(
                         self.navigation_tooltip(
                             self.button("close-conversation-tab", "")

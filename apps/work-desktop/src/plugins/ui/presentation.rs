@@ -1,5 +1,6 @@
 //! Ephemeral display overrides. Plugins never receive a search query or register code.
 use super::{Binding, Contribution, Key, Shell, UiIcon, UiScope, UiSlot};
+use crate::data::Node;
 use serde::Deserialize;
 use serde_json::Value;
 use std::{collections::HashSet, sync::Arc};
@@ -9,6 +10,8 @@ const MAX_ITEMS: usize = 32;
 const MAX_RESULTS: usize = 64;
 const LABEL_BYTES: usize = 120;
 const DETAIL_BYTES: usize = 240;
+const INSTANCE_BYTES: usize = 1024;
+const CATEGORY_BYTES: usize = 64;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,6 +25,8 @@ pub(super) struct Item {
     #[serde(skip)]
     pub(super) publisher: std::sync::Weak<()>,
     id: String,
+    #[serde(default, deserialize_with = "instance_key")]
+    instance: Option<String>,
     pub(super) label: Option<String>,
     #[serde(default = "visible")]
     pub(super) visible: bool,
@@ -30,6 +35,11 @@ pub(super) struct Item {
     #[serde(default)]
     pub(super) results: Vec<Hit>,
 }
+// An explicit null must not accidentally turn a targeted update into a default.
+fn instance_key<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(value).map(Some)
+}
+
 fn visible() -> bool {
     true
 }
@@ -41,19 +51,23 @@ pub(super) struct Hit {
     pub(super) title: String,
     #[serde(default)]
     pub(super) detail: String,
+    pub(super) category: Option<String>,
+    pub(super) icon: Option<UiIcon>,
 }
 
 #[derive(Default)]
 pub(super) struct Publication {
     token: Arc<()>,
+    connection: Option<Node>,
     items: Option<Items>,
 }
 impl Publication {
-    fn replace(&mut self, mut items: Items) -> usize {
+    fn replace(&mut self, mut items: Items, connection: Node) -> usize {
+        self.connection = Some(connection);
         // Invalidate frozen search results even when a replacement reuses IDs.
         self.token = Arc::new(());
-        for item in &mut items.items {
-            item.publisher = Arc::downgrade(&self.token);
+        for published in &mut items.items {
+            published.item.publisher = Arc::downgrade(&self.token);
         }
         let count = items.items.len();
         self.items = Some(items);
@@ -64,13 +78,23 @@ impl Publication {
         // until the document closes or a new publication supersedes it.
         self.items = None;
     }
-    pub(super) fn owns(&self, token: &std::sync::Weak<()>) -> bool {
+    fn connected(&self, node: &Node) -> bool {
+        self.connection
+            .as_ref()
+            .is_some_and(|owner| owner.same_connection(node))
+    }
+    fn owns(&self, token: &std::sync::Weak<()>) -> bool {
         token.ptr_eq(&Arc::downgrade(&self.token))
     }
 }
+struct Published {
+    slot: UiSlot,
+    binding: Binding,
+    item: Item,
+}
 struct Items {
     navigation: u64,
-    items: Vec<Item>,
+    items: Vec<Published>,
 }
 fn text(value: &str, max: usize) -> bool {
     value.len() <= max && !value.trim().is_empty() && !value.chars().any(char::is_control)
@@ -79,7 +103,7 @@ impl Items {
     fn parse(
         value: Value,
         navigation: u64,
-        declared: impl Fn(&str) -> Option<UiSlot>,
+        declared: impl Fn(&Item) -> Option<(UiSlot, Binding)>,
     ) -> Result<Self, String> {
         let Replacement { items } =
             serde_json::from_value(value).map_err(|_| "Invalid UI items")?;
@@ -88,14 +112,22 @@ impl Items {
         if items.len() > MAX_ITEMS {
             return Err("Too many UI items".into());
         }
-        for item in &items {
-            let slot = declared(&item.id)
-                .filter(|slot| slot.supports_live_items())
+        let mut published = Vec::with_capacity(items.len());
+        for item in items {
+            let (slot, binding) = declared(&item)
+                .filter(|(slot, _)| slot.supports_live_items())
                 .ok_or("Unknown UI item in this scope")?;
-            if item.component.as_ref().is_some_and(|component| {
-                !component.valid_for(slot)
-                    || matches!(component, work_plugin_api::UiComponent::Buttons { .. })
-            }) || !ids.insert(&item.id)
+            if item
+                .component
+                .as_ref()
+                .is_some_and(|component| !component.allows_live() || !component.valid_for(slot))
+                || !ids.insert((item.id.clone(), item.instance.clone()))
+                || item.instance.as_deref().is_some_and(|key| {
+                    !valid_instance(key)
+                        || slot == UiSlot::SearchProviders
+                        || (path_slot(slot)
+                            && !crate::shell::project_files::plugin_relative_path(key))
+                })
                 || item.label.as_ref().is_some_and(|v| !text(v, LABEL_BYTES))
                 || (!item.results.is_empty() && slot != UiSlot::SearchProviders)
                 || (item.icon.is_some()
@@ -116,14 +148,98 @@ impl Items {
                     !work_plugin_api::is_plugin_id(&r.id)
                         || !hits.insert(&r.id)
                         || !text(&r.title, LABEL_BYTES)
+                        || r.category
+                            .as_deref()
+                            .is_some_and(|v| !text(v, CATEGORY_BYTES))
                         || (!r.detail.is_empty() && !text(&r.detail, DETAIL_BYTES))
                 })
             {
                 return Err("Invalid search candidates".into());
             }
+            published.push(Published {
+                slot,
+                binding,
+                item,
+            });
         }
-        Ok(Self { navigation, items })
+        Ok(Self {
+            navigation,
+            items: published,
+        })
     }
+}
+
+pub(super) fn valid_instance(value: &str) -> bool {
+    text(value, INSTANCE_BYTES)
+}
+fn path_slot(slot: UiSlot) -> bool {
+    use UiSlot::*;
+    matches!(
+        slot,
+        FileTreeMenu
+            | FileTreeActions
+            | FileTreeDecorations
+            | EditorToolbar
+            | EditorContextMenu
+            | EditorSelectionActions
+            | EditorTabMenu
+            | EditorDiagnostics
+            | EditorCodeActions
+            | EditorPreviewProviders
+            | EditorGutter
+            | EditorInlineDecorations
+            | EditorCodelens
+            | EditorHover
+            | EditorOutlineProviders
+            | GitFileMenu
+            | GitDiffActions
+            | GitConflictActions
+            | MarkdownPreviewActions
+            | FileHistoryActions
+            | FileSearchActions
+    )
+}
+
+// Preserve literal '#' characters in paths. Only strip locations emitted by
+// the source editor and the review cache.
+fn outlet_path(key: &str) -> &str {
+    let Some((path, location)) = key.rsplit_once('#') else {
+        return key;
+    };
+    let line = location
+        .strip_prefix("index-")
+        .or_else(|| location.strip_prefix("worktree-"))
+        .and_then(|side| {
+            side.strip_prefix("new-")
+                .or_else(|| side.strip_prefix("old-"))
+        })
+        .unwrap_or(location);
+    if line
+        .strip_prefix('L')
+        .is_some_and(|range| range.split("-L").all(|n| n.parse::<usize>().is_ok()))
+    {
+        path
+    } else {
+        key
+    }
+}
+
+fn session_slot(slot: UiSlot) -> bool {
+    use UiSlot::*;
+    matches!(
+        slot,
+        SessionRowDecorations
+            | SessionRowActions
+            | SessionRowMenu
+            | SessionTabMenu
+            | SessionContextSections
+            | SessionTabDecorations
+            | SessionForkActions
+            | SessionResultActions
+            | SessionCapabilitiesSections
+            | SessionArchiveActions
+            | SessionExportProviders
+    )
 }
 
 impl Shell {
@@ -133,8 +249,6 @@ impl Shell {
         binding: &Binding,
         target: Option<&super::ActionTarget>,
     ) -> bool {
-        use super::ActionTarget as T;
-        use work_plugin_api::UiVisibility as Rule;
         let Contribution::Ui {
             show_if: Some(rule),
             ..
@@ -142,6 +256,22 @@ impl Shell {
         else {
             return true;
         };
+        let target = match target {
+            Some(super::ActionTarget::Form { source, .. }) => source.as_deref(),
+            other => other,
+        };
+        self.matches_ui_rule(rule, binding, target)
+    }
+
+    fn matches_ui_rule(
+        &self,
+        rule: &work_plugin_api::UiVisibility,
+        binding: &Binding,
+        target: Option<&super::ActionTarget>,
+    ) -> bool {
+        use super::ActionTarget as T;
+        use work_plugin_api::UiVisibility as Rule;
+        let matches = |rule: &Rule| self.matches_ui_rule(rule, binding, target);
         let session = || {
             self.snapshot.sessions.iter().enumerate().find(|(_, s)| {
                 s.visible()
@@ -150,6 +280,9 @@ impl Shell {
             })
         };
         match rule {
+            Rule::And { rules } => rules.iter().all(matches),
+            Rule::Or { rules } => rules.iter().any(matches),
+            Rule::Not { rule } => !matches(rule),
             Rule::SessionRunning {} => {
                 session().is_some_and(|(index, s)| self.sidebar_session_running(index, s))
             }
@@ -167,23 +300,38 @@ impl Shell {
                         .and_then(|s| s.model_id.as_ref())
                         == Some(id)
             }
-            Rule::FileExtension { extension } => match target {
-                Some(
-                    T::File {
-                        directory: false,
-                        path,
-                    }
-                    | T::Markdown { path }
-                    | T::Editor { path }
-                    | T::EditorSelection { path, .. }
-                    | T::Diff { path, .. },
-                ) => std::path::Path::new(path)
+            Rule::FileExtension { extension } => {
+                let path = match target {
+                    Some(
+                        T::File {
+                            directory: false,
+                            path,
+                        }
+                        | T::Markdown { path }
+                        | T::Editor { path }
+                        | T::EditorSelection { path, .. }
+                        | T::Diff { path, .. },
+                    ) => path.as_str(),
+                    // Line outlets append #L<n> or #L<n>-L<m> to a project-relative path.
+                    Some(T::Outlet {
+                        instance: Some(key),
+                    }) => outlet_path(key),
+                    _ => return false,
+                };
+                std::path::Path::new(path)
                     .extension()
                     .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case(extension)),
-                _ => false,
-            },
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+            }
         }
+    }
+
+    fn publishing_panel(&self, doc: &super::InspectorDocument) -> bool {
+        self.plugin_ui.surface(doc.slot) == Some(&doc.surface)
+            && (doc.surface.binding.follows_session() || doc.navigation == self.navigation_revision)
+            && doc.revision == self.desktop_plugins.archives.revision
+            && self.context_granted(&doc.surface.key.plugin, SET_UI_ITEMS)
+            && self.plugin_surface(&doc.surface, doc.slot).is_some()
     }
 
     pub(super) fn set_live_items(
@@ -192,52 +340,57 @@ impl Shell {
         value: Value,
     ) -> Result<usize, String> {
         let doc = self.plugin_ui.document_for(token).ok_or("Panel inactive")?;
-        let plugin = &doc.surface.key.plugin;
-        if self.plugin_ui.surface(doc.slot) != Some(&doc.surface)
-            || !self.context_granted(plugin, SET_UI_ITEMS)
-            || doc.revision != self.desktop_plugins.archives.revision
-            || self.plugin_surface(&doc.surface, doc.slot).is_none()
+        let node = self.node.as_ref().ok_or("Panel inactive")?;
+        if !self.publishing_panel(doc)
+            || (!node.is_local() && !self.remote_online())
+            || (doc.publication.connection.is_some() && !doc.publication.connected(node))
         {
             return Err("Panel inactive".into());
         }
-        let items = self.parse_presentation(plugin, Some(&doc.surface.binding), value)?;
+        let items =
+            self.parse_presentation(&doc.surface.key.plugin, Some(&doc.surface.binding), value)?;
         let document = self
             .plugin_ui
             .document_for_mut(token)
             .ok_or("Panel closed")?;
-        Ok(document.publication.replace(items))
+        Ok(document.publication.replace(items, node.clone()))
     }
 
-    // Only a project worker whose node and navigation are already verified may
-    // omit the panel binding. Device-wide entries are outside its scope.
+    // Resolve declarations, never caller-supplied session IDs. Unknown or hidden rows
+    // have the same response and publication count as visible ones.
     fn parse_presentation(
         &self,
         plugin: &str,
         panel: Option<&Binding>,
         value: Value,
     ) -> Result<Items, String> {
-        Items::parse(value, self.navigation_revision, |id| {
+        Items::parse(value, self.navigation_revision, |item| {
             let key = Key {
                 plugin: plugin.to_owned(),
-                contribution: id.to_owned(),
+                contribution: item.id.clone(),
             };
-            UiSlot::ALL.iter().copied().find(|&slot| {
-                let Some(entry) = self.desktop_plugins.entry(&key, slot) else {
-                    return false;
+            UiSlot::ALL.iter().copied().find_map(|slot| {
+                let entry = self.desktop_plugins.entry(&key, slot)?;
+                let Contribution::Ui {
+                    scope, component, ..
+                } = entry.view
+                else {
+                    return None;
                 };
-                let Contribution::Ui { scope, .. } = entry.view else {
-                    return false;
-                };
-                let Some(binding) = self.plugin_binding(*scope) else {
-                    return false;
-                };
-                match panel {
+                if item.component.is_some()
+                    && component.as_deref().is_some_and(|c| !c.allows_live())
+                {
+                    return None;
+                }
+                let binding = self.plugin_binding(*scope)?;
+                let allowed = match panel {
                     Some(owner) => owner == &binding,
                     None => {
                         matches!(scope, UiScope::Project | UiScope::Session)
                             && binding.project.is_some()
                     }
-                }
+                };
+                allowed.then_some((slot, binding))
             })
         })
     }
@@ -247,44 +400,138 @@ impl Shell {
         plugin: &str,
         value: Value,
     ) -> Result<usize, String> {
+        let permission = work_plugin_api::host_permission(SET_UI_ITEMS).ok_or("Worker stopped")?;
+        if !self.context_granted(plugin, &permission)
+            || !self
+                .plugin_ui
+                .workers
+                .get(plugin)
+                .is_some_and(|worker| worker.presentation_live(self))
+        {
+            return Err("Worker stopped".into());
+        }
         let items = self.parse_presentation(plugin, None, value)?;
+        let node = self.node.as_ref().ok_or("Worker stopped")?;
         let worker = self
             .plugin_ui
             .workers
             .get_mut(plugin)
             .ok_or("Worker stopped")?;
-        Ok(worker.publication.replace(items))
+        Ok(worker.publication.replace(items, node.clone()))
+    }
+
+    fn live_binding_matches(
+        &self,
+        published: &Published,
+        binding: &Binding,
+        instance: Option<&str>,
+    ) -> bool {
+        let owner = &published.binding;
+        if self.plugin_binding(owner.scope).as_ref() != Some(owner) {
+            return false;
+        }
+        let Some(id) = instance.filter(|_| session_slot(published.slot)) else {
+            return binding == owner;
+        };
+        // Only the host's current local project may supply another row. Outlet
+        // targets use the active binding while session actions carry the row binding.
+        let Some(project) = self
+            .project
+            .and_then(|i| self.snapshot.projects.get(i))
+            .filter(|p| !p.removed)
+        else {
+            return false;
+        };
+        self.local_session_plugins_available()
+            && self
+                .snapshot
+                .sessions
+                .iter()
+                .any(|s| s.id == id && s.project_id == project.id && s.visible())
+            && (binding == owner && published.slot.is_outlet()
+                || (binding.scope == owner.scope
+                    && binding.node == owner.node
+                    && binding.project == owner.project
+                    && binding.session.as_deref() == Some(id)))
     }
 
     pub(super) fn live_presentation(&self, key: &Key, binding: &Binding) -> Option<&Item> {
-        UiSlot::PANELS
-            .iter()
-            .find_map(|&slot| {
-                let doc = self.plugin_ui.document(slot)?;
-                let items = doc.publication.items.as_ref()?;
-                if doc.surface.key.plugin != key.plugin
-                    || &doc.surface.binding != binding
-                    || items.navigation != self.navigation_revision
-                    || doc.revision != self.desktop_plugins.archives.revision
-                    || self.plugin_ui.surface(slot) != Some(&doc.surface)
-                    || self.plugin_surface(&doc.surface, slot).is_none()
-                    || !self.context_granted(&key.plugin, SET_UI_ITEMS)
+        self.live_item_for(key, binding, None)
+    }
+
+    pub(super) fn live_item_for(
+        &self,
+        key: &Key,
+        binding: &Binding,
+        instance: Option<&str>,
+    ) -> Option<&Item> {
+        let node = self.node.as_ref()?;
+        let panels = UiSlot::PANELS.iter().filter_map(|&slot| {
+            let doc = self.plugin_ui.document(slot)?;
+            (doc.surface.key.plugin == key.plugin
+                && doc.publication.items.is_some()
+                && self.publishing_panel(doc))
+            .then_some(&doc.publication)
+        });
+        let worker = self
+            .plugin_ui
+            .workers
+            .get(&key.plugin)
+            .filter(|worker| worker.presentation_live(self))
+            .map(|worker| &worker.publication);
+        let mut fallback = None;
+        for publication in panels.chain(worker) {
+            let Some(items) = &publication.items else {
+                continue;
+            };
+            if items.navigation != self.navigation_revision
+                || !publication.connected(node)
+                || (!node.is_local() && !self.remote_online())
+            {
+                continue;
+            }
+            for published in &items.items {
+                let item = &published.item;
+                if item.id != key.contribution
+                    || (item.instance.is_some() && item.instance.as_deref() != instance)
+                    || !self.live_binding_matches(published, binding, instance)
                 {
-                    return None;
+                    continue;
                 }
-                items.items.iter().find(|item| item.id == key.contribution)
-            })
-            .or_else(|| {
-                let worker = self.plugin_ui.workers.get(&key.plugin)?;
-                let items = worker.publication.items.as_ref()?;
-                if items.navigation != self.navigation_revision
-                    || !worker.presentation_live(self)
-                    || self.plugin_binding(binding.scope).as_ref() != Some(binding)
-                {
-                    return None;
+                if item.instance.as_deref() == instance {
+                    return Some(item);
                 }
-                items.items.iter().find(|item| item.id == key.contribution)
+                fallback.get_or_insert(item);
+            }
+        }
+        fallback
+    }
+
+    pub(super) fn search_publisher_current(
+        &self,
+        source: &super::Surface,
+        token: &std::sync::Weak<()>,
+    ) -> bool {
+        let Some(node) = self.node.as_ref() else {
+            return false;
+        };
+        if !node.is_local() && !self.remote_online() {
+            return false;
+        }
+        // Opening search suspends native panels. Preserve their frozen results
+        // only for the same live document, grant, connection and publication.
+        UiSlot::PANELS.iter().any(|&slot| {
+            self.plugin_ui.document(slot).is_some_and(|doc| {
+                doc.surface.key.plugin == source.key.plugin
+                    && doc.surface.binding == source.binding
+                    && doc.publication.items.is_none()
+                    && doc.publication.owns(token)
+                    && doc.publication.connected(node)
+                    && self.publishing_panel(doc)
             })
+        }) || self
+            .live_presentation(&source.key, &source.binding)
+            .is_some_and(|item| item.visible && item.publisher.ptr_eq(token))
     }
 }
 
@@ -295,18 +542,52 @@ mod tests {
     #[test]
     fn presentation_is_atomic_scoped_and_bounded() {
         let parse = |items| {
-            Items::parse(json!({"items":items}), 1, |id| match id {
-                "docs" => Some(UiSlot::SearchProviders),
-                "flag" => Some(UiSlot::SessionRowDecorations),
-                _ => None,
+            Items::parse(json!({"items":items}), 1, |item| {
+                let slot = match item.id.as_str() {
+                    "docs" => Some(UiSlot::SearchProviders),
+                    "flag" => Some(UiSlot::SessionRowDecorations),
+                    "file" => Some(UiSlot::EditorDiagnostics),
+                    _ => None,
+                }?;
+                Some((
+                    slot,
+                    Binding {
+                        scope: UiScope::Project,
+                        node: String::new(),
+                        project: Some("test".into()),
+                        session: None,
+                    },
+                ))
             })
         };
         assert!(parse(json!([])).unwrap().items.is_empty());
-        let ok=parse(json!([{"id":"docs","results":[{"id":"read","title":"Read"}]},{"id":"flag","label":"待办 2","icon":"clock","visible":false}])).unwrap();
-        assert!(!ok.items[1].visible);
+        let ok = parse(json!([
+            {"id":"docs","results":[{"id":"read","title":"Read"}]},
+            {"id":"flag","label":"待办 2","icon":"clock","visible":false}
+        ]))
+        .unwrap();
+        assert!(!ok.items[1].item.visible);
+        assert!(parse(json!([
+            {"id":"flag"}, {"id":"flag","instance":"a"}, {"id":"flag","instance":"b"},
+            {"id":"file","instance":"src/lib.rs","component":{"kind":"badge","label":"Done"}},
+            {"id":"docs","results":[{"id":"guide","title":"Read","category":"文档","icon":"workflow"}]}
+        ])).is_ok());
         for value in [
             json!([{"id":"unknown"}]),
             json!([{"id":"flag"},{"id":"flag"}]),
+            json!([{"id":"flag","instance":"same"},{"id":"flag","instance":"same"}]),
+            json!([{"id":"flag","instance":" "}]),
+            json!([{"id":"flag","instance":"a\nb"}]),
+            json!([{"id":"flag","instance":"a".repeat(INSTANCE_BYTES+1)}]),
+            json!([{"id":"flag","instance":42}]),
+            json!([{"id":"flag","instance":null}]),
+            json!([{"id":"file","instance":"../secrets"}]),
+            json!([{"id":"file","instance":"/outside"}]),
+            json!([{"id":"file","component":{"kind":"buttons","items":[{"label":"Run","target":"panel"}]}}]),
+            json!([{"id":"file","component":{"kind":"input","label":"Edit","id":"edit"}}]),
+            json!([{"id":"docs","results":[{"id":"read","title":"A","icon":"unknown"}]}]),
+            json!([{"id":"docs","results":[{"id":"read","title":"A","category":"x\ny"}]}]),
+            json!([{"id":"docs","results":[{"id":"read","title":"A","category":"x".repeat(CATEGORY_BYTES+1)}]}]),
             json!([{"id":"flag","label":"x\ny"}]),
             json!([{"id":"flag","results":[{"id":"ok","title":"Ok"}]}]),
             json!([{"id":"docs","action":"send"}]),
@@ -336,6 +617,9 @@ fn live_search_uses_selected_id_and_rejects_replaced_or_revoked_publishers(
       {"type":"ui","slot":"workspace.floating.panel","id":"preview","scope":"project","title":"Preview"},
       {"type":"ui","slot":"composer.above","id":"hint","scope":"project","title":"Hint"},
       {"type":"ui","slot":"composer.above","id":"wrong","scope":"session","title":"Wrong scope"},
+      {"type":"ui","slot":"editor.diagnostics","id":"buttons","scope":"project","title":"Buttons","component":{"kind":"buttons","items":[{"label":"Show","target":"index"}]}},
+      {"type":"ui","slot":"editor.diagnostics","id":"diagnostics","scope":"project","title":"Diagnostics"},
+      {"type":"ui","slot":"editor.diagnostics","id":"form","scope":"project","title":"Edit","component":{"kind":"input","id":"name","label":"Name"},"action":{"type":"runAction","target":"preview"}},
       {"type":"ui","slot":"workspace.search.providers","id":"docs","scope":"project","title":"Manual","action":{"type":"runAction","target":"preview"}}]}}]})).unwrap())
     };
     cx.update(|window,cx|{
@@ -348,33 +632,215 @@ fn live_search_uses_selected_id_and_rejects_replaced_or_revoked_publishers(
             shell.show_plugin_panel(panel,window,cx);
             shell.sync_plugin_panel(slot,true,true,cx);
             let token=shell.plugin_ui.document(slot).unwrap().request.clone();
+            let files = json!({"items":[
+                {"id":"diagnostics","label":"Default"},
+                {"id":"diagnostics","instance":"src/lib.rs","label":"Library"},
+                {"id":"diagnostics","instance":"src/main.rs","visible":false}
+            ]});
+            assert!(shell.publish_worker_items("local.search",files.clone()).is_err());
             let replacement=json!({"items":[
-                {"id":"docs","results":[{"id":"intro","title":"Overview"}]},
+                {"id":"docs","results":[{"id":"intro","title":"Overview","category":"Local Manuals","icon":"chartColumn"}]},
                 {"id":"hint","visible":false}
             ]});
             assert!(shell.set_live_items(&token,replacement.clone()).is_err());
             shell.desktop_plugins.set_archives(catalog(&[TAKE_UI_ACTION,SET_UI_ITEMS]));
+            assert_eq!(shell.set_live_items(&token,files).unwrap(),3);
+            let diagnostics = |path: &str| shell.context_actions(UiSlot::EditorDiagnostics,super::ActionTarget::Editor {path:path.into()})
+                .into_iter().find(|(_,action,_)|action.source.key.contribution == "diagnostics").map(|(label,_,_)|label);
+            assert_eq!(diagnostics("src/lib.rs").as_deref(),Some("Library"));
+            assert_eq!(diagnostics("tests/lib.rs").as_deref(),Some("Default"));
+            assert!(diagnostics("src/main.rs").is_none());
             assert_eq!(shell.set_live_items(&token,replacement.clone()).unwrap(),2);
             let previous=shell.plugin_search_entries().remove(0);
             assert_eq!(previous.title,"Overview");
-            assert_eq!(shell.desktop_plugin_slots(Some("local.search")).unwrap()["contributions"][2]["state"],"hiddenByPanel");
+            assert_eq!(previous.category.as_deref(),Some("Local Manuals"));
+            assert_eq!(previous.glyph(),"chart-column");
+            let slots = shell.desktop_plugin_slots(Some("local.search")).unwrap();
+            assert_eq!(slots["contributions"][2]["state"],"hiddenByPanel");
             assert!(shell.set_live_items(&token,json!({"items":[{"id":"wrong"}]})).is_err());
+            for id in ["buttons", "form"] {
+                let invalid = json!({"items":[{"id":id,"component":{"kind":"badge","label":"Override"}}]});
+                assert!(shell.set_live_items(&token,invalid).is_err());
+            }
             assert!(shell.search_plugin_available(&previous));
             shell.set_live_items(&token,replacement).unwrap();
             assert!(!shell.search_plugin_available(&previous));
             let current=shell.plugin_search_entries().remove(0);
             shell.open_workbench_search(window,cx);
-            shell.search.set_value("overview");
+            shell.plugin_ui.document_for_mut(&token).unwrap().publication.suspend();
+            assert!(shell.search_plugin_available(&current));
+            shell.search.set_value("local manuals");
             shell.activate_search(true,window,cx);
             assert!(!shell.workbench_search.open);
             let target=shell.plugin_ui.document(UiSlot::FloatingPanel).unwrap().request.clone();
-            assert_eq!(shell.take_ui_action(&target,cx).unwrap()["context"],json!({"kind":"search","id":"intro"}));
+            let action = shell.take_ui_action(&target,cx).unwrap();
+            assert_eq!(action["context"],json!({"kind":"search","id":"intro"}));
             assert!(shell.take_ui_action(&target,cx).is_none());
+            let original = shell.node.replace(Node::share_test_node(root.path()));
+            assert!(!shell.search_plugin_available(&current));
+            assert!(shell.set_live_items(&token,json!({"items":[]})).is_err());
+            shell.node = original;
+            assert!(shell.search_plugin_available(&current));
             shell.desktop_plugins.set_archives(catalog(&[TAKE_UI_ACTION]));
             assert!(!shell.search_plugin_available(&current));
             assert_eq!(shell.plugin_search_entries()[0].title,"Manual");
             shell.plugin_ui.close_dock(slot);
             assert!(shell.set_live_items(&token,json!({"items":[]})).is_err());
+        });
+    });
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn scoped_instances_only_override_visible_siblings_on_the_same_connection(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::{ActionTarget, plugin_tabs_fixture};
+    use crate::shell::{desktop_plugins::Store, workbench::Workbench};
+    use serde_json::json;
+    use work_plugin_api::UiVisibility as Rule;
+    let root = tempfile::tempdir().unwrap();
+    let cx = plugin_tabs_fixture(cx, false, false);
+    let store = Store(serde_json::from_value(json!({"revision":2,"records":[{
+        "enabled":true,"sha256":"b".repeat(64),"inspector_grants":[SET_UI_ITEMS],
+        "manifest":{"schemaVersion":2,"version":"1.0.0","name":"Rows","id":"local.rows","engines":{"work":"*"},"contributions":[
+            {"type":"ui","slot":"workspace.bottom.panels","id":"index","scope":"session","title":"Index"},
+            {"type":"ui","slot":"session.row.decorations","id":"flag","scope":"session","title":"Static"},
+            {"type":"ui","slot":"conversation.annotations","id":"note","scope":"session","title":"Note"},
+            {"type":"ui","slot":"conversation.tool.actions","id":"tool","scope":"session","title":"Tool","action":{"type":"openPanel","target":"index"}}
+        ]}
+    }]})).unwrap());
+    store.records()[0]
+        .manifest
+        .validate(super::super::HOST_VERSION)
+        .unwrap();
+    cx.update(|window, cx| {
+        let view = Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active();
+        view.update(cx, |shell, cx| {
+            shell.project = Some(0);
+            shell.session = Some(0);
+            shell.node = Some(Node::share_test_node(root.path()));
+            shell.desktop_plugins.set_archives(store);
+            let panel = shell
+                .resolve_panel_target("local.rows".into(), "index".into())
+                .unwrap();
+            let binding = panel.binding.clone();
+            let slot = UiSlot::BottomPanels;
+            shell.show_plugin_panel(panel, window, cx);
+            shell.sync_plugin_panel(slot, true, true, cx);
+            let token = shell.plugin_ui.document(slot).unwrap().request.clone();
+            let rows = json!({"items":[
+                {"id":"flag","label":"Default"},
+                {"id":"flag","instance":"architecture","label":"Exact"},
+                {"id":"flag","instance":"rpc","label":"Foreign"},
+                {"id":"flag","instance":"unknown","label":"Absent"},
+                {"id":"note","instance":"user/question","label":"Annotation"},
+                {"id":"tool","instance":"call-1","label":"Trace"}
+            ]});
+            assert_eq!(shell.set_live_items(&token, rows.clone()).unwrap(), 6);
+            let key = |id: &str| Key {
+                plugin: "local.rows".into(),
+                contribution: id.into(),
+            };
+            let row = |id: &str| ActionTarget::Session { id: id.into() };
+            let flag = UiSlot::SessionRowDecorations;
+            assert_eq!(
+                shell.context_actions(flag, row("architecture"))[0].0,
+                "Exact"
+            );
+            assert_eq!(shell.context_actions(flag, row("mobile"))[0].0, "Default");
+            assert_eq!(shell.context_actions(flag, row("rpc"))[0].0, "Static");
+            assert!(shell.context_actions(flag, row("unknown")).is_empty());
+            assert_eq!(
+                shell
+                    .live_presentation(&key("flag"), &binding)
+                    .unwrap()
+                    .label
+                    .as_deref(),
+                Some("Default")
+            );
+            assert!(
+                shell
+                    .live_item_for(&key("note"), &binding, Some("user/question"))
+                    .is_some()
+            );
+            assert!(
+                shell
+                    .live_item_for(&key("note"), &binding, Some("user/other"))
+                    .is_none()
+            );
+            assert!(
+                shell
+                    .live_item_for(&key("tool"), &binding, Some("call-1"))
+                    .is_some()
+            );
+            let sibling = shell
+                .session_row_plugin_binding(UiScope::Session, "architecture")
+                .unwrap();
+            assert!(
+                shell
+                    .live_item_for(&key("tool"), &sibling, Some("call-1"))
+                    .is_none()
+            );
+            assert!(
+                shell
+                    .live_item_for(&key("flag"), &sibling, Some("mobile"))
+                    .is_none()
+            );
+            shell.snapshot.sessions[1].archived = true;
+            assert_eq!(shell.set_live_items(&token, rows.clone()).unwrap(), 6);
+            assert!(
+                shell
+                    .live_item_for(&key("flag"), &sibling, Some("architecture"))
+                    .is_none()
+            );
+            shell.snapshot.sessions[1].archived = false;
+            shell.snapshot.sessions[1].project_id = "pi-rust".into();
+            assert!(
+                shell
+                    .live_item_for(&key("flag"), &sibling, Some("architecture"))
+                    .is_none()
+            );
+            let predicate = Rule::And {
+                rules: vec![
+                    Rule::Or {
+                        rules: vec![
+                            Rule::FileExtension {
+                                extension: "rs".into(),
+                            },
+                            Rule::FileExtension {
+                                extension: "toml".into(),
+                            },
+                        ],
+                    },
+                    Rule::Not {
+                        rule: Box::new(Rule::FileExtension {
+                            extension: "toml".into(),
+                        }),
+                    },
+                ],
+            };
+            for (path, expected) in [
+                ("src/lib.RS", true),
+                ("src/lib.rs#L3-L5", true),
+                ("lib.rs#index-new-L3", true),
+                ("a.toml", false),
+                ("readme.md", false),
+            ] {
+                let target = ActionTarget::Outlet {
+                    instance: Some(path.into()),
+                };
+                assert_eq!(
+                    shell.matches_ui_rule(&predicate, &binding, Some(&target)),
+                    expected
+                );
+            }
+            shell.navigation_revision += 1;
+            assert!(shell.live_presentation(&key("flag"), &binding).is_none());
+            assert!(shell.set_live_items(&token, rows).is_err());
         });
     });
 }

@@ -54,6 +54,14 @@ pub(super) struct Catalog {
 
 // Direct and nested transcript outlets share the same cache boundary.
 const TRANSCRIPT_SLOTS: &[UiSlot] = &[
+    UiSlot::ConversationBookmarks,
+    UiSlot::ConversationAnnotations,
+    UiSlot::ConversationReferences,
+    UiSlot::ConversationCitations,
+    UiSlot::ConversationTranslation,
+    UiSlot::ConversationCompactionAfter,
+    UiSlot::ConversationErrorActions,
+    UiSlot::ConversationStreamingStatus,
     UiSlot::MessageRenderer,
     UiSlot::ToolRenderer,
     UiSlot::ContextMenu,

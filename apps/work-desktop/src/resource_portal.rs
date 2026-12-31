@@ -1,6 +1,6 @@
 use super::{
     ManagementTarget, ResourceTab, Shell, install::resource_install_rejected,
-    installed_catalog_rows,
+    installed_catalog_rows, outlet_key,
 };
 use crate::data::{PortalCancelReply, portal_install_cancelled};
 use crate::shell::feature_entries::matches_extension_name;
@@ -1286,6 +1286,13 @@ impl Shell {
             actions,
         )
         .child(self.compatibility_badges(&entry.tags))
+        .when(!plugin, |card| {
+            card.children(self.resource_card_outlets(
+                &portal_outlet_key(entry),
+                update.is_some(),
+                cx,
+            ))
+        })
         .when_some(active, |card, job| {
             card.child(self.portal_progress(job, "card"))
         })
@@ -1669,6 +1676,10 @@ impl Shell {
                     NativeKind::Package => "确认信任此来源后，节点将下载并安装该版本。",
                 }};
                 form.child(self.text(guidance, 13.0, palette.muted))
+            })
+            .when(editing, |body| {
+                let key = portal_outlet_key(&form.entry);
+                body.children(self.resource_install_review(Some(&key), cx))
             });
         let actions = self
             .resource_form_actions()
@@ -2614,6 +2625,10 @@ pub(super) fn installed_catalog_entry<'a>(
     entries
         .iter()
         .find(|entry| matches_catalog_entry(resource, entry))
+}
+
+fn portal_outlet_key(entry: &PortalPackage) -> String {
+    outlet_key(("portal", &entry.kind, &entry.name))
 }
 
 fn can_update(resource: &NativeResource, entry: &PortalPackage) -> bool {

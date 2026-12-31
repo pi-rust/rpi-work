@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "example.outlets",
+  "version": "1.0.0",
+  "title": "Review rehearsal",
+  "description": "Display a single confirmed practice submission on the local node.",
+  "panels": [
+    { "id": "device-receipt", "title": "Demo receipt", "slot": "inspector.tabs", "entry": "receipt.html", "protocol": 1 },
+    { "id": "project-receipt", "title": "Project receipt", "slot": "inspector.tabs", "entry": "receipt.html", "protocol": 1 }
+  ],
+  "actions": { "take": { "capability": "desktop.takeUiAction", "localOnly": true } }
+}

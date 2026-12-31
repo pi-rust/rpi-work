@@ -233,6 +233,7 @@ impl Shell {
                                         self.palette.muted,
                                     ));
                                 }
+                                row = self.model_row_plugins(row, &m.id, cx);
                                 row = row.child(self.favorite_button(p, &m.id, index, cx));
                                 if current == Some(m.id.as_str()) {
                                     row = row.child(self.text(

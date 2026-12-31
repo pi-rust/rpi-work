@@ -1,4 +1,48 @@
 use super::*;
+
+#[gpui::test]
+fn worker_scope_rejects_replacement_connections_and_old_navigation(cx: &mut gpui::TestAppContext) {
+    use crate::shell::workbench::Workbench;
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let cx = super::super::super::plugin_tabs_fixture(cx, false, false);
+    cx.update(|window, cx| {
+        let view = Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active();
+        view.update(cx, |shell, cx| {
+            let node = Node::share_test_node(first.path());
+            shell.node = Some(node.clone());
+            shell.project = Some(0);
+            let project = &shell.snapshot.projects[0];
+            let owner = ProjectPanel {
+                plugin: "example.worker".into(),
+                digest: "a".repeat(64),
+                revision: shell.desktop_plugins.archives.revision,
+                project: project.id.clone(),
+                root: project.path.clone(),
+            };
+            let navigation = shell.navigation_revision;
+            assert!(current(shell, &owner, &node, navigation));
+            assert!(!shell.worker_action_available(&owner.plugin));
+            shell.dispatch_worker_action(
+                &owner.plugin,
+                "refresh",
+                UiSlot::WorkspaceTitlebarActions,
+                None,
+                cx,
+            );
+            assert!(shell.plugin_ui.workers.is_empty());
+            shell.node = Some(Node::share_test_node(second.path()));
+            assert!(!current(shell, &owner, &node, navigation));
+            shell.node = Some(node.clone());
+            shell.navigation_revision = navigation.wrapping_add(1);
+            assert!(!current(shell, &owner, &node, navigation));
+        });
+    });
+}
+
 #[gpui::test]
 #[ignore = "run via tests/e2e/plugin-project-worker.py with an isolated desktop and runtime"]
 fn live_project_worker(cx: &mut gpui::TestAppContext) {
@@ -25,6 +69,7 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
         gpui_component::init(cx);
         crate::updates::Updates::initialize(vec![], cx);
     });
+    let executor = cx.executor();
     let (_, cx) = cx.add_window_view(|window, cx| {
         let view = cx.new(|cx| {
             let mut shell = Shell::new(snapshot, None, window.appearance(), cx);
@@ -71,6 +116,13 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
         .is_err()
     );
     assert!(Store::admit_project_call(&record, work_plugin_api::SET_UI_ITEMS).is_ok());
+    for action in [OBSERVE_LIFECYCLE, RECEIVE_UI_ACTION] {
+        assert!(Store::admit_project_call(&record, action).is_ok());
+        assert!(
+            Store::admit_inspector_call(registry_revision, id, &record.sha256, action).is_err()
+        );
+    }
+    assert!(!cx.update(|_, cx| view.read(cx).worker_action_available(id)));
     let imported = cx.update(|_, cx| {
         let project = &view.read(cx).snapshot.projects[0];
         crate::data::plugin_sessions::persistent::seed_previous(&record, &project.id, &project.path)
@@ -118,12 +170,60 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
         cx.simulate_prompt_answer("启动");
         let start = Instant::now();
         let mut approvals = 0;
+        let mut dispatched = false;
         loop {
             cx.run_until_parked();
             if cx.has_pending_prompt() {
                 approvals += 1;
                 assert!(approvals <= expected);
                 cx.simulate_prompt_answer("允许一次");
+            }
+            if !dispatched
+                && cx.update(|_, cx| {
+                    view.read(cx).plugin_ui.workers.get(id).is_some_and(|run| {
+                        run.logs
+                            .borrow()
+                            .iter()
+                            .any(|line| line == "subscriptions ready")
+                    })
+                })
+            {
+                cx.update(|window, cx| {
+                    view.update(cx, |shell, cx| {
+                        use super::super::super::ActionTarget;
+                        let slot = UiSlot::WorkspaceTitlebarActions;
+                        assert!(shell.worker_action_available(id));
+                        assert!(!shell.worker_action_available("example.other"));
+                        let node = shell.node.take();
+                        assert!(!shell.worker_action_available(id));
+                        shell.record_plugin_event(Lifecycle::TurnFailed);
+                        shell.dispatch_worker_action(id, "refresh", slot, None, cx);
+                        shell.node = node;
+                        shell.dispatch_worker_action(id, "watch", slot, None, cx);
+                        assert!(shell.worker_action_available(id));
+                        // Replace the subscription before the first click's admission can return.
+                        shell.dispatch_worker_action(id, "refresh", slot, Some("stale"), cx);
+                        assert!(!shell.worker_action_available(id));
+                        shell.plugin_ui.workers.get_mut(id).unwrap().actions =
+                            Some(Actions::default());
+                        let mut entries = shell.context_actions(
+                            slot,
+                            ActionTarget::Outlet {
+                                instance: Some("fixture-key".into()),
+                            },
+                        );
+                        let (_, action, enabled) = entries.pop().unwrap();
+                        assert!(enabled);
+                        shell.run_context_action(action, window, cx);
+                        assert!(!shell.worker_action_available(id));
+                        shell.dispatch_worker_action(id, "refresh", slot, None, cx);
+                        for _ in 0..65 {
+                            shell.record_plugin_event(Lifecycle::FileSaved);
+                        }
+                    })
+                });
+                dispatched = true;
+                executor.advance_clock(LIFECYCLE_INTERVAL);
             }
             if cx.update(|_, cx| {
                 view.read(cx).plugin_ui.workers.get(id).is_some_and(|run| {
@@ -155,6 +255,12 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
             );
             std::thread::sleep(Duration::from_millis(15));
         }
+        assert!(dispatched);
+        assert!(cx.update(|_, cx| {
+            let shell = view.read(cx);
+            let run = shell.plugin_ui.workers.get(id).unwrap();
+            !shell.worker_action_available(id) && run.actions.is_none() && run.activity.is_none()
+        }));
         assert_eq!(approvals, expected);
         assert!(has_update(cx));
         if round == 0 {
@@ -167,6 +273,8 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
             Store::revoke_inspector_grants(&record).unwrap();
             assert!(Store::admit_project_call(&record, work_plugin_api::SET_UI_ITEMS).is_err());
             assert!(Store::admit_project_call(&record, "desktop.state.get").is_err());
+            assert!(Store::admit_project_call(&record, OBSERVE_LIFECYCLE).is_err());
+            assert!(Store::admit_project_call(&record, RECEIVE_UI_ACTION).is_err());
             let deadline = Instant::now() + Duration::from_secs(4);
             while cx.update(|_, cx| view.read(cx).project_worker_active(id)) {
                 assert!(Instant::now() < deadline);

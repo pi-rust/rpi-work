@@ -1,4 +1,6 @@
 //! Native presentation. Values are data, and only a static manifest can link a button to a panel.
+mod chart;
+mod controls;
 use super::{ActionTarget, Binding, Contribution, Key, Shell, Surface, UiSlot};
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px, relative};
 use work_plugin_api::UiComponent;
@@ -104,10 +106,18 @@ impl Shell {
         let Contribution::Ui { component, .. } = entry.view else {
             return None;
         };
-        let view = self
-            .live_presentation(key, binding)
-            .and_then(|item| item.component.as_ref())
-            .or(component.as_deref())?;
+        let published = self
+            .live_item_for(key, binding, context.and_then(ActionTarget::instance))
+            .and_then(|item| item.component.as_ref());
+        if let Some(update) = published
+            && (!update.allows_live() || component.as_deref().is_some_and(|c| !c.allows_live()))
+        {
+            return None;
+        }
+        let view = published.or(component.as_deref())?;
+        if !view.valid_for(slot) {
+            return None;
+        }
         let id = SharedString::from(format!(
             "plugin-component/{}/{}",
             key.plugin, key.contribution
@@ -128,6 +138,66 @@ impl Shell {
         );
         let label = |s: &String| self.text(s.clone(), 12., p.text).min_w_0().truncate();
         let element = match view {
+            UiComponent::Metric { label: name, value } => row
+                .child(self.text(name.clone(), 12., p.muted).truncate())
+                .child(self.text(value.clone(), 20., p.text).truncate()),
+            UiComponent::Sparkline { values } => row.child(chart::plot(values, false, true, p)),
+            UiComponent::Chart {
+                label: name,
+                style,
+                values,
+            } => row
+                .child(label(name))
+                .child(chart::plot(values, style == "bar", false, p)),
+            UiComponent::Timeline { items } => row.children(items.iter().map(|item| {
+                div()
+                    .flex_none()
+                    .border_l_2()
+                    .border_color(p.focus)
+                    .pl_2()
+                    .child(label(&item.label))
+                    .child(self.text(item.body.clone(), 12., p.muted))
+            })),
+            UiComponent::Empty { message } => {
+                row.items_center()
+                    .py_2()
+                    .child(self.text(message.clone(), 12., p.muted))
+            }
+            UiComponent::Alert { level, message } => {
+                let (name, color) = match level.as_str() {
+                    "error" => (self.tr("错误", "Error"), p.danger),
+                    "warning" => (self.tr("警告", "Warning"), p.warning),
+                    "success" => (self.tr("成功", "Success"), p.success),
+                    _ => (self.tr("提示", "Info"), p.info),
+                };
+                row.bg(p.subtle)
+                    .border_l_2()
+                    .border_color(color)
+                    .p_2()
+                    .child(self.text(name, 12., color))
+                    .child(self.text(message.clone(), 12., p.text))
+            }
+            UiComponent::Tabs { items } | UiComponent::Segmented { items } => {
+                row.child(controls::Pages {
+                    items: items
+                        .iter()
+                        .map(|i| (i.label.clone(), i.body.clone()))
+                        .collect(),
+                    segmented: matches!(view, UiComponent::Segmented { .. }),
+                    palette: p,
+                    revision,
+                })
+            }
+            UiComponent::Input(_)
+            | UiComponent::Select(_)
+            | UiComponent::Checkbox(_)
+            | UiComponent::Form { .. } => {
+                let source = Surface {
+                    key: key.clone(),
+                    binding: binding.clone(),
+                };
+                row.child(self.plugin_form(source, slot, context, view, cx)?)
+            }
             UiComponent::Badge { label: text } => row
                 .items_start()
                 .child(label(text).px_2().rounded_md().bg(p.selected_bg)),
@@ -232,7 +302,11 @@ impl Shell {
                                         &source.binding,
                                         context.as_ref(),
                                     ) || shell
-                                        .live_presentation(&source.key, &source.binding)
+                                        .live_item_for(
+                                            &source.key,
+                                            &source.binding,
+                                            context.as_ref().and_then(ActionTarget::instance),
+                                        )
                                         .is_some_and(|i| !i.visible || i.component.is_some())
                                     {
                                         return;
@@ -247,8 +321,8 @@ impl Shell {
                                     {
                                         return;
                                     }
-                                    if shell.settings_plugin_open() {
-                                        shell.close_settings(window, cx);
+                                    if !shell.exit_plugin_settings(window, cx) {
+                                        return;
                                     }
                                     shell.show_plugin_panel(target.clone(), window, cx);
                                 })),

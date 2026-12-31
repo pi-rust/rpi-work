@@ -8,7 +8,7 @@ use work_core::api::{
     NativeResourceReferences, NativeResourceUsage, NativeScope,
 };
 
-use super::{ManagementTarget, ResourceTab, Shell, configuration::Editor};
+use super::{ManagementTarget, ResourceTab, Shell, configuration::Editor, installed_key};
 use crate::shell::InstallFeedback;
 
 const MAX_RESOURCE_OPERATIONS: usize = 16;
@@ -672,6 +672,16 @@ impl Shell {
                 .flex()
                 .flex_wrap()
                 .gap_1()
+                .when(
+                    actions.clone().any(|action| action == Action::Update),
+                    |row| {
+                        row.children(self.resource_outlet(
+                            work_plugin_api::UiSlot::ResourceUpdateActions,
+                            Some(&installed_key(resource)),
+                            cx,
+                        ))
+                    },
+                )
                 .children(actions.map(|action| {
                     let (label, shape) = match action {
                         Action::Copy => (self.tr("复制到", "Copy to"), "copy"),
@@ -1348,12 +1358,17 @@ impl Shell {
                     13.0,
                     palette.muted,
                 ))
+            })
+            .when(form.action != Action::Remove, |body| {
+                let key = form.previous.as_ref().map(installed_key);
+                body.children(self.resource_install_review(key.as_deref(), cx))
             });
         let actions =
             self.resource_form_actions()
                 .children(self.resource_action_target(form.scope))
                 .child(
                     self.resource_action_button("cancel-resource-install", "取消")
+                        .debug_selector(|| "cancel-resource-install".into())
                         .when(!form.action.edits_source(), |button| {
                             button.track_focus(&self.resource_search.focus)
                         })
@@ -1367,6 +1382,7 @@ impl Shell {
                         form.action.confirm(),
                         can_confirm,
                     )
+                    .debug_selector(|| "confirm-resource-install".into())
                     .when(can_confirm, |button| {
                         button.on_click(cx.listener(|shell, _, window, cx| {
                             shell.submit_resource_install(window, cx)

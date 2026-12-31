@@ -2,6 +2,7 @@
 //! request and an unconfirmed delivery require different handling.
 use gpui::{ClipboardItem, Context, Div, FontWeight, Window, div, prelude::*, px};
 use work_core::{ConnectionState, RunPhase, SettlementOutcome, api::realtime::SessionConflict};
+use work_plugin_api::UiSlot;
 use work_viewmodel::config_requests::ConfigField;
 
 use super::{DraftKey, Row, Shell, icon};
@@ -603,6 +604,10 @@ impl Shell {
                         }
                     })),
                 )
+            })
+            // Failed replies already own a keyed action on their transcript row.
+            .when(kind != ErrorKind::Reply, |row| {
+                row.children(self.conversation_outlet(UiSlot::ConversationErrorActions, None, cx))
             });
         Some(
             div()

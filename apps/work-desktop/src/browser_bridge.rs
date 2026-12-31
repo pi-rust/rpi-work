@@ -6,6 +6,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+pub(super) struct PanelSource {
+    pub(super) token: Arc<()>,
+    pub(super) selection_only: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Call {
@@ -21,6 +26,14 @@ fn bound_request(
     session: &str,
     origin: &str,
 ) -> Result<Request, String> {
+    if capability == work_plugin_api::BROWSER_SELECTION {
+        if payload != json!({}) {
+            return Err("Selection takes no arguments".into());
+        }
+        let args = json!({"id":id});
+        Action::ReadText.validate(&args)?;
+        return Ok(Request::new(session, Action::ReadText.id(), args));
+    }
     let mut call: Call =
         serde_json::from_value(payload).map_err(|_| "Expected action and optional arguments")?;
     let action = Action::parse(&call.action).ok_or("Unknown browser action")?;
@@ -92,10 +105,17 @@ impl Shell {
                 .browser_origin(id)
                 .ok_or("Open an HTTP(S) page first")?,
         )?;
+        let selection_only = capability == work_plugin_api::BROWSER_SELECTION;
+        if selection_only && !self.claim_browser_selection(id, &token) {
+            return Err("Selection gesture is missing or expired".into());
+        }
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.dispatch_workbench_request(
             request,
-            Some(token),
+            Some(PanelSource {
+                token,
+                selection_only,
+            }),
             move |reply| {
                 let _ = tx.send(reply);
             },
@@ -136,6 +156,62 @@ pub(in crate::shell) fn preview(mut reply: Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selected_text_cannot_be_redirected_or_requested_by_ordinary_reads() {
+        let request = |cap, args| bound_request(cap, args, 8, "local", "https://example.org");
+        assert_eq!(
+            request(work_plugin_api::BROWSER_SELECTION, json!({}))
+                .unwrap()
+                .arguments,
+            json!({"id":8})
+        );
+        assert!(
+            request(
+                work_plugin_api::BROWSER_SELECTION,
+                json!({"action":"browser.read_text"})
+            )
+            .is_err()
+        );
+        assert!(
+            request(
+                "desktop.browser.read",
+                json!({"action":"browser.read_text","arguments":{"selectionOnly":true}})
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn browser_panel_read_and_capture_are_distinct_and_host_targeted() {
+        let read = "desktop.browser.read";
+        let capture = "desktop.browser.capture";
+        for (action, capability, other) in [
+            ("browser.read_text", read, capture),
+            ("browser.screenshot", capture, read),
+        ] {
+            let request = |cap, arguments| {
+                bound_request(
+                    cap,
+                    json!({"action": action, "arguments": arguments}),
+                    7,
+                    "local",
+                    "https://example.org",
+                )
+            };
+            assert_eq!(
+                request(capability, json!({})).unwrap().arguments,
+                json!({"id":7})
+            );
+            assert!(request(other, json!({})).is_err());
+            for forbidden in [
+                json!({"id":8}),
+                json!({"profile":"other"}),
+                json!({"url":"https://example.org"}),
+            ] {
+                assert!(request(capability, forbidden).is_err());
+            }
+        }
+    }
+
     #[test]
     fn panel_cannot_redirect_a_request_or_reuse_an_agent_folder_grant() {
         let request = |cap, args| bound_request(cap, args, 8, "local", "https://example.org");

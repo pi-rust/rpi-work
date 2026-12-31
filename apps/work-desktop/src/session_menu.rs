@@ -896,8 +896,35 @@ impl Shell {
         let popup = if inline && expanded {
             popup.child(submenu())
         } else {
+            let plugin_action = |slot: work_plugin_api::UiSlot| {
+                self.plugin_outlet(slot, Some(&session.id), cx)
+                    .map(|entry| {
+                        let target = session.id.clone();
+                        div()
+                            .id(slot.wire_name())
+                            .debug_selector(|| slot.wire_name().into())
+                            .flex_none()
+                            .child(entry)
+                            .on_click(cx.listener(move |shell, _, _, cx| {
+                                // Keep focus on the plugin panel after the action has opened it.
+                                if shell
+                                    .navigation
+                                    .session_menu
+                                    .as_ref()
+                                    .is_some_and(|menu| menu.session_id == target)
+                                {
+                                    shell.navigation.session_menu = None;
+                                    cx.notify();
+                                }
+                            }))
+                    })
+            };
             let main = panel("session-menu-main", &menu.scroll)
                 .children(menu.items.iter().map(row))
+                .children(plugin_action(work_plugin_api::UiSlot::SessionForkActions))
+                .children(plugin_action(
+                    work_plugin_api::UiSlot::SessionExportProviders,
+                ))
                 .children(self.plugin_items(
                     work_plugin_api::UiSlot::SessionRowMenu,
                     super::desktop_plugins::Input {
@@ -931,6 +958,79 @@ impl Shell {
                 .snap_to_window_with_margin(margin)
                 .child(self.motion.appear("session-menu-enter", popup)),
         )
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn session_row_plugin_actions_open_the_panel_without_starting_a_fork(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::desktop_plugins::Store;
+    use serde_json::json;
+    let store = Store(serde_json::from_value(json!({"revision":1,"records":[{
+        "manifest":{
+            "schemaVersion":2,"id":"row-kit","name":"Row Kit","version":"1.0.0",
+            "engines":{"work":"*"},"contributions":[
+                {"type":"ui","id":"fork","title":"Fork options","slot":"session.fork.actions",
+                 "action":{"type":"openPanel","target":"options"}},
+                {"type":"ui","id":"export","title":"Export options","slot":"session.export.providers",
+                 "action":{"type":"openPanel","target":"options"}},
+                {"type":"ui","id":"options","title":"Options","slot":"workspace.floating.panel"}
+            ]
+        },"enabled":true,"sha256":"b".repeat(64)
+    }]})).unwrap());
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::updates::Updates::initialize(vec![], cx);
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            let mut shell = Shell::new(
+                crate::data::Snapshot::fixture(),
+                None,
+                window.appearance(),
+                cx,
+            );
+            shell.desktop_plugins.set_archives(store);
+            shell
+        });
+        crate::prepare_node_view(&view, window, cx, false);
+        Workbench::root(view, window, cx)
+    });
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.run_until_parked();
+    let view = cx.update(|window, cx| {
+        Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active()
+    });
+    for slot in ["session.fork.actions", "session.export.providers"] {
+        let original = cx.update(|window, cx| {
+            view.update(cx, |shell, cx| {
+                shell.open_session_menu(1, false, point(px(80.), px(60.)), window, cx);
+                (shell.session, shell.snapshot.sessions.len())
+            })
+        });
+        cx.run_until_parked();
+        let action = cx.debug_bounds(slot).expect(slot);
+        cx.simulate_click(
+            point(action.left() + px(36.), action.center().y),
+            Default::default(),
+        );
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("floating-plugin").is_some());
+        cx.update(|window, cx| {
+            view.update(cx, |shell, cx| {
+                assert!(shell.navigation.session_menu.is_none());
+                assert!(!shell.session_fork.in_flight());
+                assert_eq!((shell.session, shell.snapshot.sessions.len()), original);
+                assert!(shell.dismiss_floating_panel(window));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
     }
 }
 

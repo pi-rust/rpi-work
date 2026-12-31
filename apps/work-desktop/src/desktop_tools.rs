@@ -436,7 +436,7 @@ impl Shell {
     fn dispatch_workbench_request(
         &mut self,
         mut request: Request,
-        panel: Option<std::sync::Arc<()>>,
+        panel: Option<bridge::PanelSource>,
         respond: impl FnOnce(Reply) + Send + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -482,6 +482,12 @@ impl Shell {
             }
             return;
         }
+        let selection_only = panel.as_ref().is_some_and(|source| source.selection_only);
+        if selection_only && action != Action::ReadText {
+            respond(Err("Invalid selection request".into()));
+            return;
+        }
+        let panel = panel.map(|source| source.token);
         self.record_browser_action(action, cx);
         let args = &request.arguments;
         let interaction = match action {
@@ -497,9 +503,13 @@ impl Shell {
                 dx: args["dx"].as_i64().unwrap_or(0) as i32,
                 dy: args["dy"].as_i64().unwrap() as i32,
             }),
-            _ => action
-                .dom_payload(args)
-                .map(super::browser::Interaction::Dom),
+            _ => action.dom_payload(args).map(|mut payload| {
+                // This restriction is set only by the trusted plugin bridge.
+                if selection_only {
+                    payload["selectionOnly"] = json!(true);
+                }
+                super::browser::Interaction::Dom(payload)
+            }),
         };
         if let Some(interaction) = interaction {
             match self.target_browser(args).and_then(|id| {

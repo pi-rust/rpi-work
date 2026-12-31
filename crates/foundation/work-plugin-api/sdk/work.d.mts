@@ -120,16 +120,28 @@ export type LangfuseCursor = {token:string,beforeMs:number};
 export type SlashInvocation = {command:string, args:string};
 /** One explicit invocation for this panel. Inspect kind before reading slot-specific fields. */
 export type UiAttachmentReference = {reference?:string,size?:number};
+export type UiVisibility =
+  {kind:'sessionRunning'|'sessionPinned'|'hasDraft'|'hasSelection'|'toolFailed'} |
+  {kind:'model',id:string} | {kind:'fileExtension',extension:string} |
+  {kind:'and'|'or',rules:UiVisibility[]} | {kind:'not',rule:UiVisibility};
+export type UiControl = {kind:'input',id:string,label:string,placeholder?:string} |
+  {kind:'checkbox',id:string,label:string} | {kind:'select',id:string,label:string,options:string[]};
 export type LiveComponent =
+  {kind:'metric',label:string,value:string} | {kind:'sparkline',values:number[]} |
+  {kind:'chart',style:'bar'|'line',label:string,values:number[]} |
+  {kind:'timeline',items:{label:string,body:string}[]} | {kind:'empty',message:string} |
+  {kind:'alert',level:'info'|'success'|'warning'|'error',message:string} |
   {kind:'badge',label:string} | {kind:'progress',percent:number} |
   {kind:'list',items:string[]} | {kind:'tree',items:{depth:number,label:string}[]} |
   {kind:'table',columns:string[],rows:string[][]} | {kind:'disclosure',summary:string,body:string};
-export type UiComponent = LiveComponent | {kind:'buttons',items:{label:string,target:string}[]};
+export type UiComponent = LiveComponent | UiControl | {kind:'form',fields:UiControl[]} |
+  {kind:'tabs'|'segmented',items:{label:string,body:string}[]} | {kind:'buttons',items:{label:string,target:string}[]};
 export type LifecycleKind = 'session.opened'|'session.closed'|'session.archived'|'session.modelChanged'|
   'project.opened'|'turn.started'|'turn.completed'|'turn.failed'|'turn.stopped'|'tool.started'|
   'tool.completed'|'context.compacted'|'file.saved'|'git.changed'|'workspace.idle';
 export type LifecycleEvent = {type:'hostState',field:'lifecycle',value:{events:Array<{seq:number,kind:LifecycleKind}>,dropped:number}};
 export type UiActionTarget =
+  {kind:'form',fields:Record<string,string|boolean>} | {kind:'outlet',instance:string|null} |
   {kind:'draftAttachment',name:string,index:number} | {kind:'queueItem'} |
   {kind:'session',id:string} | {kind:'composer'} | {kind:'draftSelection',start:number,end:number,text:string,revision:number} |
   {kind:'tool',callId:string,name:string,status:string} | {kind:'turn',row:string,calls:number,failed:number,files:number} |
@@ -147,7 +159,7 @@ export type ProjectOperations = {
   /** Requires its own grant. Returns null when no invocation is pending. */
   'desktop.takeUiAction': [NoArgs,UiActionInvocation|null];
   /** Atomically replace this panel's own presentation overrides and local search results. */
-  'desktop.setUiItems': [{items:Array<{id:string,label?:string,visible?:boolean,component?:LiveComponent,icon?:'clock'|'workflow'|'chartColumn',results?:Array<{id:string,title:string,detail?:string}>}>},{count:number}];
+  'desktop.setUiItems': [{items:Array<{id:string,instance?:string,label?:string,visible?:boolean,component?:LiveComponent,icon?:'clock'|'workflow'|'chartColumn',results?:Array<{id:string,title:string,detail?:string,category?:string,icon?:'clock'|'workflow'|'chartColumn'}>}>},{count:number}];
   /** A separate grant. The reference expires with the invocation or when the panel closes. */
   'desktop.readUiAttachment': [{reference:string,offset:number},{base64:string,next:number,done:boolean}];
   'desktop.takeSlashCommand': [NoArgs,SlashInvocation|null];
@@ -192,6 +204,8 @@ export type ProjectOperations = {
   'desktop.readSessionTrace': [{cursor?:TraceCursor},{messages:unknown[],nextCursor:TraceCursor|null,olderUnavailable:boolean}];
   'desktop.readLangfuseTrace': [{type:'traces',cursor?:LangfuseCursor}|{type:'observations',traceId:string,cursor?:LangfuseCursor}|{type:'detail',traceId:string,observationId:string},{rows:unknown[],nextCursor:LangfuseCursor|null}];
   'desktop.browser.observe': [BrowserRequest<'info'>,Record<string,unknown>];
+  /** Requires a fresh browser.selection.actions click and a separate local grant. */
+  'desktop.browser.selection': [NoArgs,{status:'text',id:number,text:string,truncated:boolean}];
   'desktop.browser.read': [BrowserRequest<'read_text'|'elements'|'wait_for'>,Record<string,unknown>];
   'desktop.browser.interact': [BrowserRequest<'focus'|'fill'|'select_option'|'set_checked'|'click'|'click_element'|'scroll'|'scroll_into_view'|'submit'|'press'|'hover'|'drag'>,Record<string,unknown>];
   'desktop.browser.navigate': [BrowserRequest<'navigate'|'reload'>,Record<string,unknown>];

@@ -23,6 +23,87 @@ macro_rules! ui_slots {
 }
 
 ui_slots! {
+    SessionTabDecorations => "session.tab.decorations";
+    SessionHistoryActions => "session.history.actions";
+    SessionHistoryDecorations => "session.history.decorations";
+    SessionForkActions => "session.fork.actions";
+    SessionFilterProviders => "session.filter.providers";
+    SessionCapabilitiesSections => "session.capabilities.sections";
+    SessionResultActions => "session.result.actions";
+    SessionArchiveActions => "session.archive.actions";
+    SessionExportProviders => "session.export.providers";
+    SessionImportProviders => "session.import.providers";
+    ConversationSearchActions => "conversation.search.actions";
+    ConversationSearchProviders => "conversation.search.providers";
+    ConversationBookmarks => "conversation.bookmarks";
+    ConversationAnnotations => "conversation.annotations";
+    ConversationReferences => "conversation.references";
+    ConversationCitations => "conversation.citations";
+    ConversationTranslation => "conversation.translation";
+    ConversationCompactionAfter => "conversation.compaction.after";
+    ConversationErrorActions => "conversation.error.actions";
+    ConversationStreamingStatus => "conversation.streaming.status";
+    ResourceCardActions => "resource.card.actions";
+    ResourceCardDecorations => "resource.card.decorations";
+    ResourceDetailSections => "resource.detail.sections";
+    ResourceInstallReview => "resource.install.review";
+    ResourceUpdateActions => "resource.update.actions";
+    ResourceConfigurationActions => "resource.configuration.actions";
+    SkillPreviewActions => "skill.preview.actions";
+    SkillTestActions => "skill.test.actions";
+    McpServerActions => "mcp.server.actions";
+    McpServerStatus => "mcp.server.status";
+    McpToolActions => "mcp.tool.actions";
+    ExtensionDetailSections => "extension.detail.sections";
+    ProviderCardActions => "provider.card.actions";
+    ProviderCardDecorations => "provider.card.decorations";
+    ProviderDetailSections => "provider.detail.sections";
+    ProviderUsageProviders => "provider.usage.providers";
+    ModelRowActions => "model.row.actions";
+    ModelRowDecorations => "model.row.decorations";
+    ModelPickerSections => "model.picker.sections";
+    ModelRoutingProviders => "model.routing.providers";
+    ModelBenchmarkActions => "model.benchmark.actions";
+    ComposerModelActions => "composer.model.actions";
+    BrowserTabMenu => "browser.tab.menu";
+    BrowserTabDecorations => "browser.tab.decorations";
+    BrowserContextMenu => "browser.context.menu";
+    BrowserSelectionActions => "browser.selection.actions";
+    BrowserPageActions => "browser.page.actions";
+    BrowserAddressActions => "browser.address.actions";
+    BrowserDownloadActions => "browser.download.actions";
+    BrowserBookmarksProviders => "browser.bookmarks.providers";
+    BrowserHistoryActions => "browser.history.actions";
+    BrowserProfileActions => "browser.profile.actions";
+    BrowserInspectorSections => "browser.inspector.sections";
+    BrowserScreenshotActions => "browser.screenshot.actions";
+    EditorGutter => "editor.gutter";
+    EditorInlineDecorations => "editor.inline.decorations";
+    EditorHover => "editor.hover";
+    EditorCodelens => "editor.codelens";
+    EditorOutlineProviders => "editor.outline.providers";
+    FileSearchActions => "file.search.actions";
+    FileHistoryActions => "file.history.actions";
+    FileHistoryDecorations => "file.history.decorations";
+    GitHistoryActions => "git.history.actions";
+    GitBranchActions => "git.branch.actions";
+    GitConflictActions => "git.conflict.actions";
+    GitWorktreeActions => "git.worktree.actions";
+    ReviewCommentActions => "review.comment.actions";
+    ReviewCommentProviders => "review.comment.providers";
+    ReviewSummarySections => "review.summary.sections";
+    WorkspaceTitlebarActions => "workspace.titlebar.actions";
+    WorkspaceWindow => "workspace.window";
+    WorkspaceModal => "workspace.modal";
+    WorkspaceDrawer => "workspace.drawer";
+    WorkspaceSplitActions => "workspace.split.actions";
+    WorkspaceLayoutPresets => "workspace.layout.presets";
+    WorkspaceDashboardCards => "workspace.dashboard.cards";
+    WorkspaceWelcomeSections => "workspace.welcome.sections";
+    WorkspaceQuickpickProviders => "workspace.quickpick.providers";
+    WorkspaceSearchResultActions => "workspace.search.result.actions";
+    WorkspaceActivitybarItems => "workspace.activitybar.items";
+    WorkspaceNotificationItems => "workspace.notification.items";
     ConversationSubagentTree => "conversation.subagent.tree";
     ConversationPlanActions => "conversation.plan.actions";
     ConversationGoalStatus => "conversation.goal.status";
@@ -161,6 +242,8 @@ pub enum UiMetric {
     deny_unknown_fields
 )]
 pub enum UiAction {
+    /// Deliver an explicitly clicked, content-free action to this plugin's bound project script.
+    RunWorker {},
     RunCommand {
         target: String,
     },
@@ -208,6 +291,9 @@ pub enum UiField {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum UiVisibility {
+    And { rules: Vec<UiVisibility> },
+    Or { rules: Vec<UiVisibility> },
+    Not { rule: Box<UiVisibility> },
     SessionRunning {},
     SessionPinned {},
     HasDraft {},
@@ -218,8 +304,26 @@ pub enum UiVisibility {
 }
 impl UiVisibility {
     fn allowed(&self, slot: UiSlot, scope: UiScope) -> bool {
+        const MAX_NODES: usize = 32;
+        let mut remaining = MAX_NODES;
+        self.check(slot, scope, 0, &mut remaining)
+    }
+    fn check(&self, slot: UiSlot, scope: UiScope, depth: usize, remaining: &mut usize) -> bool {
+        const MAX_DEPTH: usize = 4;
+        const MAX_TERMS: usize = 8;
+        if depth > MAX_DEPTH || *remaining == 0 {
+            return false;
+        }
+        *remaining -= 1;
         use UiSlot as S;
         match self {
+            Self::And { rules } | Self::Or { rules } => {
+                (1..=MAX_TERMS).contains(&rules.len())
+                    && rules
+                        .iter()
+                        .all(|r| r.check(slot, scope, depth + 1, remaining))
+            }
+            Self::Not { rule } => rule.check(slot, scope, depth + 1, remaining),
             Self::SessionRunning {} | Self::SessionPinned {} => {
                 scope == UiScope::Session && slot.supports_live_items()
             }
@@ -240,7 +344,16 @@ impl UiVisibility {
             Self::FileExtension { extension } => {
                 matches!(
                     slot,
-                    S::EditorDiagnostics
+                    S::EditorGutter
+                        | S::EditorCodelens
+                        | S::EditorHover
+                        | S::EditorInlineDecorations
+                        | S::EditorOutlineProviders
+                        | S::FileSearchActions
+                        | S::GitConflictActions
+                        | S::ReviewCommentActions
+                        | S::ReviewCommentProviders
+                        | S::EditorDiagnostics
                         | S::EditorCodeActions
                         | S::EditorPreviewProviders
                         | S::FileTreeMenu
@@ -272,48 +385,156 @@ pub struct UiCondition {
 }
 
 impl UiSlot {
-    /// Whether an explicit user action can deliver slot context to a panel.
-    pub fn is_contextual(self) -> bool {
+    /// Workbench extension points with an optional host-selected instance.
+    pub fn is_outlet(self) -> bool {
         matches!(
             self,
-            Self::ConversationSubagentTree
-                | Self::ConversationPlanActions
-                | Self::ConversationGoalStatus
-                | Self::ConversationTodoActions
-                | Self::ConversationArtifactActions
-                | Self::ComposerAttachmentActions
-                | Self::ComposerQueueActions
-                | Self::EditorDiagnostics
-                | Self::EditorCodeActions
-                | Self::EditorPreviewProviders
-                | Self::GitReviewSections
-                | Self::GitCommitActions
-                | Self::SessionRowActions
-                | Self::SessionTabMenu
-                | Self::SessionContextSections
-                | Self::ComposerSelectionActions
-                | Self::ComposerContextMenu
-                | Self::ConversationToolActions
-                | Self::ConversationTurnSummary
-                | Self::SearchProviders
-                | Self::FileTreeMenu
-                | Self::FileTreeActions
-                | Self::EditorToolbar
-                | Self::EditorContextMenu
-                | Self::EditorSelectionActions
-                | Self::EditorTabMenu
-                | Self::ConversationSelectionActions
-                | Self::ConversationMessageHeader
-                | Self::ConversationMessageFooter
-                | Self::ConversationActivitySummary
-                | Self::GitToolbar
-                | Self::GitFileMenu
-                | Self::GitDiffActions
-                | Self::AttachmentActions
-                | Self::ImageViewerActions
-                | Self::MarkdownPreviewActions
-                | Self::MarkdownCodeActions
+            Self::SessionTabDecorations
+                | Self::SessionHistoryActions
+                | Self::SessionHistoryDecorations
+                | Self::SessionForkActions
+                | Self::SessionFilterProviders
+                | Self::SessionCapabilitiesSections
+                | Self::SessionResultActions
+                | Self::SessionArchiveActions
+                | Self::SessionExportProviders
+                | Self::SessionImportProviders
+                | Self::ConversationSearchActions
+                | Self::ConversationSearchProviders
+                | Self::ConversationBookmarks
+                | Self::ConversationAnnotations
+                | Self::ConversationReferences
+                | Self::ConversationCitations
+                | Self::ConversationTranslation
+                | Self::ConversationCompactionAfter
+                | Self::ConversationErrorActions
+                | Self::ConversationStreamingStatus
+                | Self::ResourceCardActions
+                | Self::ResourceCardDecorations
+                | Self::ResourceDetailSections
+                | Self::ResourceInstallReview
+                | Self::ResourceUpdateActions
+                | Self::ResourceConfigurationActions
+                | Self::SkillPreviewActions
+                | Self::SkillTestActions
+                | Self::McpServerActions
+                | Self::McpServerStatus
+                | Self::McpToolActions
+                | Self::ExtensionDetailSections
+                | Self::ProviderCardActions
+                | Self::ProviderCardDecorations
+                | Self::ProviderDetailSections
+                | Self::ProviderUsageProviders
+                | Self::ModelRowActions
+                | Self::ModelRowDecorations
+                | Self::ModelPickerSections
+                | Self::ModelRoutingProviders
+                | Self::ModelBenchmarkActions
+                | Self::ComposerModelActions
+                | Self::BrowserTabMenu
+                | Self::BrowserTabDecorations
+                | Self::BrowserContextMenu
+                | Self::BrowserSelectionActions
+                | Self::BrowserPageActions
+                | Self::BrowserAddressActions
+                | Self::BrowserDownloadActions
+                | Self::BrowserBookmarksProviders
+                | Self::BrowserHistoryActions
+                | Self::BrowserProfileActions
+                | Self::BrowserInspectorSections
+                | Self::BrowserScreenshotActions
+                | Self::EditorGutter
+                | Self::EditorInlineDecorations
+                | Self::EditorHover
+                | Self::EditorCodelens
+                | Self::EditorOutlineProviders
+                | Self::FileSearchActions
+                | Self::FileHistoryActions
+                | Self::FileHistoryDecorations
+                | Self::GitHistoryActions
+                | Self::GitBranchActions
+                | Self::GitConflictActions
+                | Self::GitWorktreeActions
+                | Self::ReviewCommentActions
+                | Self::ReviewCommentProviders
+                | Self::ReviewSummarySections
+                | Self::WorkspaceTitlebarActions
+                | Self::WorkspaceWindow
+                | Self::WorkspaceModal
+                | Self::WorkspaceDrawer
+                | Self::WorkspaceSplitActions
+                | Self::WorkspaceLayoutPresets
+                | Self::WorkspaceDashboardCards
+                | Self::WorkspaceWelcomeSections
+                | Self::WorkspaceQuickpickProviders
+                | Self::WorkspaceSearchResultActions
+                | Self::WorkspaceActivitybarItems
+                | Self::WorkspaceNotificationItems
         )
+    }
+    /// Page operations require a selected browser tab and an origin-bound inspector.
+    pub fn browser_bound(self) -> bool {
+        matches!(
+            self,
+            Self::BrowserMenu
+                | Self::BrowserToolbar
+                | Self::BrowserTabMenu
+                | Self::BrowserTabDecorations
+                | Self::BrowserContextMenu
+                | Self::BrowserSelectionActions
+                | Self::BrowserPageActions
+                | Self::BrowserAddressActions
+                | Self::BrowserDownloadActions
+                | Self::BrowserBookmarksProviders
+                | Self::BrowserHistoryActions
+                | Self::BrowserProfileActions
+                | Self::BrowserInspectorSections
+                | Self::BrowserScreenshotActions
+        )
+    }
+    /// Whether an explicit user action can deliver slot context to a panel.
+    pub fn is_contextual(self) -> bool {
+        (self.is_outlet() && !self.browser_bound())
+            || matches!(
+                self,
+                Self::ConversationSubagentTree
+                    | Self::ConversationPlanActions
+                    | Self::ConversationGoalStatus
+                    | Self::ConversationTodoActions
+                    | Self::ConversationArtifactActions
+                    | Self::ComposerAttachmentActions
+                    | Self::ComposerQueueActions
+                    | Self::EditorDiagnostics
+                    | Self::EditorCodeActions
+                    | Self::EditorPreviewProviders
+                    | Self::GitReviewSections
+                    | Self::GitCommitActions
+                    | Self::SessionRowActions
+                    | Self::SessionTabMenu
+                    | Self::SessionContextSections
+                    | Self::ComposerSelectionActions
+                    | Self::ComposerContextMenu
+                    | Self::ConversationToolActions
+                    | Self::ConversationTurnSummary
+                    | Self::SearchProviders
+                    | Self::FileTreeMenu
+                    | Self::FileTreeActions
+                    | Self::EditorToolbar
+                    | Self::EditorContextMenu
+                    | Self::EditorSelectionActions
+                    | Self::EditorTabMenu
+                    | Self::ConversationSelectionActions
+                    | Self::ConversationMessageHeader
+                    | Self::ConversationMessageFooter
+                    | Self::ConversationActivitySummary
+                    | Self::GitToolbar
+                    | Self::GitFileMenu
+                    | Self::GitDiffActions
+                    | Self::AttachmentActions
+                    | Self::ImageViewerActions
+                    | Self::MarkdownPreviewActions
+                    | Self::MarkdownCodeActions
+            )
     }
 
     /// File tree and message decorations never deliver context to a panel.
@@ -330,6 +551,32 @@ impl UiSlot {
     pub fn supports_component(self) -> bool {
         matches!(
             self,
+            Self::SessionCapabilitiesSections
+                | Self::ConversationBookmarks
+                | Self::ConversationAnnotations
+                | Self::ConversationReferences
+                | Self::ConversationCitations
+                | Self::ConversationTranslation
+                | Self::ConversationCompactionAfter
+                | Self::ResourceDetailSections
+                | Self::ResourceInstallReview
+                | Self::ExtensionDetailSections
+                | Self::ProviderDetailSections
+                | Self::ProviderUsageProviders
+                | Self::ModelPickerSections
+                | Self::ModelRoutingProviders
+                | Self::BrowserInspectorSections
+                | Self::EditorOutlineProviders
+                | Self::ReviewCommentProviders
+                | Self::ReviewSummarySections
+                | Self::WorkspaceWindow
+                | Self::WorkspaceModal
+                | Self::WorkspaceDrawer
+                | Self::WorkspaceDashboardCards
+                | Self::WorkspaceWelcomeSections
+                | Self::WorkspaceNotificationItems
+        ) || matches!(
+            self,
             Self::ConversationSubagentTree
                 | Self::ConversationGoalStatus
                 | Self::EditorDiagnostics
@@ -341,43 +588,61 @@ impl UiSlot {
 
     /// Presentation updates can change these entries, never their actions or bindings.
     pub fn supports_live_items(self) -> bool {
-        matches!(
-            self,
-            Self::ConversationSubagentTree
-                | Self::ConversationPlanActions
-                | Self::ConversationGoalStatus
-                | Self::ConversationTodoActions
-                | Self::ConversationArtifactActions
-                | Self::ComposerAttachmentActions
-                | Self::ComposerDraftStatus
-                | Self::ComposerContextItems
-                | Self::ComposerQueueActions
-                | Self::EditorDiagnostics
-                | Self::EditorCodeActions
-                | Self::EditorPreviewProviders
-                | Self::GitReviewSections
-                | Self::GitCommitActions
-                | Self::WorkspaceTasksItems
-                | Self::WorkspaceTasksActions
-                | Self::PluginDetailSections
-                | Self::PluginDetailActions
-                | Self::SessionRowDecorations
-                | Self::SessionRowActions
-                | Self::SessionTabMenu
-                | Self::SessionContextSections
-                | Self::SessionCreateActions
-                | Self::ComposerSelectionActions
-                | Self::ComposerContextMenu
-                | Self::ComposerAbove
-                | Self::ConversationToolActions
-                | Self::ConversationTurnSummary
-                | Self::SearchProviders
-                | Self::ConversationStatus
-                | Self::StatusItems
-                | Self::ComposerFooterItems
-                | Self::HeaderActions
-                | Self::ComposerActions
-        )
+        self.is_outlet()
+            || matches!(
+                self,
+                Self::FileTreeMenu
+                    | Self::FileTreeActions
+                    | Self::FileTreeDecorations
+                    | Self::EditorToolbar
+                    | Self::EditorTabMenu
+                    | Self::EditorContextMenu
+                    | Self::EditorSelectionActions
+                    | Self::GitFileMenu
+                    | Self::GitDiffActions
+                    | Self::MarkdownPreviewActions
+                    | Self::ConversationMessageHeader
+                    | Self::ConversationMessageFooter
+                    | Self::ConversationMessageDecorations
+                    | Self::SessionRowMenu
+            )
+            || matches!(
+                self,
+                Self::ConversationSubagentTree
+                    | Self::ConversationPlanActions
+                    | Self::ConversationGoalStatus
+                    | Self::ConversationTodoActions
+                    | Self::ConversationArtifactActions
+                    | Self::ComposerAttachmentActions
+                    | Self::ComposerDraftStatus
+                    | Self::ComposerContextItems
+                    | Self::ComposerQueueActions
+                    | Self::EditorDiagnostics
+                    | Self::EditorCodeActions
+                    | Self::EditorPreviewProviders
+                    | Self::GitReviewSections
+                    | Self::GitCommitActions
+                    | Self::WorkspaceTasksItems
+                    | Self::WorkspaceTasksActions
+                    | Self::PluginDetailSections
+                    | Self::PluginDetailActions
+                    | Self::SessionRowDecorations
+                    | Self::SessionRowActions
+                    | Self::SessionTabMenu
+                    | Self::SessionContextSections
+                    | Self::SessionCreateActions
+                    | Self::ComposerSelectionActions
+                    | Self::ComposerContextMenu
+                    | Self::ComposerAbove
+                    | Self::ConversationToolActions
+                    | Self::ConversationTurnSummary
+                    | Self::SearchProviders
+                    | Self::ConversationStatus
+                    | Self::StatusItems
+                    | Self::ComposerFooterItems
+                    | Self::HeaderActions
+                    | Self::ComposerActions
+            )
     }
 
     pub fn is_project_action(self) -> bool {
@@ -406,8 +671,41 @@ impl UiSlot {
         })
     }
 
+    /// File, history and review outlets follow the active project document generation.
+    pub fn file_outlet(self) -> bool {
+        matches!(
+            self,
+            Self::EditorGutter
+                | Self::EditorInlineDecorations
+                | Self::EditorHover
+                | Self::EditorCodelens
+                | Self::EditorOutlineProviders
+                | Self::FileSearchActions
+                | Self::FileHistoryActions
+                | Self::FileHistoryDecorations
+                | Self::GitHistoryActions
+                | Self::GitBranchActions
+                | Self::GitConflictActions
+                | Self::GitWorktreeActions
+                | Self::ReviewCommentActions
+                | Self::ReviewCommentProviders
+                | Self::ReviewSummarySections
+        )
+    }
+
     fn permits_scope(self, scope: UiScope) -> bool {
         match self {
+            Self::ConversationSearchActions
+            | Self::ConversationSearchProviders
+            | Self::ConversationBookmarks
+            | Self::ConversationAnnotations
+            | Self::ConversationReferences
+            | Self::ConversationCitations
+            | Self::ConversationTranslation
+            | Self::ConversationCompactionAfter
+            | Self::ConversationErrorActions
+            | Self::ConversationStreamingStatus => scope == UiScope::Session,
+            slot if slot.file_outlet() => scope == UiScope::Project,
             Self::EditorDiagnostics
             | Self::EditorCodeActions
             | Self::EditorPreviewProviders
@@ -466,6 +764,9 @@ impl UiSlot {
     }
 
     fn requires_action(self) -> bool {
+        if self.is_outlet() {
+            return self.wire_name().ends_with(".actions") || self.wire_name().ends_with(".menu");
+        }
         (self.is_contextual()
             && !matches!(
                 self,
@@ -533,6 +834,12 @@ impl UiAction {
             return false;
         }
 
+        if matches!(self, Self::RunWorker { .. }) {
+            return slot.is_outlet() && !slot.browser_bound();
+        }
+        if slot.is_outlet() && slot.browser_bound() {
+            return matches!(self, Self::OpenPanel { .. });
+        }
         if slot.is_contextual()
             || slot.is_decoration()
             || matches!(
@@ -554,7 +861,7 @@ impl UiAction {
                 || (slot.is_contextual() && matches!(self, Self::RunAction { .. }));
         }
         match self {
-            Self::RunAction { .. } => false,
+            Self::RunAction { .. } | Self::RunWorker {} => false,
             Self::RunCommand { .. } => slot == UiSlot::ComposerCommands,
             Self::OpenPanel { .. } | Self::OpenSettings { .. } => true,
             Self::InsertDraft { text: body } | Self::CopyText { text: body } => {
@@ -599,9 +906,25 @@ pub(super) fn valid_contribution(contribution: &Contribution) -> bool {
         return false;
     };
 
-    if component
-        .as_ref()
-        .is_some_and(|view| !view.valid_for(*slot))
+    if matches!(action, Some(UiAction::RunWorker {}))
+        && !matches!(scope, UiScope::Session | UiScope::Project)
+    {
+        return false;
+    }
+    if component.as_ref().is_some_and(|view| {
+        !view.valid_for(*slot)
+            || (view.requires_submit()
+                && (!matches!(action, Some(UiAction::RunAction { .. }))
+                    || slot.browser_bound()
+                    || *slot == UiSlot::WorkspaceWindow))
+    }) {
+        return false;
+    }
+    if matches!(action, Some(UiAction::RunAction { .. }))
+        && !slot.is_contextual()
+        && !component
+            .as_deref()
+            .is_some_and(crate::UiComponent::requires_submit)
     {
         return false;
     }
@@ -713,6 +1036,13 @@ pub(super) fn valid_contribution(contribution: &Contribution) -> bool {
             None => matches!(slot, UiSlot::ToolRenderer | UiSlot::ConversationToolResult),
         }
         || match action {
+            Some(UiAction::RunAction { .. })
+                if component
+                    .as_deref()
+                    .is_some_and(crate::UiComponent::requires_submit) =>
+            {
+                false
+            }
             Some(action) => !action.valid_in(*slot),
             None => slot.requires_action(),
         }
@@ -852,6 +1182,9 @@ pub(super) fn validate_targets(contributions: &[Contribution]) -> Result<(), Str
             continue;
         };
         if !targets.get(target).is_some_and(|(slot, target_scope)| {
+            if source.is_outlet() && source.browser_bound() {
+                return *slot == UiSlot::InspectorTabs && scope.permits_target(*target_scope);
+            }
             if source.is_project_action() || matches!(action, UiAction::RunAction { .. }) {
                 return scope == target_scope
                     && (*slot == UiSlot::InspectorTabs || UiSlot::WORKSPACE.contains(slot));
