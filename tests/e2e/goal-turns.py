@@ -1,0 +1,71 @@
+"""Run on macOS or Linux with the ui-tests binary, rpi executable and rpi-goal dynamic library, in that order."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers['Content-Length']))
+        self.server.calls += 1
+        turn = self.server.calls
+        if turn > self.server.limit:
+            self.send_error(400, 'Turn limit exceeded')
+            return
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+        for delta, finish in [({'role': 'assistant', 'content': f'step {turn}'}, None), ({}, 'stop')]:
+            chunk = {'id': f'test-{turn}', 'object': 'chat.completion.chunk', 'model': 'test',
+                     'created': int(time.time()), 'choices': [{'index': 0, 'delta': delta, 'finish_reason': finish}]}
+            self.wfile.write(f'data: {json.dumps(chunk)}\n\n'.encode())
+        self.wfile.write(b'data: [DONE]\n\n')
+
+
+def verify(test, runtime, extension, limit):
+    with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Fixture) as server:
+        root = Path(tmp).resolve()
+        agent = root / 'agent'
+        agent.mkdir()
+        # LocalWorkspace probes capabilities and enumerates resources before
+        # launching RPC. Load the supplied test extension only for that session.
+        launcher = root / 'rpi'
+        launcher.write_text('''#!/bin/sh
+if [ "$1" = --mode ] && [ "$2" = rpc ]; then
+    set -- "$@" --extension "$FIXTURE_GOAL"
+fi
+exec "$FIXTURE_RPI" "$@"
+''')
+        launcher.chmod(0o700)
+        server.limit = limit
+        server.calls = 0
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        provider = {'api': 'openai-completions', 'baseUrl': f'http://127.0.0.1:{server.server_port}/v1',
+                    'apiKey': 'fixture', 'models': [{'id': 'test', 'contextWindow': 131072, 'maxTokens': 512}]}
+        (agent / 'models.json').write_text(json.dumps({'providers': {'fixture': provider}}))
+        (agent / 'settings.json').write_text(json.dumps({
+            'defaultProvider': 'fixture', 'defaultModel': 'test', 'retry': {'enabled': False},
+        }))
+        env = dict(PATH=os.environ['PATH'], HOME=str(root), TMPDIR=str(root), RPI_WORK_HOME=str(root / 'work'),
+                   RPI_WORK_CONFIG_DIR=str(root / 'config'), RPI_CODING_AGENT_DIR=str(agent),
+                   PROJECT_FIXTURE_RPI=str(launcher), FIXTURE_RPI=str(runtime), FIXTURE_GOAL=str(extension),
+                   FIXTURE_TURNS=str(limit))
+        name = 'shell::goal::dialog::tests::live_goal_turn_limit'
+        result = subprocess.run([test, name, '--ignored', '--exact'], cwd=root, env=env, timeout=65,
+                                stdout=subprocess.PIPE, text=True)
+        print(result.stdout)
+        result.check_returncode()
+        server.shutdown()
+        assert '1 passed' in result.stdout and server.calls == limit, server.calls
+
+
+if __name__ == '__main__':
+    paths = [Path(arg).resolve(strict=True) for arg in sys.argv[1:]]
+    for limit in (1, 2):
+        verify(*paths, limit)
