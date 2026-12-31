@@ -1,10 +1,19 @@
 //! Read-only registration diagnostics. Do not mount a component or read any payload.
 use super::{Contribution, HOST_SLOT_OWNER, Key, Shell, UiAction, UiSlot};
 use serde_json::{Value, json};
+use work_host::plugins::Record;
 use work_plugin_api::{
-    canonical_plugin_id,
+    UiScope, canonical_plugin_id,
     slots::{HOST_SLOTS, SlotContribution, SlotOperation},
 };
+
+struct SlotEntry<'a> {
+    id: &'a str,
+    slot: UiSlot,
+    scope: UiScope,
+    state: &'static str,
+    granted: Option<bool>,
+}
 
 impl Shell {
     pub(in crate::shell) fn desktop_plugin_slots(
@@ -13,7 +22,7 @@ impl Shell {
     ) -> Result<Value, String> {
         let slots = UiSlot::ALL.iter().map(|slot| json!({
             "slot":slot.wire_name(), "panel":slot.is_panel(), "runAction":slot.is_contextual(),
-            "decoration":slot.is_decoration(),"liveItems":slot.supports_live_items(),
+            "decoration":slot.is_decoration(),"liveItems":slot.supports_live_items(),"component":slot.supports_component(),
         })).collect::<Vec<_>>();
         let host = HOST_SLOTS
             .iter()
@@ -28,66 +37,12 @@ impl Shell {
                 .iter()
                 .find(|r| r.manifest.id == plugin)
                 .ok_or("Unknown installed plugin")?;
-            let entries = record
-                .manifest
-                .contributions
-                .iter()
-                .filter_map(|item| {
-                    let Contribution::Ui {
-                        id,
-                        slot,
-                        scope,
-                        action,
-                        ..
-                    } = item
-                    else {
-                        return None;
-                    };
-                    let key = Key {
-                        plugin: plugin.to_owned(),
-                        contribution: id.clone(),
-                    };
-                    let state = if !record.enabled {
-                        "disabled"
-                    } else if catalog.preferences.is_hidden(plugin, id)
-                        || (*slot != UiSlot::SettingsSections && catalog.ui_hidden(plugin))
-                    {
-                        "hidden"
-                    } else if catalog.entry(&key, *slot).is_none() {
-                        "inactive"
-                    } else if self.plugin_binding(*scope).is_none() {
-                        "scopeUnavailable"
-                    } else if self.plugin_binding(*scope).is_some_and(|binding| {
-                        self.live_presentation(&key, &binding)
-                            .is_some_and(|item| !item.visible)
-                    }) {
-                        "hiddenByPanel"
-                    } else if self.plugin_ui.closed_tabs.contains(&key) {
-                        "closed"
-                    } else if matches!(action, Some(UiAction::RunAction { .. }))
-                        && !record
-                            .inspector_grants
-                            .contains(work_plugin_api::TAKE_UI_ACTION)
-                        || matches!(action, Some(UiAction::RunCommand { .. }))
-                            && !record
-                                .inspector_grants
-                                .contains(work_plugin_api::TAKE_SLASH_COMMAND)
-                    {
-                        "grantRequired"
-                    } else if let Some(
-                        UiAction::RunAction { target }
-                        | UiAction::OpenPanel { target }
-                        | UiAction::RunCommand { target },
-                    ) = action
-                        && self
-                            .resolve_panel_target(plugin.to_owned(), target.clone())
-                            .is_none()
-                    {
-                        "targetUnavailable"
-                    } else {
-                        "eligible"
-                    };
-                    Some(json!({"id":id,"slot":slot,"scope":scope,"state":state}))
+            let entries = self
+                .slot_entries(record)
+                .map(|entry| {
+                    json!({
+                        "id":entry.id,"slot":entry.slot,"scope":entry.scope,"state":entry.state
+                    })
                 })
                 .collect::<Vec<_>>();
             result["contributions"] = Value::Array(entries);
@@ -109,6 +64,190 @@ impl Shell {
             );
         }
         Ok(result)
+    }
+
+    fn slot_entries<'a>(&'a self, record: &'a Record) -> impl Iterator<Item = SlotEntry<'a>> {
+        let plugin = &record.manifest.id;
+        let catalog = &self.desktop_plugins;
+        record
+            .manifest
+            .contributions
+            .iter()
+            .filter_map(move |item| {
+                let Contribution::Ui {
+                    id,
+                    slot,
+                    scope,
+                    action,
+                    ..
+                } = item
+                else {
+                    return None;
+                };
+                let key = Key {
+                    plugin: plugin.to_owned(),
+                    contribution: id.clone(),
+                };
+                let grant = match action {
+                    Some(UiAction::RunAction { .. }) => Some(work_plugin_api::TAKE_UI_ACTION),
+                    Some(UiAction::RunCommand { .. }) => Some(work_plugin_api::TAKE_SLASH_COMMAND),
+                    _ => None,
+                };
+                let granted = grant.map(|name| record.inspector_grants.contains(name));
+                let state = if !record.enabled {
+                    "disabled"
+                } else if catalog.preferences.is_hidden(plugin, id)
+                    || (*slot != UiSlot::SettingsSections && catalog.ui_hidden(plugin))
+                {
+                    "hidden"
+                } else if catalog.entry(&key, *slot).is_none() {
+                    "inactive"
+                } else if self.plugin_binding(*scope).is_none() {
+                    "scopeUnavailable"
+                } else if self.plugin_binding(*scope).is_some_and(|binding| {
+                    self.live_presentation(&key, &binding)
+                        .is_some_and(|item| !item.visible)
+                }) {
+                    "hiddenByPanel"
+                } else if self.plugin_ui.closed_tabs.contains(&key) {
+                    "closed"
+                } else if granted == Some(false) {
+                    "grantRequired"
+                } else if let Some(
+                    UiAction::RunAction { target }
+                    | UiAction::OpenPanel { target }
+                    | UiAction::RunCommand { target },
+                ) = action
+                    && self
+                        .resolve_panel_target(plugin.to_owned(), target.clone())
+                        .is_none()
+                {
+                    "targetUnavailable"
+                } else {
+                    "eligible"
+                };
+                Some(SlotEntry {
+                    id,
+                    slot: *slot,
+                    scope: *scope,
+                    state,
+                    granted,
+                })
+            })
+    }
+
+    // Eligibility is not evidence of a mount. Only count existing roots and
+    // inspect the selected document for this registration and scope.
+    fn slot_mount(&self, key: &Key, slot: UiSlot) -> &'static str {
+        let frame = self.desktop_plugins.nested.0.borrow();
+        if frame
+            .roots
+            .iter()
+            .any(|(root, mount)| root.component == *key && frame.resolver.is_mounted(*mount))
+        {
+            return self.tr("根组件已挂载", "Root mounted");
+        }
+        if !slot.is_panel() {
+            return self.tr("按需显示", "Rendered on demand");
+        }
+        let document = self.plugin_ui.document(slot).filter(|doc| {
+            doc.surface.key == *key
+                && doc.revision == self.desktop_plugins.archives.revision
+                && self.plugin_ui.surface(slot) == Some(&doc.surface)
+                && (doc.surface.binding.follows_session()
+                    || doc.navigation == self.navigation_revision)
+                && self.plugin_surface(&doc.surface, slot).is_some()
+        });
+        let Some(document) = document else {
+            return self.tr("未挂载", "Not mounted");
+        };
+        match &document.result {
+            None => self.tr("加载中", "Loading"),
+            Some(Err(_)) => self.tr("加载失败", "Load failed"),
+            Some(Ok(Some(super::Document::Interactive(panel)))) if panel.error.is_some() => {
+                self.tr("面板出错", "Panel error")
+            }
+            Some(Ok(_)) => self.tr("面板已加载", "Panel loaded"),
+        }
+    }
+
+    fn slot_state_label(&self, state: &str) -> &'static str {
+        match state {
+            "disabled" => self.tr("已停用", "Disabled"),
+            "hidden" => self.tr("已隐藏", "Hidden"),
+            "inactive" => self.tr("未激活", "Inactive"),
+            "scopeUnavailable" => self.tr("作用域不可用", "Scope unavailable"),
+            "hiddenByPanel" => self.tr("面板已隐藏入口", "Hidden by panel"),
+            "closed" => self.tr("已关闭", "Closed"),
+            "grantRequired" => self.tr("需要授权", "Grant required"),
+            "targetUnavailable" => self.tr("目标不可用", "Target unavailable"),
+            "eligible" => self.tr("可用", "Eligible"),
+            "unknownSlot" => self.tr("未知槽位", "Unknown slot"),
+            "keyMismatch" => self.tr("槽位键不匹配", "Slot key mismatch"),
+            "ownerUnavailable" => self.tr("槽位提供方不可用", "Owner unavailable"),
+            "cycle" => self.tr("循环引用", "Cycle"),
+            "replaced" => self.tr("已被替换", "Replaced"),
+            "lowerPriority" => self.tr("优先级较低", "Lower priority"),
+            _ => self.tr("未知状态", "Unknown state"),
+        }
+    }
+
+    pub(in crate::shell) fn plugin_debug_rows(&self, record: &Record) -> Vec<String> {
+        let manifest = &record.manifest;
+        let mut rows = Vec::new();
+        for entry in self.slot_entries(record) {
+            let key = Key {
+                plugin: manifest.id.clone(),
+                contribution: entry.id.into(),
+            };
+            let registered = if self.desktop_plugins.entry(&key, entry.slot).is_some() {
+                self.tr("已注册", "Registered")
+            } else {
+                self.tr("未注册", "Not registered")
+            };
+            let grant = match entry.granted {
+                Some(true) => self.tr("动作已授权", "Action granted"),
+                Some(false) => self.tr("动作未授权", "Action not granted"),
+                None => self.tr("无动作授权要求", "No action grant required"),
+            };
+            rows.push(format!(
+                "{} / {} · {} · {} · {} · {}",
+                entry.slot.wire_name(),
+                entry.id,
+                registered,
+                self.slot_state_label(entry.state),
+                grant,
+                self.slot_mount(&key, entry.slot)
+            ));
+        }
+        for declaration in &manifest.slots.declarations {
+            let key = Key {
+                plugin: manifest.id.clone(),
+                contribution: declaration.component.clone(),
+            };
+            rows.push(format!(
+                "{} / {} · {} · {}",
+                self.tr("声明槽位", "Declared slot"),
+                declaration.id,
+                declaration.component,
+                self.slot_mount(&key, UiSlot::NestedComponents)
+            ));
+        }
+        for placement in &manifest.slots.contributions {
+            let state = if record.enabled {
+                self.placement_state(&manifest.id, placement)
+            } else {
+                "disabled"
+            };
+            rows.push(format!(
+                "{} → {} / {} · {}",
+                placement.id,
+                placement.target.owner,
+                placement.target.slot,
+                self.slot_state_label(state)
+            ));
+        }
+        rows
     }
 
     fn placement_state(&self, plugin: &str, item: &SlotContribution) -> &'static str {

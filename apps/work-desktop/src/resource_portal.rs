@@ -2157,7 +2157,14 @@ impl Shell {
         let install = &self.resource_settings.portal_install;
         let mut body = div().flex().flex_col().gap_3();
         let plugin_tasks = self.plugin_tasks(cx);
-        if plugin_tasks.is_none() && install.pending.is_empty() && install.results.is_empty() {
+        let workspace_tasks = self.workspace_plugin_tasks(cx);
+        let has_tasks = workspace_tasks.is_some();
+        body = body.children(workspace_tasks);
+        if !has_tasks
+            && plugin_tasks.is_none()
+            && install.pending.is_empty()
+            && install.results.is_empty()
+        {
             return body.child(self.text(
                 self.tr("暂无下载任务。", "No downloads yet."),
                 13.,

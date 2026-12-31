@@ -3,6 +3,8 @@
 mod download;
 #[path = "extension_review.rs"]
 mod extension_review;
+#[path = "layout.rs"]
+mod layout;
 #[path = "management.rs"]
 mod management;
 
@@ -46,6 +48,8 @@ fn matches_plugin_query(query: &str, fields: &[&str]) -> bool {
 pub(super) struct Page {
     pub(super) installed: bool,
     expanded_plugin: Option<String>,
+    layout_open: bool,
+    debugger: Option<management::Debugger>,
     portal_query: String,
     portal_page: u32,
     portal: Option<Result<catalog::PortalPage, String>>,
@@ -1203,6 +1207,11 @@ impl Shell {
                         })
                     })
                     .when(enabled && compatible, |card| {
+                        let card = card.children(self.plugin_detail_items(
+                            UiSlot::PluginDetailSections,
+                            &manifest.id,
+                            cx,
+                        ));
                         let entries = self.plugin_entry_settings(manifest, cx);
                         card.when(!entries.is_empty(), |card| {
                             card.child(
@@ -1325,7 +1334,14 @@ impl Shell {
                                     move |shell, _, _, cx| shell.export_plugin(record.clone(), cx),
                                 ))
                             })
-                            .child(self.plugin_remove_button(record, cx)),
+                            .child(self.plugin_remove_button(record, cx))
+                            .when(enabled && compatible, |row| {
+                                row.children(self.plugin_detail_items(
+                                    UiSlot::PluginDetailActions,
+                                    &manifest.id,
+                                    cx,
+                                ))
+                            }),
                     )
             }))
             .children(legacy.map(|plugin| {
@@ -2022,6 +2038,10 @@ impl Shell {
             "desktop.agent.run" => ("在项目中运行 Agent", "Run an agent in the project"),
             "desktop.insertDraft" => ("向会话输入框填入草稿", "Insert a conversation draft"),
             "desktop.notify" => ("显示桌面通知", "Show desktop notifications"),
+            work_plugin_api::OBSERVE_LIFECYCLE => (
+                "订阅本机工作台事件类型和顺序，不含正文",
+                "Observe local workspace event types and order without content",
+            ),
             "desktop.observeTools" => ("查看会话工具调用状态", "View conversation tool activity"),
             work_plugin_api::SET_UI_ITEMS => (
                 "更新本插件的显示内容和搜索候选",
@@ -2309,6 +2329,26 @@ impl Shell {
 
     fn plugin_entry_location(&self, slot: UiSlot) -> &'static str {
         let (zh, en) = match slot {
+            UiSlot::ConversationSubagentTree => ("子智能体树", "Subagent tree"),
+            UiSlot::ConversationPlanActions => ("计划操作", "Plan actions"),
+            UiSlot::ConversationGoalStatus => ("目标状态", "Goal status"),
+            UiSlot::ConversationTodoActions => ("待办操作", "To-do actions"),
+            UiSlot::ConversationArtifactActions => {
+                ("会话产物操作", "Conversation artifact actions")
+            }
+            UiSlot::ComposerAttachmentActions => ("输入区附件操作", "Composer attachment actions"),
+            UiSlot::ComposerDraftStatus => ("草稿状态", "Draft status"),
+            UiSlot::ComposerContextItems => ("输入区上下文", "Composer context items"),
+            UiSlot::ComposerQueueActions => ("消息队列操作", "Message queue actions"),
+            UiSlot::EditorDiagnostics => ("编辑器诊断", "Editor diagnostics"),
+            UiSlot::EditorCodeActions => ("编辑器代码操作", "Editor code actions"),
+            UiSlot::EditorPreviewProviders => ("编辑器预览提供方", "Editor preview providers"),
+            UiSlot::GitReviewSections => ("Git审查区域", "Git review sections"),
+            UiSlot::GitCommitActions => ("Git提交操作", "Git commit actions"),
+            UiSlot::WorkspaceTasksItems => ("工作区任务项", "Workspace task items"),
+            UiSlot::WorkspaceTasksActions => ("工作区任务操作", "Workspace task actions"),
+            UiSlot::PluginDetailSections => ("插件详情区域", "Plugin detail sections"),
+            UiSlot::PluginDetailActions => ("插件详情操作", "Plugin detail actions"),
             UiSlot::FileTreeMenu => ("文件树菜单", "File tree menu"),
             UiSlot::FileTreeActions => ("文件行操作", "File row actions"),
             UiSlot::FileTreeDecorations => ("文件标记", "File decorations"),
@@ -2515,135 +2555,6 @@ impl Shell {
             });
         }));
         cx.notify();
-    }
-
-    fn plugin_entry_settings(&self, manifest: &Manifest, cx: &Context<Self>) -> Vec<Div> {
-        let palette = self.palette;
-        manifest
-            .contributions
-            .iter()
-            .filter_map(|item| match item {
-                Contribution::Ui {
-                    id,
-                    title,
-                    slot,
-                    order,
-                    ..
-                } => {
-                    let location = self.plugin_entry_location(*slot);
-                    Some(self.plugin_contribution_controls(
-                        &manifest.id,
-                        id,
-                        title,
-                        location,
-                        *order,
-                        cx,
-                    ))
-                }
-                Contribution::SettingsPanel { title, fields, .. } => Some(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .p_3()
-                        .bg(palette.subtle)
-                        .rounded(px(6.0))
-                        .child(self.text(title.clone(), 14., palette.text))
-                        .children(fields.iter().map(|field| {
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(self.text(field.label.clone(), 12., palette.muted))
-                                .child(self.text(field.text.clone(), 13., palette.text))
-                        })),
-                ),
-                Contribution::PromptTemplate { .. } => None,
-            })
-            .collect()
-    }
-
-    fn plugin_contribution_controls(
-        &self,
-        plugin: &str,
-        contribution: &str,
-        title: &str,
-        location: &str,
-        default_order: i32,
-        cx: &Context<Self>,
-    ) -> Div {
-        let prefs = &self.desktop_plugins.preferences;
-        let hidden = prefs.is_hidden(plugin, contribution);
-        let order = prefs.order(plugin, contribution).unwrap_or(default_order);
-        let visibility_id =
-            gpui::SharedString::from(format!("plugin-visibility/{plugin}/{contribution}"));
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .child(self.text(title.to_owned(), 13.0, self.palette.text))
-                    .child(self.text(location.to_owned(), 12.0, self.palette.muted)),
-            )
-            .child(
-                self.catalog_text_action(
-                    visibility_id,
-                    if hidden {
-                        self.tr("显示入口", "Show entry")
-                    } else {
-                        self.tr("隐藏入口", "Hide entry")
-                    },
-                    true,
-                )
-                .on_click(cx.listener({
-                    let (plugin, contribution) = (plugin.to_owned(), contribution.to_owned());
-                    move |shell, _, _, cx| {
-                        let (plugin, contribution) = (plugin.clone(), contribution.clone());
-                        shell.save_plugin_preference(
-                            move || Preferences::set_hidden(&plugin, &contribution, !hidden),
-                            cx,
-                        );
-                    }
-                })),
-            )
-            .children([-1_i32, 1_i32].into_iter().map(|delta| {
-                let (plugin, contribution) = (plugin.to_owned(), contribution.to_owned());
-                let id = gpui::SharedString::from(format!(
-                    "plugin-order/{plugin}/{contribution}/{delta}"
-                ));
-                let title = if delta < 0 {
-                    self.tr("提前一档", "Move earlier")
-                } else {
-                    self.tr("延后一档", "Move later")
-                };
-                let help = format!(
-                    "{} {order} · {}",
-                    self.tr("当前顺序值", "Current order"),
-                    self.tr(
-                        "同一位置的入口按数值从小到大排列",
-                        "Entries in the same location are ordered from lowest to highest"
-                    ),
-                );
-                self.navigation_tooltip(self.catalog_text_action(id, title, true), help)
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        let (plugin, contribution) = (plugin.clone(), contribution.clone());
-                        shell.save_plugin_preference(
-                            move || {
-                                Preferences::set_order(
-                                    &plugin,
-                                    &contribution,
-                                    Some(order.saturating_add(delta)),
-                                )
-                            },
-                            cx,
-                        );
-                    }))
-            }))
     }
 
     fn plugin_button(

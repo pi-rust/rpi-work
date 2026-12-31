@@ -24,9 +24,11 @@ use rpi_extcore::prompt::{self, PromptBlock, PromptContent};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use work_client::session_attachments::{self, ATTACHMENTS, MAX_PROJECT_FILE};
+use work_plugin_api::UiSlot;
 
 use super::{
     DraftKey, Shell,
+    desktop_plugins::ActionTarget,
     file_format::FileFormat,
     message_attachments::{self, ImageSwatch},
 };
@@ -96,6 +98,19 @@ impl Attachment {
             block: Arc::new(block),
             project_file: None,
             origin: None,
+        }
+    }
+
+    // Drafts allocate attachment IDs independently. Never use a path or the
+    // attachment payload as the key, even for restored or recalled messages.
+    pub(super) fn plugin_id(&self, key: DraftKey) -> Option<String> {
+        if attachment_name(Path::new(&self.name))? != self.name {
+            return None;
+        }
+        match key {
+            DraftKey::Session(index) => Some(format!("session:{index}:{}", self.id)),
+            DraftKey::NewConversation(Some(index)) => Some(format!("project:{index}:{}", self.id)),
+            DraftKey::NewConversation(None) => None,
         }
     }
 
@@ -938,6 +953,19 @@ impl Shell {
         }
     }
 
+    pub(in crate::shell) fn plugin_draft_attachment_current(
+        &self,
+        id: &str,
+        index: usize,
+        name: &str,
+    ) -> bool {
+        let key = self.draft_key();
+        self.drafts
+            .get(&key)
+            .and_then(|draft| draft.attachments.get(index))
+            .is_some_and(|item| item.name == name && item.plugin_id(key).as_deref() == Some(id))
+    }
+
     pub(super) fn attachment_chips(
         &self,
         items: &[Attachment],
@@ -954,7 +982,7 @@ impl Shell {
                     .overflow_y_scroll()
                     .pb_2()
             })
-            .children(items.iter().map(|item| {
+            .children(items.iter().enumerate().map(|(index, item)| {
                 let id = item.id;
                 let key = self.draft_key();
                 let format = FileFormat::detect(&item.name, "");
@@ -1002,12 +1030,30 @@ impl Shell {
                     label
                 };
                 div()
+                    .id(("draft-attachment", id))
                     .flex()
                     .items_center()
+                    .min_w_0()
                     .max_w_full()
                     .rounded(px(5.0))
                     .bg(palette.subtle)
                     .child(label)
+                    .when(
+                        self.has_plugin_slot(UiSlot::ComposerAttachmentActions),
+                        |chip| {
+                            chip.children(item.plugin_id(key).and_then(|id| {
+                                self.plugin_context_group(
+                                    UiSlot::ComposerAttachmentActions,
+                                    ActionTarget::DraftAttachment {
+                                        id,
+                                        index,
+                                        name: item.name.clone(),
+                                    },
+                                    cx,
+                                )
+                            }))
+                        },
+                    )
                     .child(
                         self.navigation_tooltip(
                             self.navigation_control(
@@ -1041,6 +1087,28 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_attachment_keys_are_draft_local_and_reject_paths() {
+        let mut item = Attachment::inline(
+            "文档.txt".into(),
+            PromptBlock::Text {
+                text: "private".into(),
+            },
+        );
+        let session = DraftKey::Session(1);
+        let id = item.plugin_id(session).unwrap();
+        assert_ne!(item.plugin_id(DraftKey::Session(2)).unwrap(), id);
+        assert_ne!(
+            item.plugin_id(DraftKey::NewConversation(Some(1))).unwrap(),
+            id
+        );
+        assert!(item.plugin_id(DraftKey::NewConversation(None)).is_none());
+        for name in ["private/a.txt", r"private\a.txt", "../a.txt", "a\nb", ""] {
+            item.name = name.into();
+            assert!(item.plugin_id(session).is_none());
+        }
+    }
 
     #[test]
     fn recycled_attachment_ids_do_not_share_a_control_across_sessions_or_project_drafts() {

@@ -15,6 +15,7 @@ use work_viewmodel::session_controls::{SessionControls, UNSETTLED_REASON};
 pub(super) const FOOTER_ITEM_HEIGHT: f32 = 24.0;
 const METRIC_TEXT_SIZE: f32 = 12.;
 const METRIC_GAP: f32 = 12.;
+const COMPOSER_PLUGIN_WIDTH: f32 = 240.;
 
 struct Toolbar {
     welcome: bool,
@@ -133,6 +134,68 @@ impl State {
 }
 
 impl Shell {
+    fn composer_plugin_strip(
+        &self,
+        id: &'static str,
+        label: String,
+        items: Vec<gpui::AnyElement>,
+    ) -> gpui::Stateful<Div> {
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .flex()
+            .items_center()
+            .min_w_0()
+            .max_w(px(COMPOSER_PLUGIN_WIDTH))
+            .gap_1()
+            .overflow_x_scroll()
+            .child(
+                self.text(label, METRIC_TEXT_SIZE, self.palette.muted)
+                    .flex_none()
+                    .whitespace_nowrap(),
+            )
+            .child(
+                div()
+                    .debug_selector(move || format!("{id}-entries"))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .children(items),
+            )
+    }
+
+    fn composer_draft_status(&self, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
+        let draft = self.drafts.get(&self.draft_key())?;
+        if !draft.input.is_committed() || !draft.has_content() {
+            return None;
+        }
+        let items = self.plugin_items(UiSlot::ComposerDraftStatus, Default::default(), cx);
+        if items.is_empty() {
+            return None;
+        }
+        // Only the host renders counts. Neither text nor attachments enter the plugin input.
+        let chars = draft.input.text.chars().count();
+        let files = draft.attachments.len();
+        let label = format!(
+            "{} {chars} · {} {files}",
+            self.tr("字符", "Chars"),
+            self.tr("附件", "Files")
+        );
+        Some(self.composer_plugin_strip("plugin-draft-status", label, items))
+    }
+
+    fn composer_context_items(&self, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
+        let items = self.plugin_items(UiSlot::ComposerContextItems, Default::default(), cx);
+        (!items.is_empty()).then(|| {
+            self.composer_plugin_strip(
+                "plugin-composer-context-items",
+                self.tr("选择上下文", "Choose context").to_owned(),
+                items,
+            )
+        })
+    }
+
     fn composer_footer(&self, width: f32, status: Option<(&str, &str)>, cx: &Context<Self>) -> Div {
         let palette = self.palette;
         div()
@@ -149,6 +212,7 @@ impl Shell {
             }))
             .px(px(4.0))
             .map(|row| self.footer_usage(row, cx))
+            .children(self.composer_draft_status(cx))
             .children(self.plugin_group(
                 "plugin-conversation-status",
                 UiSlot::ConversationStatus,
@@ -745,6 +809,7 @@ impl Shell {
             })
             .when(input_visible, |composer| {
                 composer
+                    .children(self.composer_context_items(cx))
                     .child(self.input_element(cx))
                     .children(draft.and_then(|draft| self.draft_text_attachment_prompt(draft, cx)))
             })

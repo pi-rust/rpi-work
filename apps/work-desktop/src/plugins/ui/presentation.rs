@@ -26,6 +26,7 @@ pub(super) struct Item {
     #[serde(default = "visible")]
     pub(super) visible: bool,
     pub(super) icon: Option<UiIcon>,
+    pub(super) component: Option<work_plugin_api::UiComponent>,
     #[serde(default)]
     pub(super) results: Vec<Hit>,
 }
@@ -91,7 +92,10 @@ impl Items {
             let slot = declared(&item.id)
                 .filter(|slot| slot.supports_live_items())
                 .ok_or("Unknown UI item in this scope")?;
-            if !ids.insert(&item.id)
+            if item.component.as_ref().is_some_and(|component| {
+                !component.valid_for(slot)
+                    || matches!(component, work_plugin_api::UiComponent::Buttons { .. })
+            }) || !ids.insert(&item.id)
                 || item.label.as_ref().is_some_and(|v| !text(v, LABEL_BYTES))
                 || (!item.results.is_empty() && slot != UiSlot::SearchProviders)
                 || (item.icon.is_some()

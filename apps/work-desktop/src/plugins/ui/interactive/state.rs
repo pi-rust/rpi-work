@@ -219,14 +219,24 @@ pub(super) fn watch(
                     if !shell.plugin_panel_window_active(window) { cx.notify(); }
                     return None;
                 }
+                let generation=super::lifecycle::pending(shell,&token);
                 let fields = subscriptions(shell, &token)?.iter().map(|(field, sub)| (*field, sub.last.clone()))
                     .collect::<Vec<_>>();
-                Some(fields.into_iter().filter_map(|(field, last)| {
+                Some((generation,fields.into_iter().filter_map(|(field, last)| {
                     let value = field.value(shell, &token);
                     (last != value).then_some((field, value))
-                }).collect::<Vec<_>>())
+                }).collect::<Vec<_>>()))
             })).ok().and_then(Result::ok).flatten();
-            let Some(observed) = observed else { break };
+            let Some((generation,observed)) = observed else { break };
+            if let Some(generation)=generation {
+                let owner=owner.clone();let digest=digest.clone();
+                let grant=background.spawn(async move {
+                    work_host::plugins::Store::admit_inspector_call(revision,&owner,&digest,work_plugin_api::OBSERVE_LIFECYCLE)
+                }).await;
+                let _=cx.update(|window,cx| shell.update(cx,|shell,_| {
+                    if shell.live_inspector(&token,window){super::lifecycle::deliver(shell,&token,&generation,grant.is_ok());}
+                }));
+            }
             for (field, value) in observed {
                 let owner = owner.clone();
                 let digest = digest.clone();

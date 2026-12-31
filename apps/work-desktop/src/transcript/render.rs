@@ -1,5 +1,9 @@
 //! Render one message and its actions from the same page used for measurement.
 
+#[cfg(all(test, feature = "ui-tests"))]
+#[path = "agent_slots.rs"]
+mod agent_slots;
+
 use super::{Messages, Page, TurnActions};
 use crate::icons::icon;
 use crate::shell::{
@@ -150,6 +154,22 @@ impl Shell {
             .children(message_slot(UiSlot::ConversationMessageHeader))
             .children(message_slot(UiSlot::ConversationMessageDecorations))
             .child(self.fade_activity(content, fade && !progress_message))
+            .when(
+                matches!(row, Row::Assistant { attachments, .. } if !attachments.is_empty()),
+                |outer| {
+                    outer.when_some(
+                        message_slot(UiSlot::ConversationArtifactActions),
+                        |outer, group| {
+                            outer.child(
+                                div()
+                                    .min_w_0()
+                                    .debug_selector(|| "plugin-message-artifacts".into())
+                                    .child(group),
+                            )
+                        },
+                    )
+                },
+            )
             .children(message_slot(UiSlot::ConversationMessageFooter))
             .map(|outer| self.message_actions_and_plugins(outer, messages, index, row, cx))
     }
@@ -246,6 +266,29 @@ impl Shell {
                 ..
             } => self
                 .transcript_notice(key, source, *phase, view, keyboard, cx)
+                // Use the extension namespace, never the displayed title or notice text.
+                .when(
+                    key.starts_with("goal/")
+                        && self.has_plugin_slot(UiSlot::ConversationGoalStatus),
+                    |notice| {
+                        let status = self.plugin_component_group(
+                            UiSlot::ConversationGoalStatus,
+                            ActionTarget::Message {
+                                row: key.clone(),
+                                role: "goal",
+                            },
+                            cx,
+                        );
+                        notice.when_some(status, |notice, group| {
+                            notice.child(
+                                div()
+                                    .min_w_0()
+                                    .debug_selector(|| "plugin-goal-status".into())
+                                    .child(group),
+                            )
+                        })
+                    },
+                )
                 .into_any_element(),
             Row::Assistant {
                 key,
@@ -428,20 +471,37 @@ impl Shell {
         });
         // Like the changes panel, the turn summary survives folded tool details.
         let outer = outer.when_some(summaries.turns.get(&index), |outer, turn| {
-            let slot = UiSlot::ConversationTurnSummary;
-            if !self.has_plugin_slot(slot) {
-                return outer;
-            }
-            let summary = self.plugin_context_group(
-                slot,
-                ActionTarget::Turn {
-                    row: row.key().to_owned(),
-                    calls: turn.calls,
-                    failed: turn.failed,
-                    files: turn.files,
-                },
-                cx,
-            );
+            let turn_group = |slot| {
+                if !self.has_plugin_slot(slot) {
+                    return None;
+                }
+                self.plugin_context_group(
+                    slot,
+                    ActionTarget::Turn {
+                        row: row.key().to_owned(),
+                        calls: turn.calls,
+                        failed: turn.failed,
+                        files: turn.files,
+                    },
+                    cx,
+                )
+            };
+            let outer = outer.when(turn.files > 0, |outer| {
+                outer.when_some(
+                    turn_group(UiSlot::ConversationArtifactActions),
+                    |outer, actions| {
+                        // An assistant attachment and file changes can share the final row.
+                        outer.child(
+                            div()
+                                .id("turn-artifact-actions")
+                                .debug_selector(|| "plugin-turn-artifacts".into())
+                                .min_w_0()
+                                .child(actions),
+                        )
+                    },
+                )
+            });
+            let summary = turn_group(UiSlot::ConversationTurnSummary);
             outer.when_some(summary, |outer, summary| {
                 outer.child(
                     div()

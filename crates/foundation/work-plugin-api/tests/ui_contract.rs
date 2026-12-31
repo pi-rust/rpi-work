@@ -780,7 +780,7 @@ fn executable_slash_commands_require_scoped_local_targets_and_unique_names() {
 #[test]
 fn slot_catalog_matches_serde_and_keeps_legacy_aliases() {
     let mut names = std::collections::BTreeSet::new();
-    assert_eq!(UiSlot::ALL.len(), 72);
+    assert_eq!(UiSlot::ALL.len(), 90);
     for &slot in UiSlot::ALL {
         let name = slot.wire_name();
         assert!(names.insert(name));
@@ -789,7 +789,7 @@ fn slot_catalog_matches_serde_and_keeps_legacy_aliases() {
     }
     let legacy: UiSlot = serde_json::from_value(json!("browser.toolbar.actions")).unwrap();
     assert_eq!(legacy.wire_name(), "browser.toolbar");
-    assert_eq!(UiSlot::ALL.iter().filter(|s| s.is_contextual()).count(), 25);
+    assert_eq!(UiSlot::ALL.iter().filter(|s| s.is_contextual()).count(), 37);
     assert_eq!(UiSlot::ALL.iter().filter(|s| s.is_decoration()).count(), 3);
 }
 
@@ -999,4 +999,56 @@ fn a_project_worker_can_request_display_updates_but_not_panel_access() {
     ] {
         assert!(host_permission(action).is_none());
     }
+}
+
+#[test]
+fn native_components_are_bounded_and_can_only_open_declared_same_scope_panels() {
+    let valid = |component: Value, scope: &str| {
+        manifest(
+            2,
+            vec![
+                ui(
+                    "card",
+                    "workspace.tasks.items",
+                    json!({"scope":"project","component":component}),
+                ),
+                ui(
+                    "preview",
+                    "workspace.floating.panel",
+                    json!({"scope":scope}),
+                ),
+            ],
+        )
+        .validate(HOST)
+        .is_ok()
+    };
+    for item in [
+        json!({"kind":"progress","percent":100}),
+        json!({"kind":"badge","label":"Ready"}),
+        json!({"kind":"tree","items":[{"depth":0,"label":"Root"},{"depth":1,"label":"Child"}]}),
+        json!({"kind":"table","columns":["A"],"rows":[["1"]]}),
+        json!({"kind":"disclosure","summary":"Show","body":"Line 1\nLine 2"}),
+        json!({"kind":"list","items":["Item"]}),
+    ] {
+        assert!(valid(item, "project"));
+    }
+    let group = json!({"kind":"buttons","items":[{"target":"preview","label":"Open"}]});
+    assert!(valid(group.clone(), "project"));
+    assert!(!valid(group, "device"));
+    for item in [
+        json!({"kind":"progress","percent":101}),
+        json!({"kind":"tree","items":[{"depth":0,"label":"Root"},{"depth":2,"label":"Skip"}]}),
+        json!({"kind":"table","columns":["A"],"rows":[["1","2"]]}),
+        json!({"kind":"badge","label":"Too\nlong"}),
+        json!({"kind":"list","items":vec!["item";25]}),
+        json!({"kind":"buttons","items":[{"target":"missing","label":"Open"}]}),
+    ] {
+        assert!(!valid(item, "project"));
+    }
+    let invalid = ui(
+        "hint",
+        "composer.draft.status",
+        json!({"scope":"session","component":{"kind":"progress","percent":1}}),
+    );
+    assert!(manifest(2, vec![invalid]).validate(HOST).is_err());
 }

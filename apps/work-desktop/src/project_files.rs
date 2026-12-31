@@ -37,6 +37,8 @@ mod file_tree;
 pub(super) use file_tree::FileControl;
 #[path = "project_lookup.rs"]
 mod lookup;
+#[path = "project_plugin_slots.rs"]
+mod plugin_slots;
 #[path = "project_review_cache.rs"]
 mod review_cache;
 #[path = "source_editor.rs"]
@@ -1703,7 +1705,9 @@ impl Shell {
             .flex_1()
             .min_h(px(0.0))
             .child(div().px_2().flex_none().child(summary).child(header))
+            .children(self.project_plugin_slot(UiSlot::GitReviewSections, cx))
             .child(self.cached_review_scroll(cx))
+            .children(self.project_plugin_slot(UiSlot::GitCommitActions, cx))
             .children(commit)
             .into_any_element()
     }
@@ -2321,10 +2325,12 @@ impl Shell {
             .min_h_0()
             .min_w_0()
             .child(self.source_header(path, text, rendered, cx))
+            .children(self.editor_plugin_actions(cx))
             .when_some(self.files.open_error.as_deref(), |panel, error| {
                 panel.child(self.project_note(error, true))
             })
             .child(body)
+            .children(self.project_plugin_slot(UiSlot::EditorDiagnostics, cx))
             .into_any_element()
     }
 

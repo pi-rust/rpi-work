@@ -4,11 +4,12 @@
 mod detail;
 
 use super::{
-    Shell, desktop_plugins::Input as PluginInput, tool_activity::tool_glyph, tool_files,
-    tool_progress, tool_result, tool_timing,
+    Shell,
+    desktop_plugins::Input as PluginInput,
+    tool_activity::{tool_action_target, tool_glyph},
+    tool_files, tool_progress, tool_result, tool_timing,
 };
 use crate::icons::icon;
-use crate::shell::desktop_plugins::ActionTarget;
 use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*, px, relative};
 use serde_json::Value;
 use work_plugin_api::UiSlot;
@@ -172,11 +173,7 @@ impl Shell {
                     // Keep shortcuts outside the disclosure button, even on narrow cards.
                     let actions = self.plugin_context_group(
                         UiSlot::ConversationToolActions,
-                        ActionTarget::Tool {
-                            call_id: block.id.clone(),
-                            name: name.clone(),
-                            status: (*status).to_owned(),
-                        },
+                        tool_action_target(block),
                         cx,
                     );
                     card.when_some(actions, |card, actions| {
@@ -191,6 +188,7 @@ impl Shell {
                     })
                 },
             )
+            .children(self.agent_card_group(block, cx))
             .children(detail.map(|panel| {
                 self.fade_activity(
                     panel.debug_selector(|| format!("tool-detail-{key}")),

@@ -9,6 +9,8 @@ mod panels;
 pub use limits::Limits;
 pub mod slots;
 mod ui;
+mod ui_component;
+pub use ui_component::{UiButton, UiComponent, UiNode};
 
 pub use archive::{
     Archive, ExtensionChange, ExtensionChanges, MAX_ARCHIVE_BYTES, extension_identity,
@@ -23,8 +25,8 @@ pub use ui::{
 };
 pub use work_component_api::SET_UI_CONTROLS;
 pub use work_component_api::{
-    BROWSER_OPERATIONS, PROJECT_OPERATIONS, ProjectCapability, ProjectQuery, READ_UI_ATTACHMENT,
-    SESSION_OPERATIONS, SET_UI_ITEMS, TAKE_SLASH_COMMAND, TAKE_UI_ACTION,
+    BROWSER_OPERATIONS, OBSERVE_LIFECYCLE, PROJECT_OPERATIONS, ProjectCapability, ProjectQuery,
+    READ_UI_ATTACHMENT, SESSION_OPERATIONS, SET_UI_ITEMS, TAKE_SLASH_COMMAND, TAKE_UI_ACTION,
 };
 pub use work_node_api::api::NativeKind;
 
@@ -160,6 +162,9 @@ pub enum Contribution {
         /// Optional local display filter. Does not authorize any operation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         show_if: Option<UiVisibility>,
+        /// Native, bounded presentation with no arbitrary executable content.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        component: Option<Box<UiComponent>>,
         #[serde(default)]
         fields: Vec<UiField>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

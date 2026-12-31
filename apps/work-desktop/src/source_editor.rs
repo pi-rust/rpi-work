@@ -472,6 +472,8 @@ impl Shell {
             cx.notify();
             return;
         }
+        let navigation = self.navigation_revision;
+        let owner = node.clone();
         let value = document.value.clone();
         let sha256 = digest(&content);
         let work = node.save_project_file(
@@ -500,6 +502,20 @@ impl Shell {
                         Ok(()) => {
                             document.saved = value;
                             document.sha256 = sha256;
+                            if shell.navigation_revision == navigation
+                                && shell
+                                    .node
+                                    .as_ref()
+                                    .is_some_and(|n| n.same_connection(&owner))
+                                && shell
+                                    .project
+                                    .and_then(|i| shell.snapshot.projects.get(i))
+                                    .is_some_and(|p| p.id == id.project && !p.removed)
+                            {
+                                shell.record_plugin_event(
+                                    crate::shell::desktop_plugins::Lifecycle::FileSaved,
+                                );
+                            }
                         }
                         Err(error) => document.error = Some(error),
                     }

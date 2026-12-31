@@ -6,6 +6,7 @@ mod agent_flow;
 pub(super) mod background;
 mod completions;
 mod controls;
+pub(super) mod lifecycle;
 mod project;
 mod sessions;
 mod state;
@@ -81,6 +82,7 @@ struct Mount {
     rpidive_watch: Option<Task<()>>,
     history_watch: BTreeMap<std::path::PathBuf, Task<()>>,
     subscriptions: BTreeMap<StateField, Subscription>,
+    lifecycle: Option<lifecycle::Stream>,
     completions: completions::Registration,
     controls: Option<controls::Registration>,
     last_notice: Option<std::time::Instant>,
@@ -609,6 +611,7 @@ impl Shell {
             rpidive_watch: None,
             history_watch: BTreeMap::new(),
             subscriptions: BTreeMap::new(),
+            lifecycle: None,
             completions: Default::default(),
             controls: None,
             last_notice: None,
@@ -886,6 +889,22 @@ async fn invoke(
                     ));
                 }
                 match action.capability.as_str() {
+                    work_plugin_api::OBSERVE_LIFECYCLE => {
+                        let subscribe = serde_json::from_value::<state::Observe>(arguments)
+                            .map_err(|_| "Expected a subscribe boolean")?
+                            .subscribe;
+                        let stream = subscribe
+                            .then(|| lifecycle::Stream::new(shell))
+                            .transpose()?;
+                        let mount = shell
+                            .plugin_ui
+                            .document_for_mut(token)
+                            .and_then(InspectorDocument::interactive)
+                            .and_then(|p| p.mount.as_mut())
+                            .ok_or("Panel closed")?;
+                        mount.lifecycle = stream;
+                        Ok(Dispatch::Immediate(json!({"subscribed":subscribe})))
+                    }
                     work_plugin_api::READ_UI_ATTACHMENT => {
                         let read = serde_json::from_value(arguments)
                             .map_err(|_| "Invalid attachment request")?;

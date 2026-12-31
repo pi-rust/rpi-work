@@ -745,3 +745,48 @@ fn panel_control_example_only_requests_its_button_grant() {
     assert_eq!(publish.capability, work_plugin_api::SET_UI_CONTROLS);
     assert!(panel.html("counter").unwrap().contains("registerUiButtons"));
 }
+
+#[test]
+fn workbench_example_exercises_eighteen_slots_and_minimal_event_grants() {
+    let mut tar = tar::Builder::new(Vec::new());
+    macro_rules! file {
+        ($path:literal) => {
+            add(
+                &mut tar,
+                $path,
+                include_bytes!(concat!(
+                    "../../../../examples/work-plugin-workbench/",
+                    $path
+                )),
+            )
+        };
+    }
+    file!("plugin.json");
+    file!("panels/component.json");
+    file!("panels/project.html");
+    file!("panels/session.html");
+    let bytes = tar.into_inner().unwrap();
+    assert!(Archive::parse(&bytes, "0.1.93").is_err());
+    let archive = Archive::parse(&bytes, "0.1.94").unwrap();
+    let slots = archive
+        .manifest()
+        .contributions
+        .iter()
+        .filter_map(|c| match c {
+            Contribution::Ui { slot, .. } if !slot.is_panel() => Some(slot),
+            _ => None,
+        })
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(slots.len(), 18);
+    let bundle = archive.inspector_bundle().unwrap();
+    assert_eq!(bundle.actions().len(), 2);
+    assert!(bundle.actions()["events"].local_only);
+    assert_eq!(
+        bundle.actions()["events"].capability,
+        work_plugin_api::OBSERVE_LIFECYCLE
+    );
+    assert_eq!(
+        bundle.actions()["take"].capability,
+        work_plugin_api::TAKE_UI_ACTION
+    );
+}

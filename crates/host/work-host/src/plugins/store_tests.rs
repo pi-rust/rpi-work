@@ -793,3 +793,20 @@ fn presentation_updates_need_an_independent_revocable_grant() {
         &[work_plugin_api::SET_UI_ITEMS],
     );
 }
+
+#[test]
+fn workbench_lifecycle_subscription_has_no_implicit_content_access() {
+    check_panel_grant(
+        work_plugin_api::OBSERVE_LIFECYCLE,
+        &[
+            "desktop.observeTools",
+            "desktop.observeChat",
+            "desktop.observeSession",
+            work_plugin_api::SET_UI_ITEMS,
+        ],
+    );
+    check_panel_grant(
+        "desktop.observeSession",
+        &[work_plugin_api::OBSERVE_LIFECYCLE],
+    );
+}

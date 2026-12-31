@@ -9,7 +9,7 @@ export async function usePanel(client: PanelClient) {
     job:'desktop.jobs.create', resumeJob:'desktop.jobs.resume', state:'desktop.state.get', setState:'desktop.state.set',
     make:'desktop.workspaces.create', bindTree:'desktop.workspaces.session', applyTree:'desktop.workspaces.apply',
     directory:'desktop.sessions.list', attach:'desktop.sessions.attach', acquire:'desktop.sessions.acquire',
-    takeAction:'desktop.takeUiAction', publish:'desktop.setUiItems',
+    events:'desktop.observeLifecycle', takeAction:'desktop.takeUiAction', publish:'desktop.setUiItems',
     runtime:'desktop.runtime.status', message:'desktop.runtime.message',
     tools:'desktop.tools.list', read:'desktop.tools.call', receipt:'desktop.tools.status',
     steer:'desktop.sessions.steer', inspect:'desktop.capabilities.get', browser:'desktop.browser.read'
@@ -17,6 +17,10 @@ export async function usePanel(client: PanelClient) {
   await panel.call('publish',{items:[{id:'hint',label:'Ready',visible:true}, {id:'search',results:[{id:'one',title:'First'}]}]});
   // @ts-expect-error Published results cannot replace the manifest action.
   await panel.call('publish',{items:[{id:'search',action:'send'}]});
+  await panel.call('events',{subscribe:true});
+  await panel.call('publish',{items:[{id:'job',component:{kind:'progress',percent:50}}]});
+  // @ts-expect-error Buttons must be declared and checked during installation.
+  await panel.call('publish',{items:[{id:'job',component:{kind:'buttons',items:[]}}]});
   const invocation = await panel.call('takeAction',{});
   if (invocation) {
     const fields:string[] = [invocation.action,invocation.slot,invocation.context.kind];

@@ -20,6 +20,7 @@ use work_core::api::{
     realtime::{OperationOutcome, OperationRef, OperationStatus},
 };
 use work_core::{ConnectionState, RunPhase, SettlementOutcome};
+use work_plugin_api::UiSlot;
 use work_viewmodel::conversation::{markdown, skill_prompt};
 use work_viewmodel::session_controls::{
     ComposerDraft, DraftAction, PendingRequests, SessionControls,
@@ -31,6 +32,7 @@ use work_viewmodel::session_receipts::{
 use super::{
     DraftKey, Row, Shell,
     attachments::{Attachment, project_attachment},
+    desktop_plugins::ActionTarget,
     message_attachments::{self, ImageSwatch},
     session_action,
 };
@@ -420,6 +422,16 @@ enum DeferredStage {
 enum QueueEntry {
     Node(String),
     Deferred(u64),
+}
+
+// The node can assign the same ID as a local deferred message. These keys
+// are only for the host's click and claim checks, never for plugin payloads.
+fn deferred_plugin_id(index: usize, id: u64) -> String {
+    format!("{index}:local:{id}")
+}
+
+fn node_plugin_id(index: usize, id: &str) -> String {
+    format!("{index}:node:{id}")
 }
 
 fn queue_preview_line(text: &str) -> Option<&str> {
@@ -970,6 +982,20 @@ impl Panel {
                     .push(ImmediateMessage::new(&item.entry_id, text, Vec::new()));
             }
         }
+    }
+
+    fn plugin_item_current(&self, index: usize, id: &str, queue_read: bool) -> bool {
+        self.deferred.get(&index).is_some_and(|items| {
+            items.iter().any(|entry| {
+                entry.stage != DeferredStage::Sending
+                    && !self.sending_now(index, entry.id)
+                    && deferred_plugin_id(index, entry.id) == id
+            })
+        }) || (queue_read
+            && !self.read_failed
+            && self.follow_ups().any(|item| {
+                !item.entry_id.trim().is_empty() && node_plugin_id(index, &item.entry_id) == id
+            }))
     }
 
     fn follow_ups(&self) -> impl Iterator<Item = &QueueItem> {
@@ -2075,6 +2101,31 @@ impl Shell {
         )
     }
 
+    pub(in crate::shell) fn plugin_queue_item_current(&self, id: &str) -> bool {
+        self.session.is_some_and(|index| {
+            self.queue
+                .plugin_item_current(index, id, self.session_controls().queue_read)
+        })
+    }
+
+    fn queue_plugin_actions(&self, id: String, cx: &Context<Self>) -> Option<Div> {
+        // Leave space for the built-in send, edit and remove controls. The
+        // context group scrolls horizontally within the remaining width.
+        const MAX_ROW_SHARE: f32 = 0.25;
+        let group = self.plugin_context_group(
+            UiSlot::ComposerQueueActions,
+            ActionTarget::QueueItem { id },
+            cx,
+        )?;
+        Some(
+            div()
+                .flex()
+                .min_w_0()
+                .max_w(relative(MAX_ROW_SHARE))
+                .child(group),
+        )
+    }
+
     fn deferred_queue_row(
         &self,
         index: usize,
@@ -2154,6 +2205,10 @@ impl Shell {
                     palette.muted,
                 )
                 .flex_none(),
+            )
+            .when(
+                available && self.has_plugin_slot(UiSlot::ComposerQueueActions),
+                |row| row.children(self.queue_plugin_actions(deferred_plugin_id(index, id), cx)),
             )
             .child(
                 div()
@@ -2456,6 +2511,11 @@ impl Shell {
                                                 .truncate(),
                                         )
                                         .child(self.text(self.tr("节点已排队", "Node · Queued"), 11., palette.muted).flex_none())
+                                        .when(controls.queue_read && !self.queue.read_failed
+                                            && !item.entry_id.trim().is_empty()
+                                            && self.has_plugin_slot(UiSlot::ComposerQueueActions), |row| {
+                                            row.children(self.queue_plugin_actions(node_plugin_id(index, &item.entry_id), cx))
+                                        })
                                         .child(
                                             div()
                                                 .flex()
@@ -2506,6 +2566,10 @@ impl Shell {
             })
     }
 }
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[path = "composer/plugin_tests.rs"]
+mod plugin_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2740,6 +2804,45 @@ mod tests {
         panel.replace_snapshot(empty, &[], false);
         assert!(!panel.shows_panel(0));
         assert!(!panel.should_poll(&controls));
+    }
+
+    #[test]
+    fn plugin_queue_keys_require_the_same_visible_entry_and_current_read_access() {
+        let mut panel = Panel::default();
+        panel.push_deferred(
+            0,
+            plain_message("local"),
+            "Local".into(),
+            false,
+            DeferredStage::Waiting,
+        );
+        let id = panel.deferred[&0][0].id;
+        let local = deferred_plugin_id(0, id);
+        let node = node_plugin_id(0, &id.to_string());
+        assert_ne!(local, node);
+        assert!(panel.plugin_item_current(0, &local, false));
+        assert!(!panel.plugin_item_current(1, &local, true));
+        panel.deferred.get_mut(&0).unwrap()[0].stage = DeferredStage::Sending;
+        assert!(!panel.plugin_item_current(0, &local, true));
+        panel.take_deferred(0, 0).unwrap();
+        panel.replace_snapshot(
+            serde_json::from_value(json!({"items":[
+            {"entryId":id.to_string(),"queue":"followUp","text":"node"},
+            {"entryId":"steer","queue":"steer","text":"already visible"}
+        ],"count":2}))
+            .unwrap(),
+            &[],
+            false,
+        );
+        assert!(panel.plugin_item_current(0, &node, true));
+        assert!(!panel.plugin_item_current(0, &node, false));
+        assert!(!panel.plugin_item_current(1, &node, true));
+        assert!(!panel.plugin_item_current(0, &local, true));
+        assert!(!panel.plugin_item_current(0, &node_plugin_id(0, "steer"), true));
+        panel.read_failed = true;
+        assert!(!panel.plugin_item_current(0, &node, true));
+        panel.select();
+        assert!(!panel.plugin_item_current(0, &node, true));
     }
 
     #[test]

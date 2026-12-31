@@ -11,8 +11,8 @@ use std::{
     ops::Deref,
 };
 pub(super) use ui::{
-    ActionTarget, DevicePreferences, Input, MAX_SELECTION_BYTES, PluginCommand, ProjectDestination,
-    SlashCommand, State, Surface,
+    ActionTarget, DevicePreferences, Input, Lifecycle, MAX_SELECTION_BYTES, PluginCommand,
+    ProjectDestination, SlashCommand, State, Surface,
 };
 
 use ui::{Entry, Key};
@@ -51,6 +51,32 @@ pub(super) struct Catalog {
     has_host_slots: bool,
     has_transcript_slots: bool,
 }
+
+// Direct and nested transcript outlets share the same cache boundary.
+const TRANSCRIPT_SLOTS: &[UiSlot] = &[
+    UiSlot::MessageRenderer,
+    UiSlot::ToolRenderer,
+    UiSlot::ContextMenu,
+    UiSlot::ConversationMessageActions,
+    UiSlot::ConversationMessageHeader,
+    UiSlot::ConversationMessageFooter,
+    UiSlot::ConversationMessageDecorations,
+    UiSlot::ConversationActivitySummary,
+    UiSlot::ConversationEmpty,
+    UiSlot::ConversationSubagentTree,
+    UiSlot::ConversationPlanActions,
+    UiSlot::ConversationGoalStatus,
+    UiSlot::ConversationTodoActions,
+    UiSlot::ConversationArtifactActions,
+    UiSlot::AttachmentActions,
+    UiSlot::MarkdownCodeActions,
+    UiSlot::ConversationToolActions,
+    UiSlot::ConversationTurnSummary,
+    UiSlot::ConversationTurnAfter,
+    UiSlot::ConversationToolResult,
+    UiSlot::MarkdownCodeBlock,
+    UiSlot::MarkdownCodeAfter,
+];
 
 impl Catalog {
     pub fn load_local() -> Self {
@@ -194,11 +220,7 @@ impl Catalog {
                 let Contribution::Ui { id, order, .. } = &manifest.contributions[item] else {
                     unreachable!("only UI contributions are indexed")
                 };
-                (
-                    self.preferences.order(&manifest.id, id).unwrap_or(*order),
-                    &manifest.id,
-                    id,
-                )
+                self.preferences.layout_key(&manifest.id, id, *order)
             });
         }
         use work_plugin_api::slots::{
@@ -266,10 +288,7 @@ impl Catalog {
                         || work_plugin_api::slots::HOST_OUTLETS
                             .iter()
                             .any(|(slot, name)| {
-                                matches!(
-                                    slot,
-                                    UiSlot::MarkdownCodeBlock | UiSlot::MarkdownCodeAfter
-                                ) && item.target.slot == *name
+                                TRANSCRIPT_SLOTS.contains(slot) && item.target.slot == *name
                             }))
             })
         });
@@ -285,27 +304,9 @@ impl Catalog {
 
     pub(super) fn has_transcript_outlets(&self) -> bool {
         self.has_transcript_slots
-            || [
-                UiSlot::MessageRenderer,
-                UiSlot::ToolRenderer,
-                UiSlot::ContextMenu,
-                UiSlot::ConversationMessageActions,
-                UiSlot::ConversationMessageHeader,
-                UiSlot::ConversationMessageFooter,
-                UiSlot::ConversationMessageDecorations,
-                UiSlot::ConversationActivitySummary,
-                UiSlot::ConversationEmpty,
-                UiSlot::AttachmentActions,
-                UiSlot::MarkdownCodeActions,
-                UiSlot::ConversationToolActions,
-                UiSlot::ConversationTurnSummary,
-                UiSlot::ConversationTurnAfter,
-                UiSlot::ConversationToolResult,
-                UiSlot::MarkdownCodeBlock,
-                UiSlot::MarkdownCodeAfter,
-            ]
-            .iter()
-            .any(|slot| self.outlets.contains_key(slot))
+            || TRANSCRIPT_SLOTS
+                .iter()
+                .any(|slot| self.outlets.contains_key(slot))
     }
 
     pub(in crate::shell) fn begin_frame(&mut self) {
@@ -366,6 +367,31 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn transcript_cache_tracks_only_conversation_layout_outlets() {
+        let mut catalog = Catalog::default();
+        for slot in [
+            UiSlot::ConversationSubagentTree,
+            UiSlot::ConversationPlanActions,
+            UiSlot::ConversationGoalStatus,
+            UiSlot::ConversationTodoActions,
+            UiSlot::ConversationArtifactActions,
+        ] {
+            catalog.outlets.insert(slot, vec![(0, 0)]);
+            assert!(catalog.has_transcript_outlets());
+            catalog.outlets.remove(&slot);
+        }
+        for slot in [
+            UiSlot::PluginDetailActions,
+            UiSlot::PluginDetailSections,
+            UiSlot::ComposerContextItems,
+            UiSlot::EditorDiagnostics,
+        ] {
+            catalog.outlets.insert(slot, vec![(0, 0)]);
+            assert!(!catalog.has_transcript_outlets());
+        }
+    }
+
+    #[test]
     fn outlets_follow_registration_and_preference_snapshots() {
         let manifest: serde_json::Value = serde_json::from_slice(include_bytes!(
             "../../../../examples/work-plugin-ui/plugin.json"
@@ -397,6 +423,17 @@ mod tests {
             "a-review-workbench"
         );
         assert_eq!(catalog.entries(UiSlot::ConversationTurnAfter).count(), 1);
+        catalog.set_preferences(
+            serde_json::from_value(json!({"plugins": {
+                "review-workbench-ui": {"home": {"pinned": true, "order": i32::MAX}},
+                "a-review-workbench": {"home": {"order": i32::MIN}}
+            }}))
+            .unwrap(),
+        );
+        assert_eq!(
+            catalog.entries(UiSlot::HomeCards).next().unwrap().plugin,
+            "review-workbench-ui"
+        );
 
         catalog.set_preferences(
             serde_json::from_value(json!({"plugins": {

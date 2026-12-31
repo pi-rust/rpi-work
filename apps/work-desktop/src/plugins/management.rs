@@ -1,10 +1,56 @@
 //! Device-local plugin controls in Settings → Integrations.
 use gpui::{Context, Div, FontWeight, SharedString, Window, div, prelude::*, px};
-use work_host::plugins::{Preferences, Record};
-use work_plugin_api::{Contribution, UiSlot};
+use std::sync::Arc;
+use work_host::plugins::{Preferences, Record, background::Command};
+use work_plugin_api::{Activation, Contribution, UiSlot};
 
 use super::{HOST_VERSION, Shell};
 use crate::shell::{desktop_plugins::PLUGIN_UI, resource_settings::ResourceTab};
+
+// Keep only the supervisor's numeric aggregates. Do not retain recent
+// operations, errors, worker logs or any panel/session data.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Totals {
+    calls: u64,
+    errors: u64,
+    total_us: u64,
+    peak_us: u64,
+}
+
+enum Metrics {
+    Unavailable,
+    Loading,
+    Ready(Totals),
+}
+
+pub(super) struct Debugger {
+    plugin: String,
+    revision: u64,
+    digest: String,
+    request: Arc<()>,
+    metrics: Metrics,
+}
+
+impl Debugger {
+    fn current(&self, record: &Record, revision: u64) -> bool {
+        self.plugin == record.manifest.id
+            && self.revision == revision
+            && self.digest == record.sha256
+    }
+
+    fn supports_metrics(record: &Record) -> bool {
+        record.enabled
+            && !record.development
+            && record.inspector_grants.contains("background.run")
+            && record
+                .manifest
+                .background
+                .as_ref()
+                .is_some_and(|bg| bg.activation != Activation::Project)
+            && record.manifest.validate(HOST_VERSION).is_ok()
+    }
+}
 
 impl Shell {
     pub(in crate::shell) fn plugin_management(&self, cx: &Context<Self>) -> Div {
@@ -33,7 +79,19 @@ impl Shell {
             .when(records.is_empty() && catalog.legacy().is_empty(), |body| {
                 body.child(self.text(self.tr("尚未安装插件。", "No plugins installed."), 13., palette.muted))
             })
-            .children(records.iter().map(|record| self.plugin_management_card(record, cx)))
+            .when(!records.is_empty(), |body| {
+                let label = if page.layout_open {self.tr("返回插件列表", "Back to plugins")} else {self.tr("按槽位排列入口", "Arrange entries by slot")};
+                body.child(div().flex().child(self.catalog_text_action("manage-layout",label,true)
+                    .debug_selector(|| "manage-layout".into())
+                    .on_click(cx.listener(|shell,_,_,cx| {
+                        let page = &mut shell.resource_settings.plugins;
+                        page.layout_open = !page.layout_open;
+                        page.debugger = None;
+                        cx.notify();
+                    }))))
+            })
+            .when(page.layout_open && !records.is_empty(), |body| body.child(self.plugin_layout(cx)))
+            .when(!page.layout_open, |body| body.children(records.iter().map(|record| self.plugin_management_card(record, cx))))
             .children(catalog.legacy().iter().map(|plugin| {
                 self.text(format!("{} · {}", plugin.name, self.tr("本机旧版清单", "Local legacy manifest")), 13., palette.muted)
             }))
@@ -85,7 +143,37 @@ impl Shell {
                 })),
             );
         }
+        let debugger = self
+            .resource_settings
+            .plugins
+            .debugger
+            .as_ref()
+            .filter(|debugger| debugger.current(record, self.desktop_plugins.archives.revision));
+        let inspecting = debugger.is_some();
+        let plugin = id.clone();
+        actions = actions.child(
+            self.catalog_text_action(
+                SharedString::from(format!("manage-debug/{id}")),
+                if inspecting {
+                    self.tr("收起调试器", "Close debugger")
+                } else {
+                    self.tr("插件调试", "Debug plugin")
+                },
+                true,
+            )
+            .debug_selector(|| format!("manage-debug/{id}"))
+            .on_click(cx.listener(move |shell, _, _, cx| {
+                if inspecting {
+                    shell.resource_settings.plugins.debugger = None;
+                    cx.notify();
+                } else {
+                    shell.inspect_plugin(&plugin, cx);
+                }
+            })),
+        );
         if active {
+            actions =
+                actions.children(self.plugin_detail_items(UiSlot::PluginDetailActions, id, cx));
             for item in &manifest.contributions {
                 let Contribution::Ui {
                     id: section,
@@ -187,9 +275,155 @@ impl Shell {
                 card.child(self.text(status, 13., palette.muted))
             })
             .child(actions)
+            .when(active, |card| {
+                card.children(self.plugin_detail_items(UiSlot::PluginDetailSections, id, cx))
+            })
+            .when_some(debugger, |card, debugger| {
+                card.child(self.plugin_debugger(record, debugger, cx))
+            })
             .when(has_entries && expanded, |card| {
                 card.children(self.plugin_entry_settings(manifest, cx))
             })
+    }
+
+    fn inspect_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
+        let registry = &self.desktop_plugins.archives;
+        let Some(record) = registry.records().iter().find(|r| r.manifest.id == id) else {
+            return;
+        };
+        let revision = registry.revision;
+        let digest = record.sha256.clone();
+        let plugin = id.to_owned();
+        let request = Arc::new(());
+        let mut debugger = Debugger {
+            plugin: plugin.clone(),
+            digest: digest.clone(),
+            revision,
+            request: request.clone(),
+            metrics: Metrics::Unavailable,
+        };
+        if Debugger::supports_metrics(record)
+            && let Some(workers) = cx.try_global::<crate::PluginWorkers>()
+            && let Some(node) = &self.node
+        {
+            let client = workers.0.client.clone();
+            debugger.metrics = Metrics::Loading;
+            let job = node.provider_request_runtime().spawn(async move {
+                let result = client
+                    .invoke(&plugin, revision, &digest, Command::Metrics)
+                    .await
+                    .ok()?;
+                serde_json::from_value::<Totals>(result).ok()
+            });
+            cx.spawn(async move |shell, cx| {
+                let totals = job.await.ok().flatten();
+                let _ = shell.update(cx, |shell, cx| {
+                    let registry = &shell.desktop_plugins.archives;
+                    if let Some(current) = &mut shell.resource_settings.plugins.debugger
+                        && Arc::ptr_eq(&current.request, &request)
+                        && registry.records().iter().any(|r| {
+                            current.current(r, registry.revision) && Debugger::supports_metrics(r)
+                        })
+                    {
+                        current.metrics = totals.map_or(Metrics::Unavailable, Metrics::Ready);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        self.resource_settings.plugins.debugger = Some(debugger);
+        cx.notify();
+    }
+
+    fn plugin_debugger(&self, record: &Record, debugger: &Debugger, cx: &Context<Self>) -> Div {
+        let plugin = record.manifest.id.clone();
+        let palette = self.palette;
+        let rows = self.plugin_debug_rows(record);
+        let summary = match &debugger.metrics {
+            Metrics::Unavailable => self
+                .tr(
+                    "设备后台调用统计不可用",
+                    "Device worker metrics unavailable",
+                )
+                .to_owned(),
+            Metrics::Loading => self
+                .tr(
+                    "正在读取设备后台调用统计…",
+                    "Reading device worker metrics…",
+                )
+                .to_owned(),
+            Metrics::Ready(totals) => format!(
+                "{} {} · {} {} · {} {} µs · {} {} µs",
+                self.tr("设备后台调用", "Device worker calls"),
+                totals.calls,
+                self.tr("失败", "Failures"),
+                totals.errors,
+                self.tr("总耗时", "Total"),
+                totals.total_us,
+                self.tr("最长耗时", "Peak"),
+                totals.peak_us
+            ),
+        };
+        let refresh = !matches!(debugger.metrics, Metrics::Loading);
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .bg(palette.subtle)
+            .rounded(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(self.text(summary, 13., palette.text))
+                    .child(
+                        self.catalog_text_action(
+                            SharedString::from(format!("debug-refresh/{plugin}")),
+                            self.tr("刷新", "Refresh"),
+                            refresh,
+                        )
+                        .debug_selector(|| format!("debug-refresh/{plugin}"))
+                        .when(refresh, |button| {
+                            button.on_click(
+                                cx.listener(move |shell, _, _, cx| {
+                                    shell.inspect_plugin(&plugin, cx)
+                                }),
+                            )
+                        }),
+                    ),
+            )
+            .child(self.text(
+                format!(
+                    "{} ({})",
+                    self.tr("已批准权限", "Approved capabilities"),
+                    record.inspector_grants.len()
+                ),
+                13.,
+                palette.text,
+            ))
+            .children(
+                record
+                    .inspector_grants
+                    .iter()
+                    .map(|grant| self.text(grant.clone(), 12., palette.muted)),
+            )
+            .child(self.text(
+                format!(
+                    "{} ({})",
+                    self.tr("槽位与挂载状态", "Slots and mounts"),
+                    rows.len()
+                ),
+                13.,
+                palette.text,
+            ))
+            .children(
+                rows.into_iter()
+                    .map(|row| self.text(row, 12., palette.muted)),
+            )
     }
 
     fn plugin_visibility_switch(&self, id: &str, cx: &Context<Self>) -> Div {
@@ -273,6 +507,53 @@ fn hidden_plugin_settings_and_uninstall_destination(cx: &mut gpui::TestAppContex
             .read(cx)
             .active()
     });
+    cx.update(|window, cx| {
+        view.update(cx, |shell, cx| {
+            shell
+                .desktop_settings_section("settings-plugin-management", window, cx)
+                .unwrap();
+        })
+    });
+    cx.run_until_parked();
+    for (selector, visible) in [
+        ("manage-debug/review-workbench-ui", true),
+        ("manage-debug/review-workbench-ui", false),
+    ] {
+        let button = cx.debug_bounds(selector).unwrap();
+        cx.simulate_click(button.center(), Default::default());
+        cx.run_until_parked();
+        // GPUI retains old selector bounds. Verify the live state after closing.
+        if visible {
+            assert!(
+                cx.debug_bounds("debug-refresh/review-workbench-ui")
+                    .is_some()
+            );
+        }
+        cx.update(|_, cx| {
+            let shell = view.read(cx);
+            let registry = &shell.desktop_plugins.archives;
+            if visible {
+                let debug = shell.resource_settings.plugins.debugger.as_ref().unwrap();
+                assert!(debug.current(&registry.records()[0], registry.revision));
+                assert!(!debug.current(&registry.records()[0], registry.revision + 1));
+                assert!(matches!(debug.metrics, Metrics::Unavailable));
+            } else {
+                assert!(shell.resource_settings.plugins.debugger.is_none());
+            }
+        });
+    }
+    for visible in [true, false] {
+        let button = cx.debug_bounds("manage-layout").unwrap();
+        cx.simulate_click(button.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).resource_settings.plugins.layout_open, visible));
+        let active_control = if visible {
+            "plugin-drag/review-workbench-ui/home"
+        } else {
+            "manage-visible/review-workbench-ui"
+        };
+        assert!(cx.debug_bounds(active_control).is_some());
+    }
     for selector in [
         "manage-entries/review-workbench-ui",
         "manage-settings/review-workbench-ui/review-settings",
@@ -314,4 +595,18 @@ fn hidden_plugin_settings_and_uninstall_destination(cx: &mut gpui::TestAppContex
             }
         });
     }
+}
+
+#[cfg(test)]
+#[test]
+fn device_metrics_require_numeric_aggregates() {
+    let totals: Totals = serde_json::from_value(
+        serde_json::json!({"calls":4,"errors":1,"totalUs":9,"peakUs":5,"recent":[]}),
+    )
+    .unwrap();
+    assert_eq!(
+        (totals.calls, totals.errors, totals.total_us, totals.peak_us),
+        (4, 1, 9, 5)
+    );
+    assert!(serde_json::from_value::<Totals>(serde_json::json!({"calls":"4","errors":0})).is_err());
 }

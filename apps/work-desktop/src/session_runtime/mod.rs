@@ -126,6 +126,9 @@ impl Shell {
             self.reset_resource_catalog();
             self.plugin_ui.suspend_scoped_inspector(true);
             self.navigation_revision += 1;
+            if project.is_some() {
+                self.record_plugin_event(crate::shell::desktop_plugins::Lifecycle::ProjectOpened);
+            }
             self.reset_project_files(cx);
         }
     }
@@ -235,7 +238,17 @@ impl Shell {
             self.transcript
                 .switch(self.session, session, self.node.is_some());
         }
+        let previous = self.session;
         self.session = session;
+        if changed {
+            use crate::shell::desktop_plugins::Lifecycle;
+            if previous.is_some() {
+                self.record_plugin_event(Lifecycle::SessionClosed);
+            }
+            if session.is_some() {
+                self.record_plugin_event(Lifecycle::SessionOpened);
+            }
+        }
         self.restore_draft(self.draft_key(), cx);
         if changed && session.is_none() {
             self.layout.auto_hide_empty_changes = true;

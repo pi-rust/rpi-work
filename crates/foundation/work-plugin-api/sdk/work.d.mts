@@ -120,14 +120,24 @@ export type LangfuseCursor = {token:string,beforeMs:number};
 export type SlashInvocation = {command:string, args:string};
 /** One explicit invocation for this panel. Inspect kind before reading slot-specific fields. */
 export type UiAttachmentReference = {reference?:string,size?:number};
+export type LiveComponent =
+  {kind:'badge',label:string} | {kind:'progress',percent:number} |
+  {kind:'list',items:string[]} | {kind:'tree',items:{depth:number,label:string}[]} |
+  {kind:'table',columns:string[],rows:string[][]} | {kind:'disclosure',summary:string,body:string};
+export type UiComponent = LiveComponent | {kind:'buttons',items:{label:string,target:string}[]};
+export type LifecycleKind = 'session.opened'|'session.closed'|'session.archived'|'session.modelChanged'|
+  'project.opened'|'turn.started'|'turn.completed'|'turn.failed'|'turn.stopped'|'tool.started'|
+  'tool.completed'|'context.compacted'|'file.saved'|'git.changed'|'workspace.idle';
+export type LifecycleEvent = {type:'hostState',field:'lifecycle',value:{events:Array<{seq:number,kind:LifecycleKind}>,dropped:number}};
 export type UiActionTarget =
+  {kind:'draftAttachment',name:string,index:number} | {kind:'queueItem'} |
   {kind:'session',id:string} | {kind:'composer'} | {kind:'draftSelection',start:number,end:number,text:string,revision:number} |
   {kind:'tool',callId:string,name:string,status:string} | {kind:'turn',row:string,calls:number,failed:number,files:number} |
   {kind:'search',id:string} |
   {kind:'file',path:string,directory:boolean} | {kind:'editor'|'markdown',path:string} |
   {kind:'editorSelection',path:string,start:number,end:number,text:string} |
   {kind:'git'} | {kind:'diff',path:string,staged:boolean,hunk:number|null} |
-  {kind:'message',role:'user'|'assistant',row:string} | {kind:'selection',row:string,text:string} |
+  {kind:'message',role:'user'|'assistant'|'goal',row:string} | {kind:'selection',row:string,text:string} |
   {kind:'code',row:string,index:number,language:string,text:string} |
   {kind:'activity',calls:number,thoughts:number,running:number,failed:number} |
   (UiAttachmentReference & ({kind:'attachment',name:string,index:number,mime:string} |
@@ -137,7 +147,7 @@ export type ProjectOperations = {
   /** Requires its own grant. Returns null when no invocation is pending. */
   'desktop.takeUiAction': [NoArgs,UiActionInvocation|null];
   /** Atomically replace this panel's own presentation overrides and local search results. */
-  'desktop.setUiItems': [{items:Array<{id:string,label?:string,visible?:boolean,icon?:'clock'|'workflow'|'chartColumn',results?:Array<{id:string,title:string,detail?:string}>}>},{count:number}];
+  'desktop.setUiItems': [{items:Array<{id:string,label?:string,visible?:boolean,component?:LiveComponent,icon?:'clock'|'workflow'|'chartColumn',results?:Array<{id:string,title:string,detail?:string}>}>},{count:number}];
   /** A separate grant. The reference expires with the invocation or when the panel closes. */
   'desktop.readUiAttachment': [{reference:string,offset:number},{base64:string,next:number,done:boolean}];
   'desktop.takeSlashCommand': [NoArgs,SlashInvocation|null];
@@ -164,6 +174,8 @@ export type ProjectOperations = {
   'desktop.storage.get': [{scope?:'panel',key:string},{found:true,value:unknown}|{found:false,value:null}];
   'desktop.storage.set': [{scope?:'panel',key:string,value:unknown},{stored:true}];
   'desktop.storage.delete': [{scope?:'panel',key:string},{deleted:boolean}];
+  /** Local, content-free events from this mount only. */
+  'desktop.observeLifecycle': [{subscribe:boolean},{subscribed:boolean}];
   'desktop.observeContext': Observe<'context',null|{sessionId:string,local:boolean,tokens:number|null,window:number|null,percent:number|null,threshold:number|null,estimated:boolean}>;
   'desktop.observeSession': Observe<'session',null|{id:string,projectId:string|null,title:string,activity:SessionState['activity'],archived:boolean}>;
   'desktop.observeWorkspace': Observe<'workspace',{connected:boolean,local?:boolean,nodeId:string|null,project:null|{id:string,name:string},projectAction?:string|null,projectEntry?:null|{id:string,sequence:number}}>;

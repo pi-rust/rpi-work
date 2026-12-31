@@ -886,6 +886,8 @@ impl Shell {
             return;
         };
         let archived = session.archived;
+        let just_archived =
+            archived && !self.snapshot.sessions[index].archived && self.session == Some(index);
         let renamed = matched && matches!(request.edit, Edit::Rename(_));
         let original_dialog = self.session_management.dialog_revision == dialog_revision;
         let dialog = self.session_management.dialog;
@@ -919,6 +921,9 @@ impl Shell {
                 self.select_project(project, cx);
             } else {
                 self.navigate_session(None, cx);
+            }
+            if just_archived {
+                self.record_plugin_event(crate::shell::desktop_plugins::Lifecycle::SessionArchived);
             }
         } else if matched
             && matches!(request.edit, Edit::Archive(false))

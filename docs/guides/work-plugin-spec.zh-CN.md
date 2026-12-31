@@ -171,6 +171,24 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 
 | `slot` | 贡献 | 作用域与要求 |
 | --- | --- | --- |
+| `conversation.subagent.tree` | 委派工具树 | `session` |
+| `conversation.plan.actions` | 计划操作 | `session` |
+| `conversation.goal.status` | 目标通知状态 | `session` |
+| `conversation.todo.actions` | 待办操作 | `session` |
+| `conversation.artifact.actions` | 助手附件或变更文件操作 | `session` |
+| `composer.attachment.actions` | 待发送附件操作 | `project / session` |
+| `composer.draft.status` | 已确认草稿的统计 | `project / session` |
+| `composer.context.items` | 上下文选择入口 | `project / session` |
+| `composer.queue.actions` | 排队项操作 | `session` |
+| `editor.diagnostics` | 编辑器诊断区 | `project` |
+| `editor.code.actions` | 快速修复入口 | `project` |
+| `editor.preview.providers` | 自定义预览入口 | `project` |
+| `git.review.sections` | 变更审阅区 | `project` |
+| `git.commit.actions` | 提交表单操作 | `project` |
+| `workspace.tasks.items` | 工作区任务卡片 | `UI` |
+| `workspace.tasks.actions` | 任务操作 | `UI` |
+| `plugin.detail.sections` | 本插件详情区域 | `UI` |
+| `plugin.detail.actions` | 本插件详情操作 | `UI` |
 | `session.row.decorations` | 本机会话行标记，可按固定或运行状态筛选 | `session` |
 | `session.row.actions` | 本机会话行悬停操作，绑定被点击的行 | `session` |
 | `session.tab.menu` | 本机会话标签右键菜单 | `session` |
@@ -253,6 +271,22 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 - 首次安装 v2 后，当前 CLI 与桌面使用 `gpui-plugin-archives-v2.json`。原注册文件保留为旧版客户端的回退快照，旧版对该文件的后续修改只影响旧版视图。
 
 关闭 `inspector.tabs` 标签只影响当前工作台。关闭当前标签会释放插件面板并返回之前的工作台页签，关闭其他标签不会切换当前面板。插件仍然启用，原有配置和授权保持不变。关闭按钮由桌面端提供，插件无需修改清单。
+
+### 工作台组件和事件
+
+[工作台观察器](../../examples/work-plugin-workbench/plugin.json)演示 18 个入口，要求宿主和安装器 `>=0.1.94, <0.2.0`。未使用新字段和权限的旧插件沿用原有行为。`plugins.slots` 中 `component` 为真的入口可声明原生组件。仅支持数据和预先校验的面板链接。
+
+```json
+{"type":"ui","slot":"workspace.tasks.items","scope":"project","id":"watch","title":"项目监测","component":{"kind":"badge","label":"等待启动"}}
+```
+
+`badge` 使用 `label`，`progress` 使用真实的 0 至 100 整数 `percent`，`list` 使用字符串 `items`，`tree` 使用前序排列的 `{depth,label}` 数组 `items`，首行深度为 0，最多为 4，每次最多增加一级。`table` 使用 `columns` 和等宽的 `rows`，最多 5 列。列表、树、表格最多 24 行，每格最多 160 个 UTF-8 字节。`disclosure` 使用 `summary` 和最多 2048 字节的 `body`。`buttons` 的 `items` 最多 5 个，每个 `{label,target}` 指向同插件同作用域的右栏或工作区面板。按钮组仅允许静态声明。其余组件可通过 `desktop.setUiItems` 批量更新，未提供时恢复静态内容。
+
+委派、计划和待办操作复用 `tool`，目标通知提供 `message` 和 `role: goal`，产物操作提供助手 `message` 或有文件变更的 `turn`。`draftAttachment` 仅含文件名和从 0 开始的序号，`queueItem` 仅表示选中的队列操作。领取前复核会话、附件和队列项。输入区的上下文入口需用户点击，不会自动注入或发送内容。编辑器提供 `editor` 相对路径，文件读取另行授权。Git 入口仅传 `git` 类型，不会自动提交。工作区任务与插件详情的操作可打开面板或设置。
+
+交互面板单独申请 `desktop.observeLifecycle`，建议设置 `localOnly: true`。调用 `await work.call('events', {subscribe:true})` 后返回 `{subscribed:true}`，其中 `events` 是面板声明的动作 ID。传 `false` 取消。只在本机当前挂载期间发送 `hostState`，字段为 `lifecycle`，值为 `{events:[{seq,kind}],dropped}`。每批最多 64 条，溢出丢弃最早的记录。`seq` 从 1 开始，仅在该次订阅内有效。切换导航不补发旧事件。关闭面板、撤权或更换连接后原订阅失效。不包含正文、路径、参数或工具结果。
+
+事件覆盖 `session.opened`、`session.closed`、`session.archived`、`session.modelChanged`、`project.opened`、`turn.started`、`turn.completed`、`turn.failed`、`turn.stopped`、`tool.started`、`tool.completed`、`context.compacted`、`file.saved`、`git.changed`、`workspace.idle`。`turn` 以当前会话的 Agent 开始和结算为准，`tool.completed` 表示调用结束，`workspace.idle` 表示结算时没有其他可见会话正在运行。模型和 Git 变更来自宿主实际观察到的状态，`file.saved` 仅覆盖编辑器确认保存成功。此通道用于界面更新，不能作为审计记录。
 
 ### 会话、搜索和动态展示
 

@@ -158,6 +158,24 @@ Install with `rpi-work install ./review-workbench-ui.tar` or import in the deskt
 
 | Slot | Behavior |
 | --- | --- |
+| `conversation.subagent.tree` | Subagent tree (session) |
+| `conversation.plan.actions` | Plan actions (session) |
+| `conversation.goal.status` | Goal status (session) |
+| `conversation.todo.actions` | To-do actions (session) |
+| `conversation.artifact.actions` | Assistant attachments or changed files (session) |
+| `composer.attachment.actions` | Pending attachment menu (project / session) |
+| `composer.draft.status` | Committed draft counts (project / session) |
+| `composer.context.items` | Open context picker (project / session) |
+| `composer.queue.actions` | Pending queue row (session) |
+| `editor.diagnostics` | Editor diagnostics (project) |
+| `editor.code.actions` | Code actions (project) |
+| `editor.preview.providers` | Custom preview entry (project) |
+| `git.review.sections` | Change review (project) |
+| `git.commit.actions` | Commit form actions (project) |
+| `workspace.tasks.items` | Workspace task cards (UI) |
+| `workspace.tasks.actions` | Task controls (UI) |
+| `plugin.detail.sections` | Own plugin detail sections (UI) |
+| `plugin.detail.actions` | Own plugin detail actions (UI) |
 | `session.row.decorations` | Local session row badges, filterable by pin or run state (session) |
 | `session.row.actions` | Hover actions on the targeted local session row (session) |
 | `session.tab.menu` | Local conversation tab menu (session) |
@@ -233,6 +251,22 @@ Render plain `text` and optional `metric` (`inputTokens`, `outputTokens`, `conte
 A toggle needs ID, label and Boolean default. A choice needs nonempty options containing the string default. Use `when: {"section":"prefs","field":"enabled","equals":true}` for visibility. Values are device-local by plugin, section and field. `onboarding.text` explains setup and `onboarding.settings` links to a device section. Dismissal persists. After first v2 install, `gpui-plugin-archives-v2.json` becomes authoritative. Older clients retain their separate snapshot.
 
 Closing an `inspector.tabs` tab affects only the current workbench. Closing the active tab releases its panel and returns to the previous workbench tab. Closing another tab keeps the current panel active. The plugin stays enabled and retains its settings and permissions. The desktop provides the close button automatically.
+
+### Workbench components and events
+
+The [workbench observer](../../examples/work-plugin-workbench/plugin.json) demonstrates 18 outlets for host and installer `>=0.1.94, <0.2.0`. Existing manifests retain their behavior and permissions. Entries marked `component` by `plugins.slots` accept native content.
+
+```json
+{"type":"ui","slot":"workspace.tasks.items","scope":"project","id":"watch","title":"Project monitor","component":{"kind":"badge","label":"Waiting"}}
+```
+
+Use `label` for `badge`, an observed integer `percent` from 0 to 100 for `progress`, string `items` for `list` and preorder `{depth,label}` items for `tree`. Depth starts at 0, increases by at most one per step and is capped at 4. A `table` takes up to 5 `columns` and matching `rows`. Lists, trees and tables support up to 24 rows and 160 UTF-8 bytes per cell. A `disclosure` takes a `summary` and a `body` of up to 2048 bytes. For `buttons`, declare up to 5 `{label,target}` items linking to inspector or workspace panels in the same plugin and scope. Only the manifest can declare buttons. Other components can be replaced in a `desktop.setUiItems` batch. Omitting a component restores the static content.
+
+Delegation, plan and to-do actions reuse `tool`. Goal notices use `message` with `role: goal`. Artifact actions target an assistant `message` or a `turn` with file changes. `draftAttachment` contains only a name and zero-based index. `queueItem` identifies the kind of action only. The host rechecks the session, attachment and queue item before delivery. The context picker requires a click and never inserts or sends text automatically. Editor actions receive an `editor` relative path. Reading the file requires separate permission. Git actions receive only the `git` kind and never commit changes automatically. Task and detail actions can open panels or settings.
+
+Request `desktop.observeLifecycle` separately in an interactive panel, preferably with `localOnly: true`. Call `await work.call('events', {subscribe:true})` using the declared action ID `events` to receive `{subscribed:true}`. Pass `false` to unsubscribe. The local host sends `hostState` with field `lifecycle` and value `{events:[{seq,kind}],dropped}`. A batch holds up to 64 events, dropping the oldest on overflow. Sequence numbers start at 1 per subscription. Navigation discards pending events. Unmounting, revocation or changing connection invalidates the subscription. Messages, paths, arguments and results stay private.
+
+The event kinds are `session.opened`, `session.closed`, `session.archived`, `session.modelChanged`, `project.opened`, `turn.started`, `turn.completed`, `turn.failed`, `turn.stopped`, `tool.started`, `tool.completed`, `context.compacted`, `file.saved`, `git.changed` and `workspace.idle`. Turn boundaries follow the selected agent run and settlement. Tool completion signals termination regardless of outcome. Idle means no other visible session is running at settlement. Model and Git notifications reflect observed changes. File notifications require a confirmed editor save. These events support UI updates and can have gaps.
 
 ### Sessions, search and live items
 

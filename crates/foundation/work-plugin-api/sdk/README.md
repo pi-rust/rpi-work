@@ -443,7 +443,7 @@ if (models.length) {
 
 ### 上下文操作
 
-下表列出可声明 `runAction` 的槽位。`action` 也可使用静态的 `openPanel` 或 `openSettings`。`conversation.activity.summary` 可以省略 `action`，其余表内槽位必须指定操作。
+下表列出早期支持 `runAction` 的槽位。完整列表请查询 `plugins.slots`。`action` 也可使用静态的 `openPanel` 或 `openSettings`。`conversation.activity.summary` 可以省略 `action`，其余表内槽位必须指定操作。
 
 | `scope` | 槽位 |
 |---|---|
@@ -460,6 +460,22 @@ if (models.length) {
 图片和附件内容另需 `desktop.readUiAttachment`。授权后可用返回的 `reference` 和从 0 开始的字节 `offset` 分块读取 `{base64,next,done}`，每块最多 24 KiB。图片查看器提供当前栅格的 BGRA 字节和宽高。消息附件仅提供不超过 10 MiB 的内联数据，不跟随网址或打开磁盘路径。上下文与引用最长有效 30 秒，切换绑定、撤权、关闭或替换实例后失效。不得保存或记录引用。
 
 桌面工具 `plugins.slots` 返回宿主版本、一级槽位、面板类型及宿主子槽的键类型。提供 `plugin` 查询指定插件的贡献和未生效原因，包括 `hidden`、`scopeUnavailable`、`grantRequired`、`unknownSlot`、`keyMismatch`、`replaced`。`eligible` 只表示符合登记和静态匹配条件，实际展示还取决于当前界面、键和可用数据。`plugins.panels` 的 `slot` 可区分面板位置。
+
+### 工作台组件和事件
+
+[工作台观察器](../../../../examples/work-plugin-workbench/plugin.json)演示 18 个入口，要求宿主和安装器 `>=0.1.94, <0.2.0`。未使用新字段和权限的旧插件沿用原有行为。`plugins.slots` 中 `component` 为真的入口可声明原生组件。仅支持数据和预先校验的面板链接。
+
+```json
+{"type":"ui","slot":"workspace.tasks.items","scope":"project","id":"watch","title":"项目监测","component":{"kind":"badge","label":"等待启动"}}
+```
+
+`badge` 使用 `label`，`progress` 使用真实的 0 至 100 整数 `percent`，`list` 使用字符串 `items`，`tree` 使用前序排列的 `{depth,label}` 数组 `items`，首行深度为 0，最多为 4，每次最多增加一级。`table` 使用 `columns` 和等宽的 `rows`，最多 5 列。列表、树、表格最多 24 行，每格最多 160 个 UTF-8 字节。`disclosure` 使用 `summary` 和最多 2048 字节的 `body`。`buttons` 的 `items` 最多 5 个，每个 `{label,target}` 指向同插件同作用域的右栏或工作区面板。按钮组仅允许静态声明。其余组件可通过 `desktop.setUiItems` 批量更新，未提供时恢复静态内容。
+
+委派、计划和待办操作复用 `tool`，目标通知提供 `message` 和 `role: goal`，产物操作提供助手 `message` 或有文件变更的 `turn`。`draftAttachment` 仅含文件名和从 0 开始的序号，`queueItem` 仅表示选中的队列操作。领取前复核会话、附件和队列项。输入区的上下文入口需用户点击，不会自动注入或发送内容。编辑器提供 `editor` 相对路径，文件读取另行授权。Git 入口仅传 `git` 类型，不会自动提交。工作区任务与插件详情的操作可打开面板或设置。
+
+交互面板单独申请 `desktop.observeLifecycle`，建议设置 `localOnly: true`。调用 `await work.call('events', {subscribe:true})` 后返回 `{subscribed:true}`，其中 `events` 是面板声明的动作 ID。传 `false` 取消。只在本机当前挂载期间发送 `hostState`，字段为 `lifecycle`，值为 `{events:[{seq,kind}],dropped}`。每批最多 64 条，溢出丢弃最早的记录。`seq` 从 1 开始，仅在该次订阅内有效。切换导航不补发旧事件。关闭面板、撤权或更换连接后原订阅失效。不包含正文、路径、参数或工具结果。
+
+事件覆盖 `session.opened`、`session.closed`、`session.archived`、`session.modelChanged`、`project.opened`、`turn.started`、`turn.completed`、`turn.failed`、`turn.stopped`、`tool.started`、`tool.completed`、`context.compacted`、`file.saved`、`git.changed`、`workspace.idle`。`turn` 以当前会话的 Agent 开始和结算为准，`tool.completed` 表示调用结束，`workspace.idle` 表示结算时没有其他可见会话正在运行。模型和 Git 变更来自宿主实际观察到的状态，`file.saved` 仅覆盖编辑器确认保存成功。此通道用于界面更新，不能作为审计记录。
 
 ### 会话、搜索和动态展示
 

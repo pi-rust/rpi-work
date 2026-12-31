@@ -2,7 +2,9 @@
 
 use super::status_animation::Mark;
 use super::{
-    Shell, desktop_plugins::Input as PluginInput, tool_progress, tool_result, tool_timing,
+    Shell,
+    desktop_plugins::{ActionTarget, Input as PluginInput},
+    tool_progress, tool_result, tool_timing,
 };
 use crate::icons::icon;
 use gpui::{
@@ -10,6 +12,7 @@ use gpui::{
     prelude::*, px, radians,
 };
 use std::time::{Duration, Instant};
+use work_plugin_api::UiSlot;
 use work_viewmodel::conversation::tool_display;
 use work_viewmodel::conversation::transcript_view::{ActivityItem, ToolView};
 
@@ -345,7 +348,69 @@ impl Shell {
             }))
     }
 }
+
+// Native todo snapshots share one checklist and are mounted at the section level.
+fn agent_card_slot(name: &str) -> Option<UiSlot> {
+    match name.strip_prefix("functions.").unwrap_or(name) {
+        "delegate_task" | "subagent" | "agent_flow" | "spawn_agent" => {
+            Some(UiSlot::ConversationSubagentTree)
+        }
+        "plan" | "update_plan" | "plan_mode_start" | "plan_mode_complete" => {
+            Some(UiSlot::ConversationPlanActions)
+        }
+        "todowrite" | "TodoWrite" | "todo_write" => Some(UiSlot::ConversationTodoActions),
+        _ => None,
+    }
+}
+
+pub(super) fn tool_action_target(block: &ToolView) -> ActionTarget {
+    ActionTarget::Tool {
+        call_id: block.id.clone(),
+        name: block.name.clone(),
+        status: block.status.to_owned(),
+    }
+}
+
 impl Shell {
+    fn agent_tool_group(
+        &self,
+        slot: UiSlot,
+        block: &ToolView,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.has_plugin_slot(slot) {
+            return None;
+        }
+        let target = tool_action_target(block);
+        let group = if slot == UiSlot::ConversationSubagentTree {
+            self.plugin_component_group(slot, target, cx)
+        } else {
+            self.plugin_context_group(slot, target, cx)
+        }?;
+        // A collapsed group can contain several calls contributing to the same slot.
+        Some(
+            div()
+                .id(SharedString::from(format!(
+                    "plugin-{}-{}",
+                    slot.wire_name(),
+                    block.id
+                )))
+                .debug_selector(|| format!("plugin-agent-call-{}", block.id))
+                .min_w_0()
+                .w_full()
+                .child(group)
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn agent_card_group(
+        &self,
+        block: &ToolView,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        self.agent_tool_group(agent_card_slot(&block.name)?, block, cx)
+    }
+
     pub(super) fn activity_group(
         &self,
         key: &str,
@@ -375,6 +440,14 @@ impl Shell {
             let progress = progress.filter(|_| running || (tail && last));
             if is_todo(&section[0]) {
                 group = group.children(self.todo_activity(section, history, cx));
+                // Target the latest call, even when earlier snapshots are folded into it.
+                if let Some(ActivityItem::Tool { block, .. }) = section.last() {
+                    group = group.children(self.agent_tool_group(
+                        UiSlot::ConversationTodoActions,
+                        block,
+                        cx,
+                    ));
+                }
                 continue;
             }
             if self.preferences.minimal_activity {
@@ -611,6 +684,15 @@ impl Shell {
             .items_start()
             .gap_1()
             .child(self.tool_group_header(key, items, open, progress, duration, cx))
+            .when(
+                !open && self.desktop_plugins.has_transcript_outlets(),
+                |group| {
+                    group.children(items.iter().filter_map(|item| match item {
+                        ActivityItem::Tool { block, .. } => self.agent_card_group(block, cx),
+                        ActivityItem::Note { .. } => None,
+                    }))
+                },
+            )
             .when(open, |group| {
                 group.child(
                     self.fade_activity(
@@ -953,6 +1035,70 @@ pub(super) fn tool_glyph(name: &str) -> &'static str {
         "plan" => "list-checks",
         _ => "settings",
     }
+}
+
+#[cfg(test)]
+#[test]
+fn agent_slots_only_match_related_tool_names() {
+    use UiSlot::{ConversationPlanActions, ConversationSubagentTree, ConversationTodoActions};
+    for (name, slot) in [
+        ("subagent", ConversationSubagentTree),
+        ("delegate_task", ConversationSubagentTree),
+        ("agent_flow", ConversationSubagentTree),
+        ("spawn_agent", ConversationSubagentTree),
+        ("plan_mode_start", ConversationPlanActions),
+        ("plan_mode_complete", ConversationPlanActions),
+        ("plan", ConversationPlanActions),
+        ("update_plan", ConversationPlanActions),
+        ("todo_write", ConversationTodoActions),
+        ("TodoWrite", ConversationTodoActions),
+    ] {
+        assert_eq!(agent_card_slot(name), Some(slot));
+        assert_eq!(agent_card_slot(&format!("functions.{name}")), Some(slot));
+    }
+    for name in [
+        "read",
+        "functions.todo",
+        "other.plan",
+        "subagent_log",
+        "functions.functions.plan",
+    ] {
+        assert_eq!(agent_card_slot(name), None);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn agent_slots_expose_only_call_identity_and_observed_status() {
+    use super::{Row, present_rows};
+    use serde_json::json;
+    let history = [
+        json!({"role":"assistant", "entryId":"start", "content":[{"type":"toolCall",
+            "id":"call", "name":"functions.subagent", "arguments":{"task":"private task"}}]}),
+        json!({"role":"toolResult", "toolCallId":"call", "toolName":"functions.subagent",
+            "isError":true, "content":"private output"}),
+    ];
+    let rows = present_rows(
+        &mut Default::default(),
+        "fixture",
+        &history,
+        &[],
+        None,
+        Default::default(),
+        &[],
+    );
+    let Row::Activity { items, .. } = &rows[0] else {
+        panic!("expected tool activity")
+    };
+    let ActivityItem::Tool { block, .. } = &items[0] else {
+        panic!("expected subagent call")
+    };
+    assert_eq!(
+        serde_json::to_value(tool_action_target(block)).unwrap(),
+        json!({
+            "kind":"tool", "callId":"call", "name":"functions.subagent", "status":"failed"
+        })
+    );
 }
 
 #[cfg(test)]

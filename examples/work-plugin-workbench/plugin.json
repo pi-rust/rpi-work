@@ -1,0 +1,266 @@
+{
+  "schemaVersion": 2,
+  "id": "example.workbench",
+  "version": "1.0.0",
+  "name": "工作台观察器",
+  "engines": {
+    "work": ">=0.1.94, <0.2.0"
+  },
+  "contributions": [
+    {
+      "type": "ui",
+      "id": "session-panel",
+      "slot": "workspace.bottom.panels",
+      "scope": "session",
+      "title": "会话观察器"
+    },
+    {
+      "type": "ui",
+      "id": "project-panel",
+      "slot": "workspace.bottom.panels",
+      "scope": "project",
+      "title": "工作台观察器"
+    },
+    {
+      "type": "ui",
+      "slot": "conversation.subagent.tree",
+      "id": "conversation-subagent-tree",
+      "title": "委派说明",
+      "scope": "session",
+      "component": {
+        "kind": "tree",
+        "items": [
+          {
+            "depth": 0,
+            "label": "委派任务"
+          },
+          {
+            "depth": 1,
+            "label": "点击查看调用状态"
+          }
+        ]
+      },
+      "action": {
+        "type": "runAction",
+        "target": "session-panel"
+      }
+    },
+    {
+      "type": "ui",
+      "slot": "conversation.plan.actions",
+      "id": "conversation-plan-actions",
+      "title": "查看计划操作",
+      "scope": "session",
+      "action": {
+        "type": "runAction",
+        "target": "session-panel"
+      }
+    },
+    {
+      "type": "ui",
+      "slot": "conversation.goal.status",
+      "id": "conversation-goal-status",
+      "title": "目标通知",
+      "scope": "session",
+      "component": {
+        "kind": "badge",
+        "label": "来自会话目标"
+      },
+      "action": {
+        "type": "runAction",
+        "target": "session-panel"
+      }
+    },
+    {
+      "type": "ui",
+      "slot": "conversation.todo.actions",
+      "id": "conversation-todo-actions",
+      "title": "待办信息",
+      "scope": "session",
+      "action": {
+        "type": "runAction",
+        "target": "session-panel"
+      }
+    },
+    {
+      "type": "ui",
+      "slot": "conversation.artifact.actions",
+      "id": "conversation-artifact-actions",
+      "title": "产物信息",
+      "scope": "session",
+      "action": {
+        "type": "runAction",
+        "target": "session-panel"
+      }
+    },
+    {
+      "type": "ui",
+      "slot": "composer.attachment.actions",
+      "id": "composer-attachment-actions",
+      "title": "查看文件名",
+      "scope": "session",
+      "action": {
+        "type": "runAction",
+        "target": "session-panel"
+      }
+    },
+    {
+      "type": "ui",
+      "slot": "composer.draft.status",
+      "id": "composer-draft-status",
+      "title": "本地统计",
+      "scope": "session"
+    },
+    {
+      "type": "ui",
+      "slot": "composer.context.items",
+      "id": "composer-context-items",
+      "title": "选取上下文",
+      "scope": "session",
+      "action": {
+        "type": "openPanel",
+        "target": "session-panel"
+      }
+    },
+    {
+      "type": "ui",
+      "slot": "composer.queue.actions",
+      "id": "composer-queue-actions",
+      "title": "排队说明",
+      "scope": "session",
+      "action": {
+        "type": "runAction",
+        "target": "session-panel"
+      }
+    },
+    {
+      "type": "ui",
+      "slot": "editor.diagnostics",
+      "id": "editor-diagnostics",
+      "title": "诊断指南",
+      "scope": "project",
+      "component": {
+        "kind": "list",
+        "items": [
+          "确认文件类型",
+          "在编辑器中检查选区"
+        ]
+      },
+      "action": {
+        "type": "runAction",
+        "target": "project-panel"
+      }
+    },
+    {
+      "type": "ui",
+      "slot": "editor.code.actions",
+      "id": "editor-code-actions",
+      "title": "修复建议入口",
+      "scope": "project",
+      "action": {
+        "type": "runAction",
+        "target": "project-panel"
+      }
+    },
+    {
+      "type": "ui",
+      "slot": "editor.preview.providers",
+      "id": "editor-preview-providers",
+      "title": "预览文件信息",
+      "scope": "project",
+      "action": {
+        "type": "runAction",
+        "target": "project-panel"
+      }
+    },
+    {
+      "type": "ui",
+      "slot": "git.review.sections",
+      "id": "git-review-sections",
+      "title": "评审清单",
+      "scope": "project",
+      "component": {
+        "kind": "table",
+        "columns": [
+          "检查项",
+          "建议"
+        ],
+        "rows": [
+          [
+            "提交范围",
+            "核对变更文件"
+          ],
+          [
+            "回归",
+            "运行测试"
+          ]
+        ]
+      },
+      "action": {
+        "type": "runAction",
+        "target": "project-panel"
+      }
+    },
+    {
+      "type": "ui",
+      "slot": "git.commit.actions",
+      "id": "git-commit-actions",
+      "title": "提交检查",
+      "scope": "project",
+      "action": {
+        "type": "runAction",
+        "target": "project-panel"
+      }
+    },
+    {
+      "type": "ui",
+      "slot": "workspace.tasks.items",
+      "id": "workspace-tasks-items",
+      "title": "本地事件观察",
+      "scope": "project",
+      "component": {
+        "kind": "disclosure",
+        "summary": "了解工作区任务",
+        "body": "打开观察器后，新的工作台事件会在底部面板中显示。"
+      }
+    },
+    {
+      "type": "ui",
+      "slot": "workspace.tasks.actions",
+      "id": "workspace-tasks-actions",
+      "title": "打开观察器",
+      "scope": "project",
+      "action": {
+        "type": "openPanel",
+        "target": "project-panel"
+      }
+    },
+    {
+      "type": "ui",
+      "slot": "plugin.detail.sections",
+      "id": "plugin-detail-sections",
+      "title": "观察器",
+      "scope": "project",
+      "component": {
+        "kind": "buttons",
+        "items": [
+          {
+            "label": "打开项目面板",
+            "target": "project-panel"
+          }
+        ]
+      }
+    },
+    {
+      "type": "ui",
+      "slot": "plugin.detail.actions",
+      "id": "plugin-detail-actions",
+      "title": "查看事件",
+      "scope": "project",
+      "action": {
+        "type": "openPanel",
+        "target": "project-panel"
+      }
+    }
+  ]
+}

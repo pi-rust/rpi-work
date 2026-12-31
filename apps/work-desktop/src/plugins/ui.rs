@@ -2,9 +2,11 @@
 mod actions;
 pub(in crate::shell) use actions::{ActionTarget, MAX_SELECTION_BYTES};
 mod cards;
+mod components;
 mod diagnostics;
 mod floating;
 mod interactive;
+pub(in crate::shell) use interactive::lifecycle::Lifecycle;
 mod presentation;
 mod slash;
 mod workspace;
@@ -228,6 +230,7 @@ pub(in crate::shell) struct State {
     session_change: Option<tokio::sync::watch::Sender<()>>,
     pub settings: Option<Surface>,
     menu: Option<(Binding, String)>,
+    disclosure: Option<(u64, u64, Key)>,
     floating_focus: OnceCell<FocusHandle>,
     floating_return: Option<gpui::WeakFocusHandle>,
     view_trigger: OnceCell<FocusHandle>,
@@ -560,10 +563,30 @@ impl Shell {
         self.plugin_items_with_default(slot, input, Vec::new(), cx)
     }
 
+    pub(in crate::shell) fn plugin_detail_items(
+        &self,
+        slot: UiSlot,
+        plugin: &str,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        self.filtered_items(slot, Input::default(), Some(plugin), Vec::new(), cx)
+    }
+
     pub(in crate::shell) fn plugin_items_with_default(
         &self,
         slot: UiSlot,
         input: Input<'_>,
+        elements: Vec<AnyElement>,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        self.filtered_items(slot, input, None, elements, cx)
+    }
+
+    fn filtered_items(
+        &self,
+        slot: UiSlot,
+        input: Input<'_>,
+        owner: Option<&str>,
         mut elements: Vec<AnyElement>,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
@@ -572,6 +595,10 @@ impl Shell {
         let capacity = match slot {
             UiSlot::SessionCreateActions => 1,
             UiSlot::ComposerAbove
+            | UiSlot::ComposerDraftStatus
+            | UiSlot::ComposerContextItems
+            | UiSlot::WorkspaceTasksActions
+            | UiSlot::PluginDetailActions
             | UiSlot::ComposerActions
             | UiSlot::ComposerFooterItems
             | UiSlot::HeaderActions
@@ -581,6 +608,9 @@ impl Shell {
             _ => usize::MAX,
         };
         elements.extend(self.desktop_plugins.entries(slot).filter_map(|entry| {
+            if owner.is_some_and(|id| id != entry.plugin) {
+                return None;
+            }
             let Contribution::Ui {
                 title,
                 scope,
@@ -688,6 +718,10 @@ impl Shell {
                     slot,
                     UiSlot::SessionCreateActions
                         | UiSlot::ComposerAbove
+                        | UiSlot::ComposerDraftStatus
+                        | UiSlot::ComposerContextItems
+                        | UiSlot::WorkspaceTasksActions
+                        | UiSlot::PluginDetailActions
                         | UiSlot::ConversationStatus
                         | UiSlot::HeaderActions
                         | UiSlot::StatusItems
@@ -763,6 +797,7 @@ impl Shell {
             } else {
                 Vec::new()
             };
+            let component = self.plugin_component(&key, &binding, slot, None, cx);
             let element = if clickable {
                 let button = if let Some(icon) = icon {
                     let icon_path = action_icon_path(*icon);
@@ -873,6 +908,7 @@ impl Shell {
                             .border_color(palette.line)
                     })
                     .child(element)
+                    .children(component)
                     .children(children)
                     .children(close)
                     .when(!compact, |card| card.children(caption))
@@ -1248,7 +1284,11 @@ impl Shell {
 
     fn plugin_keyboard_enabled(&self, slot: UiSlot) -> bool {
         match slot {
-            UiSlot::SettingsMenuItems => self.settings_plugin_open(),
+            UiSlot::SettingsMenuItems
+            | UiSlot::PluginDetailSections
+            | UiSlot::PluginDetailActions
+            | UiSlot::WorkspaceTasksItems
+            | UiSlot::WorkspaceTasksActions => self.settings_plugin_open(),
             UiSlot::SessionRowMenu => self.navigation.session_menu.is_some(),
             UiSlot::InspectorTabs
             | UiSlot::SidebarTabs

@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "id": "example.workbench",
+  "version": "1.0.0",
+  "title": "工作台观察器",
+  "description": "本机插件入口及工作台事件演示",
+  "panels": [
+    {
+      "id": "session-panel",
+      "title": "会话观察器",
+      "entry": "session.html",
+      "slot": "workspace.bottom.panels",
+      "protocol": 1
+    },
+    {
+      "id": "project-panel",
+      "title": "工作台观察器",
+      "entry": "project.html",
+      "slot": "workspace.bottom.panels",
+      "protocol": 1
+    }
+  ],
+  "actions": {
+    "events": {
+      "capability": "desktop.observeLifecycle",
+      "localOnly": true
+    },
+    "take": {
+      "capability": "desktop.takeUiAction",
+      "localOnly": true
+    }
+  }
+}

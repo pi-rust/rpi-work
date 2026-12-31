@@ -1,0 +1,24 @@
+<!doctype html><meta charset="utf-8"><title>会话观察器</title>
+<style>body{color-scheme:light dark;font:14px/1.6 system-ui;margin:12px;overflow-wrap:anywhere}</style>
+<output aria-live="polite">等待会话操作</output>
+<script>
+window.addEventListener('message', function init(event) {
+  if (event.source !== parent || event.data?.type !== 'rpi-component-init' ||
+      event.data.protocol !== 1 || event.ports.length !== 1) return;
+  window.removeEventListener('message', init);
+  const port = event.ports[0];
+  port.onmessage = ({data}) => {
+    if (data?.type !== 'result' || data.id !== 'take') return;
+    const ctx = data.value?.context;
+    document.querySelector('output').textContent = data.error ? '请检查操作权限' :
+      ctx?.kind === 'tool' ? `${ctx.name} · ${ctx.status}` :
+      ctx?.kind === 'draftAttachment' ? `所选附件 · ${ctx.name}` :
+      ctx?.kind === 'queueItem' ? '已选中排队项，消息正文保留在工作台。' :
+      ctx?.kind === 'turn' ? `本轮变更 ${ctx.files} 个文件` :
+      ctx?.kind === 'message' ? `消息类型 · ${ctx.role}` :
+      '请在输入框中主动选择需要的上下文。此示例不会插入或发送消息。';
+  };
+  port.postMessage({type:'call',id:'take',action:'take',arguments:{}});
+});
+parent.postMessage({type:'rpi-component-ready',protocol:1}, '*');
+</script>

@@ -155,6 +155,8 @@ Select the target tab or pane and click **Upload Local Image** in the right pane
 
 Local plugins can add actions to session rows, tab menus, context details and the composer. Right-click a draft selection to share just that selection with an approved plugin. Workbench search matches plugin results locally. Press Esc or click the close button to dismiss a floating panel.
 
+In Settings → Integrations → Plugin Management, choose Arrange entries by slot. Drag entries within a slot and pin group, pin, hide or reset them. Debug plugin shows registration, grants, mounts and available device worker metrics. Find workspace tasks in Resource Catalog → Downloads. Attachment and queue actions require a click and never send messages automatically. Local event subscriptions last only while the authorized panel stays mounted.
+
 Plugins can add actions to the file tree, source editor, message selections, Git diffs and image previews. Check the plugin name before clicking. Granting access to clicked content can share selected text or code, including unsaved edits, with the target panel. Reading image and attachment bytes requires a separate grant. Revoke access in plugin details.
 
 Resource cards show catalog tags. WorkrPi, Desktop or Universal indicates desktop support. Cards marked **No desktop UI** list interfaces only for TUI, Web or mobile. Missing platform tags show **Desktop support unknown**. Check the node platform and version before installing.

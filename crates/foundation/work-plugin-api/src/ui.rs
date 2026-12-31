@@ -23,6 +23,24 @@ macro_rules! ui_slots {
 }
 
 ui_slots! {
+    ConversationSubagentTree => "conversation.subagent.tree";
+    ConversationPlanActions => "conversation.plan.actions";
+    ConversationGoalStatus => "conversation.goal.status";
+    ConversationTodoActions => "conversation.todo.actions";
+    ConversationArtifactActions => "conversation.artifact.actions";
+    ComposerAttachmentActions => "composer.attachment.actions";
+    ComposerDraftStatus => "composer.draft.status";
+    ComposerContextItems => "composer.context.items";
+    ComposerQueueActions => "composer.queue.actions";
+    EditorDiagnostics => "editor.diagnostics";
+    EditorCodeActions => "editor.code.actions";
+    EditorPreviewProviders => "editor.preview.providers";
+    GitReviewSections => "git.review.sections";
+    GitCommitActions => "git.commit.actions";
+    WorkspaceTasksItems => "workspace.tasks.items";
+    WorkspaceTasksActions => "workspace.tasks.actions";
+    PluginDetailSections => "plugin.detail.sections";
+    PluginDetailActions => "plugin.detail.actions";
     SessionRowDecorations => "session.row.decorations";
     SessionRowActions => "session.row.actions";
     SessionTabMenu => "session.tab.menu";
@@ -207,7 +225,9 @@ impl UiVisibility {
             }
             Self::HasDraft {} | Self::HasSelection {} => matches!(
                 slot,
-                S::ComposerActions
+                S::ComposerDraftStatus
+                    | S::ComposerContextItems
+                    | S::ComposerActions
                     | S::ComposerFooterItems
                     | S::ComposerContextMenu
                     | S::ComposerAbove
@@ -220,7 +240,10 @@ impl UiVisibility {
             Self::FileExtension { extension } => {
                 matches!(
                     slot,
-                    S::FileTreeMenu
+                    S::EditorDiagnostics
+                        | S::EditorCodeActions
+                        | S::EditorPreviewProviders
+                        | S::FileTreeMenu
                         | S::FileTreeActions
                         | S::FileTreeDecorations
                         | S::EditorToolbar
@@ -253,7 +276,19 @@ impl UiSlot {
     pub fn is_contextual(self) -> bool {
         matches!(
             self,
-            Self::SessionRowActions
+            Self::ConversationSubagentTree
+                | Self::ConversationPlanActions
+                | Self::ConversationGoalStatus
+                | Self::ConversationTodoActions
+                | Self::ConversationArtifactActions
+                | Self::ComposerAttachmentActions
+                | Self::ComposerQueueActions
+                | Self::EditorDiagnostics
+                | Self::EditorCodeActions
+                | Self::EditorPreviewProviders
+                | Self::GitReviewSections
+                | Self::GitCommitActions
+                | Self::SessionRowActions
                 | Self::SessionTabMenu
                 | Self::SessionContextSections
                 | Self::ComposerSelectionActions
@@ -291,11 +326,42 @@ impl UiSlot {
         )
     }
 
+    /// Outlets with room for bounded, structured native content.
+    pub fn supports_component(self) -> bool {
+        matches!(
+            self,
+            Self::ConversationSubagentTree
+                | Self::ConversationGoalStatus
+                | Self::EditorDiagnostics
+                | Self::GitReviewSections
+                | Self::WorkspaceTasksItems
+                | Self::PluginDetailSections
+        )
+    }
+
     /// Presentation updates can change these entries, never their actions or bindings.
     pub fn supports_live_items(self) -> bool {
         matches!(
             self,
-            Self::SessionRowDecorations
+            Self::ConversationSubagentTree
+                | Self::ConversationPlanActions
+                | Self::ConversationGoalStatus
+                | Self::ConversationTodoActions
+                | Self::ConversationArtifactActions
+                | Self::ComposerAttachmentActions
+                | Self::ComposerDraftStatus
+                | Self::ComposerContextItems
+                | Self::ComposerQueueActions
+                | Self::EditorDiagnostics
+                | Self::EditorCodeActions
+                | Self::EditorPreviewProviders
+                | Self::GitReviewSections
+                | Self::GitCommitActions
+                | Self::WorkspaceTasksItems
+                | Self::WorkspaceTasksActions
+                | Self::PluginDetailSections
+                | Self::PluginDetailActions
+                | Self::SessionRowDecorations
                 | Self::SessionRowActions
                 | Self::SessionTabMenu
                 | Self::SessionContextSections
@@ -342,7 +408,12 @@ impl UiSlot {
 
     fn permits_scope(self, scope: UiScope) -> bool {
         match self {
-            Self::FileTreeMenu
+            Self::EditorDiagnostics
+            | Self::EditorCodeActions
+            | Self::EditorPreviewProviders
+            | Self::GitReviewSections
+            | Self::GitCommitActions
+            | Self::FileTreeMenu
             | Self::FileTreeActions
             | Self::FileTreeDecorations
             | Self::EditorToolbar
@@ -356,14 +427,23 @@ impl UiSlot {
                 scope,
                 UiScope::Device | UiScope::Project | UiScope::SessionMaybe
             ),
-            Self::ComposerContextMenu
+            Self::ComposerAttachmentActions
+            | Self::ComposerDraftStatus
+            | Self::ComposerContextItems
+            | Self::ComposerContextMenu
             | Self::ComposerSelectionActions
             | Self::SearchProviders
             | Self::AttachmentActions
             | Self::ImageViewerActions
             | Self::MarkdownPreviewActions
             | Self::MarkdownCodeActions => matches!(scope, UiScope::Project | UiScope::Session),
-            Self::SessionRowDecorations
+            Self::ConversationSubagentTree
+            | Self::ConversationPlanActions
+            | Self::ConversationGoalStatus
+            | Self::ConversationTodoActions
+            | Self::ConversationArtifactActions
+            | Self::ComposerQueueActions
+            | Self::SessionRowDecorations
             | Self::SessionRowActions
             | Self::SessionTabMenu
             | Self::SessionContextSections
@@ -389,13 +469,20 @@ impl UiSlot {
         (self.is_contextual()
             && !matches!(
                 self,
-                Self::ConversationActivitySummary
+                Self::ConversationSubagentTree
+                    | Self::ConversationGoalStatus
+                    | Self::EditorDiagnostics
+                    | Self::GitReviewSections
+                    | Self::ConversationActivitySummary
                     | Self::ConversationTurnSummary
                     | Self::SessionContextSections
             ))
             || matches!(
                 self,
-                Self::SessionCreateActions
+                Self::ComposerContextItems
+                    | Self::WorkspaceTasksActions
+                    | Self::PluginDetailActions
+                    | Self::SessionCreateActions
                     | Self::CommandPalette
                     | Self::CommandShortcuts
                     | Self::ContextMenu
@@ -450,7 +537,13 @@ impl UiAction {
             || slot.is_decoration()
             || matches!(
                 slot,
-                UiSlot::SessionCreateActions
+                UiSlot::ComposerDraftStatus
+                    | UiSlot::ComposerContextItems
+                    | UiSlot::WorkspaceTasksItems
+                    | UiSlot::WorkspaceTasksActions
+                    | UiSlot::PluginDetailSections
+                    | UiSlot::PluginDetailActions
+                    | UiSlot::SessionCreateActions
                     | UiSlot::ComposerAbove
                     | UiSlot::ConversationEmpty
                     | UiSlot::SidebarRailActions
@@ -499,12 +592,19 @@ pub(super) fn valid_contribution(contribution: &Contribution) -> bool {
         fields,
         tool_progress_style,
         show_if,
+        component,
         ..
     } = contribution
     else {
         return false;
     };
 
+    if component
+        .as_ref()
+        .is_some_and(|view| !view.valid_for(*slot))
+    {
+        return false;
+    }
     if show_if
         .as_ref()
         .is_some_and(|rule| !rule.allowed(*slot, *scope))
@@ -599,7 +699,10 @@ pub(super) fn valid_contribution(contribution: &Contribution) -> bool {
             Some(tool) => {
                 !matches!(
                     slot,
-                    UiSlot::ConversationToolActions
+                    UiSlot::ConversationSubagentTree
+                        | UiSlot::ConversationPlanActions
+                        | UiSlot::ConversationTodoActions
+                        | UiSlot::ConversationToolActions
                         | UiSlot::ToolRenderer
                         | UiSlot::MessageRenderer
                         | UiSlot::ConversationToolResult
@@ -700,6 +803,25 @@ pub(super) fn validate_targets(contributions: &[Contribution]) -> Result<(), Str
         .collect();
 
     for contribution in contributions {
+        if let Contribution::Ui {
+            scope,
+            component: Some(component),
+            ..
+        } = contribution
+            && let crate::UiComponent::Buttons { items } = component.as_ref()
+        {
+            for button in items {
+                if !targets
+                    .get(button.target.as_str())
+                    .is_some_and(|(slot, target_scope)| {
+                        scope == target_scope
+                            && (*slot == UiSlot::InspectorTabs || UiSlot::WORKSPACE.contains(slot))
+                    })
+                {
+                    return Err("Invalid component button panel".into());
+                }
+            }
+        }
         if let Contribution::Ui {
             id,
             slot,

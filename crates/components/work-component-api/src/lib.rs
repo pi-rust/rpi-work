@@ -106,6 +106,8 @@ pub const TAKE_UI_ACTION: &str = "desktop.takeUiAction";
 pub const READ_UI_ATTACHMENT: &str = "desktop.readUiAttachment";
 /// Publish display state and local search candidates for declared plugin entries.
 pub const SET_UI_ITEMS: &str = "desktop.setUiItems";
+/// Subscribe to bounded, content-free activity notifications of this local workbench.
+pub const OBSERVE_LIFECYCLE: &str = "desktop.observeLifecycle";
 
 /// Stable inspector actions that do not require a dedicated operation dispatcher.
 pub const INSPECTOR_OPERATIONS: &[&str] = &[
@@ -118,6 +120,7 @@ pub const INSPECTOR_OPERATIONS: &[&str] = &[
     TAKE_UI_ACTION,
     READ_UI_ATTACHMENT,
     SET_UI_ITEMS,
+    OBSERVE_LIFECYCLE,
     "desktop.usageNodes",
     "desktop.queryUsage",
     "desktop.queryUsageEntries",

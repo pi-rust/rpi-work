@@ -316,6 +316,7 @@ impl Shell {
             && !self.queue.has_deferred(index)
             && !self.composer.config.has_pending_choices(self.session);
 
+        self.record_plugin_frame(index, &frame);
         self.observe_session_frame(index, &frame, cx);
         self.queue.observe(index, &frame);
         self.observe_requests(index, &frame, cx);

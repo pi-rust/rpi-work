@@ -329,6 +329,9 @@ impl Shell {
         let preview_changed = self.files.apply_preview(preview);
         if status_changed {
             *cursor = 0;
+            if self.files.changes.is_some() {
+                self.record_plugin_event(crate::shell::desktop_plugins::Lifecycle::GitChanged);
+            }
             self.files.changes = Some(status);
             self.observe_line_counts(cx);
         } else {

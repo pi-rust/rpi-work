@@ -31,6 +31,16 @@ pub(in crate::shell) enum ActionTarget {
         id: String,
     },
     Composer,
+    DraftAttachment {
+        #[serde(skip)]
+        id: String,
+        index: usize,
+        name: String,
+    },
+    QueueItem {
+        #[serde(skip)]
+        id: String,
+    },
     DraftSelection {
         text: String,
         start: usize,
@@ -127,6 +137,15 @@ impl ActionTarget {
                             | S::SessionContextSections
                     )
             }
+            Self::DraftAttachment { id, name, .. } => {
+                slot == S::ComposerAttachmentActions
+                    && !id.is_empty()
+                    && !name.is_empty()
+                    && name.len() <= 512
+                    && !name.contains(['/', '\\'])
+                    && !name.chars().any(char::is_control)
+            }
+            Self::QueueItem { id } => slot == S::ComposerQueueActions && !id.is_empty(),
             Self::Composer => slot == S::ComposerContextMenu,
             Self::DraftSelection {
                 text, start, end, ..
@@ -137,13 +156,21 @@ impl ActionTarget {
                     && end.checked_sub(*start) == Some(text.len())
             }
             Self::Tool { call_id, name, .. } => {
-                slot == S::ConversationToolActions
-                    && !call_id.is_empty()
+                matches!(
+                    slot,
+                    S::ConversationToolActions
+                        | S::ConversationSubagentTree
+                        | S::ConversationPlanActions
+                        | S::ConversationTodoActions
+                ) && !call_id.is_empty()
                     && !name.is_empty()
                     && call_id.len() <= 512
                     && name.len() <= 256
             }
-            Self::Turn { .. } => slot == S::ConversationTurnSummary,
+            Self::Turn { files, .. } => {
+                slot == S::ConversationTurnSummary
+                    || (*files > 0 && slot == S::ConversationArtifactActions)
+            }
             Self::Search { id } => slot == S::SearchProviders && !id.is_empty(),
             Self::File { path, directory } => {
                 plugin_relative_path(path)
@@ -156,7 +183,12 @@ impl ActionTarget {
                 plugin_relative_path(path)
                     && matches!(
                         slot,
-                        S::EditorToolbar | S::EditorTabMenu | S::EditorContextMenu
+                        S::EditorToolbar
+                            | S::EditorTabMenu
+                            | S::EditorContextMenu
+                            | S::EditorDiagnostics
+                            | S::EditorCodeActions
+                            | S::EditorPreviewProviders
                     )
             }
             Self::EditorSelection {
@@ -175,8 +207,15 @@ impl ActionTarget {
             Self::Markdown { path } => {
                 slot == S::MarkdownPreviewActions && plugin_relative_path(path)
             }
-            Self::Git => slot == S::GitToolbar,
+            Self::Git => matches!(
+                slot,
+                S::GitToolbar | S::GitReviewSections | S::GitCommitActions
+            ),
             Self::Diff { path, .. } => slot == S::GitDiffActions && plugin_relative_path(path),
+            Self::Message { role: "goal", .. } => slot == S::ConversationGoalStatus,
+            Self::Message {
+                role: "assistant", ..
+            } if slot == S::ConversationArtifactActions => true,
             Self::Message { .. } => matches!(
                 slot,
                 S::ConversationMessageHeader
@@ -200,7 +239,7 @@ impl ActionTarget {
 
 #[derive(Clone)]
 pub(super) struct ContextAction {
-    source: Surface,
+    pub(super) source: Surface,
     slot: UiSlot,
     revision: (u64, u64),
     connection: Option<crate::data::Node>,
@@ -583,6 +622,15 @@ impl Shell {
         {
             return None;
         }
+        match action.target.as_ref() {
+            ActionTarget::QueueItem { id } if !self.plugin_queue_item_current(id) => return None,
+            ActionTarget::DraftAttachment { id, index, name }
+                if !self.plugin_draft_attachment_current(id, *index, name) =>
+            {
+                return None;
+            }
+            _ => {}
+        }
         let entry = if let ActionTarget::Session { id } = action.target.as_ref() {
             if self
                 .session_row_plugin_binding(action.source.binding.scope, id)
@@ -946,7 +994,7 @@ mod tests {
             view.update(cx, |shell, _| {
                 shell.desktop_plugins.set_archives(fixture(&[]));
                 let info = shell.desktop_plugin_slots(Some("action-kit")).unwrap();
-                assert_eq!(info["slots"].as_array().unwrap().len(), 72);
+                assert_eq!(info["slots"].as_array().unwrap().len(), 90);
                 assert_eq!(info["hostSlots"].as_array().unwrap().len(), 10);
                 assert_eq!(info["contributions"][1]["state"], "grantRequired");
                 assert_eq!(info["placements"][0]["state"], "replaced");

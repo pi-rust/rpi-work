@@ -1,0 +1,33 @@
+<!doctype html><meta charset="utf-8"><title>工作台观察器</title>
+<style>body{color-scheme:light dark;font:14px/1.6 system-ui;margin:12px;overflow-wrap:anywhere}output{display:block}li{font-family:monospace}</style>
+<output id="selection">从当前项目的操作入口打开以查看目标。</output>
+<output id="status" aria-live="polite">等待连接</output><ol></ol>
+<script>
+window.addEventListener('message', function init(event) {
+  if (event.source !== parent || event.data?.type !== 'rpi-component-init' ||
+      event.data.protocol !== 1 || event.ports.length !== 1) return;
+  window.removeEventListener('message', init);
+  const port = event.ports[0];
+  const list = document.querySelector('ol');
+  const state = document.querySelector('#status');
+  port.onmessage = ({data}) => {
+    if (data?.type === 'result' && data.id === 'take') {
+      const ctx = data.value?.context;
+      if (ctx) document.querySelector('#selection').textContent = ctx.path || ctx.kind;
+    } else if (data?.type === 'result' && data.id === 'events') {
+      state.textContent = data.value?.subscribed ? '正在观察本机工作台' : '请检查本机连接与事件授权';
+    } else if (data?.type === 'hostState' && data.field === 'lifecycle') {
+      if (data.value.dropped) state.textContent = `本批有 ${data.value.dropped} 条事件超出容量`;
+      for (const {kind, seq} of data.value.events) {
+        const row = document.createElement('li');
+        row.textContent = `${seq}   ${kind}`;
+        list.prepend(row);
+        if (list.children.length > 12) list.lastChild.remove();
+      }
+    }
+  };
+  port.postMessage({type:'call',id:'take',action:'take',arguments:{}});
+  port.postMessage({type:'call',id:'events',action:'events',arguments:{subscribe:true}});
+});
+parent.postMessage({type:'rpi-component-ready',protocol:1}, '*');
+</script>
