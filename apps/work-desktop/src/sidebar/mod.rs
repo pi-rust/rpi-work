@@ -820,7 +820,8 @@ impl Shell {
             row.child(self.session_row_action(index, false, session.pinned, cx))
                 .child(self.session_row_action(index, true, session.pinned, cx))
         })
-        .when(!show_actions, |row| {
+        // Keep the spinner at the trailing edge while hover actions are visible.
+        .when(running || !show_actions, |row| {
             row.when_some(status, |row, (label, color)| {
                 row.child(self.text(label, 11.0, color).flex_none())
             })

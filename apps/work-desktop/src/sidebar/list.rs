@@ -267,3 +267,75 @@ fn running_rows_reuse_layout_and_follow_scroll(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     cx.update(|_, cx| assert_eq!(shell.read(cx).session, Some(expected)));
 }
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn recent_run_keeps_its_spinner_during_hover_and_stops_at_settlement(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{point, px, size};
+    use std::time::Duration;
+    use work_core::{RunPhase, SettlementOutcome, api::SessionActivity};
+
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::updates::Updates::initialize(vec![], cx);
+    });
+    let executor = cx.executor();
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            let mut snapshot = crate::data::Snapshot::fixture();
+            snapshot.blocks.clear();
+            snapshot.sessions[0].activity = Some(SessionActivity::Inactive);
+            snapshot.sessions[0].title = "检查工作台在长标题下的运行状态".repeat(8);
+            let mut shell = Shell::new(snapshot, None, window.appearance(), cx);
+            shell.set_test_goal_frame(RunPhase::Text);
+            shell
+        });
+        crate::prepare_node_view(&view, window, cx, false);
+        crate::Workbench::root(view, window, cx)
+    });
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    cx.run_until_parked();
+    let shell = cx.update(|window, cx| {
+        crate::Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active()
+    });
+    let recent = cx.debug_bounds("sidebar-session-false-0").unwrap();
+    let positions = |cx: &gpui::App| shell.read(cx).sidebar_cache.indicators.centers();
+    let spinner = |cx: &gpui::App| {
+        positions(cx)
+            .into_iter()
+            .find(|center| recent.contains(center))
+    };
+    let initial = cx.update(|_, cx| spinner(cx).expect("missing spinner on selected running row"));
+    cx.simulate_mouse_move(recent.center(), None, Default::default());
+    cx.run_until_parked();
+    let paints = cx.update(|_, cx| {
+        let view = shell.read(cx);
+        assert_eq!(view.navigation.hovered_session_row, Some((0, false)));
+        assert_eq!(
+            spinner(cx),
+            Some(initial),
+            "hover actions displaced the spinner"
+        );
+        view.sidebar_cache.indicators.paints.get()
+    });
+    executor.advance_clock(Duration::from_millis(105));
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(shell.read(cx).sidebar_cache.indicators.paints.get() > paints));
+    cx.simulate_mouse_move(point(px(600.), px(500.)), None, Default::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(spinner(cx), Some(initial)));
+    cx.update(|_, cx| {
+        shell.update(cx, |s, cx| {
+            s.runtime.frame.as_mut().unwrap().projection.phase =
+                RunPhase::Settled(SettlementOutcome::Completed);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(positions(cx).is_empty()));
+}
