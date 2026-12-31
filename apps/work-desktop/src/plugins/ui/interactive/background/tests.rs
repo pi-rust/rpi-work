@@ -8,6 +8,7 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
     let id = "example.readme-watch";
     let (snapshot, node) = Node::project_worker_fixture();
     let store = Store::load().unwrap();
+    let registry_revision = store.revision;
     let record = store
         .records()
         .iter()
@@ -43,6 +44,33 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
             .read(cx)
             .active()
     });
+    let has_update = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            use super::super::super::Key;
+            let shell = view.read(cx);
+            let binding = shell
+                .plugin_binding(work_plugin_api::UiScope::Project)
+                .unwrap();
+            let key = Key {
+                plugin: id.into(),
+                contribution: "watch".into(),
+            };
+            shell
+                .live_presentation(&key, &binding)
+                .and_then(|item| item.label.as_deref())
+                == Some("Watching")
+        })
+    };
+    assert!(
+        Store::admit_inspector_call(
+            registry_revision,
+            id,
+            &record.sha256,
+            work_plugin_api::SET_UI_ITEMS
+        )
+        .is_err()
+    );
+    assert!(Store::admit_project_call(&record, work_plugin_api::SET_UI_ITEMS).is_ok());
     let imported = cx.update(|_, cx| {
         let project = &view.read(cx).snapshot.projects[0];
         crate::data::plugin_sessions::persistent::seed_previous(&record, &project.id, &project.path)
@@ -79,6 +107,7 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
     cx.simulate_prompt_answer("取消");
     cx.run_until_parked();
     assert!(!cx.update(|_, cx| view.read(cx).project_worker_active(id)));
+    assert!(!has_update(cx));
     let expected = if std::env::var("SESSION_TOOLS_EXPECTED").as_deref() == Ok("1") {
         4
     } else {
@@ -127,6 +156,7 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
             std::thread::sleep(Duration::from_millis(15));
         }
         assert_eq!(approvals, expected);
+        assert!(has_update(cx));
         if round == 0 {
             cx.update(|_, cx| {
                 view.update(cx, |shell, _| {
@@ -135,6 +165,7 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
             });
         } else {
             Store::revoke_inspector_grants(&record).unwrap();
+            assert!(Store::admit_project_call(&record, work_plugin_api::SET_UI_ITEMS).is_err());
             assert!(Store::admit_project_call(&record, "desktop.state.get").is_err());
             let deadline = Instant::now() + Duration::from_secs(4);
             while cx.update(|_, cx| view.read(cx).project_worker_active(id)) {
@@ -144,5 +175,6 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
             }
         }
         assert!(!cx.update(|_, cx| view.read(cx).project_worker_active(id)));
+        assert!(!has_update(cx));
     }
 }

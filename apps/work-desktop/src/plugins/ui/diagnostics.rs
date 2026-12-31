@@ -13,7 +13,7 @@ impl Shell {
     ) -> Result<Value, String> {
         let slots = UiSlot::ALL.iter().map(|slot| json!({
             "slot":slot.wire_name(), "panel":slot.is_panel(), "runAction":slot.is_contextual(),
-            "decoration":slot.is_decoration(),
+            "decoration":slot.is_decoration(),"liveItems":slot.supports_live_items(),
         })).collect::<Vec<_>>();
         let host = HOST_SLOTS
             .iter()
@@ -57,6 +57,11 @@ impl Shell {
                         "inactive"
                     } else if self.plugin_binding(*scope).is_none() {
                         "scopeUnavailable"
+                    } else if self.plugin_binding(*scope).is_some_and(|binding| {
+                        self.live_presentation(&key, &binding)
+                            .is_some_and(|item| !item.visible)
+                    }) {
+                        "hiddenByPanel"
                     } else if self.plugin_ui.closed_tabs.contains(&key) {
                         "closed"
                     } else if matches!(action, Some(UiAction::RunAction { .. }))

@@ -104,6 +104,8 @@ pub const TAKE_SLASH_COMMAND: &str = "desktop.takeSlashCommand";
 pub const TAKE_UI_ACTION: &str = "desktop.takeUiAction";
 /// Read only a bounded chunk of the image or attachment the user chose.
 pub const READ_UI_ATTACHMENT: &str = "desktop.readUiAttachment";
+/// Publish display state and local search candidates for declared plugin entries.
+pub const SET_UI_ITEMS: &str = "desktop.setUiItems";
 
 /// Stable inspector actions that do not require a dedicated operation dispatcher.
 pub const INSPECTOR_OPERATIONS: &[&str] = &[
@@ -115,6 +117,7 @@ pub const INSPECTOR_OPERATIONS: &[&str] = &[
     TAKE_SLASH_COMMAND,
     TAKE_UI_ACTION,
     READ_UI_ATTACHMENT,
+    SET_UI_ITEMS,
     "desktop.usageNodes",
     "desktop.queryUsage",
     "desktop.queryUsageEntries",
@@ -351,6 +354,7 @@ impl Bundle {
             "workspace.center.tabs",
             "workspace.editor.tabs",
             "workspace.bottom.panels",
+            "workspace.floating.panel",
         ])
     }
 

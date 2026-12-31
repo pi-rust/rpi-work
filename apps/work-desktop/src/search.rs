@@ -13,6 +13,7 @@ gpui::actions!(workbench, [NextSearchControl, PreviousSearchControl]);
 
 pub(super) struct Panel {
     pub(super) open: bool,
+    plugin_results: Vec<super::desktop_plugins::PluginCommand>,
     close_focus: FocusHandle,
     result_focus: Vec<FocusHandle>,
     pub(super) scroll: ScrollHandle,
@@ -22,6 +23,7 @@ impl Panel {
     pub(super) fn new(cx: &Context<Shell>) -> Self {
         Self {
             open: false,
+            plugin_results: Vec::new(),
             close_focus: cx.focus_handle(),
             result_focus: Vec::new(),
             scroll: ScrollHandle::new(),
@@ -31,7 +33,7 @@ impl Panel {
 
 #[derive(Clone)]
 enum Target {
-    Plugin(super::desktop_plugins::PluginCommand),
+    Plugin(Box<super::desktop_plugins::PluginCommand>),
     Session(EntityId, usize),
     Project(EntityId, usize),
     Command(&'static Command),
@@ -301,6 +303,9 @@ impl Shell {
         self.workbench_search
             .scroll
             .set_offset(point(px(0.0), px(0.0)));
+        // Opening search suspends native panels. Freeze their published index
+        // before that happens. Query text never leaves the workbench.
+        self.workbench_search.plugin_results = self.plugin_search_entries();
         self.workbench_search.open = true;
         self.search.focus.focus(window);
         cx.notify();
@@ -308,6 +313,7 @@ impl Shell {
 
     pub(super) fn close_workbench_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.workbench_search.open = false;
+        self.workbench_search.plugin_results.clear();
         self.composer.inputs.end_drag();
         self.search.clear();
         self.focus_composer(window);
@@ -389,6 +395,22 @@ impl Shell {
             sessions.sort_by_key(|(updated, _)| std::cmp::Reverse(*updated));
             results.extend(sessions.into_iter().map(|(_, row)| row));
             results.extend(projects);
+            const PLUGIN_RESULT_LIMIT: usize = 32;
+            results.extend(
+                self.workbench_search
+                    .plugin_results
+                    .iter()
+                    .filter(|cmd| {
+                        matches(&cmd.title, &cmd.detail) && self.search_plugin_available(cmd)
+                    })
+                    .take(PLUGIN_RESULT_LIMIT)
+                    .map(|command| ResultRow {
+                        title: command.title.clone(),
+                        detail: command.detail.clone(),
+                        glyph: "blocks",
+                        target: Target::Plugin(Box::new(command.clone())),
+                    }),
+            );
         }
         results.extend(COMMANDS.iter().filter_map(|command| {
             let (glyph, aliases) = command.search?;
@@ -414,7 +436,7 @@ impl Shell {
                         title: command.title.clone(),
                         detail: command.detail.clone(),
                         glyph: "blocks",
-                        target: Target::Plugin(command),
+                        target: Target::Plugin(Box::new(command)),
                     }),
             );
         }
@@ -485,7 +507,7 @@ impl Shell {
         window.prevent_default();
         let owner = match target {
             Target::Plugin(command) => {
-                self.run_plugin_command(command, window, cx);
+                self.run_plugin_command(*command, window, cx);
                 return;
             }
             Target::Command(command) => {

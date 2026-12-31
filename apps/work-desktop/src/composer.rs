@@ -2,6 +2,7 @@
 
 use std::{cell::RefCell, ops::Range, rc::Rc, time::Duration};
 
+use crate::shell::desktop_plugins::{ActionTarget, MAX_SELECTION_BYTES};
 use gpui::{
     App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element,
     ElementId, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, GlobalElementId,
@@ -11,6 +12,7 @@ use gpui::{
 };
 use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use unicode_segmentation::UnicodeSegmentation;
+use work_plugin_api::UiSlot;
 use work_update::native::gpui::NetworkField;
 use work_viewmodel::conversation::code_tokens;
 
@@ -45,6 +47,12 @@ pub(crate) struct Buffer {
 impl Buffer {
     fn selection(&self) -> Range<usize> {
         self.clamp_range(self.anchor.min(self.head)..self.anchor.max(self.head))
+    }
+
+    fn plugin_selection_range(&self) -> Option<Range<usize>> {
+        let range = self.selection();
+        (self.is_committed() && !range.is_empty() && range.len() <= MAX_SELECTION_BYTES)
+            .then_some(range)
     }
 
     fn marked_range(&self) -> Option<Range<usize>> {
@@ -586,33 +594,74 @@ impl Shell {
         &mut self.drafts.edit(key).input
     }
 
+    fn draft_context_available(&self) -> bool {
+        self.navigation_keyboard_enabled()
+            && self.layout.overlay.is_none()
+            && self.startup.is_none()
+    }
+
+    pub(in crate::shell) fn plugin_draft_selection(&self) -> Option<ActionTarget> {
+        let input = &self.drafts.get(&self.draft_key())?.input;
+        let range = input.plugin_selection_range()?;
+        Some(ActionTarget::DraftSelection {
+            text: input.text[range.clone()].to_owned(),
+            start: range.start,
+            end: range.end,
+            revision: input.revision,
+        })
+    }
+
     pub(super) fn input_element(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let input = self.text_input(InputField::Composer, cx);
-        if !self.draft_text_attachment_available() {
+        if !self.draft_context_available() {
+            return input.into_any_element();
+        }
+        let key = self.draft_key();
+        let context = self.has_plugin_slot(UiSlot::ComposerContextMenu);
+        let actions = self.has_plugin_slot(UiSlot::ComposerSelectionActions);
+        if !context && !actions && !self.supports_attachments() {
             return input.into_any_element();
         }
         let owner = cx.weak_entity();
-        let key = self.draft_key();
         let focus = self.composer.inputs.focus.clone();
         let label = self.tr("将所选文本转为附件", "Convert Selection to Attachment");
+        let selection = actions
+            && self
+                .drafts
+                .get(&key)
+                .is_some_and(|draft| draft.input.plugin_selection_range().is_some());
         input
+            .when(selection || context, |input| {
+                input.debug_selector(|| {
+                    if selection {
+                        "plugin-composer-selection-actions".into()
+                    } else {
+                        "plugin-composer-context-menu".into()
+                    }
+                })
+            })
             .context_menu(move |menu, _, cx| {
-                let Some(shell) = owner.upgrade().map(|shell| shell.read(cx)).filter(|shell| {
-                    shell.draft_key() == key && shell.draft_text_attachment_available()
-                }) else {
+                let Some(shell) = owner
+                    .upgrade()
+                    .map(|shell| shell.read(cx))
+                    .filter(|shell| shell.draft_key() == key && shell.draft_context_available())
+                else {
                     return menu;
                 };
-                let Some(draft) = shell.drafts.get(&key) else {
-                    return menu;
-                };
-                let selection = draft.input.selection();
-                if selection.is_empty() || !draft.input.is_committed() {
+                // A new composer may not have a draft until its first edit.
+                let draft = shell.drafts.get(&key);
+                if draft.is_some_and(|draft| !draft.input.is_committed()) {
                     return menu;
                 }
-                let revision = draft.input.revision;
-                let owner = owner.clone();
-                menu.action_context(focus.clone())
-                    .item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                let mut menu = menu.action_context(focus.clone());
+                if let Some(draft) = draft
+                    && shell.supports_attachments()
+                    && !draft.input.selection().is_empty()
+                {
+                    let selection = draft.input.selection();
+                    let revision = draft.input.revision;
+                    let owner = owner.clone();
+                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
                         let _ = owner.update(cx, |shell, cx| {
                             if shell.draft_text_attachment_available() {
                                 shell.convert_draft_text_to_attachment(
@@ -623,16 +672,31 @@ impl Shell {
                                 );
                             }
                         });
-                    }))
+                    }));
+                }
+                let menu = shell.plugin_context_menu(
+                    menu,
+                    UiSlot::ComposerContextMenu,
+                    ActionTarget::Composer,
+                    owner.clone(),
+                );
+                if shell.has_plugin_slot(UiSlot::ComposerSelectionActions)
+                    && let Some(target) = shell.plugin_draft_selection()
+                {
+                    return shell.plugin_context_menu(
+                        menu,
+                        UiSlot::ComposerSelectionActions,
+                        target,
+                        owner.clone(),
+                    );
+                }
+                menu
             })
             .into_any_element()
     }
 
     pub(super) fn draft_text_attachment_available(&self) -> bool {
-        self.navigation_keyboard_enabled()
-            && self.layout.overlay.is_none()
-            && self.startup.is_none()
-            && self.supports_attachments()
+        self.draft_context_available() && self.supports_attachments()
     }
 
     pub(super) fn search_input_element(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1969,6 +2033,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn plugin_selection_requires_committed_text_within_the_byte_limit() {
+        let mut input = Buffer::default();
+        assert!(input.plugin_selection_range().is_none());
+        input.replace(None, &"🌊".repeat(MAX_SELECTION_BYTES / "🌊".len()));
+        input.select_all();
+        assert_eq!(input.plugin_selection_range(), Some(0..MAX_SELECTION_BYTES));
+        input.select(input.text.len(), false);
+        input.replace(None, "a");
+        input.select_all();
+        assert!(input.plugin_selection_range().is_none());
+        input.compose(None, "拼", Some(0..1));
+        assert!(!input.selection().is_empty());
+        assert!(input.plugin_selection_range().is_none());
+        input.finish_composition();
+        assert_eq!(input.plugin_selection_range(), Some(0.."拼".len()));
+    }
+
+    #[test]
     fn composition_offsets_are_relative_to_marked_text() {
         let mut input = Buffer::default();
         input.replace(None, "🌊前后");
@@ -2125,8 +2207,14 @@ mod tests {
                 shell.focus_composer(window);
                 let input = &mut shell.drafts.edit(shell.draft_key()).input;
                 input.replace(None, "前🌊后");
-                input.select(3, false);
-                input.select(7, true);
+                input.select(7, false);
+                input.select(3, true);
+                let expected = input.revision;
+                assert!(matches!(
+                    shell.plugin_draft_selection(),
+                    Some(ActionTarget::DraftSelection { text, start: 3, end: 7, revision })
+                        if text == "🌊" && revision == expected
+                ));
                 cx.notify();
             });
             view
@@ -2140,6 +2228,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             view.update(cx, |shell, cx| {
+                assert!(shell.plugin_draft_selection().is_none());
                 let draft = shell.drafts.edit(shell.draft_key());
                 assert_eq!(draft.input.text, "前后");
                 assert!(

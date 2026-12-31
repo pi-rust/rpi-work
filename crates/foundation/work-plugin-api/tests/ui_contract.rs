@@ -780,7 +780,7 @@ fn executable_slash_commands_require_scoped_local_targets_and_unique_names() {
 #[test]
 fn slot_catalog_matches_serde_and_keeps_legacy_aliases() {
     let mut names = std::collections::BTreeSet::new();
-    assert_eq!(UiSlot::ALL.len(), 60);
+    assert_eq!(UiSlot::ALL.len(), 72);
     for &slot in UiSlot::ALL {
         let name = slot.wire_name();
         assert!(names.insert(name));
@@ -789,15 +789,29 @@ fn slot_catalog_matches_serde_and_keeps_legacy_aliases() {
     }
     let legacy: UiSlot = serde_json::from_value(json!("browser.toolbar.actions")).unwrap();
     assert_eq!(legacy.wire_name(), "browser.toolbar");
-    assert_eq!(UiSlot::ALL.iter().filter(|s| s.is_contextual()).count(), 17);
-    assert_eq!(UiSlot::ALL.iter().filter(|s| s.is_decoration()).count(), 2);
+    assert_eq!(UiSlot::ALL.iter().filter(|s| s.is_contextual()).count(), 25);
+    assert_eq!(UiSlot::ALL.iter().filter(|s| s.is_decoration()).count(), 3);
 }
 
 #[test]
 fn desktop_action_slots_limit_context_scope_and_static_actions() {
     let scopes = ["device", "project", "sessionMaybe", "session"];
     for (wire, allowed) in [
-        ("file.tree.menu", &["project"][..]),
+        ("session.row.decorations", &["session"][..]),
+        ("session.row.actions", &["session"]),
+        ("session.tab.menu", &["session"]),
+        ("session.context.sections", &["session"]),
+        ("composer.selection.actions", &["project", "session"]),
+        ("composer.context.menu", &["project", "session"]),
+        ("composer.above", &scopes),
+        (
+            "session.create.actions",
+            &["device", "project", "sessionMaybe"],
+        ),
+        ("workspace.search.providers", &["project", "session"]),
+        ("conversation.tool.actions", &["session"]),
+        ("conversation.turn.summary", &["session"]),
+        ("file.tree.menu", &["project"]),
         ("file.tree.actions", &["project"]),
         ("file.tree.decorations", &["project"]),
         ("editor.toolbar", &["project"]),
@@ -820,7 +834,11 @@ fn desktop_action_slots_limit_context_scope_and_static_actions() {
     ] {
         let slot: UiSlot = serde_json::from_value(json!(wire)).unwrap();
         let decoration = wire.ends_with(".decorations");
-        let contextual = !decoration && wire != "conversation.empty";
+        let contextual = !decoration
+            && !matches!(
+                wire,
+                "conversation.empty" | "session.create.actions" | "composer.above"
+            );
         assert_eq!(slot.is_decoration(), decoration);
         assert_eq!(slot.is_contextual(), contextual);
         for scope in scopes {
@@ -829,7 +847,15 @@ fn desktop_action_slots_limit_context_scope_and_static_actions() {
             for (action, permitted) in [
                 (
                     Value::Null,
-                    !contextual || wire == "conversation.activity.summary",
+                    decoration
+                        || matches!(
+                            wire,
+                            "conversation.activity.summary"
+                                | "conversation.turn.summary"
+                                | "conversation.empty"
+                                | "composer.above"
+                                | "session.context.sections"
+                        ),
                 ),
                 (json!({"type":"runAction","target":"panel"}), contextual),
                 (json!({"type":"openPanel","target":"panel"}), true),
@@ -895,4 +921,82 @@ fn run_action_only_targets_a_same_scope_inspector_or_workspace_panel() {
     );
     let panel = ui("panel", "inspector.tabs", json!({"scope":"session"}));
     assert!(manifest(2, vec![old, panel]).validate(HOST).is_err());
+}
+
+#[test]
+fn local_visibility_filters_require_a_compatible_source() {
+    let check = |slot: &str, scope: &str, rule: Value| {
+        let panel = ui("panel", "workspace.floating.panel", json!({"scope":scope}));
+        let entry = ui(
+            "entry",
+            slot,
+            json!({"scope":scope,"showIf":rule,"action":{"type":"openPanel","target":"panel"}}),
+        );
+        manifest(2, vec![entry, panel]).validate(HOST).is_ok()
+    };
+    assert!(check(
+        "file.tree.menu",
+        "project",
+        json!({"kind":"fileExtension","extension":"rs"})
+    ));
+    assert!(!check(
+        "file.tree.menu",
+        "project",
+        json!({"kind":"fileExtension","extension":"../"})
+    ));
+    assert!(check(
+        "session.row.actions",
+        "session",
+        json!({"kind":"sessionPinned"})
+    ));
+    assert!(check(
+        "composer.above",
+        "session",
+        json!({"kind":"model","id":"demo"})
+    ));
+    assert!(check(
+        "composer.context.menu",
+        "project",
+        json!({"kind":"hasSelection"})
+    ));
+    assert!(!check(
+        "session.tab.menu",
+        "session",
+        json!({"kind":"toolFailed"})
+    ));
+    assert!(check(
+        "conversation.tool.actions",
+        "session",
+        json!({"kind":"toolFailed"})
+    ));
+    assert!(!check(
+        "workspace.search.providers",
+        "project",
+        json!({"kind":"sessionRunning"})
+    ));
+    assert!(
+        serde_json::from_value::<work_plugin_api::UiVisibility>(
+            json!({"kind":"hasDraft","read":true})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn a_project_worker_can_request_display_updates_but_not_panel_access() {
+    use work_plugin_api::{
+        READ_UI_ATTACHMENT, SET_UI_CONTROLS, SET_UI_ITEMS, TAKE_UI_ACTION, host_permission,
+    };
+    assert_eq!(
+        host_permission(SET_UI_ITEMS).as_deref(),
+        Some("background.host.setUiItems")
+    );
+    for action in [
+        TAKE_UI_ACTION,
+        READ_UI_ATTACHMENT,
+        SET_UI_CONTROLS,
+        "desktop.observeInput",
+    ] {
+        assert!(host_permission(action).is_none());
+    }
 }

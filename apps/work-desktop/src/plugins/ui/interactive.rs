@@ -165,6 +165,7 @@ impl InspectorDocument {
         if !active {
             self.slash = None;
             self.invocation = None;
+            self.publication.suspend();
         }
         if let Some(panel) = self.interactive()
             && (!active || panel.error.is_some())
@@ -184,6 +185,7 @@ impl Shell {
         let shell = cx.weak_entity();
         div()
             .id(match document.slot {
+                UiSlot::FloatingPanel => "plugin-interactive-floating",
                 UiSlot::CenterTabs => "plugin-interactive-center",
                 UiSlot::BottomPanels => "plugin-interactive-bottom",
                 UiSlot::EditorTabs => "plugin-interactive-editor",
@@ -216,6 +218,9 @@ impl Shell {
 
     pub(in crate::shell) fn plugin_panel_visible(&self, slot: UiSlot, window: &Window) -> bool {
         let width = f32::from(window.viewport_size().width);
+        if slot == UiSlot::FloatingPanel {
+            return self.floating_visible() && self.plugin_panel_window_active(window);
+        }
         let visible = match slot {
             UiSlot::SidebarTabs => {
                 (self.sidebar_plugin_width(width) > 0. && self.layout.overlay.is_none())
@@ -902,6 +907,12 @@ async fn invoke(
                         Ok(Dispatch::Immediate(
                             shell.take_slash_command(token).unwrap_or(Value::Null),
                         ))
+                    }
+                    work_plugin_api::SET_UI_ITEMS => {
+                        let count = shell.set_live_items(token, arguments)?;
+                        shell.repaint_transcript(cx);
+                        cx.notify();
+                        Ok(Dispatch::Immediate(json!({"count":count})))
                     }
                     work_plugin_api::SET_UI_CONTROLS => {
                         let mount = shell

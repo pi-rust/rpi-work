@@ -4,7 +4,11 @@ use crate::shell::project_files::plugin_relative_path;
 use gpui::{
     AnyElement, App, Context, RenderImage, SharedString, WeakEntity, Window, div, prelude::*, px,
 };
-use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use gpui_component::{
+    Sizable,
+    button::{Button, ButtonVariants},
+    menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+};
 use serde_json::{Value, json};
 use std::{
     rc::Rc,
@@ -16,11 +20,38 @@ use work_plugin_api::TAKE_UI_ACTION;
 pub(in crate::shell) const MAX_SELECTION_BYTES: usize = 16 * 1024;
 const ACTION_LIFETIME: Duration = Duration::from_secs(30);
 const MAX_INLINE_WIDTH: f32 = 160.;
+const MAX_INLINE_ITEMS: usize = 2;
+const MORE_WIDTH: f32 = 24.;
 const MAX_BADGE_WIDTH: f32 = 84.;
 
 #[derive(Clone, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(in crate::shell) enum ActionTarget {
+    Session {
+        id: String,
+    },
+    Composer,
+    DraftSelection {
+        text: String,
+        start: usize,
+        end: usize,
+        revision: u64,
+    },
+    Tool {
+        #[serde(rename = "callId")]
+        call_id: String,
+        name: String,
+        status: String,
+    },
+    Turn {
+        row: String,
+        calls: usize,
+        failed: usize,
+        files: usize,
+    },
+    Search {
+        id: String,
+    },
     File {
         path: String,
         directory: bool,
@@ -86,6 +117,34 @@ impl ActionTarget {
     fn valid_for(&self, slot: UiSlot) -> bool {
         use UiSlot as S;
         match self {
+            Self::Session { id } => {
+                !id.is_empty()
+                    && matches!(
+                        slot,
+                        S::SessionRowDecorations
+                            | S::SessionRowActions
+                            | S::SessionTabMenu
+                            | S::SessionContextSections
+                    )
+            }
+            Self::Composer => slot == S::ComposerContextMenu,
+            Self::DraftSelection {
+                text, start, end, ..
+            } => {
+                slot == S::ComposerSelectionActions
+                    && !text.is_empty()
+                    && text.len() <= MAX_SELECTION_BYTES
+                    && end.checked_sub(*start) == Some(text.len())
+            }
+            Self::Tool { call_id, name, .. } => {
+                slot == S::ConversationToolActions
+                    && !call_id.is_empty()
+                    && !name.is_empty()
+                    && call_id.len() <= 512
+                    && name.len() <= 256
+            }
+            Self::Turn { .. } => slot == S::ConversationTurnSummary,
+            Self::Search { id } => slot == S::SearchProviders && !id.is_empty(),
             Self::File { path, directory } => {
                 plugin_relative_path(path)
                     && (matches!(
@@ -140,7 +199,7 @@ impl ActionTarget {
 }
 
 #[derive(Clone)]
-struct ContextAction {
+pub(super) struct ContextAction {
     source: Surface,
     slot: UiSlot,
     revision: (u64, u64),
@@ -161,7 +220,7 @@ impl Shell {
         self.desktop_plugins.entries(slot).next().is_some()
     }
 
-    fn context_granted(&self, plugin: &str, capability: &str) -> bool {
+    pub(super) fn context_granted(&self, plugin: &str, capability: &str) -> bool {
         self.desktop_plugins
             .archives
             .records()
@@ -173,7 +232,87 @@ impl Shell {
             })
     }
 
-    fn context_actions(
+    pub(in crate::shell) fn plugin_search_entries(&self) -> Vec<super::workspace::PluginCommand> {
+        let slot = UiSlot::SearchProviders;
+        let mut entries = Vec::new();
+        for entry in self.desktop_plugins.entries(slot) {
+            let Contribution::Ui {
+                scope,
+                id,
+                title,
+                text,
+                action,
+                ..
+            } = entry.view
+            else {
+                continue;
+            };
+            let Some(binding) = self.plugin_binding(*scope) else {
+                continue;
+            };
+            if matches!(action, Some(UiAction::RunAction { .. }))
+                && !self.context_granted(entry.plugin, TAKE_UI_ACTION)
+            {
+                continue;
+            }
+            if !self.display_condition(entry.view, &binding, None) {
+                continue;
+            }
+            let key = entry.key();
+            let live = self.live_presentation(&key, &binding);
+            if live.is_some_and(|item| !item.visible) {
+                continue;
+            }
+            let mut push = |result_id: &str, label: &str, detail: &str, dynamic: bool| {
+                let surface = Surface {
+                    key: key.clone(),
+                    binding: binding.clone(),
+                };
+                let revision = (
+                    self.desktop_plugins.archives.revision,
+                    self.navigation_revision,
+                );
+                let target = ContextAction {
+                    source: surface.clone(),
+                    slot,
+                    revision,
+                    connection: self.node.clone(),
+                    sequence: self.files.plugin_sequence(),
+                    target: Rc::new(ActionTarget::Search {
+                        id: result_id.to_owned(),
+                    }),
+                };
+                entries.push(super::workspace::PluginCommand {
+                    title: label.to_owned(),
+                    detail: if detail.is_empty() {
+                        entry.plugin.to_owned()
+                    } else {
+                        format!("{} · {detail}", entry.plugin)
+                    },
+                    surface,
+                    slot,
+                    revision,
+                    context: Some(target),
+                    publisher: live.filter(|_| dynamic).map(|item| item.publisher.clone()),
+                });
+            };
+            if let Some(items) = live.filter(|item| !item.results.is_empty()) {
+                for hit in &items.results {
+                    push(&hit.id, &hit.title, &hit.detail, true);
+                }
+            } else {
+                push(
+                    id,
+                    live.and_then(|item| item.label.as_ref()).unwrap_or(title),
+                    text.as_deref().unwrap_or_default(),
+                    live.is_some(),
+                );
+            }
+        }
+        entries
+    }
+
+    pub(super) fn context_actions(
         &self,
         slot: UiSlot,
         target: ActionTarget,
@@ -200,14 +339,39 @@ impl Shell {
                 {
                     return None;
                 }
-                let binding = self.plugin_binding(*scope)?;
+                if let ActionTarget::Tool { name, .. } = &*target
+                    && let Contribution::Ui {
+                        tool: Some(filter), ..
+                    } = entry.view
+                    && filter != name
+                    && filter != name.strip_prefix("functions.").unwrap_or(name)
+                {
+                    return None;
+                }
+                let binding = match &*target {
+                    ActionTarget::Session { id } => self.session_row_plugin_binding(*scope, id)?,
+                    _ => self.plugin_binding(*scope)?,
+                };
                 let source = Surface {
                     key: entry.key(),
                     binding,
                 };
-                let label = metric
-                    .and_then(|m| self.plugin_metric(m))
-                    .map_or_else(|| title.clone(), |value| format!("{title} · {value}"));
+                if !self.display_condition(entry.view, &source.binding, Some(&target)) {
+                    return None;
+                }
+                let display = self.live_presentation(&source.key, &source.binding);
+                if display.is_some_and(|item| !item.visible) {
+                    return None;
+                }
+                let title = display
+                    .and_then(|item| item.label.as_ref())
+                    .unwrap_or(title);
+                // Never attach the active conversation's metrics to a different row.
+                let metric = metric
+                    .filter(|_| self.plugin_binding(*scope).as_ref() == Some(&source.binding))
+                    .and_then(|m| self.plugin_metric(m));
+                let label =
+                    metric.map_or_else(|| title.clone(), |value| format!("{title} · {value}"));
                 Some((
                     label,
                     ContextAction {
@@ -227,26 +391,66 @@ impl Shell {
             .collect()
     }
 
+    pub(in crate::shell) fn plugin_session_group(
+        &self,
+        slot: UiSlot,
+        session_id: &str,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.has_plugin_slot(slot) || !self.local_session_plugins_available() {
+            return None;
+        }
+        self.plugin_context_group(
+            slot,
+            ActionTarget::Session {
+                id: session_id.to_owned(),
+            },
+            cx,
+        )
+    }
+
+    pub(in crate::shell) fn plugin_session_menu(
+        &self,
+        menu: PopupMenu,
+        session_id: &str,
+        owner: WeakEntity<Self>,
+    ) -> PopupMenu {
+        self.plugin_context_menu(
+            menu,
+            UiSlot::SessionTabMenu,
+            ActionTarget::Session {
+                id: session_id.to_owned(),
+            },
+            owner,
+        )
+    }
+
     pub(in crate::shell) fn plugin_context_group(
         &self,
         slot: UiSlot,
         target: ActionTarget,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let items = self.context_actions(slot, target);
+        let mut items = self.context_actions(slot, target);
         if items.is_empty() {
             return None;
         }
         let compact = slot.is_decoration()
             || matches!(
                 slot,
-                UiSlot::ConversationActivitySummary | UiSlot::FileTreeActions
+                UiSlot::ConversationActivitySummary
+                    | UiSlot::FileTreeActions
+                    | UiSlot::SessionRowActions
             );
         let limit = if compact {
             MAX_BADGE_WIDTH
         } else {
             MAX_INLINE_WIDTH
         };
+        let capacity = if compact { 1 } else { MAX_INLINE_ITEMS };
+        let overflow = (items.len() > capacity).then(|| items.split_off(capacity));
+        let width = (limit - if overflow.is_some() { MORE_WIDTH } else { 0. }) / items.len() as f32;
+        let owner = cx.weak_entity();
         let row = div()
             .id(SharedString::from(format!("context-{}", slot.wire_name())))
             .min_w_0()
@@ -270,6 +474,9 @@ impl Shell {
                     key.plugin,
                     key.contribution
                 ));
+                let icon = self
+                    .live_presentation(key, &action.source.binding)
+                    .and_then(|item| item.icon);
                 let item = if clickable {
                     self.button(id.clone(), "")
                         .px_1()
@@ -283,12 +490,54 @@ impl Shell {
                 };
                 self.navigation_tooltip(
                     item.debug_selector(|| id.to_string())
-                        .max_w(px(limit))
+                        .max_w(px(width))
                         .min_w_0()
+                        .when_some(icon, |row, icon| {
+                            row.flex().items_center().child(crate::icons::icon(
+                                super::action_icon_path(icon),
+                                12.,
+                                self.palette.muted,
+                            ))
+                        })
                         .child(text),
                     hint,
                 )
             }))
+            .when_some(overflow, |row, more| {
+                row.child(
+                    Button::new("plugin-context-more")
+                        .ghost()
+                        .xsmall()
+                        .compact()
+                        .label("⋯")
+                        .tooltip(self.tr("更多插件操作", "More plugin actions"))
+                        .dropdown_menu(move |mut menu, _, _| {
+                            for (title, action, clickable) in &more {
+                                let owner = owner.clone();
+                                let action = action.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(format!(
+                                        "{} · {title}",
+                                        action.source.key.plugin
+                                    ))
+                                    .disabled(!clickable)
+                                    .on_click(
+                                        move |_, window, cx| {
+                                            let owner = owner.clone();
+                                            let action = action.clone();
+                                            window.defer(cx, move |window, cx| {
+                                                let _ = owner.update(cx, |shell, cx| {
+                                                    shell.run_context_action(action, window, cx)
+                                                });
+                                            });
+                                        },
+                                    ),
+                                );
+                            }
+                            menu
+                        }),
+                )
+            })
             .into_any_element(),
         )
     }
@@ -334,7 +583,28 @@ impl Shell {
         {
             return None;
         }
-        let entry = self.plugin_surface(&action.source, action.slot)?;
+        let entry = if let ActionTarget::Session { id } = action.target.as_ref() {
+            if self
+                .session_row_plugin_binding(action.source.binding.scope, id)
+                .as_ref()
+                != Some(&action.source.binding)
+            {
+                return None;
+            }
+            self.desktop_plugins
+                .entry(&action.source.key, action.slot)?
+        } else {
+            self.plugin_surface(&action.source, action.slot)?
+        };
+        if !self.display_condition(entry.view, &action.source.binding, Some(&action.target)) {
+            return None;
+        }
+        if self
+            .live_presentation(&action.source.key, &action.source.binding)
+            .is_some_and(|item| !item.visible)
+        {
+            return None;
+        }
         let Contribution::Ui {
             action: Some(callback),
             ..
@@ -350,7 +620,7 @@ impl Shell {
         Some(callback)
     }
 
-    fn run_context_action(
+    pub(super) fn run_context_action(
         &mut self,
         mut action: ContextAction,
         window: &mut Window,
@@ -364,6 +634,40 @@ impl Shell {
             UiAction::OpenSettings { .. } | UiAction::OpenPanel { .. } => None,
             _ => return,
         };
+        if let ActionTarget::Session { id } = action.target.as_ref() {
+            if !self.local_session_plugins_available()
+                || (action.slot == UiSlot::SessionTabMenu && !self.session_tabs.contains(id))
+            {
+                return;
+            }
+            let Some(index) = self
+                .snapshot
+                .sessions
+                .iter()
+                .position(|s| s.id == *id && s.visible())
+            else {
+                return;
+            };
+            if action.slot == UiSlot::SessionContextSections {
+                self.close_session_context(window, cx);
+            }
+            if self.session != Some(index) {
+                self.select_session(index, cx);
+            }
+            action.revision.1 = self.navigation_revision;
+            if self.plugin_surface(&action.source, action.slot).is_none()
+                || self.current_context_action(&action).is_none()
+            {
+                return;
+            }
+        }
+        if matches!(&*action.target, ActionTarget::DraftSelection { .. })
+            && !action
+                .target
+                .matches_snapshot(self.plugin_draft_selection())
+        {
+            return;
+        }
         if matches!(&*action.target, ActionTarget::EditorSelection { .. })
             && !action
                 .target
@@ -478,6 +782,9 @@ impl Shell {
             return false;
         }
         match &*action.target {
+            ActionTarget::DraftSelection { .. } => action
+                .target
+                .matches_snapshot(self.plugin_draft_selection()),
             ActionTarget::EditorSelection { .. } => action
                 .target
                 .matches_snapshot(self.editor_plugin_selection(cx)),
@@ -526,6 +833,20 @@ impl Invocation {
 impl ActionTarget {
     fn matches_snapshot(&self, other: Option<Self>) -> bool {
         match (self, other) {
+            (
+                Self::DraftSelection {
+                    text,
+                    start,
+                    end,
+                    revision,
+                },
+                Some(Self::DraftSelection {
+                    text: t,
+                    start: s,
+                    end: e,
+                    revision: r,
+                }),
+            ) => *text == t && *start == s && *end == e && *revision == r,
             (
                 Self::EditorSelection {
                     path,
@@ -625,7 +946,7 @@ mod tests {
             view.update(cx, |shell, _| {
                 shell.desktop_plugins.set_archives(fixture(&[]));
                 let info = shell.desktop_plugin_slots(Some("action-kit")).unwrap();
-                assert_eq!(info["slots"].as_array().unwrap().len(), 60);
+                assert_eq!(info["slots"].as_array().unwrap().len(), 72);
                 assert_eq!(info["hostSlots"].as_array().unwrap().len(), 10);
                 assert_eq!(info["contributions"][1]["state"], "grantRequired");
                 assert_eq!(info["placements"][0]["state"], "replaced");
@@ -842,4 +1163,78 @@ mod tests {
             });
         });
     }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn quick_tools_bind_row_filters_and_draft_revision(cx: &mut gpui::TestAppContext) {
+    use crate::shell::{desktop_plugins::Store, workbench::Workbench};
+    let root = tempfile::tempdir().unwrap();
+    let cx = super::plugin_tabs_fixture(cx, false, false);
+    let mut manifest: Value = serde_json::from_str(include_str!(
+        "../../../../../examples/work-plugin-quick-tools/plugin.json"
+    ))
+    .unwrap();
+    // The sample targets the next release. Only this in-memory fixture runs in a development host.
+    manifest["engines"]["work"] = json!(super::super::HOST_VERSION);
+    let store=Store(serde_json::from_value(json!({"revision":1,"records":[{"manifest":manifest,"enabled":true,"sha256":"b".repeat(64),"inspector_grants":[TAKE_UI_ACTION]}]})).unwrap());
+    cx.update(|window, cx| {
+        let view = Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active();
+        view.update(cx, |shell, cx| {
+            shell.node = Some(crate::data::Node::share_test_node(root.path()));
+            shell.desktop_plugins.set_archives(store);
+            shell.snapshot.sessions[1].pinned = true;
+            let target = |index: usize| ActionTarget::Session {
+                id: shell.snapshot.sessions[index].id.clone(),
+            };
+            assert!(
+                shell
+                    .context_actions(UiSlot::SessionRowDecorations, target(0))
+                    .is_empty()
+            );
+            let row = shell.context_actions(UiSlot::SessionRowDecorations, target(1));
+            assert_eq!(row.len(), 1);
+            assert_eq!(
+                row[0].1.source.binding.session.as_deref(),
+                Some("architecture")
+            );
+            let stale = shell
+                .context_actions(UiSlot::SessionRowActions, target(1))
+                .remove(0)
+                .1;
+            shell.snapshot.sessions[1].archived = true;
+            assert!(shell.current_context_action(&stale).is_none());
+            let key = shell.draft_key();
+            let input = &mut shell.drafts.edit(key).input;
+            input.replace(None, "测试🌱");
+            input.select_all();
+            let target = shell.plugin_draft_selection().unwrap();
+            let action = shell
+                .context_actions(UiSlot::ComposerSelectionActions, target)
+                .remove(0)
+                .1;
+            shell.run_context_action(action.clone(), window, cx);
+            let token = shell
+                .plugin_ui
+                .document(UiSlot::FloatingPanel)
+                .unwrap()
+                .request
+                .clone();
+            let result = shell.take_ui_action(&token, cx).unwrap();
+            assert_eq!(result["context"]["text"], "测试🌱");
+            assert_eq!(result["context"]["end"], 10);
+            shell.run_context_action(action, window, cx);
+            let token = shell
+                .plugin_ui
+                .document(UiSlot::FloatingPanel)
+                .unwrap()
+                .request
+                .clone();
+            shell.drafts.edit(key).input.replace(None, "Changed");
+            assert!(shell.take_ui_action(&token, cx).is_none());
+        });
+    });
 }

@@ -1,0 +1,36 @@
+<!doctype html><meta charset="utf-8"><title>会话小工具</title>
+<style>body{color-scheme:light dark;font:14px/1.6 system-ui;margin:16px;overflow-wrap:anywhere}output{font-size:16px}</style>
+<output aria-live="polite">请在输入框内选中文字，右键选择「统计选区」。</output>
+<p id="status"></p>
+<script>
+function connect(event) {
+  if (event.source !== parent || event.data?.type !== 'rpi-component-init' ||
+      event.data.protocol !== 1 || event.ports.length !== 1) return;
+  window.removeEventListener('message', connect);
+  const port = event.ports[0];
+  const output = document.querySelector('output');
+  port.onmessage = ({data}) => {
+    if (data?.type !== 'result') return;
+    if (data.id === 'publish') {
+      document.querySelector('#status').textContent = data.error ? '无法更新搜索候选，请检查授权。' : '可在全局搜索中查找「选区帮助」。';
+      return;
+    }
+    if (data.id !== 'take') return;
+    if (data.error) { output.textContent = '无法读取操作，请检查授权。'; return; }
+    const item = data.value?.context;
+    switch (item?.kind) {
+      case 'draftSelection': output.textContent = `所选文字共 ${Array.from(item.text).length} 个字符`; break;
+      case 'tool': output.textContent = `${item.name} · ${item.status}`; break;
+      case 'turn': output.textContent = `${item.calls} 次调用，${item.failed} 次失败，变更 ${item.files} 个文件`; break;
+      case 'session': output.textContent = '已打开所选会话。可从回合摘要查看工具统计。'; break;
+    }
+  };
+  port.postMessage({type:'call',id:'take',action:'take',arguments:{}});
+  port.postMessage({type:'call',id:'publish',action:'publish',arguments:{items:[
+    {id:'help',results:[{id:'selection',title:'选区帮助',detail:'统计草稿文字'}]},
+    {id:'tip',label:'右键可统计选区'}
+  ]}});
+}
+window.addEventListener('message', connect);
+parent.postMessage({type:'rpi-component-ready',protocol:1}, '*');
+</script>

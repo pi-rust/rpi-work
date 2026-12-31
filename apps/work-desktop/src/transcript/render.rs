@@ -4,7 +4,8 @@ use super::{Messages, Page, TurnActions};
 use crate::icons::icon;
 use crate::shell::{
     CONVERSATION_AVATAR_GAP, CONVERSATION_AVATAR_SIZE, MESSAGE_ACTION_GROUP, Row, Shell,
-    desktop_plugins::Input as PluginInput, settings,
+    desktop_plugins::{ActionTarget, Input as PluginInput},
+    settings,
 };
 use gpui::{
     AnyElement, Context, Div, FontWeight, Pixels, SharedString, Stateful, div, prelude::*, px,
@@ -48,7 +49,7 @@ impl Shell {
             };
             self.plugin_context_group(
                 slot,
-                crate::shell::desktop_plugins::ActionTarget::Message {
+                ActionTarget::Message {
                     row: row.key().to_owned(),
                     role,
                 },
@@ -424,6 +425,33 @@ impl Shell {
                     self.reply_actions(fork, copy, self.preferences.minimal_activity, cx)
                         .map(|actions| actions.mt(px(if compact { 4.0 } else { 6.0 }))),
                 )
+        });
+        // Like the changes panel, the turn summary survives folded tool details.
+        let outer = outer.when_some(summaries.turns.get(&index), |outer, turn| {
+            let slot = UiSlot::ConversationTurnSummary;
+            if !self.has_plugin_slot(slot) {
+                return outer;
+            }
+            let summary = self.plugin_context_group(
+                slot,
+                ActionTarget::Turn {
+                    row: row.key().to_owned(),
+                    calls: turn.calls,
+                    failed: turn.failed,
+                    files: turn.files,
+                },
+                cx,
+            );
+            outer.when_some(summary, |outer, summary| {
+                outer.child(
+                    div()
+                        .debug_selector(|| format!("plugin-turn-summary-{}", row.key()))
+                        .flex()
+                        .min_w_0()
+                        .mt_1()
+                        .child(summary),
+                )
+            })
         });
         if messages.folds.get(index).is_some_and(|fold| fold.hidden) {
             return outer;

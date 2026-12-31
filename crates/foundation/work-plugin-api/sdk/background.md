@@ -71,6 +71,8 @@ if (event) {
 3. 交互插件也可通过 `scope:project` 的面板申请 `desktop.runtime.bindProject`、`desktop.runtime.unbindProject`、`desktop.runtime.projectStatus`，均要求 `localOnly:true` 和空参数 `{}`。分别返回 `{bound:true}`、`{released}` 和 `{bound,logs}`。日志最多保留 64 行，不要写入敏感内容。
 4. 每个窗口内同一插件只能持有一个项目实例。关闭面板不影响它，切换会话、项目、节点或关闭窗口会解除绑定。已被节点接受的操作可能仍然执行，超时时请先查询状态。后台未处理的异常会终止本次绑定，用户可手动重启，避免重放有副作用的操作。
 
+要在关闭面板后继续更新，可为项目后台脚本单独申请 `background.host.setUiItems`。用户启动本机项目后台后，脚本可调用 `await ctx.call('desktop.setUiItems', {items: [{id: 'watch', label: '监测中'}]})`。仅可更新本插件当前 `project` 或 `session` 范围的已声明项。面板和后台分别整批替换，面板对同一项的更新优先。停止脚本、撤权或切换会话、项目、节点后，后台更新失效。此权限不允许领取面板操作、读取草稿或获取搜索词。
+
 ```js
 work.on('activate', async ctx => {
   const {handle} = await ctx.sessions.create({tools:'read'})

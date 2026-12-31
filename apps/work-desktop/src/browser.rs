@@ -1114,6 +1114,13 @@ impl Shell {
     }
 
     pub(super) fn browser_surface_available(&self) -> bool {
+        !self
+            .plugin_ui
+            .dock_open(work_plugin_api::UiSlot::FloatingPanel)
+            && self.native_surface_unobscured()
+    }
+
+    pub(super) fn native_surface_unobscured(&self) -> bool {
         self.project_keyboard_enabled()
             && !self.attachment_panel.image_viewer_open()
             && self.browser.tab_menu.is_none()

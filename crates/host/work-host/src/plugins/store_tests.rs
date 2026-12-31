@@ -777,3 +777,19 @@ fn panel_automation_requires_a_separate_grant() {
         ],
     );
 }
+
+#[test]
+fn presentation_updates_need_an_independent_revocable_grant() {
+    check_panel_grant(
+        work_plugin_api::SET_UI_ITEMS,
+        &[
+            work_plugin_api::SET_UI_CONTROLS,
+            work_plugin_api::TAKE_UI_ACTION,
+            "desktop.observeInput",
+        ],
+    );
+    check_panel_grant(
+        work_plugin_api::SET_UI_CONTROLS,
+        &[work_plugin_api::SET_UI_ITEMS],
+    );
+}

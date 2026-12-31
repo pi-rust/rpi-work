@@ -49,6 +49,11 @@ with tempfile.TemporaryDirectory() as temp, ThreadingHTTPServer(('127.0.0.1', 0)
     manifest = json.loads((example / 'plugin.json').read_text())
     install(first, manifest)
     manifest['version'] = '1.1.0'
+    manifest['background']['permissions'].append('background.host.setUiItems')
+    manifest['contributions'] = [
+        dict(type='ui',slot='composer.above',scope='project',id='watch',title='Idle'),
+        dict(type='ui',slot='composer.above',scope='device',id='global',title='Device')]
+
     manifest['limits']['directTools'] = ['read']
     manifest['limits']['models'] = [{'provider':'fixture','id':'fixture'}]
     manifest['background']['permissions'].extend('background.host.' + action for action in ['tools.call','tools.list','tools.status','models.list','models.stream','models.read','models.cancel'])
@@ -58,7 +63,10 @@ with tempfile.TemporaryDirectory() as temp, ThreadingHTTPServer(('127.0.0.1', 0)
     script = b'''work.on('activate', async ctx => {
       const [initial, file] = await Promise.all([ctx.state.get({key:'counter'}),ctx.files.read({path:'README.md'})])
       if (file.content !== 'fixture') throw new Error('wrong project')
-      for (const denied of [()=>ctx.files.read({path:'private.txt'}),()=>ctx.call('desktop.files.save',{}),
+      const {count} = await ctx.call('desktop.setUiItems',{items:[{id:'watch',label:'Watching'}]})
+      if (count !== 1) throw new Error('missing publication')
+      for (const denied of [()=>ctx.call('desktop.setUiItems',{items:[{id:'global',label:'Out of scope'}]}),
+                           ()=>ctx.call('desktop.takeUiAction',{}),()=>ctx.files.read({path:'private.txt'}),()=>ctx.call('desktop.files.save',{}),
                            ()=>ctx.sessions.observe({handle:'foreign'}),()=>ctx.sessions.create({tools:'edit',projectId:'other'})]) {
         let refused = false
         try { await denied() } catch { refused = true }

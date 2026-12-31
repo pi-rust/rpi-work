@@ -2,7 +2,7 @@
 import type {ProjectOperations,ProjectEvent,SessionEvent,ToolResultEvent} from './work.mjs';
 type Group = 'sessions'|'tools'|'models'|'state'|'checkpoints'|'config'|'files'|'git'|'network'|
   'jobs'|'workspaces'|'resources'|'secrets'|'events'|'tasks'|'agent';
-export type HostAction = Exclude<Extract<keyof ProjectOperations,`desktop.${Group}.${string}`>,'desktop.sessions.open'>;
+export type HostAction = 'desktop.setUiItems' | Exclude<Extract<keyof ProjectOperations,`desktop.${Group}.${string}`>,'desktop.sessions.open'>;
 type Args<A extends HostAction> = ProjectOperations[A][0];
 type Output<A extends HostAction> = ProjectOperations[A][1];
 type Method<A extends HostAction> = A extends 'desktop.tools.call' ?

@@ -229,6 +229,10 @@ impl Shell {
         let inspector_fullscreen_or_hidden =
             self.layout.inspector_fullscreen || self.layout.immersive;
         for (slot, visible) in [
+            (
+                UiSlot::FloatingPanel,
+                self.plugin_ui.dock_open(UiSlot::FloatingPanel),
+            ),
             (UiSlot::CenterTabs, !inspector_fullscreen_or_hidden),
             (UiSlot::BottomPanels, !inspector_fullscreen_or_hidden),
             (
@@ -343,6 +347,9 @@ impl Shell {
             .when_some(self.navigation_icon_menu(cx), |body, menu| {
                 body.child(gpui::deferred(menu).with_priority(5))
             })
+            .when_some(self.floating_overlay(window, cx), |body, panel| {
+                body.child(gpui::deferred(panel).with_priority(3))
+            })
             .when_some(self.image_viewer_overlay(window, cx), |body, viewer| {
                 body.child(gpui::deferred(viewer).with_priority(90))
             });
@@ -423,6 +430,7 @@ impl Shell {
                 || self.dismiss_focused_history(window, cx)
                 || self.navigation.clear_project_preview()
                 || std::mem::take(&mut self.composer.welcome_project_picker)
+                || self.dismiss_floating_panel(window)
                 || self.exit_inspector_fullscreen(window)
                 || self.dismiss_focused_attachment_preview(window, cx)
                 || self.dismiss_drawer(window)

@@ -3,7 +3,9 @@ mod actions;
 pub(in crate::shell) use actions::{ActionTarget, MAX_SELECTION_BYTES};
 mod cards;
 mod diagnostics;
+mod floating;
 mod interactive;
+mod presentation;
 mod slash;
 mod workspace;
 pub(in crate::shell) use slash::SlashCommand;
@@ -226,6 +228,8 @@ pub(in crate::shell) struct State {
     session_change: Option<tokio::sync::watch::Sender<()>>,
     pub settings: Option<Surface>,
     menu: Option<(Binding, String)>,
+    floating_focus: OnceCell<FocusHandle>,
+    floating_return: Option<gpui::WeakFocusHandle>,
     view_trigger: OnceCell<FocusHandle>,
     inspector_trigger: OnceCell<FocusHandle>,
     pub(in crate::shell) view_menu: bool,
@@ -248,6 +252,7 @@ struct BrowserTarget {
 struct InspectorDocument {
     slash: Option<slash::Invocation>,
     invocation: Option<actions::Invocation>,
+    publication: presentation::Publication,
     slot: UiSlot,
     surface: Surface,
     revision: u64,
@@ -562,6 +567,19 @@ impl Shell {
         mut elements: Vec<AnyElement>,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
+        let mut overflow = Vec::new();
+        let mut shown = 0;
+        let capacity = match slot {
+            UiSlot::SessionCreateActions => 1,
+            UiSlot::ComposerAbove
+            | UiSlot::ComposerActions
+            | UiSlot::ComposerFooterItems
+            | UiSlot::HeaderActions
+            | UiSlot::ConversationStatus
+            | UiSlot::StatusItems
+            | UiSlot::InputActivity => 3,
+            _ => usize::MAX,
+        };
         elements.extend(self.desktop_plugins.entries(slot).filter_map(|entry| {
             let Contribution::Ui {
                 title,
@@ -634,6 +652,21 @@ impl Shell {
                 key.contribution,
                 input.instance.unwrap_or_default()
             ));
+            if !self.display_condition(entry.view, &binding, None) {
+                return None;
+            }
+            let display = self.live_presentation(&key, &binding);
+            if display.is_some_and(|item| !item.visible) {
+                return None;
+            }
+            let title = display
+                .and_then(|item| item.label.as_ref())
+                .unwrap_or(title);
+            let icon = icon.as_ref().map(|original| {
+                display
+                    .and_then(|item| item.icon.as_ref())
+                    .unwrap_or(original)
+            });
             let value = metric.and_then(|metric| self.plugin_metric(metric));
             if metric.is_some() && value.is_none() && text.is_none() && action.is_none() {
                 return None;
@@ -645,10 +678,17 @@ impl Shell {
                 Some(value) => format!("{title} · {value}"),
                 None => title,
             };
+            if shown >= capacity {
+                overflow.push((Surface { key, binding }, label, clickable));
+                return None;
+            }
+            shown += 1;
             let compact = slot.is_panel()
                 || matches!(
                     slot,
-                    UiSlot::ConversationStatus
+                    UiSlot::SessionCreateActions
+                        | UiSlot::ComposerAbove
+                        | UiSlot::ConversationStatus
                         | UiSlot::HeaderActions
                         | UiSlot::StatusItems
                         | UiSlot::InputActivity
@@ -788,9 +828,10 @@ impl Shell {
                         })
                         .child(
                             self.text(label, if compact { 12.0 } else { 14.0 }, palette.text)
-                                .when(slot == UiSlot::InspectorTabs, |text| {
-                                    text.max_w(px(150.)).truncate()
-                                }),
+                                .when(
+                                    slot == UiSlot::InspectorTabs || capacity != usize::MAX,
+                                    |text| text.max_w(px(150.)).truncate(),
+                                ),
                         )
                 };
                 button
@@ -804,6 +845,9 @@ impl Shell {
                     .into_any_element()
             } else {
                 self.text(label, if compact { 12.0 } else { 14.0 }, palette.text)
+                    .when(capacity != usize::MAX, |text| {
+                        text.max_w(px(150.)).truncate()
+                    })
                     .into_any_element()
             };
             Some(
@@ -836,6 +880,48 @@ impl Shell {
                     .into_any_element(),
             )
         }));
+        if !overflow.is_empty() {
+            use gpui_component::{
+                Sizable,
+                button::{Button, ButtonVariants},
+                menu::{DropdownMenu, PopupMenuItem},
+            };
+            let revision = (
+                self.desktop_plugins.archives.revision,
+                self.navigation_revision,
+            );
+            let owner = cx.weak_entity();
+            elements.push(
+                Button::new(SharedString::from(format!("more/{}", slot.wire_name())))
+                    .ghost()
+                    .xsmall()
+                    .compact()
+                    .label("⋯")
+                    .tooltip(self.tr("更多插件操作", "More plugin actions"))
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for (surface, label, clickable) in &overflow {
+                            let item =
+                                PopupMenuItem::new(format!("{} · {label}", surface.key.plugin))
+                                    .disabled(!clickable);
+                            let owner = owner.clone();
+                            let surface = surface.clone();
+                            menu = menu.item(item.on_click(move |_, window, cx| {
+                                let owner = owner.clone();
+                                let surface = surface.clone();
+                                window.defer(cx, move |window, cx| {
+                                    let _ = owner.update(cx, |shell, cx| {
+                                        shell.invoke_plugin(
+                                            surface, slot, revision, None, window, cx,
+                                        )
+                                    });
+                                });
+                            }));
+                        }
+                        menu
+                    })
+                    .into_any_element(),
+            );
+        }
         self.render_host_slot(slot, input, elements, cx)
     }
 
@@ -1132,7 +1218,9 @@ impl Shell {
         }
         let group = div().id(id).flex().min_w_0().gap_1();
         let group = match slot {
-            UiSlot::HeaderActions
+            UiSlot::SessionCreateActions
+            | UiSlot::ComposerAbove
+            | UiSlot::HeaderActions
             | UiSlot::ConversationStatus
             | UiSlot::StatusItems
             | UiSlot::InputActivity
@@ -1595,6 +1683,9 @@ impl Shell {
         let Contribution::Ui { action, .. } = entry.view else {
             return;
         };
+        if !slot.is_contextual() && !self.display_condition(entry.view, &source.binding, None) {
+            return;
+        }
         let action = action.clone();
         self.plugin_ui.menu = None;
         self.plugin_ui.dismiss_header_menu(window);
@@ -1623,6 +1714,12 @@ impl Shell {
             ) {
                 self.select_session(index, cx);
             }
+        }
+        if self
+            .live_presentation(&source.key, &source.binding)
+            .is_some_and(|item| !item.visible)
+        {
+            return;
         }
         if slot.is_panel() {
             self.show_plugin_panel(source, window, cx);
@@ -1852,6 +1949,12 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .plugin_surface(&surface, UiSlot::FloatingPanel)
+            .is_none()
+        {
+            self.plugin_ui.close_dock(UiSlot::FloatingPanel);
+        }
         if let Some(slot) = UiSlot::WORKSPACE
             .into_iter()
             .find(|slot| self.plugin_surface(&surface, *slot).is_some())
@@ -1859,6 +1962,16 @@ impl Shell {
             self.exit_immersive(window);
             self.exit_inspector_fullscreen(window);
             self.dismiss_drawer(window);
+            if slot == UiSlot::FloatingPanel {
+                let focus = self
+                    .plugin_ui
+                    .floating_focus
+                    .get_or_init(|| cx.focus_handle());
+                if !focus.contains_focused(window, cx) {
+                    self.plugin_ui.floating_return = window.focused(cx).map(|f| f.downgrade());
+                }
+                focus.focus(window);
+            }
             if slot == UiSlot::EditorTabs {
                 self.plugin_ui.close_inspector();
                 self.show_project_tab(crate::shell::project_files::Tab::Files, cx);
@@ -2090,6 +2203,7 @@ impl Shell {
         *self.plugin_ui.document_mut(slot) = Some(InspectorDocument {
             slash: None,
             invocation: None,
+            publication: Default::default(),
             slot,
             surface,
             revision,
@@ -2132,6 +2246,7 @@ impl Shell {
         self.plugin_page_body(surface, slot, cx).map(|view| {
             div()
                 .id(match slot {
+                    UiSlot::FloatingPanel => "plugin-floating-content",
                     UiSlot::CenterTabs => "plugin-center-content",
                     UiSlot::EditorTabs => "plugin-editor-content",
                     UiSlot::BottomPanels => "plugin-bottom-content",
@@ -2553,6 +2668,7 @@ fn plugin_tabs_fixture(
             "center",
         );
         extra["manifest"]["contributions"] = json!([
+            {"type":"ui","slot":"workspace.floating.panel","id":"float","title":"Quick notes"},
             {"type":"ui","slot":"workspace.center.tabs","id":"center","title":"Overview"},
             {"type":"ui","slot":"workspace.editor.tabs","id":"editor","title":"Editor"},
             {"type":"ui","slot":"workspace.bottom.panels","id":"bottom","title":"Output"},

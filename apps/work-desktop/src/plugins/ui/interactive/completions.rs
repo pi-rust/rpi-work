@@ -202,6 +202,7 @@ fn panel_completions_keep_priority_and_drop_stale_grants(cx: &mut gpui::TestAppC
                 UiSlot::CenterTabs,
                 UiSlot::SidebarTabs,
                 UiSlot::InspectorTabs,
+                UiSlot::FloatingPanel,
             ] {
                 open(shell, slot, window, cx);
             }
@@ -213,7 +214,9 @@ fn panel_completions_keep_priority_and_drop_stale_grants(cx: &mut gpui::TestAppC
             };
             assert_eq!(
                 tokens(shell),
-                ["@shared", "@panel-0", "@panel-1", "@panel-2", "@panel-4"]
+                [
+                    "@shared", "@panel-0", "@panel-1", "@panel-2", "@panel-4", "@panel-5"
+                ]
             );
             assert_eq!(collect(shell)[0].1, "suggest · panel-0");
             open(shell, UiSlot::EditorTabs, window, cx);

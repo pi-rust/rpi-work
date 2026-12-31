@@ -23,6 +23,18 @@ macro_rules! ui_slots {
 }
 
 ui_slots! {
+    SessionRowDecorations => "session.row.decorations";
+    SessionRowActions => "session.row.actions";
+    SessionTabMenu => "session.tab.menu";
+    SessionContextSections => "session.context.sections";
+    SessionCreateActions => "session.create.actions";
+    ComposerSelectionActions => "composer.selection.actions";
+    ComposerContextMenu => "composer.context.menu";
+    ComposerAbove => "composer.above";
+    ConversationToolActions => "conversation.tool.actions";
+    ConversationTurnSummary => "conversation.turn.summary";
+    FloatingPanel => "workspace.floating.panel";
+    SearchProviders => "workspace.search.providers";
     CenterTabs => "workspace.center.tabs";
     EditorTabs => "workspace.editor.tabs";
     BottomPanels => "workspace.bottom.panels";
@@ -174,6 +186,59 @@ pub enum UiField {
     },
 }
 
+/// Additional local display predicates, evaluated against the targeted item.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum UiVisibility {
+    SessionRunning {},
+    SessionPinned {},
+    HasDraft {},
+    HasSelection {},
+    ToolFailed {},
+    Model { id: String },
+    FileExtension { extension: String },
+}
+impl UiVisibility {
+    fn allowed(&self, slot: UiSlot, scope: UiScope) -> bool {
+        use UiSlot as S;
+        match self {
+            Self::SessionRunning {} | Self::SessionPinned {} => {
+                scope == UiScope::Session && slot.supports_live_items()
+            }
+            Self::HasDraft {} | Self::HasSelection {} => matches!(
+                slot,
+                S::ComposerActions
+                    | S::ComposerFooterItems
+                    | S::ComposerContextMenu
+                    | S::ComposerAbove
+                    | S::ComposerSelectionActions
+            ),
+            Self::ToolFailed {} => slot == S::ConversationToolActions,
+            Self::Model { id } => {
+                scope == UiScope::Session && slot.supports_live_items() && text(id, 128, false)
+            }
+            Self::FileExtension { extension } => {
+                matches!(
+                    slot,
+                    S::FileTreeMenu
+                        | S::FileTreeActions
+                        | S::FileTreeDecorations
+                        | S::EditorToolbar
+                        | S::EditorTabMenu
+                        | S::EditorContextMenu
+                        | S::EditorSelectionActions
+                        | S::GitFileMenu
+                        | S::GitDiffActions
+                        | S::MarkdownPreviewActions
+                ) && (1..=32).contains(&extension.len())
+                    && extension
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            }
+        }
+    }
+}
+
 /// Visibility condition referencing a toggle on this plugin's settings page.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -188,7 +253,15 @@ impl UiSlot {
     pub fn is_contextual(self) -> bool {
         matches!(
             self,
-            Self::FileTreeMenu
+            Self::SessionRowActions
+                | Self::SessionTabMenu
+                | Self::SessionContextSections
+                | Self::ComposerSelectionActions
+                | Self::ComposerContextMenu
+                | Self::ConversationToolActions
+                | Self::ConversationTurnSummary
+                | Self::SearchProviders
+                | Self::FileTreeMenu
                 | Self::FileTreeActions
                 | Self::EditorToolbar
                 | Self::EditorContextMenu
@@ -212,7 +285,32 @@ impl UiSlot {
     pub fn is_decoration(self) -> bool {
         matches!(
             self,
-            Self::FileTreeDecorations | Self::ConversationMessageDecorations
+            Self::SessionRowDecorations
+                | Self::FileTreeDecorations
+                | Self::ConversationMessageDecorations
+        )
+    }
+
+    /// Presentation updates can change these entries, never their actions or bindings.
+    pub fn supports_live_items(self) -> bool {
+        matches!(
+            self,
+            Self::SessionRowDecorations
+                | Self::SessionRowActions
+                | Self::SessionTabMenu
+                | Self::SessionContextSections
+                | Self::SessionCreateActions
+                | Self::ComposerSelectionActions
+                | Self::ComposerContextMenu
+                | Self::ComposerAbove
+                | Self::ConversationToolActions
+                | Self::ConversationTurnSummary
+                | Self::SearchProviders
+                | Self::ConversationStatus
+                | Self::StatusItems
+                | Self::ComposerFooterItems
+                | Self::HeaderActions
+                | Self::ComposerActions
         )
     }
 
@@ -254,11 +352,24 @@ impl UiSlot {
             | Self::GitToolbar
             | Self::GitFileMenu
             | Self::GitDiffActions => scope == UiScope::Project,
-            Self::AttachmentActions
+            Self::SessionCreateActions => matches!(
+                scope,
+                UiScope::Device | UiScope::Project | UiScope::SessionMaybe
+            ),
+            Self::ComposerContextMenu
+            | Self::ComposerSelectionActions
+            | Self::SearchProviders
+            | Self::AttachmentActions
             | Self::ImageViewerActions
             | Self::MarkdownPreviewActions
             | Self::MarkdownCodeActions => matches!(scope, UiScope::Project | UiScope::Session),
-            Self::MessageRenderer
+            Self::SessionRowDecorations
+            | Self::SessionRowActions
+            | Self::SessionTabMenu
+            | Self::SessionContextSections
+            | Self::ConversationToolActions
+            | Self::ConversationTurnSummary
+            | Self::MessageRenderer
             | Self::ToolRenderer
             | Self::ConversationStatus
             | Self::ContextMenu
@@ -275,10 +386,17 @@ impl UiSlot {
     }
 
     fn requires_action(self) -> bool {
-        (self.is_contextual() && self != Self::ConversationActivitySummary)
+        (self.is_contextual()
+            && !matches!(
+                self,
+                Self::ConversationActivitySummary
+                    | Self::ConversationTurnSummary
+                    | Self::SessionContextSections
+            ))
             || matches!(
                 self,
-                Self::CommandPalette
+                Self::SessionCreateActions
+                    | Self::CommandPalette
                     | Self::CommandShortcuts
                     | Self::ContextMenu
                     | Self::HeaderActions
@@ -302,8 +420,14 @@ impl UiSlot {
         Self::CenterTabs,
         Self::EditorTabs,
         Self::BottomPanels,
+        Self::FloatingPanel,
     ];
-    pub const WORKSPACE: [Self; 3] = [Self::CenterTabs, Self::EditorTabs, Self::BottomPanels];
+    pub const WORKSPACE: [Self; 4] = [
+        Self::CenterTabs,
+        Self::EditorTabs,
+        Self::BottomPanels,
+        Self::FloatingPanel,
+    ];
 }
 
 impl UiScope {
@@ -326,7 +450,11 @@ impl UiAction {
             || slot.is_decoration()
             || matches!(
                 slot,
-                UiSlot::ConversationEmpty | UiSlot::SidebarRailActions | UiSlot::SettingsMenuItems
+                UiSlot::SessionCreateActions
+                    | UiSlot::ComposerAbove
+                    | UiSlot::ConversationEmpty
+                    | UiSlot::SidebarRailActions
+                    | UiSlot::SettingsMenuItems
             )
         {
             return matches!(self, Self::OpenPanel { .. } | Self::OpenSettings { .. })
@@ -370,12 +498,19 @@ pub(super) fn valid_contribution(contribution: &Contribution) -> bool {
         action,
         fields,
         tool_progress_style,
+        show_if,
         ..
     } = contribution
     else {
         return false;
     };
 
+    if show_if
+        .as_ref()
+        .is_some_and(|rule| !rule.allowed(*slot, *scope))
+    {
+        return false;
+    }
     if *slot == UiSlot::CommandShortcuts
         && !title
             .strip_prefix("mod-shift-")
@@ -464,7 +599,8 @@ pub(super) fn valid_contribution(contribution: &Contribution) -> bool {
             Some(tool) => {
                 !matches!(
                     slot,
-                    UiSlot::ToolRenderer
+                    UiSlot::ConversationToolActions
+                        | UiSlot::ToolRenderer
                         | UiSlot::MessageRenderer
                         | UiSlot::ConversationToolResult
                         | UiSlot::MarkdownCodeBlock

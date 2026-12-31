@@ -297,6 +297,8 @@ impl Catalog {
                 UiSlot::ConversationEmpty,
                 UiSlot::AttachmentActions,
                 UiSlot::MarkdownCodeActions,
+                UiSlot::ConversationToolActions,
+                UiSlot::ConversationTurnSummary,
                 UiSlot::ConversationTurnAfter,
                 UiSlot::ConversationToolResult,
                 UiSlot::MarkdownCodeBlock,

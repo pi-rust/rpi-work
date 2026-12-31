@@ -8,6 +8,7 @@ use super::{
     tool_progress, tool_result, tool_timing,
 };
 use crate::icons::icon;
+use crate::shell::desktop_plugins::ActionTarget;
 use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*, px, relative};
 use serde_json::Value;
 use work_plugin_api::UiSlot;
@@ -165,6 +166,31 @@ impl Shell {
             .bg(palette.bg)
             .debug_selector(|| format!("tool-card-{key}"))
             .child(self.tool_summary(summary, name, title, &result, cx))
+            .when(
+                self.has_plugin_slot(UiSlot::ConversationToolActions),
+                |card| {
+                    // Keep shortcuts outside the disclosure button, even on narrow cards.
+                    let actions = self.plugin_context_group(
+                        UiSlot::ConversationToolActions,
+                        ActionTarget::Tool {
+                            call_id: block.id.clone(),
+                            name: name.clone(),
+                            status: (*status).to_owned(),
+                        },
+                        cx,
+                    );
+                    card.when_some(actions, |card, actions| {
+                        card.child(
+                            div()
+                                .debug_selector(|| format!("plugin-tool-actions-{key}"))
+                                .flex()
+                                .min_w_0()
+                                .px_2()
+                                .child(actions),
+                        )
+                    })
+                },
+            )
             .children(detail.map(|panel| {
                 self.fade_activity(
                     panel.debug_selector(|| format!("tool-detail-{key}")),

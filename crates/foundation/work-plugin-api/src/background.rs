@@ -6,10 +6,11 @@ use std::collections::BTreeSet;
 const ENTRY: &str = "background/main.js";
 const PROJECT_ENTRY: &str = "background/project.js";
 
-/// The worker allow-list excludes browser, UI and untyped node operations.
+/// Workers may publish scoped display items. Browser and interactive panel actions stay private.
 #[must_use]
 pub fn host_permission(capability: &str) -> Option<String> {
-    if !(crate::SESSION_OPERATIONS.contains(&capability)
+    if !(capability == crate::SET_UI_ITEMS
+        || crate::SESSION_OPERATIONS.contains(&capability)
         || crate::PROJECT_OPERATIONS.contains(&capability))
         || matches!(
             capability,

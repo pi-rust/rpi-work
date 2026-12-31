@@ -27,6 +27,50 @@ struct SessionEntry<'a> {
     selected: bool,
 }
 
+// Keep the primary control usable even when a plugin contributes a long label.
+const PLUGIN_SIDEBAR_WIDTH_SHARE: f32 = 0.25;
+const PLUGIN_SIDEBAR_HEIGHT: f32 = 28.;
+
+fn sidebar_plugin_slot(id: &'static str, content: AnyElement) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(|| id.to_owned())
+        .flex()
+        .items_center()
+        .min_w_0()
+        .max_w(relative(PLUGIN_SIDEBAR_WIDTH_SHARE))
+        .max_h(px(PLUGIN_SIDEBAR_HEIGHT))
+        .overflow_x_scroll()
+        .overflow_y_hidden()
+        .child(content)
+}
+
+// The navigation list scopes this state to the row, including its node and section.
+#[derive(IntoElement)]
+struct SessionPluginRow {
+    key: gpui::SharedString,
+    row: gpui::Stateful<Div>,
+    hovered: bool,
+    decorations: Option<AnyElement>,
+    actions: AnyElement,
+}
+
+impl gpui::RenderOnce for SessionPluginRow {
+    fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+        let state = window.use_keyed_state(self.key, cx, |_, cx| cx.focus_handle());
+        let focus = state.read(cx);
+        let row = self.row.track_focus(focus).tab_stop(false);
+        if self.hovered || focus.contains_focused(window, cx) {
+            row.child(sidebar_plugin_slot(
+                "plugin-session-row-actions",
+                self.actions,
+            ))
+        } else {
+            row.children(self.decorations)
+        }
+    }
+}
+
 fn attention_label(title: Div, location: Div) -> Div {
     let title_height = px(18.0);
     let location_height = px(15.0);
@@ -49,6 +93,11 @@ fn attention_label(title: Div, location: Div) -> Div {
 }
 
 impl Shell {
+    // Each Shell loads the device catalog, including shells connected to remote nodes.
+    pub(super) fn local_session_plugins_available(&self) -> bool {
+        self.node.as_ref().is_some_and(crate::data::Node::is_local)
+    }
+
     fn sidebar_conversation_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let checking = self.creation.readback_project().is_some();
@@ -103,6 +152,17 @@ impl Shell {
                     )
                 },
             )
+            .when(local && enabled && !checking, |row| {
+                row.when_some(
+                    self.plugin_group("plugin-new-session", UiSlot::SessionCreateActions, cx),
+                    |row, actions| {
+                        row.child(sidebar_plugin_slot(
+                            "plugin-session-create-actions",
+                            actions,
+                        ))
+                    },
+                )
+            })
             .when(self.node.is_some(), |row| {
                 row.child(self.sidebar_help_button(cx))
             })
@@ -656,8 +716,31 @@ impl Shell {
             .when(unread, |row| row.child(self.session_unread_dot()))
             .into_any_element()
         } else {
-            row.when(unread, |row| row.child(self.session_unread_dot()))
-                .into_any_element()
+            let row = row.when(unread, |row| row.child(self.session_unread_dot()));
+            // Inactive rows above may carry the same session id in a different workspace.
+            if !self.local_session_plugins_available() {
+                return row.into_any_element();
+            }
+            let decorations = self
+                .plugin_session_group(UiSlot::SessionRowDecorations, &session.id, cx)
+                .map(|group| {
+                    sidebar_plugin_slot("plugin-session-row-decorations", group).into_any_element()
+                });
+            if self.navigation.session_menu.is_none()
+                && self.navigation_keyboard_enabled()
+                && let Some(actions) =
+                    self.plugin_session_group(UiSlot::SessionRowActions, &session.id, cx)
+            {
+                return SessionPluginRow {
+                    key: format!("plugin-row-focus/{nested}/{}", session.id).into(),
+                    row,
+                    hovered,
+                    decorations,
+                    actions,
+                }
+                .into_any_element();
+            }
+            row.children(decorations).into_any_element()
         }
     }
 
@@ -803,6 +886,52 @@ impl Shell {
             label,
         )
     }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn session_plugin_slots_preserve_space_for_the_primary_control(cx: &mut gpui::TestAppContext) {
+    struct Narrow(bool);
+    impl gpui::Render for Narrow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .w(px(220.))
+                .h(px(30.))
+                .items_center()
+                .child(
+                    div()
+                        .debug_selector(|| "primary-control".into())
+                        .flex_1()
+                        .min_w_0(),
+                )
+                .when(self.0, |row| {
+                    row.child(sidebar_plugin_slot(
+                        "plugin-session-row-actions",
+                        div().flex_none().w(px(480.)).h(px(80.)).into_any_element(),
+                    ))
+                })
+        }
+    }
+    let (view, cx) = cx.add_window_view(|_, _| Narrow(false));
+    cx.simulate_resize(gpui::size(px(220.), px(100.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("plugin-session-row-actions").is_none());
+    assert_eq!(
+        cx.debug_bounds("primary-control").unwrap().size.width,
+        px(220.)
+    );
+    cx.update(|_, cx| {
+        view.update(cx, |row, cx| {
+            row.0 = true;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let plugin = cx.debug_bounds("plugin-session-row-actions").unwrap().size;
+    assert!(plugin.width > px(0.) && plugin.width <= px(55.));
+    assert!(plugin.height <= px(30.));
+    assert!(cx.debug_bounds("primary-control").unwrap().size.width >= px(165.));
 }
 
 #[cfg(all(test, feature = "ui-tests"))]

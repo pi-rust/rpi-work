@@ -617,6 +617,18 @@ impl Shell {
                                 "Draft not saved. Copy your text before closing the window.",
                             ), 12., palette.text).min_w_0()))
                     })
+                    .when_some(
+                        self.plugin_group("plugin-above-composer", UiSlot::ComposerAbove, cx),
+                        |area, group| {
+                            area.child(
+                                div()
+                                    .debug_selector(|| "plugin-above-composer".into())
+                                    .min_w_0()
+                                    .w_full()
+                                    .child(group),
+                            )
+                        },
+                    )
                     .child(self.composer_editor(draft, &controls, toolbar, window, cx))
                     .child(self.composer_footer(reading_width, status, cx)),
             )

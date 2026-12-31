@@ -9,11 +9,14 @@ export async function usePanel(client: PanelClient) {
     job:'desktop.jobs.create', resumeJob:'desktop.jobs.resume', state:'desktop.state.get', setState:'desktop.state.set',
     make:'desktop.workspaces.create', bindTree:'desktop.workspaces.session', applyTree:'desktop.workspaces.apply',
     directory:'desktop.sessions.list', attach:'desktop.sessions.attach', acquire:'desktop.sessions.acquire',
-    takeAction:'desktop.takeUiAction',
+    takeAction:'desktop.takeUiAction', publish:'desktop.setUiItems',
     runtime:'desktop.runtime.status', message:'desktop.runtime.message',
     tools:'desktop.tools.list', read:'desktop.tools.call', receipt:'desktop.tools.status',
     steer:'desktop.sessions.steer', inspect:'desktop.capabilities.get', browser:'desktop.browser.read'
   }>;
+  await panel.call('publish',{items:[{id:'hint',label:'Ready',visible:true}, {id:'search',results:[{id:'one',title:'First'}]}]});
+  // @ts-expect-error Published results cannot replace the manifest action.
+  await panel.call('publish',{items:[{id:'search',action:'send'}]});
   const invocation = await panel.call('takeAction',{});
   if (invocation) {
     const fields:string[] = [invocation.action,invocation.slot,invocation.context.kind];
@@ -93,6 +96,9 @@ export async function usePanel(client: PanelClient) {
 import type {ProjectWorker} from './project-worker.mjs';
 export function checkWorker(worker:ProjectWorker) {
   worker.on('activate', async ctx=>{
+    await ctx.call('desktop.setUiItems',{items:[{id:'usage',label:'7'}]});
+    // @ts-expect-error Workers cannot claim panel gestures.
+    await ctx.call('desktop.takeUiAction',{});
     const state = await ctx.call('desktop.state.get',{key:'offset'});
     if (ctx.state.set) await ctx.state.set({key:'offset',revision:state.revision,value:1});
     if (ctx.models.streamText) {

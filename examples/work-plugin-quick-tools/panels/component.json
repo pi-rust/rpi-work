@@ -1,0 +1,9 @@
+{
+  "schemaVersion":1, "id":"example.quick-tools", "version":"1.0.0",
+  "title":"会话小工具", "description":"本地统计所选文字和工具调用。",
+  "panels":[
+    {"id":"preview","title":"会话小工具","slot":"workspace.floating.panel","entry":"preview.html","protocol":1},
+    {"id":"start","title":"新会话建议","slot":"workspace.floating.panel","entry":"start.html","protocol":1}
+  ],
+  "actions":{"take":{"capability":"desktop.takeUiAction","localOnly":true},"publish":{"capability":"desktop.setUiItems","localOnly":true}}
+}

@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 2,
+  "id": "example.quick-tools",
+  "name": "会话小工具",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.94, <0.2.0"},
+  "contributions": [
+    {"type":"ui","slot":"workspace.floating.panel","scope":"session","id":"preview","title":"会话小工具"},
+    {"type":"ui","slot":"workspace.floating.panel","scope":"project","id":"start","title":"新会话建议"},
+    {"type":"ui","slot":"session.create.actions","scope":"project","id":"new","title":"灵感","action":{"type":"openPanel","target":"start"}},
+    {"type":"ui","slot":"session.row.decorations","scope":"session","id":"pin","title":"已固定","showIf":{"kind":"sessionPinned"}},
+    {"type":"ui","slot":"session.row.actions","scope":"session","id":"row","title":"查看","action":{"type":"runAction","target":"preview"}},
+    {"type":"ui","slot":"session.tab.menu","scope":"session","id":"tab","title":"会话小工具","action":{"type":"runAction","target":"preview"}},
+    {"type":"ui","slot":"session.context.sections","scope":"session","id":"usage","title":"输入量","metric":"inputTokens"},
+    {"type":"ui","slot":"composer.context.menu","scope":"session","id":"menu","title":"打开小工具","action":{"type":"openPanel","target":"preview"}},
+    {"type":"ui","slot":"composer.selection.actions","scope":"session","id":"count","title":"统计选区","action":{"type":"runAction","target":"preview"}},
+    {"type":"ui","slot":"composer.above","scope":"session","id":"tip","title":"选中文字后可右键统计","showIf":{"kind":"hasSelection"}},
+    {"type":"ui","slot":"conversation.tool.actions","scope":"session","id":"inspect","title":"调用状态","action":{"type":"runAction","target":"preview"}},
+    {"type":"ui","slot":"conversation.turn.summary","scope":"session","id":"summary","title":"回合统计","action":{"type":"runAction","target":"preview"}},
+    {"type":"ui","slot":"workspace.search.providers","scope":"session","id":"help","title":"会话小工具","action":{"type":"runAction","target":"preview"}}
+  ]
+}

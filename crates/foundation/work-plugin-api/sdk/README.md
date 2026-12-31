@@ -418,7 +418,7 @@ if (models.length) {
 
 ## 工作区和会话扩展点
 
-[项目笔记示例](../../../../examples/work-plugin-workspace/README.md)覆盖下列 schema 2 插槽。交互文档在 `panels/component.json` 中的面板 ID 和槽位必须与 `plugin.json` 的 UI 贡献完全相同。每个可见面板独立持有导航绑定、句柄和订阅。新面板均沿用原生审批和失效检查。浏览器操作仍由右侧检查器管理。`project.create.actions`、`project.tree.actions` 和 `project.row.menu` 可通过 `openPanel` 打开同插件的 `project` 级右栏、中央、编辑器或底部面板。
+[项目笔记示例](../../../../examples/work-plugin-workspace/README.md)覆盖下列 schema 2 插槽。交互文档在 `panels/component.json` 中的面板 ID 和槽位必须与 `plugin.json` 的 UI 贡献完全相同。每个可见面板独立持有导航绑定、句柄和订阅。新面板均沿用原生审批和失效检查。浏览器操作仍由右侧检查器管理。`project.create.actions`、`project.tree.actions` 和 `project.row.menu` 可通过 `openPanel` 打开同插件的 `project` 级右栏、中央、编辑器、浮动或底部面板。
 
 | 插槽 | 使用方式 |
 |---|---|
@@ -453,10 +453,31 @@ if (models.length) {
 
 `file.tree.decorations` 使用 `project`，`conversation.message.decorations` 使用 `session`。这两个装饰槽和 `conversation.empty` 可纯展示或声明静态操作，均不传递上下文。
 
-在 `plugin.json` 中给入口声明 `"action":{"type":"runAction","target":"review"}`。`review` 必须是同一插件、相同 `scope` 的交互面板，位于 `inspector.tabs`、`workspace.center.tabs`、`workspace.editor.tabs` 或 `workspace.bottom.panels`。在 `panels/component.json` 的 `actions` 中另行声明 `"takeAction":{"capability":"desktop.takeUiAction"}`，需要用户单独授权。`desktop.takeSlashCommand` 的授权仅适用于斜杠命令。
+在 `plugin.json` 中给入口声明 `"action":{"type":"runAction","target":"review"}`。`review` 必须是同一插件、相同 `scope` 的交互面板，位于 `inspector.tabs`、`workspace.center.tabs`、`workspace.editor.tabs`、`workspace.floating.panel` 或 `workspace.bottom.panels`。在 `panels/component.json` 的 `actions` 中另行声明 `"takeAction":{"capability":"desktop.takeUiAction"}`，需要用户单独授权。`desktop.takeSlashCommand` 的授权仅适用于斜杠命令。
 
 用户触发操作后，目标面板可用 `await work.call('takeAction', {})` 一次读取 `{action, slot, context}`。`action` 为入口贡献 ID，`slot` 为清单槽位名，按 `context.kind` 区分上下文。没有待处理的操作时返回 `null`。
 
 图片和附件内容另需 `desktop.readUiAttachment`。授权后可用返回的 `reference` 和从 0 开始的字节 `offset` 分块读取 `{base64,next,done}`，每块最多 24 KiB。图片查看器提供当前栅格的 BGRA 字节和宽高。消息附件仅提供不超过 10 MiB 的内联数据，不跟随网址或打开磁盘路径。上下文与引用最长有效 30 秒，切换绑定、撤权、关闭或替换实例后失效。不得保存或记录引用。
 
 桌面工具 `plugins.slots` 返回宿主版本、一级槽位、面板类型及宿主子槽的键类型。提供 `plugin` 查询指定插件的贡献和未生效原因，包括 `hidden`、`scopeUnavailable`、`grantRequired`、`unknownSlot`、`keyMismatch`、`replaced`。`eligible` 只表示符合登记和静态匹配条件，实际展示还取决于当前界面、键和可用数据。`plugins.panels` 的 `slot` 可区分面板位置。
+
+### 会话、搜索和动态展示
+
+[会话小工具示例](../../../../examples/work-plugin-quick-tools/plugin.json)覆盖本轮 12 项扩展，要求宿主和安装器 `>=0.1.94`。同一工作台一次打开一个浮动面板，点关闭按钮或按 Esc 收起。其他原生面板在可能遮挡浮层时暂停。点击本机会话行或标签的操作会先切到目标会话。普通新建对话仍由宿主处理。
+
+使用 `runAction` 时，`session` 提供目标会话 ID，`composer` 不含草稿，`draftSelection` 仅包含选中文字、UTF-8 字节起止位置及版本，最多 16 KiB。输入法组合期间不提供选区，选区或版本变化使请求失效。`tool` 只包含 `callId`、`name`、`status`。`turn` 包含末行标识 `row`、工具调用数 `calls`、失败数 `failed` 和变更文件数 `files`。`search` 仅包含被选中候选的 `id`。静态搜索默认使用贡献 ID。
+
+可在适用的 UI 贡献项添加 `showIf`，与已有设置条件 `when` 同时生效。按 `kind` 选择 `sessionPinned`、`sessionRunning`、`hasDraft`、`hasSelection`、`toolFailed`，也可指定 `{"kind":"model","id":"demo"}` 或 `{"kind":"fileExtension","extension":"rs"}`。会话条件用于会话级动态项，草稿条件用于输入区，失败条件仅用于工具操作，文件后缀匹配文件、编辑器和差异操作。条件只控制展示和点击，不授予数据权限。
+
+交互面板可单独申请 `desktop.setUiItems`，对本插件同一作用域的声明进行整批更新。`plugins.slots` 返回的 `liveItems` 表示支持更新。每批最多 32 项、64 个搜索候选，`items: []` 清空。标签和搜索标题限 120 个 UTF-8 字节，说明限 240 字节。`visible` 默认开启。会话行可更新图标，输入区已有图标可在 `clock`、`workflow`、`chartColumn` 中切换。无效批次保留原状态。卸载、撤权或切换绑定后原发布失效。
+
+要在关闭面板后继续更新，可为项目后台脚本单独申请 `background.host.setUiItems`。用户启动本机项目后台后，脚本可调用 `await ctx.call('desktop.setUiItems', {items: [{id: 'watch', label: '监测中'}]})`。仅可更新本插件当前 `project` 或 `session` 范围的已声明项。面板和后台分别整批替换，面板对同一项的更新优先。停止脚本、撤权或切换会话、项目、节点后，后台更新失效。此权限不允许领取面板操作、读取草稿或获取搜索词。
+
+```js
+await work.call('publish', {items: [
+  {id: 'tip', label: '右键可统计选区', visible: true},
+  {id: 'help', results: [{id: 'selection', title: '选区帮助'}]}
+]})
+```
+
+打开全局搜索时，宿主在本地保存本次查找的候选快照，最多显示 32 个匹配插件结果。以 `>` 开头的命令搜索不包含这些候选。插件收不到搜索词，不能改写静态动作目标。工具栏超过 3 项、普通上下文操作超过 2 项、紧凑标记超过 1 项时，多余入口放入「更多插件操作」。

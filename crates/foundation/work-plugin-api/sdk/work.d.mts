@@ -121,6 +121,9 @@ export type SlashInvocation = {command:string, args:string};
 /** One explicit invocation for this panel. Inspect kind before reading slot-specific fields. */
 export type UiAttachmentReference = {reference?:string,size?:number};
 export type UiActionTarget =
+  {kind:'session',id:string} | {kind:'composer'} | {kind:'draftSelection',start:number,end:number,text:string,revision:number} |
+  {kind:'tool',callId:string,name:string,status:string} | {kind:'turn',row:string,calls:number,failed:number,files:number} |
+  {kind:'search',id:string} |
   {kind:'file',path:string,directory:boolean} | {kind:'editor'|'markdown',path:string} |
   {kind:'editorSelection',path:string,start:number,end:number,text:string} |
   {kind:'git'} | {kind:'diff',path:string,staged:boolean,hunk:number|null} |
@@ -133,6 +136,8 @@ export type UiActionInvocation = {action:string,slot:string,context:UiActionTarg
 export type ProjectOperations = {
   /** Requires its own grant. Returns null when no invocation is pending. */
   'desktop.takeUiAction': [NoArgs,UiActionInvocation|null];
+  /** Atomically replace this panel's own presentation overrides and local search results. */
+  'desktop.setUiItems': [{items:Array<{id:string,label?:string,visible?:boolean,icon?:'clock'|'workflow'|'chartColumn',results?:Array<{id:string,title:string,detail?:string}>}>},{count:number}];
   /** A separate grant. The reference expires with the invocation or when the panel closes. */
   'desktop.readUiAttachment': [{reference:string,offset:number},{base64:string,next:number,done:boolean}];
   'desktop.takeSlashCommand': [NoArgs,SlashInvocation|null];

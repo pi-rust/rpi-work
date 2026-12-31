@@ -25,6 +25,7 @@ pub(super) struct Binding {
     pub changed: tokio::sync::watch::Receiver<()>,
 }
 pub(in crate::shell) struct Active {
+    pub(in super::super) publication: super::super::presentation::Publication,
     binding: Binding,
     token: Arc<()>,
     logs: Rc<RefCell<VecDeque<String>>>,
@@ -32,6 +33,9 @@ pub(in crate::shell) struct Active {
     _task: Task<()>,
 }
 impl Active {
+    pub(in super::super) fn presentation_live(&self, shell: &Shell) -> bool {
+        self.binding.live(shell, &self.token)
+    }
     pub(in crate::shell) fn authorized(&self, current: &Record) -> bool {
         let previous = &self.binding.record;
         current.enabled
@@ -101,9 +105,22 @@ impl Binding {
             .map_err(|_| STALE)??;
         let record = self.record.clone();
         let name = capability.to_owned();
-        cx.background_executor()
-            .spawn(async move { Store::admit_project_call(&record, &name).map(drop) })
+        let grant = cx
+            .background_executor()
+            .spawn(async move { Store::admit_project_call(&record, &name) })
             .await?;
+        if capability == work_plugin_api::SET_UI_ITEMS {
+            return shell
+                .update(cx, |shell, cx| {
+                    check(shell)?;
+                    let count = shell.publish_worker_items(&self.owner.plugin, args)?;
+                    shell.repaint_transcript(cx);
+                    cx.notify();
+                    Ok(json!({"count":count}))
+                })
+                .map_err(|_| STALE)?;
+        }
+        drop(grant);
         let result = if work_plugin_api::PROJECT_OPERATIONS.contains(&capability) {
             let op = Operation::parse(capability, args)?;
             if let Some(review) = op.review() {
@@ -345,6 +362,7 @@ async fn start(
             shell.plugin_ui.workers.insert(
                 owner.plugin.clone(),
                 Active {
+                    publication: Default::default(),
                     binding,
                     token,
                     logs,

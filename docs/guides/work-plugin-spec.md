@@ -158,6 +158,18 @@ Install with `rpi-work install ./review-workbench-ui.tar` or import in the deskt
 
 | Slot | Behavior |
 | --- | --- |
+| `session.row.decorations` | Local session row badges, filterable by pin or run state (session) |
+| `session.row.actions` | Hover actions on the targeted local session row (session) |
+| `session.tab.menu` | Local conversation tab menu (session) |
+| `session.context.sections` | Metrics and actions in local session context details (session) |
+| `session.create.actions` | Panel or settings entry beside New Conversation (device / project / sessionMaybe) |
+| `composer.selection.actions` | Context menu on a committed draft selection (project / session) |
+| `composer.context.menu` | Composer menu, including an empty draft (project / session) |
+| `composer.above` | Hint or action above the composer (UI) |
+| `conversation.tool.actions` | Tool card action with optional exact tool filter (session) |
+| `conversation.turn.summary` | Counts and actions for a completed turn (session) |
+| `workspace.floating.panel` | Floating panel that leaves the chat width unchanged (panel) |
+| `workspace.search.providers` | Local candidates for workbench search (project / session) |
 | `workspace.center.tabs` | Center workspace tab (panel) |
 | `workspace.editor.tabs` | Editor tab in Files (panel) |
 | `workspace.bottom.panels` | Collapsible bottom panel (panel) |
@@ -222,11 +234,32 @@ A toggle needs ID, label and Boolean default. A choice needs nonempty options co
 
 Closing an `inspector.tabs` tab affects only the current workbench. Closing the active tab releases its panel and returns to the previous workbench tab. Closing another tab keeps the current panel active. The plugin stays enabled and retains its settings and permissions. The desktop provides the close button automatically.
 
+### Sessions, search and live items
+
+The [quick tools example](../../examples/work-plugin-quick-tools/plugin.json) covers the 12 additions and requires host and installer `>=0.1.94`. One floating panel can be open per workbench. Close it with Esc or the close button. The host suspends native surfaces that could cover it. Local session row and tab actions select the clicked session first. The built-in New Conversation action stays available.
+
+For `runAction`, `session` carries the target session ID. `composer` contains no draft text. `draftSelection` carries the selected text, UTF-8 byte offsets and revision, up to 16 KiB. IME composition suppresses selection actions. Changes to the range or revision invalidate the request. `tool` contains only `callId`, `name` and `status`. `turn` reports the final `row`, `calls`, `failed` and changed `files` counts. `search` provides only the selected result `id`, defaulting to the contribution ID for static results.
+
+A compatible contribution can combine `showIf` with the existing `when` toggle. Set `kind` to `sessionPinned`, `sessionRunning`, `hasDraft`, `hasSelection` or `toolFailed`, or supply `{"kind":"model","id":"demo"}` or `{"kind":"fileExtension","extension":"rs"}`. Use session predicates with session-scoped live items, draft predicates with composer entries and failure predicates with tool actions. Extension filters match files, editors and diff actions. Display predicates grant no access.
+
+With a separate `desktop.setUiItems` grant, an interactive panel can replace its own same-scope presentation in one batch. Look for `liveItems` in `plugins.slots`. Each batch holds up to 32 items and 64 search candidates. Pass `items: []` to clear. Labels and titles allow 120 UTF-8 bytes, details 240. `visible` defaults to true. Session rows and existing composer icons support `clock`, `workflow` and `chartColumn`. Invalid batches preserve previous values. Unmounting, revocation or a binding change retires prior updates.
+
+For updates while the panel is closed, request `background.host.setUiItems` separately for the project worker. Once the user starts it on the local project, call `await ctx.call('desktop.setUiItems', {items: [{id: 'watch', label: 'Watching'}]})`. A worker can only update its own declared `project` or `session` entries in the current context. Panel and worker batches replace their own values independently. Panel values take precedence for the same entry. Stopping the worker, revoking permission or changing session, project or node retires the worker publication. This permission cannot claim panel actions, read drafts or access search terms.
+
+```js
+await work.call('publish', {items: [
+  {id: 'tip', label: 'Right-click to count', visible: true},
+  {id: 'help', results: [{id: 'selection', title: 'Selection help'}]}
+]})
+```
+
+Opening workbench search takes a local snapshot and shows up to 32 matching plugin results. Command-only searches starting with `>` exclude these results. Plugins receive no query text and cannot change manifest action targets. **More plugin actions** holds overflow beyond three toolbar items, two regular context actions or one compact badge.
+
 ### Click actions and diagnostics
 
 [Selection counter example](../../examples/work-plugin-context/plugin.json) · [Panel](../../examples/work-plugin-context/panels/count.html)
 
-The new context actions require a host and installer at `>=0.1.94`. Set an entry's action to `{"type":"runAction","target":"main"}`. The target must be an interactive inspector, center, editor or bottom panel in the same plugin and scope. File and message decorations and the empty conversation slot support display or static `openPanel` and `openSettings` actions only. Other new slots can also use static actions. The activity summary can display a label alone.
+The new context actions require a host and installer at `>=0.1.94`. Set an entry's action to `{"type":"runAction","target":"main"}`. The target must be an interactive inspector, center, editor, floating or bottom panel in the same plugin and scope. File and message decorations and the empty conversation slot support display or static `openPanel` and `openSettings` actions only. Other new slots can also use static actions. The activity summary can display a label alone.
 
 Declare `"take":{"capability":"desktop.takeUiAction"}` in the `actions` of `panels/component.json` and request a separate grant. A click mounts a fresh target panel. Once ready, call `await work.call('take', {})` to receive `{action,slot,context}` once. `action` identifies the contribution. See [SDK types](../../crates/foundation/work-plugin-api/sdk/work.d.mts) for `context.kind` and fields. The result is `null` without a pending invocation. Opening the panel normally or granting slash commands does not grant context access. Code and selections are capped at 16 KiB and may contain unsaved text. Project-relative paths convey no file access. Activity summaries provide counts only.
 
@@ -272,7 +305,7 @@ Set `RPI_WORK_PLUGIN_DEV_ARCHIVE` to an absolute local TAR before startup. Repla
 
 ## Rich panels
 
-Include `panels/component.json` and referenced UTF-8 HTML. Use Bundle schema 1 with matching ID and three-part version. Each panel uses `inspector.tabs`, `sidebar.tabs`, `workspace.center.tabs`, `workspace.editor.tabs` or `workspace.bottom.panels`, protocol 1, matching contribution ID and entry relative to `panels/`. Maximum 16 panels, 64 KiB per entry, 2 MiB JSON bundle. Omit `runtime`.
+Include `panels/component.json` and referenced UTF-8 HTML. Use Bundle schema 1 with matching ID and three-part version. Each panel uses `inspector.tabs`, `sidebar.tabs`, `workspace.center.tabs`, `workspace.editor.tabs`, `workspace.floating.panel` or `workspace.bottom.panels`, protocol 1, matching contribution ID and entry relative to `panels/`. Maximum 16 panels, 64 KiB per entry, 2 MiB JSON bundle. Omit `runtime`.
 
 ```sh
 COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-panel.tar \
@@ -341,7 +374,7 @@ See the [example manifest](../../examples/work-plugin-completions/plugin.json) a
 
 #### Project actions and sessions
 
-These `contributions` can open a `project` inspector, center, editor or bottom panel in the same plugin. The normal Add Project button keeps its behavior. In the Add Project dialog, a plugin destination opens only after successful registration with unchanged navigation and skips automatic conversation creation. The context menu targets the clicked project. `desktop.observeWorkspace` exposes the source contribution ID in `projectAction`, or null for an ordinary open. A `home.cards` contribution does not populate these slots.
+These `contributions` can open a `project` inspector, center, editor, floating or bottom panel in the same plugin. The normal Add Project button keeps its behavior. In the Add Project dialog, a plugin destination opens only after successful registration with unchanged navigation and skips automatic conversation creation. The context menu targets the clicked project. `desktop.observeWorkspace` exposes the source contribution ID in `projectAction`, or null for an ordinary open. A `home.cards` contribution does not populate these slots.
 
 ```json
 [

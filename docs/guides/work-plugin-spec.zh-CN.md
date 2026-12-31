@@ -171,6 +171,18 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 
 | `slot` | 贡献 | 作用域与要求 |
 | --- | --- | --- |
+| `session.row.decorations` | 本机会话行标记，可按固定或运行状态筛选 | `session` |
+| `session.row.actions` | 本机会话行悬停操作，绑定被点击的行 | `session` |
+| `session.tab.menu` | 本机会话标签右键菜单 | `session` |
+| `session.context.sections` | 本机上下文详情中的指标和操作 | `session` |
+| `session.create.actions` | 新建对话旁的面板或设置入口 | `device / project / sessionMaybe` |
+| `composer.selection.actions` | 已确认的草稿选区右键菜单 | `project / session` |
+| `composer.context.menu` | 输入框菜单，允许空草稿 | `project / session` |
+| `composer.above` | 输入框上方的提示或操作 | `UI` |
+| `conversation.tool.actions` | 工具调用卡片，可用 tool 指定工具名 | `session` |
+| `conversation.turn.summary` | 已结束回合下方的统计和操作 | `session` |
+| `workspace.floating.panel` | 不改变聊天宽度的浮动面板 | `panel` |
+| `workspace.search.providers` | 全局搜索的本地候选源 | `project / session` |
 | `workspace.center.tabs` | 中央主视图页签 | `panel` |
 | `workspace.editor.tabs` | 文件区编辑器页签 | `panel` |
 | `workspace.bottom.panels` | 底部可收起面板 | `panel` |
@@ -242,11 +254,32 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 
 关闭 `inspector.tabs` 标签只影响当前工作台。关闭当前标签会释放插件面板并返回之前的工作台页签，关闭其他标签不会切换当前面板。插件仍然启用，原有配置和授权保持不变。关闭按钮由桌面端提供，插件无需修改清单。
 
+### 会话、搜索和动态展示
+
+[会话小工具示例](../../examples/work-plugin-quick-tools/plugin.json)覆盖本轮 12 项扩展，要求宿主和安装器 `>=0.1.94`。同一工作台一次打开一个浮动面板，点关闭按钮或按 Esc 收起。其他原生面板在可能遮挡浮层时暂停。点击本机会话行或标签的操作会先切到目标会话。普通新建对话仍由宿主处理。
+
+使用 `runAction` 时，`session` 提供目标会话 ID，`composer` 不含草稿，`draftSelection` 仅包含选中文字、UTF-8 字节起止位置及版本，最多 16 KiB。输入法组合期间不提供选区，选区或版本变化使请求失效。`tool` 只包含 `callId`、`name`、`status`。`turn` 包含末行标识 `row`、工具调用数 `calls`、失败数 `failed` 和变更文件数 `files`。`search` 仅包含被选中候选的 `id`。静态搜索默认使用贡献 ID。
+
+可在适用的 UI 贡献项添加 `showIf`，与已有设置条件 `when` 同时生效。按 `kind` 选择 `sessionPinned`、`sessionRunning`、`hasDraft`、`hasSelection`、`toolFailed`，也可指定 `{"kind":"model","id":"demo"}` 或 `{"kind":"fileExtension","extension":"rs"}`。会话条件用于会话级动态项，草稿条件用于输入区，失败条件仅用于工具操作，文件后缀匹配文件、编辑器和差异操作。条件只控制展示和点击，不授予数据权限。
+
+交互面板可单独申请 `desktop.setUiItems`，对本插件同一作用域的声明进行整批更新。`plugins.slots` 返回的 `liveItems` 表示支持更新。每批最多 32 项、64 个搜索候选，`items: []` 清空。标签和搜索标题限 120 个 UTF-8 字节，说明限 240 字节。`visible` 默认开启。会话行可更新图标，输入区已有图标可在 `clock`、`workflow`、`chartColumn` 中切换。无效批次保留原状态。卸载、撤权或切换绑定后原发布失效。
+
+要在关闭面板后继续更新，可为项目后台脚本单独申请 `background.host.setUiItems`。用户启动本机项目后台后，脚本可调用 `await ctx.call('desktop.setUiItems', {items: [{id: 'watch', label: '监测中'}]})`。仅可更新本插件当前 `project` 或 `session` 范围的已声明项。面板和后台分别整批替换，面板对同一项的更新优先。停止脚本、撤权或切换会话、项目、节点后，后台更新失效。此权限不允许领取面板操作、读取草稿或获取搜索词。
+
+```js
+await work.call('publish', {items: [
+  {id: 'tip', label: '右键可统计选区', visible: true},
+  {id: 'help', results: [{id: 'selection', title: '选区帮助'}]}
+]})
+```
+
+打开全局搜索时，宿主在本地保存本次查找的候选快照，最多显示 32 个匹配插件结果。以 `>` 开头的命令搜索不包含这些候选。插件收不到搜索词，不能改写静态动作目标。工具栏超过 3 项、普通上下文操作超过 2 项、紧凑标记超过 1 项时，多余入口放入「更多插件操作」。
+
 ### 点击动作和诊断
 
 [选区统计示例](../../examples/work-plugin-context/plugin.json) · [面板代码](../../examples/work-plugin-context/panels/count.html)
 
-新增上下文动作要求宿主和安装器 `>=0.1.94`。在 `plugin.json` 为可交互入口配置 `{"type":"runAction","target":"main"}`。目标为同插件、同作用域的右栏、中央、编辑器或底部交互面板。文件标记、消息标记与空会话仅支持展示或静态的 `openPanel`、`openSettings`。其他新槽位也可使用静态动作。工具组摘要可只展示标题。
+新增上下文动作要求宿主和安装器 `>=0.1.94`。在 `plugin.json` 为可交互入口配置 `{"type":"runAction","target":"main"}`。目标为同插件、同作用域的右栏、中央、编辑器、浮动或底部交互面板。文件标记、消息标记与空会话仅支持展示或静态的 `openPanel`、`openSettings`。其他新槽位也可使用静态动作。工具组摘要可只展示标题。
 
 在 `panels/component.json` 的 `actions` 中声明 `"take":{"capability":"desktop.takeUiAction"}` 并单独授权。点击后重新挂载目标面板。面板就绪后调用 `await work.call('take', {})` 一次领取 `{action,slot,context}`。`action` 是贡献 ID。`context.kind` 和字段见 [SDK 类型](../../crates/foundation/work-plugin-api/sdk/work.d.mts)。没有待领取动作返回 `null`。普通打开和旧斜杠授权不会提供上下文。选区和代码最多 16 KiB，可能包含未保存的文字。只提供被点的项目相对路径，不代替文件读写授权。工具摘要只提供计数。
 
@@ -302,9 +335,9 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 
 启动桌面前把 `RPI_WORK_PLUGIN_DEV_ARCHIVE` 设为本地 TAR 的绝对路径。桌面会检测归档更新，重新校验并重载同一来源的开发插件，已打开的同 ID 面板会更新。开发归档支持声明式 UI 和不请求宿主能力的客户端模块。需要原生资源或面板权限的插件使用常规导入和确认流程。可用 `RPI_WORK_CONFIG_DIR` 指定隔离的绝对配置目录，桌面和 CLI 使用相同位置。开发期间可在插件管理页停用贡献，原位替换 TAR 会保留停用状态。移除 TAR 会卸载该来源的开发插件。
 
-## 右侧富面板
+## 富面板
 
-v2 插件可在 TAR 内附上 `panels/component.json` 和它引用的 UTF-8 HTML。组件清单沿用 Component Bundle schema 1，`id` 和 `version` 须与 `plugin.json` 一致，版本采用三段数字格式（如 `1.0.0`）。每个面板使用 `slot: "inspector.tabs"` 或 `slot: "sidebar.tabs"` 和 `protocol: 1`，`id` 对应同插件的页签贡献，`entry` 相对于 `panels/`。最多 16 个面板，每个 HTML 入口最多 64 KiB，组件 Bundle 的 UTF-8 JSON 编码最多 2 MiB。没有动作或客户端模块的富面板使用原生排版。桌面组件清单禁止声明 `runtime`。
+v2 插件可在 TAR 内附上 `panels/component.json` 和它引用的 UTF-8 HTML。组件清单沿用 Component Bundle schema 1，`id` 和 `version` 须与 `plugin.json` 一致，版本采用三段数字格式（如 `1.0.0`）。每个面板使用 `inspector.tabs`、`sidebar.tabs`、`workspace.center.tabs`、`workspace.editor.tabs`、`workspace.bottom.panels` 或 `workspace.floating.panel` 和 `protocol: 1`，`id` 对应同插件的页签贡献，`entry` 相对于 `panels/`。最多 16 个面板，每个 HTML 入口最多 64 KiB，组件 Bundle 的 UTF-8 JSON 编码最多 2 MiB。没有动作或客户端模块的富面板使用原生排版。桌面组件清单禁止声明 `runtime`。
 
 ```sh
 COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-panel.tar \
@@ -360,7 +393,7 @@ rpi-work install ./review-workbench-panel.tar
 {"type":"ui","slot":"composer.completions","id":"reviewer","scope":"project","title":"@reviewer","text":"评审 Agent"}
 ```
 
-五种面板位置中已挂载、绑定项目且有授权的交互面板均可发布动态候选。在 `panels/component.json` 的 `actions` 中声明 `"update":{"capability":"desktop.setComposerCompletions"}` 并授权。通过已连接的面板端口发送下列消息。
+六种面板位置中已挂载、绑定项目且有授权的交互面板均可发布动态候选。在 `panels/component.json` 的 `actions` 中声明 `"update":{"capability":"desktop.setComposerCompletions"}` 并授权。通过已连接的面板端口发送下列消息。
 
 ```js
 port.postMessage({type: 'call', id: '1', action: 'update', arguments: {items: [
@@ -378,7 +411,7 @@ port.postMessage({type: 'call', id: '1', action: 'update', arguments: {items: [
 
 #### 项目入口和项目会话
 
-下面的 `contributions` 分别声明添加项目、项目树和右键菜单入口。目标必须是同一插件的 `project` 级右栏、中央、编辑器或底部面板。普通添加项目流程不变。在添加项目窗口选择插件操作时，只有项目注册成功且窗口仍在原位置才会打开面板，不自动新建普通会话。仅声明 `home.cards` 不会添加这些入口。右键菜单绑定被点击的项目。面板可通过 `desktop.observeWorkspace` 返回的 `projectAction` 区分来源，值为触发打开的项目操作 ID，常规打开时为空。
+下面的 `contributions` 分别声明添加项目、项目树和右键菜单入口。目标必须是同一插件的 `project` 级右栏、中央、编辑器、浮动或底部面板。普通添加项目流程不变。在添加项目窗口选择插件操作时，只有项目注册成功且窗口仍在原位置才会打开面板，不自动新建普通会话。仅声明 `home.cards` 不会添加这些入口。右键菜单绑定被点击的项目。面板可通过 `desktop.observeWorkspace` 返回的 `projectAction` 区分来源，值为触发打开的项目操作 ID，常规打开时为空。
 
 ```json
 [
@@ -456,7 +489,7 @@ port.postMessage({type: 'call', id: '1', action: 'update', arguments: {items: [
 | `desktop.observeInput` | `input` | 当前草稿的 `text` 和 `truncated`，最多 4096 字节。 |
 | `desktop.observeTheme` | `theme` | 当前主题 ID、明暗模式和颜色，格式与普通主题消息一致。 |
 
-`desktop.` 命名空间由桌面宿主保留。`localOnly: true` 要求当前面板绑定本机节点。桌面按当前导航计算节点、项目和会话，组件请求只携带动作 ID 和参数。作用域由对应的 `inspector.tabs`、`sidebar.tabs`、`workspace.center.tabs`、`workspace.editor.tabs` 或 `workspace.bottom.panels` 贡献声明。
+`desktop.` 命名空间由桌面宿主保留。`localOnly: true` 要求当前面板绑定本机节点。桌面按当前导航计算节点、项目和会话，组件请求只携带动作 ID 和参数。作用域由对应的 `inspector.tabs`、`sidebar.tabs`、`workspace.center.tabs`、`workspace.editor.tabs`、`workspace.floating.panel` 或 `workspace.bottom.panels` 贡献声明。
 
 导入时，确认按钮会为当前 TAR 的 SHA-256 授权预览列出的全部能力。安装新摘要时重新确认。CLI 对每个能力传入一次 `--grant-panel`，批量更新只处理无需重新授权的插件。
 

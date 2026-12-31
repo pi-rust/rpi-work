@@ -346,7 +346,11 @@ impl Shell {
                 });
             }));
         }
-        menu
+        if self.local_session_plugins_available() {
+            self.plugin_session_menu(menu, id, view)
+        } else {
+            menu
+        }
     }
 
     pub(super) fn session_tab_strip(&mut self, cx: &Context<Self>) -> Option<AnyElement> {

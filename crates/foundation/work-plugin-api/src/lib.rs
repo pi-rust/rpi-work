@@ -19,11 +19,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 pub use ui::{
     ToolProgressStyle, UiAction, UiCondition, UiField, UiIcon, UiMetric, UiScope, UiSlot,
+    UiVisibility,
 };
 pub use work_component_api::SET_UI_CONTROLS;
 pub use work_component_api::{
     BROWSER_OPERATIONS, PROJECT_OPERATIONS, ProjectCapability, ProjectQuery, READ_UI_ATTACHMENT,
-    SESSION_OPERATIONS, TAKE_SLASH_COMMAND, TAKE_UI_ACTION,
+    SESSION_OPERATIONS, SET_UI_ITEMS, TAKE_SLASH_COMMAND, TAKE_UI_ACTION,
 };
 pub use work_node_api::api::NativeKind;
 
@@ -156,6 +157,9 @@ pub enum Contribution {
         action: Option<UiAction>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         when: Option<UiCondition>,
+        /// Optional local display filter. Does not authorize any operation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        show_if: Option<UiVisibility>,
         #[serde(default)]
         fields: Vec<UiField>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

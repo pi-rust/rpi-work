@@ -1,4 +1,4 @@
-//! Per-turn file changes derived from successful tool results captured in the transcript.
+//! Completed turn counts and file changes derived from the transcript.
 use super::{
     Row, Shell,
     change_location::Change,
@@ -197,7 +197,16 @@ impl Summary {
 }
 
 #[derive(Default)]
+pub(super) struct TurnCounts {
+    pub(super) calls: usize,
+    pub(super) failed: usize,
+    pub(super) files: usize,
+}
+
+#[derive(Default)]
 pub(super) struct Summaries {
+    // Keyed by the final row, including finished turns without file changes.
+    pub(super) turns: HashMap<usize, TurnCounts>,
     pub(super) rows: HashMap<usize, Summary>,
     pub(super) copies: HashSet<usize>,
     pub(super) forks: HashSet<usize>,
@@ -238,18 +247,7 @@ impl Cache {
             return cached.summaries.clone();
         }
         let rows_count = rows.len();
-        let rows = self.summaries(rows, history, root, tail_finished);
-        let summaries = Rc::new(Summaries {
-            copies: rows
-                .values()
-                .filter_map(|summary| summary.copy_reply_index)
-                .collect(),
-            forks: rows
-                .values()
-                .filter_map(|summary| summary.fork_reply_index)
-                .collect(),
-            rows,
-        });
+        let summaries = Rc::new(self.summaries(rows, history, root, tail_finished));
         if let Some(revision) = live_revision {
             self.live = Some(LiveSummaries {
                 revision,
@@ -268,14 +266,14 @@ impl Cache {
         history: &Arc<Vec<Value>>,
         root: &str,
         tail_finished: bool,
-    ) -> HashMap<usize, Summary> {
+    ) -> Summaries {
         let history_id = Arc::downgrade(history);
         if !Weak::ptr_eq(&self.history, &history_id) {
             self.history = history_id;
             self.receipts.clear();
             self.live = None;
         }
-        let mut result = HashMap::new();
+        let mut result = Summaries::default();
         let mut starts = rows
             .iter()
             .enumerate()
@@ -287,6 +285,10 @@ impl Cache {
                 None if tail_finished => rows.len(),
                 None => break,
             };
+            if end == start + 1 {
+                continue;
+            }
+            let mut counts = TurnCounts::default();
             let mut files = BTreeMap::<String, File>::new();
             for row in &rows[start + 1..end] {
                 let Row::Activity { items, .. } = row else {
@@ -296,6 +298,8 @@ impl Cache {
                     let ActivityItem::Tool { block, .. } = item else {
                         continue;
                     };
+                    counts.calls += 1;
+                    counts.failed += usize::from(block.status == "failed");
                     if block.status != "completed" || !tool_display::is_file_change(&block.name) {
                         continue;
                     }
@@ -323,6 +327,8 @@ impl Cache {
                     }
                 }
             }
+            counts.files = files.len();
+            result.turns.insert(end - 1, counts);
             if !files.is_empty() {
                 let mut replies =
                     rows[start + 1..end]
@@ -339,7 +345,9 @@ impl Cache {
                     .and_then(|(index, reply)| reply.entry_id.as_ref().map(|_| index));
                 let copy_reply_index =
                     replies.find_map(|(index, reply)| reply.can_copy().then_some(index));
-                result.insert(
+                result.copies.extend(copy_reply_index);
+                result.forks.extend(fork_reply_index);
+                result.rows.insert(
                     end - 1,
                     Summary {
                         key: format!("turn-changes/{}", first.key()),
@@ -552,7 +560,7 @@ mod tests {
         };
         let mut rows = present(&history);
         let mut cache = Cache::default();
-        let running = cache.summaries(&rows, &history, "/repo", false);
+        let running = cache.summaries(&rows, &history, "/repo", false).rows;
         let anchor = rows.iter().position(|r| r.key().contains("r1")).unwrap();
         assert_eq!(running.len(), 1);
         assert_eq!(running[&anchor].copy_reply_index, Some(anchor));
@@ -571,6 +579,9 @@ mod tests {
             [p1, p2]
         );
         let cached = cache.for_page(&rows, &history, "/repo", false, Some(1));
+        assert_eq!(cached.turns.len(), 1);
+        let turn = &cached.turns[&anchor];
+        assert_eq!((turn.calls, turn.failed, turn.files), (5, 1, 1));
         let same = cache.for_page(&rows, &history, "/repo", false, Some(1));
         assert!(Rc::ptr_eq(&cached, &same));
         assert!(cached.copies.contains(&anchor) && cached.forks.contains(&anchor));
@@ -582,20 +593,22 @@ mod tests {
         );
         let settled = cache.for_page(&rows, &history, "/repo", true, Some(1));
         assert_eq!(settled.rows.len(), 2);
+        let turn = &settled.turns[&(rows.len() - 1)];
+        assert_eq!((turn.calls, turn.failed, turn.files), (1, 0, 1));
         let preview = cache.for_page(&rows[1..], &history, "/repo", true, None);
         assert_ne!(preview.rows.len(), settled.rows.len());
         let rebased = cache.for_page(&rows, &history, "/repo", true, Some(2));
         assert!(!Rc::ptr_eq(&settled, &rebased));
         assert_eq!(settled.rows.len(), rebased.rows.len());
 
-        let finished = cache.summaries(&rows, &history, "/repo", true);
+        let finished = cache.summaries(&rows, &history, "/repo", true).rows;
         assert_eq!(finished.len(), 2);
         let unmeasured = &finished[&(rows.len() - 1)].files["large.dat"];
         assert!(unmeasured.incomplete && unmeasured.patches.is_empty());
         let last_text_reply = rows.iter().position(|r| r.key().contains("r2")).unwrap();
         let final_reply = rows.len() - 1;
         rows.push(Row::Stopped { key: "stop".into() });
-        let stopped = cache.summaries(&rows, &history, "/repo", true);
+        let stopped = cache.summaries(&rows, &history, "/repo", true).rows;
         assert_eq!(
             stopped[&(rows.len() - 1)].copy_reply_index,
             Some(last_text_reply)
@@ -604,12 +617,14 @@ mod tests {
             stopped[&(rows.len() - 1)].fork_reply_index,
             Some(final_reply)
         );
-        let partial = cache.summaries(&rows[1..], &history, "/repo", false);
+        let partial = cache.summaries(&rows[1..], &history, "/repo", false).rows;
         assert!(partial.is_empty());
         let mut changed = (*history).clone();
         changed[3]["details"]["patch"] = json!("");
         let replacement = Arc::new(changed);
-        let counts = cache.summaries(&present(&replacement), &replacement, "/repo", false);
+        let counts = cache
+            .summaries(&present(&replacement), &replacement, "/repo", false)
+            .rows;
         assert_eq!(
             counts[&anchor].files["a.rs"].counts,
             LineCounts {
@@ -617,6 +632,40 @@ mod tests {
                 removed: 1
             }
         );
+    }
+
+    #[test]
+    fn finished_turns_without_changes_keep_counts_separate_from_file_panels() {
+        let mut messages = vec![json!({"entryId":"u1","role":"user","content":"inspect"})];
+        append_tool(&mut messages, "read", "read", "a.rs", None, true);
+        messages.extend([
+            json!({"entryId":"u2","role":"user","content":"explain"}),
+            json!({"entryId":"answer","role":"assistant","content":"done"}),
+        ]);
+        let history = Arc::new(messages);
+        let rows = super::super::present_rows(
+            &mut TranscriptOrder::default(),
+            "no-changes",
+            &history,
+            &[],
+            None,
+            Default::default(),
+            &[],
+        );
+        let mut cache = Cache::default();
+        let running = cache.for_page(&rows, &history, "", false, Some(1));
+        assert_eq!(running.turns.len(), 1);
+        let first = running.turns.values().next().unwrap();
+        assert_eq!((first.calls, first.failed, first.files), (1, 1, 0));
+        let finished = cache.for_page(&rows, &history, "", true, Some(1));
+        assert!(
+            finished.rows.is_empty() && finished.copies.is_empty() && finished.forks.is_empty()
+        );
+        assert_eq!(finished.turns.len(), 2);
+        let last = &finished.turns[&(rows.len() - 1)];
+        assert_eq!((last.calls, last.failed, last.files), (0, 0, 0));
+        let partial = cache.for_page(&rows[1..], &history, "", false, None);
+        assert!(partial.turns.is_empty());
     }
 
     #[test]
@@ -650,7 +699,9 @@ mod tests {
             Default::default(),
             &[],
         );
-        let turns = Cache::default().summaries(&rows, &history, "/main", true);
+        let turns = Cache::default()
+            .summaries(&rows, &history, "/main", true)
+            .rows;
         let files = &turns.values().next().unwrap().files;
         assert_eq!(files.len(), 2);
         assert_eq!(files["src/a.rs"].counts.added, 1);

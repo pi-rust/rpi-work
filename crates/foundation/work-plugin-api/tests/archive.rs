@@ -241,6 +241,7 @@ fn desktop_inspector_bundle_is_bound_to_the_archive_and_only_claims_its_entries(
         "workspace.center.tabs",
         "workspace.editor.tabs",
         "workspace.bottom.panels",
+        "workspace.floating.panel",
     ] {
         let mut manifest: serde_json::Value = serde_json::from_slice(plugin).unwrap();
         manifest["contributions"][1]["slot"] = slot.into();
@@ -607,6 +608,7 @@ fn contextual_action_archive_requires_the_actual_target_and_its_own_permission()
         "workspace.center.tabs",
         "workspace.editor.tabs",
         "workspace.bottom.panels",
+        "workspace.floating.panel",
     ] {
         let archive = parse(slot, "view", Some(TAKE_UI_ACTION)).unwrap();
         assert!(archive.inspector_bundle().unwrap().is_interactive("view"));
@@ -654,5 +656,52 @@ fn selection_example_uses_bounded_actions_in_distinct_scopes() {
     assert_eq!(
         bundle.actions()["take"].capability,
         work_plugin_api::TAKE_UI_ACTION
+    );
+}
+
+#[test]
+fn quick_tools_example_covers_all_twelve_new_locations() {
+    let mut tar = tar::Builder::new(Vec::new());
+    for (name, data) in [
+        (
+            "plugin.json",
+            include_bytes!("../../../../examples/work-plugin-quick-tools/plugin.json").as_slice(),
+        ),
+        (
+            "panels/component.json",
+            include_bytes!("../../../../examples/work-plugin-quick-tools/panels/component.json")
+                .as_slice(),
+        ),
+        (
+            "panels/preview.html",
+            include_bytes!("../../../../examples/work-plugin-quick-tools/panels/preview.html")
+                .as_slice(),
+        ),
+        (
+            "panels/start.html",
+            include_bytes!("../../../../examples/work-plugin-quick-tools/panels/start.html")
+                .as_slice(),
+        ),
+    ] {
+        add(&mut tar, name, data);
+    }
+    let data = tar.into_inner().unwrap();
+    assert!(Archive::parse(&data, "0.1.93").is_err());
+    let archive = Archive::parse(&data, "0.1.94").unwrap();
+    let slots = archive
+        .manifest()
+        .contributions
+        .iter()
+        .filter_map(|c| match c {
+            Contribution::Ui { slot, .. } => Some(slot),
+            _ => None,
+        })
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(slots.len(), 12);
+    let panel = archive.inspector_bundle().unwrap();
+    assert!(panel.is_interactive("preview"));
+    assert_eq!(
+        panel.actions()["publish"].capability,
+        work_plugin_api::SET_UI_ITEMS
     );
 }

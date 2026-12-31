@@ -8,9 +8,11 @@ use gpui::prelude::*;
 pub(in crate::shell) struct PluginCommand {
     pub title: String,
     pub detail: String,
-    surface: Surface,
-    slot: UiSlot,
-    revision: (u64, u64),
+    pub(super) surface: Surface,
+    pub(super) slot: UiSlot,
+    pub(super) revision: (u64, u64),
+    pub(super) context: Option<super::actions::ContextAction>,
+    pub(super) publisher: Option<std::sync::Weak<()>>,
 }
 impl State {
     pub(in crate::shell) fn close_dock(&mut self, slot: UiSlot) {
@@ -23,6 +25,45 @@ impl State {
 }
 
 impl Shell {
+    pub(in crate::shell) fn search_plugin_available(&self, command: &PluginCommand) -> bool {
+        if command.revision
+            != (
+                self.desktop_plugins.archives.revision,
+                self.navigation_revision,
+            )
+        {
+            return false;
+        }
+        let Some(entry) = self.plugin_surface(&command.surface, command.slot) else {
+            return false;
+        };
+        if !self.display_condition(entry.view, &command.surface.binding, None) {
+            return false;
+        }
+        if matches!(
+            entry.view,
+            Contribution::Ui {
+                action: Some(super::UiAction::RunAction { .. }),
+                ..
+            }
+        ) && !self.context_granted(entry.plugin, work_plugin_api::TAKE_UI_ACTION)
+        {
+            return false;
+        }
+        command.publisher.as_ref().is_none_or(|publisher| {
+            let plugin = entry.plugin;
+            self.plugin_ui.workers.get(plugin).is_some_and(|worker| {
+                worker.publication.owns(publisher) && worker.presentation_live(self)
+            }) || (self.context_granted(plugin, work_plugin_api::SET_UI_ITEMS)
+                && UiSlot::PANELS.iter().any(|&slot| {
+                    self.plugin_ui.document(slot).is_some_and(|doc| {
+                        doc.surface.key.plugin == plugin
+                            && doc.surface.binding == command.surface.binding
+                            && doc.publication.owns(publisher)
+                    })
+                }))
+        })
+    }
     pub(in crate::shell) fn plugin_commands(&self, slot: UiSlot) -> Vec<PluginCommand> {
         self.desktop_plugins
             .entries(slot)
@@ -48,6 +89,8 @@ impl Shell {
                     title
                 };
                 Some(PluginCommand {
+                    context: None,
+                    publisher: None,
                     title: title.clone(),
                     detail,
                     surface,
@@ -66,6 +109,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.search_plugin_available(&command) {
+            return;
+        }
+        if let Some(context) = command.context {
+            self.run_context_action(context, window, cx);
+            return;
+        }
         self.invoke_plugin(
             command.surface,
             command.slot,
@@ -338,10 +388,15 @@ fn workspace_plugin_panels_are_independent_and_retired_with_their_owner(
             event.is_held = false;
             assert!(shell.handle_workbench_shortcut(&event, window, cx));
             assert_eq!(before, shell.session);
+            let floating = shell
+                .resolve_panel_target("workspace-demo".into(), "float".into())
+                .unwrap();
+            shell.show_plugin_panel(floating, window, cx);
         })
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("workspace-bottom-panels").is_some());
+    assert!(cx.debug_bounds("floating-plugin").is_some());
     assert!(cx.debug_bounds("workspace-editor-tabs").is_some());
     cx.update(|_, cx| {
         view.update(cx, |shell, cx| {

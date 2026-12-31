@@ -1,0 +1,14 @@
+<!doctype html><meta charset="utf-8"><title>新会话建议</title>
+<style>body{color-scheme:light dark;font:14px/1.6 system-ui;margin:16px}</style>
+<p>新建会话时，写下目标、相关文件和验收方法。开始后可在输入框右键菜单中打开小工具。</p>
+<script>
+// This view only presents suggestions. Complete the shared bundle handshake
+// without requesting any host data.
+window.addEventListener('message', function ready(event) {
+  if (event.source !== parent || event.data?.type !== 'rpi-component-init' ||
+      event.data.protocol !== 1 || event.ports.length !== 1) return;
+  window.removeEventListener('message', ready);
+  event.ports[0].close();
+});
+parent.postMessage({type:'rpi-component-ready', protocol:1}, '*');
+</script>

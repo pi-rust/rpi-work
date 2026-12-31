@@ -12,6 +12,7 @@ use gpui::{
     relative,
 };
 use work_client::{RuntimeState, canonical_entry_id};
+use work_plugin_api::UiSlot;
 use work_viewmodel::observability::metrics::{
     Context as Usage, FooterUsageSource, MessageUsage, Metrics, grouped, percent,
 };
@@ -132,6 +133,8 @@ pub(super) struct Panel {
     clock: Option<Task<()>>,
     close: FocusHandle,
     capabilities: FocusHandle,
+    plugin_scope: FocusHandle,
+    plugin_end: FocusHandle,
     pub(super) scroll: ScrollHandle,
     read: Option<(Task<()>, AbortRead)>,
     prefix_read: Option<(Task<()>, AbortRead)>,
@@ -185,6 +188,8 @@ impl Panel {
             clock: None,
             close: cx.focus_handle(),
             capabilities: cx.focus_handle(),
+            plugin_scope: cx.focus_handle(),
+            plugin_end: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             read: None,
             prefix_read: None,
@@ -196,6 +201,34 @@ impl Panel {
             compaction_anchor: None,
             compaction_read: None,
         }
+    }
+
+    fn tab(&self, backwards: bool, has_sections: bool, window: &mut Window, cx: &Context<Shell>) {
+        // Capabilities and Close precede the optional section controls in document order.
+        if has_sections && backwards && !self.close.is_focused(window) {
+            if self.capabilities.is_focused(window) {
+                self.plugin_end.focus(window);
+            }
+            window.focus_prev();
+            if !self.plugin_scope.contains_focused(window, cx) {
+                self.close.focus(window);
+                return;
+            }
+        } else if has_sections && !backwards && !self.capabilities.is_focused(window) {
+            window.focus_next();
+            if !self.plugin_scope.contains_focused(window, cx) {
+                self.capabilities.focus(window);
+                return;
+            }
+        } else if self.close.is_focused(window) {
+            self.capabilities.focus(window);
+            return;
+        } else {
+            self.close.focus(window);
+            return;
+        }
+        self.scroll
+            .set_offset(point(px(0.), -self.scroll.max_offset().height));
     }
 
     pub(super) fn reset(&mut self) {
@@ -760,6 +793,14 @@ impl Shell {
                 })
         });
         let compaction = self.compaction_section();
+        let sections = self
+            .session
+            .and_then(|index| self.snapshot.sessions.get(index))
+            .filter(|session| self.local_session_plugins_available() && session.visible())
+            .and_then(|session| {
+                self.plugin_session_group(UiSlot::SessionContextSections, &session.id, cx)
+            });
+        let has_sections = sections.is_some();
         let counters = [
             ("输入（含缓存）", metrics.input),
             ("输出", metrics.output),
@@ -821,18 +862,16 @@ impl Shell {
             .justify_center()
             .p_3()
             .capture_key_down(
-                cx.listener(|shell, event: &gpui::KeyDownEvent, window, cx| {
+                cx.listener(move |shell, event: &gpui::KeyDownEvent, window, cx| {
                     let modifiers = event.keystroke.modifiers;
                     match event.keystroke.key.as_str() {
                         "escape" if !modifiers.modified() => {
                             shell.close_session_context(window, cx)
                         }
                         "tab" if !modifiers.alt && !modifiers.control && !modifiers.platform => {
-                            if shell.session_context.close.is_focused(window) {
-                                shell.session_context.capabilities.focus(window)
-                            } else {
-                                shell.session_context.close.focus(window)
-                            }
+                            shell
+                                .session_context
+                                .tab(modifiers.shift, has_sections, window, cx);
                         }
                         key @ ("up" | "down" | "pageup" | "pagedown" | "home" | "end")
                             if !modifiers.modified() =>
@@ -992,7 +1031,25 @@ impl Shell {
                                 fields
                                     .into_iter()
                                     .map(|(label, value)| self.context_fact(label, value)),
-                            ),
+                            )
+                            .when_some(sections, |body, sections| {
+                                body.child(
+                                    div()
+                                        .id("plugin-session-context-sections")
+                                        .debug_selector(|| "plugin-session-context-sections".into())
+                                        .track_focus(&self.session_context.plugin_scope)
+                                        .tab_stop(false)
+                                        .min_w_0()
+                                        .mt(px(10.0))
+                                        .child(sections)
+                                        .child(
+                                            div()
+                                                .id("session-context-plugin-end")
+                                                .track_focus(&self.session_context.plugin_end)
+                                                .size(px(0.0)),
+                                        ),
+                                )
+                            }),
                     ),
             )
     }
