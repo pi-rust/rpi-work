@@ -162,6 +162,7 @@ impl Store {
         store.records.remove(index);
         store.bump_revision()?;
         store.save_at(&directory)?;
+        super::history::purge(&directory, &id);
         retire_artifacts(&directory, &previous.sha256);
         let result = cleanup(&extensions);
         Ok((store, result))

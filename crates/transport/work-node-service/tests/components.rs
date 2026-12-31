@@ -718,6 +718,93 @@ fn declarative_package() -> InstallRequest {
     }
 }
 
+// Use the HTTP contract directly: legacy clients deliberately ignore the header.
+async fn check_mobile_wait(server: &HttpServer, owner: &LocalWorkspace) {
+    use std::time::Duration;
+    const REVISION: &str = "x-work-mobile-revision";
+    let http = reqwest::Client::builder()
+        .cookie_store(true)
+        .build()
+        .unwrap();
+    let base = format!("http://{}/api/v1", server.address());
+    let url = format!("{base}/components/mobile");
+    let get = |suffix: &str| http.get(format!("{url}{suffix}")).header("x-rpi-web", "1");
+    let login = || {
+        http.post(format!("{base}/auth"))
+            .header("x-rpi-web", "1")
+            .json(&serde_json::json!({"password":"fixture-only"}))
+    };
+    assert_eq!(get("").send().await.unwrap().status(), 401);
+    assert_eq!(login().send().await.unwrap().status(), 200);
+    let first = get("").send().await.unwrap();
+    let empty = first.headers()[REVISION].to_str().unwrap().to_owned();
+    assert_eq!(
+        first.json::<serde_json::Value>().await.unwrap(),
+        serde_json::json!({"schemaVersion":1,"items":[]})
+    );
+    for query in [
+        "?after=".to_owned(),
+        format!("?after={}", "A".repeat(64)),
+        format!("?after={empty}&after={empty}"),
+        format!("?after={empty}&session=other"),
+    ] {
+        assert_eq!(get(&query).send().await.unwrap().status(), 400);
+    }
+    let wait = get(&format!("?after={empty}")).send();
+    tokio::pin!(wait);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut wait)
+            .await
+            .is_err()
+    );
+    owner.component_install(declarative_package()).unwrap();
+    let changed = tokio::time::timeout(Duration::from_secs(3), wait)
+        .await
+        .unwrap()
+        .unwrap();
+    let installed = changed.headers()[REVISION].to_str().unwrap().to_owned();
+    assert_ne!(installed, empty);
+    assert_eq!(
+        changed.json::<serde_json::Value>().await.unwrap()["items"][0]["generation"],
+        installed
+    );
+    owner.component_remove("mobile-example").unwrap();
+    // A commit between reads must also be observed, even for an empty snapshot.
+    let removed = get(&format!("?after={installed}")).send().await.unwrap();
+    let revision = removed.headers()[REVISION].to_str().unwrap().to_owned();
+    assert_ne!(empty, revision);
+    assert_eq!(
+        removed.json::<serde_json::Value>().await.unwrap()["items"],
+        serde_json::json!([])
+    );
+    let query = format!("?after={revision}");
+    let wait = get(&query).send();
+    tokio::pin!(wait);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut wait)
+            .await
+            .is_err()
+    );
+    let sharing = server.sharing_control();
+    sharing
+        .set_scope(work_node_service::CollaborationScope {
+            read_only: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let denied = tokio::time::timeout(Duration::from_secs(3), wait)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(denied.status().is_client_error());
+    assert!(!denied.headers().contains_key(REVISION));
+    assert_eq!(login().send().await.unwrap().status(), 200);
+    assert_eq!(get(&query).send().await.unwrap().status(), 403);
+    sharing
+        .set_scope(work_node_service::CollaborationScope::default())
+        .unwrap();
+}
+
 #[tokio::test]
 async fn mobile_components_bind_node_owner_grant_and_installation() {
     tokio::task::LocalSet::new()
@@ -743,6 +830,7 @@ async fn mobile_components_bind_node_owner_grant_and_installation() {
                 },
             )
             .unwrap();
+            check_mobile_wait(&server, &owner).await;
             let client = WorkClient::new(&format!("http://{}/", server.address())).unwrap();
             let remote = WorkspaceClient::Remote(client.clone());
             assert!(remote.mobile_catalog().await.is_err());

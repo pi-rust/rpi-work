@@ -6,7 +6,7 @@ WorkrPi 插件使用自己的归档格式、面板协议和授权机制。我们
 
 `work.mjs` 实现桌面交互面板协议 1，`work.d.mts` 提供 TypeScript 类型。运行 `node --test crates/foundation/work-plugin-api/sdk/*.test.mjs` 可验证通信层。
 
-[脚手架、开发服务器和打包检查](DEVELOPMENT.zh-CN.md) · [客户端工具](CLIENT.zh-CN.md) · [桌面入口](../../../../docs/guides/work-plugin-outlets.zh-CN.md) · [移动端组件](../../../../docs/guides/mobile-plugins.zh-CN.md)
+[插件工作室](STUDIO.zh-CN.md) · [脚手架、开发服务器和打包检查](DEVELOPMENT.zh-CN.md) · [客户端工具](CLIENT.zh-CN.md) · [桌面入口](../../../../docs/guides/work-plugin-outlets.zh-CN.md) · [移动端组件](../../../../docs/guides/mobile-plugins.zh-CN.md)
 
 `desktop.getUiRevision` 返回当前面板的 `{revision,count}`，项目后台需独立授权 `background.host.getUiRevision`。更新冲突时重新查询并核对差异。`desktop.locateSearchResult` 需要独立授权和用户确认，只定位仍有效的单次搜索目标。`desktop.offerContext` 仅提交候选文本，由用户预览和确认后追加到当前草稿，不会发送。详见[授权规范](../../../../docs/guides/work-plugin-spec.zh-CN.md)。
 

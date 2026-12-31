@@ -7,7 +7,8 @@ import {tr} from './strings.mjs';
 
 // Bound disk reads before allocating. Archive::parse owns the actual contract.
 const BLOCK = 512, ARCHIVE_BYTES = 32 * 1024 * 1024, MAX_ENTRIES = 512;
-const MAX_DEPTH = 12, MAX_PATH = 160, MAX_COMPONENT = 96, MANIFEST_BYTES = 64 * 1024;
+const MAX_DEPTH = 12, MAX_PATH = 160, MAX_COMPONENT = 96;
+export const MANIFEST_BYTES = 64 * 1024;
 const root = fileURLToPath(new URL('../../../../../', import.meta.url));
 const invalid = () => new Error(tr('Unsafe or excessive package input', '归档输入不安全或超出限额'));
 
@@ -51,8 +52,21 @@ function header(name, size) {
   return h;
 }
 
-export function snapshot(base) {
+// The offset comes exclusively from this encoder. Never edit an incoming tar.
+function overlay(start, end) {
+  return (archive, draft) => {
+    const padding = Buffer.alloc((BLOCK - draft.length % BLOCK) % BLOCK);
+    if (!draft.length || draft.length > MANIFEST_BYTES ||
+        archive.length - (end - start) + BLOCK + draft.length + padding.length > ARCHIVE_BYTES) throw invalid();
+    return Buffer.concat([archive.subarray(0, start), header('plugin.json', draft.length),
+      draft, padding, archive.subarray(end)]);
+  };
+}
+
+export function snapshot(base, observe) {
   const chunks = [], paths = new Set();
+  const identity = observe && createHash('sha256');
+  let edit;
   let total = 2 * BLOCK, count = 0;
   function walk(dir, prefix, depth) {
     if (depth > MAX_DEPTH || realpathSync(dir) !== dir || !lstatSync(dir).isDirectory()) throw invalid();
@@ -63,28 +77,39 @@ export function snapshot(base) {
       if (rel.length > MAX_PATH || name.length > MAX_COMPONENT || !/^[\w-][\w.-]*$/.test(name) ||
           name.endsWith('.') || paths.has(key) || paths.size >= MAX_ENTRIES * MAX_DEPTH) throw invalid();
       paths.add(key);
-      const path = join(dir, name);
-      if (lstatSync(path).isDirectory()) { walk(path, rel + '/', depth + 1); continue; }
+      const path = join(dir, name), stat = lstatSync(path);
+      identity?.update(`${stat.dev}/${stat.ino}/${stat.ctimeMs}\n`);
+      if (stat.isDirectory()) { walk(path, rel + '/', depth + 1); continue; }
       if (++count > MAX_ENTRIES) throw invalid();
       const bytes = readRegular(path, ARCHIVE_BYTES - total - BLOCK);
       const padding = Buffer.alloc((BLOCK - bytes.length % BLOCK) % BLOCK);
+      const start = total - 2 * BLOCK;
       total += BLOCK + bytes.length + padding.length;
+      if (observe && rel === 'plugin.json') edit = overlay(start, total - 2 * BLOCK);
       if (total > ARCHIVE_BYTES) throw invalid();
       chunks.push(header(rel, bytes.length), bytes, padding);
     }
   }
   walk(base, '', 1);
+  observe?.(identity.digest('hex'), edit);
   return Buffer.concat([...chunks, Buffer.alloc(2 * BLOCK)], total);
 }
 
 export function source(path) {
   if (lstatSync(path).isDirectory()) {
     const base = directory(path);
-    return () => snapshot(base);
+    return observe => snapshot(base, observe);
   }
   const absolute = resolve(path);
   const parent = directory(dirname(absolute));
-  return () => readRegular(join(parent, basename(absolute)), ARCHIVE_BYTES);
+  const file = join(parent, basename(absolute));
+  return observe => {
+    if (observe) {
+      const stat = lstatSync(file);
+      observe(`${stat.dev}/${stat.ino}/${stat.ctimeMs}`);
+    }
+    return readRegular(file, ARCHIVE_BYTES);
+  };
 }
 
 export function digest(bytes) { return createHash('sha256').update(bytes).digest('hex'); }

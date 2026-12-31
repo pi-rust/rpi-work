@@ -189,6 +189,125 @@ void main() {
       expect(node.calls, [MobileSlot.composerActions]);
     },
   );
+  testWidgets(
+    'mobile components empty watch cancels across background and offline transitions',
+    (t) async {
+      final node = _MobileNode();
+      final reads = <MobileCatalogRead>[];
+      final waits = <Completer<MobileSnapshot>>[];
+      final revision = '0' * 64;
+      node.watch = (read) async {
+        reads.add(read);
+        if (read.after == null) {
+          return (revision: revision, items: <MobileComponent>[]);
+        }
+        final wait = Completer<MobileSnapshot>();
+        waits.add(wait);
+        return wait.future;
+      };
+      await _show(t, node);
+      await t.pump(const Duration(seconds: 1));
+      expect(reads.map((read) => read.after), [null, revision]);
+      expect(find.text('工作区插件'), findsNothing);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      expect(reads.last.cancelled, isTrue);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pumpAndSettle();
+      await t.pump(const Duration(seconds: 1));
+      expect(reads.map((read) => read.after), [null, revision, null, revision]);
+      final items = MobileComponent.decodeList(componentList());
+      waits.first.complete((revision: '1' * 64, items: items));
+      await t.pumpAndSettle();
+      expect(find.text('工作区插件'), findsNothing);
+      waits.last.complete((revision: '1' * 64, items: items));
+      await t.pumpAndSettle();
+      expect(find.text('工作区插件'), findsOneWidget);
+      await t.pump(const Duration(seconds: 1));
+      expect(reads.last.after, '1' * 64);
+      node.recovery.networkChanged('offline');
+      await t.pumpAndSettle();
+      expect(reads.last.cancelled, isTrue);
+      expect(find.text('工作区插件'), findsNothing);
+      expect(reads, hasLength(5));
+    },
+  );
+  testWidgets(
+    'mobile components keep a preview on unchanged and retire it on denial',
+    (t) async {
+      final node = _MobileNode();
+      final waits = <Completer<MobileSnapshot>>[];
+      final revision = '1' * 64;
+      node.watch = (read) async {
+        if (read.after == null) {
+          return (
+            revision: revision,
+            items: MobileComponent.decodeList(componentList()),
+          );
+        }
+        expect(read.after, revision);
+        final wait = Completer<MobileSnapshot>();
+        waits.add(wait);
+        return wait.future;
+      };
+      await _show(t, node);
+      await tap(t, find.text('工作区插件'));
+      await preview(t, MobileSlot.workspaceCards, close: false);
+      await t.pump(const Duration(seconds: 1));
+      waits.single.complete((revision: revision, items: null));
+      await t.pumpAndSettle();
+      expect(find.text('Preview **workspaceCards**'), findsOneWidget);
+      await t.pump(const Duration(seconds: 1));
+      expect(waits, hasLength(2));
+      waits.last.completeError(const NodeException('Denied', status: 403));
+      await t.pumpAndSettle();
+      expect(find.text('Preview **workspaceCards**'), findsNothing);
+      await tap(t, find.byTooltip('关闭'));
+      await t.pump(const Duration(seconds: 6));
+      await t.pumpAndSettle();
+      expect(find.text('工作区插件'), findsNothing);
+      expect(node.reads, 3);
+      expect(node.calls, [MobileSlot.workspaceCards]);
+    },
+  );
+  testWidgets(
+    'mobile components reject a late confirmation after a catalog replacement',
+    (t) async {
+      final node = _MobileNode();
+      final wait = Completer<MobileSnapshot>();
+      node.watch = (read) async {
+        if (read.after == null) {
+          return (
+            revision: '1' * 64,
+            items: MobileComponent.decodeList(componentList()),
+          );
+        }
+        return wait.future;
+      };
+      await _openWithAuthorization(t, node);
+      final conversation = t.widget<ConversationScreen>(
+        find.byType(ConversationScreen),
+      );
+      conversation.submission.changeDraft('keep');
+      await t.pumpAndSettle();
+      await tap(t, find.byTooltip('输入框插件'));
+      await preview(t, MobileSlot.composerContext, close: false);
+      node.pending = Completer();
+      await t.tap(find.text('追加到草稿'));
+      await t.pump();
+      expect(node.reads, 2);
+      wait.complete((revision: '2' * 64, items: <MobileComponent>[]));
+      await t.pump();
+      node.pending!.complete('Preview **composerContext**');
+      await t.pumpAndSettle();
+      expect(conversation.submission.draft, 'keep');
+      expect(find.text('追加到草稿'), findsNothing);
+      await t.pumpWidget(const SizedBox());
+      expect(node.calls, [
+        MobileSlot.composerContext,
+        MobileSlot.composerContext,
+      ]);
+    },
+  );
   testWidgets('mobile components ignore stale lists after grant renewal', (
     t,
   ) async {
@@ -4989,20 +5108,29 @@ class _MobileNode extends _Node {
   Object? generation = Object();
   Completer<String>? pending;
   Completer<List<MobileComponent>>? listing;
+  Future<MobileSnapshot> Function(MobileCatalogRead)? watch;
   bool deny = false;
   @override
   Object? get mobileComponentGeneration => generation;
   @override
-  Future<List<MobileComponent>> mobileComponents(Object generation) async {
+  Future<MobileSnapshot> readMobileCatalog(
+    Object generation,
+    MobileCatalogRead read,
+  ) async {
     reads++;
-    return listing?.future ?? MobileComponent.decodeList(componentList());
+    if (watch != null) return watch!(read);
+    final items =
+        await (listing?.future ??
+            Future.value(MobileComponent.decodeList(componentList())));
+    return (revision: null, items: items);
   }
 
   @override
   Future<String> invokeMobileComponent(
     Object generation,
-    MobileComponent item,
-  ) async {
+    MobileComponent item, {
+    bool Function()? isCurrent,
+  }) async {
     expect(generation, same(this.generation));
     calls.add(item.slot);
     if (deny) throw const NodeException('Denied', status: 403);

@@ -8,7 +8,8 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     hash::{BuildHasher, RandomState},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
+    task::{Poll, Waker},
 };
 pub type Handler = Arc<dyn Fn(Value, bool) -> Result<Value, String> + Send + Sync>;
 struct Capability {
@@ -43,6 +44,8 @@ impl Record {
 struct Registry {
     records: BTreeMap<String, Record>,
     generation: String,
+    // Pending owner reads only. Dropping a read releases its task immediately.
+    watchers: Vec<Weak<Waker>>,
 }
 
 impl Registry {
@@ -58,7 +61,7 @@ impl Registry {
         Ok(())
     }
 
-    fn refresh(&mut self) {
+    fn refresh(&mut self) -> Vec<Weak<Waker>> {
         // A per-registry freshness marker only. Never used for authentication.
         use std::fmt::Write;
         self.generation.clear();
@@ -70,8 +73,17 @@ impl Registry {
             )
             .expect("writing to a String cannot fail");
         }
+        std::mem::take(&mut self.watchers)
     }
 }
+
+// Never call a runtime waker while holding registry locks.
+fn notify(watchers: Vec<Weak<Waker>>) {
+    for watcher in watchers.into_iter().filter_map(|w| w.upgrade()) {
+        watcher.wake_by_ref();
+    }
+}
+
 pub struct Host {
     root: PathBuf,
     registry: Mutex<Registry>,
@@ -105,9 +117,10 @@ impl Host {
         let mut registry = Registry {
             records,
             generation: String::new(),
+            watchers: Vec::new(),
         };
         registry.check_capacity(0)?;
-        registry.refresh();
+        notify(registry.refresh());
         Ok(Self {
             root,
             registry: Mutex::new(registry),
@@ -170,8 +183,11 @@ impl Host {
                 mobile: Vec::new(),
             },
         );
-        r.refresh();
         b.insert(id);
+        let watchers = r.refresh();
+        drop(r);
+        drop(b);
+        notify(watchers);
         Ok(())
     }
     pub fn rpidive_providers(&self) -> Result<Vec<crate::RpiDiveProvider>, String> {
@@ -245,7 +261,10 @@ impl Host {
             grants: record.grants.clone(),
         };
         r.records.insert(id, record);
-        r.refresh();
+        let watchers = r.refresh();
+        drop(r);
+        drop(b);
+        notify(watchers);
         Ok(installed)
     }
     /// Remove a component on behalf of the local owner.
@@ -281,12 +300,20 @@ impl Host {
         }
         std::fs::remove_file(self.root.join(format!("{id}.json"))).map_err(|e| e.to_string())?;
         r.records.remove(id);
-        r.refresh();
+        let watchers = r.refresh();
+        drop(r);
+        drop(b);
+        notify(watchers);
         Ok(())
     }
     /// Snapshot the currently granted mobile contributions for a verified node owner.
     /// Callers must check owner access on every request.
     pub fn mobile_catalog(&self) -> Result<Catalog, String> {
+        self.mobile_snapshot().map(|(_, catalog)| catalog)
+    }
+
+    /// Return one atomic revision and catalog, even when no item is granted.
+    pub fn mobile_snapshot(&self) -> Result<(String, Catalog), String> {
         let registry = self
             .registry
             .lock()
@@ -299,10 +326,36 @@ impl Host {
                     .map(|entry| entry.item(&record.bundle, &registry.generation)),
             );
         }
-        Ok(Catalog {
-            schema_version: mobile::SCHEMA_VERSION,
-            items,
+        Ok((
+            registry.generation.clone(),
+            Catalog {
+                schema_version: mobile::SCHEMA_VERSION,
+                items,
+            },
+        ))
+    }
+
+    /// Wait for a change since an owner snapshot. Registration and comparison
+    /// share the commit lock. The caller bounds the wait and rechecks access.
+    pub async fn mobile_changed(&self, after: &str) -> Result<(), String> {
+        let mut current: Option<Arc<Waker>> = None;
+        std::future::poll_fn(|cx| {
+            let mut registry = self
+                .registry
+                .lock()
+                .map_err(|_| "mobile_host_unavailable")?;
+            if registry.generation != after {
+                return Poll::Ready(Ok(()));
+            }
+            if !current.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
+                let next = Arc::new(cx.waker().clone());
+                current = Some(next.clone());
+                registry.watchers.retain(|w| w.strong_count() != 0);
+                registry.watchers.push(Arc::downgrade(&next));
+            }
+            Poll::Pending
         })
+        .await
     }
 
     /// Resolve an owner-authorized click under the same lock as install and removal.

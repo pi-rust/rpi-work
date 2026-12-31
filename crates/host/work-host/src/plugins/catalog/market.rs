@@ -191,7 +191,83 @@ pub struct Listing {
     pub partial: bool,
 }
 
+/// Evidence for a one-way channel transition at a single package version.
+/// Constructed only by matching two immutable records from the bundled repository.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Promotion {
+    id: String,
+    version: String,
+    source: String,
+    preview: String,
+    stable: String,
+}
+
+impl Promotion {
+    pub(in crate::plugins) fn matches(
+        &self,
+        record: &crate::plugins::Record,
+        archive: &Archive,
+    ) -> bool {
+        let manifest = archive.manifest();
+        !record.development
+            && record.manifest.id == self.id
+            && manifest.id == self.id
+            && record.manifest.version == self.version
+            && manifest.version == self.version
+            && record.source.as_deref() == Some(self.source.as_str())
+            && record.sha256 == self.preview
+            && archive.sha256() == self.stable
+    }
+}
+
 impl Listing {
+    /// Verify both channel tags, publication metadata and the exact installed and
+    /// downloaded digests. The caller must separately obtain user confirmation.
+    #[must_use]
+    pub fn promotion(
+        &self,
+        position: usize,
+        record: &crate::plugins::Record,
+        archive: &Archive,
+    ) -> Option<Promotion> {
+        let target = self.releases.get(position)?;
+        let m = &target.metadata;
+        let tag = format!("{}-v{}", m.id, m.version);
+        if !matches!(target.source.0, Origin::Official(_))
+            || m.preview
+            || m.publisher != Publisher::OfficialRepository
+            || target.tag.as_deref() != Some(&tag)
+            || m.sha256.as_deref() != Some(archive.sha256())
+            || record.sha256 == archive.sha256()
+        {
+            return None;
+        }
+        let previous_tag = format!("{tag}{PREVIEW_SUFFIX}");
+        let proof = Promotion {
+            id: m.id.clone(),
+            version: m.version.to_string(),
+            source: target.source.identity().into(),
+            preview: record.sha256.clone(),
+            stable: archive.sha256().into(),
+        };
+        if !proof.matches(record, archive) {
+            return None;
+        }
+        self.releases
+            .iter()
+            .any(|old| {
+                matches!(old.source.0, Origin::Official(_))
+                    && old.source.identity() == proof.source
+                    && old.tag.as_deref() == Some(&previous_tag)
+                    && old.metadata.preview
+                    && old.metadata.publisher == Publisher::OfficialRepository
+                    && old.metadata.id == m.id
+                    && old.metadata.version == m.version
+                    && old.metadata.sha256.as_deref() == Some(&proof.preview)
+            })
+            .then_some(proof)
+    }
+
     /// Iterate all listed versions, accounting for published ID migrations.
     pub fn versions<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a Release> {
         self.releases.iter().filter(move |release| {

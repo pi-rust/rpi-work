@@ -64,6 +64,8 @@ pub enum UpdatePolicy {
 pub enum MarketChange {
     /// Include preview releases.
     Preview(bool),
+    /// Retain verified earlier TARs on this device for manual rollback.
+    ArchiveHistory(bool),
     /// Request safe mode on this device.
     SafeMode(bool),
     /// Add or remove a favorite by plugin ID.
@@ -78,6 +80,8 @@ pub enum MarketChange {
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Market {
     preview: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    archive_history: bool,
     safe_mode: bool,
     safe_epoch: u64,
     source: MarketSource,
@@ -124,6 +128,13 @@ impl Preferences {
     #[must_use]
     pub fn preview(&self) -> bool {
         self.market.preview
+    }
+
+    /// Whether to retain and preview earlier TARs. Disabling leaves existing files
+    /// available for explicit deletion, without allowing further reads or writes.
+    #[must_use]
+    pub fn archive_history(&self) -> bool {
+        self.market.archive_history
     }
 
     /// Device safe-mode choice. The caller enforces it when loading plugins.
@@ -185,9 +196,12 @@ impl Preferences {
         }
         // Serialize safe mode with admission and pins with installation. Both
         // paths acquire the registration lock before the preferences lock.
-        let _guard = matches!(change, MarketChange::SafeMode(_) | MarketChange::Policy(..))
-            .then(|| crate::plugins::store::lock(directory))
-            .transpose()?;
+        let _guard = matches!(
+            change,
+            MarketChange::SafeMode(_) | MarketChange::Policy(..) | MarketChange::ArchiveHistory(_)
+        )
+        .then(|| crate::plugins::store::lock(directory))
+        .transpose()?;
         Self::edit_at(directory, |prefs| {
             if prefs.revision != revision {
                 return false;
@@ -195,6 +209,7 @@ impl Preferences {
             let market = &mut prefs.market;
             match change {
                 MarketChange::Preview(value) => market.preview = value,
+                MarketChange::ArchiveHistory(value) => market.archive_history = value,
                 MarketChange::SafeMode(value) => {
                     if market.safe_mode != value {
                         market.safe_epoch = revision.saturating_add(1);

@@ -47,6 +47,9 @@ impl Shell {
                 .collect::<Vec<_>>();
             result["contributions"] = Value::Array(entries);
             result["workerAction"] = json!({"state":self.worker_action_state(plugin),"lastReceipt":self.worker_action_receipt(plugin)});
+            if let Some(count) = self.tracked_worker_action_count(plugin) {
+                result["workerAction"]["pending"] = json!(count);
+            }
             result["placements"] = Value::Array(
                 record
                     .manifest

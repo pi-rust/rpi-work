@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rpi_node/rpi_node.dart';
+import 'package:work_mobile/src/mobile_components.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 import 'package:work_mobile/src/project_browser.dart';
 
@@ -102,6 +103,82 @@ void main() {
   setUpAll(loadNodeNetwork);
   const mobile = '/api/v1/components/mobile';
   const invoke = '$mobile/invoke';
+  test('mobile components only wait after a verified revision and reject bad acknowledgements', () async {
+    Json reply = {'schemaVersion': 1, 'items': []};
+    final fixture = await _Fixture.start(reply: (_, _) => reply);
+    final node = await fixture.connect();
+    final generation = node.mobileComponentGeneration!;
+    final catalog = MobileCatalog(() => true);
+    addTearDown(catalog.dispose);
+    await catalog.load(node);
+    await catalog.load(node);
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    expect(fixture.requests.where((r) => r.path == mobile), hasLength(1));
+    final revision = '1' * 64;
+    fixture.mobileRevision = revision;
+    Future<MobileSnapshot> read([String? after]) =>
+        node.readMobileCatalog(generation, MobileCatalogRead(after: after));
+    final empty = await read();
+    expect(empty.revision, revision);
+    expect(empty.items, isEmpty);
+    reply = {'unchanged': true};
+    expect((await read(revision)).items, isNull);
+    final get = fixture.requests.last;
+    expect(
+      (get.method, get.path, get.query, get.body, get.cookie),
+      ('GET', mobile, 'after=$revision', '', _cookie),
+    );
+    final invalid = throwsA(isA<NodeException>());
+    final count = fixture.requests.length;
+    await expectLater(read('bad'), invalid);
+    expect(fixture.requests, hasLength(count));
+    await expectLater(read(), invalid);
+    reply = {'unchanged': true, 'items': []};
+    await expectLater(read(revision), invalid);
+    reply = componentList();
+    await expectLater(read(revision), invalid);
+    for (final bad in [
+      null,
+      'A' * 64,
+      '2' * 64,
+      'short',
+      '$revision,$revision',
+    ]) {
+      fixture.mobileRevision = bad;
+      await expectLater(read(revision), invalid);
+    }
+    fixture.mobileRevision = revision;
+    expect((await read('2' * 64)).items, hasLength(10));
+  });
+  test(
+    'mobile components cancel a pending GET without losing the connection',
+    () async {
+      final started = Completer<void>();
+      final response = Completer<Json>();
+      final fixture = await _Fixture.start(
+        reply: (uri, _) {
+          if (uri.path != mobile) return null;
+          if (!uri.hasQuery) return componentList();
+          started.complete();
+          return response.future;
+        },
+      );
+      final node = await fixture.connect();
+      final generation = node.mobileComponentGeneration!;
+      final read = MobileCatalogRead(after: '1' * 64);
+      final pending = expectLater(
+        node.readMobileCatalog(generation, read),
+        throwsA(isA<NodeException>()),
+      );
+      await started.future.timeout(const Duration(seconds: 3));
+      read.cancel();
+      await pending.timeout(const Duration(seconds: 3));
+      response.complete(componentList());
+      expect(node.mobileComponentGeneration, generation);
+      expect(await node.mobileComponents(generation), hasLength(10));
+      expect(fixture.requests.where((r) => r.path == mobile), hasLength(2));
+    },
+  );
   test('mobile components use the authenticated transport and send only the pinned item', () async {
     final fixture = await _Fixture.start(
       reply: (uri, body) => switch (uri.path) {
@@ -2018,6 +2095,7 @@ class _Fixture {
   String? unauthorizedPath;
   int rejectionStatus = HttpStatus.unauthorized;
   String? rawReply;
+  String? mobileRevision;
   Json? bindingRoutes;
   String? checkedBinding;
 
@@ -2222,6 +2300,9 @@ class _Fixture {
       },
       _ => await reply?.call(request.uri, requests.last.body),
     };
+    if (path == '/api/v1/components/mobile' && mobileRevision != null) {
+      response.headers.set('x-work-mobile-revision', mobileRevision!);
+    }
     if (payload == null) response.statusCode = HttpStatus.notFound;
     response.headers.contentType = ContentType.json;
     response.write(rawReply ?? jsonEncode(payload));

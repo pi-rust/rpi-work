@@ -332,6 +332,7 @@ void main() {
   test('invitation redemption switches routes and persists only the stable device channel', () async {
     final fixture = await _Fixture.start();
     final node = await fixture.connectInvitation();
+    expect(node.mobileComponentGeneration, isNull);
     expect(fixture.paths, ['health', 'auth/invitations/redeem', 'auth']);
     expect(fixture.joinedChannels.first, _channel);
     expect(fixture.joinedChannels.last, _stableChannel);
@@ -353,6 +354,12 @@ void main() {
     final restored = store.open(entry);
     addTearDown(restored.close);
     await restored.checkConnection();
+    expect(restored.mobileComponentGeneration, isNull);
+    await expectLater(
+      restored.readMobileCatalog(Object(), MobileCatalogRead(after: '1' * 64)),
+      throwsA(isA<NodeException>()),
+    );
+    expect(fixture.paths, isNot(contains('components/mobile')));
     expect(fixture.renewals, 1);
     expect(fixture.joinedChannels, isNotEmpty);
     expect(fixture.joinedChannels, everyElement(_stableChannel));

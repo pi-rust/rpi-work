@@ -470,3 +470,42 @@ async fn preview_tag_keeps_the_package_version_and_pins_both_assets() {
     );
     handler.await.unwrap();
 }
+
+#[tokio::test]
+async fn promotion_requires_paired_official_tags_and_exact_digests() {
+    let source = Source::official().unwrap();
+    let archive = Archive::parse(TAR, HOST).unwrap();
+    let prior_hash = "c".repeat(64);
+    let mut old = record("1.0.1", true, false);
+    old["tag_name"] = json!("token-usage-v1.0.1-preview");
+    old["assets"][1]["digest"] = json!(format!("sha256:{prior_hash}"));
+    let releases = json!([old, record("1.0.1", false, false)]).to_string();
+    let (base, handler) = server(vec![(
+        "/api?per_page=100&page=1",
+        "200 OK",
+        releases.into_bytes(),
+    )])
+    .await;
+    let mut listing = official::pages(
+        &source,
+        Channel::IncludePreview,
+        &base.join("api").unwrap(),
+        &loopback(),
+    )
+    .await
+    .unwrap();
+    handler.await.unwrap();
+    let mut installed:crate::plugins::Record=serde_json::from_value(json!({"manifest":archive.manifest(),"sha256":prior_hash,"source":source.identity(),"enabled":true})).unwrap();
+    let proof = listing.promotion(0, &installed, &archive).unwrap();
+    assert!(proof.matches(&installed, &archive));
+    assert!(listing.promotion(1, &installed, &archive).is_none());
+    installed.sha256 = "a".repeat(64);
+    assert!(!proof.matches(&installed, &archive));
+    assert!(listing.promotion(0, &installed, &archive).is_none());
+    installed.sha256 = prior_hash;
+    listing.releases[1].source = custom();
+    assert!(listing.promotion(0, &installed, &archive).is_none());
+    listing.releases[1].source = source;
+    listing.releases[0].metadata.publisher = Publisher::Unverified;
+    assert!(listing.promotion(0, &installed, &archive).is_none());
+}

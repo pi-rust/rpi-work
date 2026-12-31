@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory() as temp, ThreadingHTTPServer(('127.0.0.1', 0)
     install(first, manifest)
     manifest['version'] = '1.1.0'
     manifest['background']['permissions'].extend(['background.host.setUiItems', 'background.host.schedules.summary', 'background.host.observeLifecycle',
-                                                   'background.host.receiveUiAction', 'background.host.observeCorrelated',
+                                                   'background.host.receiveUiAction', 'background.host.reportUiAction', 'background.host.observeCorrelated',
                                                    'background.host.jobs.create', 'background.host.jobs.subscribe'])
     manifest['contributions'] = [
         dict(type='ui',slot='composer.above',scope='project',id='watch',title='Idle'),
@@ -138,6 +138,47 @@ with tempfile.TemporaryDirectory() as temp, ThreadingHTTPServer(('127.0.0.1', 0)
       for (const action of ['desktop.observeLifecycle','desktop.receiveUiAction']) {
         if ((await ctx.call(action,{subscribe:false})).subscribed !== false) throw new Error('unsubscribe')
       }
+      const next = field => new Promise(resolve => {
+        const stop = ctx.onEvent(event => {
+          if (event.field !== field) return
+          if (event.type !== 'hostState') throw new Error('unexpected event')
+          stop()
+          resolve(event.value)
+        })
+      })
+      const opaque = id => typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)
+      const firstTracked = next('uiAction')
+      await ctx.call('desktop.receiveUiAction',{subscribe:true,track:true})
+      ctx.log('tracking ready')
+      const old = await firstTracked
+      const tracked = next('uiAction')
+      ctx.onEvent(({field,value})=>{
+        if (field==='uiActionCancel' && value.invocationId===old.invocationId) throw new Error('stale cancellation')
+      })
+      ctx.log('replace tracking')
+      const click = await tracked
+      const {invocationId} = click
+      if (Object.keys(click).length!==4 || click.action!=='refresh' || click.instance!=='tracked-key' ||
+          click.slot!=='workspace.titlebar.actions' || !opaque(invocationId)) throw new Error('bad tracked click')
+      const stopDuplicates = ctx.onEvent(({field})=>{if (field==='uiAction') throw new Error('duplicate click')})
+      const report = args => ctx.call('desktop.reportUiAction',{invocationId,...args})
+      const deniedReport = async args => {
+        try { await report(args) } catch { return }
+        throw new Error('unexpected receipt')
+      }
+      if (!opaque(old.invocationId) || old.invocationId===invocationId) throw new Error('reused invocation')
+      await deniedReport({status:'completed',invocationId:old.invocationId})
+      await deniedReport({status:'progress',progress:101})
+      await deniedReport({status:'completed',text:'private'})
+      const cancellation = next('uiActionCancel')
+      if (!(await report({status:'progress',progress:34})).accepted) throw new Error('progress rejected')
+      ctx.log('progress ready')
+      const request = await cancellation
+      if (request.invocationId!==invocationId || Object.keys(request).length!==1) throw new Error('bad cancellation')
+      if (!(await report({status:'cancelled'})).accepted) throw new Error('cancel rejected')
+      await deniedReport({status:'completed'})
+      stopDuplicates()
+      await ctx.call('desktop.receiveUiAction',{subscribe:false})
       const observe = subscribe => ctx.call('desktop.observeCorrelated',{subscribe})
       if (!(await observe(true)).subscribed) throw new Error('missing correlation grant')
       const events = []
@@ -158,7 +199,6 @@ with tempfile.TemporaryDirectory() as temp, ThreadingHTTPServer(('127.0.0.1', 0)
       await ctx.jobs.subscribe({id:job.id})
       await correlated
       unsubscribe()
-      const opaque = id => typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)
       if (events.some((e,i)=>e.seq!==i+1) || JSON.stringify(events).includes('private')) throw new Error('source leak')
       const jobs = events.filter(e=>e.kind==='job.status')
       if (jobs.length!==2 || jobs[0].status!=='running' || jobs[1].status!=='completed' ||
@@ -186,13 +226,14 @@ with tempfile.TemporaryDirectory() as temp, ThreadingHTTPServer(('127.0.0.1', 0)
             info = tarfile.TarInfo(name)
             info.size = len(data)
             output.addfile(info, io.BytesIO(data))
-    # An existing lifecycle grant cannot authorize the upgraded archive's correlation access.
-    old = [cli, 'install', archive]
-    for permission in manifest['background']['permissions']:
-        if permission != 'background.host.observeCorrelated':
-            old.extend(['--grant-background', permission])
-    denied = subprocess.run(old, cwd=root, env=env, capture_output=True, text=True)
-    assert denied.returncode != 0 and 'background.host.observeCorrelated' in denied.stdout + denied.stderr
+    # Existing lifecycle and click grants cannot authorize the new capabilities.
+    for missing in ['background.host.observeCorrelated', 'background.host.reportUiAction']:
+        old = [cli, 'install', archive]
+        for permission in manifest['background']['permissions']:
+            if permission != missing:
+                old.extend(['--grant-background', permission])
+        denied = subprocess.run(old, cwd=root, env=env, capture_output=True, text=True)
+        assert denied.returncode != 0 and missing in denied.stdout + denied.stderr
     install(archive, manifest)
     test = 'shell::desktop_plugins::ui::interactive::background::tests::live_project_worker'
     result = subprocess.run([tests, test, '--exact','--ignored','--nocapture'], env=env, cwd=root,

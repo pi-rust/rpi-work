@@ -1,7 +1,8 @@
 import {createServer} from 'node:http';
 import {randomBytes} from 'node:crypto';
 import {readFileSync} from 'node:fs';
-import {digest} from './archive.mjs';
+import {digest, MANIFEST_BYTES} from './archive.mjs';
+import {studioShell} from './studio-server.mjs';
 import {tr} from './strings.mjs';
 
 const LOOPBACK = '127.0.0.1';
@@ -15,22 +16,29 @@ section:empty{display:none}output{overflow-wrap:anywhere}main{flex:1;min-height:
 </style><header><strong>WorkrPi SDK</strong><select></select><label><input type="checkbox" id="remote"><span></span></label><output role="status"></output></header><section></section><main></main><script type="module" src="dev/preview.mjs"></script>`;
 
 // A single random URL namespace and a fixed route table. No filesystem URL mapping.
-export async function serve(load, inspect, port = 0) {
+export async function serve(load, inspect, port = 0, studio) {
   const prefix = `/${randomBytes(24).toString('hex')}/`;
-  const routes = new Map([['', ['text/html', shell]]]);
-  for (const path of ['dev/preview.mjs','dev/strings.mjs','dev/simulator.mjs','devtools.mjs','work.mjs']) {
+  const routes = new Map([['', ['text/html', studio ? studioShell : shell]]]);
+  const entry = studio ? ['dev/studio.mjs','dev/views.mjs','dev/editor.mjs','dev/checks.mjs','dev/templates.mjs'] : ['dev/preview.mjs'];
+  for (const path of [...entry,'dev/strings.mjs','dev/simulator.mjs','devtools.mjs','work.mjs']) {
     routes.set(path, ['text/javascript', readFileSync(new URL('../' + path, import.meta.url))]);
   }
   let origin, revision, current, serial = 0;
-  function refresh() {
+  function refresh(draft) {
     let key = null;
     try {
-      const bytes = load();
-      key = digest(bytes);
-      if (revision === key) return;
-      const {actions, panels} = inspect(bytes);
-      if (!panels.length) throw new Error(tr('No component panels', '没有组件面板'));
-      current = {serial:++serial, actions, panels};
+      let identity = '', edit;
+      const bytes = load((stamp, overlay) => { identity = stamp; edit = overlay; });
+      key = digest(bytes) + identity;
+      if (revision === key) return draft && edit ? () => studio.validate(edit(bytes, draft)) : undefined;
+      const report = inspect(bytes);
+      if (studio) {
+        current = {...studio.snapshot(bytes, report, Boolean(edit)), serial:++serial};
+      } else {
+        const {actions, panels} = report;
+        if (!panels.length) throw new Error(tr('No component panels', '没有组件面板'));
+        current = {serial:++serial, actions, panels};
+      }
       revision = key;
     } catch {
       if (revision !== key) {
@@ -41,8 +49,25 @@ export async function serve(load, inspect, port = 0) {
       }
     }
   }
+  // Require a browser-originated JSON request for the sole non-GET endpoint.
+  // Bind the draft to the revision the editor actually loaded, including reinstallations.
+  async function validate(req, res) {
+    const length = Number(req.headers['content-length']);
+    if (req.headers.origin !== origin) return res.writeHead(403).end();
+    if (req.headers['content-type'] !== 'application/json') return res.writeHead(415).end();
+    if (!Number.isInteger(length) || length < 1 || length > MANIFEST_BYTES) return res.writeHead(413).end();
+    try {
+      const parts = [];
+      for await (const part of req) parts.push(part);
+      const check = refresh(Buffer.concat(parts));
+      if (!check || current.error || req.headers['if-match'] !== `"${current.serial}"`) return res.writeHead(409).end();
+      const result = check();
+      res.writeHead(200, {'Content-Type':'application/json'}).end(JSON.stringify({serial:current.serial, ...result}));
+    } catch { res.writeHead(422).end(); }
+  }
   const server = createServer((req, res) => {
-    res.setHeader('Content-Security-Policy', CSP);
+    res.setHeader('Content-Security-Policy', studio
+      ? "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; connect-src 'self'; script-src 'self'; style-src 'unsafe-inline'" : CSP);
     res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('Referrer-Policy','no-referrer');
     res.setHeader('Cross-Origin-Resource-Policy','same-origin');
@@ -53,6 +78,7 @@ export async function serve(load, inspect, port = 0) {
         (headers['sec-fetch-site'] && !['same-origin','none'].includes(headers['sec-fetch-site']))) {
       return res.writeHead(403).end();
     }
+    if (studio && req.method === 'POST' && url === prefix + 'validate') return validate(req, res);
     if (req.method !== 'GET') return res.writeHead(405).end();
     if (!url.startsWith(prefix)) return res.writeHead(404).end();
     const path = url.slice(prefix.length);

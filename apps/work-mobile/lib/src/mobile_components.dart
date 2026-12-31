@@ -15,6 +15,10 @@ class MobileCatalog extends ChangeNotifier {
   final bool Function() online;
   WorkNode? _node;
   Object? _generation;
+  // Even an incorrectly implemented server cannot trigger a tight polling loop.
+  static const _minimumInterval = Duration(milliseconds: 500);
+  Timer? _next;
+  MobileCatalogRead? _pending;
   Object _request = Object();
   Object _session = Object();
   List<MobileComponent> _items = const [];
@@ -32,23 +36,59 @@ class MobileCatalog extends ChangeNotifier {
     clear();
     _node = node;
     _generation = generation;
-    final request = _request;
+    await _read(node, generation);
+  }
+
+  Future<void> _read(WorkNode node, Object generation, {String? after}) async {
+    if (!_live) return clear();
+    if (_pending != null) return;
+    final read = _pending = MobileCatalogRead(after: after);
     try {
-      final result = await node.mobileComponents(generation);
-      if (_request != request || !_live) return;
-      _items = result;
-      if (result.isNotEmpty) notifyListeners();
-    } on NodeException {
-      // Optional owner route. A missing route or denied grant is not a
-      // workspace sign-out. Retry only on explicit refresh or reconnection.
+      final result = await node.readMobileCatalog(generation, read);
+      if (read != _pending) return;
+      if (!_live) return clear();
+      _pending = null;
+      final revision = result.revision;
+      if (revision != null) {
+        _next = Timer(_minimumInterval, () {
+          _next = null;
+          unawaited(_read(node, generation, after: revision));
+        });
+      }
+      final items = result.items;
+      if (items == null) return;
+      // Replace the binding even when the same package was reinstalled. Old
+      // menus, previews and confirmations must not follow the new revision.
+      _request = Object();
+      final visible = _items.isNotEmpty || items.isNotEmpty;
+      _items = items;
+      if (visible) notifyListeners();
+    } on NodeException catch (error) {
+      if (read != _pending) return;
+      _pending = null;
+      // A missing route, denial or malformed response stays disabled for this
+      // connection until explicit refresh. A transport error can recover.
+      if (error is TransportFailure || !_live) {
+        clear();
+      } else {
+        _invalidateItems();
+      }
     }
   }
 
   /// Drop pending results and all authorizations immediately.
   void clear() {
-    _request = Object();
+    _next?.cancel();
+    _next = null;
+    _pending?.cancel();
+    _pending = null;
     _node = null;
     _generation = null;
+    _invalidateItems();
+  }
+
+  void _invalidateItems() {
+    _request = Object();
     if (_items.isEmpty) return;
     _items = const [];
     // Grant renewal can run in didUpdateWidget while a separate panel route
@@ -66,9 +106,7 @@ class MobileCatalog extends ChangeNotifier {
 
   @override
   void dispose() {
-    _request = Object();
-    _node = null;
-    _generation = null;
+    clear();
     super.dispose();
   }
 
@@ -110,7 +148,8 @@ class MobileCatalog extends ChangeNotifier {
           entries: entries,
           current: valid,
           append: append,
-          invoke: (item) => node.invokeMobileComponent(generation, item),
+          invoke: (item) =>
+              node.invokeMobileComponent(generation, item, isCurrent: valid),
         ),
       );
     };

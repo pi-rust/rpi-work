@@ -244,3 +244,13 @@ To roll back, select a previous release or import the original TAR. The installe
 Check installed plugins verifies compatibility, archive digests, panels and grants locally. Export a list to transfer favorites, policies and layout. Preview the differences before importing. Only exact installed versions and digests can restore layout. Missing plugins are listed without installation. Lists exclude secrets, grants, sources, sessions, plugin storage and safe mode. Choose a new file for each export.
 
 Use Safe mode when troubleshooting startup. It pauses workbench commands, panels and project and device workers. Native extensions remain installed on the node. Authorized startup workers can resume when you exit safe mode. Restart project workers manually and confirm the binding. In Plugin management, refresh device worker status, stop or restart from the debugger. Wait for cooldown before refreshing after a failure. A queued click confirms admission only. Do not infer completion or replay it automatically.
+
+### Offline rollback and switching to stable
+
+Open Resource Catalog → Installed → Plugins → Browse releases and sources. Select installed plugins and enable local archive history. History is off by default. Only verified TAR files retired by future upgrades are eligible. Development packages and plugin data are excluded. Limits are three copies per plugin and twelve copies or 128 MiB per device. Older entries are evicted first. Uninstalling or changing source clears the corresponding history.
+
+Use List local archives to review a previous package and its permissions. Pinned, disabled and safe-mode plugins cannot roll back from cache. Turning off history stops retention and review. Individual archives can still be deleted after confirmation.
+
+To switch a preview to a stable release with the same version, include previews and load both releases from the official repository. Review stable release appears only for matched sources, IDs, versions, tags and digests with the preview digest installed. Confirm both digests and the new permissions. If publication evidence is missing, choose a newer version. Normal installation continues to reject different bytes at the same version.
+
+The Plugin management debugger shows progress for authorized project workers. Choose Request cancellation and wait for the receipt. If an action times out, verify its actual outcome before running it again.

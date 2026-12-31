@@ -89,6 +89,8 @@ async fn main() {
             let result=match command["op"].as_str().unwrap_or(""){
                 "sharing"=>{sharing.set_enabled(command["enabled"].as_bool().unwrap());json!({"enabled":sharing.enabled()})},
                 "revoke"=>devices.as_ref().unwrap().devices(command["deviceId"].as_str()).unwrap(),
+                "mobile-remove" if mobile_tls => {owner.component_remove("example.mobile").unwrap(); json!(true)},
+                "mobile-install" if mobile_tls => {install_mobile_fixture(&owner); json!(true)},
                 "catalog"=>json!({"sessions":owner.sessions().await.unwrap()}),
                 "rename"=>json!(owner.rename_session(&session,command["title"].as_str().unwrap()).await.unwrap()),
                 "shutdown"=>{break;},

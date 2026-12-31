@@ -966,3 +966,36 @@ fn pinned_policy_protects_cli_direct_install_and_pending_writes() {
     let updated = pending.commit().unwrap();
     assert_eq!(updated.records()[0].sha256, SECOND_HASH);
 }
+
+#[test]
+fn promotion_only_changes_reviewed_same_version_bytes_at_current_revision() {
+    use super::InstallMode;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let preview = inspector_archive("1.0.0", "<p>Preview</p>", json!({}));
+    let stable = inspector_archive("1.0.0", "<p>Stable</p>", json!({}));
+    let other = inspector_archive("1.0.1", "<p>Stable</p>", json!({}));
+    let install = |old, mode, archive| {
+        Store::install_archive_with_mode(
+            dir,
+            archive,
+            Some("test".into()),
+            old,
+            BTreeSet::new(),
+            mode,
+        )
+    };
+    let before = install(None, InstallMode::Standard, &preview)
+        .unwrap()
+        .commit()
+        .unwrap();
+    let prior = Some(&before.records()[0]);
+    let mode = InstallMode::Promote(before.revision);
+    assert!(install(prior, InstallMode::Standard, &stable).is_err());
+    assert!(install(prior, InstallMode::Promote(0), &stable).is_err());
+    assert!(install(prior, mode, &other).is_err());
+    assert!(install(None, mode, &stable).is_err());
+    let after = install(prior, mode, &stable).unwrap().commit().unwrap();
+    assert_eq!(after.records()[0].sha256, stable.sha256());
+    assert!(install(prior, mode, &preview).is_err());
+}

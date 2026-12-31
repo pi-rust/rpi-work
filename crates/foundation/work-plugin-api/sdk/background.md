@@ -275,3 +275,9 @@ host.close()
 ```
 
 模拟宿主使用正式版 `createClient` 和 `scope()` 处理消息。未列出的授权默认拒绝。`local:false` 可验证远程拒绝，`revoke(capability)` 和 `navigate()` 可中断未完成的模拟请求，`emit(event)` 注入主题及状态事件。模拟路由只在本地运行，不连接桌面服务。实际原生权限、系统沙箱和导航失效需另行运行集成测试。
+
+### 跟踪后台点击
+
+项目后台分别申请 `background.run`、`background.host.receiveUiAction` 和 `background.host.reportUiAction`。用户授权后，调用 `ctx.call('desktop.receiveUiAction',{subscribe:true,track:true})`，每个 `uiAction` 事件会附加 `invocationId`。旧插件不传 `track` 时事件字段不变。每个后台最多同时跟踪 8 个操作，同一动作、槽位和实例在执行期间拒绝重复点击。
+
+用 `ctx.call('desktop.reportUiAction',{invocationId,status:'progress',progress:30})` 报告严格递增的 0–100 整数进度。结束时只传 `invocationId` 和 `status`，状态为 `completed`、`failed` 或收到取消请求后的 `cancelled`。不得携带正文或错误信息。点击管理页调试器的取消按钮会发出 `uiActionCancel`，请求本身不代表已经取消。5 分钟仍无终态时标记 `unknown`，不自动重发。过期、已完成和已撤销的操作不能继续上报。

@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "browser/history.rs"]
+mod history;
+
 // Bound GPUI element creation even for an index with many versions and tags.
 const RELEASES_PER_PAGE: usize = 10;
 const POLICIES: [UpdatePolicy; 3] = [
@@ -467,6 +470,9 @@ impl Shell {
             )
         };
         if state.installed {
+            if !self.desktop_plugins.archives.records().is_empty() {
+                body = body.child(self.history_controls(cx));
+            }
             let mut installed = self
                 .desktop_plugins
                 .archives
@@ -484,6 +490,7 @@ impl Shell {
                 let m = &r.manifest;
                 self.catalog_card(&m.name, &m.version, Some(&m.id), None, None)
                     .child(self.market_policy(&m.id, &m.id, cx))
+                    .children(self.history_actions(r, cx))
             }));
         }
         let Some(snapshot) = state.snapshot.as_ref().filter(|s| s.current(prefs)) else {

@@ -16,6 +16,7 @@ use super::{is_builtin, legacy_catalog_at, open_lock, settings_directory, write_
 
 const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_PLUGINS: usize = 24;
+const MAX_PREDECESSORS: usize = 16;
 const V1_FILE: &str = "gpui-plugin-archives.json";
 const V2_FILE: &str = "gpui-plugin-archives-v2.json";
 
@@ -96,7 +97,7 @@ impl Record {
                 0,
                 (previous.manifest.version.clone(), previous.sha256.clone()),
             );
-            self.data_predecessors.truncate(16);
+            self.data_predecessors.truncate(MAX_PREDECESSORS);
         }
     }
 
@@ -212,7 +213,8 @@ fn retire_artifacts(directory: &Path, sha256: &str) {
     .into_iter()
     .flatten()
     {
-        if let Err(error) = fs::remove_file(path)
+        if path.parent().is_some_and(history::plain_directory)
+            && let Err(error) = fs::remove_file(path)
             && error.kind() != ErrorKind::NotFound
         {
             eprintln!("Desktop plugin cleanup: {error}");
@@ -247,6 +249,9 @@ pub struct Store {
 #[path = "background/mod.rs"]
 pub mod background;
 
+#[path = "store/history.rs"]
+mod history;
+
 #[path = "extensions.rs"]
 mod extensions;
 
@@ -256,6 +261,7 @@ enum InstallMode {
     Development,
     LocalReinstall,
     Rollback(u64),
+    Promote(u64),
 }
 
 impl InstallMode {
@@ -267,6 +273,19 @@ impl InstallMode {
         incoming: &Record,
     ) -> Result<(), String> {
         check_previous(installed, previous)?;
+        if let Self::Promote(revision) = self
+            && (revision_now != revision
+                || previous.is_none()
+                || installed.is_none_or(|r| {
+                    r.development
+                        || r.manifest.id != incoming.manifest.id
+                        || r.manifest.version != incoming.manifest.version
+                        || r.source != incoming.source
+                        || r.sha256 == incoming.sha256
+                }))
+        {
+            return Err("promotion_target_changed".into());
+        }
         if let InstallMode::Rollback(revision) = self
             && (revision_now != revision
                 || previous.is_none()
@@ -465,6 +484,28 @@ impl Store {
         grants: BTreeSet<String>,
     ) -> Result<Pending, String> {
         Self::install_archive_at(&settings_directory()?, current, source, previous, grants)
+    }
+
+    /// Promote verified preview bytes to the same-version official release after
+    /// explicit review. Other installations retain immutable-version checks.
+    pub fn promote_archive(
+        current: &Archive,
+        previous: &Record,
+        revision: u64,
+        proof: &super::catalog::market::Promotion,
+        grants: BTreeSet<String>,
+    ) -> Result<Pending, String> {
+        if !proof.matches(previous, current) {
+            return Err("promotion_target_changed".into());
+        }
+        Self::install_archive_with_mode(
+            &settings_directory()?,
+            current,
+            previous.source.clone(),
+            Some(previous),
+            grants,
+            InstallMode::Promote(revision),
+        )
     }
 
     /// Prepare a confirmed rollback to a historical digest, preserving the registration source.
@@ -836,6 +877,7 @@ impl Store {
         store.bump_revision()?;
         store.save_at(directory)?;
         if let Some(removed) = removed {
+            history::purge(directory, &removed.manifest.id);
             retire_artifacts(directory, &removed.sha256);
         }
         Ok(store)
@@ -877,9 +919,19 @@ impl Store {
             .iter()
             .position(|record| record.manifest.id == previous.manifest.id);
         check_previous(index.map(|index| &store.records[index]), Some(previous))?;
-        edit(&mut store.records, index.expect("registration validated"));
+        let index = index.expect("registration validated");
+        let before = &store.records[index];
+        let had_history = !before.data_predecessors.is_empty();
+        edit(&mut store.records, index);
         store.bump_revision()?;
         store.save_at(directory)?;
+        if store.records.get(index).is_none_or(|current| {
+            current.manifest.id != previous.manifest.id
+                || current.source != previous.source
+                || (had_history && current.data_predecessors.is_empty())
+        }) {
+            history::purge(directory, &previous.manifest.id);
+        }
         if !store
             .records
             .iter()
@@ -975,6 +1027,8 @@ impl Pending {
             return Err(error);
         }
         extensions::forget_retained(directory, &self.plugin_id);
+        // Cache failures must not turn a committed installation into a reported failure.
+        history::after_commit(directory, &self);
         if let Some(retired) = &self.retired {
             retire_artifacts(directory, retired);
         }
@@ -985,6 +1039,9 @@ impl Pending {
 fn save_artifact(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path.parent().ok_or("Missing plugin artifact directory")?;
     fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    if !history::plain_directory(parent) {
+        return Err("plugin_artifact_directory".into());
+    }
     write_settings(path, bytes)
 }
 

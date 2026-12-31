@@ -10,6 +10,50 @@ pub(super) struct Status {
 }
 
 impl Shell {
+    pub(super) fn project_action_controls(&self, plugin: &str, cx: &Context<Self>) -> Vec<Div> {
+        self.pending_worker_actions(plugin)
+            .enumerate()
+            .map(|(index, (invocation, action, progress, available))| {
+                let percent = progress.map_or_else(
+                    || self.tr("已入队", "Queued").to_owned(),
+                    |n| format!("{n}%"),
+                );
+                let label = format!("{} · {action} · {percent}", index + 1);
+                let id = plugin.to_owned();
+                let call = invocation.to_owned();
+                let button = if available {
+                    self.tr("请求取消", "Request cancellation")
+                } else {
+                    self.tr("等待取消回执", "Awaiting cancellation")
+                };
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(self.text(label, 13., self.palette.text))
+                    .child(
+                        self.catalog_text_action(
+                            SharedString::from(format!("cancel-worker-action/{call}")),
+                            button,
+                            available,
+                        )
+                        .debug_selector(|| format!("cancel-worker-action/{index}"))
+                        .when(available, |b| {
+                            b.on_click(cx.listener(move |shell, _, _, cx| {
+                                if shell.settings.open
+                                    && shell.automation_section()
+                                        == Some("settings-plugin-management")
+                                {
+                                    shell.cancel_worker_action(&id, &call, cx);
+                                }
+                            }))
+                        }),
+                    )
+            })
+            .collect()
+    }
+
     pub(super) fn worker_controls(&self, debugger: &Debugger, cx: &Context<Self>) -> Option<Div> {
         let status = debugger.device.as_ref()?;
         if self.desktop_plugins.preferences.safe_mode() {

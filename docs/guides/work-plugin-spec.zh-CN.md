@@ -701,3 +701,19 @@ xvfb-run -a cargo run --manifest-path "$scratch/Cargo.toml" --bin verify
 [版本市场与故障恢复](desktop-user-guide.zh-CN.md)保留默认稳定渠道。官方预览使用 `<id>-v<version>-preview` 标签，`plugin-index.json` 的 `releaseTag` 必须与标签一致，归档仍为 `<id>-<version>.tar`。本机目录和 HTTPS 来源可使用版本 2 索引，字段为 `schemaVersion` 和 `plugins`。每行必需 `id`、`version`、`size`（字节数）及 `sha256`，可列出 `author`、`tags`、`releaseNotes`、`permissions` 和 `dependencies`。同目录放对应 TAR。使用 SemVer 预发布版本标识预览。索引元数据不能替代归档校验或授权。旧的版本 1 目录继续可读。
 
 偏好迁移只交换非敏感信息，审核时固定设备偏好版本、注册版本和待导入的快照。切换来源或渠道会使原候选失效。批量更新跳过仅检查和固定版本的插件，回滚仅允许历史摘要一致的旧版并保留现有资源核验。
+
+### 离线回滚和同版本转正式版
+
+在「资源目录 → 已安装 → 插件」打开「浏览版本与来源」，切换到已安装插件并选择「启用本机历史缓存」。默认关闭。只保留启用后升级时通过摘要检查的旧 TAR，不保留开发包和插件数据。每个插件最多 3 份，整台设备最多 12 份、128 MiB。空间不足时先清理较早的缓存。卸载或切换来源会清理相关缓存。
+
+点「查看本机缓存」，选择已核验的版本预览回滚并重新审核权限。已固定、停用或处于安全模式的插件不能从缓存回滚。关闭缓存后不再留存或预览，可继续逐个确认删除旧包。
+
+要把预览版切换到同版本正式版，启用预览渠道并从官方仓库加载两个版本。只有两份发布记录的来源、ID、版本、标签和摘要都匹配，且已安装摘要与预览记录一致时，才会出现「核对并转正式版」。检查摘要和权限后再次确认。缺少发布凭据时应使用后续版本，普通安装仍拒绝同版本不同内容。
+
+### 跟踪后台点击
+
+项目后台分别申请 `background.run`、`background.host.receiveUiAction` 和 `background.host.reportUiAction`。用户授权后，调用 `ctx.call('desktop.receiveUiAction',{subscribe:true,track:true})`，每个 `uiAction` 事件会附加 `invocationId`。旧插件不传 `track` 时事件字段不变。每个后台最多同时跟踪 8 个操作，同一动作、槽位和实例在执行期间拒绝重复点击。
+
+用 `ctx.call('desktop.reportUiAction',{invocationId,status:'progress',progress:30})` 报告严格递增的 0–100 整数进度。结束时只传 `invocationId` 和 `status`，状态为 `completed`、`failed` 或收到取消请求后的 `cancelled`。不得携带正文或错误信息。点击管理页调试器的取消按钮会发出 `uiActionCancel`，请求本身不代表已经取消。5 分钟仍无终态时标记 `unknown`，不自动重发。过期、已完成和已撤销的操作不能继续上报。
+
+[插件工作室、清单校验和模板](../../crates/foundation/work-plugin-api/sdk/STUDIO.zh-CN.md)

@@ -10,14 +10,20 @@ fn worker_publication_survives_its_panel_but_not_its_authority(cx: &mut gpui::Te
     let root = tempfile::tempdir().unwrap();
     let cx = plugin_tabs_fixture(cx, false, false);
     let plugin = "project.status";
-    let permissions =
-        [SET_UI_ITEMS, PATCH_UI_ITEMS, GET_UI_REVISION].map(|name| host_permission(name).unwrap());
+    let permissions = [
+        SET_UI_ITEMS,
+        PATCH_UI_ITEMS,
+        GET_UI_REVISION,
+        RECEIVE_UI_ACTION,
+        REPORT_UI_ACTION,
+    ]
+    .map(|name| host_permission(name).unwrap());
     let registry = |generation: u64, revoked: bool| {
         let mut worker = vec!["background.run".to_string()];
         worker.extend(permissions.iter().cloned());
         let mut grants = worker.clone();
         if revoked {
-            grants.retain(|p| p != &permissions[2]);
+            grants.retain(|p| p != &permissions[2] && p != &permissions[4]);
         }
         grants.extend([SET_UI_ITEMS.to_owned(), GET_UI_REVISION.to_owned()]);
         desktop_plugins::Store(serde_json::from_value(json!({"revision":1,"records":[{
@@ -54,7 +60,7 @@ fn worker_publication_survives_its_panel_but_not_its_authority(cx: &mut gpui::Te
                 project: project.id.clone(),
                 root: project.path.clone(),
             };
-            let (events, receiver) = mpsc::channel(1);
+            let (events, mut receiver) = mpsc::channel(1);
             let (lifetime, changed) = tokio::sync::watch::channel(());
             let binding = Binding {
                 record: Arc::new(record),
@@ -81,14 +87,52 @@ fn worker_publication_survives_its_panel_but_not_its_authority(cx: &mut gpui::Te
             );
             assert_eq!(shell.worker_action_state(plugin), "workerNotSubscribed");
             let run = shell.plugin_ui.workers.get_mut(plugin).unwrap();
-            run.actions = Some(Actions::default());
+            let subscription = json!({"subscribe":true,"track":true});
+            let mut legacy = (*run.binding.record).clone();
+            legacy.inspector_grants.remove(&permissions[4]);
+            assert!(Actions::subscribe(subscription.clone(), &legacy).is_err());
+            assert!(
+                Actions::subscribe(json!({"subscribe":false,"track":true}), &run.binding.record)
+                    .is_err()
+            );
+            assert!(
+                Actions::subscribe(json!({"subscribe":true,"track":null}), &run.binding.record)
+                    .is_err()
+            );
+            run.actions = Actions::subscribe(json!({"subscribe":true}), &legacy).unwrap();
+            let action_slot = UiSlot::WorkspaceTitlebarActions;
+            assert_eq!(
+                run.actions
+                    .as_mut()
+                    .unwrap()
+                    .enqueue(&run.binding, "test", action_slot, None, cx),
+                Receipt::Queued
+            );
+            assert_eq!(
+                receiver.try_recv().unwrap()["value"],
+                json!({"action":"test","slot":action_slot,"instance":null})
+            );
+            run.actions = Actions::subscribe(subscription, &run.binding.record).unwrap();
             let sender = run.binding.events.clone();
             assert_eq!(shell.worker_action_state(plugin), "eligible");
             let permit = sender.try_reserve().unwrap();
             assert_eq!(shell.worker_action_state(plugin), "workerQueueFull");
             assert!(shell.worker_action_available(plugin));
+            let enqueue = |shell: &mut Shell, cx: &mut Context<Shell>| {
+                let run = shell.plugin_ui.workers.get_mut(plugin).unwrap();
+                run.actions
+                    .as_mut()
+                    .unwrap()
+                    .enqueue(&run.binding, "test", action_slot, None, cx)
+            };
+            assert_eq!(enqueue(shell, cx), Receipt::Full);
+            assert!(shell.pending_worker_action(plugin).is_none());
             drop(permit);
             assert_eq!(shell.worker_action_state(plugin), "eligible");
+            assert_eq!(enqueue(shell, cx), Receipt::Queued);
+            let (id, progress) = shell.pending_worker_action(plugin).unwrap();
+            assert_eq!(progress, None);
+            assert_eq!(receiver.try_recv().unwrap()["value"]["invocationId"], id);
             let key = Key {
                 plugin: plugin.into(),
                 contribution: "hint".into(),
@@ -132,6 +176,7 @@ fn worker_publication_survives_its_panel_but_not_its_authority(cx: &mut gpui::Te
             assert_eq!(label(shell).as_deref(), Some("continued"));
             let expired = |shell: &mut Shell| {
                 assert!(label(shell).is_none());
+                assert!(shell.pending_worker_action(plugin).is_none());
                 assert!(shell.worker_ui_revision(plugin).is_err());
                 assert!(shell.publish_worker_items(plugin, items("late")).is_err());
             };
@@ -147,6 +192,7 @@ fn worker_publication_survives_its_panel_but_not_its_authority(cx: &mut gpui::Te
             expired(shell);
             shell.desktop_plugins.set_archives(registry(1, false));
             assert_eq!(label(shell).as_deref(), Some("continued"));
+            assert_eq!(shell.pending_worker_action(plugin), Some((id, None)));
             drop(receiver);
             expired(shell);
             shell.desktop_plugins.set_preferences(

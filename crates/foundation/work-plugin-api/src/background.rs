@@ -21,6 +21,7 @@ pub fn host_permission(capability: &str) -> Option<String> {
             | crate::OBSERVE_CORRELATED
             | Background::SCHEDULE_SUMMARY
             | Background::RECEIVE_UI_ACTION
+            | Background::REPORT_UI_ACTION
     ) || crate::SESSION_OPERATIONS.contains(&capability)
         || crate::PROJECT_OPERATIONS.contains(&capability))
         || matches!(
@@ -60,6 +61,9 @@ impl Background {
     pub const SCHEDULE_SUMMARY: &'static str = "desktop.schedules.summary";
     /// Worker-only subscription to explicit clicks on this plugin's runWorker contributions.
     pub const RECEIVE_UI_ACTION: &'static str = "desktop.receiveUiAction";
+
+    /// Opt-in, invocation-scoped progress and terminal reports from a project worker.
+    pub const REPORT_UI_ACTION: &'static str = "desktop.reportUiAction";
 
     #[must_use]
     pub fn project_actions(&self) -> Vec<String> {
@@ -203,6 +207,10 @@ mod tests {
                 crate::OBSERVE_CORRELATED,
                 "background.host.observeCorrelated",
             ),
+            (
+                Background::REPORT_UI_ACTION,
+                "background.host.reportUiAction",
+            ),
             (crate::OBSERVE_LIFECYCLE, "background.host.observeLifecycle"),
             (
                 Background::RECEIVE_UI_ACTION,
@@ -224,7 +232,9 @@ mod tests {
         ] {
             assert_eq!(host_permission(action), None);
         }
-        assert!(!crate::PROJECT_OPERATIONS.contains(&Background::RECEIVE_UI_ACTION));
-        assert!(!crate::SESSION_OPERATIONS.contains(&Background::RECEIVE_UI_ACTION));
+        for action in [Background::RECEIVE_UI_ACTION, Background::REPORT_UI_ACTION] {
+            assert!(!crate::PROJECT_OPERATIONS.contains(&action));
+            assert!(!crate::SESSION_OPERATIONS.contains(&action));
+        }
     }
 }

@@ -140,3 +140,57 @@ final class MobileComponent {
     return _plain(data['text']);
   }
 }
+
+/// A missing revision identifies a legacy one-shot response. A null list is
+/// the unchanged acknowledgement of a bounded wait, never an empty catalog.
+typedef MobileSnapshot = ({String? revision, List<MobileComponent>? items});
+
+/// One cancellable catalog GET. Holds no session, draft or message information.
+final class MobileCatalogRead {
+  MobileCatalogRead({this.after});
+  final String? after;
+  static const _header = 'x-work-mobile-revision';
+  HttpClientRequest? _pending;
+  bool _cancelled = false;
+  bool _used = false;
+  String? _revision;
+
+  /// Abort only this read, leaving shared transports and writes alone.
+  void cancel() {
+    _cancelled = true;
+    _pending?.abort();
+    _pending = null;
+  }
+
+  bool get cancelled => _cancelled;
+
+  bool _accept(HttpClientResponse response) {
+    final values = response.headers[_header];
+    if (values == null) return true;
+    if (values.length != 1 ||
+        !MobileComponent._digest.hasMatch(values.single)) {
+      return false;
+    }
+    _revision = values.single;
+    return true;
+  }
+
+  MobileSnapshot _decode(Object? raw) {
+    final revision = _revision;
+    if (after != null) {
+      if (revision == null) throw const FormatException();
+      if (revision == after) {
+        final body = _object(raw);
+        if (body.length != 1 || body['unchanged'] != true) {
+          throw const FormatException();
+        }
+        return (revision: revision, items: null);
+      }
+    }
+    final items = MobileComponent.decodeList(raw);
+    if (revision != null && items.any((i) => i.generation != revision)) {
+      throw const FormatException();
+    }
+    return (revision: revision, items: items);
+  }
+}

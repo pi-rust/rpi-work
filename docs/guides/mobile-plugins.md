@@ -63,3 +63,9 @@ Component and item IDs use 1–96 ASCII letters, digits, dots, underscores or hy
 `GET /api/v1/components/mobile` returns `Catalog { schemaVersion, items }` with schema version 1. Each `(plugin, id)` pair occurs once. Send exactly the selected object with `plugin`, `id`, `slot`, `title`, `sha256`, `generation` and `operation` to `POST /api/v1/components/mobile/invoke`. The response contains the same `item` and plain `text`. Never attach project, session, message, draft or other client data. No plugin scripts run on this path.
 
 The transport must verify the current owner on each request before calling `Host::mobile_catalog` or `Host::mobile_invoke`. Both `sha256` and `generation` are 64 lowercase hexadecimal characters. Generation tracks freshness and changes on installation, removal, reinstallation or restart. After a stale click, refresh the catalog and require a new selection. Discard replies after an access, connection or session change.
+
+## Catalog changes
+
+The v1 catalog JSON remains compatible. Nodes with change notifications return `x-work-mobile-revision` even for empty lists. A foreground online workspace keeps at most one directory request outstanding with `?after=<revision>`. Installation, removal, reinstallation or grant changes return a new snapshot. After 12 seconds without changes the node returns `{"unchanged":true}`. Responses contain only the revision and authorized entries. They omit project and session data.
+
+Older nodes omit the header and retain manual refresh. Authorization expiry, backgrounding and disconnects cancel the wait. A new snapshot retires open menus and confirmations. Errors never replay writes.

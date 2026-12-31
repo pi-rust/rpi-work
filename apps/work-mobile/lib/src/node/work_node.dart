@@ -881,30 +881,66 @@ class WorkNode {
   }
 
   /// Fetch the authorized catalog for a single connection, without caching it.
-  Future<List<MobileComponent>> mobileComponents(Object generation) =>
-      _mobileRequest(generation, MobileComponent.decodeList);
+  Future<List<MobileComponent>> mobileComponents(Object generation) async =>
+      (await readMobileCatalog(generation, MobileCatalogRead())).items!;
+
+  /// Fetch a snapshot, optionally waiting for a change after an advertised revision.
+  Future<MobileSnapshot> readMobileCatalog(
+    Object generation,
+    MobileCatalogRead read,
+  ) async {
+    final after = read.after;
+    if (read._used ||
+        (after != null && !MobileComponent._digest.hasMatch(after))) {
+      throw const NodeException(_invalidResponse);
+    }
+    read._used = true;
+    try {
+      return await _mobileRequest(generation, read._decode, read: read);
+    } finally {
+      read._pending = null;
+    }
+  }
 
   /// Invoke exactly one pinned entry. Never replay a POST after reconnection.
   Future<String> invokeMobileComponent(
     Object generation,
-    MobileComponent item,
-  ) => _mobileRequest(generation, item._decodeReply, item: item);
+    MobileComponent item, {
+    bool Function()? isCurrent,
+  }) => _mobileRequest(
+    generation,
+    item._decodeReply,
+    item: item,
+    isCurrent: isCurrent,
+  );
 
   Future<T> _mobileRequest<T>(
     Object generation,
     T Function(Object?) decode, {
     MobileComponent? item,
+    MobileCatalogRead? read,
+    bool Function()? isCurrent,
   }) async {
-    bool current() => generation == mobileComponentGeneration;
+    bool current() =>
+        generation == mobileComponentGeneration &&
+        read?.cancelled != true &&
+        (isCurrent?.call() ?? true);
     const stale = NodeException(_invalidResponse);
     if (!current()) throw stale;
     final result = await _request(
       item == null ? 'GET' : 'POST',
       ['components', 'mobile', if (item != null) 'invoke'],
+      query: read?.after == null ? null : {'after': read!.after!},
       body: item?._body,
       mutation: item != null,
       markForbiddenAsAuthorizationLost: false,
       isCurrent: current,
+      onRequest: read == null ? null : (request) => read._pending = request,
+      acceptResponse: (response) =>
+          current() &&
+          (response.statusCode >= HttpStatus.multipleChoices ||
+              (response.statusCode == HttpStatus.ok &&
+                  (read == null || read._accept(response)))),
       responseLimit: MobileComponent._bodyBytes,
       decode: decode,
     );
@@ -1743,6 +1779,8 @@ class WorkNode {
     bool recoverCookie = true,
     bool markForbiddenAsAuthorizationLost = true,
     int? responseLimit,
+    void Function(HttpClientRequest)? onRequest,
+    bool Function(HttpClientResponse)? acceptResponse,
     bool Function()? isCurrent,
     void Function()? onConnectionOpened,
     Duration timeout = _timeout,
@@ -1767,6 +1805,15 @@ class WorkNode {
     } on JsonUnsupportedObjectError {
       throw const NodeException('The request contains an unsupported value.');
     }
+    // A cancelled optional read must not invalidate the shared connection.
+    void connectionFailed() {
+      if (keepsHistory &&
+          transport == _transport &&
+          (onRequest == null || isCurrent?.call() != false)) {
+        _confirmed = false;
+      }
+    }
+
     var sent = false;
     if (mutation) _writes++;
     HttpClientRequest? pending;
@@ -1783,6 +1830,7 @@ class WorkNode {
         request.abort();
         throw const NodeException('Request cancelled.');
       }
+      onRequest?.call(request);
       onConnectionOpened?.call();
       request
         ..followRedirects = false
@@ -1808,6 +1856,10 @@ class WorkNode {
       }
       sent = true;
       final response = await request.close().timeout(timeout);
+      if (acceptResponse?.call(response) == false) {
+        await response.listen(null).cancel();
+        throw const NodeException(_invalidResponse);
+      }
       if (revision != recovery.revision) await response.listen(null).cancel();
       _requireTransport(transport, unknown: mutation, revision: revision);
       final responded = recovery.p2p.responder(response.connectionInfo);
@@ -1842,6 +1894,8 @@ class WorkNode {
             recoverCookie: false,
             markForbiddenAsAuthorizationLost: markForbiddenAsAuthorizationLost,
             responseLimit: responseLimit,
+            onRequest: onRequest,
+            acceptResponse: acceptResponse,
           );
         }
         // Device renewal handles its own denial. A paused challenge (403)
@@ -1898,7 +1952,7 @@ class WorkNode {
     } on FormatException {
       throw NodeException(_invalidResponse, outcomeUnknown: mutation && sent);
     } on TimeoutException {
-      if (keepsHistory && transport == _transport) _confirmed = false;
+      connectionFailed();
       pending?.abort();
       throw TransportFailure(
         'The node did not respond in time.',
@@ -1913,7 +1967,7 @@ class WorkNode {
         outcomeUnknown: mutation && sent,
       );
     } on IOException {
-      if (keepsHistory && transport == _transport) _confirmed = false;
+      connectionFailed();
       throw TransportFailure(
         'The connection to the node failed.',
         LinkFailure.network,

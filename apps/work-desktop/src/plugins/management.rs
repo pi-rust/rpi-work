@@ -652,6 +652,9 @@ impl Shell {
             .when(local, |body| {
                 body.children(self.worker_controls(debugger, cx))
             })
+            .when(project, |body| {
+                body.children(self.project_action_controls(&record.manifest.id, cx))
+            })
             .when(local, |body| {
                 let events = &debugger.events;
                 body.child(self.text(

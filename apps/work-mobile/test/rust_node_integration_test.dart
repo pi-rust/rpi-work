@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:work_mobile/src/conversation/transcript.dart';
+import 'package:work_mobile/src/mobile_components.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 
 import 'support/node_tls.dart';
@@ -72,6 +73,39 @@ void main() {
       await restored.checkConnection();
       expect((await restored.catalog()).projects.single.id, ready['projectId']);
       await checkMobileActions(restored);
+      final catalog = MobileCatalog(() => true);
+      addTearDown(catalog.dispose);
+      await catalog.load(restored);
+      List<MobileComponent> cards() => catalog.items(MobileSlot.workspaceCards);
+      final original = cards().single;
+      Future<void> change(String operation) async {
+        final notification = Completer<void>();
+        void changed() => notification.complete();
+        catalog.addListener(changed);
+        try {
+          server.stdin.writeln(jsonEncode({'op': operation}));
+          expect(await replies.moveNext(), isTrue);
+          expect(jsonDecode(replies.current)['result'], isTrue);
+          await notification.future.timeout(const Duration(seconds: 6));
+        } finally {
+          catalog.removeListener(changed);
+        }
+      }
+
+      await change('mobile-remove');
+      expect(cards(), isEmpty);
+      await change('mobile-install');
+      expect(cards().single.generation, isNot(original.generation));
+      final generation = restored.mobileComponentGeneration!;
+      await expectLater(
+        restored.invokeMobileComponent(generation, original),
+        throwsA(isA<NodeException>()),
+      );
+      expect(
+        await restored.invokeMobileComponent(generation, cards().single),
+        'Preview mobile.workspace.cards',
+      );
+      catalog.clear();
       final defaultParent = await restored.projectFolders('');
       expect(defaultParent.canCreate, isTrue);
       final other = await dir.resolveSymbolicLinks();

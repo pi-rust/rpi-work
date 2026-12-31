@@ -78,6 +78,27 @@ impl LocalWorkspace {
             .mobile_catalog()
             .map_err(|e| LocalError::InvalidInput(e).into())
     }
+    /// Read the catalog and its opaque revision under one registry lock.
+    pub fn mobile_snapshot(
+        &self,
+    ) -> Result<(String, work_component_api::mobile::Catalog), WorkspaceError> {
+        drop(self.lock()?);
+        self.inner
+            .components
+            .mobile_snapshot()
+            .map_err(|e| LocalError::InvalidInput(e).into())
+    }
+
+    /// Wait without holding workspace locks. The transport owns lease and timeout checks.
+    pub async fn mobile_changed(&self, after: &str) -> Result<(), WorkspaceError> {
+        drop(self.lock()?);
+        self.inner
+            .components
+            .mobile_changed(after)
+            .await
+            .map_err(|e| LocalError::InvalidInput(e).into())
+    }
+
     /// Revalidate one exact item inside the node registration lock. Never runs plugin code.
     pub fn mobile_invoke(
         &self,

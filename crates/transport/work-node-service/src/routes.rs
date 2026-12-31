@@ -21,6 +21,9 @@ use work_node_runtime::{
 
 // An encoded v1 item has seven bounded scalar fields and no nested content.
 const MAX_ITEM_BYTES: usize = 4096;
+// Below the mobile HTTP response deadline (20s). Only opt-in GETs wait.
+const MOBILE_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
+const MOBILE_REVISION: &str = "x-work-mobile-revision";
 
 mod browser;
 #[path = "desktop_events.rs"]
@@ -288,7 +291,8 @@ async fn dispatch(
     if matches!(method, Method::GET)
         && matches!(
             path.split('/').collect::<Vec<_>>().as_slice(),
-            ["sessions", _, "message-summaries" | "message-window"]
+            ["components", "mobile"]
+                | ["sessions", _, "message-summaries" | "message-window"]
                 | ["projects", _, "attachment-image"]
                 | [
                     "sessions",
@@ -395,7 +399,7 @@ pub(crate) async fn execute(state: Arc<ServerState>, request: ApiRequest) {
         query,
         method,
         bytes,
-        reply,
+        mut reply,
         permit: _permit,
         auth,
     } = request;
@@ -427,7 +431,9 @@ pub(crate) async fn execute(state: Arc<ServerState>, request: ApiRequest) {
             return;
         }
     }
-    let response = perform(
+    let waiting =
+        path == "components/mobile" && method == Method::GET && query.contains_key("after");
+    let operation = perform(
         state.clone(),
         path,
         query,
@@ -435,8 +441,12 @@ pub(crate) async fn execute(state: Arc<ServerState>, request: ApiRequest) {
         bytes,
         auth.clone(),
         workspace_v1,
-    )
-    .await
+    );
+    // Only a read may be abandoned when its HTTP caller disconnects.
+    let response = tokio::select! {
+        () = reply.closed(), if waiting => return,
+        response = operation => response,
+    }
     .unwrap_or_else(IntoResponse::into_response);
     if let Some(auth) = &auth {
         let mut outgoing = Some((reply, response));
@@ -677,7 +687,14 @@ async fn perform(
             })
             .ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "mobile_owner_required".into()))?;
         let invalid = || ApiError(StatusCode::BAD_REQUEST, "mobile_item_invalid".into());
-        if !query.is_empty() || bytes.len() > MAX_ITEM_BYTES {
+        // The revision is the same lowercase 64-hex generation pinned by v1 items.
+        let after = query.get("after").filter(|v| {
+            method == Method::GET
+                && v.len() == 64
+                && v.bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        });
+        if query.len() != usize::from(after.is_some()) || bytes.len() > MAX_ITEM_BYTES {
             return Err(invalid());
         }
         let item = if method == Method::POST {
@@ -687,11 +704,25 @@ async fn perform(
         } else {
             return Err(invalid());
         };
+        if let Some(revision) = after {
+            tokio::select! {
+                () = lease.invalidated(&state.sharing, &state.shutdown) => return Ok(security::lease_failure(&state, lease)),
+                changed = w.mobile_changed(revision) => changed?,
+                () = tokio::time::sleep(MOBILE_WAIT) => (),
+            }
+        }
         let result = state
             .security
             .while_authorized(lease, &state.sharing, || match item {
                 Some(item) => w.mobile_invoke(item).map(|v| Json(v).into_response()),
-                None => w.mobile_catalog().map(|v| Json(v).into_response()),
+                None => w.mobile_snapshot().map(|(revision, catalog)| {
+                    let body = if after == Some(&revision) {
+                        Json(json!({"unchanged":true})).into_response()
+                    } else {
+                        Json(catalog).into_response()
+                    };
+                    ([(MOBILE_REVISION, revision)], body).into_response()
+                }),
             })
             .await
             .ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "mobile_access_expired".into()))??;

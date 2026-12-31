@@ -297,8 +297,9 @@ fn plugin_resource_client(
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Registration {
+    Promote(u64, catalog::market::Promotion),
     Standard,
     Reinstall,
     Rollback(u64),
@@ -327,6 +328,13 @@ fn save_plugin_archive(
         )
         .collect();
     let pending = match mode {
+        Registration::Promote(revision, proof) => work_host::plugins::Store::promote_archive(
+            &preview.archive,
+            previous.ok_or("promotion_target_changed")?,
+            revision,
+            &proof,
+            grants,
+        )?,
         Registration::Rollback(revision) => work_host::plugins::Store::rollback_archive(
             &preview.archive,
             previous.ok_or("rollback_target_changed")?,
@@ -2116,6 +2124,10 @@ impl Shell {
                 "读取本机项目计划数量、下次时间和最近运行状态，不含任务内容",
                 "Read local project schedule counts, next time and last status without job content",
             ),
+            work_plugin_api::Background::REPORT_UI_ACTION => (
+                "报告已点击操作的进度和结果，接收该操作的取消请求",
+                "Report progress and outcomes for tracked clicks and receive cancellation requests",
+            ),
             work_plugin_api::Background::RECEIVE_UI_ACTION => (
                 "接收用户点击的插件入口和目标标识",
                 "Receive explicit plugin clicks and target identifiers",
@@ -3167,6 +3179,7 @@ impl Shell {
         let older = registered
             .is_some_and(|r| newer_resource_version(&r.manifest.version, &manifest.version));
         let rollback = registered.is_some_and(|r| r.permits_rollback(archive));
+        let promote = registered.is_some_and(|r| self.market_promotion(preview, r).is_some());
         let pinned = registered.is_some_and(|r| {
             r.sha256 != archive.sha256()
                 && self
@@ -3208,6 +3221,7 @@ impl Shell {
         let grants =
             manifest.background.is_some() || panel.is_some_and(|panel| !panel.actions().is_empty());
         let confirm = match (prior.is_some(), grants) {
+            _ if promote => self.tr("核对并转正式版", "Review stable release"),
             _ if rollback => self.tr("核对并回滚", "Review rollback"),
             _ if reinstall => self.tr("核对并重装", "Review Reinstall"),
             (true, true) => self.tr("信任、授权并更新", "Trust, Grant and Update"),
@@ -3840,6 +3854,16 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let page = &self.resource_settings.plugins;
+        if let Registration::Promote(revision, proof) = &mode
+            && (*revision != self.desktop_plugins.archives.revision
+                || previous
+                    .as_ref()
+                    .and_then(|r| self.market_promotion(&preview, r))
+                    .as_ref()
+                    != Some(proof))
+        {
+            return;
+        }
         if previous.as_ref().is_some_and(|r| {
             r.sha256 != preview.archive.sha256()
                 && self

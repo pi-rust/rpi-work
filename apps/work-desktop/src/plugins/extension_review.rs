@@ -51,6 +51,14 @@ impl Shell {
     }
 
     pub(super) fn plugin_install_error(&self, error: &str) -> String {
+        if error == "promotion_target_changed" {
+            return self
+                .tr(
+                    "版本或来源已变化，请重新加载版本。",
+                    "Release or source changed. Reload releases.",
+                )
+                .to_owned();
+        }
         if error == "plugin_version_pinned" {
             return self
                 .tr(
@@ -124,45 +132,44 @@ impl Shell {
         };
         let manifest = preview.archive.manifest();
         let previous = self.registered_plugin(manifest).cloned();
-        if let Some(record) = &previous
-            && record.permits_rollback(&preview.archive)
-        {
+        if let Some(record) = &previous {
             let revision = self.desktop_plugins.archives.revision;
-            let warning=self.tr("旧版本可能有已修复的问题。将按本次预览重新授权，不迁移数据。全局资源仍须通过节点检查。","Earlier versions may contain fixed issues. This re-grants the reviewed permissions without migrating data. Node resource checks still apply.");
-            let detail = format!(
-                "{} v{} → v{}\n{warning}\nSHA-256 {}",
-                manifest.name,
-                record.manifest.version,
-                manifest.version,
-                preview.archive.sha256()
-            );
-            let answer = window.prompt(
-                PromptLevel::Warning,
-                self.tr(
-                    "回滚到已核验的历史版本？",
-                    "Restore this verified previous version?",
-                ),
-                Some(&detail),
-                &[
-                    PromptButton::ok(self.tr("授权并回滚", "Grant and roll back")),
-                    PromptButton::cancel(self.tr("取消", "Cancel")),
-                ],
-                cx,
-            );
-            cx.spawn(async move |this, cx| {
-                if answer.await == Ok(0) {
-                    let _ = this.update(cx, |shell, cx| {
-                        shell.install_plugin(
-                            preview,
-                            previous,
-                            Registration::Rollback(revision),
-                            cx,
-                        )
-                    });
-                }
-            })
-            .detach();
-            return;
+            let review = if let Some(proof) = self.market_promotion(&preview, record) {
+                Some((Registration::Promote(revision,proof), self.tr("从预览版切换到同版本正式版？","Switch this preview to its stable release?"),self.tr("请核对两份归档的摘要。切换后将按正式版清单重新授权，原生资源仍由节点核验。","Check both digests. Review grants for the stable build. Native resources still require node verification."),self.tr("授权并转正式版","Grant and switch to stable")))
+            } else if record.permits_rollback(&preview.archive) {
+                Some((Registration::Rollback(revision),self.tr("回滚到已核验的历史版本？","Restore this verified previous version?"),self.tr("旧版本可能有已修复的问题。将按本次预览重新授权，不迁移数据。全局资源仍须通过节点检查。","Earlier versions may contain fixed issues. This re-grants the reviewed permissions without migrating data. Node resource checks still apply."),self.tr("授权并回滚","Grant and roll back")))
+            } else {
+                None
+            };
+            if let Some((mode, title, warning, ok)) = review {
+                let detail = format!(
+                    "{} v{} → v{}\n{warning}\nSHA-256 {}\n→ {}",
+                    manifest.name,
+                    record.manifest.version,
+                    manifest.version,
+                    record.sha256,
+                    preview.archive.sha256()
+                );
+                let answer = window.prompt(
+                    PromptLevel::Warning,
+                    title,
+                    Some(&detail),
+                    &[
+                        PromptButton::ok(ok),
+                        PromptButton::cancel(self.tr("取消", "Cancel")),
+                    ],
+                    cx,
+                );
+                cx.spawn(async move |this, cx| {
+                    if answer.await == Ok(0) {
+                        let _ = this.update(cx, |shell, cx| {
+                            shell.install_plugin(preview, previous, mode, cx)
+                        });
+                    }
+                })
+                .detach();
+                return;
+            }
         }
         if !reinstall {
             self.install_plugin(preview, previous, Registration::Standard, cx);

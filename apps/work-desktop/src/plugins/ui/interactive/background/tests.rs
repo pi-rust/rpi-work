@@ -120,7 +120,12 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
         .is_err()
     );
     assert!(Store::admit_project_call(&record, work_plugin_api::SET_UI_ITEMS).is_ok());
-    for action in [OBSERVE_LIFECYCLE, OBSERVE_CORRELATED, RECEIVE_UI_ACTION] {
+    for action in [
+        OBSERVE_LIFECYCLE,
+        OBSERVE_CORRELATED,
+        RECEIVE_UI_ACTION,
+        REPORT_UI_ACTION,
+    ] {
         assert!(Store::admit_project_call(&record, action).is_ok());
         assert!(
             Store::admit_inspector_call(registry_revision, id, &record.sha256, action).is_err()
@@ -188,6 +193,18 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
         let mut approvals = 0;
         let mut dispatched = false;
         let mut correlated = false;
+        let mut tracked = false;
+        let mut replaced = false;
+        let mut cancelled = false;
+        let logged = |cx: &mut gpui::VisualTestContext, expected: &str| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .plugin_ui
+                    .workers
+                    .get(id)
+                    .is_some_and(|run| run.logs.borrow().iter().any(|line| line == expected))
+            })
+        };
         loop {
             cx.run_until_parked();
             if cx.has_pending_prompt() {
@@ -195,16 +212,7 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
                 assert!(approvals <= expected);
                 cx.simulate_prompt_answer("允许一次");
             }
-            if !dispatched
-                && cx.update(|_, cx| {
-                    view.read(cx).plugin_ui.workers.get(id).is_some_and(|run| {
-                        run.logs
-                            .borrow()
-                            .iter()
-                            .any(|line| line == "subscriptions ready")
-                    })
-                })
-            {
+            if !dispatched && logged(cx, "subscriptions ready") {
                 cx.update(|window, cx| {
                     view.update(cx, |shell, cx| {
                         use super::super::super::ActionTarget;
@@ -252,16 +260,75 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
                 dispatched = true;
                 executor.advance_clock(LIFECYCLE_INTERVAL);
             }
-            if !correlated
-                && cx.update(|_, cx| {
-                    view.read(cx).plugin_ui.workers.get(id).is_some_and(|run| {
-                        run.logs
-                            .borrow()
-                            .iter()
-                            .any(|line| line == "correlation ready")
+            if !tracked && logged(cx, "tracking ready") {
+                cx.update(|_, cx| {
+                    view.update(cx, |shell, cx| {
+                        assert_eq!(shell.tracked_worker_action_count(id), Some(0));
+                        shell.dispatch_worker_action(
+                            id,
+                            "refresh",
+                            UiSlot::WorkspaceTitlebarActions,
+                            Some("tracked-key"),
+                            cx,
+                        );
                     })
-                })
-            {
+                });
+                tracked = true;
+            }
+            if !replaced && logged(cx, "replace tracking") {
+                cx.update(|_, cx| {
+                    view.update(cx, |shell, cx| {
+                        // Change the subscription while cancellation admission is still in flight.
+                        let (old, _) = shell.pending_worker_action(id).unwrap();
+                        shell.cancel_worker_action(id, &old, cx);
+                        let run = shell.plugin_ui.workers.get_mut(id).unwrap();
+                        run.actions = Actions::subscribe(
+                            json!({"subscribe":true,"track":true}),
+                            &run.binding.record,
+                        )
+                        .unwrap();
+                        shell.dispatch_worker_action(
+                            id,
+                            "refresh",
+                            UiSlot::WorkspaceTitlebarActions,
+                            Some("tracked-key"),
+                            cx,
+                        );
+                    })
+                });
+                replaced = true;
+            }
+            if !cancelled && logged(cx, "progress ready") {
+                executor.advance_clock(ACTION_INTERVAL);
+                cx.run_until_parked();
+                cx.update(|_, cx| {
+                    view.update(cx, |shell, cx| {
+                        let (invocation, progress) = shell.pending_worker_action(id).unwrap();
+                        assert_eq!(progress, Some(34));
+                        let diagnostics = shell.desktop_plugin_slots(Some(id)).unwrap();
+                        assert_eq!(diagnostics["workerAction"]["pending"], 1);
+                        assert_eq!(diagnostics["workerAction"]["lastReceipt"], "progress");
+                        assert!(!diagnostics.to_string().contains(&invocation));
+                        assert!(!diagnostics.to_string().contains("tracked-key"));
+                        assert!(shell.worker_action_available(id));
+                        shell.dispatch_worker_action(
+                            id,
+                            "refresh",
+                            UiSlot::WorkspaceTitlebarActions,
+                            Some("tracked-key"),
+                            cx,
+                        );
+                        assert!(shell.worker_action_available(id));
+                        shell.cancel_worker_action(id, "stale", cx);
+                        assert!(shell.pending_worker_action(id).is_some());
+                        shell.cancel_worker_action(id, &invocation, cx);
+                        shell.cancel_worker_action(id, &invocation, cx);
+                        assert!(shell.pending_worker_action(id).is_none());
+                    })
+                });
+                cancelled = true;
+            }
+            if !correlated && logged(cx, "correlation ready") {
                 cx.update(|_, cx| {
                     view.update(cx, |shell, _| {
                         let old = shell.session;
@@ -298,14 +365,7 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
                 correlated = true;
                 executor.advance_clock(LIFECYCLE_INTERVAL);
             }
-            if cx.update(|_, cx| {
-                view.read(cx).plugin_ui.workers.get(id).is_some_and(|run| {
-                    run.logs
-                        .borrow()
-                        .iter()
-                        .any(|line| line == "worker verified")
-                })
-            }) {
+            if logged(cx, "worker verified") {
                 break;
             }
             assert!(
@@ -328,7 +388,7 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
             );
             std::thread::sleep(Duration::from_millis(15));
         }
-        assert!(dispatched && correlated);
+        assert!(dispatched && correlated && tracked && replaced && cancelled);
         assert!(cx.update(|_, cx| {
             let shell = view.read(cx);
             let run = shell.plugin_ui.workers.get(id).unwrap();
@@ -359,6 +419,7 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
             assert!(Store::admit_project_call(&record, "desktop.state.get").is_err());
             assert!(Store::admit_project_call(&record, OBSERVE_LIFECYCLE).is_err());
             assert!(Store::admit_project_call(&record, RECEIVE_UI_ACTION).is_err());
+            assert!(Store::admit_project_call(&record, REPORT_UI_ACTION).is_err());
             let deadline = Instant::now() + Duration::from_secs(4);
             while cx.update(|_, cx| view.read(cx).project_worker_active(id)) {
                 assert!(Instant::now() < deadline);

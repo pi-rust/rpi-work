@@ -261,6 +261,26 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn market_promotion(
+        &self,
+        preview: &Preview,
+        record: &Record,
+    ) -> Option<catalog::market::Promotion> {
+        let state = &self.resource_settings.plugins.market;
+        let snapshot = state.snapshot.as_ref()?;
+        if !state.open
+            || !state.source_confirmed()
+            || !snapshot.current(&self.desktop_plugins.preferences)
+            || snapshot.channel != Channel::IncludePreview
+            || preview.source != record.source
+        {
+            return None;
+        }
+        snapshot
+            .listing()?
+            .promotion(snapshot.selected?, record, &preview.archive)
+    }
+
     fn preview_market_release(
         &mut self,
         request: uuid::Uuid,

@@ -663,3 +663,19 @@ Background `work.tools.register` still requires `background.tools.provide`. Disc
 [Release browsing and recovery](desktop-user-guide.md) starts on the stable channel. Official preview tags use `<id>-v<version>-preview`. The `releaseTag` in `plugin-index.json` must match the tag, while the archive remains `<id>-<version>.tar`. Local directories and HTTPS sources can supply an index with `schemaVersion` set to 2 and a `plugins` array. Each entry requires `id`, `version`, `size` in bytes and `sha256`. Optional fields are `author`, `tags`, `releaseNotes`, `permissions` and `dependencies`. Keep TAR files next to the index. Use a SemVer prerelease for previews. All entries remain subject to archive verification and explicit grants. Schema 1 catalogs remain supported.
 
 Preference migration exchanges non-sensitive settings only. Review pins the device preferences revision, registration revision and the exact import snapshot. Source or channel changes invalidate earlier selections. Batch updates skip check-only and pinned plugins. Rollback requires an exact previous digest and retains node resource verification.
+
+### Offline rollback and switching to stable
+
+Open Resource Catalog → Installed → Plugins → Browse releases and sources. Select installed plugins and enable local archive history. History is off by default. Only verified TAR files retired by future upgrades are eligible. Development packages and plugin data are excluded. Limits are three copies per plugin and twelve copies or 128 MiB per device. Older entries are evicted first. Uninstalling or changing source clears the corresponding history.
+
+Use List local archives to review a previous package and its permissions. Pinned, disabled and safe-mode plugins cannot roll back from cache. Turning off history stops retention and review. Individual archives can still be deleted after confirmation.
+
+To switch a preview to a stable release with the same version, include previews and load both releases from the official repository. Review stable release appears only for matched sources, IDs, versions, tags and digests with the preview digest installed. Confirm both digests and the new permissions. If publication evidence is missing, choose a newer version. Normal installation continues to reject different bytes at the same version.
+
+### Tracked project worker clicks
+
+Request `background.run`, `background.host.receiveUiAction` and `background.host.reportUiAction` separately. After approval, call `ctx.call('desktop.receiveUiAction',{subscribe:true,track:true})` for an `invocationId` on each `uiAction`. Legacy subscriptions omit `track` and keep the same event shape. Each worker tracks up to eight concurrent actions and rejects another click on the same action, slot and instance while pending.
+
+Use `ctx.call('desktop.reportUiAction',{invocationId,status:'progress',progress:30})` with strictly increasing integer percentages from 0 through 100. A terminal report contains only `invocationId` and `status` set to `completed`, `failed`, or `cancelled` after a cancellation request. Omit content and error messages. The management debugger sends `uiActionCancel` for the chosen operation. Cancellation needs acknowledgement. After five minutes without a terminal result the status becomes `unknown`, with no replay. Expired, completed and revoked operations reject further reports.
+
+[Plugin Studio, manifest validation and templates](../../crates/foundation/work-plugin-api/sdk/STUDIO.md)

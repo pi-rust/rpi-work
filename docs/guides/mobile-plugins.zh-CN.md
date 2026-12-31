@@ -63,3 +63,9 @@ rpi-work mobile-list
 `GET /api/v1/components/mobile` 返回 `Catalog { schemaVersion, items }`，版本号为 1。每对 `(plugin, id)` 仅出现一次。将选中条目的 `plugin`、`id`、`slot`、`title`、`sha256`、`generation`、`operation` 原样作为对象提交到 `POST /api/v1/components/mobile/invoke`。返回值包含相同的 `item` 和纯文本 `text`。请求不得携带项目、会话、消息、草稿或其他客户端内容。此路径不会执行插件脚本。
 
 传输层每次调用 `Host::mobile_catalog` 或 `Host::mobile_invoke` 前均须核验当前节点所有者身份。`sha256` 和 `generation` 均为 64 位小写十六进制字符串。代次仅用于识别过期请求，在安装、移除、重装或重启时更新。请求过期后刷新目录，请用户重新点选。授权、连接或会话发生变化时丢弃迟到的回包。
+
+## 目录变化通知
+
+目录的 v1 JSON 保持兼容。支持通知的节点在读取目录时返回 `x-work-mobile-revision`，空目录也有版本。在线前台工作区一次只发送一个带 `?after=<revision>` 的目录请求。节点在安装、移除、重装或授权变化后返回新快照，等待 12 秒仍没有变化则返回 `{"unchanged":true}`。通知只传版本和已授权的条目，不含项目或会话内容。
+
+旧节点没有该响应头，客户端仍支持手动刷新。授权过期、退到后台和断开连接会中止等待。新快照使旧菜单和确认失效。遇到错误不会重发写操作。

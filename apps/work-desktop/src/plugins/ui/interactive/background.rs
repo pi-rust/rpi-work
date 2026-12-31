@@ -19,11 +19,15 @@ use work_plugin_api::{
     Background, Contribution, OBSERVE_CORRELATED, OBSERVE_LIFECYCLE, UiAction, UiScope, UiSlot,
 };
 
+mod tracking;
+use tracking::Actions;
+
 const LIFECYCLE_INTERVAL: Duration = Duration::from_millis(250);
 const ACTION_INTERVAL: Duration = Duration::from_millis(100);
 const RECEIVE_UI_ACTION: &str = Background::RECEIVE_UI_ACTION;
+const REPORT_UI_ACTION: &str = Background::REPORT_UI_ACTION;
 const ACTION_NOTICE: Duration = Duration::from_secs(4);
-/// Admission into the bounded IPC queue, never a claim about task completion.
+/// Queue admission, cooperative cancellation and worker-reported outcomes stay distinct.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Receipt {
     Queued,
@@ -32,6 +36,13 @@ enum Receipt {
     Revoked,
     TargetChanged,
     Busy,
+    Progress,
+    CancelRequested,
+    CancelUndelivered,
+    Completed,
+    Failed,
+    Cancelled,
+    Unknown,
 }
 impl Receipt {
     fn enqueue(events: &mpsc::Sender<Value>, value: Value) -> Self {
@@ -50,6 +61,13 @@ impl Receipt {
             Self::Revoked => "grantChanged",
             Self::TargetChanged => "targetChanged",
             Self::Busy => "busy",
+            Self::Progress => "progress",
+            Self::CancelRequested => "cancelRequested",
+            Self::CancelUndelivered => "cancelUndelivered",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Unknown => "unknown",
         }
     }
     fn notify(self, plugin: &str, shell: &mut Shell, cx: &mut Context<Shell>) {
@@ -70,6 +88,21 @@ impl Receipt {
             Self::TargetChanged => (
                 "操作目标已改变，请重新选择",
                 "Target changed. Select it again.",
+            ),
+            Self::Progress => return,
+            Self::CancelRequested => (
+                "已请求取消，等待后台确认",
+                "Cancellation requested. Waiting for the worker.",
+            ),
+            Self::CancelUndelivered => {
+                ("取消请求未送达", "Cancellation request was not delivered.")
+            }
+            Self::Completed => ("后台报告操作已完成", "Worker reported completion."),
+            Self::Failed => ("后台报告操作失败", "Worker reported failure."),
+            Self::Cancelled => ("后台已确认取消", "Worker confirmed cancellation."),
+            Self::Unknown => (
+                "后台回执超时，结果未知。操作不会自动重发。",
+                "Worker report timed out. Outcome unknown. The action will not be replayed.",
             ),
             Self::Busy => (
                 "上一次点击仍在处理中，本次操作未送达",
@@ -95,12 +128,6 @@ pub(super) struct Binding {
     stream: Rc<RefCell<Option<Stream>>>,
     feed_generation: Option<Arc<()>>,
     pub changed: tokio::sync::watch::Receiver<()>,
-}
-#[derive(Default)]
-struct Actions {
-    generation: Arc<()>,
-    busy: bool,
-    last: Option<Receipt>,
 }
 pub(in crate::shell) struct Active {
     activity: Option<Task<()>>,
@@ -204,43 +231,50 @@ impl Binding {
             .background_executor()
             .spawn(async move { Store::admit_project_call(&record, &name) })
             .await?;
-        if matches!(
-            capability,
-            OBSERVE_LIFECYCLE | OBSERVE_CORRELATED | RECEIVE_UI_ACTION
-        ) {
+        if matches!(capability, RECEIVE_UI_ACTION | REPORT_UI_ACTION) {
+            return shell
+                .update(cx, |shell, cx| {
+                    check(shell)?;
+                    let plugin = &self.owner.plugin;
+                    let run = shell.plugin_ui.workers.get_mut(plugin).ok_or(STALE)?;
+                    let result = if capability == RECEIVE_UI_ACTION {
+                        let subscription = Actions::subscribe(args, &self.record)?;
+                        let subscribed = subscription.is_some();
+                        run.actions = subscription;
+                        json!({"subscribed":subscribed})
+                    } else {
+                        let receipt = run.actions.as_mut().ok_or(STALE)?.report(args)?;
+                        receipt.notify(plugin, shell, cx);
+                        json!({"accepted":true})
+                    };
+                    cx.notify();
+                    Ok(result)
+                })
+                .map_err(|_| STALE)?;
+        }
+        if matches!(capability, OBSERVE_LIFECYCLE | OBSERVE_CORRELATED) {
             let Observe { subscribe } =
                 serde_json::from_value(args).map_err(|_| "Expected a subscribe boolean")?;
             return shell
                 .update(cx, |shell, cx| {
                     check(shell)?;
-                    let plugin = &self.owner.plugin;
-                    if capability != RECEIVE_UI_ACTION {
-                        let stream = if !subscribe {
-                            None
-                        } else if capability == OBSERVE_CORRELATED {
-                            Some(Stream::new_correlated(shell)?)
-                        } else {
-                            Some(Stream::new(shell)?)
-                        };
-                        let activity = stream
-                            .as_ref()
-                            .map(|stream| self.watch_activity(stream, token, cx));
-                        self.stream.replace(stream);
-                        shell
-                            .plugin_ui
-                            .workers
-                            .get_mut(plugin)
-                            .ok_or(STALE)?
-                            .activity = activity;
+                    let stream = if !subscribe {
+                        None
+                    } else if capability == OBSERVE_CORRELATED {
+                        Some(Stream::new_correlated(shell)?)
                     } else {
-                        shell
-                            .plugin_ui
-                            .workers
-                            .get_mut(plugin)
-                            .ok_or(STALE)?
-                            .actions = subscribe.then(Actions::default);
-                        cx.notify();
-                    }
+                        Some(Stream::new(shell)?)
+                    };
+                    let activity = stream
+                        .as_ref()
+                        .map(|stream| self.watch_activity(stream, token, cx));
+                    self.stream.replace(stream);
+                    shell
+                        .plugin_ui
+                        .workers
+                        .get_mut(&self.owner.plugin)
+                        .ok_or(STALE)?
+                        .activity = activity;
                     Ok(json!({"subscribed":subscribe}))
                 })
                 .map_err(|_| STALE)?;
@@ -690,7 +724,7 @@ impl Shell {
         let Some(actions) = run.actions.as_ref() else {
             return "workerNotSubscribed";
         };
-        if actions.busy {
+        if actions.busy || actions.at_capacity() {
             "workerBusy"
         } else if run.binding.events.capacity() == 0 {
             "workerQueueFull"
@@ -778,6 +812,10 @@ impl Shell {
         let Some(actions) = &mut run.actions else {
             return;
         };
+        if actions.duplicate(contribution, slot, instance) {
+            Receipt::Busy.notify(plugin, self, cx);
+            return;
+        }
         actions.busy = true;
         let generation = actions.generation.clone();
         let token = run.token.clone();
@@ -813,10 +851,15 @@ impl Shell {
                 {
                     Receipt::TargetChanged
                 } else {
-                    Receipt::enqueue(
-                        &binding.events,
-                        json!({"action":key.contribution,"slot":slot,"instance":instance}),
-                    )
+                    let Some(actions) = shell
+                        .plugin_ui
+                        .workers
+                        .get_mut(&key.plugin)
+                        .and_then(|run| run.actions.as_mut())
+                    else {
+                        return;
+                    };
+                    actions.enqueue(&binding, &key.contribution, slot, instance.as_deref(), cx)
                 };
                 if let Some(actions) = shell
                     .plugin_ui
