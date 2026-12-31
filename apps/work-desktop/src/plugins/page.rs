@@ -2847,11 +2847,14 @@ impl Shell {
         use crate::shell::desktop_tools::ui::Control;
         let page = &self.resource_settings.plugins;
         if let Some(job) = &page.download {
-            controls.push(Control::status(
-                "plugins.transfer".into(),
-                self.tr("插件下载", "Plugin transfer").into(),
-                job.status(),
-            ));
+            controls.push(
+                Control::status(
+                    "plugins.transfer".into(),
+                    self.tr("插件下载", "Plugin transfer").into(),
+                    job.status(),
+                )
+                .transfer(job.transfer()),
+            );
         }
         if let Some(preview) = page.awaiting_review() {
             let manifest = preview.archive.manifest();

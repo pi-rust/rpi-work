@@ -132,7 +132,7 @@ pub(super) struct Panel {
     clock: Option<Task<()>>,
     close: FocusHandle,
     capabilities: FocusHandle,
-    scroll: ScrollHandle,
+    pub(super) scroll: ScrollHandle,
     read: Option<(Task<()>, AbortRead)>,
     prefix_read: Option<(Task<()>, AbortRead)>,
     prefix: Option<(String, UsagePrefix)>,

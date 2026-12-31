@@ -84,6 +84,20 @@ impl PluginDownload {
         }
     }
 
+    pub(super) fn transfer(&self) -> Option<(u64, usize, usize)> {
+        if *self.cancel.borrow()
+            || matches!(self.target, DownloadTarget::Batch { writing: true, .. })
+        {
+            return None;
+        }
+        match self.phase {
+            ArchiveProgress::Transferring { received, total } if total > 0 && received <= total => {
+                Some(((received as u64 * 100) / total as u64, received, total))
+            }
+            _ => None,
+        }
+    }
+
     fn can_cancel(&self) -> bool {
         if *self.cancel.borrow() {
             return false;
@@ -164,7 +178,7 @@ impl Shell {
                 )
             }
         };
-        let mut transfer = None;
+        let transfer = job.transfer();
         let status = if cancelling {
             self.tr("正在取消…", "Cancelling…")
         } else if writing {
@@ -173,10 +187,7 @@ impl Shell {
             match job.phase {
                 ArchiveProgress::Resolving => self.tr("正在核对版本", "Checking release"),
                 ArchiveProgress::Verifying => self.tr("正在校验插件", "Verifying plugin"),
-                ArchiveProgress::Transferring { received, total } => {
-                    if total > 0 && received <= total {
-                        transfer = Some(((received as u64 * 100) / total as u64, received, total));
-                    }
+                ArchiveProgress::Transferring { .. } => {
                     self.tr("正在下载插件", "Downloading plugin")
                 }
             }
@@ -423,6 +434,31 @@ mod tests {
                 total: 1024,
             });
             cx.run_until_parked();
+            cx.update(|_, cx| {
+                assert_eq!(
+                    view.read(cx)
+                        .resource_settings
+                        .plugins
+                        .download
+                        .as_ref()
+                        .unwrap()
+                        .transfer(),
+                    Some((25, 256, 1024))
+                )
+            });
+            if downloads {
+                cx.update(|_, cx| {
+                    let shell = view.read(cx);
+                    let mut items = Vec::new();
+                    shell.plugin_task_controls(&mut items);
+                    let item = items.first().unwrap().describe(shell);
+                    assert_eq!(item["state"], "downloading");
+                    assert_eq!(
+                        item["progress"],
+                        json!({"percent":25,"received":256,"total":1024})
+                    );
+                });
+            }
             let bar = cx.debug_bounds("plugin-download-bar").unwrap();
             assert!(
                 bar.size.width > px(150.) && bar.size.height >= px(5.),
@@ -440,6 +476,18 @@ mod tests {
             cx.simulate_click(button.center(), Default::default());
             cx.run_until_parked();
             assert!(*stop.borrow());
+            cx.update(|_, cx| {
+                assert!(
+                    view.read(cx)
+                        .resource_settings
+                        .plugins
+                        .download
+                        .as_ref()
+                        .unwrap()
+                        .transfer()
+                        .is_none()
+                )
+            });
             progress.send_replace(ArchiveProgress::Verifying);
             cx.run_until_parked();
             cx.update(|_, cx| {

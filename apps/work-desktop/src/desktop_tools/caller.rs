@@ -146,6 +146,33 @@ impl Caller {
         if !action.background_read() {
             return Err(FOREGROUND.into());
         }
+        self.check_binding(shell, request, window, cx)?;
+        Ok(action)
+    }
+
+    // Pin delayed UI replies to the original reader even if a tab with the
+    // same session ID was closed and reopened before the next poll.
+    pub(super) fn check_foreground(
+        &self,
+        shell: &Shell,
+        request: &Request,
+        window: &Window,
+        cx: &App,
+    ) -> Result<(), String> {
+        if !Workbench::shows(self.view, window, cx) || shell.project != Some(self.project) {
+            return Err(FOREGROUND.into());
+        }
+        shell.validated_request(request)?;
+        self.check_binding(shell, request, window, cx)
+    }
+
+    fn check_binding(
+        &self,
+        shell: &Shell,
+        request: &Request,
+        window: &Window,
+        cx: &App,
+    ) -> Result<(), String> {
         let workbench = Workbench::from_window(window, cx).ok_or(OFFLINE)?;
         let workbench = workbench.read(cx);
         if !workbench
@@ -181,7 +208,7 @@ impl Caller {
         {
             return Err(CLOSED.into());
         }
-        Ok(action)
+        Ok(())
     }
 
     fn verify(&self, shell: &Shell, request: &Request, row: &SessionSummary) -> Result<(), String> {

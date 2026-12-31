@@ -126,6 +126,10 @@ fn background_reads_use_original_project_without_switching_focus(cx: &mut gpui::
         "files.open",
         "browser.screenshot",
         "plugins.call_tool",
+        "plugin/sample/refresh",
+        "ui.tree",
+        "ui.wait_for",
+        "ui.click",
         "settings.open",
         "files.save",
         "sessions.open",
@@ -278,5 +282,54 @@ fn switching_after_dispatch_keeps_the_original_reader_but_not_ui_navigation(
         } else {
             assert_eq!(result.unwrap_err(), FOREGROUND);
         }
+    }
+}
+
+#[gpui::test]
+fn pending_ui_wait_cannot_survive_takeover_rebinding_or_revocation(cx: &mut gpui::TestAppContext) {
+    let clock = cx.executor();
+    let (view, cx) = fixture(cx);
+    for change in 0..5 {
+        cx.update(|window, cx| {
+            view.update(cx, |shell, cx| {
+                shell.session = Some(0);
+                shell.project = Some(0);
+                shell.preferences.disabled_desktop_actions.clear();
+                shell.snapshot.projects[0].path = "/caller".into();
+                if change == 4 {
+                    shell.with_agent_navigation(|shell| shell.open_settings(window, cx));
+                    assert!(shell.agent_owns_page());
+                }
+            })
+        });
+        let rx = submit(
+            cx,
+            &view,
+            "ui.wait_for",
+            json!({"id":"not-ready","timeout_ms":2000}),
+        );
+        cx.run_until_parked();
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        cx.update(|_, cx| {
+            view.update(cx, |shell, _| match change {
+                0 => {
+                    shell.session_tabs.remove("dark");
+                    shell.session_tabs.bind_reader("dark");
+                }
+                1 => shell.snapshot.projects[0].path = "/replaced".into(),
+                2 => {
+                    shell
+                        .preferences
+                        .disabled_desktop_actions
+                        .insert("ui.wait_for".into());
+                }
+                3 => shell.node = Some(local_node()),
+                _ => shell.agent_navigation = None,
+            })
+        });
+        clock.advance_clock(Duration::from_millis(150));
+        cx.run_until_parked();
+        let error = rx.try_recv().unwrap().unwrap_err();
+        assert!(!error.contains("Timed out"), "{error}");
     }
 }

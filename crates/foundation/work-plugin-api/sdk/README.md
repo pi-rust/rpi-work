@@ -63,7 +63,7 @@ const withdraw = await registerUiButtons(client, 'publish', [
 // 面板不再提供这些操作时调用 await withdraw()
 ```
 
-宿主只接受按钮 ID 和标签。当前本机会话可用 `ui.find` 找到带插件命名空间和注册代次的 ID，经用户确认后用 `ui.click` 触发。原始事件为 `hostState`，`field` 为 `uiControl`，`value` 含 `registration` 和 `id`。注销只能清除自己的注册代次。插件不能借此读取或操作其他界面。
+宿主只接受按钮 ID 和标签。当前本机会话可用 `ui.find` 找到带插件命名空间和注册代次的 ID，经用户确认后用 `ui.click` 触发。原始事件为 `hostState`，`field` 为 `uiControl`，`value` 含 `registration` 和 `id`。同一客户端须等待前一次注册返回，再替换按钮。注销立即停止本地回调，仅能清除自己的注册代次。若宿主暂时不可用，可再次调用同一注销函数。插件不能借此读取或操作其他界面。
 
 ## 项目面板 API
 

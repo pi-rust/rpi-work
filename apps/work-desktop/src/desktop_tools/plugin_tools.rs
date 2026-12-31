@@ -1,5 +1,5 @@
 //! Discovery can follow a verified caller. Execution always requires the foreground.
-use super::{Action, Reply, Request, Shell, Workbench};
+use super::{Action, Reply, Request, Shell};
 use gpui::{Context, PromptButton, PromptLevel, Window, prelude::*};
 use serde_json::json;
 use work_host::plugins::background::{Command, TOOL_GRANT};
@@ -74,7 +74,14 @@ impl Shell {
         let digest = record.sha256.clone();
         let revision = registry.revision;
         let navigation = self.navigation_revision;
-        let entity = cx.entity_id();
+        let background = caller.is_some();
+        let caller = match caller {
+            Some(caller) => caller,
+            None => match super::caller::Caller::capture(self, &request.session, cx.entity_id()) {
+                Ok(caller) => caller,
+                Err(error) => return respond(Err(error)),
+            },
+        };
         let args = &request.arguments;
         let (command, answer) = if action == Action::PluginCallTool {
             let input = args["input"].clone();
@@ -124,18 +131,13 @@ impl Shell {
                         if shell.desktop_plugins.archives.revision != revision {
                             return Err("Plugin registration changed".into());
                         }
-                        if let Some(caller) = &caller
-                            && action == Action::PluginTools
-                        {
+                        if background {
                             return caller.check(shell, &request, window, cx).map(drop);
                         }
-                        if !Workbench::shows(entity, window, cx)
-                            || shell.navigation_revision != navigation
-                        {
+                        if shell.navigation_revision != navigation {
                             return Err("Plugin tool request expired".into());
                         }
-                        shell.validated_request(&request)?;
-                        Ok(())
+                        caller.check_foreground(shell, &request, window, cx)
                     };
                 let task = this
                     .update_in(cx, |shell, window, cx| {

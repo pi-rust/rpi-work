@@ -1,7 +1,9 @@
 //! Semantic controls for the current local workbench. Never inject OS events or
 //! expose text buffers. Resolve the target again for every operation.
-use super::{Action, Reply, Request, Shell, Workbench, required, search};
-use crate::shell::resource_settings::ResourceTab;
+#[cfg(any(target_os = "macos", all(test, feature = "ui-tests")))]
+use super::Workbench;
+use super::{Action, Reply, Request, Shell, required, search};
+use crate::shell::{Overlay, project_files::Tab, resource_settings::ResourceTab};
 use gpui::{Context, ScrollHandle, Window, px};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -19,7 +21,7 @@ pub(super) fn valid_id(id: &str) -> bool {
         && id.len() <= 384
         && id
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || b"._-/+".contains(&b))
 }
 
 enum Target {
@@ -28,6 +30,10 @@ enum Target {
     CloseSettings,
     CloseSearch,
     CloseFind,
+    CloseContext,
+    CloseDrawer,
+    InspectorTab(Tab),
+    SubmitResourceSearch,
     FindStep(bool),
     Search,
     Find,
@@ -48,6 +54,7 @@ pub(in crate::shell) struct Control {
     role: &'static str,
     state: Value,
     options: Vec<String>,
+    progress: Option<(u64, usize, usize)>,
     target: Target,
 }
 
@@ -64,6 +71,7 @@ impl Control {
             role,
             state: Value::Null,
             options: Vec::new(),
+            progress: None,
             target,
         }
     }
@@ -105,6 +113,10 @@ impl Control {
     pub(in crate::shell) fn status(id: String, label: String, state: &str) -> Self {
         Self::new(id, label, "status", Target::Status).state(state)
     }
+    pub(in crate::shell) fn transfer(mut self, progress: Option<(u64, usize, usize)>) -> Self {
+        self.progress = progress;
+        self
+    }
     fn scroll(id: &str, label: &str, scroll: &ScrollHandle) -> Self {
         Self::new(id, label, "scroll", Target::Scroll(scroll.clone())).state(json!({
             "top": -f32::from(scroll.offset().y), "max": f32::from(scroll.max_offset().height)
@@ -120,18 +132,24 @@ impl Control {
             _ => None,
         }
     }
-    fn describe(&self, shell: &Shell) -> Value {
+    pub(in crate::shell) fn describe(&self, shell: &Shell) -> Value {
+        let writable =
+            !matches!(self.target, Target::Preference(_)) || shell.ui_enabled(Action::WritePrefs);
         let action = self
             .operation()
-            .filter(|a| shell.ui_enabled(*a))
+            .filter(|a| writable && shell.ui_enabled(*a))
             .map(Action::id);
         let source = if matches!(self.target, Target::Plugin | Target::Panel(..)) {
             "plugin"
         } else {
             "workbench"
         };
-        json!({"id":self.id, "label":self.label, "role":self.role, "state":self.state,
-            "options":self.options, "action":action, "source":source})
+        let mut descriptor = json!({"id":self.id, "label":self.label, "role":self.role, "state":self.state,
+            "options":self.options, "action":action, "source":source});
+        if let Some((percent, received, total)) = self.progress {
+            descriptor["progress"] = json!({"percent":percent,"received":received,"total":total});
+        }
+        descriptor
     }
 }
 
@@ -144,7 +162,14 @@ impl Surface {
         if matches!(action, Action::UiInspect | Action::UiWait) {
             let item = self.controls.iter().find(|item| item.id == args["id"]);
             if action == Action::UiWait {
-                let state = args["state"].as_str().unwrap_or("present");
+                if self.name == "protected" && args["id"] != "dialog" {
+                    return Err("Workbench UI unavailable or under user control".into());
+                }
+                let state = match args["state"].as_bool() {
+                    Some(true) => "true",
+                    Some(false) => "false",
+                    None => args["state"].as_str().unwrap_or("present"),
+                };
                 let matches = match state {
                     "absent" => item.is_none(),
                     "present" => item.is_some(),
@@ -163,16 +188,25 @@ impl Surface {
         }
         let query = args["query"].as_str().unwrap_or_default().to_lowercase();
         let role = args["role"].as_str();
-        let mut controls = self.controls.iter().filter(|c| {
-            role.is_none_or(|r| c.role == r)
-                && (c.id.to_lowercase().contains(&query) || c.label.to_lowercase().contains(&query))
-        });
+        let offset = args["offset"].as_u64().unwrap_or_default() as usize;
+        let limit = args["limit"].as_u64().map_or(MAX_CONTROLS, |n| n as usize);
+        let mut controls = self
+            .controls
+            .iter()
+            .filter(|c| {
+                role.is_none_or(|r| c.role == r)
+                    && (c.id.to_lowercase().contains(&query)
+                        || c.label.to_lowercase().contains(&query))
+            })
+            .skip(offset);
         let elements: Vec<_> = controls
             .by_ref()
-            .take(MAX_CONTROLS)
+            .take(limit)
             .map(|c| c.describe(shell))
             .collect();
-        Ok(json!({"surface":self.name,"elements":elements,"truncated":controls.next().is_some()}))
+        let more = controls.next().is_some();
+        let next = more.then(|| offset + elements.len());
+        Ok(json!({"surface":self.name,"elements":elements,"truncated":more,"nextOffset":next}))
     }
 }
 
@@ -244,7 +278,7 @@ impl Shell {
                     Target::CloseSettings,
                 ));
             }
-            if self.ui_enabled(Action::ReadPrefs) && self.ui_enabled(Action::WritePrefs) {
+            if self.ui_enabled(Action::ReadPrefs) {
                 controls.extend(self.automation_preferences());
             }
             if section == Some("settings-resource-catalog") {
@@ -293,11 +327,81 @@ impl Shell {
                 controls,
             };
         }
-        if !self.navigation_keyboard_enabled()
-            || self.layout.overlay.is_some()
-            || self.layout.inspector_fullscreen
+        if self.session_context.open && self.agent_owns_page() && self.ui_enabled(Action::Commands)
         {
+            controls.push(
+                Control::new(
+                    "dialog",
+                    self.tr("会话上下文", "Session context"),
+                    "dialog",
+                    Target::Status,
+                )
+                .state("context"),
+            );
+            controls.push(Control::scroll(
+                "context.content",
+                self.tr("会话上下文", "Session context"),
+                &self.session_context.scroll,
+            ));
+            controls.push(Control::button(
+                "context.close",
+                self.tr("返回对话", "Back to chat"),
+                Target::CloseContext,
+            ));
+            return Surface {
+                name: "context",
+                controls,
+            };
+        }
+        if !self.navigation_keyboard_enabled() {
             return protected();
+        }
+        let drawer = self.layout.overlay;
+        if drawer.is_some() && !self.agent_owns_page() {
+            return protected();
+        }
+        if drawer == Some(Overlay::Inspector)
+            || self.layout.inspector_fullscreen
+            || (drawer.is_none() && self.desktop_inspector_open() && !self.layout.immersive)
+        {
+            for (id, label, tab, required) in [
+                (
+                    "project-files",
+                    self.tr("文件", "Files"),
+                    Tab::Files,
+                    Action::Commands,
+                ),
+                (
+                    "project-changes",
+                    self.tr("变更", "Changes"),
+                    Tab::Changes,
+                    Action::Changes,
+                ),
+            ] {
+                if self.ui_enabled(required) {
+                    let active = self.plugin_ui.inspector.is_none()
+                        && (self.files.tab == tab
+                            || (tab == Tab::Changes && self.files.tab == Tab::Git));
+                    controls
+                        .push(Control::button(id, label, Target::InspectorTab(tab)).state(active));
+                }
+            }
+        }
+        if drawer.is_some() || self.layout.inspector_fullscreen {
+            if self.ui_enabled(Action::PluginPanels) && self.ui_enabled(Action::PluginOpen) {
+                self.panel_controls(window, &mut controls);
+            }
+            if drawer.is_some() {
+                controls.push(Control::button(
+                    "drawer.close",
+                    self.tr("返回对话", "Back to chat"),
+                    Target::CloseDrawer,
+                ));
+            }
+            return Surface {
+                name: "panel",
+                controls,
+            };
         }
         if self.ui_enabled(Action::Commands) {
             for command in search::COMMANDS
@@ -426,6 +530,13 @@ impl Shell {
             }
         }
         if !downloads && self.ui_enabled(Action::Search) {
+            if self.browsing_online() {
+                controls.push(Control::button(
+                    "search-resources",
+                    self.tr("查询", "Search"),
+                    Target::SubmitResourceSearch,
+                ));
+            }
             controls.push(Control::new(
                 "catalog.search",
                 self.resource_search_placeholder(),
@@ -492,6 +603,10 @@ impl Shell {
                 );
             }
             Target::Preference(key) => {
+                Action::resolve(
+                    Action::WritePrefs.id(),
+                    &self.preferences.disabled_desktop_actions,
+                )?;
                 let value = if action == Action::UiToggle {
                     args["checked"].clone()
                 } else {
@@ -529,7 +644,6 @@ impl Shell {
                     Target::ResourceSearch => {
                         self.resource_search.set_value(text);
                         self.resource_search.focus.focus(window);
-                        self.search_portal(cx);
                     }
                     Target::Search => {
                         self.search.set_value(text);
@@ -549,6 +663,20 @@ impl Shell {
                 }
                 cx.notify();
                 return Ok(json!({"status":"filled","id":id,"submitted":false}));
+            }
+            Target::SubmitResourceSearch => {
+                self.resource_search.focus.focus(window);
+                self.search_portal(cx);
+            }
+            Target::InspectorTab(tab) => {
+                self.layout.auto_hide_empty_changes = false;
+                self.show_project_tab(tab, cx);
+            }
+            Target::CloseContext => self.close_session_context(window, cx),
+            Target::CloseDrawer => {
+                if !self.dismiss_drawer(window) {
+                    return Err("Drawer unavailable".into());
+                }
             }
             Target::CloseSearch => self.close_workbench_search(window, cx),
             Target::CloseFind => {
@@ -589,27 +717,22 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let revision = self.navigation_revision;
-        let Some(node) = self.node.clone() else {
-            respond(Err("Node unavailable".into()));
-            return;
-        };
+        let current = super::caller::Caller::capture(self, &request.session, cx.entity_id());
         let current = move |shell: &Shell,
                             window: &Window,
                             cx: &Context<Self>,
                             request: &Request|
               -> Result<(), String> {
-            if shell.navigation_revision != revision
-                || !Workbench::shows(cx.entity_id(), window, cx)
-                || !shell
-                    .node
-                    .as_ref()
-                    .is_some_and(|n| n.same_connection(&node))
-            {
+            if shell.navigation_revision != revision {
                 return Err("Workbench context changed".into());
             }
-            shell.validated_request(request).map(drop)
+            current
+                .as_ref()
+                .map_err(Clone::clone)?
+                .check_foreground(shell, request, window, cx)
         };
         if action == Action::UiWait {
+            let owned_page = self.agent_owns_page();
             let timeout = request.arguments["timeout_ms"]
                 .as_u64()
                 .map_or(WAIT_DEFAULT, Duration::from_millis);
@@ -619,6 +742,9 @@ impl Shell {
                     let state = this
                         .update_in(cx, |shell, window, cx| {
                             current(shell, window, cx, &request)?;
+                            if owned_page && !shell.agent_owns_page() {
+                                return Err("The user took control of this page".into());
+                            }
                             shell
                                 .control_surface(window)
                                 .read(shell, action, &request.arguments)
@@ -650,6 +776,9 @@ impl Shell {
                 .as_str()
                 .is_some_and(|s| s.starts_with("plugin/"))
         {
+            if let Err(error) = current(self, window, cx, &request) {
+                return respond(Err(error));
+            }
             let id = request.arguments["id"]
                 .as_str()
                 .unwrap_or_default()
@@ -719,6 +848,9 @@ mod tests {
         use super::super::plugin_tools::bind_alias;
         for (action, args) in [
             (Action::UiFind, json!({})),
+            (Action::UiFind, json!({"limit":1})),
+            (Action::UiTree, json!({"limit":0})),
+            (Action::UiTree, json!({"offset":-1})),
             (Action::UiToggle, json!({"id":"x","checked":"false"})),
             (Action::UiFill, json!({"id":"x","text":"test\n"})),
             (Action::UiFill, json!({"id":"x","text":"界".repeat(1400)})),
@@ -802,6 +934,39 @@ mod tests {
         };
         let tree = run(cx, Action::UiTree, json!({})).unwrap();
         assert_eq!(tree["surface"], "workbench");
+        let page = run(cx, Action::UiTree, json!({"limit":1})).unwrap();
+        assert_eq!(page["nextOffset"], 1);
+        let second = run(
+            cx,
+            Action::UiTree,
+            json!({"limit":1,"offset":page["nextOffset"]}),
+        )
+        .unwrap();
+        assert_eq!(second["elements"][0], tree["elements"][1]);
+        assert!(run(cx, Action::UiTree, json!({"offset":99999})).unwrap()["nextOffset"].is_null());
+        let buttons = run(cx, Action::UiFind, json!({"role":"button","limit":1})).unwrap();
+        assert_eq!(buttons["nextOffset"], 1);
+        run(cx, Action::UiClick, json!({"id":"workbench.context.open"})).unwrap();
+        assert_eq!(
+            run(cx, Action::UiInspect, json!({"id":"dialog"})).unwrap()["element"]["state"],
+            "context"
+        );
+        run(cx, Action::UiClick, json!({"id":"context.close"})).unwrap();
+        cx.simulate_resize(gpui::size(px(560.), px(820.)));
+        cx.run_until_parked();
+        run(cx, Action::UiClick, json!({"id":"workbench.files.open"})).unwrap();
+        assert_eq!(
+            run(cx, Action::UiTree, json!({})).unwrap()["surface"],
+            "panel"
+        );
+        run(cx, Action::UiClick, json!({"id":"project-changes"})).unwrap();
+        assert_eq!(
+            run(cx, Action::UiInspect, json!({"id":"project-changes"})).unwrap()["element"]["state"],
+            true
+        );
+        run(cx, Action::UiClick, json!({"id":"drawer.close"})).unwrap();
+        cx.simulate_resize(gpui::size(px(1280.), px(820.)));
+        cx.run_until_parked();
         let draft = json!({"id":"composer.input","text":"测试草稿"});
         assert_eq!(
             run(cx, Action::UiFill, draft.clone()).unwrap()["submitted"],
@@ -838,12 +1003,23 @@ mod tests {
                     .insert("preferences.update".into());
             })
         });
+        let read_only = run(cx, Action::UiInspect, json!({"id":id})).unwrap();
+        assert_eq!(read_only["element"]["state"], state["element"]["state"]);
+        assert!(read_only["element"]["action"].is_null());
         assert!(run(cx, Action::UiToggle, json!({"id":id,"checked":false})).is_err());
         run(cx, Action::UiClick, json!({"id":"settings.close"})).unwrap();
         cx.update(|w, cx| view.update(cx, |shell, cx| shell.open_settings(w, cx)));
         assert_eq!(
             run(cx, Action::UiTree, json!({})).unwrap()["surface"],
             "protected"
+        );
+        assert!(
+            run(
+                cx,
+                Action::UiWait,
+                json!({"id":"preferences.animations","state":"absent"})
+            )
+            .is_err()
         );
         assert!(run(cx, Action::UiClick, json!({"id":"settings.close"})).is_err());
         cx.update(|_, cx| {

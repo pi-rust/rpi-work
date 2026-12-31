@@ -663,6 +663,7 @@ export async function* streamText(panel, actions, input, signal) {
 // The entire button set belongs to one mounted panel. An older disposer must
 // never clear the next registration, even if both sets reused the same IDs.
 const uiSets = new WeakMap();
+const publishing = new WeakSet();
 export async function registerUiButtons(client, action, buttons) {
   const handlers = new Map();
   const items = buttons.map(({id, label, onClick}) => {
@@ -670,8 +671,16 @@ export async function registerUiButtons(client, action, buttons) {
     handlers.set(id, onClick);
     return {id, label};
   });
-  const {registration} = await client.call(action, {items});
-  if (!registration || typeof registration !== 'string') throw new Error('Missing UI registration');
+  // One replacement at a time. Late replies cannot replace a newer listener.
+  if (publishing.has(client)) throw new Error('UI registration already pending');
+  publishing.add(client);
+  let registration;
+  try {
+    ({registration} = await client.call(action, {items}));
+    if (!registration || typeof registration !== 'string') throw new Error('Missing UI registration');
+  } finally {
+    publishing.delete(client);
+  }
   uiSets.get(client)?.stop();
   const stop = client.onEvent(event => {
     if (event.type !== 'hostState' || event.field !== 'uiControl' ||
@@ -680,10 +689,16 @@ export async function registerUiButtons(client, action, buttons) {
   });
   const entry = {stop};
   uiSets.set(client, entry);
+  let pending;
   return async () => {
     if (uiSets.get(client) !== entry) return;
-    uiSets.delete(client);
+    // Stop local callbacks immediately. A failed withdrawal may be retried with
+    // the same identity, and its late completion must leave a successor intact.
     stop();
-    await client.call(action, {items:[], expected:registration});
+    pending ??= client.call(action, {items:[], expected:registration}).finally(() => {
+      pending = undefined;
+    });
+    await pending;
+    if (uiSets.get(client) === entry) uiSets.delete(client);
   };
 }

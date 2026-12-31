@@ -52,6 +52,10 @@ Manage individual `ui.*` actions under **Settings → Integrations → Tools & M
 {"action":"ui.inspect","arguments":{"id":"preferences.animations"}}
 ```
 
+Page through `ui.tree` and `ui.find` with `limit` (1–100). Pass `nextOffset` as `offset` on the same query until it returns `null`. An `action` of `null` means read-only. `ui.wait_for` also accepts boolean states. Manual takeover, reopening a conversation or revoking access invalidates pending waits.
+
+Fill `catalog.search` and click `search-resources` to start an online query. In **Downloads**, inspect `plugins.transfer` for `progress` with `percent`, `received` and `total` bytes while transferring a known-size archive. Use `context.close` or `drawer.close` to return from a context dialog or drawer opened by the agent.
+
 Use `ui.toggle` with `checked` or `ui.select` with a `value` from `options`. Settings persist on this device. `ui.fill` fills search fields or an empty draft without sending a message or replacing an existing draft. Pass `dy` in pixels to `ui.scroll`, positive down. `ui.wait_for` waits up to ten seconds for `present`, `absent` or a specific state string. `dispatched` only acknowledges dispatch. Open `catalog.downloads` in the resource catalog to inspect registered installation tasks.
 
 Manual takeover of settings, sensitive forms and approval dialogs restrict automation. Use `browser.*` for embedded websites. On macOS 14 and later, `ui.screenshot` requests a single workbench window image, subject to one-time approval and system permission. Check the window for private content first. The image sent to the agent may include projects, messages and drafts. Capture is unavailable in split views, browser tabs and protected pages.

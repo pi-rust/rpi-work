@@ -263,7 +263,10 @@ def check_results(server):
         elif action == "ui.tree":
             assert result["surface"] == "workbench", result
             ids = {item["id"] for item in result["elements"]}
-            assert {"workbench.settings.open", "conversation"} <= ids, ids
+            if "limit" in args:
+                assert len(ids) == args["limit"] and result["nextOffset"] == args.get("offset", 0) + args["limit"], result
+            else:
+                assert {"workbench.settings.open", "conversation"} <= ids, ids
             assert "fixture draft" not in json.dumps(result)
         elif action == "ui.find":
             assert any(item["id"] == "preferences.animations" for item in result["elements"]), result
@@ -274,7 +277,7 @@ def check_results(server):
                 assert result["element"] is None, result
             else:
                 assert result["element"]["id"] == args["id"], result
-                if args.get("state") == "false":
+                if args.get("state") in ("false", False):
                     assert result["element"]["state"] is False
         elif action == "ui.click":
             assert result["status"] in ("dispatched", "opened", "closed"), result
@@ -632,11 +635,17 @@ def run(desktop, rpi, *, browser_only=False, project_only=False, ui_only=False):
         if ui_only:
             server.calls = [
                 ("capabilities", {}), ("ui.tree", {}),
+                ("ui.tree", {"offset": 1, "limit": 2}),
+                ("ui.click", {"id":"workbench.context.open"}),
+                ("ui.wait_for", {"id":"dialog", "state":"context"}),
+                ("ui.scroll", {"id":"context.content", "dy": 100}),
+                ("ui.click", {"id":"context.close"}),
                 ("ui.click", {"id": "workbench.settings.open"}),
                 ("ui.click", {"id": "settings-appearance"}),
                 ("ui.find", {"role": "switch", "query":"animations"}),
                 ("ui.toggle", {"id": "preferences.animations", "checked": False}),
                 ("ui.wait_for", {"id": "preferences.animations", "state": "false"}),
+                ("ui.wait_for", {"id": "preferences.animations", "state": False}),
                 ("ui.select", {"id": "preferences.messageWidth", "value": "narrow"}),
                 ("ui.inspect", {"id": "preferences.messageWidth"}),
                 ("ui.scroll", {"id": "settings.content", "dy": 180}),

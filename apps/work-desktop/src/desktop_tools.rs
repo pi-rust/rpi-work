@@ -51,8 +51,8 @@ macro_rules! actions {
 }
 actions! {
     Capabilities => ("capabilities", "", "列出动作、设置分类和当前可用的工作台命令", "List available actions, commands and settings sections"),
-    UiTree => ("ui.tree", "", "列出当前工作台的可自动化控件，不读取输入内容", "List automation controls in this workbench without input contents"),
-    UiFind => ("ui.find", "query?, role?", "按控件名称、ID 或角色查找", "Find workbench controls by name, ID or role"),
+    UiTree => ("ui.tree", "offset?, limit?", "列出当前工作台的可自动化控件，不读取输入内容", "List automation controls in this workbench without input contents"),
+    UiFind => ("ui.find", "query?, role?, offset?, limit?", "按控件名称、ID 或角色查找", "Find workbench controls by name, ID or role"),
     UiInspect => ("ui.inspect", "id", "读取当前控件的状态和可用操作", "Inspect a current control's state and operations"),
     UiClick => ("ui.click", "id", "触发已登记的工作台按钮，保留原有确认", "Activate a registered workbench button with normal confirmations"),
     UiFill => ("ui.fill", "id, text", "填写搜索框或空草稿，不发送内容", "Fill a search field or an empty draft without submitting"),
@@ -178,7 +178,7 @@ impl Action {
 
     fn validate(self, arguments: &Value) -> Result<(), String> {
         let values = arguments.as_object().ok_or("arguments must be an object")?;
-        if self == Self::UiFind && values.is_empty() {
+        if self == Self::UiFind && !values.contains_key("query") && !values.contains_key("role") {
             return Err("Expected query or role".into());
         }
         let parameters = self
@@ -222,11 +222,12 @@ impl Action {
                     value.as_str().is_some_and(work_plugin_api::is_plugin_id)
                 }
                 "id" if self.id().starts_with("ui.") => value.as_str().is_some_and(ui::valid_id),
+                "state" if self == Self::UiWait && value.is_boolean() => true,
                 "role" | "state" => value.as_str().is_some_and(|s| {
                     !s.is_empty()
                         && s.len() <= 48
                         && s.bytes()
-                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
                 }),
                 "text" if self == Self::UiFill => value
                     .as_str()

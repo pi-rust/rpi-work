@@ -41,6 +41,10 @@ CodeMode 需启用配套的 `rpi-codemode` 扩展。代码可在一次模型调�
 {"action":"ui.inspect","arguments":{"id":"preferences.animations"}}
 ```
 
+`ui.tree` 和 `ui.find` 可用 `limit`（1–100）分页。将 `nextOffset` 作为同一查询的 `offset`，直到返回 `null`。`action` 为 `null` 的控件只读。`ui.wait_for` 可直接传布尔值。用户接管、会话重新打开或权限被撤销时，正在等待的请求会失效。
+
+用 `catalog.search` 填写关键词，再点击 `search-resources` 发起在线查询。打开「下载任务」后，`ui.inspect` 可读取 `plugins.transfer` 的 `progress`，包括百分比 `percent`、已接收字节 `received` 和总字节 `total`。仅在传输阶段且总大小已知时返回。用 `context.close` 或 `drawer.close` 从智能体打开的上下文或侧栏返回。
+
 `ui.toggle` 传入 `checked`，`ui.select` 从 `options` 中选取 `value`。设置会保存在当前设备。`ui.fill` 可填写搜索框或空草稿，不能发送消息或覆盖已有草稿。`ui.scroll` 的 `dy` 为像素，向下为正。`ui.wait_for` 最多等待 10 秒，可传 `state` 为 `present`、`absent` 或控件的状态字符串。`dispatched` 只代表已派发。可从资源目录的 `catalog.downloads` 查看已登记的安装任务状态。
 
 手动接管设置页、敏感表单和确认弹框会限制操作。内嵌网页仍用 `browser.*`。macOS 14 及以上可用 `ui.screenshot` 申请当前工作台单窗口截图，需逐次确认和系统许可。截图会发送给智能体，可能包含项目、消息和草稿，确认前请检查敏感信息。多栏、浏览器和受保护页面不支持截图。

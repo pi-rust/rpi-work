@@ -286,3 +286,36 @@ test('registered panel buttons reject stale clicks and withdraw only their own g
   assert.equal(calls,2);
   client.close();
 });
+
+test('panel button replacement and failed withdrawals preserve registration ownership', async () => {
+  const {registerUiButtons} = await import('./work.mjs');
+  const sent = [];
+  const port = {postMessage:message => sent.push(message),close(){}};
+  const client = createClient(port);
+  const reply = (id,registration,error) => port.onmessage({data:{type:'result',id,value:{registration},error}});
+  let count = 0;
+  const publish = () => registerUiButtons(client,'publish',[{id:'refresh',label:'Refresh',onClick:() => count++}]);
+  const first = publish();
+  await assert.rejects(publish(),/already pending/);
+  assert.equal(sent.length,1);
+  reply('1','old');
+  const withdraw = await first;
+  const pending = Promise.all([withdraw(),withdraw()]);
+  assert.equal(sent.length,2);
+  reply('2',null,'busy');
+  await assert.rejects(pending,/busy/);
+  const retry = withdraw();
+  assert.equal(sent[2].arguments.expected,'old');
+  const second = publish();
+  reply('4','next');
+  const close = await second;
+  reply('3','empty');
+  await retry;
+  port.onmessage({data:{type:'hostState',field:'uiControl',value:{id:'refresh',registration:'next'}}});
+  assert.equal(count,1);
+  const cleanup = close();
+  assert.equal(sent[4].arguments.expected,'next');
+  reply('5','empty');
+  await cleanup;
+  client.close();
+});

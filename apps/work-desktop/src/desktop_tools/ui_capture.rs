@@ -4,13 +4,20 @@ use gpui::{AppContext, PromptButton, PromptLevel};
 
 impl Shell {
     fn capture_allowed(&self, window: &Window, cx: &Context<Self>) -> bool {
+        // The host's window visibility gate also checks lock and occlusion.
         Workbench::from_window(window, cx).is_some_and(|view| {
             let workbench = view.read(cx);
             workbench.active().entity_id() == cx.entity_id()
                 && workbench
                     .column_layout(f32::from(window.viewport_size().width))
                     .is_none()
-        }) && self.files.tab.browser_id().is_none()
+        }) && crate::background::can_animate(window)
+            && self.files.tab.browser_id().is_none()
+            && self.layout.overlay.is_none()
+            && !window
+                .context_stack()
+                .iter()
+                .any(|context| context.contains("PopupMenu"))
             && !self.composer_is_marked()
             && (self.navigation_keyboard_enabled()
                 || (self.settings.open
@@ -32,10 +39,11 @@ impl Shell {
             respond(Err("Window capture unavailable in this view".into()));
             return;
         }
-        let Some(node) = self.node.clone() else {
-            respond(Err("Node unavailable".into()));
-            return;
-        };
+        let caller =
+            match super::super::caller::Caller::capture(self, &request.session, cx.entity_id()) {
+                Ok(caller) => caller,
+                Err(error) => return respond(Err(error)),
+            };
         let revision = self.navigation_revision;
         let title = self.tr(
             "将当前工作台窗口截图发送给智能体？",
@@ -65,10 +73,10 @@ impl Shell {
                     if revision != shell.navigation_revision
                         || !shell.capture_allowed(window, cx)
                         || shell.control_surface(window).name != surface
-                        || !shell.node.as_ref().is_some_and(|n| n.same_connection(&node)) {
+                    {
                         return Err("Window capture expired".into());
                     }
-                    shell.validated_request(&request).map(drop)
+                    caller.check_foreground(shell, &request, window, cx)
                 };
                 let pending = this.update_in(cx, |shell, window, cx| {
                     check(shell, window, cx)?;
@@ -113,8 +121,11 @@ fn capture_decline_and_changed_session_return_no_image(cx: &mut gpui::TestAppCon
                 .read(cx)
                 .active();
             view.update(cx, |shell, cx| {
-                shell.node = Some(crate::data::Node::column_test_node());
-                let req = Request::new("fixture", Action::UiScreenshot.id(), json!({}));
+                shell.node = Some(crate::data::Node::desktop_tool_test_node(
+                    "http://127.0.0.1:0",
+                ));
+                shell.session_tabs.bind_reader("dark");
+                let req = Request::new("dark", Action::UiScreenshot.id(), json!({}));
                 shell.capture_ui(
                     req,
                     move |reply| {

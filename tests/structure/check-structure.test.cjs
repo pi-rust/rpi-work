@@ -81,7 +81,7 @@ for (const [scenario, file, from, to, error] of [
     '立即发送给当前任务', '排队发送', /immediate send action/],
   ['missing attachment path warning', 'apps/work-desktop/src/message_queue.rs',
     '会话附件目录', '其他目录', /attachment path warning/],
-  ['missing attachment directory', bundledGuide, 'rpi-attachments/', 'another-directory/', /local attachment directory/],
+  ['missing attachment directory', bundledGuide, 'attachments/', 'another-directory/', /local attachment directory/],
   ['missing unified QR entry', phoneGuide, '「显示本机二维码」', '打开二维码', /missing 「显示本机二维码」/],
   ['missing mobile pairing action', phoneGuide, '「确认绑定并登录」', '确认', /work-mobile\/README\.zh-CN\.md: missing 「确认绑定并登录」/],
   ['stale model page size', 'apps/work-desktop/src/provider_cards.rs', 'MODEL_PAGE: usize = 5;', 'MODEL_PAGE: usize = 6;',
