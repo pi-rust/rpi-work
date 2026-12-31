@@ -1,4 +1,5 @@
 //! Ephemeral display overrides. Plugins never receive a search query or register code.
+mod changes;
 use super::{Binding, Contribution, Key, Shell, UiIcon, UiScope, UiSlot};
 use crate::data::Node;
 use serde::Deserialize;
@@ -19,7 +20,7 @@ struct Replacement {
     items: Vec<Item>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Item {
     #[serde(skip)]
@@ -44,7 +45,7 @@ fn visible() -> bool {
     true
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Hit {
     pub(super) id: String,
@@ -57,12 +58,14 @@ pub(super) struct Hit {
 
 #[derive(Default)]
 pub(super) struct Publication {
+    revision: u64,
     token: Arc<()>,
     connection: Option<Node>,
     items: Option<Items>,
 }
 impl Publication {
     fn replace(&mut self, mut items: Items, connection: Node) -> usize {
+        self.revision = self.revision.saturating_add(1);
         self.connection = Some(connection);
         // Invalidate frozen search results even when a replacement reuses IDs.
         self.token = Arc::new(());
@@ -77,6 +80,7 @@ impl Publication {
         // Workbench search suspends native surfaces but keeps the snapshot
         // until the document closes or a new publication supersedes it.
         self.items = None;
+        self.revision = 0;
     }
     fn connected(&self, node: &Node) -> bool {
         self.connection
@@ -87,11 +91,14 @@ impl Publication {
         token.ptr_eq(&Arc::downgrade(&self.token))
     }
 }
+#[derive(Clone)]
 struct Published {
+    bytes: usize,
     slot: UiSlot,
     binding: Binding,
     item: Item,
 }
+#[derive(Clone)]
 struct Items {
     navigation: u64,
     items: Vec<Published>,
@@ -157,6 +164,9 @@ impl Items {
                 return Err("Invalid search candidates".into());
             }
             published.push(Published {
+                bytes: serde_json::to_vec(&item)
+                    .map_err(|_| "Invalid UI item")?
+                    .len(),
                 slot,
                 binding,
                 item,
@@ -196,6 +206,9 @@ fn path_slot(slot: UiSlot) -> bool {
             | GitConflictActions
             | MarkdownPreviewActions
             | FileHistoryActions
+            | FileSearchResultActions
+            | ConversationToolFileActions
+            | ConversationToolSnapshotActions
             | FileSearchActions
     )
 }
@@ -327,10 +340,14 @@ impl Shell {
     }
 
     fn publishing_panel(&self, doc: &super::InspectorDocument) -> bool {
+        self.panel_owner_current(doc)
+            && (self.context_granted(&doc.surface.key.plugin, SET_UI_ITEMS)
+                || self.context_granted(&doc.surface.key.plugin, work_plugin_api::PATCH_UI_ITEMS))
+    }
+    fn panel_owner_current(&self, doc: &super::InspectorDocument) -> bool {
         self.plugin_ui.surface(doc.slot) == Some(&doc.surface)
             && (doc.surface.binding.follows_session() || doc.navigation == self.navigation_revision)
             && doc.revision == self.desktop_plugins.archives.revision
-            && self.context_granted(&doc.surface.key.plugin, SET_UI_ITEMS)
             && self.plugin_surface(&doc.surface, doc.slot).is_some()
     }
 
@@ -341,7 +358,8 @@ impl Shell {
     ) -> Result<usize, String> {
         let doc = self.plugin_ui.document_for(token).ok_or("Panel inactive")?;
         let node = self.node.as_ref().ok_or("Panel inactive")?;
-        if !self.publishing_panel(doc)
+        if !self.panel_owner_current(doc)
+            || !self.context_granted(&doc.surface.key.plugin, SET_UI_ITEMS)
             || (!node.is_local() && !self.remote_online())
             || (doc.publication.connection.is_some() && !doc.publication.connected(node))
         {
@@ -448,7 +466,8 @@ impl Shell {
                 .sessions
                 .iter()
                 .any(|s| s.id == id && s.project_id == project.id && s.visible())
-            && (binding == owner && published.slot.is_outlet()
+            && (binding == owner
+                && (published.slot.is_outlet() || binding.scope == UiScope::Device)
                 || (binding.scope == owner.scope
                     && binding.node == owner.node
                     && binding.project == owner.project

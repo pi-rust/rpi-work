@@ -38,6 +38,11 @@ pub(in crate::shell) enum ActionTarget {
         source: Option<Box<ActionTarget>>,
         fields: Value,
     },
+    ToolSnapshot {
+        path: String,
+        text: String,
+        truncated: bool,
+    },
     Composer,
     DraftAttachment {
         #[serde(skip)]
@@ -138,6 +143,7 @@ impl ActionTarget {
             Self::Outlet { instance } => instance.as_deref(),
             Self::Session { id }
             | Self::Tool { call_id: id, .. }
+            | Self::ToolSnapshot { path: id, .. }
             | Self::File { path: id, .. }
             | Self::Editor { path: id }
             | Self::EditorSelection { path: id, .. }
@@ -177,6 +183,12 @@ impl ActionTarget {
                         .is_none_or(super::presentation::valid_instance)
             }
             Self::Form { .. } => slot.supports_component(),
+            Self::ToolSnapshot { path, text, .. } => {
+                slot == S::ConversationToolSnapshotActions
+                    && plugin_relative_path(path)
+                    && !text.is_empty()
+                    && text.len() <= MAX_SELECTION_BYTES
+            }
             Self::Composer => slot == S::ComposerContextMenu,
             Self::DraftSelection {
                 text, start, end, ..
@@ -754,6 +766,15 @@ impl Shell {
         let Some(callback) = self.current_context_action(&action) else {
             return;
         };
+        if action.slot == UiSlot::WorkspaceSearchResultActions
+            && action
+                .target
+                .instance()
+                .and_then(|r| self.plugin_search_target(r, cx))
+                .is_none()
+        {
+            return;
+        }
         let target = match callback {
             UiAction::RunWorker {} => {
                 self.dispatch_worker_action(
@@ -843,11 +864,24 @@ impl Shell {
             if action.slot == UiSlot::SessionFilterProviders {
                 self.close_session_filter_menu();
             }
-            if action.slot == UiSlot::ComposerModelActions
+            if action.slot == UiSlot::SessionSavedRowActions {
+                self.dismiss_saved_conversations(window, cx);
+            }
+            if action.slot == UiSlot::ComposerAgentActions
+                || action.slot == UiSlot::ComposerModelActions
                 || action.slot == UiSlot::ModelPickerSections
                 || action.slot == UiSlot::ModelRoutingProviders
             {
                 self.composer.config.close_menu();
+            }
+            if action.slot == UiSlot::WorkspaceSearchResultActions
+                && target.is_some()
+                && !action
+                    .target
+                    .instance()
+                    .is_some_and(|r| self.retain_plugin_search_target(r, cx))
+            {
+                return;
             }
             if self.workbench_search.open {
                 self.close_workbench_search(window, cx);
@@ -971,6 +1005,29 @@ impl Shell {
         }
     }
 
+    pub(super) fn take_search_result(
+        &mut self,
+        token: &Arc<()>,
+        reference: &str,
+        cx: &App,
+    ) -> Option<Value> {
+        let pending = self.plugin_ui.document_for(token)?.invocation.as_ref()?;
+        if pending.action.slot != UiSlot::WorkspaceSearchResultActions
+            || pending.reference.as_deref() != Some(reference)
+            || !self.context_granted(
+                &pending.action.source.key.plugin,
+                work_plugin_api::TAKE_SEARCH_RESULT,
+            )
+        {
+            return None;
+        }
+        let invocation = self.plugin_ui.document_for_mut(token)?.invocation.take()?;
+        if !self.invocation_current(token, &invocation, cx) {
+            return None;
+        }
+        self.plugin_search_target(reference, cx)
+    }
+
     pub(super) fn take_ui_action(&mut self, token: &Arc<()>, cx: &App) -> Option<Value> {
         let pending = &mut self.plugin_ui.document_for_mut(token)?.invocation;
         if pending.as_ref()?.reference.is_some() {
@@ -982,6 +1039,18 @@ impl Shell {
         }
         let action = &invocation.action;
         let mut result = json!({"action":action.source.key.contribution,"slot":action.slot,"context":action.target.as_ref()});
+        if action.slot == UiSlot::WorkspaceSearchResultActions {
+            let reference = action.target.instance()?;
+            self.plugin_search_target(reference, cx)?;
+            if self.context_granted(
+                &action.source.key.plugin,
+                work_plugin_api::TAKE_SEARCH_RESULT,
+            ) {
+                invocation.reference = Some(reference.to_string());
+                self.plugin_ui.document_for_mut(token)?.invocation = Some(invocation);
+            }
+            return Some(result);
+        }
         if self.context_granted(
             &action.source.key.plugin,
             work_plugin_api::READ_UI_ATTACHMENT,
@@ -1122,7 +1191,7 @@ mod tests {
             view.update(cx, |shell, _| {
                 shell.desktop_plugins.set_archives(fixture(&[]));
                 let info = shell.desktop_plugin_slots(Some("action-kit")).unwrap();
-                assert_eq!(info["slots"].as_array().unwrap().len(), 171);
+                assert_eq!(info["slots"].as_array().unwrap().len(), 184);
                 assert_eq!(info["hostSlots"].as_array().unwrap().len(), 10);
                 assert_eq!(info["contributions"][1]["state"], "grantRequired");
                 assert_eq!(info["placements"][0]["state"], "replaced");
@@ -1412,5 +1481,60 @@ fn quick_tools_bind_row_filters_and_draft_revision(cx: &mut gpui::TestAppContext
             shell.drafts.edit(key).input.replace(None, "Changed");
             assert!(shell.take_ui_action(&token, cx).is_none());
         });
+    });
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn search_result_is_claimable_only_once_by_the_clicked_panel(cx: &mut gpui::TestAppContext) {
+    use crate::shell::{desktop_plugins::Store, workbench::Workbench};
+    let dir = tempfile::tempdir().unwrap();
+    let cx = super::plugin_tabs_fixture(cx, false, false);
+    let view=cx.update(|window,cx|{
+        window.activate_window();
+        let view=Workbench::from_window(window,cx).unwrap().read(cx).active();
+        view.update(cx,|shell,cx|{
+            shell.node=Some(crate::data::Node::share_test_node(dir.path()));
+            shell.desktop_plugins.set_archives(Store(serde_json::from_value(json!({"revision":2,"records":[{"enabled":true,"inspector_grants":[TAKE_UI_ACTION,work_plugin_api::TAKE_SEARCH_RESULT],"sha256":"a".repeat(64),"manifest":{"schemaVersion":2,"version":"1.0.0","id":"lookup","name":"Lookup","engines":{"work":"*"},"contributions":[
+                {"type":"ui","slot":"workspace.bottom.panels","scope":"project","id":"details","title":"Details"},
+                {"type":"ui","slot":"workspace.search.result.actions","scope":"project","id":"inspect","title":"Inspect","action":{"type":"runAction","target":"details"}},
+                {"type":"ui","slot":"workspace.search.providers","scope":"project","id":"candidate","title":"unique-demo-target","action":{"type":"openPanel","target":"details"}}
+            ]}}]})).unwrap()));
+            shell.open_workbench_search(window,cx);
+            shell.search.set_value("unique-demo-target");
+            cx.notify();
+        });view
+    });
+    cx.run_until_parked();
+    let target = cx
+        .debug_bounds("plugin-action/workspace.search.result.actions/lookup/inspect")
+        .unwrap();
+    cx.simulate_click(target.center(), Default::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        view.update(cx, |shell, cx| {
+            assert!(!shell.workbench_search.open);
+            let token = shell
+                .plugin_ui
+                .document(UiSlot::BottomPanels)
+                .unwrap()
+                .request
+                .clone();
+            let value = shell.take_ui_action(&token, cx).unwrap();
+            assert!(!value.to_string().contains("unique-demo-target"));
+            assert!(shell.take_ui_action(&token, cx).is_none());
+            let reference = value["context"]["instance"].as_str().unwrap();
+            assert!(
+                shell
+                    .take_search_result(&Arc::new(()), reference, cx)
+                    .is_none()
+            );
+            assert!(shell.take_search_result(&token, "wrong", cx).is_none());
+            assert_eq!(
+                shell.take_search_result(&token, reference, cx),
+                Some(json!({"kind":"plugin"}))
+            );
+            assert!(shell.take_search_result(&token, reference, cx).is_none());
+        })
     });
 }

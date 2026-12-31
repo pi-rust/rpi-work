@@ -23,6 +23,19 @@ macro_rules! ui_slots {
 }
 
 ui_slots! {
+    ProjectGroupMenu => "project.group.menu";
+    ProjectGroupDecorations => "project.group.decorations";
+    NodeRowActions => "node.row.actions";
+    NodeStatusItems => "node.status.items";
+    SessionSavedRowActions => "session.saved.row.actions";
+    SessionPreviewActions => "session.preview.actions";
+    FileSearchResultActions => "file.search.result.actions";
+    ConversationToolFileActions => "conversation.tool.file.actions";
+    ConversationToolSnapshotActions => "conversation.tool.snapshot.actions";
+    ComposerFeedbackActions => "composer.feedback.actions";
+    ComposerAgentActions => "composer.agent.actions";
+    DocumentTableActions => "document.table.actions";
+    MarkdownDiagramActions => "markdown.diagram.actions";
     SessionTabDecorations => "session.tab.decorations";
     SessionHistoryActions => "session.history.actions";
     SessionHistoryDecorations => "session.history.decorations";
@@ -389,7 +402,20 @@ impl UiSlot {
     pub fn is_outlet(self) -> bool {
         matches!(
             self,
-            Self::SessionTabDecorations
+            Self::ProjectGroupMenu
+                | Self::ProjectGroupDecorations
+                | Self::NodeRowActions
+                | Self::NodeStatusItems
+                | Self::SessionSavedRowActions
+                | Self::SessionPreviewActions
+                | Self::FileSearchResultActions
+                | Self::ConversationToolFileActions
+                | Self::ConversationToolSnapshotActions
+                | Self::ComposerFeedbackActions
+                | Self::ComposerAgentActions
+                | Self::DocumentTableActions
+                | Self::MarkdownDiagramActions
+                | Self::SessionTabDecorations
                 | Self::SessionHistoryActions
                 | Self::SessionHistoryDecorations
                 | Self::SessionForkActions
@@ -551,7 +577,8 @@ impl UiSlot {
     pub fn supports_component(self) -> bool {
         matches!(
             self,
-            Self::SessionCapabilitiesSections
+            Self::NodeStatusItems
+                | Self::SessionCapabilitiesSections
                 | Self::ConversationBookmarks
                 | Self::ConversationAnnotations
                 | Self::ConversationReferences
@@ -675,7 +702,10 @@ impl UiSlot {
     pub fn file_outlet(self) -> bool {
         matches!(
             self,
-            Self::EditorGutter
+            Self::FileSearchResultActions
+                | Self::ConversationToolFileActions
+                | Self::ConversationToolSnapshotActions
+                | Self::EditorGutter
                 | Self::EditorInlineDecorations
                 | Self::EditorHover
                 | Self::EditorCodelens
@@ -695,6 +725,18 @@ impl UiSlot {
 
     fn permits_scope(self, scope: UiScope) -> bool {
         match self {
+            Self::ProjectGroupMenu
+            | Self::ProjectGroupDecorations
+            | Self::NodeRowActions
+            | Self::NodeStatusItems => scope == UiScope::Device,
+            Self::SessionSavedRowActions | Self::SessionPreviewActions => {
+                matches!(scope, UiScope::Device | UiScope::Project)
+            }
+            Self::ComposerFeedbackActions
+            | Self::ComposerAgentActions
+            | Self::DocumentTableActions => matches!(scope, UiScope::Project | UiScope::Session),
+            Self::MarkdownDiagramActions => scope == UiScope::Session,
+            Self::SessionRowDecorations => matches!(scope, UiScope::Session | UiScope::Device),
             Self::ConversationSearchActions
             | Self::ConversationSearchProviders
             | Self::ConversationBookmarks
@@ -741,7 +783,6 @@ impl UiSlot {
             | Self::ConversationTodoActions
             | Self::ConversationArtifactActions
             | Self::ComposerQueueActions
-            | Self::SessionRowDecorations
             | Self::SessionRowActions
             | Self::SessionTabMenu
             | Self::SessionContextSections
@@ -835,7 +876,9 @@ impl UiAction {
         }
 
         if matches!(self, Self::RunWorker { .. }) {
-            return slot.is_outlet() && !slot.browser_bound();
+            return slot.is_outlet()
+                && !slot.browser_bound()
+                && slot != UiSlot::ConversationToolSnapshotActions;
         }
         if slot.is_outlet() && slot.browser_bound() {
             return matches!(self, Self::OpenPanel { .. });

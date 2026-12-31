@@ -1,11 +1,13 @@
 //! Local native history picker. Listing and previewing never open a writer.
 use super::Shell;
-use crate::data::AbortRead;
+use crate::data::{AbortRead, Node};
 use gpui::{Context, Div, FocusHandle, Stateful, Task, Window, div, prelude::*, px};
 use std::time::Duration;
 use work_core::api::{SavedConversation, SessionActivity};
+use work_plugin_api::UiSlot;
 
 pub(super) struct Panel {
+    connection: Node,
     project: String,
     scope: FocusHandle,
     rows: Vec<SavedConversation>,
@@ -109,10 +111,12 @@ impl Shell {
         let Some(node) = self.node.as_ref().filter(|n| n.is_local()) else {
             return;
         };
+        let connection = node.clone();
         let work = node.saved_conversations(project.clone());
         let abort = AbortRead(work.abort_handle());
         let scope = cx.focus_handle();
         scope.focus(window);
+        let request = scope.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |shell, cx| {
@@ -120,18 +124,30 @@ impl Shell {
                     "无法读取此项目的 rpi 历史会话。",
                     "Cannot read saved rpi conversations for this project.",
                 );
-                let Some(panel) = shell.saved_conversations.as_mut() else {
+                let Some(panel) = shell
+                    .saved_conversations
+                    .as_mut()
+                    .filter(|panel| panel.scope == request)
+                else {
                     return;
                 };
                 panel.read = None;
                 match result {
-                    Ok(Ok(rows)) => panel.rows = rows,
+                    Ok(Ok(rows))
+                        if shell
+                            .node
+                            .as_ref()
+                            .is_some_and(|node| node.same_connection(&panel.connection)) =>
+                    {
+                        panel.rows = rows
+                    }
                     _ => panel.error = Some(error),
                 }
                 cx.notify();
             });
         });
         self.saved_conversations = Some(Panel {
+            connection,
             project,
             scope,
             rows: vec![],
@@ -143,7 +159,11 @@ impl Shell {
         cx.notify();
     }
 
-    fn dismiss_saved_conversations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn dismiss_saved_conversations(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.saved_conversations.take().is_some() {
             self.focus_composer(window);
             cx.notify();
@@ -173,6 +193,9 @@ impl Shell {
         let Some(node) = self.node.as_ref().filter(|n| n.is_local()) else {
             return;
         };
+        if !node.same_connection(&panel.connection) {
+            return;
+        }
         if preview {
             self.dismiss_saved_conversations(window, cx);
             self.preview_saved_text(project, id, title, window, cx);
@@ -194,6 +217,10 @@ impl Shell {
                     let Some(panel) = shell.saved_conversations.as_mut().filter(|p| p.scope == scope) else { return };
                     panel.opening = false;
                     cx.notify();
+                    if !shell.node.as_ref().is_some_and(|node| node.same_connection(&panel.connection)) {
+                        panel.error = Some(error);
+                        return;
+                    }
                     let Some(mut item) = result.filter(|s| s.id == id && s.project_id == project && s.visible()) else {
                         panel.error = Some(error);
                         return;
@@ -316,6 +343,20 @@ impl Shell {
                                         .truncate(),
                                     ),
                             )
+                            .when(!panel.opening, |item| {
+                                item.children(
+                                    self.local_history_outlet(
+                                        UiSlot::SessionSavedRowActions,
+                                        &panel.connection,
+                                        &panel.project,
+                                        &row.id,
+                                        cx,
+                                    )
+                                    .map(|outlet| {
+                                        div().id(("saved-actions", i)).min_w_0().child(outlet)
+                                    }),
+                                )
+                            })
                             .children(
                                 [
                                     (true, "saved-preview", self.tr("只读预览", "Preview")),
@@ -417,28 +458,10 @@ impl Shell {
 #[cfg(all(test, feature = "ui-tests"))]
 #[gpui::test]
 fn saved_picker_pages_and_returns_to_the_untouched_chat(cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::updates::Updates::initialize(vec![], cx);
-    });
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let view = cx.new(|cx| {
-            Shell::new(
-                crate::data::Snapshot::fixture(),
-                None,
-                window.appearance(),
-                cx,
-            )
-        });
-        crate::prepare_node_view(&view, window, cx, false);
-        crate::Workbench::root(view, window, cx)
-    });
+    let root = tempfile::tempdir().unwrap();
+    let (view, cx) = super::node_actions::outlet_tests::window(cx, root.path());
     cx.simulate_resize(gpui::size(px(920.), px(600.)));
-    let view = cx.update(|window, cx| {
-        let view = crate::Workbench::from_window(window, cx)
-            .unwrap()
-            .read(cx)
-            .active();
+    cx.update(|window, cx| {
         view.update(cx, |shell, cx| {
             shell
                 .drafts
@@ -448,6 +471,7 @@ fn saved_picker_pages_and_returns_to_the_untouched_chat(cx: &mut gpui::TestAppCo
             let scope = cx.focus_handle();
             scope.focus(window);
             shell.saved_conversations = Some(Panel {
+                connection: shell.node.clone().unwrap(),
                 project: shell.snapshot.projects[0].id.clone(),
                 scope,
                 rows: (0..=PAGE)
@@ -465,10 +489,37 @@ fn saved_picker_pages_and_returns_to_the_untouched_chat(cx: &mut gpui::TestAppCo
             assert!(!shell.navigation_keyboard_enabled());
             cx.notify();
         });
-        view
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("saved-preview-0").is_some());
+    assert!(
+        cx.debug_bounds("plugin-action/session.saved.row.actions/nav-kit/saved")
+            .is_some()
+    );
+    cx.update(|_, cx| {
+        view.update(cx, |shell, cx| {
+            let panel = shell.saved_conversations.as_ref().unwrap();
+            let slot = UiSlot::SessionSavedRowActions;
+            let id = &panel.rows[0].id;
+            assert!(
+                shell
+                    .local_history_outlet(slot, &panel.connection, &panel.project, id, cx)
+                    .is_some()
+            );
+            assert!(
+                shell
+                    .local_history_outlet(slot, &panel.connection, "pi-rust", id, cx)
+                    .is_none()
+            );
+            assert!(
+                shell
+                    .local_history_outlet(slot, &Node::column_test_node(), &panel.project, id, cx)
+                    .is_none()
+            );
+            assert_eq!(shell.session, Some(0));
+            assert!(!panel.opening);
+        })
+    });
     let next = cx.debug_bounds("saved-next").unwrap();
     cx.simulate_click(next.center(), Default::default());
     cx.run_until_parked();

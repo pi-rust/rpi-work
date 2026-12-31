@@ -6,7 +6,7 @@ use super::{
     sessions::Handles,
     state::Observe,
 };
-use crate::data::{Node, plugin_project::Operation};
+use crate::data::{Node, SessionFrame, plugin_project::Operation};
 use gpui::{AsyncWindowContext, Context, PromptButton, PromptLevel, Task, WeakEntity, Window};
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc, sync::Arc, time::Duration};
@@ -15,7 +15,9 @@ use work_host::plugins::{
     Record, Store,
     background::project::{Invocation, ProjectWorker},
 };
-use work_plugin_api::{Background, Contribution, OBSERVE_LIFECYCLE, UiAction, UiScope, UiSlot};
+use work_plugin_api::{
+    Background, Contribution, OBSERVE_CORRELATED, OBSERVE_LIFECYCLE, UiAction, UiScope, UiSlot,
+};
 
 const LIFECYCLE_INTERVAL: Duration = Duration::from_millis(250);
 const ACTION_INTERVAL: Duration = Duration::from_millis(100);
@@ -28,11 +30,10 @@ pub(super) struct Binding {
     node: Node,
     navigation: u64,
     events: mpsc::Sender<Value>,
+    // The job feed and the request loop share only this worker instance's active stream.
+    stream: Rc<RefCell<Option<Stream>>>,
+    feed_generation: Option<Arc<()>>,
     pub changed: tokio::sync::watch::Receiver<()>,
-}
-struct Activity {
-    stream: RefCell<Stream>,
-    _watch: Task<()>,
 }
 #[derive(Default)]
 struct Actions {
@@ -40,7 +41,7 @@ struct Actions {
     busy: bool,
 }
 pub(in crate::shell) struct Active {
-    activity: Option<Activity>,
+    activity: Option<Task<()>>,
     actions: Option<Actions>,
     pub(in super::super) publication: super::super::presentation::Publication,
     binding: Binding,
@@ -67,7 +68,11 @@ pub(super) fn binding(shell: &Shell, token: &Arc<()>) -> Option<Binding> {
         .workers
         .values()
         .find(|run| Arc::ptr_eq(&run.token, token))
-        .map(|run| run.binding.clone())
+        .map(|run| {
+            let mut binding = run.binding.clone();
+            binding.feed_generation = binding.stream.borrow().as_ref().map(Stream::generation);
+            binding
+        })
 }
 impl Binding {
     pub(super) fn owner(&self, shell: &Shell) -> Result<ProjectPanel, String> {
@@ -96,9 +101,20 @@ impl Binding {
                 })
     }
     pub(super) fn emit(&self, field: &str, value: Value) -> bool {
-        self.events
-            .try_send(json!({"type":"hostState","field":field,"value":value}))
-            .is_ok()
+        let Ok(permit) = self.events.try_reserve() else {
+            return false;
+        };
+        // Scope::project_feed has already checked the binding and the feed's own grant.
+        if field == "projectEvent"
+            && value["event"]["kind"] == "job"
+            && let Some(generation) = self.feed_generation.as_ref()
+            && let Some(stream) = self.stream.borrow_mut().as_mut()
+            && Arc::ptr_eq(generation, &stream.generation())
+        {
+            stream.observe_jobs("desktop.jobs.subscribe", &value["event"]);
+        }
+        permit.send(json!({"type":"hostState","field":field,"value":value}));
+        true
     }
     async fn invoke(
         &self,
@@ -126,17 +142,28 @@ impl Binding {
             .background_executor()
             .spawn(async move { Store::admit_project_call(&record, &name) })
             .await?;
-        if matches!(capability, OBSERVE_LIFECYCLE | RECEIVE_UI_ACTION) {
+        if matches!(
+            capability,
+            OBSERVE_LIFECYCLE | OBSERVE_CORRELATED | RECEIVE_UI_ACTION
+        ) {
             let Observe { subscribe } =
                 serde_json::from_value(args).map_err(|_| "Expected a subscribe boolean")?;
             return shell
                 .update(cx, |shell, cx| {
                     check(shell)?;
                     let plugin = &self.owner.plugin;
-                    if capability == OBSERVE_LIFECYCLE {
-                        let activity = subscribe
-                            .then(|| Activity::new(shell, self, token, cx))
-                            .transpose()?;
+                    if capability != RECEIVE_UI_ACTION {
+                        let stream = if !subscribe {
+                            None
+                        } else if capability == OBSERVE_CORRELATED {
+                            Some(Stream::new_correlated(shell)?)
+                        } else {
+                            Some(Stream::new(shell)?)
+                        };
+                        let activity = stream
+                            .as_ref()
+                            .map(|stream| self.watch_activity(stream, token, cx));
+                        self.stream.replace(stream);
                         shell
                             .plugin_ui
                             .workers
@@ -156,6 +183,23 @@ impl Binding {
                 })
                 .map_err(|_| STALE)?;
         }
+        if matches!(
+            capability,
+            work_plugin_api::PATCH_UI_ITEMS
+                | work_plugin_api::REMOVE_UI_ITEMS
+                | work_plugin_api::CLEAR_UI_ITEMS
+        ) {
+            return shell
+                .update(cx, |shell, cx| {
+                    check(shell)?;
+                    let response =
+                        shell.change_worker_items(&self.owner.plugin, capability, args)?;
+                    shell.repaint_transcript(cx);
+                    cx.notify();
+                    Ok(response)
+                })
+                .map_err(|_| STALE)?;
+        }
         if capability == work_plugin_api::SET_UI_ITEMS {
             return shell
                 .update(cx, |shell, cx| {
@@ -168,7 +212,17 @@ impl Binding {
                 .map_err(|_| STALE)?;
         }
         drop(grant);
-        let result = if work_plugin_api::PROJECT_OPERATIONS.contains(&capability) {
+        let result = if capability == Background::SCHEDULE_SUMMARY {
+            if args != json!({}) {
+                return Err("invalid_summary_arguments".into());
+            }
+            let read = self.node.plugin_capability(
+                work_core::components::jobs::SUMMARY.into(),
+                json!({(work_core::components::jobs::PROJECT_FIELD): self.owner.project}),
+            );
+            let _abort = AbortOnDrop(read.abort_handle());
+            read.await.map_err(|_| STALE)?
+        } else if work_plugin_api::PROJECT_OPERATIONS.contains(&capability) {
             let op = Operation::parse(capability, args)?;
             if let Some(review) = op.review() {
                 let detail = format!(
@@ -227,6 +281,12 @@ impl Binding {
         shell
             .update(cx, |shell, _| check(shell))
             .map_err(|_| STALE)??;
+        if capability.starts_with("desktop.jobs.")
+            && let Ok(value) = &result
+            && let Some(stream) = self.stream.borrow_mut().as_mut()
+        {
+            stream.observe_jobs(capability, value);
+        }
         result
     }
 }
@@ -381,6 +441,8 @@ async fn start(
                 node: node.clone(),
                 navigation,
                 events: worker.events.clone(),
+                stream: Default::default(),
+                feed_generation: None,
                 changed,
             };
             let mut navigation_changed = shell.plugin_ui.session_changes();
@@ -458,27 +520,27 @@ async fn run(
     worker.outcome().await
 }
 
-impl Activity {
-    fn new(
-        shell: &Shell,
-        binding: &Binding,
+impl Binding {
+    fn watch_activity(
+        &self,
+        stream: &Stream,
         token: &Arc<()>,
         cx: &mut Context<Shell>,
-    ) -> Result<Self, String> {
-        let stream = Stream::new(shell)?;
+    ) -> Task<()> {
         let generation = stream.generation();
-        let binding = binding.clone();
+        let capability = stream.capability();
+        let binding = self.clone();
         let token = token.clone();
         let executor = cx.background_executor().clone();
-        let watch = cx.spawn(async move |shell, cx| {
+        cx.spawn(async move |shell, cx| {
             loop {
                 executor.timer(LIFECYCLE_INTERVAL).await;
                 let pending = shell.update(cx, |shell, _| {
-                    let activity = shell.worker_activity(&binding, &token, &generation)?;
+                    let mut stream = binding.activity(shell, &token, &generation)?;
                     let model = shell
                         .latest_runtime_state()
                         .and_then(|state| state.model_id.clone());
-                    Some(activity.stream.borrow_mut().has_pending(model))
+                    Some(stream.has_pending(model))
                 });
                 match pending {
                     Ok(Some(false)) => continue,
@@ -487,11 +549,10 @@ impl Activity {
                 }
                 let record = binding.record.clone();
                 let grant = executor
-                    .spawn(async move { Store::admit_project_call(&record, OBSERVE_LIFECYCLE) })
+                    .spawn(async move { Store::admit_project_call(&record, capability) })
                     .await;
                 let _ = shell.update(cx, |shell, cx| {
-                    let Some(activity) = shell.worker_activity(&binding, &token, &generation)
-                    else {
+                    let Some(mut stream) = binding.activity(shell, &token, &generation) else {
                         return;
                     };
                     if grant.is_err() {
@@ -501,46 +562,46 @@ impl Activity {
                     }
                     // Preserve the bounded batch and overflow count while the channel is full.
                     if let Ok(permit) = binding.events.try_reserve()
-                        && let Some(batch) = activity.stream.borrow_mut().take_batch(&generation)
+                        && let Some(batch) = stream.take_batch(&generation)
                     {
                         permit.send(json!({"type":"hostState","field":"lifecycle","value":batch}));
                     }
                 });
             }
-        });
-        Ok(Self {
-            stream: RefCell::new(stream),
-            _watch: watch,
         })
+    }
+    fn activity(
+        &self,
+        shell: &Shell,
+        token: &Arc<()>,
+        generation: &Arc<()>,
+    ) -> Option<std::cell::RefMut<'_, Stream>> {
+        if !self.live(shell, token) {
+            return None;
+        }
+        std::cell::RefMut::filter_map(self.stream.borrow_mut(), |stream| {
+            stream
+                .as_mut()
+                .filter(|s| Arc::ptr_eq(&s.generation(), generation))
+        })
+        .ok()
     }
 }
 
 impl Shell {
-    pub(super) fn record_worker_event(&self, event: Lifecycle) {
+    pub(super) fn record_worker_event(
+        &self,
+        event: Option<Lifecycle>,
+        frame: Option<&SessionFrame>,
+    ) {
         for worker in self.plugin_ui.workers.values() {
-            if let Some(activity) = &worker.activity
+            if worker.activity.is_some()
                 && worker.binding.live(self, &worker.token)
+                && let Some(stream) = worker.binding.stream.borrow_mut().as_mut()
             {
-                activity.stream.borrow_mut().push(event);
+                stream.push(event, frame);
             }
         }
-    }
-
-    fn worker_activity(
-        &self,
-        binding: &Binding,
-        token: &Arc<()>,
-        generation: &Arc<()>,
-    ) -> Option<&Activity> {
-        let activity = self
-            .plugin_ui
-            .workers
-            .get(&binding.owner.plugin)?
-            .activity
-            .as_ref()?;
-        (binding.live(self, token)
-            && Arc::ptr_eq(&activity.stream.borrow().generation(), generation))
-        .then_some(activity)
     }
 
     pub(in crate::shell) fn worker_action_available(&self, plugin: &str) -> bool {

@@ -49,14 +49,16 @@ with tempfile.TemporaryDirectory() as temp, ThreadingHTTPServer(('127.0.0.1', 0)
     manifest = json.loads((example / 'plugin.json').read_text())
     install(first, manifest)
     manifest['version'] = '1.1.0'
-    manifest['background']['permissions'].extend(['background.host.setUiItems', 'background.host.observeLifecycle',
-                                                   'background.host.receiveUiAction'])
+    manifest['background']['permissions'].extend(['background.host.setUiItems', 'background.host.schedules.summary', 'background.host.observeLifecycle',
+                                                   'background.host.receiveUiAction', 'background.host.observeCorrelated',
+                                                   'background.host.jobs.create', 'background.host.jobs.subscribe'])
     manifest['contributions'] = [
         dict(type='ui',slot='composer.above',scope='project',id='watch',title='Idle'),
         dict(type='ui',slot='composer.above',scope='device',id='global',title='Device'),
         dict(type='ui',slot='workspace.titlebar.actions',scope='project',id='refresh',title='Refresh',
              action={'type':'runWorker'})]
 
+    manifest['limits']['commands'] = ['python']
     manifest['limits']['directTools'] = ['read']
     manifest['limits']['models'] = [{'provider':'fixture','id':'fixture'}]
     manifest['background']['permissions'].extend('background.host.' + action for action in ['tools.call','tools.list','tools.status','models.list','models.stream','models.read','models.cancel'])
@@ -66,10 +68,14 @@ with tempfile.TemporaryDirectory() as temp, ThreadingHTTPServer(('127.0.0.1', 0)
     script = b'''work.on('activate', async ctx => {
       const [initial, file] = await Promise.all([ctx.state.get({key:'counter'}),ctx.files.read({path:'README.md'})])
       if (file.content !== 'fixture') throw new Error('wrong project')
+      const summary=await ctx.call('desktop.schedules.summary',{})
+      if(summary.total!==0 || summary.active!==0 || summary.latest!==null || summary.nextAt!==null) throw new Error('bad summary')
       const {count} = await ctx.call('desktop.setUiItems',{items:[{id:'watch',label:'Watching'}]})
       if (count !== 1) throw new Error('missing publication')
       for (const denied of [()=>ctx.call('desktop.setUiItems',{items:[{id:'global',label:'Out of scope'}]}),
                            ()=>ctx.call('desktop.observeLifecycle',{subscribe:true,project:'foreign'}),
+                           ()=>ctx.call('desktop.observeCorrelated',{subscribe:true,project:'foreign'}),
+                           ()=>ctx.call('desktop.observeCorrelated',{subscribe:1}),
                            ()=>ctx.call('desktop.receiveUiAction',{subscribe:true,fields:{}}),
                            ()=>ctx.call('desktop.receiveUiAction',{subscribe:1}),
                            ()=>ctx.call('desktop.takeUiAction',{}),()=>ctx.files.read({path:'private.txt'}),()=>ctx.call('desktop.files.save',{}),
@@ -107,7 +113,8 @@ with tempfile.TemporaryDirectory() as temp, ThreadingHTTPServer(('127.0.0.1', 0)
       if (answer!=='test answer') throw new Error('incorrect text')
       await ctx.state.set({key:'counter',value:(initial.value || 0)+1,revision:initial.revision})
       let gotClick = false, gotBatch = false
-      const ready = new Promise(resolve => ctx.onEvent(({type,field,value}) => {
+      let off
+      const ready = new Promise(resolve => off = ctx.onEvent(({type,field,value}) => {
         if (field !== 'uiAction' && field !== 'lifecycle') return
         if (type !== 'hostState') throw new Error('unexpected envelope')
         if (field === 'uiAction') {
@@ -127,8 +134,47 @@ with tempfile.TemporaryDirectory() as temp, ThreadingHTTPServer(('127.0.0.1', 0)
       }
       ctx.log('subscriptions ready')
       await ready
+      off()
       for (const action of ['desktop.observeLifecycle','desktop.receiveUiAction']) {
         if ((await ctx.call(action,{subscribe:false})).subscribed !== false) throw new Error('unsubscribe')
+      }
+      const observe = subscribe => ctx.call('desktop.observeCorrelated',{subscribe})
+      if (!(await observe(true)).subscribed) throw new Error('missing correlation grant')
+      const events = []
+      let finish
+      const correlated = new Promise(resolve => finish = resolve)
+      const unsubscribe = ctx.onEvent(({type,field,value}) => {
+        if (field === 'projectEvent' && value.event.kind === 'job' && value.event.job.status === 'completed') {
+          ctx.log('correlation ready')
+        }
+        if (field !== 'lifecycle') return
+        if (type !== 'hostState' || value.dropped !== 0 || Object.keys(value).length !== 2) throw new Error('bad batch')
+        events.push(...value.events)
+        if (events.some(e=>e.kind==='turn.completed')) finish()
+      })
+      const requestId = initial.value === 1 ? '058bca05-7e21-4477-b022-2da2eb38a17d' : 'b690a77c-10de-4143-817e-80b2399ceb79'
+      const job = await ctx.jobs.create({requestId,task:{kind:'suite',suite:'python'}})
+      if (job.status !== 'running') throw new Error('missing running receipt')
+      await ctx.jobs.subscribe({id:job.id})
+      await correlated
+      unsubscribe()
+      const opaque = id => typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)
+      if (events.some((e,i)=>e.seq!==i+1) || JSON.stringify(events).includes('private')) throw new Error('source leak')
+      const jobs = events.filter(e=>e.kind==='job.status')
+      if (jobs.length!==2 || jobs[0].status!=='running' || jobs[1].status!=='completed' ||
+          jobs.some(e=>Object.keys(e).length!==4 || !opaque(e.jobId) || e.jobId!==jobs[0].jobId ||
+            e.jobId===job.id || e.jobId===requestId)) throw new Error('task correlation')
+      const turn = events.filter(e=>e.kind!=='job.status' && e.kind!=='workspace.idle')
+      if (turn.map(e=>e.kind).join()!=='turn.started,tool.started,tool.started,tool.completed,tool.completed,turn.completed' ||
+          turn.some((e,i)=>Object.keys(e).length!==[3,4,5,5,4,3][i] || e.turnId!==turn[0].turnId) ||
+          turn[1].toolId!==turn[4].toolId || turn[2].toolId!==turn[3].toolId || turn[2].subagentId!==turn[3].subagentId)
+        throw new Error('wrong concurrent call association')
+      const tokens = [jobs[0].jobId,turn[0].turnId,turn[1].toolId,turn[2].toolId,turn[2].subagentId]
+      if (!tokens.every(opaque) || new Set(tokens).size!==tokens.length) throw new Error('invalid correlation token')
+      if ((await observe(false)).subscribed !== false) throw new Error('correlation unsubscribe')
+      if (initial.value === 2) {
+        if (!(await observe(true)).subscribed) throw new Error('correlation resubscribe')
+        ctx.onEvent(({field})=>{ if (field==='lifecycle') throw new Error('post-revocation delivery') })
       }
       ctx.log('worker verified')
       await ctx.sleep(60000)
@@ -140,6 +186,13 @@ with tempfile.TemporaryDirectory() as temp, ThreadingHTTPServer(('127.0.0.1', 0)
             info = tarfile.TarInfo(name)
             info.size = len(data)
             output.addfile(info, io.BytesIO(data))
+    # An existing lifecycle grant cannot authorize the upgraded archive's correlation access.
+    old = [cli, 'install', archive]
+    for permission in manifest['background']['permissions']:
+        if permission != 'background.host.observeCorrelated':
+            old.extend(['--grant-background', permission])
+    denied = subprocess.run(old, cwd=root, env=env, capture_output=True, text=True)
+    assert denied.returncode != 0 and 'background.host.observeCorrelated' in denied.stdout + denied.stderr
     install(archive, manifest)
     test = 'shell::desktop_plugins::ui::interactive::background::tests::live_project_worker'
     result = subprocess.run([tests, test, '--exact','--ignored','--nocapture'], env=env, cwd=root,

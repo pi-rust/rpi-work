@@ -2044,9 +2044,36 @@ impl Shell {
             "desktop.agent.run" => ("在项目中运行 Agent", "Run an agent in the project"),
             "desktop.insertDraft" => ("向会话输入框填入草稿", "Insert a conversation draft"),
             "desktop.notify" => ("显示桌面通知", "Show desktop notifications"),
+            work_plugin_api::Background::SCHEDULE_SUMMARY
+            | work_core::components::jobs::SUMMARY => (
+                "读取本机项目计划数量、下次时间和最近运行状态，不含任务内容",
+                "Read local project schedule counts, next time and last status without job content",
+            ),
             work_plugin_api::Background::RECEIVE_UI_ACTION => (
                 "接收用户点击的插件入口和目标标识",
                 "Receive explicit plugin clicks and target identifiers",
+            ),
+            work_plugin_api::PATCH_UI_ITEMS => (
+                "按版本更新插件入口",
+                "Update this plugin’s UI items by revision",
+            ),
+            work_plugin_api::REMOVE_UI_ITEMS => {
+                ("移除指定入口更新", "Remove selected UI overrides")
+            }
+            work_plugin_api::CLEAR_UI_ITEMS => {
+                ("清空本实例的入口更新", "Clear this instance’s UI overrides")
+            }
+            work_plugin_api::LIST_UI_GROUPS => (
+                "读取本机分组与可见会话标识，不含标题和正文",
+                "Read local group and visible conversation IDs without titles or content",
+            ),
+            work_plugin_api::TAKE_SEARCH_RESULT => (
+                "一次领取用户点选的搜索结果标识",
+                "Claim a selected search result identifier once",
+            ),
+            work_plugin_api::OBSERVE_CORRELATED => (
+                "通过短时标识关联本机回合、工具、子任务与本插件任务状态",
+                "Correlate local turns, tools, delegates and this plugin’s jobs using temporary IDs",
             ),
             work_plugin_api::OBSERVE_LIFECYCLE => (
                 "订阅本机工作台事件类型和顺序，不含正文",
@@ -2339,6 +2366,21 @@ impl Shell {
 
     fn plugin_entry_location(&self, slot: UiSlot) -> &'static str {
         let (zh, en) = match slot {
+            UiSlot::ProjectGroupMenu => ("分组菜单", "Project-group menu"),
+            UiSlot::ProjectGroupDecorations => ("分组标记", "Project-group badges"),
+            UiSlot::NodeRowActions => ("节点操作", "Node actions"),
+            UiSlot::NodeStatusItems => ("节点状态", "Node status"),
+            UiSlot::SessionSavedRowActions => ("已保存会话操作", "Saved conversation actions"),
+            UiSlot::SessionPreviewActions => ("只读预览操作", "Conversation preview actions"),
+            UiSlot::FileSearchResultActions => ("文件搜索结果操作", "File search result actions"),
+            UiSlot::ConversationToolFileActions => ("工具文件操作", "Tool file actions"),
+            UiSlot::ConversationToolSnapshotActions => {
+                ("历史读取快照操作", "Read snapshot actions")
+            }
+            UiSlot::ComposerFeedbackActions => ("待发批注操作", "Feedback actions"),
+            UiSlot::ComposerAgentActions => ("智能体选择操作", "Agent picker actions"),
+            UiSlot::DocumentTableActions => ("表格预览操作", "Table preview actions"),
+            UiSlot::MarkdownDiagramActions => ("图表操作", "Diagram actions"),
             UiSlot::SessionTabDecorations => ("会话标签标记", "Session tab decorations"),
             UiSlot::SessionHistoryActions => ("历史记录操作", "Session history actions"),
             UiSlot::SessionHistoryDecorations => ("历史时间轴标记", "Session history decorations"),

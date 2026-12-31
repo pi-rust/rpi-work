@@ -407,6 +407,113 @@ mod tests {
     }
 
     #[gpui::test]
+    fn tool_file_and_snapshot_actions_require_the_displayed_session_project(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let (view, cx) = fixture(cx, root.path());
+        let slots = [
+            UiSlot::ConversationToolFileActions,
+            UiSlot::ConversationToolSnapshotActions,
+        ];
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell
+                    .desktop_plugins
+                    .set_archives(catalog_with_outlets(&[TAKE_UI_ACTION], &slots));
+                shell.preferences.expand_tool_activity = true;
+                shell.preferences.minimal_activity = false;
+                shell.transcript.preview(
+                    0,
+                    "dark",
+                    vec![
+                        json!({"role":"assistant", "entryId":"start", "content":[{"type":"toolCall",
+                        "id":"read-test", "name":"read", "arguments":{"path":"src/a.rs"}}]}),
+                        json!({"role":"toolResult", "toolCallId":"read-test", "toolName":"read",
+                        "isError":false, "content":"recorded read"}),
+                    ],
+                );
+                shell.repaint_transcript(cx);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let file = "plugin-action/conversation.tool.file.actions/project-kit/tool-0";
+        let snapshot = "plugin-action/conversation.tool.snapshot.actions/project-kit/tool-1";
+        assert!(cx.debug_bounds(file).is_some());
+        assert!(cx.debug_bounds(snapshot).is_some());
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell.project = Some(1);
+                shell.repaint_transcript(cx);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(file).is_none());
+        assert!(cx.debug_bounds(snapshot).is_none());
+    }
+
+    #[gpui::test]
+    fn search_result_actions_require_a_current_result(cx: &mut gpui::TestAppContext) {
+        use work_core::api::{
+            ProjectSearchHit, ProjectSearchMode, ProjectSearchQuery, ProjectSearchResults,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let (view, cx) = fixture(cx, root.path());
+        let slots = [
+            UiSlot::FileSearchActions,
+            UiSlot::FileSearchResultActions,
+            UiSlot::FileHistoryActions,
+            UiSlot::FileHistoryDecorations,
+        ];
+        cx.update(|window, cx| {
+            view.update(cx, |shell, cx| {
+                shell
+                    .desktop_plugins
+                    .set_archives(catalog_with_outlets(&[TAKE_UI_ACTION], &slots));
+                shell.open_project_search(ProjectSearchMode::Text, "src".into(), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("file.search.actions").is_some());
+        assert!(cx.debug_bounds("file.search.result.actions").is_none());
+        cx.simulate_input("needle");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell.files.pending = None;
+                shell.files.sequence += 1;
+                shell.files.route = Some(Route::Search(ProjectSearchQuery {
+                    mode: ProjectSearchMode::Text,
+                    directory: "src".into(),
+                    query: "needle".into(),
+                }));
+                shell.files.result = Some(Ok(Contents::Search(ProjectSearchResults {
+                    hits: vec![ProjectSearchHit {
+                        path: "src/main.rs".into(),
+                        line: Some(3),
+                        preview: "needle".into(),
+                    }],
+                    truncated: false,
+                })));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("file.search.result.actions").is_some());
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell.files.route = None;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("file.search.result.actions").is_none());
+        assert!(cx.debug_bounds("file.search.actions").is_some());
+    }
+
+    #[gpui::test]
     fn search_and_history_outlets_follow_the_active_file(cx: &mut gpui::TestAppContext) {
         use work_core::api::{GitCommit, GitFileHistory, GitFileRevision, ProjectSearchMode};
         let root = tempfile::tempdir().unwrap();

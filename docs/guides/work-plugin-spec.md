@@ -252,11 +252,44 @@ A toggle needs ID, label and Boolean default. A choice needs nonempty options co
 
 Closing an `inspector.tabs` tab affects only the current workbench. Closing the active tab releases its panel and returns to the previous workbench tab. Closing another tab keeps the current panel active. The plugin stays enabled and retains its settings and permissions. The desktop provides the close button automatically.
 
+### Instance updates, search references and correlated activity
+
+The 184 top-level slots include these 13 additions. Require a host and installer with this feature set in `>=0.1.94, <0.2.0`. `session.row.decorations` also accepts `device`. Cross-row updates remain limited to visible sessions in the current local project. Nodes and saved previews use opaque keys. Preview actions never implicitly connect or select a conversation.
+
+| Slot | Location | Scope |
+|---|---|---|
+| `project.group.menu` | Project-group menu | `device` |
+| `project.group.decorations` | Project-group badges | `device` |
+| `node.row.actions` | Node actions | `device` |
+| `node.status.items` | Node status | `device` |
+| `session.saved.row.actions` | Saved conversation actions | `project / device` |
+| `session.preview.actions` | Conversation preview actions | `project / device` |
+| `file.search.result.actions` | File search result actions | `project` |
+| `conversation.tool.file.actions` | Tool file actions | `project` |
+| `conversation.tool.snapshot.actions` | Read snapshot actions | `project` |
+| `composer.feedback.actions` | Feedback actions | `project / session` |
+| `composer.agent.actions` | Agent picker actions | `project / session` |
+| `document.table.actions` | Table preview actions | `project / session` |
+| `markdown.diagram.actions` | Diagram actions | `session` |
+
+**Incremental publication**. Request `desktop.patchUiItems`, `desktop.removeUiItems` and `desktop.clearUiItems` separately as needed. Project scripts use the corresponding `background.host.*` grants. Start at revision 0 per instance, passing the latest `revision` as `expectedRevision`. Successful changes advance by one. Invalid batches preserve the previous state. Patch and remove accept 1–32 entries keyed by `{id,instance?}`. Clear accepts only the revision. The `{count,revision}` response counts written or actually removed items. Existing `desktop.setUiItems` keeps its full replacement behavior and return format, also advancing the revision. Each publisher is limited to 256 entries, 64 search hits and 256 KiB in total. Each request is still limited to 16 KiB. Discard old responses on rebinding, remounting or revocation.
+
+```js
+const {revision} = await work.call('patch', {expectedRevision:0, items:[{id:'cost',instance:rowId,label:'120 tokens'}]})
+await work.call('remove', {expectedRevision:revision, items:[{id:'cost',instance:rowId}]})
+```
+
+Device panels can separately request `desktop.listUiGroups` with `localOnly:true`. Pass `{}` for `{nodeId,sessionIds,groups:[{id,sessionIds}],truncated}`. The host supplies visible conversation IDs for the current local project and local groups without titles, directories or messages. When limits are exceeded, `truncated:true` and empty lists prevent partial totals.
+
+**Gestures**. `file.search.result.actions` and `conversation.tool.file.actions` provide a project-relative path in `outlet.instance`. A `conversation.tool.snapshot.actions` invocation supplies `{kind:'toolSnapshot',path,text,truncated}` from a verified historical tool read, up to 16 KiB. It never grants current disk access or write permission. For `workspace.search.result.actions`, claim the opaque `context.instance` using `desktop.takeUiAction`. Pass `{reference:instance}` to the separately granted `desktop.takeSearchResult` to receive `{kind}` once, with `session`, `project`, `command` or `plugin`. A missing, expired or invalidated reference returns `null`. Reconnecting and reopening search invalidate references. Lifetime is at most 30 seconds. No title, query, remote ID or command execution is supplied.
+
+**Correlated activity**. Grant local `desktop.observeCorrelated` or `background.host.observeCorrelated` separately. Use `{subscribe:true}` to replace this instance’s lifecycle subscription or `false` to cancel. Only verified events include random `turnId`, `toolId` or `subagentId` fields. Authorized job receipts for this plugin may generate `job.status` with `jobId` and `status`. Correlation keys expire within five minutes and grant no access. Existing subscriptions keep their original type and sequence fields. Project scripts can request `background.host.schedules.summary` separately for `ctx.call('desktop.schedules.summary',{})`. Only counts, the next scheduled time and the latest completion status are returned for the local project. Stop updating on an unsupported node.
+
 ### Additional workbench outlets, conditions and instances
 
 [81 new outlets and walkthrough](work-plugin-outlets.md) · [Example plugin](../../examples/work-plugin-outlets/plugin.json)
 
-The desktop supports 171 top-level slots and 19 component kinds. Check `plugins.slots` for the 30 slots accepting `component`. Set `engines.work` to `>=0.1.94, <0.2.0` for these additions. Existing manifests and grants retain their previous scope.
+The desktop supports 184 top-level slots and 19 component kinds. Check `plugins.slots` for the 31 slots accepting `component`. Set `engines.work` to `>=0.1.94, <0.2.0` for these additions. Existing manifests and grants retain their previous scope.
 
 - Combine `showIf` rules with `{"kind":"and","rules":[...]}`, `{"kind":"or","rules":[...]}` and `{"kind":"not","rule":...}`. Each group accepts 1–8 rules. The root has depth 0, maximum depth is 4 and the tree is limited to 32 nodes. All predicates must apply to the slot. Visibility never grants access.
 - Each `desktop.setUiItems` item accepts an optional `instance`, for example `{"id":"cost","instance":"session-42","label":"120 tokens"}`. Use a host target identifier of at most 1024 UTF-8 bytes. ID and instance must be unique together. Exact matches precede defaults. Panels take precedence at the same specificity. Cross-row updates apply only to visible sessions in the same local project. Private model names are omitted. Search candidates accept `category` (64 bytes) and `icon` (`clock`, `workflow`, `chartColumn`). Search queries stay local.

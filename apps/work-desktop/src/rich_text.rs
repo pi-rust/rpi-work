@@ -27,6 +27,10 @@ use crate::{icons::icon, theme::Palette};
 #[path = "mermaid.rs"]
 mod mermaid;
 
+#[cfg(all(test, feature = "ui-tests"))]
+#[path = "composer_document_tests.rs"]
+mod composer_document_tests;
+
 enum MarkdownStyle {
     Answer,
     User,
@@ -96,11 +100,11 @@ impl Shell {
             MarkdownStyle::Answer,
             self.navigation_keyboard_enabled() && self.layout.overlay.is_none(),
             LinkTarget::Inspector,
-            Some(Answer {
+            Some(Message {
                 key,
                 shell: self,
                 cx,
-                code_outlet: &code_outlet,
+                code_outlet: Some(&code_outlet),
             }),
         )
     }
@@ -162,7 +166,7 @@ impl Shell {
         style: MarkdownStyle,
         keyboard: bool,
         link_target: LinkTarget,
-        answer: Option<Answer<'_>>,
+        message: Option<Message<'_>>,
     ) -> gpui::Stateful<Div> {
         let index = std::cell::Cell::new(0);
         let (font_size, line_height, spacing) = if matches!(style, MarkdownStyle::Reasoning) {
@@ -206,7 +210,7 @@ impl Shell {
                         MarkdownStyle::Answer | MarkdownStyle::User | MarkdownStyle::Preview
                     )
                     .then_some(self.preferences.locale),
-                    answer,
+                    message,
                     code_index: &index,
                     heading_font: heading_font.clone(),
                     code_font: code_font.clone(),
@@ -245,13 +249,28 @@ impl Shell {
         view: &MarkdownView,
         keyboard: bool,
     ) -> impl IntoElement {
+        self.render_user_text(key, view, keyboard, None)
+    }
+
+    pub(super) fn render_user_text(
+        &self,
+        key: &str,
+        view: &MarkdownView,
+        keyboard: bool,
+        cx: Option<&Context<Self>>,
+    ) -> impl IntoElement {
         self.render_markdown_with_code(
             key,
             view,
             MarkdownStyle::User,
             keyboard,
             LinkTarget::Inspector,
-            None,
+            cx.map(|cx| Message {
+                key,
+                shell: self,
+                cx,
+                code_outlet: None,
+            }),
         )
     }
 
@@ -496,11 +515,11 @@ fn code_highlights<'a>(
 
 type CodeOutlet<'a> = dyn Fn(&str, usize, &str, AnyElement) -> Vec<AnyElement> + 'a;
 
-struct Answer<'a> {
+struct Message<'a> {
     key: &'a str,
     shell: &'a Shell,
     cx: &'a Context<'a, Shell>,
-    code_outlet: &'a CodeOutlet<'a>,
+    code_outlet: Option<&'a CodeOutlet<'a>>,
 }
 
 struct Markdown<'a> {
@@ -515,7 +534,7 @@ struct Markdown<'a> {
     diagram_locale: Option<super::settings::Locale>,
     spacing: f32,
     fragments: SelectionFragments,
-    answer: Option<Answer<'a>>,
+    message: Option<Message<'a>>,
     code_index: &'a std::cell::Cell<usize>,
     heading_font: gpui::Font,
     code_font: gpui::Font,
@@ -589,13 +608,17 @@ impl Markdown<'_> {
                 offset,
                 children,
             } => {
-                let saved = self.answer.as_ref().and_then(|answer| {
-                    let session = answer.shell.session?;
-                    let key = format!("details/{}/{offset}", answer.key);
-                    let reading = &answer.shell.transcript.reading;
-                    let expanded = reading.is_open(Some(session), &key, *open);
-                    Some((answer.cx.weak_entity(), key, expanded))
-                });
+                let saved = self
+                    .message
+                    .as_ref()
+                    .filter(|m| m.code_outlet.is_some())
+                    .and_then(|answer| {
+                        let session = answer.shell.session?;
+                        let key = format!("details/{}/{offset}", answer.key);
+                        let reading = &answer.shell.transcript.reading;
+                        let expanded = reading.is_open(Some(session), &key, *open);
+                        Some((answer.cx.weak_entity(), key, expanded))
+                    });
                 let body = if matches!(saved, Some((_, _, false))) {
                     // Keep later plugin IDs stable without building hidden code widgets.
                     self.code_index
@@ -623,9 +646,9 @@ impl Markdown<'_> {
             } => {
                 let index = self.code_index.get();
                 self.code_index.set(index + 1);
-                let element = self.code(code, language, tokens);
-                let content = match &self.answer {
-                    Some(answer) => (answer.code_outlet)(language, index, code, element),
+                let element = self.code(code, language, tokens, index);
+                let content = match self.message.as_ref().and_then(|m| m.code_outlet) {
+                    Some(outlet) => outlet(language, index, code, element),
                     None => vec![element],
                 };
                 return Some(div().min_w_0().children(content).into_any_element());
@@ -843,7 +866,7 @@ impl Markdown<'_> {
         }
     }
 
-    fn code(&self, code: &str, language: &str, tokens: &[CodeToken]) -> AnyElement {
+    fn code(&self, code: &str, language: &str, tokens: &[CodeToken], index: usize) -> AnyElement {
         let copy = SharedString::from(code.to_owned());
         let display = code.strip_suffix('\n').unwrap_or(code);
         let lines = if code.is_empty() {
@@ -927,7 +950,18 @@ impl Markdown<'_> {
         if language.eq_ignore_ascii_case("mermaid")
             && let Some(locale) = self.diagram_locale
         {
+            let actions = self.message.as_ref().and_then(|message| {
+                let slot = work_plugin_api::UiSlot::MarkdownDiagramActions;
+                if message.shell.session.is_none() || !message.shell.has_plugin_slot(slot) {
+                    return None;
+                }
+                let instance = mermaid::diagram_instance(message.key, index);
+                message
+                    .shell
+                    .plugin_outlet(slot, Some(&instance), message.cx)
+            });
             return mermaid::Diagram {
+                actions,
                 code: copy,
                 source,
                 keyboard: self.keyboard,

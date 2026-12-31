@@ -8,6 +8,7 @@ use gpui::{
 };
 use gpui_component::input::{self, Input, InputEvent, InputState};
 use work_core::api::AgentBackendOption;
+use work_plugin_api::UiSlot;
 
 use super::{Choice, Choices, ConfigField, Menu, RuntimeState, Shell, acp, field_index};
 use crate::{data::AbortRead, icons::icon, shell::settings::local_agents};
@@ -37,6 +38,14 @@ pub(super) struct Picker {
 enum Row {
     Agent(usize),
     Model(usize),
+}
+
+// Only built-in identifiers are public. A custom backend can be named after
+// an account, a private endpoint or an executable path.
+fn agent_instance(backend: &str) -> &'static str {
+    local_agents()
+        .find_map(|(id, _)| (id == backend).then_some(id))
+        .unwrap_or("custom")
 }
 
 fn agent_list(catalog: Option<Vec<AgentBackendOption>>, current: &str) -> Vec<AgentBackendOption> {
@@ -660,6 +669,11 @@ impl Shell {
             .when(preview && !searching, |v| {
                 v.child(self.text(name.to_owned(), 13., p.text).flex_1().truncate())
             })
+            .children(self.plugin_outlet(
+                UiSlot::ComposerAgentActions,
+                Some(agent_instance(backend)),
+                cx,
+            ))
             .when(self.has_composer_choices() && backend == active, |v| {
                 v.child(
                     self.navigation_tooltip(
@@ -1050,6 +1064,19 @@ mod tests {
         assert_eq!(rows("second -BETA", &[], &models), [Row::Model(1)]);
         assert_eq!(rows("Vendor/123", &[], &models), [Row::Model(2)]);
         assert!(rows("no match", &[], &models).is_empty());
+    }
+
+    #[test]
+    fn agent_instances_only_disclose_built_in_ids() {
+        assert_eq!(agent_instance("rpi"), "rpi");
+        for private in [
+            "custom-account",
+            "https://example.test:8000",
+            "/private/bin",
+            "…",
+        ] {
+            assert_eq!(agent_instance(private), "custom");
+        }
     }
 
     #[test]

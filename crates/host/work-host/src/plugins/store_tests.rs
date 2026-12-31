@@ -810,3 +810,25 @@ fn workbench_lifecycle_subscription_has_no_implicit_content_access() {
         &[work_plugin_api::OBSERVE_LIFECYCLE],
     );
 }
+
+#[test]
+fn scoped_publication_and_lookup_do_not_share_grants() {
+    use work_plugin_api::{
+        CLEAR_UI_ITEMS, LIST_UI_GROUPS, OBSERVE_CORRELATED, OBSERVE_LIFECYCLE, PATCH_UI_ITEMS,
+        REMOVE_UI_ITEMS, SET_UI_ITEMS, TAKE_SEARCH_RESULT, TAKE_UI_ACTION,
+    };
+    let capabilities = [
+        PATCH_UI_ITEMS,
+        REMOVE_UI_ITEMS,
+        CLEAR_UI_ITEMS,
+        SET_UI_ITEMS,
+        LIST_UI_GROUPS,
+        TAKE_UI_ACTION,
+        TAKE_SEARCH_RESULT,
+        OBSERVE_LIFECYCLE,
+        OBSERVE_CORRELATED,
+    ];
+    for capability in capabilities {
+        check_panel_grant(capability, &capabilities);
+    }
+}

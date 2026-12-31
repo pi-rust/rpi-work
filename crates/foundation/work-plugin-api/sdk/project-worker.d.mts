@@ -3,11 +3,12 @@ import type {ProjectOperations,ProjectEvent,SessionEvent,ToolResultEvent,Lifecyc
 type Group = 'sessions'|'tools'|'models'|'state'|'checkpoints'|'config'|'files'|'git'|'network'|
   'jobs'|'workspaces'|'resources'|'secrets'|'events'|'tasks'|'agent';
 type WorkerOperations = ProjectOperations & {
+  'desktop.schedules.summary': [Record<string,never>,{total:number,enabled:number,active:number,nextAt:string|null,latest:{at:string,status:string}|null}];
   'desktop.receiveUiAction': [{subscribe:boolean},{subscribed:boolean}];
 };
 /** A user click on this plugin's runWorker contribution. No panel data or submission fields. */
 export type WorkerUiActionEvent = {type:'hostState',field:'uiAction',value:{action:string,slot:string,instance:string|null}};
-export type HostAction = 'desktop.setUiItems'|'desktop.observeLifecycle'|'desktop.receiveUiAction' | Exclude<Extract<keyof ProjectOperations,`desktop.${Group}.${string}`>,'desktop.sessions.open'>;
+export type HostAction = 'desktop.schedules.summary'|'desktop.setUiItems'|'desktop.patchUiItems'|'desktop.removeUiItems'|'desktop.clearUiItems'|'desktop.observeCorrelated'|'desktop.observeLifecycle'|'desktop.receiveUiAction' | Exclude<Extract<keyof ProjectOperations,`desktop.${Group}.${string}`>,'desktop.sessions.open'>;
 type Args<A extends HostAction> = WorkerOperations[A][0];
 type Output<A extends HostAction> = WorkerOperations[A][1];
 type Method<A extends HostAction> = A extends 'desktop.tools.call' ?

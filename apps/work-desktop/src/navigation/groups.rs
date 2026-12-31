@@ -61,6 +61,40 @@ pub(super) enum Row<'a> {
     Project(usize, &'a ProjectItem, bool),
 }
 
+impl Shell {
+    /// IDs only. The caller still has to filter members by the plugin's grant.
+    pub(in crate::shell) fn plugin_local_groups(&self) -> Vec<(String, Vec<String>)> {
+        if !self.local_session_plugins_available() || self.local_node_unavailable() {
+            return Vec::new();
+        }
+        let Some(groups) = self
+            .preferences
+            .navigation
+            .groups
+            .get(&self.navigation_node_key())
+        else {
+            return Vec::new();
+        };
+        let registered: HashSet<_> = self
+            .snapshot
+            .registered_projects()
+            .map(|(_, project)| project.id.as_str())
+            .collect();
+        groups
+            .iter()
+            .filter_map(|(id, group)| {
+                let projects: Vec<_> = group
+                    .projects
+                    .iter()
+                    .filter(|project| registered.contains(project.as_str()))
+                    .cloned()
+                    .collect();
+                (!projects.is_empty()).then(|| (id.to_string(), projects))
+            })
+            .collect()
+    }
+}
+
 impl Preferences {
     pub(super) fn group_for(&self, node: &str, project: &str) -> Option<Uuid> {
         self.groups

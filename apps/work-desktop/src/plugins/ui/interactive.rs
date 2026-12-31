@@ -23,6 +23,7 @@ use work_viewmodel::conversation::markdown::MarkdownView;
 use super::{Document, InspectorDocument, Overlay, Shell, Surface, UiSlot};
 use crate::shell::desktop_plugins::{Store, panel_native::View};
 
+pub(super) const LOCAL_USAGE_NODE: &str = "rpi-work://local";
 const READ_SESSION_TRACE: &str = "desktop.readSessionTrace";
 const READ_LANGFUSE_TRACE: &str = "desktop.readLangfuseTrace";
 
@@ -647,7 +648,7 @@ impl Shell {
             .or_else(work_host::client)
         {
             nodes.push((
-                "rpi-work://local".into(),
+                LOCAL_USAGE_NODE.into(),
                 self.tr("此电脑", "This computer").into(),
                 client,
             ));
@@ -889,12 +890,18 @@ async fn invoke(
                     ));
                 }
                 match action.capability.as_str() {
-                    work_plugin_api::OBSERVE_LIFECYCLE => {
+                    work_plugin_api::OBSERVE_CORRELATED | work_plugin_api::OBSERVE_LIFECYCLE => {
                         let subscribe = serde_json::from_value::<state::Observe>(arguments)
                             .map_err(|_| "Expected a subscribe boolean")?
                             .subscribe;
                         let stream = subscribe
-                            .then(|| lifecycle::Stream::new(shell))
+                            .then(|| {
+                                if action.capability == work_plugin_api::OBSERVE_CORRELATED {
+                                    lifecycle::Stream::new_correlated(shell)
+                                } else {
+                                    lifecycle::Stream::new(shell)
+                                }
+                            })
                             .transpose()?;
                         let mount = shell
                             .plugin_ui
@@ -926,6 +933,34 @@ async fn invoke(
                         Ok(Dispatch::Immediate(
                             shell.take_slash_command(token).unwrap_or(Value::Null),
                         ))
+                    }
+                    work_plugin_api::TAKE_SEARCH_RESULT => {
+                        #[derive(Deserialize)]
+                        #[serde(deny_unknown_fields)]
+                        struct Reference {
+                            reference: String,
+                        }
+                        let arg = serde_json::from_value::<Reference>(arguments)
+                            .map_err(|_| "Expected a search reference")?;
+                        Ok(Dispatch::Immediate(
+                            shell
+                                .take_search_result(token, &arg.reference, cx)
+                                .unwrap_or(Value::Null),
+                        ))
+                    }
+                    work_plugin_api::LIST_UI_GROUPS => {
+                        serde_json::from_value::<EmptyArguments>(arguments)
+                            .map_err(|_| "Expected no arguments")?;
+                        shell.local_group_targets(token).map(Dispatch::Immediate)
+                    }
+                    work_plugin_api::PATCH_UI_ITEMS
+                    | work_plugin_api::REMOVE_UI_ITEMS
+                    | work_plugin_api::CLEAR_UI_ITEMS => {
+                        let response =
+                            shell.change_panel_items(token, &action.capability, arguments)?;
+                        shell.repaint_transcript(cx);
+                        cx.notify();
+                        Ok(Dispatch::Immediate(response))
                     }
                     work_plugin_api::SET_UI_ITEMS => {
                         let count = shell.set_live_items(token, arguments)?;

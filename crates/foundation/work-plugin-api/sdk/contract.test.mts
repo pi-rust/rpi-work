@@ -9,6 +9,7 @@ export async function usePanel(client: PanelClient) {
     job:'desktop.jobs.create', resumeJob:'desktop.jobs.resume', state:'desktop.state.get', setState:'desktop.state.set',
     make:'desktop.workspaces.create', bindTree:'desktop.workspaces.session', applyTree:'desktop.workspaces.apply',
     directory:'desktop.sessions.list', attach:'desktop.sessions.attach', acquire:'desktop.sessions.acquire',
+    patch:'desktop.patchUiItems',remove:'desktop.removeUiItems',clear:'desktop.clearUiItems',lookup:'desktop.takeSearchResult',groups:'desktop.listUiGroups',
     events:'desktop.observeLifecycle', takeAction:'desktop.takeUiAction', publish:'desktop.setUiItems',
     runtime:'desktop.runtime.status', message:'desktop.runtime.message',
     tools:'desktop.tools.list', read:'desktop.tools.call', receipt:'desktop.tools.status',
@@ -25,6 +26,10 @@ export async function usePanel(client: PanelClient) {
     {id:'search',results:[{id:'audit',title:'Audit',category:'Tools',icon:'clock'}]}]});
   // @ts-expect-error Untrusted publications cannot introduce form controls.
   await panel.call('publish',{items:[{id:'job',component:{kind:'input',id:'value',label:'Name'}}]});
+  const {revision:uiRevision} = await panel.call('patch',{expectedRevision:0,items:[{id:'cost',instance:'one',label:'Ready'}]});
+  await panel.call('remove',{expectedRevision:uiRevision,items:[{id:'cost',instance:'one'}]});
+  // @ts-expect-error Explicit expected revisions prevent lost updates.
+  await panel.call('clear',{});
   const invocation = await panel.call('takeAction',{});
   if (invocation) {
     const fields:string[] = [invocation.action,invocation.slot,invocation.context.kind];

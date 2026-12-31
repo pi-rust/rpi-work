@@ -5,7 +5,7 @@ mod detail;
 
 use super::{
     Shell,
-    desktop_plugins::Input as PluginInput,
+    desktop_plugins::{ActionTarget, Input as PluginInput, MAX_SELECTION_BYTES},
     tool_activity::{tool_action_target, tool_glyph},
     tool_files, tool_progress, tool_result, tool_timing,
 };
@@ -74,6 +74,73 @@ impl ToolDetail<'_> {
     fn path(&self) -> &str {
         self.file.map_or(self.target, |file| &file.path)
     }
+}
+
+// Confirm the projection still belongs to this history page. Only accept
+// plain text blocks and compare them without joining another copy.
+fn matches_read_text(content: &Value, mut remaining: &str) -> bool {
+    if remaining.is_empty() {
+        return false;
+    }
+    let parts = content
+        .as_array()
+        .map_or(std::slice::from_ref(content), Vec::as_slice);
+    for part in parts {
+        let text = match part {
+            Value::String(text) => Some(text.as_str()),
+            Value::Object(_) if matches!(part["type"].as_str(), Some("text" | "output_text")) => {
+                part.get("content")
+                    .or_else(|| part.get("text"))
+                    .and_then(Value::as_str)
+            }
+            _ => None,
+        };
+        let Some(rest) = text.and_then(|text| remaining.strip_prefix(text)) else {
+            return false;
+        };
+        remaining = rest;
+    }
+    remaining.is_empty()
+}
+
+// The transcript can also display live output. A snapshot requires a matching
+// persisted read result and never falls back to the file or the call arguments.
+fn tool_snapshot_target(
+    path: String,
+    block: &ToolView,
+    result: &ToolResult<'_>,
+    history: &[Value],
+    arguments: &str,
+    first_line: u32,
+) -> Option<ActionTarget> {
+    let message = history.get(block.result_message?)?;
+    if !tool_display::is_read(&block.name)
+        || !matches!(
+            message["role"].as_str(),
+            Some("tool" | "toolResult" | "tool_result")
+        )
+        || block.id.is_empty()
+        || message["toolCallId"].as_str()? != block.id
+        || message
+            .get("toolName")
+            .is_some_and(|name| !name.as_str().is_some_and(tool_display::is_read))
+        || message["isError"].as_bool() != Some(false)
+        || !matches_read_text(&message["content"], result.captured_text(block)?)
+    {
+        return None;
+    }
+    let (excerpt, note) = result.read_excerpt(block, history, arguments, first_line);
+    if excerpt.is_empty() {
+        return None;
+    }
+    let end = excerpt.floor_char_boundary(MAX_SELECTION_BYTES.min(excerpt.len()));
+    Some(ActionTarget::ToolSnapshot {
+        path,
+        text: excerpt[..end].to_owned(),
+        truncated: end < excerpt.len()
+            || !note.is_empty()
+            || message["details"]["truncation"]["truncated"].as_bool() == Some(true),
+    })
 }
 
 struct ToolLinks {
@@ -154,6 +221,7 @@ impl Shell {
             elapsed,
             status_items,
         };
+        let plugin_links = self.tool_file_plugins(&detail_data, cx);
         let title = self.tool_title(block, target, file.as_ref(), links);
         div()
             .id(SharedString::from(key.to_owned()))
@@ -188,6 +256,7 @@ impl Shell {
                     })
                 },
             )
+            .children(plugin_links)
             .children(self.agent_card_group(block, cx))
             .children(detail.map(|panel| {
                 self.fade_activity(
@@ -222,6 +291,41 @@ impl Shell {
             .into_any_element()
     }
 
+    fn tool_file_plugins(&self, detail: &ToolDetail<'_>, cx: &Context<Self>) -> Option<Div> {
+        let file = detail.file?;
+        let slot = UiSlot::ConversationToolFileActions;
+        let snapshot_slot = UiSlot::ConversationToolSnapshotActions;
+        let snapshot = self.has_plugin_slot(snapshot_slot);
+        if !snapshot && !self.has_plugin_slot(slot) {
+            return None;
+        }
+        let path = self.tool_plugin_path(file)?;
+        let actions = self.plugin_outlet(slot, Some(&path), cx);
+        let snapshots = if snapshot {
+            tool_snapshot_target(
+                path,
+                detail.block,
+                detail.result,
+                detail.history,
+                detail.arguments,
+                file.line.unwrap_or(1),
+            )
+            .and_then(|target| self.plugin_context_group(snapshot_slot, target, cx))
+        } else {
+            None
+        };
+        (actions.is_some() || snapshots.is_some()).then(|| {
+            div()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .gap_1()
+                .px_2()
+                .children(actions)
+                .children(snapshots)
+        })
+    }
+
     fn tool_links(
         &self,
         block: &ToolView,
@@ -236,14 +340,14 @@ impl Shell {
         let captured_text = read_tool.then(|| result.captured_text(block)).flatten();
         let preview_button = file.and_then(|file| {
             if result.image_result && tool_result::show_read_preview(block) {
-                self.tool_file_button(
+                self.tool_file_link(
                     "tool-read-image",
                     file,
                     FileButton::ReadImage(&block.id),
                     cx,
                 )
             } else if let Some(text) = captured_text {
-                self.tool_file_button(
+                self.tool_file_link(
                     "tool-read-snapshot",
                     file,
                     FileButton::ReadSnapshot(text),
@@ -251,7 +355,7 @@ impl Shell {
                 )
             } else {
                 let diff = result.diff.as_ref().filter(|_| edit_tool)?;
-                self.tool_file_button("tool-edit-diff", file, FileButton::EditDiff(diff), cx)
+                self.tool_file_link("tool-edit-diff", file, FileButton::EditDiff(diff), cx)
             }
         });
         let project_file_button = file.and_then(|file| {
@@ -262,7 +366,7 @@ impl Shell {
             } else {
                 FileButton::ProjectLocation
             };
-            self.tool_file_button("tool-file-link", file, action, cx)
+            self.tool_file_link("tool-file-link", file, action, cx)
         });
 
         ToolLinks {
@@ -480,5 +584,76 @@ impl Shell {
             status_content,
             cx,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::{ActivityItem, Row, present_rows};
+    use serde_json::json;
+
+    fn snapshot(name: &str, content: Value, details: Value, error: bool) -> Option<Value> {
+        let history = [
+            json!({"role":"assistant", "entryId":"start", "content":[{"type":"toolCall",
+                "id":"call", "name":name, "arguments":{"path":"src/a.rs", "command":"unrelated"}}]}),
+            json!({"role":"toolResult", "toolCallId":"call", "toolName":name, "isError":error,
+                "content":content, "details":details}),
+        ];
+        let rows = present_rows(
+            &mut Default::default(),
+            "fixture",
+            &history,
+            &[],
+            None,
+            Default::default(),
+            &[],
+        );
+        let Row::Activity { items, .. } = &rows[0] else {
+            panic!("expected tool activity")
+        };
+        let ActivityItem::Tool { block, .. } = &items[0] else {
+            panic!("expected tool call")
+        };
+        let args = block.display_arguments(&history);
+        let result = ToolResult::present(block, &history, &args);
+        let target = |page: &[Value]| {
+            tool_snapshot_target("src/a.rs".into(), block, &result, page, &args, 1)
+        };
+        assert!(target(&[]).is_none());
+        assert!(target(&[Value::Null, json!({"role":"toolResult", "toolCallId":"call", "toolName":"read", "isError":false, "content":"replacement"})]).is_none());
+        target(&history).map(|target| json!(target))
+    }
+
+    #[test]
+    fn plugin_snapshot_exposes_only_recorded_read_text() {
+        let details = json!({"truncation":{"content":"old text"}, "other":"metadata"});
+        let content = json!([{"type":"text", "text":"old text\n\n[More lines available.]"}]);
+        assert_eq!(
+            snapshot("functions.read", content, details, false),
+            Some(json!({
+                "kind":"toolSnapshot", "path":"src/a.rs", "text":"old text", "truncated":true
+            }))
+        );
+        for name in ["bash", "write", "edit"] {
+            assert!(snapshot(name, json!("output"), Value::Null, false).is_none());
+        }
+        assert!(snapshot("read", json!("failed"), Value::Null, true).is_none());
+        assert!(snapshot("read", json!(""), Value::Null, false).is_none());
+        assert!(!matches_read_text(
+            &json!([{"type":"image", "text":"caption"}]),
+            "caption"
+        ));
+    }
+
+    #[test]
+    fn plugin_snapshot_caps_utf8_without_splitting_characters() {
+        let prefix = "a".repeat(16 * 1024 - 1);
+        for (tail, expected, truncated) in [("b", "b", false), ("界", "", true)] {
+            let value =
+                snapshot("read", json!(format!("{prefix}{tail}")), Value::Null, false).unwrap();
+            assert_eq!(value["text"], format!("{prefix}{expected}"));
+            assert_eq!(value["truncated"], truncated);
+        }
     }
 }

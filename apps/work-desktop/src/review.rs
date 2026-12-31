@@ -8,11 +8,21 @@ use work_plugin_api::UiSlot;
 use work_viewmodel::diff_view;
 
 use super::{
-    Overlay, Shell,
+    DraftKey, Overlay, Shell,
     editor::Buffer,
     project_files::{Contents, Route},
 };
 use crate::prompt::Feedback;
+
+// The counter belongs to a draft. Neither the target location nor the comment
+// is part of the instance, including for browser selections.
+fn feedback_instance(draft: DraftKey, id: u64) -> Option<String> {
+    match draft {
+        DraftKey::Session(index) => Some(format!("session:{index}:{id}")),
+        DraftKey::NewConversation(Some(index)) => Some(format!("project:{index}:{id}")),
+        DraftKey::NewConversation(None) => None,
+    }
+}
 
 pub(super) struct Comment {
     target: Target,
@@ -298,6 +308,8 @@ impl Shell {
     ) -> impl IntoElement {
         let palette = self.palette;
         let key = self.draft_key();
+        let actions = UiSlot::ComposerFeedbackActions;
+        let show_actions = self.has_plugin_slot(actions);
         div()
             .id("feedback-draft-list")
             .when(!items.is_empty(), |list| {
@@ -311,6 +323,7 @@ impl Shell {
             .children(items.iter().map(|item| {
                 let id = item.id;
                 div()
+                    .id(("feedback-chip", id))
                     .flex()
                     .items_center()
                     .gap_1()
@@ -320,8 +333,16 @@ impl Shell {
                     .bg(palette.subtle)
                     .child(
                         self.text(item.location.clone(), 11.0, palette.text)
+                            .min_w_0()
                             .truncate(),
                     )
+                    .when(show_actions, |chip| {
+                        chip.children(
+                            feedback_instance(key, id).and_then(|instance| {
+                                self.plugin_outlet(actions, Some(&instance), cx)
+                            }),
+                        )
+                    })
                     .child(
                         self.icon_button("remove-line-feedback", "x", 11.0)
                             .id(("remove-line-feedback", id))
@@ -340,4 +361,17 @@ impl Shell {
                     )
             }))
     }
+}
+
+#[test]
+fn feedback_instances_follow_the_draft_and_item() {
+    assert_eq!(
+        feedback_instance(DraftKey::Session(2), 3).as_deref(),
+        Some("session:2:3")
+    );
+    assert_eq!(
+        feedback_instance(DraftKey::NewConversation(Some(2)), 3).as_deref(),
+        Some("project:2:3")
+    );
+    assert_eq!(feedback_instance(DraftKey::NewConversation(None), 3), None);
 }

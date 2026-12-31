@@ -51,6 +51,10 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
     use std::time::{Duration, Instant};
     let id = "example.readme-watch";
     let (snapshot, node) = Node::project_worker_fixture();
+    // unittest discovery rejects a project without tests. Supply an actual
+    // offline assertion for the scheduled job whose receipt is observed below.
+    std::fs::write(std::path::Path::new(&snapshot.projects[0].path).join("test_worker.py"),
+        "import unittest\nfrom pathlib import Path\nclass Worker(unittest.TestCase):\n    def test_resource(self):\n        self.assertEqual(Path('README.md').read_text(), 'fixture')\n").unwrap();
     let store = Store::load().unwrap();
     let registry_revision = store.revision;
     let record = store
@@ -116,12 +120,24 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
         .is_err()
     );
     assert!(Store::admit_project_call(&record, work_plugin_api::SET_UI_ITEMS).is_ok());
-    for action in [OBSERVE_LIFECYCLE, RECEIVE_UI_ACTION] {
+    for action in [OBSERVE_LIFECYCLE, OBSERVE_CORRELATED, RECEIVE_UI_ACTION] {
         assert!(Store::admit_project_call(&record, action).is_ok());
         assert!(
             Store::admit_inspector_call(registry_revision, id, &record.sha256, action).is_err()
         );
     }
+    let mut old_grants = record.clone();
+    assert!(
+        old_grants
+            .inspector_grants
+            .remove("background.host.observeCorrelated")
+    );
+    assert!(
+        old_grants
+            .inspector_grants
+            .contains("background.host.observeLifecycle")
+    );
+    assert!(Store::admit_project_call(&old_grants, OBSERVE_CORRELATED).is_err());
     assert!(!cx.update(|_, cx| view.read(cx).worker_action_available(id)));
     let imported = cx.update(|_, cx| {
         let project = &view.read(cx).snapshot.projects[0];
@@ -161,9 +177,9 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
     assert!(!cx.update(|_, cx| view.read(cx).project_worker_active(id)));
     assert!(!has_update(cx));
     let expected = if std::env::var("SESSION_TOOLS_EXPECTED").as_deref() == Ok("1") {
-        4
+        5
     } else {
-        3
+        4
     };
     for round in 0..2 {
         begin(cx);
@@ -171,6 +187,7 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
         let start = Instant::now();
         let mut approvals = 0;
         let mut dispatched = false;
+        let mut correlated = false;
         loop {
             cx.run_until_parked();
             if cx.has_pending_prompt() {
@@ -225,6 +242,52 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
                 dispatched = true;
                 executor.advance_clock(LIFECYCLE_INTERVAL);
             }
+            if !correlated
+                && cx.update(|_, cx| {
+                    view.read(cx).plugin_ui.workers.get(id).is_some_and(|run| {
+                        run.logs
+                            .borrow()
+                            .iter()
+                            .any(|line| line == "correlation ready")
+                    })
+                })
+            {
+                cx.update(|_, cx| {
+                    view.update(cx, |shell, _| {
+                        let old = shell.session;
+                        let mut session = crate::data::Snapshot::fixture().sessions.remove(0);
+                        session.id = "private-session".into();
+                        session.project_id = shell.snapshot.projects[0].id.clone();
+                        let index = shell.snapshot.sessions.len();
+                        shell.snapshot.sessions.push(session);
+                        shell.session = Some(index);
+                        let mut foreign = super::super::lifecycle::test_frame("agent_start", None);
+                        foreign.session_id = "foreign".into();
+                        shell.record_plugin_frame(index, &foreign);
+                        for (kind, call) in [
+                            ("agent_start", None),
+                            ("tool_execution_start", Some(("private-a", "read"))),
+                            (
+                                "tool_execution_start",
+                                Some(("private-b", "functions.delegate_task")),
+                            ),
+                            (
+                                "tool_execution_end",
+                                Some(("private-b", "functions.delegate_task")),
+                            ),
+                            ("tool_execution_end", Some(("private-a", "read"))),
+                            ("agent_settled", None),
+                        ] {
+                            let frame = super::super::lifecycle::test_frame(kind, call);
+                            shell.record_plugin_frame(index, &frame);
+                        }
+                        shell.session = old;
+                        shell.snapshot.sessions.pop();
+                    })
+                });
+                correlated = true;
+                executor.advance_clock(LIFECYCLE_INTERVAL);
+            }
             if cx.update(|_, cx| {
                 view.read(cx).plugin_ui.workers.get(id).is_some_and(|run| {
                     run.logs
@@ -255,11 +318,14 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
             );
             std::thread::sleep(Duration::from_millis(15));
         }
-        assert!(dispatched);
+        assert!(dispatched && correlated);
         assert!(cx.update(|_, cx| {
             let shell = view.read(cx);
             let run = shell.plugin_ui.workers.get(id).unwrap();
-            !shell.worker_action_available(id) && run.actions.is_none() && run.activity.is_none()
+            !shell.worker_action_available(id)
+                && run.actions.is_none()
+                && (run.activity.is_some() == (round == 1))
+                && (run.binding.stream.borrow().is_some() == (round == 1))
         }));
         assert_eq!(approvals, expected);
         assert!(has_update(cx));
@@ -270,7 +336,15 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
                 })
             });
         } else {
+            // Revoke after enqueue but before the correlated batch's admission check.
+            cx.update(|_, cx| {
+                view.update(cx, |shell, _| {
+                    shell.record_plugin_event(Lifecycle::FileSaved)
+                })
+            });
             Store::revoke_inspector_grants(&record).unwrap();
+            assert!(Store::admit_project_call(&record, OBSERVE_CORRELATED).is_err());
+            executor.advance_clock(LIFECYCLE_INTERVAL);
             assert!(Store::admit_project_call(&record, work_plugin_api::SET_UI_ITEMS).is_err());
             assert!(Store::admit_project_call(&record, "desktop.state.get").is_err());
             assert!(Store::admit_project_call(&record, OBSERVE_LIFECYCLE).is_err());

@@ -4,9 +4,13 @@ use std::sync::Arc;
 
 use gpui::{Context, Div, Window, div, prelude::*, px};
 use serde_json::Value;
+use work_plugin_api::UiSlot;
 use work_viewmodel::conversation::{markdown::FileReference, tool_display};
 
-use super::{Shell, message_attachments::PreviewLink, tool_preview::ToolDiff};
+use super::{
+    Shell, message_attachments::PreviewLink, project_files::plugin_relative_path,
+    tool_preview::ToolDiff,
+};
 use crate::icons::icon;
 
 pub(super) struct FileLocation {
@@ -133,8 +137,67 @@ fn grep_location(line: &str) -> Option<FileLocation> {
     })
 }
 
+// Apply the same hidden-file and traversal rules as the native link before
+// converting an absolute reference. Never resolve paths against the local disk.
+fn plugin_tool_path(path: &str, root: &str) -> Option<String> {
+    let file = FileReference::parse(path.strip_prefix('@').unwrap_or(path))?;
+    let relative = if file.absolute() {
+        project_path(&file.path, root)?
+    } else {
+        file.path
+    };
+    plugin_relative_path(&relative).then_some(relative)
+}
+
 impl Shell {
+    pub(super) fn tool_plugin_path(&self, location: &FileLocation) -> Option<String> {
+        self.node.as_ref()?;
+        let project = self.snapshot.projects.get(self.project?)?;
+        let session = self.snapshot.sessions.get(self.session?)?;
+        if self.transcript.session != self.session
+            || project.removed
+            || project.id.is_empty()
+            || session.deleted
+            || session.project_removed
+            || session.project_id != project.id
+        {
+            return None;
+        }
+        plugin_tool_path(&location.path, &project.path)
+    }
+
+    // Standalone references include grep and structured tool search results.
+    // The card header mounts its actions outside the disclosure button instead.
     pub(super) fn tool_file_button(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        location: &FileLocation,
+        action: FileButton<'_>,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let slot = UiSlot::ConversationToolFileActions;
+        if self.has_plugin_slot(slot)
+            && let Some(path) = self.tool_plugin_path(location)
+            && let Some(actions) = self.plugin_outlet(slot, Some(&path), cx)
+        {
+            let link = self.tool_file_link("tool-reference", location, action, cx)?;
+            return Some(
+                div().min_w_0().child(
+                    div()
+                        .id(id)
+                        .min_w_0()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .child(link)
+                        .child(actions),
+                ),
+            );
+        }
+        self.tool_file_link(id, location, action, cx)
+    }
+
+    pub(super) fn tool_file_link(
         &self,
         id: impl Into<gpui::ElementId>,
         location: &FileLocation,
@@ -288,6 +351,35 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_tool_paths_require_unambiguous_project_files() {
+        for path in ["@./src/main.rs", "/repo/src/main.rs", "src/main.rs:4"] {
+            assert_eq!(
+                plugin_tool_path(path, "/repo").as_deref(),
+                Some("src/main.rs")
+            );
+        }
+        assert_eq!(
+            plugin_tool_path(r"C:\Repo\src\main.rs", r"c:\repo").as_deref(),
+            Some("src/main.rs")
+        );
+        for path in [
+            "",
+            "src/",
+            "/repo",
+            "/repo-other/a",
+            "../a",
+            "src/../a",
+            "/repo/.env",
+            "https://example.org/a",
+            "a\nb",
+            "file:///repo/a",
+            "~/a",
+        ] {
+            assert!(plugin_tool_path(path, "/repo").is_none(), "{path:?}");
+        }
+    }
 
     #[test]
     fn tool_paths_preserve_spaces_and_resolve_only_inside_the_project() {

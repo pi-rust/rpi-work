@@ -13,6 +13,9 @@ use super::{
 use crate::icons::icon;
 use work_plugin_api::UiSlot;
 
+#[path = "search_targets.rs"]
+mod targets;
+
 const SEARCH_CONTEXT: &str = "WorkrPiWorkbenchSearch";
 const MAX_CATEGORY_WIDTH: f32 = 100.;
 gpui::actions!(workbench, [NextSearchControl, PreviousSearchControl]);
@@ -20,6 +23,7 @@ gpui::actions!(workbench, [NextSearchControl, PreviousSearchControl]);
 pub(super) struct Panel {
     pub(super) open: bool,
     plugin_results: Vec<super::desktop_plugins::PluginCommand>,
+    targets: Option<targets::Snapshot>,
     // Search and native workspace dialogs share the workbench's modal focus and
     // native-surface exclusion. Only search accepts input or activates results.
     pub(super) native: Option<NativePanel>,
@@ -34,6 +38,7 @@ impl Panel {
             open: false,
             native: None,
             plugin_results: Vec::new(),
+            targets: None,
             close_focus: cx.focus_handle(),
             result_focus: Vec::new(),
             scroll: ScrollHandle::new(),
@@ -317,6 +322,7 @@ impl Shell {
             .set_offset(point(px(0.0), px(0.0)));
         // Opening search suspends native panels. Freeze their published index
         // before that happens. Query text never leaves the workbench.
+        self.workbench_search.targets = None;
         self.workbench_search.plugin_results = self.plugin_search_entries();
         self.workbench_search.open = true;
         self.search.focus.focus(window);
@@ -324,6 +330,7 @@ impl Shell {
     }
 
     pub(super) fn close_workbench_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_plugin_search_targets(cx);
         self.workbench_search.open = false;
         if self.workbench_search.native.take().is_none() {
             self.workbench_search.plugin_results.clear();
@@ -618,6 +625,7 @@ impl Shell {
         let palette = self.palette;
         let mut result_focus = std::mem::take(&mut self.workbench_search.result_focus);
         let results = self.workbench_search_results(window, cx);
+        self.refresh_plugin_search_targets(&results, cx);
         result_focus.resize_with(results.len(), || cx.focus_handle());
         let rows: Vec<_> = results
             .into_iter()
@@ -628,12 +636,10 @@ impl Shell {
                     Target::Command(command) => gpui::ElementId::from(command.id),
                     _ => gpui::ElementId::from(("workbench-search-result", index)),
                 };
-                // Never expose query text, remote identifiers or result labels to plugins.
-                let key = match &row.target {
-                    Target::Command(command) => Some(command.id),
-                    _ => None,
-                };
-                let actions = self.plugin_outlet(UiSlot::WorkspaceSearchResultActions, key, cx);
+                let actions = self.workbench_search.targets.as_ref().and_then(|snapshot| {
+                    let opaque_ref = snapshot.reference(index)?;
+                    self.plugin_outlet(UiSlot::WorkspaceSearchResultActions, Some(opaque_ref), cx)
+                });
                 let button = self
                     .button(id, "")
                     .track_focus(focus)

@@ -8,6 +8,7 @@ use gpui::{
 };
 use std::sync::Arc;
 use work_core::api::PROJECT_TEXT_MAX_BYTES;
+use work_plugin_api::UiSlot;
 use work_viewmodel::conversation::{
     code_tokens,
     markdown::{self, CodeToken, Element, MarkdownView, Node},
@@ -101,7 +102,28 @@ impl Format {
             Self::Mermaid => code(text, "mermaid"),
             Self::Table(delimiter) => table(text, delimiter, &mut limited),
         };
-        Document { view, web, limited }
+        // Only successfully parsed delimited files publish a format key.
+        // A Markdown table must never match on its appearance alone.
+        let table_instance = match self {
+            Self::Table(b',') => Some("csv"),
+            Self::Table(b'\t') => Some("tsv"),
+            _ => None,
+        }
+        .filter(|_| {
+            matches!(
+                view.nodes.first(),
+                Some(Node::Element {
+                    tag: Element::Table,
+                    ..
+                })
+            )
+        });
+        Document {
+            view,
+            web,
+            limited,
+            table_instance,
+        }
     }
 }
 
@@ -109,6 +131,7 @@ pub(super) struct Document {
     pub(super) view: MarkdownView,
     web: Option<Arc<Page>>,
     limited: bool,
+    table_instance: Option<&'static str>,
 }
 
 impl Document {
@@ -244,6 +267,31 @@ fn table(text: &str, delimiter: u8, limited: &mut bool) -> MarkdownView {
     }
 }
 
+// Both document readers build their preview without a Shell context. Resolve
+// the owning column at layout time, never the window's currently active node.
+#[derive(IntoElement)]
+struct TableActions {
+    owner: gpui::Entity<super::transcript::View>,
+    navigation_revision: u64,
+    instance: &'static str,
+}
+
+impl RenderOnce for TableActions {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let shell = self.owner.read(cx).shell.clone();
+        let actions = shell
+            .update(cx, |shell, cx| {
+                if shell.navigation_revision != self.navigation_revision {
+                    return None;
+                }
+                shell.plugin_outlet(UiSlot::DocumentTableActions, Some(self.instance), cx)
+            })
+            .ok()
+            .flatten();
+        div().min_w_0().children(actions)
+    }
+}
+
 impl Shell {
     pub(super) fn document_preview(&self, key: &'static str, document: &Document) -> AnyElement {
         let fallback = if document.view.nodes.is_empty() {
@@ -265,6 +313,18 @@ impl Shell {
                     div()
                         .p_3()
                         .min_w_0()
+                        .when_some(
+                            document
+                                .table_instance
+                                .filter(|_| self.has_plugin_slot(UiSlot::DocumentTableActions)),
+                            |body, instance| {
+                                body.child(TableActions {
+                                    owner: self.transcript.view.clone(),
+                                    navigation_revision: self.navigation_revision,
+                                    instance,
+                                })
+                            },
+                        )
                         .when(document.limited, |body| {
                             body.child(
                                 self.text(
@@ -510,6 +570,27 @@ mod tests {
             .unwrap();
         assert!(!svg.interactive && !svg.html.contains("<script>"));
         assert!(svg.html.contains("data:image/svg+xml;base64,"));
+    }
+
+    #[test]
+    fn only_delimited_previews_offer_format_scoped_actions() {
+        for (path, expected) in [
+            ("private.CSV", Some("csv")),
+            ("data.tsv", Some("tsv")),
+            ("data.tab", Some("tsv")),
+            ("notes.md", None),
+        ] {
+            let format = Format::for_path(path).unwrap();
+            let document = format.present("| private |\n| --- |\n| hidden |", |_| None);
+            assert_eq!(document.table_instance, expected);
+        }
+        assert_eq!(
+            Format::attachment("file", "text/csv")
+                .unwrap()
+                .present("name,value\na,1", |_| None)
+                .table_instance,
+            Some("csv")
+        );
     }
 
     #[test]

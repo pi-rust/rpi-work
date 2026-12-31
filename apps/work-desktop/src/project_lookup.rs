@@ -39,6 +39,14 @@ pub(super) struct History {
     request: Option<Task<()>>,
 }
 
+fn search_result_path(directory: &str, path: &str) -> bool {
+    plugin_relative_path(path)
+        && (directory.is_empty()
+            || path
+                .strip_prefix(directory)
+                .is_some_and(|rest| rest.starts_with('/')))
+}
+
 impl Shell {
     pub(in crate::shell) fn project_lookup_available(&self, _: &Window) -> bool {
         self.project_lookup_scope().is_some()
@@ -260,7 +268,11 @@ impl Shell {
                 ))
             }
             (_, Some(Err(error))) => results = results.child(self.project_note(error, true)),
-            (_, Some(Ok(Contents::Search(found)))) => {
+            (Some(query), Some(Ok(Contents::Search(found)))) => {
+                let slot = UiSlot::FileSearchResultActions;
+                let show_actions = self.has_plugin_slot(slot)
+                    && self.file_plugin_scope() == Some(&search.scope)
+                    && matches!(&self.files.route, Some(Route::Search(current)) if *current == query);
                 if found.hits.is_empty() {
                     results = results
                         .child(self.project_note(self.tr("没有匹配结果。", "No matches."), false));
@@ -307,6 +319,20 @@ impl Shell {
                             },
                         )),
                     );
+                    // Keep each action outside the open-file button and scope its GPUI
+                    // identity to the hit, including repeated lines from one file.
+                    if show_actions
+                        && search_result_path(&search.directory, &hit.path)
+                        && let Some(actions) = self.plugin_outlet(slot, Some(&hit.path), cx)
+                    {
+                        results = results.child(
+                            div()
+                                .id(("search-result-actions", index))
+                                .min_w_0()
+                                .debug_selector(move || slot.wire_name().to_owned())
+                                .child(actions),
+                        );
+                    }
                 }
                 if found.truncated {
                     results = results.child(self.project_note(
@@ -625,5 +651,24 @@ impl Shell {
             )
             .child(patch)
             .into_any_element()
+    }
+}
+
+#[test]
+fn search_result_keys_are_files_under_the_requested_directory() {
+    assert!(search_result_path("", "README.md"));
+    assert!(search_result_path("src", "src/lib/tool.rs"));
+    for path in [
+        "src",
+        "src/",
+        "src2/lib.rs",
+        "src/../lib.rs",
+        "src//file",
+        "src/file:12",
+        "/src/lib.rs",
+        "src/file\npreview",
+        "https://example.org",
+    ] {
+        assert!(!search_result_path("src", path), "{path:?}");
     }
 }

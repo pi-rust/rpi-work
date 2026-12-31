@@ -1,0 +1,171 @@
+use super::*;
+use crate::shell::{
+    desktop_plugins::Store,
+    resource_settings::outlet_tests::{fixture, plugin},
+    workbench::Workbench,
+};
+use gpui::{AppContext, Window};
+
+fn open(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.desktop_plugins.set_archives(plugin(&[
+        UiSlot::WorkspaceSearchResultActions,
+        UiSlot::CommandPalette,
+    ]));
+    shell.open_workbench_search(window, cx);
+    let results = shell.workbench_search_results(window, cx);
+    shell.refresh_plugin_search_targets(&results, cx);
+}
+
+fn key(shell: &Shell, matches: impl Fn(&Item) -> bool) -> String {
+    shell
+        .workbench_search
+        .targets
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .find(|(_, item)| matches(item))
+        .unwrap()
+        .0
+        .clone()
+}
+
+#[gpui::test]
+fn search_actions_expose_only_kind_and_retain_only_the_clicked_row(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = fixture(cx);
+    cx.update(|window, cx| view.update(cx, |shell, cx| open(shell, window, cx)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("workspace-result-row-0").is_some());
+    cx.update(|window, cx| {
+        view.update(cx, |shell, cx| {
+            let before = (shell.project, shell.session, shell.navigation_revision);
+            let session = key(shell, |item| matches!(item, Item::Session(..)));
+            let project = key(shell, |item| matches!(item, Item::Project(..)));
+            let command = key(shell, |item| matches!(item, Item::Command(_)));
+            let plugin = key(shell, |item| matches!(item, Item::Plugin(_)));
+            for (reference, kind) in [
+                (&session, "session"),
+                (&project, "project"),
+                (&command, "command"),
+                (&plugin, "plugin"),
+            ] {
+                assert!(uuid::Uuid::parse_str(reference).is_ok());
+                assert_eq!(
+                    shell.plugin_search_target(reference, cx),
+                    Some(json!({"kind":kind}))
+                );
+            }
+            assert!(!shell.retain_plugin_search_target("workbench.settings.open", cx));
+            assert!(shell.retain_plugin_search_target(&plugin, cx));
+            assert!(!shell.retain_plugin_search_target(&session, cx));
+            shell.close_workbench_search(window, cx);
+            assert_eq!(
+                shell.plugin_search_target(&plugin, cx),
+                Some(json!({"kind":"plugin"}))
+            );
+            assert!(shell.plugin_search_target(&session, cx).is_none());
+            assert!(!shell.retain_plugin_search_target(&plugin, cx));
+            assert_eq!(
+                before,
+                (shell.project, shell.session, shell.navigation_revision)
+            );
+            open(shell, window, cx);
+            assert!(shell.plugin_search_target(&plugin, cx).is_none());
+            let current = key(shell, |item| matches!(item, Item::Project(..)));
+            shell.close_workbench_search(window, cx);
+            assert!(shell.plugin_search_target(&current, cx).is_none());
+        })
+    });
+}
+
+#[gpui::test]
+fn stale_query_selection_connection_grant_and_timeout_fail_closed(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = fixture(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |shell, cx| {
+            shell.node = Some(Node::column_test_node());
+            shell.observe_remote_health(true, shell.remote_health_revision(), cx);
+            open(shell, window, cx);
+            let old = key(shell, |item| matches!(item, Item::Project(..)));
+            shell.search.set_value("rpi-work");
+            assert!(!shell.retain_plugin_search_target(&old, cx));
+            let results = shell.workbench_search_results(window, cx);
+            shell.refresh_plugin_search_targets(&results, cx);
+            let project = key(shell, |item| matches!(item, Item::Project(..)));
+            assert_ne!(project, old);
+            shell.search.set_value("pi-rust"); // set_value resets the input revision
+            assert!(shell.plugin_search_target(&project, cx).is_none());
+            shell.close_workbench_search(window, cx);
+            for change in ["navigation", "reconnect", "revoked", "timeout"] {
+                open(shell, window, cx);
+                let id = key(shell, |item| matches!(item, Item::Command(_)));
+                assert!(shell.retain_plugin_search_target(&id, cx));
+                shell.close_workbench_search(window, cx);
+                assert_eq!(
+                    shell.plugin_search_target(&id, cx),
+                    Some(json!({"kind":"command"}))
+                );
+                match change {
+                    "navigation" => shell.navigation_revision += 1,
+                    "reconnect" => shell.node = Some(Node::column_test_node()),
+                    "revoked" => shell.desktop_plugins.set_archives(Store::default()),
+                    "timeout" => {
+                        shell.workbench_search.targets.as_mut().unwrap().phase =
+                            Phase::Closed(Instant::now())
+                    }
+                    _ => unreachable!(),
+                }
+                assert!(shell.plugin_search_target(&id, cx).is_none(), "{change}");
+            }
+            shell.node = None;
+        })
+    });
+}
+
+#[gpui::test]
+fn remote_result_is_bound_to_its_original_owner_and_record(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = fixture(cx);
+    cx.update(|window, cx| {
+        let bench = Workbench::from_window(window, cx).unwrap();
+        let remote = cx.new(|cx| {
+            Shell::new(
+                crate::data::Snapshot::fixture(),
+                None,
+                window.appearance(),
+                cx,
+            )
+        });
+        bench.update(cx, |bench, cx| bench.add(remote.clone(), cx));
+        let remote_id = remote.entity_id();
+        for reconnect in [false, true] {
+            remote.update(cx, |shell, cx| {
+                shell.node = Some(Node::column_test_node());
+                shell.observe_remote_health(true, shell.remote_health_revision(), cx);
+            });
+            let reference = view.update(cx, |shell, cx| {
+                open(shell, window, cx);
+                let id = key(
+                    shell,
+                    |item| matches!(item, Item::Session(owner, 0, ..) if *owner == remote_id),
+                );
+                assert!(shell.retain_plugin_search_target(&id, cx));
+                shell.close_workbench_search(window, cx);
+                assert_eq!(
+                    shell.plugin_search_target(&id, cx),
+                    Some(json!({"kind":"session"}))
+                );
+                id
+            });
+            remote.update(cx, |shell, _| {
+                if reconnect {
+                    shell.node = Some(Node::column_test_node());
+                } else {
+                    shell.snapshot.sessions[0].id = "replacement".into();
+                }
+            });
+            assert!(view.read(cx).plugin_search_target(&reference, cx).is_none());
+            assert_eq!(bench.read(cx).active().entity_id(), view.entity_id());
+        }
+        remote.update(cx, |shell, _| shell.node = None);
+    });
+}

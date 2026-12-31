@@ -228,10 +228,10 @@ pub(super) fn watch(
                 }).collect::<Vec<_>>()))
             })).ok().and_then(Result::ok).flatten();
             let Some((generation,observed)) = observed else { break };
-            if let Some(generation)=generation {
+            if let Some((generation,capability))=generation {
                 let owner=owner.clone();let digest=digest.clone();
                 let grant=background.spawn(async move {
-                    work_host::plugins::Store::admit_inspector_call(revision,&owner,&digest,work_plugin_api::OBSERVE_LIFECYCLE)
+                    work_host::plugins::Store::admit_inspector_call(revision,&owner,&digest,capability)
                 }).await;
                 let _=cx.update(|window,cx| shell.update(cx,|shell,_| {
                     if shell.live_inspector(&token,window){super::lifecycle::deliver(shell,&token,&generation,grant.is_ok());}

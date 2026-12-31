@@ -10,8 +10,15 @@ use std::{sync::Arc, time::Duration};
 #[path = "mermaid/raster.rs"]
 mod raster;
 
+// The row key can originate on a remote node. Never forward it or hash the
+// diagram source. A streaming edit keeps the same block identity.
+pub(super) fn diagram_instance(row: &str, index: usize) -> String {
+    format!("mermaid:{:016x}:{index}", super::stable_text_key(row))
+}
+
 #[derive(IntoElement)]
 pub(super) struct Diagram {
+    pub actions: Option<gpui::AnyElement>,
     pub code: SharedString,
     pub source: ReadingScroll,
     pub palette: Palette,
@@ -106,6 +113,7 @@ fn picture(image: Arc<RenderImage>, keyboard: bool, dark: bool) -> impl IntoElem
 impl RenderOnce for Diagram {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
+            actions,
             code,
             source,
             palette,
@@ -163,6 +171,7 @@ impl RenderOnce for Diagram {
             .text_size(px(12.))
             .text_color(palette.muted)
             .child(div().flex_1().min_w_0().truncate().child("Mermaid"))
+            .children(actions)
             .when(ready, |bar| {
                 bar.child(
                     div()
@@ -208,10 +217,26 @@ impl RenderOnce for Diagram {
     }
 }
 
+#[test]
+fn diagram_instances_are_opaque_and_distinguish_rows_and_blocks() {
+    let row = "message/https://example.test/private";
+    let key = diagram_instance(row, 1);
+    assert_eq!(key, diagram_instance(row, 1));
+    assert_ne!(key, diagram_instance(row, 2));
+    assert_ne!(key, diagram_instance("message/other", 1));
+    let opaque = key
+        .strip_prefix("mermaid:")
+        .unwrap()
+        .strip_suffix(":1")
+        .unwrap();
+    assert_eq!(opaque.len(), 16);
+    assert!(opaque.bytes().all(|b| b.is_ascii_hexdigit()));
+}
+
 // Independent GPUI test clocks cannot advance another test's work when both
-// shared renderer permits are occupied. Keep only these three fixtures serial.
+// shared renderer permits are occupied. Keep these fixtures serial.
 #[cfg(all(test, feature = "ui-tests"))]
-static DIAGRAM_FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(super) static DIAGRAM_FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(all(test, feature = "ui-tests"))]
 #[gpui::test]

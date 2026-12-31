@@ -57,6 +57,7 @@ struct ToolCall {
 
 #[derive(Clone)]
 struct Scope {
+    stream: Option<Arc<()>>,
     hooks: Option<WorkerClient>,
     background: Option<super::background::Binding>,
     owner: ProjectPanel,
@@ -67,6 +68,14 @@ struct Scope {
 }
 
 impl Scope {
+    fn observe_job(&self, shell: &mut Shell, capability: &str, value: &Value) {
+        if let Some(id) = &self.stream
+            && let Some(stream) = super::lifecycle::panel_stream(shell, &self.token)
+            && Arc::ptr_eq(id, &stream.generation())
+        {
+            stream.observe_jobs(capability, value);
+        }
+    }
     fn live(&self, shell: &Shell, window: &Window) -> bool {
         let active = if let Some(binding) = &self.background {
             binding.live(shell, &self.token)
@@ -206,6 +215,7 @@ impl Scope {
                     if let Some(binding)=&self.background {
                         return event.is_none_or(|value|binding.emit("projectEvent",json!({"subscription":subscription,"event":value.unwrap_or_else(||json!({"kind":"reset"}))})));
                     }
+                    if let Some(Some(value))=&event{self.observe_job(shell,feed.grant,value);}
                     let Some(mount)=shell.plugin_ui.document_for_mut(&self.token).and_then(InspectorDocument::interactive).and_then(|panel|panel.mount.as_ref()) else {return false;};
                     if let Some(value)=event {mount.view.event(&json!({"type":"hostState","field":"projectEvent","value":{"subscription":subscription,"event":value.unwrap_or_else(||json!({"kind":"reset"}))}}));}
                     true
@@ -418,6 +428,8 @@ impl Handles {
                         |binding| binding.changed.clone(),
                     );
                     let scope = Scope {
+                        stream: super::lifecycle::panel_stream(shell, token)
+                            .map(|s| s.generation()),
                         background,
                         owner,
                         hooks,
@@ -791,6 +803,9 @@ impl Handles {
             shell.update(cx, |shell, cx| {
                 if !scope.live(shell, window) {
                     return false;
+                }
+                if let Reply::Value(value) = &reply {
+                    scope.observe_job(shell, capability, value);
                 }
                 if created {
                     shell.refresh_node_catalog(cx);

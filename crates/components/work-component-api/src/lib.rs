@@ -109,8 +109,21 @@ pub const TAKE_UI_ACTION: &str = "desktop.takeUiAction";
 pub const READ_UI_ATTACHMENT: &str = "desktop.readUiAttachment";
 /// Publish display state and local search candidates for declared plugin entries.
 pub const SET_UI_ITEMS: &str = "desktop.setUiItems";
+/// Apply one revision-checked batch of UI updates.
+pub const PATCH_UI_ITEMS: &str = "desktop.patchUiItems";
+/// Remove selected presentation overrides by ID and instance.
+pub const REMOVE_UI_ITEMS: &str = "desktop.removeUiItems";
+/// Clear only the calling publication.
+pub const CLEAR_UI_ITEMS: &str = "desktop.clearUiItems";
+/// List visible session and group identifiers on the local node.
+pub const LIST_UI_GROUPS: &str = "desktop.listUiGroups";
+/// Consume a reference to a user-selected workbench search target.
+pub const TAKE_SEARCH_RESULT: &str = "desktop.takeSearchResult";
+
 /// Subscribe to bounded, content-free activity notifications of this local workbench.
 pub const OBSERVE_LIFECYCLE: &str = "desktop.observeLifecycle";
+/// Subscribe to short-lived activity correlation IDs on the authorized local node.
+pub const OBSERVE_CORRELATED: &str = "desktop.observeCorrelated";
 
 /// Stable inspector actions that do not require a dedicated operation dispatcher.
 pub const INSPECTOR_OPERATIONS: &[&str] = &[
@@ -123,7 +136,13 @@ pub const INSPECTOR_OPERATIONS: &[&str] = &[
     TAKE_UI_ACTION,
     READ_UI_ATTACHMENT,
     SET_UI_ITEMS,
+    PATCH_UI_ITEMS,
+    REMOVE_UI_ITEMS,
+    CLEAR_UI_ITEMS,
+    LIST_UI_GROUPS,
+    TAKE_SEARCH_RESULT,
     OBSERVE_LIFECYCLE,
+    OBSERVE_CORRELATED,
     "desktop.usageNodes",
     "desktop.queryUsage",
     "desktop.queryUsageEntries",
@@ -337,6 +356,7 @@ impl Bundle {
             !a.local_only
                 && (PROJECT_OPERATIONS.contains(&a.capability.as_str())
                     || SESSION_OPERATIONS.contains(&a.capability.as_str())
+                    || matches!(a.capability.as_str(), LIST_UI_GROUPS | OBSERVE_CORRELATED)
                     || a.capability == "desktop.readToolDefinitionUsage"
                     || a.capability.starts_with("desktop.runtime.")
                     || matches!(

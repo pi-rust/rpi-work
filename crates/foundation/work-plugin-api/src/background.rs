@@ -12,7 +12,14 @@ const PROJECT_ENTRY: &str = "background/project.js";
 pub fn host_permission(capability: &str) -> Option<String> {
     if !(matches!(
         capability,
-        crate::SET_UI_ITEMS | crate::OBSERVE_LIFECYCLE | Background::RECEIVE_UI_ACTION
+        crate::SET_UI_ITEMS
+            | crate::PATCH_UI_ITEMS
+            | crate::REMOVE_UI_ITEMS
+            | crate::CLEAR_UI_ITEMS
+            | crate::OBSERVE_LIFECYCLE
+            | crate::OBSERVE_CORRELATED
+            | Background::SCHEDULE_SUMMARY
+            | Background::RECEIVE_UI_ACTION
     ) || crate::SESSION_OPERATIONS.contains(&capability)
         || crate::PROJECT_OPERATIONS.contains(&capability))
         || matches!(
@@ -48,6 +55,8 @@ pub enum Activation {
 }
 
 impl Background {
+    /// Read aggregate status only. This never grants node job control or access to payloads.
+    pub const SCHEDULE_SUMMARY: &'static str = "desktop.schedules.summary";
     /// Worker-only subscription to explicit clicks on this plugin's runWorker contributions.
     pub const RECEIVE_UI_ACTION: &'static str = "desktop.receiveUiAction";
 
@@ -185,6 +194,14 @@ mod tests {
     #[test]
     fn worker_subscriptions_are_independent_and_do_not_grant_panel_actions() {
         for (action, permission) in [
+            (
+                Background::SCHEDULE_SUMMARY,
+                "background.host.schedules.summary",
+            ),
+            (
+                crate::OBSERVE_CORRELATED,
+                "background.host.observeCorrelated",
+            ),
             (crate::OBSERVE_LIFECYCLE, "background.host.observeLifecycle"),
             (
                 Background::RECEIVE_UI_ACTION,

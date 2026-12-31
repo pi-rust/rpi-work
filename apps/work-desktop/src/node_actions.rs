@@ -9,11 +9,22 @@ use gpui_component::{
     menu::{ContextMenuExt, PopupMenu, PopupMenuItem},
 };
 
-use super::{Shell, exit_guard, node_connection, workbench::Workbench};
+use super::{
+    Shell, exit_guard, node_connection, resource_settings::outlet_key, workbench::Workbench,
+};
 use crate::{
     data::{AbortRead, ProjectItem},
     icons::remote_node_icon,
 };
+use work_plugin_api::UiSlot;
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[path = "navigation_outlet_tests.rs"]
+pub(in crate::shell) mod outlet_tests;
+
+fn node_instance(key: &str) -> String {
+    outlet_key(("node", key))
+}
 
 #[derive(Clone)]
 pub(super) enum NodeAction {
@@ -119,6 +130,31 @@ impl Shell {
         Workbench::switch_to(target, window, cx, |_, _, _| {});
     }
 
+    // Navigation keys can contain endpoints. Only the process-local alias leaves
+    // the host. Keep these controls outside the node switch and connect buttons.
+    fn node_row_outlets(&self, key: &str, cx: &Context<Self>) -> Option<Div> {
+        // Both contributions share a row with the node name and native buttons.
+        const MAX_NODE_TOOLS_SHARE: f32 = 0.4;
+        if !self.navigation_keyboard_enabled()
+            || (!self.has_plugin_slot(UiSlot::NodeStatusItems)
+                && !self.has_plugin_slot(UiSlot::NodeRowActions))
+        {
+            return None;
+        }
+        let instance = node_instance(key);
+        let status = self.plugin_outlet(UiSlot::NodeStatusItems, Some(&instance), cx);
+        let actions = self.plugin_outlet(UiSlot::NodeRowActions, Some(&instance), cx);
+        (status.is_some() || actions.is_some()).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .min_w_0()
+                .max_w(gpui::relative(MAX_NODE_TOOLS_SHARE))
+                .children(status)
+                .children(actions)
+        })
+    }
+
     pub(super) fn sidebar_node_menu(
         &self,
         row: Div,
@@ -135,6 +171,7 @@ impl Shell {
             .is_some_and(crate::data::Node::is_local);
         let owner = cx.weak_entity();
         let active = view.entity_id() == cx.entity_id();
+        let row = row.children(self.node_row_outlets(&target.navigation_node_key(), cx));
         let switch_label = if active {
             self.tr("当前节点", "Current Node")
         } else {
@@ -288,7 +325,8 @@ impl Shell {
                         .min_w_0()
                         .truncate(),
                 )
-                .child(self.text(disconnected, 11.0, palette.muted).flex_none()),
+                .child(self.text(disconnected, 11.0, palette.muted).flex_none())
+                .children(self.node_row_outlets(&key, cx)),
             tooltip,
         );
         self.node_row_connect_action(

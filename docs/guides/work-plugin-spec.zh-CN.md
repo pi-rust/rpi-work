@@ -272,11 +272,44 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 
 关闭 `inspector.tabs` 标签只影响当前工作台。关闭当前标签会释放插件面板并返回之前的工作台页签，关闭其他标签不会切换当前面板。插件仍然启用，原有配置和授权保持不变。关闭按钮由桌面端提供，插件无需修改清单。
 
+### 实例增量、搜索引用和执行关联
+
+184 个一级位置包含下列 13 个新入口。请使用包含这些能力的宿主和安装器 `>=0.1.94, <0.2.0`。`session.row.decorations` 也支持 `device`，跨行更新仍只作用于当前本机项目中的可见会话。节点和历史会话预览使用匿名键，保持只读。桌面动作不会隐式连接节点或切换会话。
+
+| 槽位 | 位置 | 作用域 |
+|---|---|---|
+| `project.group.menu` | 分组菜单 | `device` |
+| `project.group.decorations` | 分组标记 | `device` |
+| `node.row.actions` | 节点操作 | `device` |
+| `node.status.items` | 节点状态 | `device` |
+| `session.saved.row.actions` | 已保存会话操作 | `project / device` |
+| `session.preview.actions` | 只读预览操作 | `project / device` |
+| `file.search.result.actions` | 文件搜索结果操作 | `project` |
+| `conversation.tool.file.actions` | 工具文件操作 | `project` |
+| `conversation.tool.snapshot.actions` | 历史读取快照操作 | `project` |
+| `composer.feedback.actions` | 待发批注操作 | `project / session` |
+| `composer.agent.actions` | 智能体选择操作 | `project / session` |
+| `document.table.actions` | 表格预览操作 | `project / session` |
+| `markdown.diagram.actions` | 图表操作 | `session` |
+
+**增量发布**。面板或项目脚本按需分别申请 `desktop.patchUiItems`、`desktop.removeUiItems`、`desktop.clearUiItems`，脚本对应 `background.host.patchUiItems` 等。每个实例从版本 0 开始，用最新 `revision` 作为下次 `expectedRevision`。每次成功更新递增 1，失败保留原值。`patch` 和 `remove` 每批 1 至 32 项，按 `{id,instance?}` 精确匹配，`clear` 只接受版本号。返回 `{count,revision}`，计数为本次写入或实际移除数。旧 `desktop.setUiItems` 保持整批替换和原有返回格式，替换也推进版本。同一发布者累计上限 256 项、64 个搜索候选和 256 KiB，每次调用仍限 16 KiB。切换绑定、重挂载或撤权后丢弃旧结果。
+
+```js
+const {revision} = await work.call('patch', {expectedRevision:0, items:[{id:'cost',instance:rowId,label:'120 tokens'}]})
+await work.call('remove', {expectedRevision:revision, items:[{id:'cost',instance:rowId}]})
+```
+
+设备面板另行申请 `desktop.listUiGroups` 和 `localOnly:true`。传 `{}` 获取 `{nodeId,sessionIds,groups:[{id,sessionIds}],truncated}`。仅含当前本机项目及本机分组内可见会话的标识，不含名称、目录或消息。超限时 `truncated:true` 且列表为空，请勿根据残缺数据计算总计。
+
+**用户点击**。`file.search.result.actions` 和 `conversation.tool.file.actions` 以 `outlet.instance` 提供项目相对路径。`conversation.tool.snapshot.actions` 的 `runAction` 提供 `{kind:'toolSnapshot',path,text,truncated}`，只来自已核实的工具读取结果，最多 16 KiB。它是历史摘录，不授予访问当前文件或保存权限。`workspace.search.result.actions` 先通过 `desktop.takeUiAction` 取得不透明的 `context.instance`，再用独立授权 `desktop.takeSearchResult` 传 `{reference:instance}`，仅返回一次 `{kind}`，类型为 `session`、`project`、`command` 或 `plugin`。未选择、超时、重连、重新搜索或目标失效时返回 `null`。引用最长有效 30 秒，不提供标题、查询词或远端标识，不自动执行命令。
+
+**事件关联**。本机 `desktop.observeCorrelated` 和 `background.host.observeCorrelated` 独立授权。使用 `{subscribe:true}` 替换同一实例原有的生命周期订阅，`false` 取消。仅当宿主能确认来源时，事件携带随机 `turnId`、`toolId`、`subagentId`。本插件已授权的任务回执可产生 `job.status`、`jobId` 和 `status`。关联标识最多保留 5 分钟，不能作为资源访问凭据。旧订阅继续只返回类型和序号。项目脚本单独申请 `background.host.schedules.summary` 后调用 `ctx.call('desktop.schedules.summary',{})`，节点只返回当前项目计划总数、启用数、执行中数量、下次时间及最近结束状态。旧节点不支持时停止更新，不得推断成功。
+
 ### 更多工作台入口、条件与实例
 
 [81 个新增槽位和试用步骤](work-plugin-outlets.zh-CN.md) · [示例插件](../../examples/work-plugin-outlets/plugin.json)
 
-本版共支持 171 个一级槽位和 19 类组件。30 个槽位可使用 `component`，可通过 `plugins.slots` 查看。插件使用新增字段时请声明 `engines.work` 为 `>=0.1.94, <0.2.0`，旧清单及其原有授权范围保持不变。
+本版共支持 184 个一级槽位和 19 类组件。31 个槽位可使用 `component`，可通过 `plugins.slots` 查看。插件使用新增字段时请声明 `engines.work` 为 `>=0.1.94, <0.2.0`，旧清单及其原有授权范围保持不变。
 
 - `showIf` 支持 `{"kind":"and","rules":[...]}`、`{"kind":"or","rules":[...]}` 和 `{"kind":"not","rule":...}`。每组 1 至 8 个子条件，根节点深度 0，最多深度 4、共 32 个节点。每个条件仍需适用于当前槽位。条件不授予数据权限。
 - `desktop.setUiItems` 的每项可带 `instance`，例如 `{"id":"cost","instance":"session-42","label":"120 tokens"}`。选用宿主提供的稳定标识，最长 1024 个 UTF-8 字节。按贡献 ID 和实例去重，精确匹配优先于默认值。相同优先级时面板优先。仅允许同一本机项目可见会话的跨行展示。未公开的自定义模型名不会作为标识传递。搜索候选支持 `category`（64 字节）和 `icon`，图标可用 `clock`、`workflow`、`chartColumn`。搜索词保留在宿主。

@@ -139,8 +139,9 @@ export type UiComponent = LiveComponent | UiControl | {kind:'form',fields:UiCont
 export type LifecycleKind = 'session.opened'|'session.closed'|'session.archived'|'session.modelChanged'|
   'project.opened'|'turn.started'|'turn.completed'|'turn.failed'|'turn.stopped'|'tool.started'|
   'tool.completed'|'context.compacted'|'file.saved'|'git.changed'|'workspace.idle';
-export type LifecycleEvent = {type:'hostState',field:'lifecycle',value:{events:Array<{seq:number,kind:LifecycleKind}>,dropped:number}};
+export type LifecycleEvent = {type:'hostState',field:'lifecycle',value:{events:Array<{seq:number,kind:LifecycleKind,turnId?:string,toolId?:string,subagentId?:string}|{seq:number,kind:'job.status',jobId:string,status:'running'|'completed'|'failed'|'cancelled'|'timeout'|'paused'|'interrupted'}>,dropped:number}};
 export type UiActionTarget =
+  {kind:'toolSnapshot',path:string,text:string,truncated:boolean} |
   {kind:'form',fields:Record<string,string|boolean>} | {kind:'outlet',instance:string|null} |
   {kind:'draftAttachment',name:string,index:number} | {kind:'queueItem'} |
   {kind:'session',id:string} | {kind:'composer'} | {kind:'draftSelection',start:number,end:number,text:string,revision:number} |
@@ -155,11 +156,20 @@ export type UiActionTarget =
   (UiAttachmentReference & ({kind:'attachment',name:string,index:number,mime:string} |
     {kind:'image',name:string,index:number,width:number,height:number}));
 export type UiActionInvocation = {action:string,slot:string,context:UiActionTarget};
+export type UiPresentation = {id:string,instance?:string,label?:string,visible?:boolean,component?:LiveComponent,icon?:'clock'|'workflow'|'chartColumn',results?:Array<{id:string,title:string,detail?:string,category?:string,icon?:'clock'|'workflow'|'chartColumn'}>};
+export type UiChangeReceipt = {count:number,revision:number};
 export type ProjectOperations = {
   /** Requires its own grant. Returns null when no invocation is pending. */
   'desktop.takeUiAction': [NoArgs,UiActionInvocation|null];
   /** Atomically replace this panel's own presentation overrides and local search results. */
-  'desktop.setUiItems': [{items:Array<{id:string,instance?:string,label?:string,visible?:boolean,component?:LiveComponent,icon?:'clock'|'workflow'|'chartColumn',results?:Array<{id:string,title:string,detail?:string,category?:string,icon?:'clock'|'workflow'|'chartColumn'}>}>},{count:number}];
+  'desktop.setUiItems': [{items:UiPresentation[]},{count:number}];
+  /** Incremental updates are local to this mount or project script. Start at revision zero. */
+  'desktop.patchUiItems': [{expectedRevision:number,items:UiPresentation[]},UiChangeReceipt];
+  'desktop.removeUiItems': [{expectedRevision:number,items:Array<{id:string,instance?:string}>},UiChangeReceipt];
+  'desktop.clearUiItems': [{expectedRevision:number},UiChangeReceipt];
+  'desktop.listUiGroups': [NoArgs,{nodeId:string,groups:Array<{id:string,sessionIds:string[]}>,sessionIds:string[],truncated:boolean}];
+  'desktop.takeSearchResult': [{reference:string},{kind:'session'|'project'|'command'|'plugin'}|null];
+  'desktop.observeCorrelated': [{subscribe:boolean},{subscribed:boolean}];
   /** A separate grant. The reference expires with the invocation or when the panel closes. */
   'desktop.readUiAttachment': [{reference:string,offset:number},{base64:string,next:number,done:boolean}];
   'desktop.takeSlashCommand': [NoArgs,SlashInvocation|null];

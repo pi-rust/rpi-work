@@ -11,8 +11,9 @@ use work_client::canonical_entry_id;
 use work_viewmodel::conversation::transcript_view::ActivityItem;
 
 use super::{Row, Shell, present_rows, project_files::Tab};
-use crate::data::{AbortRead, ConversationPreviewPage};
+use crate::data::{AbortRead, ConversationPreviewPage, Node};
 use crate::icons::icon;
+use work_plugin_api::UiSlot;
 
 #[derive(Default)]
 pub(super) struct Panel {
@@ -22,6 +23,7 @@ pub(super) struct Panel {
 
 struct Preview {
     source: WeakEntity<Shell>,
+    local_origin: Option<(Node, String)>,
     session: String,
     saved_project: Option<String>,
     title: String,
@@ -121,9 +123,15 @@ impl Shell {
             })
             .map(|project| Arc::<Path>::from(Path::new(&project.path)));
         let title = owner.session_title(session).to_owned();
+        let local_origin = owner
+            .node
+            .as_ref()
+            .filter(|node| source.entity_id() == cx.entity_id() && node.is_local())
+            .map(|node| (node.clone(), session.project_id.clone()));
         self.conversation_preview.request += 1;
         self.conversation_preview.preview = Some(Preview {
             source: source.downgrade(),
+            local_origin,
             saved_project: None,
             session: session_id.to_owned(),
             title,
@@ -149,6 +157,11 @@ impl Shell {
         self.conversation_preview.request += 1;
         self.conversation_preview.preview = Some(Preview {
             source: cx.weak_entity(),
+            local_origin: self
+                .node
+                .as_ref()
+                .filter(|node| node.is_local())
+                .map(|node| (node.clone(), project.clone())),
             session: id,
             title,
             saved_project: Some(project),
@@ -305,6 +318,56 @@ impl Shell {
         )
     }
 
+    // Outlets use the active project's binding. Never select a different project,
+    // session or node to make it fit a preview or picker row.
+    pub(super) fn local_history_outlet(
+        &self,
+        slot: UiSlot,
+        connection: &Node,
+        project: &str,
+        session: &str,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.has_plugin_slot(slot)
+            || session.is_empty()
+            || !connection.is_local()
+            || self.local_node_unavailable()
+            || !self.node.as_ref()?.same_connection(connection)
+        {
+            return None;
+        }
+        let active = self.snapshot.projects.get(self.project?)?;
+        if active.removed || active.id != project {
+            return None;
+        }
+        let key = super::resource_settings::outlet_key(("history", project, session));
+        self.plugin_outlet(slot, Some(&key), cx)
+    }
+
+    fn preview_actions(&self, preview: &Preview, cx: &Context<Self>) -> Option<AnyElement> {
+        let slot = UiSlot::SessionPreviewActions;
+        if !self.has_plugin_slot(slot)
+            || preview.failed
+            || preview.pending.is_some()
+            || preview.history.is_none()
+            || !self.project_keyboard_enabled()
+            || preview.source.upgrade()?.entity_id() != cx.entity_id()
+        {
+            return None;
+        }
+        let (connection, project) = preview.local_origin.as_ref()?;
+        let current = match &preview.saved_project {
+            Some(saved) => saved == project,
+            None => self.snapshot.sessions.iter().any(|session| {
+                session.id == preview.session && session.project_id == *project && session.visible()
+            }),
+        };
+        if !current {
+            return None;
+        }
+        self.local_history_outlet(slot, connection, project, &preview.session, cx)
+    }
+
     pub(super) fn conversation_preview_body(&self, width: f32, cx: &Context<Self>) -> AnyElement {
         let Some(preview) = self.conversation_preview.preview.as_ref() else {
             return div().into_any_element();
@@ -352,6 +415,7 @@ impl Shell {
                             .min_w_0()
                             .truncate(),
                     )
+                    .children(self.preview_actions(preview, cx))
                     .when(earlier, |header| {
                         header.child(
                             self.navigation_control(
@@ -525,6 +589,79 @@ mod tests {
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
+    fn preview_action_does_not_select_or_resume_the_previewed_session(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let (view, cx) = crate::shell::node_actions::outlet_tests::window(cx, root.path());
+        cx.update(|window, cx| {
+            view.update(cx, |shell, cx| {
+                shell
+                    .drafts
+                    .edit(shell.draft_key())
+                    .input
+                    .replace(None, "draft");
+                let other = &shell.snapshot.sessions[1];
+                let page = ConversationPreviewPage {
+                    messages: vec![json!({"role":"user", "content":"private"})],
+                    before: None,
+                };
+                shell.conversation_preview.preview = Some(Preview {
+                    source: cx.weak_entity(),
+                    local_origin: Some((shell.node.clone().unwrap(), other.project_id.clone())),
+                    session: other.id.clone(),
+                    saved_project: None,
+                    title: other.title.clone(),
+                    project: None,
+                    history: History::from_page(page, None, &other.id),
+                    scroll: ScrollHandle::new(),
+                    pending: None,
+                    failed: false,
+                });
+                shell.show_project_tab(Tab::ConversationPreview, cx);
+                shell.reveal_inspector(window);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let action = cx
+            .debug_bounds("plugin-action/session.preview.actions/nav-kit/preview")
+            .unwrap();
+        cx.simulate_click(action.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                assert!(shell.plugin_ui.dock_open(UiSlot::BottomPanels));
+                assert_eq!(shell.project, Some(0));
+                assert_eq!(shell.session, Some(0));
+                assert_eq!(shell.files.tab, Tab::ConversationPreview);
+                assert_eq!(
+                    shell.drafts.get(&shell.draft_key()).unwrap().input.text,
+                    "draft"
+                );
+                let mut preview = shell.conversation_preview.preview.take().unwrap();
+                assert_eq!(preview.session, shell.snapshot.sessions[1].id);
+                preview.failed = true;
+                assert!(shell.preview_actions(&preview, cx).is_none());
+                preview.failed = false;
+                shell.snapshot.sessions[1].deleted = true;
+                assert!(shell.preview_actions(&preview, cx).is_none());
+                preview.saved_project = Some(shell.snapshot.projects[0].id.clone());
+                assert!(shell.preview_actions(&preview, cx).is_some());
+                shell.project = Some(1);
+                assert!(shell.preview_actions(&preview, cx).is_none());
+                shell.project = Some(0);
+                let replacement = tempfile::tempdir().unwrap();
+                shell.node = Some(Node::share_test_node(replacement.path()));
+                assert!(shell.preview_actions(&preview, cx).is_none());
+                shell.node = Some(Node::column_test_node());
+                assert!(shell.preview_actions(&preview, cx).is_none());
+            })
+        });
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
     fn restored_steer_thumbnail_opens_the_project_screenshot(cx: &mut gpui::TestAppContext) {
         let root = tempfile::tempdir().unwrap();
         let relative = format!("rpi-attachments/{}/截图.png", "a".repeat(64));
@@ -562,6 +699,7 @@ mod tests {
                 shell.conversation_preview.preview = Some(Preview {
                     saved_project: None,
                     source: cx.weak_entity(),
+                    local_origin: None,
                     session: "test".into(),
                     title: "test".into(),
                     project: Some(root.path().into()),

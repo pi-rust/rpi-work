@@ -1,5 +1,7 @@
 //! Wire names for project-bound local jobs. Keep the original panel grants distinct.
 pub const PROJECT_FIELD: &str = "__workProject";
+/// Aggregate counts and timestamps only, scoped by the local node's trusted project binding.
+pub const SUMMARY: &str = "node.jobs.summary";
 pub const COMPONENT_ID: &str = "rpi-jobs";
 
 /// Separate local grant for project-bound panels. Takes `{cursor?: number}` and returns
@@ -10,6 +12,7 @@ pub const LIST_PROJECTS: &str = "node.projects.list";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
     ListProjects,
+    Summary,
     List,
     Get,
     Save,
@@ -22,6 +25,7 @@ pub enum Operation {
 
 pub const OPERATIONS: &[(&str, Operation)] = &[
     (LIST_PROJECTS, Operation::ListProjects),
+    (SUMMARY, Operation::Summary),
     ("node.jobs.list", Operation::List),
     ("node.jobs.get", Operation::Get),
     ("node.jobs.create", Operation::Save),

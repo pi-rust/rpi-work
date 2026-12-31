@@ -293,7 +293,7 @@ impl Shell {
                 .group(MESSAGE_ACTION_GROUP)
                 .items_end()
                 .when(!text.trim().is_empty(), |row| {
-                    row.child(self.user_bubble(key, &view.body(text), keyboard, prompt_width))
+                    row.child(self.user_bubble(key, &view.body(text), keyboard, prompt_width, cx))
                 })
                 .when(!attachments.is_empty(), |row| {
                     row.child(self.user_attachment_cards(
@@ -404,6 +404,7 @@ impl Shell {
         view: &MarkdownView,
         keyboard: bool,
         prompt_width: f32,
+        cx: &Context<Self>,
     ) -> Div {
         let palette = self.palette;
         let font_size = self.preferences.font_size();
@@ -414,7 +415,7 @@ impl Shell {
             .text_size(px(font_size))
             .text_color(palette.text)
             .debug_selector(|| "user-bubble".into())
-            .child(self.user_message_text(key, view, keyboard))
+            .child(self.render_user_text(key, view, keyboard, Some(cx)))
             .line_height(px(self.preferences.line_height()))
             .when(!classic, |text| {
                 text.max_w(px(prompt_width))

@@ -162,6 +162,8 @@ In Settings → Integrations → Plugin Management, choose Arrange entries by sl
 
 Plugin Management supports 16 named layouts. Review and confirm before importing. Exports contain only entry identifiers, visibility, pinning and order. The debugger shows project worker metrics and the last 12 event types. Background subscriptions need separate grants and can continue after the panel closes. Confirm forms explicitly. Reading a webpage selection requires a separate grant and one click per request.
 
+Look for plugin entries on groups, nodes, saved conversations, read-only previews, file hits, tool snapshots, pending comments, agent choices, tables and diagrams. Historical reads provide an excerpt with a truncation flag. Current file reads need separate permission. Costs and task status depend on available data and refresh time.
+
 Plugins can add actions to the file tree, source editor, message selections, Git diffs and image previews. Check the plugin name before clicking. Granting access to clicked content can share selected text or code, including unsaved edits, with the target panel. Reading image and attachment bytes requires a separate grant. Revoke access in plugin details.
 
 Resource cards show catalog tags. WorkrPi, Desktop or Universal indicates desktop support. Cards marked **No desktop UI** list interfaces only for TUI, Web or mobile. Missing platform tags show **Desktop support unknown**. Check the node platform and version before installing.

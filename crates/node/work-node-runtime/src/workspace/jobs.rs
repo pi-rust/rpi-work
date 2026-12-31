@@ -258,6 +258,8 @@ impl JobService {
         match operation {
             Operation::ListProjects => self.list_projects(&project, args),
             Operation::List => self.list(&project),
+            Operation::Summary if args == json!({}) => self.overview(&project),
+            Operation::Summary => Err("invalid_summary_arguments".into()),
             Operation::Get => self.get(&project, &args),
             Operation::Save => self.save(&project, &args),
             Operation::Enable => self.enable(&project, &args),
@@ -303,6 +305,42 @@ impl JobService {
             projects.push(entry);
         }
         Ok(json!({"projects":projects,"nextCursor":next}))
+    }
+
+    // Use a single snapshot. Never expand stored commands, prompt text or run output.
+    fn overview(&self, project: &str) -> Result<Value, String> {
+        let state = self.state.lock().map_err(|_| "jobs_unavailable")?;
+        let mut total = 0usize;
+        let mut enabled = 0usize;
+        let mut active = 0usize;
+        let mut next = None;
+        let mut latest = None;
+        for job in state.jobs.iter().filter(|job| job.project == project) {
+            total += 1;
+            if job.enabled {
+                enabled += 1;
+                if let Some(at) = job.next_at
+                    && next.is_none_or(|prev| at < prev)
+                {
+                    next = Some(at);
+                }
+            }
+            if let Some(run) = job.last_run.as_ref()
+                && matches!(run.status, Status::Queued | Status::Running)
+            {
+                active += 1;
+            }
+            for run in job.last_run.iter().chain(&job.previous_runs) {
+                if let Some(at) = run.finished_at
+                    && latest.is_none_or(|(prev, _)| at > prev)
+                {
+                    latest = Some((at, run.status));
+                }
+            }
+        }
+        Ok(
+            json!({"total":total,"enabled":enabled,"active":active,"nextAt":next,"latest":latest.map(|(at,status)|json!({"at":at,"status":status}))}),
+        )
     }
 
     fn list(&self, project: &str) -> Result<Value, String> {
@@ -1205,6 +1243,39 @@ mod tests {
         assert_eq!(
             next_at(&daily, due, Some(due)).unwrap(),
             Some("2026-11-28T16:05:00Z".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn summary_cannot_expose_contents_or_other_projects() {
+        let root = tempfile::tempdir().unwrap();
+        let service = JobService::open(root.path()).unwrap();
+        let mut job = json!({"id":"job","project":"a","title":"private title","enabled":true,"revision":1,
+             "action":{"type":"prompt","text":"private"},"schedule":{"type":"every","seconds":60},
+             "nextAt":"2026-01-01T00:00:00Z","lastRun":{"id":"run","status":"running"},"previousRuns":[{"id":"before","status":"failed","finishedAt":"2025-01-01T00:00:00Z","stderr":"sensitive"}]});
+        let first = job.clone();
+        job["project"] = json!("b");
+        *service.state.lock().unwrap() =
+            serde_json::from_value(json!({"revision":1,"jobs":[first,job]})).unwrap();
+        let args = json!({(PROJECT_FIELD):"a"});
+        assert!(
+            service
+                .call(Operation::Summary, args.clone(), false)
+                .is_err()
+        );
+        assert!(service.call(Operation::Summary, json!({}), true).is_err());
+        assert!(
+            service
+                .call(
+                    Operation::Summary,
+                    json!({(PROJECT_FIELD):"a","id":"b"}),
+                    true
+                )
+                .is_err()
+        );
+        assert_eq!(
+            service.call(Operation::Summary, args, true).unwrap(),
+            json!({"active":1,"total":1,"enabled":1,"nextAt":"2026-01-01T00:00:00Z","latest":{"at":"2025-01-01T00:00:00Z","status":"failed"}})
         );
     }
 

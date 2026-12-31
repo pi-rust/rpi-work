@@ -8,9 +8,13 @@ use gpui::{
     Context, Div, ElementId, Entity, FocusHandle, FontWeight, SharedString, WeakEntity, Window,
     div, prelude::*, px,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::{
+    input::{Input, InputEvent, InputState},
+    menu::PopupMenuItem,
+};
 use std::{collections::BTreeSet, time::Duration};
 use uuid::Uuid;
+use work_plugin_api::UiSlot;
 
 const COLORS: [&str; 8] = [
     "#3978DE", "#089B9A", "#44955A", "#D49322", "#E06C32", "#D34F57", "#C25299", "#8962CD",
@@ -43,7 +47,8 @@ impl Shell {
     ) -> (ElementId, viewport::Item) {
         let key = SharedString::from(format!("project-group-{:?}-{id}", target.entity_id()));
         let palette = self.palette;
-        let node = if target.entity_id() == cx.entity_id() {
+        let active = target.entity_id() == cx.entity_id();
+        let node = if active {
             self.navigation_node_key()
         } else {
             target.read(cx).navigation_node_key()
@@ -103,6 +108,50 @@ impl Shell {
                 }
                 cx.notify();
             }));
+        let label = self.tr("编辑项目分组", "Edit Project Group");
+        let row = div()
+            .flex()
+            .items_center()
+            .child(self.navigation_tooltip(button, group.name.clone()));
+        // The sidebar can contain another node's groups with identical UUIDs.
+        let row = if active {
+            row.children(self.project_group_outlet(UiSlot::ProjectGroupDecorations, id, cx))
+        } else {
+            row
+        };
+        if active
+            && self
+                .project_group_outlet(UiSlot::ProjectGroupMenu, id, cx)
+                .is_some()
+        {
+            let owner = cx.weak_entity();
+            let menu = self.sidebar_row_menu(
+                row,
+                SharedString::from(format!("group-actions-{id}")),
+                label,
+                move |menu, _, _| {
+                    let edit = owner.clone();
+                    let owner = owner.clone();
+                    menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        let _ = edit.update(cx, |shell, cx| {
+                            shell.edit_project_group(&cx.entity(), Some(id), None, window, cx)
+                        });
+                    }))
+                    .item(PopupMenuItem::element(move |_, cx| {
+                        // Popup menus are independent views. Recheck membership on redraw.
+                        div().children(
+                            owner
+                                .update(cx, |shell, cx| {
+                                    shell.project_group_outlet(UiSlot::ProjectGroupMenu, id, cx)
+                                })
+                                .ok()
+                                .flatten(),
+                        )
+                    }))
+                },
+            );
+            return (key.into(), menu.into_any_element().into());
+        }
         let edit = self
             .navigation_tooltip(
                 self.navigation_control(
@@ -110,19 +159,37 @@ impl Shell {
                     true,
                 )
                 .debug_selector(|| "edit-project-group".into()),
-                self.tr("编辑项目分组", "Edit Project Group"),
+                label,
             )
             .on_click(cx.listener(move |shell, _, window, cx| {
                 if let Some(view) = target.upgrade() {
                     shell.edit_project_group(&view, Some(id), None, window, cx);
                 }
             }));
-        let row = div()
-            .flex()
-            .items_center()
-            .child(self.navigation_tooltip(button, group.name.clone()))
-            .child(edit);
+        let row = row.child(edit);
         (key.into(), row.into_any_element().into())
+    }
+
+    fn project_group_outlet(
+        &self,
+        slot: UiSlot,
+        id: Uuid,
+        cx: &Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if !self.has_plugin_slot(slot)
+            || !self.navigation_keyboard_enabled()
+            || !self.local_session_plugins_available()
+            || self.local_node_unavailable()
+            || !self
+                .preferences
+                .navigation
+                .groups
+                .get(&self.navigation_node_key())?
+                .contains_key(&id)
+        {
+            return None;
+        }
+        self.plugin_outlet(slot, Some(&id.to_string()), cx)
     }
 
     pub(in crate::shell::navigation) fn edit_project_group(
