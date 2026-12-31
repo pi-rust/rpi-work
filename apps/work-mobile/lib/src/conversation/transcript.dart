@@ -1381,6 +1381,17 @@ class _TextAttachmentCard extends StatelessWidget {
   }
 }
 
+/// Shared margins for the first local preview and the live conversation.
+EdgeInsetsDirectional transcriptPadding({
+  required bool tight,
+  double? railWidth,
+}) => EdgeInsetsDirectional.fromSTEB(
+  railWidth ?? 18,
+  tight ? 4 : 18,
+  18,
+  tight ? 4 : 12,
+);
+
 class ChatMessageTile extends StatelessWidget {
   const ChatMessageTile({
     super.key,

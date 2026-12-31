@@ -155,6 +155,26 @@ void main() {
       expect(find.byTooltip('会话提示'), findsOneWidget);
     });
   }
+  testWidgets(
+    'tapping the waiting editor restores the first draft and cancels its automatic send',
+    (t) async {
+      final node = _Node()..gate = Completer<void>();
+      final submission = await open(t, node);
+      expect(find.text('等待发送中'), findsOneWidget);
+      final editor = find.byType(TextField);
+      await t.tap(editor);
+      await t.pump();
+      await t.pump();
+      expect(t.widget<TextField>(editor).controller?.text, 'draft');
+      expect(t.widget<TextField>(editor).focusNode?.hasFocus, isTrue);
+      node.gate!.complete();
+      await t.pumpAndSettle();
+      expect(submission.draft, 'draft');
+      expect(node.actions, ['model b']);
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets('editing while checking the model prevents first send', (
     t,
   ) async {

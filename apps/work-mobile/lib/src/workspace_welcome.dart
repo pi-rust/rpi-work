@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
 import 'conversation/attachment_tile.dart';
+import 'conversation/first_prompt.dart';
+import 'conversation/transcript.dart' show ChatMessage;
 import 'conversation/draft_attachment.dart';
 import 'conversation/runtime_panel.dart';
 import 'conversation/agent_model_picker.dart';
@@ -75,9 +77,11 @@ class WorkspaceWelcome extends StatelessWidget {
     this.selection = const RuntimeDefaults(),
     required this.onSend,
     this.delivery,
+    this.pending,
   });
 
   final DraftDelivery? delivery;
+  final ChatMessage? pending;
   final TextEditingController draft;
   final FocusNode focus;
   final bool keyboardOpen;
@@ -170,7 +174,8 @@ class WorkspaceWelcome extends StatelessWidget {
           primary: ready,
           icon: LucideIcons300.arrowUp,
         );
-        final inline = availableHeight < 205 && files.isEmpty;
+        final inline =
+            availableHeight < 205 && (files.isEmpty || pending != null);
         return WorkComposerLayout(
           focused: focused,
           availableHeight: availableHeight,
@@ -190,20 +195,23 @@ class WorkspaceWelcome extends StatelessWidget {
             ),
           ),
           attachments: [
-            for (final file in files)
-              AttachmentTile(
-                file: file,
-                onRemove: busy ? null : () => onRemove(file),
-              ),
+            if (pending == null)
+              for (final file in files)
+                AttachmentTile(
+                  file: file,
+                  onRemove: busy ? null : () => onRemove(file),
+                ),
           ],
           editor: WorkComposerKeyboard(
             controller: draft,
             onSend: ready ? onSend : null,
             child: TextField(
-              key: const ValueKey('welcome-composer'),
-              controller: draft,
+              key: pending == null
+                  ? const ValueKey('welcome-composer')
+                  : const ValueKey('welcome-waiting'),
+              controller: pending == null ? draft : null,
               focusNode: focus,
-              canRequestFocus: online,
+              canRequestFocus: online && pending == null,
               readOnly: !online || delivery == DraftDelivery.waiting,
               minLines: 1,
               maxLines: availableHeight < 180 ? 1 : (compact ? 2 : 4),
@@ -300,7 +308,15 @@ class WorkspaceWelcome extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (!compact)
+                  if (pending case final message?)
+                    Expanded(
+                      child: FirstPromptPreview(
+                        message: message,
+                        tight: constraints.maxHeight < 180,
+                        entering: true,
+                      ),
+                    )
+                  else if (!compact)
                     Expanded(
                       child: Align(
                         alignment: const Alignment(0, -0.12),
@@ -336,7 +352,7 @@ class WorkspaceWelcome extends StatelessWidget {
                         ),
                       ),
                     ),
-                  if (compact) const Spacer(),
+                  if (compact && pending == null) const Spacer(),
                   ConstrainedBox(
                     constraints: BoxConstraints(
                       maxHeight: (constraints.maxHeight - bottom).clamp(

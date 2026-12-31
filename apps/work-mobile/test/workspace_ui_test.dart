@@ -22,6 +22,8 @@ import 'package:work_mobile/src/project_browser.dart';
 import 'package:work_mobile/src/conversation/conversation.dart';
 import 'package:work_mobile/src/conversation/agent_model_picker.dart';
 import 'package:work_mobile/src/conversation/draft_store.dart';
+import 'package:work_mobile/src/conversation/transcript.dart'
+    show ChatMessageTile;
 import 'package:work_mobile/src/node/work_node.dart';
 import 'package:work_mobile/src/work_controls.dart';
 import 'package:work_mobile/src/work_theme.dart';
@@ -1277,6 +1279,170 @@ void main() {
     );
   }
 
+  for (final minimal in [false, true]) {
+    testWidgets(
+      'first message stays in place from creation through receipt (minimal: $minimal)',
+      (t) async {
+        _setViewport(t, const Size(390, 820));
+        final create = Completer<void>();
+        final sync = Completer<void>();
+        final node = _DelayedPromptNode(_catalog(), () {})
+          ..commands = {'prompt'}
+          ..createGate = create.future
+          ..snapshotGate = sync.future;
+        const text = '检查一下这个项目';
+        final draft = TextEditingController(text: text);
+        addTearDown(draft.dispose);
+        await t.pumpWidget(
+          WorkMobileApp(
+            preferenceStore: _TabletStore()
+              ..prefs = WorkPreferences(minimalActivity: minimal),
+            home: WorkspaceScreen(
+              node: node,
+              welcomeDraft: draft,
+              draftStore: _Drafts(),
+              disconnect: (_) {},
+              authorizationLost: () => fail('unexpected authorization loss'),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        final composer = find.byType(WorkComposerFrame);
+        final frame = t.getRect(composer);
+        final bubble = find.descendant(
+          of: find.byType(ChatMessageTile),
+          matching: find.text(text),
+        );
+        Rect check() {
+          expect(find.text('今天想做点什么？'), findsNothing);
+          expect(find.text('此会话暂无消息'), findsNothing);
+          expect(find.text(text), findsOneWidget);
+          expect(bubble, findsOneWidget);
+          expect(t.getRect(composer), frame);
+          expect(
+            t.widget<TextField>(find.byType(TextField)).controller?.text ?? '',
+            isEmpty,
+          );
+          return t.getRect(bubble);
+        }
+
+        await t.tap(find.byTooltip('发送消息'));
+        await t.pump();
+        final first = check();
+        await t.pump(const Duration(milliseconds: 75));
+        final midway = check();
+        await t.pump(const Duration(milliseconds: 175));
+        final waiting = check();
+        expect(midway.top, inExclusiveRange(waiting.top, first.top));
+        expect(draft.text, text);
+        expect(node.prompts, isEmpty);
+        create.complete();
+        await t.pump();
+        await t.pump();
+        expect(find.byType(ConversationScreen), findsOneWidget);
+        expect(find.text('等待发送中'), findsOneWidget);
+        expect(check(), waiting);
+        expect(node.prompts, isEmpty);
+        sync.complete();
+        await t.pump();
+        await t.pump();
+        expect(node.prompts, [('new', text)]);
+        expect(check(), waiting);
+        node.receipt.complete();
+        await t.pumpAndSettle();
+        expect(check(), waiting);
+        expect(node.sessionProjects, ['alpha']);
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets(
+    'first send honors reduced motion and permits editing before sync completes',
+    (t) async {
+      t.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      final create = Completer<void>();
+      final sync = Completer<void>();
+      final node = _Node(_catalog())
+        ..commands = {'prompt'}
+        ..createGate = create.future
+        ..snapshotGate = sync.future;
+      await showWelcomeSend(t, node);
+      await t.tap(find.byTooltip('发送消息'));
+      await t.pump();
+      final bubble = find.descendant(
+        of: find.byType(ChatMessageTile),
+        matching: find.text('First message'),
+      );
+      final first = t.getRect(bubble);
+      await t.pump(const Duration(milliseconds: 75));
+      expect(t.getRect(bubble), first);
+      create.complete();
+      await t.pump();
+      await t.pump();
+      expect(t.getRect(bubble), first);
+      await t.tap(find.byType(TextField));
+      await t.pump();
+      await t.pump();
+      expect(bubble, findsNothing);
+      expect(
+        t.widget<TextField>(find.byType(TextField)).controller?.text,
+        'First message',
+      );
+      await t.enterText(find.byType(TextField), '改过的消息');
+      sync.complete();
+      await t.pumpAndSettle();
+      expect(node.prompts, isEmpty);
+      expect(find.text('改过的消息'), findsOneWidget);
+      await t.tap(find.byTooltip('发送消息'));
+      await t.pumpAndSettle();
+      expect(node.prompts, [('new', '改过的消息')]);
+      expect(node.sessionProjects, ['alpha']);
+    },
+  );
+
+  testWidgets(
+    'keyboard dismissal does not bring the welcome page back during first send',
+    (t) async {
+      final create = Completer<void>();
+      final sync = Completer<void>();
+      final node = _Node(_catalog())
+        ..commands = {'prompt'}
+        ..createGate = create.future
+        ..snapshotGate = sync.future;
+      await showWelcomeSend(t, node);
+      final field = find.byKey(const ValueKey('welcome-composer'));
+      await t.enterText(field, '第一行\n第二行');
+      addTearDown(t.view.resetViewInsets);
+      t.view.viewInsets = const FakeViewPadding(bottom: 300);
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('发送消息'));
+      for (final bottom in [300.0, 220.0, 140.0, 60.0, 0.0]) {
+        t.view.viewInsets = FakeViewPadding(bottom: bottom);
+        await t.pump(const Duration(milliseconds: 40));
+        expect(find.text('今天想做点什么？'), findsNothing);
+        expect(find.text('了解项目'), findsNothing);
+        expect(find.text('第一行\n第二行'), findsOneWidget);
+        expect(
+          t.getBottomLeft(find.byType(WorkComposerFrame)).dy,
+          lessThanOrEqualTo(800 - bottom),
+        );
+      }
+      final before = t.getRect(find.text('第一行\n第二行'));
+      create.complete();
+      await t.pump();
+      await t.pump();
+      expect(t.getRect(find.text('第一行\n第二行')), before);
+      sync.complete();
+      await t.pumpAndSettle();
+      expect(t.getRect(find.text('第一行\n第二行')), before);
+      expect(node.prompts, [('new', '第一行\n第二行')]);
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'welcome waits for first sync and prompt acknowledgement in the created session',
     (t) async {
@@ -2125,7 +2291,20 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('pixel.png'), findsOneWidget);
+    final create = Completer<void>();
+    node.createGate = create.future;
     await tester.tap(find.byTooltip('发送消息'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('pixel.png'), findsNothing);
+    final thumbnail = find.descendant(
+      of: find.byType(ChatMessageTile),
+      matching: find.byType(Image),
+    );
+    expect(thumbnail, findsOneWidget);
+    expect(node.images, isEmpty);
+    expect(store.saved[draftKey('alpha', null)]!.files, [image]);
+    create.complete();
     await tester.pumpAndSettle();
     expect(node.images.single['data'], png);
     expect(node.prompts, isEmpty);

@@ -33,6 +33,7 @@ import 'attachment_tile.dart';
 import 'draft_store.dart';
 import 'external_drop.dart';
 import 'execution_trace.dart';
+import 'first_prompt.dart';
 import 'history_rail.dart';
 import 'live_questions.dart';
 import 'message_queue.dart';
@@ -708,6 +709,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   MaterialPageRoute<void>? _btwRoute;
   bool _nodeSupportsFork = false;
   int? _firstPromptRevision;
+  ChatMessage? _firstPreview;
   int _generation = 0;
   late int _limit = _submission._readingLimit;
   ({String leaf, String before})? _historyCursor;
@@ -730,6 +732,13 @@ class _ConversationScreenState extends State<ConversationScreen>
     _submission._bindAuthorization(widget.authorizationRevision);
     _firstPromptRevision = _submission._firstPromptRevision;
     _submission._firstPromptRevision = null;
+    if (_firstPromptRevision == _submission.draftRevision &&
+        !_submission._needsConfirmation) {
+      _firstPreview = firstPromptPreview(
+        _submission.draft,
+        _submission._attachments,
+      );
+    }
     _draft.addListener(_draftUpdated);
     _stopReceipt = _submission._stopReceipt;
     _cancelRequested = _submission._awaitingStop;
@@ -1998,6 +2007,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   );
 
   bool get _canAddAttachments =>
+      _waitingFirstPrompt == null &&
       !_submission._restoring &&
       _access?.commands.contains('prompt') == true &&
       !_submission.sending &&
@@ -2409,7 +2419,37 @@ class _ConversationScreenState extends State<ConversationScreen>
   void _interruptEntry() {
     final revision = _firstPromptRevision;
     _firstPromptRevision = null;
+    _firstPreview = null;
     if (revision != null) _submission._failedRevision = revision;
+  }
+
+  // The actual editor keeps the original revision until the normal send path
+  // accepts it. Any interruption or edit immediately reveals that draft.
+  ChatMessage? get _waitingFirstPrompt {
+    if (_firstPreview == null ||
+        _deliveryStatus != DraftDelivery.waiting ||
+        _submission._defaultsRevision != _submission.draftRevision ||
+        _transcript?.messages.isNotEmpty == true ||
+        _transcript?.dialogs.isNotEmpty == true ||
+        _transcript?.running == true ||
+        _inWindow) {
+      return null;
+    }
+    return _firstPreview;
+  }
+
+  void _editFirstPrompt() {
+    if (_waitingFirstPrompt == null) return;
+    setState(() {
+      // Editing before dispatch cancels the automatic send, even when
+      // verification is already in flight and the text stays unchanged.
+      _firstPromptRevision = null;
+      _firstPreview = null;
+      _submission.draftRevision++;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _draftFocus.requestFocus();
+    });
   }
 
   DraftDelivery? get _deliveryStatus {
@@ -2546,6 +2586,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       }
       return;
     } finally {
+      _firstPreview = null;
       submission._sendingRevision = null;
       // Keep the retry available if verification stopped before dispatch.
       submission._failedRevision = revision;
@@ -4875,6 +4916,9 @@ class _ConversationScreenState extends State<ConversationScreen>
       ),
     );
     final runtimeNotice = switch (_submission) {
+      // The first bubble already has a waiting indicator beside the editor.
+      _ when _waitingFirstPrompt != null && _submission._writingRuntimeChoice =>
+        null,
       _ when _submission._writingRuntimeChoice => context.tr(
         '正在提交并核对会话配置…',
         'Submitting and verifying session settings…',
@@ -5123,7 +5167,10 @@ class _ConversationScreenState extends State<ConversationScreen>
                 final layout = _dragLayout ?? nextLayout;
                 return Column(
                   children: [
-                    if (!showConnection && _loading && transcript != null)
+                    if (!showConnection &&
+                        _loading &&
+                        transcript != null &&
+                        _waitingFirstPrompt == null)
                       const LinearProgressIndicator(),
                     ..._timelineWithQueue(
                       timeline: Stack(
@@ -5690,6 +5737,9 @@ class _ConversationScreenState extends State<ConversationScreen>
     _TimelineItems? layout, {
     required bool tight,
   }) {
+    if (_waitingFirstPrompt case final message?) {
+      return FirstPromptPreview(message: message, tight: tight);
+    }
     _toolRowUpdates.removeWhere((id, updates) {
       if (transcript?.runningTool(id) != null) return false;
       updates.dispose();
@@ -5779,11 +5829,9 @@ class _ConversationScreenState extends State<ConversationScreen>
             ? !_historyEnd
             : _limit < _maxHistoryLimit && _access?.snapshotLimit == true);
     final showRail = railVisible && (marks.isNotEmpty || canLoadEarlier);
-    final padding = EdgeInsetsDirectional.fromSTEB(
-      showRail ? ConversationHistoryRail.width : 18,
-      tight ? 4 : 18,
-      18,
-      tight ? 4 : 12,
+    final padding = transcriptPadding(
+      tight: tight,
+      railWidth: showRail ? ConversationHistoryRail.width : null,
     );
     Widget row(BuildContext context, int index) {
       final item = items[index];
@@ -6112,7 +6160,10 @@ class _ConversationScreenState extends State<ConversationScreen>
         !_submission.hasDraft &&
         (_pendingResume || _canContinueRun);
     final delivery = _deliveryStatus;
-    final VoidCallback? action = btw
+    final preview = _waitingFirstPrompt != null;
+    final VoidCallback? action = preview
+        ? null
+        : btw
         ? (_composing ||
                   _submission._restoring ||
                   _submission._readingAttachments ||
@@ -6156,14 +6207,17 @@ class _ConversationScreenState extends State<ConversationScreen>
           run: () => _showRuntime(RuntimePicker.model),
         ),
     ];
-    final files = _submission._editorAttachments;
+    final files = preview
+        ? const <DraftAttachment>[]
+        : _submission._editorAttachments;
     const paperclip = Icon(LucideIcons300.paperclip, size: 19);
     final attach = IconButton(
       tooltip: context.tr('添加附件', 'Add attachment'),
       onPressed:
-          _canAddAttachments ||
-              files.isNotEmpty ||
-              _submission._reclaimedImages.isNotEmpty
+          !preview &&
+              (_canAddAttachments ||
+                  files.isNotEmpty ||
+                  _submission._reclaimedImages.isNotEmpty)
           ? _showAttachments
           : null,
       icon: compact && files.isNotEmpty
@@ -6199,8 +6253,11 @@ class _ConversationScreenState extends State<ConversationScreen>
         child: Actions(
           actions: {PasteTextIntent: _AttachmentPasteAction(_paste)},
           child: TextField(
-            controller: _draft,
-            readOnly: _submission._restoring,
+            key: ValueKey(preview),
+            controller: preview ? null : _draft,
+            readOnly: preview || _submission._restoring,
+            canRequestFocus: !preview,
+            onTap: preview ? _editFirstPrompt : null,
             focusNode: _draftFocus,
             contextMenuBuilder: _pasteMenu,
             minLines: 1,

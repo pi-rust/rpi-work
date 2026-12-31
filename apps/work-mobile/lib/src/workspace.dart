@@ -16,7 +16,8 @@ import 'conversation/draft_store.dart';
 import 'conversation/draft_attachment.dart';
 import 'conversation/question_history.dart' show QuestionHistoryForkCancelled;
 import 'conversation/runtime_panel.dart' show RuntimePicker, RuntimeUsage;
-import 'conversation/transcript.dart' show Transcript;
+import 'conversation/transcript.dart' show ChatMessage, Transcript;
+import 'conversation/first_prompt.dart';
 import 'node/work_node.dart';
 import 'node_invitations.dart';
 import 'node_diagnostics.dart';
@@ -194,6 +195,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       if (_attemptedDraft != null && !_attemptedDraft!.matches(snapshot)) {
         setState(() {
           _welcomeDelivery = null;
+          _welcomePreview = null;
           _attemptedDraft = null;
         });
       }
@@ -220,6 +222,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     _boundProject = project;
     _attemptedDraft = null;
     _welcomeDelivery = null;
+    _welcomePreview = null;
     _restoringWelcome = true;
     controller.clear();
     if (project == null) {
@@ -379,6 +382,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   bool _checkingInput = false;
   DraftDelivery? _welcomeDelivery;
   DraftSnapshot? _attemptedDraft;
+  ChatMessage? _welcomePreview;
   String? _attemptedProject;
   int _catalogRevision = 0;
 
@@ -447,6 +451,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     _welcomeOptions = null;
     _welcomeSelections.clear();
     _welcomeDelivery = null;
+    _welcomePreview = null;
     _attemptedDraft = null;
   }
 
@@ -972,6 +977,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     }
     setState(() {
       _attemptedDraft = snapshot;
+      _welcomePreview = snapshot.missingFiles
+          ? null
+          : firstPromptPreview(snapshot.text, snapshot.files);
       _attemptedProject = visibleProjectId;
       _welcomeDelivery = DraftDelivery.waiting;
     });
@@ -1078,21 +1086,32 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         return;
       }
       _attemptedDraft = null;
-      _welcomeDelivery = null;
       if (moved) {
         _welcomeSelections.remove(visibleProjectId);
         _welcomeFiles = const [];
         _missingWelcomeFiles = false;
         draft.clear();
         _welcomeChanged();
+        // The saved destination owns this revision. Keep its visual preview
+        // until the source cleanup finishes, without delaying the draft move.
         await sourceWriter?.flush();
-        if (!mounted || !sameDestination()) return;
+        if (!mounted || !sameDestination()) {
+          if (mounted && _attemptedDraft == null) {
+            setState(() {
+              _welcomeDelivery = null;
+              _welcomePreview = null;
+            });
+          }
+          return;
+        }
         if (backend == null) {
           submission.prepareFirstPrompt(text, selection: selection);
         }
       } else if (backend == null) {
         submission.prepareFirstPrompt(text, selection: selection, send: false);
       }
+      _welcomeDelivery = null;
+      _welcomePreview = null;
       _openConversation(
         SessionSummary(
           id: id,
@@ -2135,6 +2154,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           sidebar: _showSidebar ? _sessionSidebar() : null,
           child: WorkspaceWelcome(
             draft: draft,
+            pending:
+                _welcomeDelivery == DraftDelivery.waiting &&
+                    _attemptedProject == project?.id
+                ? _welcomePreview
+                : null,
             focus: _welcomeFocus,
             keyboardOpen: keyboardOpen,
             online: _online && !_restoringWelcome,
