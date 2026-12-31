@@ -180,7 +180,7 @@ class Model(BaseHTTPRequestHandler):
                 elif previous == "browser.create_profile":
                     self.server.profile = result["profile"]
             except (KeyError, TypeError, ValueError):
-                self.server.failure = (index, previous, content if previous != "ui.screenshot" else "No screenshot receipt")
+                self.server.failure = (index, previous, capture_failure(content) if previous == "ui.screenshot" else content)
                 self.send_error(400, "Invalid tool reply")
                 return
         if previous in ("browser.screenshot", "ui.screenshot"):
@@ -248,6 +248,21 @@ EXPECTED_STATUS = {
     "browser.scroll_into_view": "scrolled_into_view", "browser.upload_status": "idle",
     "browser.press": "press_dispatched", "browser.hover": "hover_dispatched", "browser.download": "pending",
 }
+
+
+def capture_failure(content):
+    # Never log raw screenshot replies or arbitrary tool output on failure.
+    if isinstance(content, list):
+        content = "".join(part["text"] for part in content if isinstance(part, dict)
+                          and part.get("type") == "text" and isinstance(part.get("text"), str))
+    if isinstance(content, str):
+        for message in ("Window capture declined", "Window capture expired", "Window capture interrupted",
+                        "Window capture unavailable in this view", "Window capture unavailable.",
+                        "No desktop receipt", "Desktop request expired or cancelled", "Workbench closed",
+                        "Could not read desktop response", "This action requires the calling conversation"):
+            if message in content:
+                return message
+    return "No screenshot receipt"
 
 
 def tool_result(content):
