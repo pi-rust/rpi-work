@@ -1,7 +1,10 @@
 //! Workbench entry point for the session's advertised /goal command.
-use super::{Goal, Shell, start_arguments};
+use super::{Clock, Goal, Shell, start_arguments};
 use crate::{
-    data::{Prompt, goal::Action},
+    data::{
+        Prompt,
+        goal::{Action, StartLimit},
+    },
     shell::{
         feature_entries::{GOAL_PACKAGE, Installation},
         project_management::trap_dialog_focus,
@@ -13,17 +16,48 @@ use gpui::{
     div, prelude::*,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
+#[cfg(all(test, feature = "ui-tests"))]
 use serde_json::json;
 
 pub(super) struct Dialog {
+    pub(super) clock: Entity<Clock>,
     focus: FocusHandle,
     original: Option<Goal>,
     title: Entity<InputState>,
     notes: Entity<InputState>,
     budget: Entity<InputState>,
+    turns: Entity<InputState>,
     checking: Option<Task<()>>,
     error: Option<&'static str>,
     _events: Vec<Subscription>,
+}
+
+impl Dialog {
+    fn inputs(&self) -> [&Entity<InputState>; 4] {
+        [&self.title, &self.notes, &self.budget, &self.turns]
+    }
+
+    fn busy(&self, window: &mut Window, cx: &mut Context<Shell>) -> bool {
+        self.checking.is_some()
+            || self
+                .inputs()
+                .into_iter()
+                .any(|field| field.update(cx, |i, cx| i.marked_text_range(window, cx).is_some()))
+    }
+}
+
+// The extension accepts a u32 count. Reserve zero for the explicit clear
+// command so an accidental zero never starts an unlimited goal.
+fn turn_limit(text: &str) -> Result<Option<u32>, ()> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    text.parse::<u32>()
+        .ok()
+        .filter(|&n| n > 0)
+        .map(Some)
+        .ok_or(())
 }
 
 // rpi-goal's public start command accepts a positive token budget, including k/m units.
@@ -95,7 +129,13 @@ impl Shell {
             InputState::new(window, cx)
                 .placeholder(self.tr("例如 100k，留空不限", "e.g. 100k, blank for no limit"))
         });
-        let events = [&title, &notes, &budget]
+        let turns = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(self.tr(
+                "例如 100，留空按扩展设置",
+                "e.g. 100, blank for extension defaults",
+            ))
+        });
+        let events = [&title, &notes, &budget, &turns]
             .into_iter()
             .map(|input| {
                 cx.subscribe(input, |s, _, event, cx| {
@@ -112,11 +152,13 @@ impl Shell {
         let focus = cx.focus_handle();
         focus.focus(window);
         self.composer.goal.dialog = Some(Dialog {
+            clock: Clock::new(cx),
             focus,
             original: None,
             title,
             notes,
             budget,
+            turns,
             checking: None,
             error: None,
             _events: events,
@@ -149,6 +191,9 @@ impl Shell {
         let budget = goal.token_budget.map(|n| n.to_string()).unwrap_or_default();
         form.budget
             .update(cx, |i, cx| i.set_value(budget, window, cx));
+        let turns = goal.max_turns.map(|n| n.to_string()).unwrap_or_default();
+        form.turns
+            .update(cx, |i, cx| i.set_value(turns, window, cx));
         form.original = Some(goal);
         form.title.focus_handle(cx).focus(window);
         cx.notify();
@@ -179,6 +224,13 @@ impl Shell {
         true
     }
 
+    fn goal_supports_start_turns(&self) -> bool {
+        self.extension_command("goal").is_some_and(|cmd| {
+            cmd.description
+                .contains("/goal start <objective> --turns <N>")
+        })
+    }
+
     fn ready_to_start_goal(&self) -> bool {
         let panel = &self.composer.goal;
         self.goal_available()
@@ -194,6 +246,40 @@ impl Shell {
             && panel.read.is_none()
     }
 
+    // A limit-only edit applies to the current goal, including while it is
+    // running. Never fall back to replacing it if the goal changed meanwhile.
+    fn turn_edit(&self, form: &Dialog, cx: &Context<Self>) -> Option<Action> {
+        let goal = form.original.as_ref()?;
+        let turns = turn_limit(&form.turns.read(cx).value()).ok()?;
+        (turns != goal.max_turns
+            && goal.title == form.title.read(cx).value().trim()
+            && goal.notes == form.notes.read(cx).value().trim()
+            && goal.token_budget == token_limit(&form.budget.read(cx).value()).ok()?)
+        .then_some(Action::Turns(turns))
+    }
+
+    fn update_goal_turns(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.composer.goal.dialog.as_ref() else {
+            return;
+        };
+        let Some(action) = self.turn_edit(form, cx) else {
+            return;
+        };
+        if form.busy(window, cx)
+            || !self.goal_available()
+            || self.composer.goal.stale
+            || self.composer.goal.write.is_some()
+            || !unchanged(form.original.as_ref(), self.composer.goal.current.as_ref())
+        {
+            return;
+        }
+        let Some(goal) = form.original.clone() else {
+            return;
+        };
+        self.close_goal_dialog(window, cx);
+        self.change_goal(goal, action, cx);
+    }
+
     fn start_goal_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.ready_to_start_goal() {
             return;
@@ -206,11 +292,7 @@ impl Shell {
         ) else {
             return;
         };
-        if form.checking.is_some()
-            || [&form.title, &form.notes, &form.budget]
-                .into_iter()
-                .any(|field| field.update(cx, |i, cx| i.marked_text_range(window, cx).is_some()))
-        {
+        if form.busy(window, cx) {
             return;
         }
         let locale = self.preferences.locale;
@@ -220,6 +302,14 @@ impl Shell {
             form.error = Some(locale.text(
                 "请输入正整数，可带 k 或 m 后缀。",
                 "Use a positive integer with an optional k or m suffix.",
+            ));
+            cx.notify();
+            return;
+        };
+        let Ok(turns) = turn_limit(&form.turns.read(cx).value()) else {
+            form.error = Some(locale.text(
+                "轮次上限须为正整数，留空按扩展设置。",
+                "Enter a positive whole number or leave blank for extension defaults.",
             ));
             cx.notify();
             return;
@@ -237,7 +327,7 @@ impl Shell {
             cx.notify();
             return;
         }
-        let Some(args) = start_arguments(title.trim(), notes.trim(), budget) else {
+        let Some(mut args) = start_arguments(title.trim(), notes.trim(), budget) else {
             form.error = Some(locale.text(
                 "请填写目标，并检查引号是否配对。",
                 "Enter a goal and check that quotes are balanced.",
@@ -251,6 +341,13 @@ impl Shell {
         let revision = self.navigation_revision;
         let editor = form.title.entity_id();
         let original = form.original.clone();
+        let limit = turns.map(|turns| StartLimit {
+            previous_id: original.as_ref().map(|g| g.id.clone()),
+            title: title.trim().to_owned(),
+            notes: notes.trim().to_owned(),
+            tokens: budget,
+            turns,
+        });
         let request = node.read_goal(session.clone());
         let abort = crate::data::AbortRead(request.abort_handle());
         form.error = None;
@@ -288,14 +385,18 @@ impl Shell {
                         cx.notify();
                         return;
                     }
+                    // Older parsers treat unknown options as objective text.
+                    // Only use the registered command's literal option signature.
+                    if let Some(limit) = &limit
+                        && s.goal_supports_start_turns()
+                    {
+                        args.push_str(&format!(" --turns {}", limit.turns));
+                    }
                     s.close_goal_dialog(window, cx);
                     // Use normal command admission and receipt handling, leaving the chat draft intact.
                     s.submit_prompt(
                         index,
-                        Prompt::Command {
-                            kind: "execute_command",
-                            payload: json!({"command":"goal","args":args}),
-                        },
+                        Prompt::GoalStart { args, limit },
                         false,
                         cx,
                     );
@@ -307,7 +408,13 @@ impl Shell {
 
     fn goal_start_fields(&self, form: &Dialog, cx: &Context<Self>) -> Div {
         let busy = form.checking.is_some();
-        let ready = self.ready_to_start_goal();
+        let turn_edit = self.turn_edit(form, cx).is_some();
+        let ready = if turn_edit {
+            self.composer.goal.write.is_none()
+                && unchanged(form.original.as_ref(), self.composer.goal.current.as_ref())
+        } else {
+            self.ready_to_start_goal()
+        };
         let enabled = ready && !busy && !form.title.read(cx).value().trim().is_empty();
         let p = self.palette;
         let label = |text: &'static str| self.text(text, 13., p.text);
@@ -333,6 +440,18 @@ impl Shell {
             .gap_2()
             .child(label(self.tr("Token 预算", "Token budget")))
             .child(div().flex_1().min_w_0().child(Input::new(&form.budget)));
+        let turns = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(label(self.tr("轮次上限", "Turn limit")))
+            .child(
+                div()
+                    .debug_selector(|| "goal-turns-field".into())
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&form.turns)),
+            );
         let replacing = form.original.is_some();
         let hint = if !unchanged(form.original.as_ref(), self.composer.goal.current.as_ref()) {
             self.tr(
@@ -341,13 +460,18 @@ impl Shell {
             )
         } else if busy {
             self.tr("正在核对目标状态…", "Checking goal status…")
+        } else if turn_edit {
+            self.tr(
+                "只更新当前目标的总轮次上限，保留已用轮次和计时。",
+                "Update the total turn limit without resetting turns used or elapsed time.",
+            )
         } else if !ready {
             self.tr(
                 "请等待当前会话空闲后再开始。",
                 "Wait for the conversation to become idle.",
             )
         } else if replacing {
-            self.tr("替换会归档原目标，重置计时、轮次和时限，并自动开始新目标。", "Replacing archives the old goal, resets the timer and turn and time limits, and starts the new goal.")
+            self.tr("替换会归档原目标，重置计时、已用轮次和时限。新目标使用上方的轮次上限。", "Replacing archives the old goal and resets elapsed time, turns used and the deadline. The new goal uses the turn limit above.")
         } else {
             self.tr(
                 "开始后，智能体会自动继续工作，直到目标完成、受阻、等待或达到限制。",
@@ -357,7 +481,9 @@ impl Shell {
         let start = self
             .dialog_button(
                 "goal-start",
-                if replacing {
+                if turn_edit {
+                    self.tr("更新轮次上限", "Update turn limit")
+                } else if replacing {
                     self.tr("替换并开始", "Replace and start")
                 } else {
                     self.tr("开始目标", "Start goal")
@@ -367,8 +493,19 @@ impl Shell {
             )
             .debug_selector(|| "goal-start".into())
             .when(enabled, |b| {
-                b.tab_index(0)
-                    .on_click(cx.listener(|s, _, w, cx| s.start_goal_dialog(w, cx)))
+                b.tab_index(0).on_click(cx.listener(move |s, _, w, cx| {
+                    if turn_edit {
+                        s.update_goal_turns(w, cx);
+                    } else if s
+                        .composer
+                        .goal
+                        .dialog
+                        .as_ref()
+                        .is_some_and(|d| s.turn_edit(d, cx).is_none())
+                    {
+                        s.start_goal_dialog(w, cx);
+                    }
+                }))
             });
         div()
             .flex()
@@ -377,6 +514,7 @@ impl Shell {
             .child(title)
             .child(notes)
             .child(budget)
+            .child(turns)
             .child(self.text(
                 form.error.unwrap_or(hint),
                 12.,
@@ -537,10 +675,11 @@ impl Shell {
         let edit = self
             .dialog_button(
                 "goal-dialog-edit",
-                self.tr("编辑并替换", "Edit and replace"),
+                self.tr("编辑目标", "Edit goal"),
                 enabled,
                 false,
             )
+            .debug_selector(|| "goal-dialog-edit".into())
             .when(enabled, |b| {
                 b.tab_index(0).on_click(cx.listener(|s, _, w, cx| {
                     s.edit_goal(w, cx);
@@ -557,20 +696,10 @@ impl Shell {
                 b.tab_index(0)
                     .on_click(cx.listener(|s, _, w, cx| s.clear_goal(w, cx)))
             });
-        let label = self
-            .goal_status_label(goal.status, false)
-            .unwrap_or_default();
-        body.child(self.text(label, 13., p.muted))
-            .child(self.text(goal.title.clone(), 16., p.text))
+        body.child(self.text(goal.title.clone(), 16., p.text))
+            .child(self.goal_status_card(goal, &form.clock))
             .when(!goal.notes.is_empty(), |b| {
                 b.child(self.text(goal.notes.clone(), 13., p.muted))
-            })
-            .when_some(goal.token_budget, |b, n| {
-                b.child(self.text(
-                    format!("{} {n}", self.tr("Token 预算", "Token budget")),
-                    13.,
-                    p.muted,
-                ))
             })
             .when_some(panel.error, |b, msg| b.child(self.text(msg, 12., p.danger)))
             .child(
@@ -611,13 +740,10 @@ impl Shell {
                 let Some(form) = &s.composer.goal.dialog else {
                     return;
                 };
-                if [&form.title, &form.notes, &form.budget]
-                    .into_iter()
-                    .any(|input| {
-                        input.focus_handle(cx).is_focused(window)
-                            && input.update(cx, |i, cx| i.marked_text_range(window, cx).is_some())
-                    })
-                {
+                if form.inputs().into_iter().any(|input| {
+                    input.focus_handle(cx).is_focused(window)
+                        && input.update(cx, |i, cx| i.marked_text_range(window, cx).is_some())
+                }) {
                     return;
                 }
                 s.close_goal_dialog(window, cx);
@@ -636,6 +762,16 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn turn_limits_are_positive_counts_and_blank_clears() {
+        assert_eq!(turn_limit("  "), Ok(None));
+        assert_eq!(turn_limit(" 1 "), Ok(Some(1)));
+        assert_eq!(turn_limit("4294967295"), Ok(Some(u32::MAX)));
+        for invalid in ["0", "-2", "1k", "1.5", "2 --tokens 1", "4294967296"] {
+            assert!(turn_limit(invalid).is_err(), "{invalid}");
+        }
+    }
+
     #[test]
     fn goal_start_separates_literal_flags_notes_and_positive_budgets() {
         assert_eq!(token_limit(""), Ok(None));
@@ -778,18 +914,74 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("goal-start").is_some());
-        cx.update(|_,cx|shell.update(cx,|s,cx|{
-            s.composer.goal.current=Some(serde_json::from_value(json!({"id":"g1","title":"完成检查","notes":"保留草稿","status":"paused","tokenBudget":12000})).unwrap());
-            assert!(!s.ready_to_start_goal());cx.notify();
-        }));
+        assert!(cx.debug_bounds("goal-turns-field").is_some());
+        let paused: Goal = serde_json::from_value(json!({
+            "id":"g1", "title":"完成检查", "notes":"保留草稿", "status":"paused",
+            "tokenBudget":12000, "maxTurns":5, "turnsUsed":2
+        }))
+        .unwrap();
+        cx.update(|_, cx| {
+            shell.update(cx, |s, cx| {
+                s.composer.goal.current = Some(paused.clone());
+                assert!(!s.ready_to_start_goal());
+                cx.notify();
+            })
+        });
         cx.run_until_parked();
         assert!(cx.debug_bounds("goal-dialog-toggle").is_some());
+        assert!(cx.debug_bounds("goal-status-card").is_some());
+        cx.update(|_, cx| {
+            shell.update(cx, |s, cx| {
+                use crate::data::goal::Status;
+                let mut goal = s.composer.goal.current.clone().unwrap();
+                goal.safety_pause_cause = Some("no_progress".to_owned());
+                assert!(s.goal_status_detail(&goal).is_some());
+                goal.safety_pause_cause = Some("unknown".to_owned());
+                assert!(s.goal_status_detail(&goal).is_none());
+                goal.status = Status::BudgetLimited;
+                goal.tokens_used = Some(12000);
+                assert!(s.goal_status_detail(&goal).is_some());
+                goal.usage_unavailable = true;
+                assert!(s.goal_status_detail(&goal).is_none());
+                let waiting: Goal = serde_json::from_value(json!({
+                    "id":"goal", "title":"check", "status":"active",
+                    "waiting":{"reason":"Build pending", "deadlineMs":1_800_000_000_000_u64}
+                }))
+                .unwrap();
+                assert_eq!(
+                    s.goal_status_detail(&waiting).as_deref(),
+                    Some("Build pending")
+                );
+                s.composer.goal.current = Some(waiting);
+                cx.notify();
+            })
+        });
+        cx.simulate_resize(gpui::size(gpui::px(390.), gpui::px(720.)));
+        cx.run_until_parked();
+        let card = cx.debug_bounds("goal-status-card").unwrap();
+        assert!(card.size.width <= gpui::px(390.));
+        assert!(cx.debug_bounds("goal-status-detail").is_some());
+        cx.update(|_, cx| {
+            shell.update(cx, |s, cx| {
+                s.composer.goal.current = Some(paused);
+                cx.notify();
+            })
+        });
         cx.update(|w, cx| {
             shell.update(cx, |s, cx| {
                 s.edit_goal(w, cx);
                 let form = s.composer.goal.dialog.as_ref().unwrap();
                 assert_eq!(form.title.read(cx).value().as_str(), "完成检查");
                 assert_eq!(form.budget.read(cx).value().as_str(), "12000");
+                assert_eq!(form.turns.read(cx).value().as_str(), "5");
+                assert_eq!(s.turn_edit(form, cx), None);
+                form.turns.update(cx, |i, cx| i.set_value("8", w, cx));
+                assert_eq!(s.turn_edit(form, cx), Some(Action::Turns(Some(8))));
+                form.turns.update(cx, |i, cx| i.set_value("", w, cx));
+                assert_eq!(s.turn_edit(form, cx), Some(Action::Turns(None)));
+                form.title
+                    .update(cx, |i, cx| i.set_value("替换目标", w, cx));
+                assert_eq!(s.turn_edit(form, cx), None);
                 assert_eq!(s.drafts.get(&s.draft_key()).unwrap().input.text, "原消息");
                 assert!(s.ready_to_start_goal());
                 s.composer.goal.current.as_mut().unwrap().notes = "changed".into();
@@ -799,6 +991,218 @@ mod tests {
                 s.composer.reset_session();
                 assert!(!s.goal_dialog_open());
             })
+        });
+    }
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    #[ignore = "run via tests/e2e/goal-turns.py with an isolated rpi-goal extension"]
+    fn live_goal_turn_limit(cx: &mut gpui::TestAppContext) {
+        use crate::data::{Creation, Node, Snapshot, goal::Status};
+        use std::time::{Duration, Instant};
+        let turns: u32 = std::env::var("FIXTURE_TURNS").unwrap().parse().unwrap();
+        let (snapshot, node) = Node::project_worker_fixture();
+        let session = match node
+            .provider_request_runtime()
+            .block_on(node.create_session(
+                snapshot.projects[0].id.clone(),
+                None,
+                false,
+                "rpi".into(),
+            ))
+            .unwrap()
+        {
+            Creation::Created(s) => s,
+            Creation::ReadFailed { error, .. } | Creation::WriteFailed(error) => panic!("{error}"),
+        };
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| Shell::new(Snapshot::fixture(), None, window.appearance(), cx));
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(gpui::px(1040.), gpui::px(780.)));
+        let shell = cx.update(|window, cx| {
+            crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active()
+        });
+        cx.update(|_, cx| {
+            shell.update(cx, |s, cx| {
+                s.snapshot.sessions[s.session.unwrap()] = session;
+                s.set_test_goal_frame(work_core::RunPhase::Ready);
+                s.node = Some(node);
+                s.reload_goal_commands(cx);
+            })
+        });
+        let wait = |cx: &mut gpui::VisualTestContext, ready: fn(&Shell) -> bool| {
+            // A hundred real RPC turns take longer than a short fixture. Keep
+            // the same stall deadline and renew it only on confirmed progress.
+            const STALL_TIMEOUT: Duration = Duration::from_secs(12);
+            let mut deadline = Instant::now() + STALL_TIMEOUT;
+            let mut observed = 0;
+            loop {
+                cx.run_until_parked();
+                if cx.update(|_, cx| ready(shell.read(cx))) {
+                    break;
+                }
+                cx.update(|_, cx| {
+                    shell.update(cx, |s, cx| {
+                        let g = &s.composer.goal;
+                        assert!(
+                            g.error.is_none() && !g.stale,
+                            "{:?} {:?}",
+                            g.error,
+                            g.current
+                        );
+                        if let Some(used) = g.current.as_ref().and_then(|goal| goal.turns_used)
+                            && used > observed
+                        {
+                            observed = used;
+                            deadline = Instant::now() + STALL_TIMEOUT;
+                        }
+                        assert!(
+                            Instant::now() < deadline,
+                            "{:?} {:?}",
+                            g.current,
+                            g.notice.as_ref().map(|n| &n.0)
+                        );
+                        // This fixture binds a real node to a test frame without
+                        // a live event stream. Read the same checkpoint the
+                        // agent_settled event refreshes, including in details.
+                        if g.read.is_none()
+                            && (g.dialog.is_none()
+                                || g.current
+                                    .as_ref()
+                                    .is_some_and(|goal| goal.display_status() == Status::Active))
+                        {
+                            s.refresh_goal(cx);
+                        }
+                    })
+                });
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        wait(cx, Shell::goal_available);
+        cx.update(|w, cx| {
+            shell.update(cx, |s, cx| {
+                assert_eq!(
+                    s.goal_supports_start_turns(),
+                    std::env::var_os("FIXTURE_START_TURNS").is_some()
+                );
+                s.open_goal_dialog(w, cx);
+            })
+        });
+        wait(cx, Shell::ready_to_start_goal);
+        cx.update(|w, cx| {
+            shell.update(cx, |s, cx| {
+                let form = s.composer.goal.dialog.as_ref().unwrap();
+                form.title
+                    .update(cx, |i, cx| i.set_value("count turns", w, cx));
+                form.turns
+                    .update(cx, |i, cx| i.set_value(turns.to_string(), w, cx));
+            })
+        });
+        cx.run_until_parked();
+        let start = cx.debug_bounds("goal-start").unwrap().center();
+        cx.simulate_click(start, Default::default());
+        wait(cx, |s| !s.goal_dialog_open());
+        let provider_wait = std::env::var_os("FIXTURE_PROVIDER_WAIT").is_some();
+        if provider_wait {
+            wait(cx, |s| {
+                s.composer
+                    .goal
+                    .current
+                    .as_ref()
+                    .is_some_and(|g| g.display_status() == Status::Waiting)
+            });
+            let summary = cx.debug_bounds("goal-summary").unwrap().center();
+            cx.simulate_click(summary, Default::default());
+            wait(cx, |s| {
+                s.goal_dialog_open() && s.composer.goal.read.is_none()
+            });
+            cx.update(|_, cx| {
+                let s = shell.read(cx);
+                let goal = s.composer.goal.current.as_ref().unwrap();
+                assert_eq!(goal.toggle(), Action::Resume);
+                assert_eq!(goal.waiting.as_ref().unwrap().kind, "provider");
+                assert!(
+                    !s.goal_status_detail(goal)
+                        .unwrap()
+                        .contains("fixture error")
+                );
+            });
+            assert!(cx.debug_bounds("goal-status-detail").is_some());
+            let resume = cx.debug_bounds("goal-dialog-toggle").unwrap().center();
+            cx.simulate_click(resume, Default::default());
+            wait(cx, |s| {
+                s.goal_dialog_open()
+                    && s.composer.goal.write.is_none()
+                    && s.composer
+                        .goal
+                        .current
+                        .as_ref()
+                        .is_some_and(|g| g.waiting.is_none())
+            });
+        }
+        // Leave the UI unpolled while the fast provider answers. The limit
+        // must be set by the node task without another UI frame.
+        std::thread::sleep(Duration::from_millis(200));
+        wait(cx, |s| {
+            s.composer
+                .goal
+                .current
+                .as_ref()
+                .is_some_and(|g| g.status == Status::BudgetLimited)
+        });
+        if !provider_wait {
+            let summary = cx.debug_bounds("goal-summary").unwrap().center();
+            cx.simulate_click(summary, Default::default());
+        }
+        wait(cx, |s| {
+            s.goal_dialog_open() && s.composer.goal.read.is_none()
+        });
+        assert!(cx.debug_bounds("goal-status-card").is_some());
+        assert!(cx.debug_bounds("goal-status-detail").is_some());
+        let id = cx.update(|_, cx| {
+            shell.update(cx, |s, _| {
+                let current = s.composer.goal.current.clone().unwrap();
+                assert_eq!(current.title, "count turns");
+                assert_eq!(
+                    (current.turns_used, current.max_turns),
+                    (Some(turns), Some(turns))
+                );
+                current.id
+            })
+        });
+        let edit = cx.debug_bounds("goal-dialog-edit").unwrap().center();
+        cx.simulate_click(edit, Default::default());
+        wait(cx, Shell::ready_to_start_goal);
+        cx.update(|w, cx| {
+            shell.update(cx, |s, cx| {
+                let form = s.composer.goal.dialog.as_ref().unwrap();
+                assert_eq!(form.turns.read(cx).value().as_str(), turns.to_string());
+                form.turns.update(cx, |i, cx| i.set_value("6", w, cx));
+            })
+        });
+        cx.run_until_parked();
+        let start = cx.debug_bounds("goal-start").unwrap().center();
+        cx.simulate_click(start, Default::default());
+        wait(cx, |s| {
+            s.composer
+                .goal
+                .current
+                .as_ref()
+                .is_some_and(|g| g.max_turns == Some(6))
+        });
+        cx.update(|_, cx| {
+            let goal = shell.read(cx).composer.goal.current.as_ref().unwrap();
+            assert_eq!(goal.id, id);
+            assert_eq!(goal.turns_used, Some(turns));
+            assert_eq!(goal.status, Status::BudgetLimited);
         });
     }
 }

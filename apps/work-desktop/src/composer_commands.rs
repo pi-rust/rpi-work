@@ -203,15 +203,17 @@ impl Shell {
     }
 
     pub(super) fn has_extension_command(&self, name: &str) -> bool {
+        self.extension_command(name).is_some()
+    }
+
+    pub(super) fn extension_command(&self, name: &str) -> Option<&work_core::api::SlashCommand> {
         self.composer
             .slash_catalog
             .result
-            .as_ref()
-            .is_some_and(|catalog| {
-                catalog.commands.iter().any(|command| {
-                    command.name == name && command.kind == SlashCommandKind::Extension
-                })
-            })
+            .as_ref()?
+            .commands
+            .iter()
+            .find(|command| command.name == name && command.kind == SlashCommandKind::Extension)
     }
 
     fn has_skill(&self, name: &str) -> bool {

@@ -16,6 +16,8 @@ use crate::icons::icon;
 
 #[path = "goal_dialog.rs"]
 mod dialog;
+#[path = "goal_status.rs"]
+mod status;
 
 pub(super) struct Panel {
     dialog: Option<dialog::Dialog>,
@@ -49,11 +51,10 @@ const GOAL_FEEDBACK_DURATION: Duration = Duration::from_secs(6);
 
 impl Panel {
     pub(super) fn new(cx: &mut Context<Shell>) -> Self {
-        let owner = cx.weak_entity();
         Self {
             dialog: None,
             open_when_bound: false,
-            clock: cx.new(|_| Clock { owner, tick: None }),
+            clock: Clock::new(cx),
             current: None,
             read: None,
             again: false,
@@ -95,6 +96,13 @@ struct Clock {
     tick: Option<Task<()>>,
 }
 
+impl Clock {
+    fn new(cx: &mut Context<Shell>) -> Entity<Self> {
+        let owner = cx.weak_entity();
+        cx.new(|_| Self { owner, tick: None })
+    }
+}
+
 impl Render for Clock {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(owner) = self.owner.upgrade() else {
@@ -115,7 +123,10 @@ impl Render for Clock {
         let label = shell
             .text(duration(elapsed), 12., shell.palette.muted)
             .flex_none();
-        if goal.status == Status::Active && goal.active_since.is_some() && self.tick.is_none() {
+        if goal.display_status() == Status::Active
+            && goal.active_since.is_some()
+            && self.tick.is_none()
+        {
             let delay = cx.background_executor().timer(Duration::from_secs(1));
             self.tick = Some(cx.spawn(async move |clock, cx| {
                 delay.await;
@@ -164,6 +175,17 @@ impl Shell {
         });
         self.composer.goal.notice = Some((text.into(), expiry));
         cx.notify();
+    }
+
+    pub(super) fn warn_goal_limit(&mut self, cx: &mut Context<Self>) {
+        let warning = self.tr(
+            "未能确认轮次上限，目标可能仍在运行。请核对目标状态。",
+            "Turn limit unconfirmed. The goal may still be running. Check its status.",
+        );
+        self.composer.goal.error = Some(warning);
+        if self.composer.goal.current.is_none() {
+            self.show_goal_notice(warning.to_owned(), cx);
+        }
     }
 
     pub(super) fn refresh_goal_after_command(
@@ -220,6 +242,9 @@ impl Shell {
                 }
                 if changed || panel.dialog.is_some() {
                     panel.clock.update(cx, |_, cx| cx.notify());
+                    if let Some(dialog) = &panel.dialog {
+                        dialog.clock.update(cx, |_, cx| cx.notify());
+                    }
                     cx.notify();
                 }
                 if std::mem::take(&mut panel.again) {
@@ -338,7 +363,7 @@ impl Shell {
         let label = if panel.stale {
             self.tr("状态待核对", "Status unknown")
         } else {
-            self.goal_status_label(goal.status, narrow)?
+            self.goal_status_label(goal.display_status(), narrow)?
         };
         let enabled = panel.write.is_none() && !panel.stale && self.goal_available();
         let toggle = goal.toggle();
@@ -361,7 +386,15 @@ impl Shell {
                 tip,
             )
         };
-        let preview = goal.title.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut preview = goal.title.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !panel.stale
+            && let Some(limit) = goal.max_turns
+        {
+            let used = goal
+                .turns_used
+                .map_or_else(|| "–".to_owned(), |n| n.to_string());
+            preview = format!("{used}/{limit} · {preview}");
+        }
         let title = self.navigation_tooltip(
             div()
                 .id("goal-summary")
@@ -409,14 +442,10 @@ impl Shell {
                 }))
             }))
             .child(
-                button(
-                    "goal-edit",
-                    "pencil",
-                    self.tr("编辑并替换目标", "Edit and Replace Goal"),
-                )
-                .when(enabled, |b| {
-                    b.on_click(cx.listener(|shell, _, window, cx| shell.edit_goal(window, cx)))
-                }),
+                button("goal-edit", "pencil", self.tr("编辑目标", "Edit goal"))
+                    .when(enabled, |b| {
+                        b.on_click(cx.listener(|shell, _, window, cx| shell.edit_goal(window, cx)))
+                    }),
             );
         let row = div()
             .flex()
