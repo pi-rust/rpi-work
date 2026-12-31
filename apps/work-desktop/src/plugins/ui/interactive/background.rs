@@ -756,6 +756,9 @@ impl Shell {
         slot: UiSlot,
         instance: Option<&str>,
     ) -> Option<super::super::Binding> {
+        if !self.plugin_origin_current(slot, instance) {
+            return None;
+        }
         let entry = self.desktop_plugins.entry(key, slot)?;
         let Contribution::Ui {
             scope,

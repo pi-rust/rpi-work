@@ -181,7 +181,9 @@ In **Settings → Integrations → Plugin Management**, select a plugin’s sett
 
 ### Use plugin entries
 
-The desktop has 234 top-level slots, including 50 new ones. Enabled plugins appear according to the current project, conversation and view. For missing entries, open **Settings → Integrations → Plugin Management → Debug plugin**. Check registration, action grants and panel loading separately. For **Rendered on demand**, open the corresponding menu, tool details or file.
+The desktop has 277 top-level slots, including 43 new ones. Enabled plugins appear according to the current project, conversation and view. For missing entries, open **Settings → Integrations → Plugin Management → Debug plugin**. Check registration, action grants and panel loading separately. For **Rendered on demand**, open the corresponding menu, tool details or file.
+
+Plugins can appear in the model picker, provider and agent settings, session tool list, composer context, release browser and workspace commands. With relevant plugins enabled in the current project, choose Developer tools in the workbench header to inspect recorded terminal, debug and test calls. Select output by line and extend with Shift. These views do not launch commands or attach debuggers. Plugins supply coverage information. Select the target again after switching nodes or sessions.
 
 - **Composer** — Expand **Send options** or check **Draft** and **Preflight checks** above the input. Paste and voice entries grant no clipboard or microphone access. If **Dropped files** appears, cancel or choose **Add as attachments** to let the host read the files.
 - **Context** — Open a plugin under **Context sources**. Select one item to preview its plain text. Review it before choosing **Confirm and append to draft**. Token counts are plugin estimates. Send the message yourself. Request fresh choices after editing the draft, switching conversations, reconnecting or revoking access.

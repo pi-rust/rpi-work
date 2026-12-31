@@ -1,5 +1,5 @@
 //! Native workspace contributions. Only the owning workbench mounts panel webviews.
-use super::Shell;
+use super::{Shell, tools};
 use gpui::{
     AnyElement, App, Bounds, Context, FocusHandle, Render, TitlebarOptions, WeakEntity, Window,
     WindowBounds, WindowOptions, div, prelude::*, px, size,
@@ -12,11 +12,12 @@ const PANEL_WIDTH: f32 = 480.;
 const PANEL_HEIGHT: f32 = 540.;
 const WINDOW_ERROR_DURATION: std::time::Duration = std::time::Duration::from_secs(4);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(in crate::shell) struct NativePanel {
     slot: UiSlot,
     archives: u64,
     navigation: u64,
+    pub(super) tools: Option<tools::Panel>,
 }
 
 impl NativePanel {
@@ -25,11 +26,13 @@ impl NativePanel {
             slot,
             archives: shell.desktop_plugins.archives.revision,
             navigation: shell.navigation_revision,
+            tools: None,
         }
     }
 
-    fn title(self, shell: &Shell) -> &'static str {
+    fn title(&self, shell: &Shell) -> &'static str {
         match self.slot {
+            tools::LAUNCHER => shell.tr("开发工具", "Developer tools"),
             UiSlot::WorkspaceWindow => shell.tr("插件窗口", "Plugin window"),
             UiSlot::WorkspaceModal => shell.tr("插件对话框", "Plugin dialog"),
             UiSlot::WorkspaceDrawer => shell.tr("插件抽屉", "Plugin drawer"),
@@ -41,9 +44,17 @@ impl NativePanel {
         }
     }
 
-    fn content(self, shell: &Shell, cx: &Context<Shell>) -> Option<AnyElement> {
-        if self != Self::new(shell, self.slot) {
+    pub(super) fn current(&self, shell: &Shell) -> bool {
+        self.archives == shell.desktop_plugins.archives.revision
+            && self.navigation == shell.navigation_revision
+    }
+
+    fn content(&self, shell: &Shell, cx: &Context<Shell>) -> Option<AnyElement> {
+        if !self.current(shell) {
             return None;
+        }
+        if self.slot == tools::LAUNCHER {
+            return self.tools.as_ref()?.render(shell, cx);
         }
         shell.system_panel_content(self.slot, cx)
     }
@@ -56,7 +67,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let panel = NativePanel::new(self, slot);
+        let mut panel = NativePanel::new(self, slot);
+        if slot == tools::LAUNCHER {
+            panel.tools = tools::Panel::open(self, cx);
+        }
         if !self.navigation_keyboard_enabled()
             || self.composer_is_marked()
             || panel.content(self, cx).is_none()
@@ -86,9 +100,16 @@ impl Shell {
         inspector: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if !self.desktop_plugins.has_indexed_outlets() {
+            if window.is_window_active() {
+                self.sync_tray_actions(false);
+            }
+            return self.header(window, width, inspector, cx).into_any_element();
+        }
         let actions = self.plugin_outlet(UiSlot::WorkspaceTitlebarActions, None, cx);
         let mut buttons = Vec::new();
         for (slot, icon) in [
+            (tools::LAUNCHER, "terminal-square"),
             (UiSlot::WorkspaceWindow, "arrow-up-right"),
             (UiSlot::WorkspaceModal, "browser-window"),
             (UiSlot::WorkspaceDrawer, "panel-right"),
@@ -98,26 +119,31 @@ impl Shell {
             (UiSlot::WorkspaceShutdownReview, "list-checks"),
         ] {
             let panel = NativePanel::new(self, slot);
-            let visible = panel.content(self, cx).is_some();
+            let (visible, id) = if slot == tools::LAUNCHER {
+                (
+                    tools::Panel::available(self, cx),
+                    "workspace-developer-tools",
+                )
+            } else {
+                (panel.content(self, cx).is_some(), slot.wire_name())
+            };
             if slot == UiSlot::TrayMenu && window.is_window_active() {
                 self.sync_tray_actions(visible);
             }
             if !visible {
                 continue;
             }
+            let title = panel.title(self);
             buttons.push(
                 self.navigation_tooltip(
-                    self.navigation_control(
-                        self.icon_button(slot.wire_name(), icon, BUTTON_WIDTH),
-                        true,
-                    )
-                    .debug_selector(move || slot.wire_name().into())
-                    .on_click(cx.listener(move |shell, _, window, cx| {
-                        if panel == NativePanel::new(shell, slot) {
-                            shell.open_native_panel(slot, window, cx);
-                        }
-                    })),
-                    panel.title(self),
+                    self.navigation_control(self.icon_button(id, icon, BUTTON_WIDTH), true)
+                        .debug_selector(move || id.into())
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            if panel == NativePanel::new(shell, slot) {
+                                shell.open_native_panel(slot, window, cx);
+                            }
+                        })),
+                    title,
                 ),
             );
         }
@@ -192,7 +218,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let panel = self.workbench_search.native?;
+        if let Some(tools) = self.workbench_search.native.as_mut()?.tools.as_mut() {
+            tools.refresh(self.transcript.rows_revision);
+        }
+        let panel = self.workbench_search.native.clone()?;
         let Some(content) = panel.content(self, cx) else {
             self.close_workbench_search(window, cx);
             return None;
@@ -285,7 +314,9 @@ impl Shell {
                                         .debug_selector(|| "review-quit".into())
                                         .on_click(
                                             cx.listener(move |shell, _, window, cx| {
-                                                if shell.workbench_search.native == Some(panel) {
+                                                if shell.workbench_search.native.as_ref()
+                                                    == Some(&panel)
+                                                {
                                                     shell.close_workbench_search(window, cx);
                                                     crate::shell::exit_guard::quit(cx);
                                                 }

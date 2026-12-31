@@ -127,6 +127,16 @@ fn matching_providers<'a>(
     rows
 }
 
+pub(super) fn provider_row_current(
+    catalog: &ProviderCatalog,
+    query: &str,
+    instance: Option<&str>,
+) -> bool {
+    matching_providers(&catalog.providers, &catalog.available_models, query)
+        .iter()
+        .any(|row| super::public_provider_id(&row.provider.id) == instance)
+}
+
 impl Shell {
     pub(in crate::shell) fn record_recent_model(&mut self, provider: &str, id: &str) {
         let key = (
@@ -855,6 +865,7 @@ impl Shell {
                 )
                 .on_click(open),
             )
+            .children(self.provider_outlet(UiSlot::ProviderRowActions, provider_key, cx))
             .child(
                 div()
                     .flex()
@@ -875,6 +886,7 @@ impl Shell {
                                 .child(self.text(status, 11.0, palette.muted)),
                         )
                     })
+                    .children(self.provider_outlet(UiSlot::ProviderStatusItems, provider_key, cx))
                     .children(self.model_outlet(UiSlot::ProviderCardDecorations, provider_key, cx))
                     .when(provider.diagnostic.is_some(), |bar| {
                         bar.child(crate::icons::icon("circle-alert", 14.0, palette.danger))

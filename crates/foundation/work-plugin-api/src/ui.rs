@@ -23,6 +23,49 @@ macro_rules! ui_slots {
 }
 
 ui_slots! {
+    ModelPickerHeader => "model.picker.header";
+    ModelPickerFooter => "model.picker.footer";
+    ModelParametersSections => "model.parameters.sections";
+    ModelCostItems => "model.cost.items";
+    ProviderRowActions => "provider.row.actions";
+    ProviderStatusItems => "provider.status.items";
+    ProviderHealthActions => "provider.health.actions";
+    ProviderSetupProviders => "provider.setup.providers";
+    AgentListActions => "agent.list.actions";
+    AgentRowBadges => "agent.row.badges";
+    AgentDetailsSections => "agent.details.sections";
+    AgentTemplateProviders => "agent.template.providers";
+    AgentRuntimeItems => "agent.runtime.items";
+    AgentHistoryActions => "agent.history.actions";
+    ToolRegistryActions => "tool.registry.actions";
+    ToolRowBadges => "tool.row.badges";
+    ToolPermissionSections => "tool.permission.sections";
+    ToolTestActions => "tool.test.actions";
+    ToolSchemaProviders => "tool.schema.providers";
+    ContextSourceProviders => "context.source.providers";
+    ContextItemActions => "context.item.actions";
+    ContextMemorySections => "context.memory.sections";
+    ContextBudgetItems => "context.budget.items";
+    ContextCompressionActions => "context.compression.actions";
+    ContextReferenceActions => "context.reference.actions";
+    TerminalToolbarActions => "terminal.toolbar.actions";
+    TerminalTabActions => "terminal.tab.actions";
+    TerminalSelectionActions => "terminal.selection.actions";
+    TerminalOutputActions => "terminal.output.actions";
+    TerminalStatusItems => "terminal.status.items";
+    TerminalProfileProviders => "terminal.profile.providers";
+    DebugToolbarActions => "debug.toolbar.actions";
+    DebugVariableActions => "debug.variable.actions";
+    TestExplorerProviders => "test.explorer.providers";
+    TestResultActions => "test.result.actions";
+    TestCoverageItems => "test.coverage.items";
+    MarketCategoryProviders => "market.category.providers";
+    MarketPluginActions => "market.plugin.actions";
+    MarketDetailsSections => "market.details.sections";
+    MarketReviewItems => "market.review.items";
+    MarketInstallProviders => "market.install.providers";
+    WorkspaceProfileActions => "workspace.profile.actions";
+    WorkspaceCommandProviders => "workspace.command.providers";
     ComposerSendMenu => "composer.send.menu";
     ComposerPreflightSections => "composer.preflight.sections";
     ComposerPasteActions => "composer.paste.actions";
@@ -120,10 +163,10 @@ ui_slots! {
     ExtensionDetailSections => "extension.detail.sections";
     ProviderCardActions => "provider.card.actions";
     ProviderCardDecorations => "provider.card.decorations";
-    ProviderDetailSections => "provider.detail.sections";
+    ProviderDetailSections => "provider.detail.sections", alias = "provider.details.sections";
     ProviderUsageProviders => "provider.usage.providers";
     ModelRowActions => "model.row.actions";
-    ModelRowDecorations => "model.row.decorations";
+    ModelRowDecorations => "model.row.decorations", alias = "model.row.badges";
     ModelPickerSections => "model.picker.sections";
     ModelRoutingProviders => "model.routing.providers";
     ModelBenchmarkActions => "model.benchmark.actions";
@@ -467,7 +510,50 @@ impl UiSlot {
     pub fn is_outlet(self) -> bool {
         matches!(
             self,
-            Self::ComposerSendMenu
+            Self::ModelPickerHeader
+                | Self::ModelPickerFooter
+                | Self::ModelParametersSections
+                | Self::ModelCostItems
+                | Self::ProviderRowActions
+                | Self::ProviderStatusItems
+                | Self::ProviderHealthActions
+                | Self::ProviderSetupProviders
+                | Self::AgentListActions
+                | Self::AgentRowBadges
+                | Self::AgentDetailsSections
+                | Self::AgentTemplateProviders
+                | Self::AgentRuntimeItems
+                | Self::AgentHistoryActions
+                | Self::ToolRegistryActions
+                | Self::ToolRowBadges
+                | Self::ToolPermissionSections
+                | Self::ToolTestActions
+                | Self::ToolSchemaProviders
+                | Self::ContextSourceProviders
+                | Self::ContextItemActions
+                | Self::ContextMemorySections
+                | Self::ContextBudgetItems
+                | Self::ContextCompressionActions
+                | Self::ContextReferenceActions
+                | Self::TerminalToolbarActions
+                | Self::TerminalTabActions
+                | Self::TerminalSelectionActions
+                | Self::TerminalOutputActions
+                | Self::TerminalStatusItems
+                | Self::TerminalProfileProviders
+                | Self::DebugToolbarActions
+                | Self::DebugVariableActions
+                | Self::TestExplorerProviders
+                | Self::TestResultActions
+                | Self::TestCoverageItems
+                | Self::MarketCategoryProviders
+                | Self::MarketPluginActions
+                | Self::MarketDetailsSections
+                | Self::MarketReviewItems
+                | Self::MarketInstallProviders
+                | Self::WorkspaceProfileActions
+                | Self::WorkspaceCommandProviders
+                | Self::ComposerSendMenu
                 | Self::ComposerPreflightSections
                 | Self::ComposerPasteActions
                 | Self::ComposerVoiceActions
@@ -692,7 +778,30 @@ impl UiSlot {
     pub fn supports_component(self) -> bool {
         matches!(
             self,
-            Self::ComposerPreflightSections
+            Self::ModelPickerHeader
+                | Self::ModelPickerFooter
+                | Self::ModelParametersSections
+                | Self::ModelCostItems
+                | Self::ProviderStatusItems
+                | Self::ProviderSetupProviders
+                | Self::AgentDetailsSections
+                | Self::AgentTemplateProviders
+                | Self::AgentRuntimeItems
+                | Self::ToolPermissionSections
+                | Self::ToolSchemaProviders
+                | Self::ContextSourceProviders
+                | Self::ContextMemorySections
+                | Self::ContextBudgetItems
+                | Self::TerminalStatusItems
+                | Self::TerminalProfileProviders
+                | Self::TestExplorerProviders
+                | Self::TestCoverageItems
+                | Self::MarketCategoryProviders
+                | Self::MarketDetailsSections
+                | Self::MarketReviewItems
+                | Self::MarketInstallProviders
+                | Self::WorkspaceCommandProviders
+                | Self::ComposerPreflightSections
                 | Self::ComposerContextProviders
                 | Self::ComposerTokenBudget
                 | Self::ConversationAgentHeader
@@ -880,6 +989,49 @@ impl UiSlot {
 
     fn permits_scope(self, scope: UiScope) -> bool {
         match self {
+            Self::ModelPickerHeader
+            | Self::ModelPickerFooter
+            | Self::ModelParametersSections
+            | Self::ModelCostItems
+            | Self::ProviderRowActions
+            | Self::ProviderStatusItems
+            | Self::ProviderHealthActions
+            | Self::ProviderSetupProviders
+            | Self::AgentListActions
+            | Self::AgentRowBadges
+            | Self::AgentDetailsSections
+            | Self::AgentTemplateProviders
+            | Self::AgentRuntimeItems
+            | Self::MarketCategoryProviders
+            | Self::MarketPluginActions
+            | Self::MarketDetailsSections
+            | Self::MarketReviewItems
+            | Self::MarketInstallProviders
+            | Self::WorkspaceProfileActions
+            | Self::WorkspaceCommandProviders => scope == UiScope::Device,
+            Self::AgentHistoryActions
+            | Self::ToolRegistryActions
+            | Self::ToolRowBadges
+            | Self::ToolPermissionSections
+            | Self::ToolTestActions
+            | Self::ToolSchemaProviders
+            | Self::ContextSourceProviders
+            | Self::ContextItemActions
+            | Self::ContextMemorySections
+            | Self::ContextBudgetItems
+            | Self::ContextCompressionActions
+            | Self::ContextReferenceActions => scope == UiScope::Session,
+            Self::TerminalToolbarActions
+            | Self::TerminalTabActions
+            | Self::TerminalSelectionActions
+            | Self::TerminalOutputActions
+            | Self::TerminalStatusItems
+            | Self::TerminalProfileProviders
+            | Self::DebugToolbarActions
+            | Self::DebugVariableActions
+            | Self::TestExplorerProviders
+            | Self::TestResultActions
+            | Self::TestCoverageItems => scope == UiScope::Project,
             Self::ComposerSendMenu
             | Self::ComposerPreflightSections
             | Self::ComposerPasteActions

@@ -780,7 +780,7 @@ fn executable_slash_commands_require_scoped_local_targets_and_unique_names() {
 #[test]
 fn slot_catalog_matches_serde_and_keeps_legacy_aliases() {
     let mut names = std::collections::BTreeSet::new();
-    assert_eq!(UiSlot::ALL.len(), 234);
+    assert_eq!(UiSlot::ALL.len(), 277);
     for &slot in UiSlot::ALL {
         let name = slot.wire_name();
         assert!(names.insert(name));
@@ -791,7 +791,7 @@ fn slot_catalog_matches_serde_and_keeps_legacy_aliases() {
     assert_eq!(legacy.wire_name(), "browser.toolbar");
     assert_eq!(
         UiSlot::ALL.iter().filter(|s| s.is_contextual()).count(),
-        169
+        212
     );
     assert_eq!(UiSlot::ALL.iter().filter(|s| s.is_decoration()).count(), 3);
 }
@@ -1109,5 +1109,78 @@ fn outlet_predicates_and_project_action_permissions_are_bounded() {
             .unwrap(),
         ];
         assert!(request.validate(HOST).is_err());
+    }
+}
+
+#[test]
+fn service_outlets_are_scoped_and_keep_existing_canonical_names() {
+    for (alias, canonical) in [
+        ("model.row.badges", UiSlot::ModelRowDecorations),
+        ("provider.details.sections", UiSlot::ProviderDetailSections),
+    ] {
+        let slot: UiSlot = serde_json::from_value(json!(alias)).unwrap();
+        assert_eq!(slot, canonical);
+        assert_eq!(json!(slot), canonical.wire_name());
+    }
+    for (slot, only, component) in [
+        (UiSlot::ModelPickerHeader, "device", true),
+        (UiSlot::ModelPickerFooter, "device", true),
+        (UiSlot::ModelParametersSections, "device", true),
+        (UiSlot::ModelCostItems, "device", true),
+        (UiSlot::ProviderRowActions, "device", false),
+        (UiSlot::ProviderStatusItems, "device", true),
+        (UiSlot::ProviderHealthActions, "device", false),
+        (UiSlot::ProviderSetupProviders, "device", true),
+        (UiSlot::AgentListActions, "device", false),
+        (UiSlot::AgentRowBadges, "device", false),
+        (UiSlot::AgentDetailsSections, "device", true),
+        (UiSlot::AgentTemplateProviders, "device", true),
+        (UiSlot::AgentRuntimeItems, "device", true),
+        (UiSlot::AgentHistoryActions, "session", false),
+        (UiSlot::ToolRegistryActions, "session", false),
+        (UiSlot::ToolRowBadges, "session", false),
+        (UiSlot::ToolPermissionSections, "session", true),
+        (UiSlot::ToolTestActions, "session", false),
+        (UiSlot::ToolSchemaProviders, "session", true),
+        (UiSlot::ContextSourceProviders, "session", true),
+        (UiSlot::ContextItemActions, "session", false),
+        (UiSlot::ContextMemorySections, "session", true),
+        (UiSlot::ContextBudgetItems, "session", true),
+        (UiSlot::ContextCompressionActions, "session", false),
+        (UiSlot::ContextReferenceActions, "session", false),
+        (UiSlot::TerminalToolbarActions, "project", false),
+        (UiSlot::TerminalTabActions, "project", false),
+        (UiSlot::TerminalSelectionActions, "project", false),
+        (UiSlot::TerminalOutputActions, "project", false),
+        (UiSlot::TerminalStatusItems, "project", true),
+        (UiSlot::TerminalProfileProviders, "project", true),
+        (UiSlot::DebugToolbarActions, "project", false),
+        (UiSlot::DebugVariableActions, "project", false),
+        (UiSlot::TestExplorerProviders, "project", true),
+        (UiSlot::TestResultActions, "project", false),
+        (UiSlot::TestCoverageItems, "project", true),
+        (UiSlot::MarketCategoryProviders, "device", true),
+        (UiSlot::MarketPluginActions, "device", false),
+        (UiSlot::MarketDetailsSections, "device", true),
+        (UiSlot::MarketReviewItems, "device", true),
+        (UiSlot::MarketInstallProviders, "device", true),
+        (UiSlot::WorkspaceProfileActions, "device", false),
+        (UiSlot::WorkspaceCommandProviders, "device", true),
+    ] {
+        assert!(slot.is_outlet() && slot.is_contextual() && slot.supports_live_items());
+        assert_eq!(slot.supports_component(), component);
+        for scope in ["device", "project", "session", "sessionMaybe"] {
+            let panel = ui("panel", "inspector.tabs", json!({"scope":scope}));
+            let action = ui(
+                "entry",
+                slot.wire_name(),
+                json!({"scope":scope,"action":{"type":"openPanel","target":"panel"}}),
+            );
+            assert_eq!(
+                manifest(2, vec![panel, action]).validate(HOST).is_ok(),
+                scope == only,
+                "{slot:?} {scope}"
+            );
+        }
     }
 }

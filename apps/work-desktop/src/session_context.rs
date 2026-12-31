@@ -800,7 +800,14 @@ impl Shell {
             .and_then(|session| {
                 self.plugin_session_group(UiSlot::SessionContextSections, &session.id, cx)
             });
-        let has_sections = sections.is_some();
+        let history = if self.has_plugin_slot(UiSlot::AgentHistoryActions)
+            && self.agent_tool_outlet_current(UiSlot::AgentHistoryActions, None)
+        {
+            self.plugin_outlet(UiSlot::AgentHistoryActions, None, cx)
+        } else {
+            None
+        };
+        let has_sections = sections.is_some() || history.is_some();
         let counters = [
             ("输入（含缓存）", metrics.input),
             ("输出", metrics.output),
@@ -1032,7 +1039,7 @@ impl Shell {
                                     .into_iter()
                                     .map(|(label, value)| self.context_fact(label, value)),
                             )
-                            .when_some(sections, |body, sections| {
+                            .when(has_sections, |body| {
                                 body.child(
                                     div()
                                         .id("plugin-session-context-sections")
@@ -1041,7 +1048,16 @@ impl Shell {
                                         .tab_stop(false)
                                         .min_w_0()
                                         .mt(px(10.0))
-                                        .child(sections)
+                                        .when_some(history, |group, actions| {
+                                            group
+                                                .child(self.text(
+                                                    self.tr("智能体历史", "Agent history"),
+                                                    12.,
+                                                    palette.muted,
+                                                ))
+                                                .child(actions)
+                                        })
+                                        .children(sections)
                                         .child(
                                             div()
                                                 .id("session-context-plugin-end")

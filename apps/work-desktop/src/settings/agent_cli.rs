@@ -1,7 +1,9 @@
 //! Local paths for the executables launched by the node.
 
 use crate::icons::icon;
+use crate::shell::resource_settings::outlet_key;
 use gpui::{ClipboardItem, Context, Div, FontWeight, PathPromptOptions, div, prelude::*, px};
+use work_plugin_api::UiSlot;
 
 use super::{
     Destination, Field, InstallFeedback, SaveStatus, Section, SettingsRow, Shell, Updates,
@@ -19,6 +21,97 @@ pub(in crate::shell) fn local_agents() -> impl Iterator<Item = (&'static str, &'
             .iter()
             .map(|spec| (spec.id, spec.name)),
     )
+}
+
+// Only ship built-in identifiers verbatim. Custom and node-provided IDs may
+// contain private strings, so use the same process-local keys as resource rows.
+fn agent_row_key(id: &str) -> String {
+    local_agents()
+        .find(|(key, _)| *key == id)
+        .map_or_else(|| outlet_key(("agent-row", id)), |(key, _)| key.to_owned())
+}
+
+impl Shell {
+    fn agent_runtime_visible(&self, agent: &str) -> bool {
+        agent == "rpi"
+            || (self.node.as_ref().is_some_and(|node| node.is_local())
+                && self.settings.agent_backends_request.is_none()
+                && self
+                    .settings
+                    .agent_backends
+                    .as_deref()
+                    .is_ok_and(|catalog| {
+                        catalog
+                            .iter()
+                            .any(|item| item.id == agent && item.available)
+                    }))
+    }
+
+    // Called again before dispatch, including commands retained by overflow menus.
+    pub(in crate::shell) fn agent_tool_outlet_current(
+        &self,
+        slot: UiSlot,
+        key: Option<&str>,
+    ) -> bool {
+        use UiSlot::*;
+        let page = |section| {
+            self.settings.open
+                && self.settings.section == section
+                && !self.settings.json_open
+                && !(self.settings.compact && self.settings.browse)
+                && self.active_settings_modal_focus().is_none()
+        };
+        match slot {
+            AgentListActions | AgentTemplateProviders => page(Section::Agents) && key.is_none(),
+            AgentRowBadges => {
+                page(Section::Agents)
+                    && key.is_some_and(|key| {
+                        self.preferences
+                            .agent_rows(
+                                self.can_manage_custom_acp(),
+                                self.settings.agent_backends.as_deref().unwrap_or_default(),
+                            )
+                            .into_iter()
+                            .any(|(id, _)| agent_row_key(id) == key)
+                    })
+            }
+            AgentDetailsSections | AgentRuntimeItems => {
+                page(Section::Agents)
+                    && self.settings.agent_install_guide.is_some_and(|agent| {
+                        key == Some(agent)
+                            && (slot != AgentRuntimeItems || self.agent_runtime_visible(agent))
+                    })
+            }
+            AgentHistoryActions => {
+                key.is_none()
+                    && self.session_context.open
+                    && !self.settings.open
+                    && self.current_agent_session().is_some()
+            }
+            ToolRegistryActions
+            | ToolRowBadges
+            | ToolPermissionSections
+            | ToolTestActions
+            | ToolSchemaProviders => {
+                (self.quick_resources_open() && self.settings.open
+                    || page(Section::ResourceConfiguration))
+                    && self.capability_tool_current(slot, key)
+            }
+            _ => true,
+        }
+    }
+
+    pub(in crate::shell) fn current_agent_session(&self) -> Option<&str> {
+        let (node, id) = self.config_observation_target()?;
+        let session = self.snapshot.sessions.get(self.session?)?;
+        let project = self.snapshot.projects.get(self.project?)?;
+        (node.is_local()
+            && !project.removed
+            && session.visible()
+            && session.id == id
+            && session.project_id == project.id)
+            .then_some(id)
+    }
 }
 
 pub(super) enum InstallStatus {
@@ -443,7 +536,33 @@ impl Shell {
                     },
                 ));
             }
-            list = list.child(row).children(instructions);
+            list = list.child(row);
+            if self.has_plugin_slot(UiSlot::AgentRowBadges)
+                && let Some(badge) =
+                    self.plugin_outlet(UiSlot::AgentRowBadges, Some(&agent_row_key(id)), cx)
+            {
+                // Separate from the radio, install and path controls even in narrow windows.
+                list = list.child(
+                    div()
+                        .id(("agent-plugin-badge", index))
+                        .px_2()
+                        .pb_1()
+                        .child(badge),
+                );
+            }
+            list = list.children(instructions);
+            if let Some(agent) =
+                local_agent.filter(|id| self.settings.agent_install_guide == Some(*id))
+            {
+                for slot in [UiSlot::AgentDetailsSections, UiSlot::AgentRuntimeItems] {
+                    if self.has_plugin_slot(slot)
+                        && self.agent_tool_outlet_current(slot, Some(agent))
+                        && let Some(items) = self.plugin_outlet(slot, Some(agent), cx)
+                    {
+                        list = list.child(div().px_3().pb_2().min_w_0().child(items));
+                    }
+                }
+            }
         }
         if local {
             list = list.child(
@@ -509,7 +628,20 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap_1()
+                .children(self.plugin_outlet(UiSlot::AgentListActions, None, cx))
                 .child(list)
+                .when_some(
+                    self.plugin_outlet(UiSlot::AgentTemplateProviders, None, cx),
+                    |panel, templates| {
+                        panel
+                            .child(self.text(
+                                self.tr("智能体模板", "Agent templates"),
+                                12.,
+                                palette.muted,
+                            ))
+                            .child(templates)
+                    },
+                )
                 .when(self.node.is_some() && !loading, |panel| {
                     panel.child(
                         div().child(
@@ -774,4 +906,25 @@ impl Shell {
                 )
             })
     }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+impl Shell {
+    // Render the real settings table without probing local CLI paths or host preferences.
+    pub(in crate::shell) fn show_test_agent_table(&mut self, expanded: bool) {
+        self.settings.open = true;
+        self.settings.section = Section::Agents;
+        self.settings.browse = false;
+        self.settings.agent_install_guide = expanded.then_some("rpi");
+    }
+}
+
+#[test]
+fn custom_agent_rows_never_publish_node_or_user_ids() {
+    assert_eq!(agent_row_key("rpi"), "rpi");
+    let custom = "private/path\nargument";
+    let key = agent_row_key(custom);
+    assert_eq!(key, agent_row_key(custom));
+    assert!(key.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_ne!(key, agent_row_key("other"));
 }

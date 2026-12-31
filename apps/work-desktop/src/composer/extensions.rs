@@ -8,6 +8,8 @@ use work_plugin_api::UiSlot;
 
 #[path = "context_offer.rs"]
 mod context_offer;
+#[path = "context_outlets.rs"]
+mod context_outlets;
 
 const EXTENSIONS_HEIGHT: f32 = 112.;
 
@@ -15,6 +17,7 @@ const EXTENSIONS_HEIGHT: f32 = 112.;
 pub(super) struct Extensions {
     send_menu: Option<(DraftKey, u64)>,
     offer: Option<context_offer::Offer>,
+    reference_keys: std::hash::RandomState,
     drop: Option<PendingDrop>,
 }
 
@@ -68,6 +71,9 @@ impl Shell {
         has_content: bool,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
+        if !self.desktop_plugins.has_indexed_outlets() {
+            return None;
+        }
         let committed = has_content && !self.composer_is_marked();
         let groups = [
             (UiSlot::ComposerPasteActions, self.tr("粘贴", "Paste"), true),
@@ -80,6 +86,16 @@ impl Shell {
             (
                 UiSlot::ComposerContextProviders,
                 self.tr("上下文来源", "Context sources"),
+                true,
+            ),
+            (
+                UiSlot::ContextSourceProviders,
+                self.tr("会话上下文来源", "Session context sources"),
+                true,
+            ),
+            (
+                UiSlot::ContextMemorySections,
+                self.tr("会话记忆", "Session memory"),
                 true,
             ),
             (
@@ -96,19 +112,7 @@ impl Shell {
         let mut sections = groups
             .into_iter()
             .filter(|(_, _, visible)| *visible)
-            .filter_map(|(slot, title, _)| {
-                let outlet = self.plugin_outlet(slot, None, cx)?;
-                Some(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .min_w_0()
-                        .items_center()
-                        .gap_1()
-                        .child(self.text(title, 12., self.palette.muted).flex_none())
-                        .child(outlet),
-                )
-            })
+            .filter_map(|(slot, title, _)| self.context_controls(slot, title, cx))
             .peekable();
         sections.peek()?;
         Some(

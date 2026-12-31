@@ -321,8 +321,17 @@ impl Shell {
                                     {
                                         return;
                                     }
-                                    if !shell.exit_plugin_settings(window, cx) {
+                                    if !shell.plugin_origin_current(
+                                        slot,
+                                        context.as_ref().and_then(ActionTarget::instance),
+                                    ) || !shell.exit_plugin_settings(window, cx)
+                                    {
                                         return;
+                                    }
+                                    if Shell::developer_slot(slot)
+                                        || slot == UiSlot::WorkspaceCommandProviders
+                                    {
+                                        shell.close_workbench_search(window, cx);
                                     }
                                     shell.show_plugin_panel(target.clone(), window, cx);
                                 })),

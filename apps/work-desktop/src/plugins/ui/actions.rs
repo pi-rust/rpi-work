@@ -515,7 +515,7 @@ impl Shell {
                             self.desktop_plugins.archives.revision,
                             self.navigation_revision,
                         ),
-                        sequence: self.files.plugin_sequence(),
+                        sequence: if Self::developer_slot(slot){self.transcript.rows_revision}else{self.files.plugin_sequence()},
                         connection: self.node.clone(),
                     },
                     action.is_some() && !matches!(entry.view,Contribution::Ui{component:Some(view),..} if view.requires_submit()) && (!matches!(action,Some(UiAction::RunWorker{})) || self.worker_action_available(entry.plugin)),
@@ -701,6 +701,17 @@ impl Shell {
         menu
     }
 
+    // Some source surfaces close as a result of an accepted gesture. Check
+    // those here, before closing. Durable bindings are checked again on claim.
+    pub(super) fn plugin_origin_current(&self, slot: UiSlot, key: Option<&str>) -> bool {
+        self.model_outlet_current(slot, key)
+            && self.agent_tool_outlet_current(slot, key)
+            && self.developer_outlet_current(slot, key)
+            && self.context_outlet_current(slot, key)
+            && self.market_outlet_current(slot, key)
+            && self.collaboration_outlet_current(slot, key)
+    }
+
     fn current_context_action(&self, action: &ContextAction) -> Option<&UiAction> {
         if action.revision
             != (
@@ -710,7 +721,12 @@ impl Shell {
         {
             return None;
         }
-        if !self.collaboration_outlet_current(action.slot, action.target.instance()) {
+        if !self.collaboration_outlet_current(action.slot, action.target.instance())
+            || !self.context_outlet_current(action.slot, action.target.instance())
+            || !self.market_outlet_current(action.slot, action.target.instance())
+            || (Self::developer_slot(action.slot)
+                && action.sequence != self.transcript.rows_revision)
+        {
             return None;
         }
         if action.slot.browser_bound()
@@ -798,6 +814,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.plugin_origin_current(action.slot, action.target.instance()) {
+            return;
+        }
         let Some(callback) = self.current_context_action(&action) else {
             return;
         };
@@ -890,6 +909,9 @@ impl Shell {
             return;
         }
         if action.slot.is_outlet() {
+            if action.slot == UiSlot::AgentHistoryActions {
+                self.close_session_context(window, cx);
+            }
             if matches!(
                 action.slot,
                 UiSlot::CollaborationMemberActions
@@ -913,6 +935,8 @@ impl Shell {
             }
             if action.slot == UiSlot::ComposerAgentActions
                 || action.slot == UiSlot::ComposerModelActions
+                || action.slot == UiSlot::ModelPickerHeader
+                || action.slot == UiSlot::ModelPickerFooter
                 || action.slot == UiSlot::ModelPickerSections
                 || action.slot == UiSlot::ModelRoutingProviders
             {
@@ -1240,7 +1264,7 @@ mod tests {
             view.update(cx, |shell, _| {
                 shell.desktop_plugins.set_archives(fixture(&[]));
                 let info = shell.desktop_plugin_slots(Some("action-kit")).unwrap();
-                assert_eq!(info["slots"].as_array().unwrap().len(), 234);
+                assert_eq!(info["slots"].as_array().unwrap().len(), 277);
                 assert_eq!(info["hostSlots"].as_array().unwrap().len(), 10);
                 assert_eq!(info["contributions"][1]["state"], "grantRequired");
                 assert_eq!(info["placements"][0]["state"], "replaced");

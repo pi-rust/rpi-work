@@ -959,7 +959,7 @@ async fn invoke(
                     }
                     work_plugin_api::OFFER_CONTEXT=>{
                         let plugin=surface.key.plugin.clone();
-                        let declared=shell.desktop_plugins.entries(UiSlot::ComposerContextProviders).any(|entry|entry.plugin==plugin && matches!(entry.view,work_plugin_api::Contribution::Ui{scope,..} if shell.plugin_binding(*scope).as_ref()==Some(&surface.binding)) && shell.display_condition(entry.view,&surface.binding,None) && shell.live_presentation(&entry.key(), &surface.binding).is_none_or(|item|item.visible));
+                        let declared=[UiSlot::ComposerContextProviders,UiSlot::ContextSourceProviders].into_iter().flat_map(|slot|shell.desktop_plugins.entries(slot)).any(|entry|entry.plugin==plugin && matches!(entry.view,work_plugin_api::Contribution::Ui{scope,..} if shell.plugin_binding(*scope).as_ref()==Some(&surface.binding)) && shell.display_condition(entry.view,&surface.binding,None) && shell.live_presentation(&entry.key(), &surface.binding).is_none_or(|item|item.visible));
                         if !declared {return Err("Context provider unavailable".into());}
                         shell.offer_plugin_context(&plugin,arguments,cx).map(Dispatch::Immediate)
                     }

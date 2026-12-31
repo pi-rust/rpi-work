@@ -2,11 +2,15 @@
 use super::*;
 use crate::shell::mcp_config;
 use serde_json::Value;
+use work_plugin_api::UiSlot;
+#[path = "agent_tool_outlets.rs"]
+mod agent_tool_outlets;
 use work_core::api::{LiveAccessChange, LiveAccessEntry, LiveAccessRequest, LiveAccessState};
 
 #[derive(Default)]
 pub(super) struct Overview {
     pub(super) visible: bool,
+    pub(super) observation: Option<(crate::data::Node, uuid::Uuid)>,
     details: bool,
     confirming: bool,
     read: Option<Task<()>>,
@@ -507,6 +511,7 @@ impl Shell {
             _ => self.tr("加载状态待核对", "Load status unverified"),
         };
         let dirty = state.is_some_and(|s| form.changed(s));
+        let tool_extensions = self.tool_extensions(form, cx);
         let card = div()
             .flex()
             .flex_col()
@@ -519,6 +524,7 @@ impl Shell {
             .child(self.capability_row(self.tr("模型", "Model"), model.to_owned()))
             .child(self.capability_row(self.tr("技能", "Skills"), skills_text))
             .child(self.capability_row(self.tr("工具", "Tools"), tools_text))
+            .children(tool_extensions.registry)
             .child(self.capability_row("MCP", mcp))
             .child(self.capability_row(self.tr("扩展", "Extensions"), extensions_text))
             .child(self.capability_row(self.tr("资源来源", "Source"), source.into()))
@@ -544,6 +550,7 @@ impl Shell {
                 )
             })
             .when(view.details, |body| {
+                let tools = tools.filter(|_| tool_extensions.rows.is_none());
                 body.children(
                     [
                         (self.tr("技能", "Skills"), skills, "name"),
@@ -556,6 +563,7 @@ impl Shell {
                         (!names.is_empty()).then(|| self.capability_row(label, names))
                     }),
                 )
+                .children(tool_extensions.rows)
             });
         let blocked = self.restore_block(form);
         let body = div()
@@ -572,7 +580,9 @@ impl Shell {
                 },
             ))
             .child(card)
+            .children(tool_extensions.definitions)
             .child(self.live_access_controls(form, cx))
+            .children(tool_extensions.permissions)
             .children(self.plugin_outlet(
                 work_plugin_api::UiSlot::SessionCapabilitiesSections,
                 Some(&form.session),

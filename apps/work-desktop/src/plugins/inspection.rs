@@ -193,6 +193,54 @@ impl Shell {
                 .any(|edge| edge.peers.iter().any(|(_, _, conflict)| conflict.is_some()))
     }
 
+    // The host renders all archive facts first and owns the separate confirmation bar.
+    pub(in crate::shell) fn market_review_sections(&self, body: Div, cx: &Context<Self>) -> Div {
+        let page = &self.resource_settings.plugins;
+        if (!self.has_plugin_slot(UiSlot::MarketDetailsSections)
+            && !self.has_plugin_slot(UiSlot::MarketReviewItems))
+            || page.awaiting_review().is_none()
+            || self.plugin_install_pending()
+        {
+            return body;
+        }
+        let details = page
+            .details_open
+            .then(|| {
+                self.market_plugin_section(
+                    UiSlot::MarketDetailsSections,
+                    Some(&self.market_review_key(UiSlot::MarketDetailsSections)),
+                    self.tr(
+                        "第三方插件提供的补充详情",
+                        "Additional details from third-party plugins",
+                    ),
+                    cx,
+                )
+            })
+            .flatten();
+        let notes = self.market_plugin_section(
+            UiSlot::MarketReviewItems,
+            Some(&self.market_review_key(UiSlot::MarketReviewItems)),
+            self.tr(
+                "第三方插件提示 · 请以 WorkrPi 的权限和来源审核为准",
+                "Third-party plugin notes · Rely on WorkrPi for permission and source checks",
+            ),
+            cx,
+        );
+        if details.is_none() && notes.is_none() {
+            return body;
+        }
+        body.child(
+            div()
+                .id(gpui::SharedString::from(page.review_instance.to_string()))
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .gap_2()
+                .children(details)
+                .children(notes),
+        )
+    }
+
     pub(super) fn market_inspection(&self, archive: &Archive, _cx: &Context<Self>) -> Div {
         let manifest = archive.manifest();
         let palette = self.palette;

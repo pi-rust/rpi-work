@@ -285,3 +285,109 @@ fn location_rejects_missing_remote_identity_offline_and_replaced_owner(
         remote.update(cx, |shell, _| shell.node = None);
     });
 }
+
+fn check_workspace_entry(cx: &mut gpui::TestAppContext, slot: UiSlot, selector: &'static str) {
+    let (view, cx) = fixture(cx);
+    cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(1150.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(selector).is_none());
+    cx.update(|window, cx| {
+        view.update(cx, |shell, cx| {
+            let store = plugin(&[slot]);
+            store.records()[0]
+                .manifest
+                .validate(crate::shell::desktop_plugins::HOST_VERSION)
+                .unwrap();
+            shell.desktop_plugins.set_archives(store);
+            match slot {
+                UiSlot::WorkspaceWelcomeSections => shell.open_project_welcome(0, window, cx),
+                UiSlot::WorkspaceProfileActions => {
+                    shell
+                        .desktop_settings_section("settings-general", window, cx)
+                        .unwrap();
+                }
+                UiSlot::WorkspaceCommandProviders => {
+                    shell.open_workbench_search(window, cx);
+                    shell.search.set_value("unmatched-private-query");
+                }
+                UiSlot::WorkspaceActivitybarItems => (),
+                _ => unreachable!(),
+            }
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(selector).is_some(), "{slot:?}");
+    cx.update(|_, cx| {
+        view.update(cx, |shell, cx| {
+            shell.desktop_plugins.set_archives(Store::default());
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(selector).is_none());
+    assert!(cx.debug_bounds("floating-plugin").is_none());
+    cx.update(|_, cx| {
+        view.update(cx, |shell, cx| {
+            let mut reinstalled = plugin(&[slot]);
+            reinstalled.0.revision = 2;
+            shell.desktop_plugins.set_archives(reinstalled);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let bounds = cx.debug_bounds(selector).unwrap();
+    let mut click = bounds.center();
+    if slot == UiSlot::WorkspaceActivitybarItems {
+        click.x = click.x.min(
+            cx.debug_bounds("workspace-activity-items")
+                .unwrap()
+                .center()
+                .x,
+        );
+    }
+    cx.simulate_click(click, Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("floating-plugin").is_some(), "{slot:?}");
+    cx.update(|_, cx| {
+        let shell = view.read(cx);
+        assert!(!shell.workbench_search.open && !shell.settings_plugin_open());
+        assert!(shell.plugin_ui.dock_open(UiSlot::FloatingPanel));
+    });
+}
+
+#[gpui::test]
+fn activitybar_item_opens_device_panel(cx: &mut gpui::TestAppContext) {
+    check_workspace_entry(
+        cx,
+        UiSlot::WorkspaceActivitybarItems,
+        "plugin-action/workspace.activitybar.items/test.resources/entry-0",
+    );
+}
+
+#[gpui::test]
+fn project_welcome_section_opens_device_panel(cx: &mut gpui::TestAppContext) {
+    check_workspace_entry(
+        cx,
+        UiSlot::WorkspaceWelcomeSections,
+        "plugin-action/workspace.welcome.sections/test.resources/entry-0",
+    );
+}
+
+#[gpui::test]
+fn workspace_profile_opens_panel_from_general_settings(cx: &mut gpui::TestAppContext) {
+    check_workspace_entry(
+        cx,
+        UiSlot::WorkspaceProfileActions,
+        "plugin-action/workspace.profile.actions/test.resources/entry-0",
+    );
+}
+
+#[gpui::test]
+fn workspace_commands_open_panel_even_without_search_matches(cx: &mut gpui::TestAppContext) {
+    check_workspace_entry(
+        cx,
+        UiSlot::WorkspaceCommandProviders,
+        "plugin-action/workspace.command.providers/test.resources/entry-0",
+    );
+}

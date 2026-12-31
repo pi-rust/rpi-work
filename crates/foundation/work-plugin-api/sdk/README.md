@@ -467,7 +467,7 @@ if (models.length) {
 
 ### 实例增量、搜索引用和执行关联
 
-234 个一级位置中，下列 13 个入口支持实例展示。请使用包含这些能力的宿主和安装器 `>=0.1.94, <0.2.0`。`session.row.decorations` 也支持 `device`，跨行更新仍只作用于当前本机项目中的可见会话。节点和历史会话预览使用匿名键，保持只读。桌面动作不会隐式连接节点或切换会话。
+277 个一级位置中，下列 13 个入口支持实例展示。请使用包含这些能力的宿主和安装器 `>=0.1.94, <0.2.0`。`session.row.decorations` 也支持 `device`，跨行更新仍只作用于当前本机项目中的可见会话。节点和历史会话预览使用匿名键，保持只读。桌面动作不会隐式连接节点或切换会话。
 
 | 槽位 | 位置 | 作用域 |
 |---|---|---|
@@ -502,7 +502,7 @@ await work.call('remove', {expectedRevision:revision, items:[{id:'cost',instance
 
 [81 个新增槽位和试用步骤](../../../../docs/guides/work-plugin-outlets.zh-CN.md) · [示例插件](../../../../examples/work-plugin-outlets/plugin.json)
 
-本版共支持 234 个一级槽位和 19 类组件。59 个槽位可使用 `component`，可通过 `plugins.slots` 查看。插件使用新增字段时请声明 `engines.work` 为 `>=0.1.94, <0.2.0`，旧清单及其原有授权范围保持不变。
+本版共支持 277 个一级槽位和 19 类组件。82 个槽位可使用 `component`，可通过 `plugins.slots` 查看。插件使用新增字段时请声明 `engines.work` 为 `>=0.1.94, <0.2.0`，旧清单及其原有授权范围保持不变。
 
 - `showIf` 支持 `{"kind":"and","rules":[...]}`、`{"kind":"or","rules":[...]}` 和 `{"kind":"not","rule":...}`。每组 1 至 8 个子条件，根节点深度 0，最多深度 4、共 32 个节点。每个条件仍需适用于当前槽位。条件不授予数据权限。
 - `desktop.setUiItems` 的每项可带 `instance`，例如 `{"id":"cost","instance":"session-42","label":"120 tokens"}`。选用宿主提供的稳定标识，最长 1024 个 UTF-8 字节。按贡献 ID 和实例去重，精确匹配优先于默认值。相同优先级时面板优先。仅允许同一本机项目可见会话的跨行展示。未公开的自定义模型名不会作为标识传递。搜索候选支持 `category`（64 字节）和 `icon`，图标可用 `clock`、`workflow`、`chartColumn`。搜索词保留在宿主。

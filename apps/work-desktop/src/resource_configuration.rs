@@ -1286,6 +1286,7 @@ impl Shell {
         }
         let focus = form.back.clone();
         form.capabilities.clear_observation();
+        let connection = node.clone();
         let read = node.read_session_resources(key.1.clone());
         let cancel = AbortRead(read.abort_handle());
         form.pending = Some(cx.spawn(async move |this, cx| {
@@ -1325,6 +1326,10 @@ impl Shell {
                         }
                         rebind |= confirmed;
                         form.accept(state, confirmed);
+                        if form.capabilities.visible && connection.is_local() {
+                            form.capabilities.observation =
+                                Some((connection, uuid::Uuid::new_v4()));
+                        }
                         form.notice = confirmed.then(|| (true, saved_notice.to_owned()));
                     }
                     Err(error) => {

@@ -236,3 +236,231 @@ fn user_loads_local_index_and_reviews_the_selected_older_version(cx: &mut gpui::
         assert!(page.market.snapshot.is_none() && page.preview.is_none());
     });
 }
+
+#[cfg(feature = "ui-tests")]
+mod outlets {
+    use super::*;
+    use crate::shell::resource_settings::outlet_tests::{fixture, plugin};
+
+    fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+    }
+
+    fn provider(slot: UiSlot, revision: u64, enabled: bool) -> Store {
+        let mut catalog = serde_json::to_value(&plugin(&[slot]).0).unwrap();
+        catalog["revision"] = json!(revision);
+        let record = &mut catalog["records"][0];
+        record["enabled"] = json!(enabled);
+        if slot.supports_component() {
+            record["manifest"]["contributions"][1]["component"] =
+                json!({"kind":"badge", "label":"Example"});
+        }
+        let store = Store(serde_json::from_value(catalog).unwrap());
+        store.records()[0].manifest.validate(HOST_VERSION).unwrap();
+        store
+    }
+
+    fn check_market_entry(cx: &mut gpui::TestAppContext, slot: UiSlot, selector: &'static str) {
+        let (_dir, prefs) = local_catalog();
+        let source = prefs.market_source().clone();
+        let (view, cx) = fixture(cx);
+        cx.simulate_resize(gpui::size(px(1440.), px(1900.)));
+        cx.update(|window, cx| {
+            view.update(cx, |shell, cx| {
+                shell.desktop_plugins.set_preferences(prefs);
+                shell.resource_settings.plugins.index = Some(Err(String::new()));
+                shell.resource_settings.plugins.installed = true;
+                shell.open_resource_catalog_settings(window, cx);
+                shell.change_catalog_view(ResourceTab::Plugins, false, false, cx);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        click(cx, "market-toggle");
+        assert!(cx.debug_bounds(selector).is_none());
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell.desktop_plugins.set_archives(provider(slot, 1, true));
+                shell.resource_search.set_value("tools 1.0.1");
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        if matches!(
+            slot,
+            UiSlot::MarketInstallProviders | UiSlot::MarketCategoryProviders
+        ) {
+            assert!(cx.debug_bounds(selector).is_some());
+            cx.update(|_, cx| {
+                view.update(cx, |shell, cx| {
+                    assert!(shell.market_outlet_current(slot, None));
+                    assert!(!shell.market_outlet_current(slot, Some("fake")));
+                    shell.resource_settings.plugins.market.candidate =
+                        public_index("https://example.org/catalog");
+                    assert!(!shell.market_outlet_current(slot, None));
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds(selector).is_none());
+            click(cx, "market-cancel");
+        } else {
+            assert!(cx.debug_bounds(selector).is_none());
+            click(cx, "market-load");
+            if slot == UiSlot::MarketPluginActions {
+                cx.update(|_, cx| {
+                    view.update(cx, |shell, _| {
+                        let snapshot = shell
+                            .resource_settings
+                            .plugins
+                            .market
+                            .snapshot
+                            .as_ref()
+                            .unwrap();
+                        let key = snapshot.action_key(1);
+                        assert!(shell.market_outlet_current(slot, Some(&key)));
+                        assert!(!shell.market_outlet_current(slot, Some(&snapshot.action_key(0))));
+                        assert!(!shell.market_outlet_current(slot, Some(&snapshot.key(1))));
+                        assert!(!shell.market_outlet_current(slot, Some("../../private")));
+                        let other = Snapshot::new(&shell.desktop_plugins.preferences);
+                        assert!(!shell.market_outlet_current(slot, Some(&other.action_key(1))));
+                        shell.resource_search.set_value("unmatched");
+                        assert!(!shell.market_outlet_current(slot, Some(&key)));
+                        shell.resource_search.set_value("tools 1.0.1");
+                        assert!(shell.market_outlet_current(slot, Some(&key)));
+                    })
+                });
+            } else {
+                assert!(cx.debug_bounds(selector).is_none());
+                click(cx, "market-download/token-usage/1.0.1");
+                assert_eq!(
+                    cx.debug_bounds(selector).is_some(),
+                    slot == UiSlot::MarketReviewItems
+                );
+                cx.update(|_, cx| {
+                    view.update(cx, |shell, cx| {
+                        assert!(shell.plugin_review_open());
+                        let key = shell.market_review_key(slot);
+                        assert_eq!(
+                            shell.market_outlet_current(slot, Some(&key)),
+                            slot == UiSlot::MarketReviewItems
+                        );
+                        shell.resource_settings.plugins.details_open = true;
+                        assert!(shell.market_outlet_current(slot, Some(&key)));
+                        let preview = shell.resource_settings.plugins.preview.clone().unwrap();
+                        shell.show_plugin_preview(preview, point(px(0.), px(0.)), cx);
+                        assert!(!shell.market_outlet_current(slot, Some(&key)));
+                        shell.resource_settings.plugins.details_open = true;
+                        assert!(!shell.market_outlet_current(slot, Some(&key)));
+                        cx.notify();
+                    })
+                });
+                cx.run_until_parked();
+            }
+        }
+        assert!(cx.debug_bounds(selector).is_some());
+        let retired_position = cx.debug_bounds(selector).unwrap().center();
+        let component = "plugin-component/test.resources/entry-0";
+        assert_eq!(
+            cx.debug_bounds(component).is_some(),
+            slot.supports_component()
+        );
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell.desktop_plugins.set_archives(provider(slot, 2, false));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                assert!(!shell.has_plugin_slot(slot));
+                assert!(shell.plugin_outlet(slot, None, cx).is_none());
+            })
+        });
+        cx.simulate_click(retired_position, Default::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let shell = view.read(cx);
+            assert!(shell.settings_plugin_open());
+            assert!(!shell.plugin_ui.dock_open(UiSlot::FloatingPanel));
+            assert!(shell.resource_settings.plugins.installations.is_empty());
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell.desktop_plugins.set_archives(provider(slot, 3, true));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        click(cx, selector);
+        assert!(cx.debug_bounds("floating-plugin").is_some());
+        cx.update(|_, cx| {
+            let shell = view.read(cx);
+            assert!(!shell.settings_plugin_open());
+            assert!(shell.desktop_plugins.preferences.market_source() == &source);
+            let page = &shell.resource_settings.plugins;
+            assert!(page.installations.is_empty() && page.download.is_none());
+            assert_eq!(shell.desktop_plugins.archives.records().len(), 1);
+            assert_eq!(
+                shell.desktop_plugins.archives.records()[0].manifest.id,
+                "test.resources"
+            );
+            if matches!(
+                slot,
+                UiSlot::MarketInstallProviders | UiSlot::MarketCategoryProviders
+            ) {
+                assert!(page.market.snapshot.is_none() && page.preview.is_none());
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn categories_require_confirmed_source(cx: &mut gpui::TestAppContext) {
+        check_market_entry(
+            cx,
+            UiSlot::MarketCategoryProviders,
+            "plugin-action/market.category.providers/test.resources/entry-0",
+        );
+    }
+
+    #[gpui::test]
+    fn helpers_cannot_install_or_switch_sources(cx: &mut gpui::TestAppContext) {
+        check_market_entry(
+            cx,
+            UiSlot::MarketInstallProviders,
+            "plugin-action/market.install.providers/test.resources/entry-0",
+        );
+    }
+
+    #[gpui::test]
+    fn release_actions_follow_filtered_snapshot(cx: &mut gpui::TestAppContext) {
+        check_market_entry(
+            cx,
+            UiSlot::MarketPluginActions,
+            "plugin-action/market.plugin.actions/test.resources/entry-0",
+        );
+    }
+
+    #[gpui::test]
+    fn details_require_expanded_review(cx: &mut gpui::TestAppContext) {
+        check_market_entry(
+            cx,
+            UiSlot::MarketDetailsSections,
+            "plugin-action/market.details.sections/test.resources/entry-0",
+        );
+    }
+
+    #[gpui::test]
+    fn third_party_notes_never_confirm_the_review(cx: &mut gpui::TestAppContext) {
+        check_market_entry(
+            cx,
+            UiSlot::MarketReviewItems,
+            "plugin-action/market.review.items/test.resources/entry-0",
+        );
+    }
+}

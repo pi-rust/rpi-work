@@ -310,6 +310,12 @@ impl Shell {
             })
         })
         .map(|row| self.footer_context(row, context, cx))
+        .children(self.context_controls(UiSlot::ContextBudgetItems, self.tr("预算", "Budget"), cx))
+        .children(self.context_controls(
+            UiSlot::ContextCompressionActions,
+            self.tr("压缩操作", "Compaction actions"),
+            cx,
+        ))
         .when(
             self.session.is_some() && !self.minimal_run_active(),
             |row| row.child(self.composer.turn_clock.clone()),
@@ -746,6 +752,15 @@ impl Shell {
         )
     }
 
+    fn composer_input_visible(&self) -> bool {
+        self.comment.is_none()
+            && !self.project_form.open
+            && self.project_form.removal.is_none()
+            && self.question.is_none()
+            && !self.session_management.open()
+            && self.startup.is_none()
+    }
+
     fn composer_editor(
         &self,
         draft: Option<&Draft>,
@@ -755,12 +770,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let palette = self.palette;
-        let input_visible = self.comment.is_none()
-            && !self.project_form.open
-            && self.project_form.removal.is_none()
-            && self.question.is_none()
-            && !self.session_management.open()
-            && self.startup.is_none();
+        let input_visible = self.composer_input_visible();
         let focused = input_visible && self.composer.inputs.focus.is_focused(window);
         let strength = super::motion::position(
             ("composer-focus", cx.entity_id()),
@@ -814,6 +824,11 @@ impl Shell {
                 composer
                     .child(self.attachment_chips(&draft.attachments, cx))
                     .children(self.file_reference_chips(&draft.references, cx))
+                    .children(self.context_controls(
+                        UiSlot::ContextReferenceActions,
+                        self.tr("文件引用操作", "File reference actions"),
+                        cx,
+                    ))
                     .child(self.feedback_chips(&draft.feedback, cx))
             })
             .when(input_visible, |composer| {

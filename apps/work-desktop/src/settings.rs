@@ -2393,6 +2393,14 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn market_settings_visible(&self) -> bool {
+        self.settings.open
+            && self.settings.section == Section::ResourceCatalog
+            && !(self.settings.compact && self.settings.browse)
+            && !self.settings_form_open()
+            && self.plugin_ui.settings.is_none()
+    }
+
     pub(super) fn settings_plugin_open(&self) -> bool {
         self.settings.open
     }
@@ -3066,7 +3074,7 @@ impl Shell {
             && self.plugin_review_open();
         let (plugin_body, plugin_actions) = if plugin_review {
             let (body, actions) = self.plugin_review(cx);
-            (Some(body), Some(actions))
+            (Some(self.market_review_sections(body, cx)), Some(actions))
         } else {
             (None, None)
         };
@@ -3895,6 +3903,11 @@ impl Shell {
                 self.text_attachment_threshold(cx),
             ),
             self.settings_heading(self.tr("工作区", "Workspace"), true),
+        ];
+        if let Some(actions) = self.plugin_outlet(UiSlot::WorkspaceProfileActions, None, cx) {
+            rows.push(SettingsRow(None, actions));
+        }
+        rows.extend([
             self.settings_row(Field::ScratchDirectory, self.scratch_directory_controls(cx)),
             self.settings_row(
                 Field::IsolateScratch,
@@ -3953,7 +3966,7 @@ impl Shell {
                     cx.listener(|shell, _, window, cx| shell.show_background_mode(window, cx)),
                 ),
             ),
-        ];
+        ]);
         rows.extend(self.quick_entry_settings(cx));
         rows
     }

@@ -681,6 +681,22 @@ impl Shell {
         }
     }
 
+    pub(super) fn composer_model_key(&self) -> Option<&str> {
+        // Agent options, stale observations and localized fallback labels aren't model IDs.
+        match self.composer_choice(ConfigField::Model) {
+            Some(Choice::Model { id, .. }) => Some(id.as_str()),
+            Some(_) => None,
+            None => self
+                .composer
+                .config
+                .observed
+                .as_ref()
+                .filter(|item| item.backend == "rpi")
+                .and_then(|item| item.runtime.model_id.as_deref()),
+        }
+        .and_then(super::provider_settings::public_model_id)
+    }
+
     pub(super) fn config_toolbar(&self, controls: &SessionControls, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let observed = self.composer.config.displayed_observation();
@@ -692,19 +708,7 @@ impl Shell {
                 && self.runtime.load_error.is_none());
         let pending_model = self.composer_choice(ConfigField::Model);
         let pending_thinking = self.composer_choice(ConfigField::Thinking);
-        // Agent options, stale observations and localized fallback labels aren't model IDs.
-        let model_key = match pending_model {
-            Some(Choice::Model { id, .. }) => Some(id.as_str()),
-            Some(_) => None,
-            None => self
-                .composer
-                .config
-                .observed
-                .as_ref()
-                .filter(|item| item.backend == "rpi")
-                .and_then(|item| item.runtime.model_id.as_deref()),
-        }
-        .and_then(super::provider_settings::public_model_id);
+        let model_key = self.composer_model_key();
         let model = pending_model
             .and_then(|choice| match choice {
                 Choice::Agent {
@@ -815,33 +819,56 @@ impl Shell {
                     .config_menu(menu, trigger_bounds.clone(), cx)
                     .into_any_element();
                 // Suggestions live outside the selectable rows and keyboard cursor.
+                let header = self.model_outlet(UiSlot::ModelPickerHeader, model_key, cx);
                 let sections = self.model_outlet(UiSlot::ModelPickerSections, model_key, cx);
                 let routing = self.model_outlet(UiSlot::ModelRoutingProviders, model_key, cx);
-                let picker = if sections.is_some() || routing.is_some() {
+                let footer = self.model_outlet(UiSlot::ModelPickerFooter, model_key, cx);
+                let picker = if header.is_some()
+                    || sections.is_some()
+                    || routing.is_some()
+                    || footer.is_some()
+                {
                     let bounds = trigger_bounds.clone();
+                    // Bound component height so a large plugin cannot displace the model list.
+                    const STRIP_MAX_HEIGHT: f32 = 72.;
+                    let strip = |id: &'static str| {
+                        palette.menu_surface(
+                            div()
+                                .id(id)
+                                .occlude()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .p_1()
+                                .overflow_x_scroll(),
+                        )
+                    };
+                    let extension = |id: &'static str| {
+                        strip(id).max_h(px(STRIP_MAX_HEIGHT)).overflow_y_scroll()
+                    };
                     div()
                         .flex()
                         .flex_col()
+                        .when_some(header, |panel, header| {
+                            panel.child(extension("model-picker-header").child(header))
+                        })
                         .child(picker)
-                        .child(
-                            palette.menu_surface(
-                                div()
-                                    .id("model-picker-plugins")
-                                    .occlude()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .p_1()
-                                    .overflow_x_scroll()
+                        .when(sections.is_some() || routing.is_some(), |panel| {
+                            panel.child(
+                                strip("model-picker-plugins")
                                     .children(sections)
                                     .children(routing),
-                            ),
-                        )
-                        // The picker dismisses on an outside mouse-down. Include the
-                        // plugin strip in its trigger region through the click event.
+                            )
+                        })
+                        .when_some(footer, |panel, footer| {
+                            panel.child(extension("model-picker-footer").child(footer))
+                        })
+                        // Outside mouse-down must keep both strips alive through the click.
                         .on_children_prepainted(move |children, _, _| {
-                            if let Some((trigger, strip)) = bounds.get().zip(children.last()) {
-                                bounds.set(Some(trigger.union(strip)));
+                            if let Some(trigger) = bounds.get() {
+                                bounds.set(Some(
+                                    children.iter().fold(trigger, |area, item| area.union(item)),
+                                ));
                             }
                         })
                         .into_any_element()

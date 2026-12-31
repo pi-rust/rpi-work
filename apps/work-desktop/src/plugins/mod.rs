@@ -326,11 +326,16 @@ impl Catalog {
             .map(|&index| &records[index].manifest)
     }
 
+    pub(super) fn has_indexed_outlets(&self) -> bool {
+        !self.outlets.is_empty()
+    }
+
     pub(super) fn has_transcript_outlets(&self) -> bool {
         self.has_transcript_slots
-            || TRANSCRIPT_SLOTS
-                .iter()
-                .any(|slot| self.outlets.contains_key(slot))
+            || (self.has_indexed_outlets()
+                && TRANSCRIPT_SLOTS
+                    .iter()
+                    .any(|slot| self.outlets.contains_key(slot)))
     }
 
     pub(in crate::shell) fn begin_frame(&mut self) {

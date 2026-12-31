@@ -78,6 +78,7 @@ pub(super) struct Offer {
     plugin: String,
     items: Vec<Item>,
     selected: Option<usize>,
+    selection_key: String,
     node: Node,
     session: String,
     key: DraftKey,
@@ -89,6 +90,11 @@ pub(super) struct Offer {
 }
 
 impl Offer {
+    pub(super) fn selected_key(&self, shell: &Shell) -> Option<&str> {
+        self.selected?;
+        self.current(shell).then_some(self.selection_key.as_str())
+    }
+
     pub(super) fn current(&self, shell: &Shell) -> bool {
         self.key == shell.draft_key()
             && self.navigation == shell.navigation_revision
@@ -107,18 +113,20 @@ impl Offer {
 }
 
 impl Shell {
-    fn context_session(&self, plugin: &str) -> Option<&str> {
+    pub(super) fn context_recipient(&self) -> Option<&str> {
         let node = self.node.as_ref()?;
         let project = self.snapshot.projects.get(self.project?)?;
         let session = self.snapshot.sessions.get(self.session?)?;
         let frame = self.runtime.frame.as_ref()?;
+        let access = frame.access.as_ref()?;
         if project.removed
             || session.deleted
             || session.project_id != project.id
             || frame.session_id != session.id
             || !self.session_controls().online
             || (!node.is_local() && !self.remote_online())
-            || !frame.access.as_ref()?.supports_command("prompt")
+            || !access.descriptor.supports("prompt")
+            || !access.supports_command("prompt")
             || self.drafts.loading_attachments(self.draft_key())
             || self
                 .drafts
@@ -127,6 +135,11 @@ impl Shell {
         {
             return None;
         }
+        Some(&session.id)
+    }
+
+    fn context_session(&self, plugin: &str) -> Option<&str> {
+        let session = self.context_recipient()?;
         // The bridge authenticates the calling panel and its scope. Recheck the
         // active registry on every host gesture, including after a grant change.
         let catalog = &self.desktop_plugins;
@@ -137,19 +150,25 @@ impl Shell {
             .find(|record| record.enabled && record.manifest.id == plugin)?;
         if !record.inspector_grants.contains(OFFER_CONTEXT)
             || catalog.ui_hidden(plugin)
-            || !record.manifest.contributions.iter().any(|entry| {
-                matches!(entry,
-                Contribution::Ui { slot: UiSlot::ComposerContextProviders, id, .. }
-                    if !catalog.preferences.is_hidden(plugin, id))
+            || ![
+                UiSlot::ComposerContextProviders,
+                UiSlot::ContextSourceProviders,
+            ]
+            .into_iter()
+            .any(|slot| {
+                record.manifest.contributions.iter().any(|entry| {
+                    matches!(entry,
+                            Contribution::Ui { slot: declared, id, .. }
+                                if *declared == slot && !catalog.preferences.is_hidden(plugin, id))
+                }) && self
+                    .plugin_commands(slot)
+                    .iter()
+                    .any(|entry| entry.detail == plugin && self.search_plugin_available(entry))
             })
-            || !self
-                .plugin_commands(UiSlot::ComposerContextProviders)
-                .iter()
-                .any(|entry| entry.detail == plugin && self.search_plugin_available(entry))
         {
             return None;
         }
-        Some(&session.id)
+        Some(session)
     }
 
     fn context_draft(&self) -> (Option<SubmittedDraft>, (usize, usize, usize)) {
@@ -191,6 +210,7 @@ impl Shell {
             plugin: plugin.into(),
             items,
             selected: None,
+            selection_key: String::new(),
             node: self.node.clone().ok_or(invalid)?,
             session,
             key: self.draft_key(),
@@ -215,6 +235,8 @@ impl Shell {
         {
             if let Some(index) = index {
                 offer.selected = (index < offer.items.len()).then_some(index);
+                // Neither the provider's item ID nor its position belongs in another panel.
+                offer.selection_key = uuid::Uuid::new_v4().simple().to_string();
             } else {
                 *pending = None;
             }
@@ -334,6 +356,11 @@ impl Shell {
                                 self.palette.text,
                             )),
                     )
+                    .children(self.context_controls(
+                        UiSlot::ContextItemActions,
+                        self.tr("条目操作", "Item actions"),
+                        cx,
+                    ))
                     .child(
                         div().flex().child(
                             self.navigation_control(

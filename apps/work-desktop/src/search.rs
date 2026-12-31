@@ -18,6 +18,8 @@ mod targets;
 
 const SEARCH_CONTEXT: &str = "WorkrPiWorkbenchSearch";
 const MAX_CATEGORY_WIDTH: f32 = 100.;
+// Leave room for the native result list even with multiple plugin components.
+const MAX_COMMAND_PROVIDERS_HEIGHT: f32 = 120.;
 gpui::actions!(workbench, [NextSearchControl, PreviousSearchControl]);
 
 pub(super) struct Panel {
@@ -828,6 +830,24 @@ impl Shell {
                                 div()
                                     .debug_selector(|| "workspace-quickpick".into())
                                     .child(self.workspace_search_actions(providers, cx)),
+                            )
+                        },
+                    )
+                    .when_some(
+                        self.plugin_outlet(UiSlot::WorkspaceCommandProviders, None, cx),
+                        |panel, providers| {
+                            panel.child(
+                                div()
+                                    .id("workspace-command-providers")
+                                    .min_h_0()
+                                    .max_h(px(MAX_COMMAND_PROVIDERS_HEIGHT))
+                                    .overflow_y_scroll()
+                                    .child(self.text(
+                                        self.tr("插件命令", "Plugin commands"),
+                                        12.,
+                                        palette.muted,
+                                    ))
+                                    .child(providers),
                             )
                         },
                     )

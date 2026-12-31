@@ -1,8 +1,8 @@
-# WorkrPi desktop plugin reference for 131 UI slots
+# WorkrPi desktop plugin reference for 174 UI slots
 
 **English** · [简体中文](work-plugin-outlets.zh-CN.md) · [Plugin specification](work-plugin-spec.md)
 
-The desktop catalog grew from 184 to 234 top-level slots. Of these, 59 accept native components. This page covers 131 positions, including the 50 additions in rows 82–131. See the [plugin specification](work-plugin-spec.md) for the others. [Mobile components](mobile-plugins.md) have their own catalog and grants.
+The desktop catalog grew from 234 to 277 top-level slots. Of these, 82 accept native components. This page covers 174 positions, including the 43 additions in rows 132–174. See the [plugin specification](work-plugin-spec.md) for the others. [Mobile components](mobile-plugins.md) have their own catalog and grants.
 
 To add a checklist to the browser, use `browser.selection.actions` with `openPanel`. To collect a practice review, use `review.summary.sections` with a native `form`. The tables below identify where each contribution appears, which ones need an action and which ones accept a `component`.
 
@@ -251,3 +251,53 @@ The system entry uses the macOS menu bar, Windows tray or a compatible Linux tra
 | 129 | `workspace.recent.items` | Component | Use the header clock for **Recent items and recovery**. Plugin items appear above recovery actions. | — |
 | 130 | `workspace.global.status` | Component | Read **Workspace status** below the main workbench area. | — |
 | 131 | `settings.search.providers` | Component | Search Settings and check **Plugin search sources** at the end of the results. The query stays in Settings. | — |
+
+## Models, sessions, developer tools and the market
+
+The aliases `model.row.badges` and `provider.details.sections` resolve to `model.row.decorations` and `provider.detail.sections`. Serialization keeps the original names. `model.row.actions`, `workspace.activitybar.items` and `workspace.welcome.sections` retain their original placements. Each row requires the listed scope. All `actions` entries require an action. Opaque IDs only bind a target. They do not grant access to content, selections, commands, arguments or account details.
+
+| # | Slot | Type | Where it appears | Scope |
+| --- | --- | --- | --- | --- |
+| 132 | `model.picker.header` | Component | At the top of the composer model picker, with a public model ID when available. | `device` |
+| 133 | `model.picker.footer` | Component | After routing suggestions at the bottom of the model picker. | `device` |
+| 134 | `model.parameters.sections` | Component | After context and output limits when editing a saved model. | `device` |
+| 135 | `model.cost.items` | Component | After the cost warning in the model editor. Does not run inference. | `device` |
+| 136 | `provider.row.actions` | Action | Beside a provider name in model settings. | `device` |
+| 137 | `provider.status.items` | Component | In the status area of a provider row. | `device` |
+| 138 | `provider.health.actions` | Action | Beside the connection and authorization controls in provider management. | `device` |
+| 139 | `provider.setup.providers` | Component | Before setup mode selection when adding a provider to a writable catalog. | `device` |
+| 140 | `agent.list.actions` | Action | Above the backend list in agent settings. | `device` |
+| 141 | `agent.row.badges` | Label | On a backend row. Custom rows use opaque keys. | `device` |
+| 142 | `agent.details.sections` | Component | In the expanded settings for a built-in agent. | `device` |
+| 143 | `agent.template.providers` | Component | Beside the option to add an agent. | `device` |
+| 144 | `agent.runtime.items` | Component | In the expanded runtime details of a built-in agent. | `device` |
+| 145 | `agent.history.actions` | Action | After conversation information in the session context view. | `session` |
+| 146 | `tool.registry.actions` | Action | In the verified tool list of the current session. | `session` |
+| 147 | `tool.row.badges` | Label | On each tool row with an opaque row ID. | `session` |
+| 148 | `tool.permission.sections` | Component | In the dynamic tool permission area of session capabilities. | `session` |
+| 149 | `tool.test.actions` | Action | In tool details. Opening this action does not automatically run a test. | `session` |
+| 150 | `tool.schema.providers` | Component | In verified tool definitions. No arguments are forwarded. | `session` |
+| 151 | `context.source.providers` | Component | In the composer source area. Offering context needs a separate grant and user confirmation. | `session` |
+| 152 | `context.item.actions` | Action | In the preview of a selected offer, with an opaque key. | `session` |
+| 153 | `context.memory.sections` | Component | In the session memory area of the composer. | `session` |
+| 154 | `context.budget.items` | Component | Beside conversation context usage. | `session` |
+| 155 | `context.compression.actions` | Action | In the usage area when compaction is available. No automatic compaction. | `session` |
+| 156 | `context.reference.actions` | Action | On the composer file reference group. Its ID contains no paths or text. | `session` |
+| 157 | `terminal.toolbar.actions` | Action | On the Terminal toolbar in Developer tools. | `project` |
+| 158 | `terminal.tab.actions` | Action | Select an observed shell call in the Terminal view. | `project` |
+| 159 | `terminal.selection.actions` | Action | Select output by line number and extend with Shift. Plugins do not receive selected text. | `project` |
+| 160 | `terminal.output.actions` | Action | When the selected call has readable text output. | `project` |
+| 161 | `terminal.status.items` | Component | Beside the status of the selected terminal call. | `project` |
+| 162 | `terminal.profile.providers` | Component | In the Terminal profile area, also available without a recorded call. | `project` |
+| 163 | `debug.toolbar.actions` | Action | Select an observed tool call in Debug. | `project` |
+| 164 | `debug.variable.actions` | Action | Select a top-level argument name in Debug. Neither its name nor its value is forwarded. | `project` |
+| 165 | `test.explorer.providers` | Component | In the Tests explorer, including before a test has run. | `project` |
+| 166 | `test.result.actions` | Action | Select a completed or failed test call. | `project` |
+| 167 | `test.coverage.items` | Component | Next to the selected test result. The plugin supplies coverage data. | `project` |
+| 168 | `market.category.providers` | Component | Between source selection and filters in the release browser. | `device` |
+| 169 | `market.plugin.actions` | Action | Below a listed release. Source or filter changes invalidate the target. | `device` |
+| 170 | `market.details.sections` | Component | Expand the downloaded archive details during review. | `device` |
+| 171 | `market.review.items` | Component | In third-party review notes. The host retains grant confirmation. | `device` |
+| 172 | `market.install.providers` | Component | Below the source selector. Does not install automatically. | `device` |
+| 173 | `workspace.profile.actions` | Action | Below the workspace heading in General settings. | `device` |
+| 174 | `workspace.command.providers` | Component | In the plugin command area of Search and actions. The search text stays local. | `device` |

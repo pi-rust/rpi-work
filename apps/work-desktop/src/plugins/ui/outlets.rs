@@ -59,7 +59,7 @@ impl Shell {
         else {
             return;
         };
-        if !self.exit_plugin_settings(window, cx) {
+        if !slot.is_outlet() && !self.exit_plugin_settings(window, cx) {
             return;
         }
         self.run_context_action(action, window, cx);

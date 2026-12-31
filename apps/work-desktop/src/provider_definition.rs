@@ -38,6 +38,22 @@ pub(super) enum Editor {
     Remove(String),
 }
 
+impl Editor {
+    pub(super) fn library_provider(&self) -> Option<&str> {
+        match self {
+            Self::Manage(id) => Some(id),
+            Self::Definition(draft)
+                if draft.model.is_none()
+                    && draft.batch.is_none()
+                    && draft.discovered.is_empty() =>
+            {
+                Some(&draft.original.as_ref()?.id)
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(PartialEq, Eq, Hash)]
 pub(super) enum SetupTarget {
     Custom,
@@ -393,6 +409,26 @@ impl Draft {
             self.selected.extend(ids);
         }
         self.finish_discovery_selection();
+    }
+
+    pub(super) fn model_outlet_active(&self) -> bool {
+        self.model
+            .is_some_and(|index| index < self.value.models.len())
+            && self.batch.is_none()
+            && !self.confirm_model_removal
+            && self.probe.is_none()
+    }
+
+    pub(super) fn model_outlet_key(&self) -> Option<&str> {
+        // Never use the ID typed into an editable field, even if it looks public.
+        let index = self.model.filter(|&index| index < self.saved_models)?;
+        let id = &self.value.models.get(index)?.id;
+        self.original
+            .as_ref()?
+            .models
+            .iter()
+            .find(|saved| saved.id == *id)
+            .and_then(|saved| super::public_model_id(&saved.id))
     }
 
     pub(super) fn provider_id(&self) -> &str {
@@ -1849,6 +1885,7 @@ impl Shell {
             )
             .children(self.model_outlet(UiSlot::ProviderUsageProviders, key, cx))
             .child(button)
+            .children(self.provider_outlet(UiSlot::ProviderHealthActions, key, cx))
             .when_some(draft.filter(|_| !expanded), |header, draft| {
                 header.child(self.fetch_models_button(draft, cx))
             })
@@ -2338,6 +2375,7 @@ impl Shell {
         let palette = self.palette;
         let model = draft.model();
         let id_editable = draft.model.is_some_and(|index| index >= draft.saved_models);
+        let key = draft.model_outlet_key();
         body.child(
             self.text(self.tr("编辑模型", "Edit Model"), 16.0, palette.text)
                 .font_weight(FontWeight::SEMIBOLD),
@@ -2359,6 +2397,7 @@ impl Shell {
         .child(div().flex().flex_wrap().gap_3()
             .child(self.provider_field(draft, Field::ContextWindow, true, cx).min_w(px(180.)).flex_1())
             .child(self.provider_field(draft, Field::MaxTokens, true, cx).min_w(px(180.)).flex_1()))
+        .children(self.provider_outlet(UiSlot::ModelParametersSections, key, cx))
         .children(self.switch_level_selector(draft, model, cx))
         .child(self.text(
             self.tr("能力参数来自此配置，请按服务商文档填写；未知时可留空。", "These capabilities come from this configuration. Use values from the provider’s documentation, or leave unknown values blank."),
@@ -2370,6 +2409,7 @@ impl Shell {
             12.0,
             palette.muted,
         ))
+        .children(self.provider_outlet(UiSlot::ModelCostItems, key, cx))
         .child(self.provider_probe_status(draft, cx))
         .child(
             div()
@@ -2732,6 +2772,25 @@ mod tests {
                 })
                 .to_vec(),
         }
+    }
+
+    #[test]
+    fn model_extensions_only_target_saved_public_ids_and_skip_removal_confirmation() {
+        let mut saved = definition_with_models();
+        saved.models[0].id = "gpt-4o".into();
+        saved.models[1].id = "gpt-4o/private@example.test".into();
+        let mut draft = Draft::new(Some(saved));
+        assert!(!draft.model_outlet_active());
+        draft.model = Some(0);
+        assert!(draft.model_outlet_active());
+        assert_eq!(draft.model_outlet_key(), Some("gpt-4o"));
+        draft.confirm_model_removal = true;
+        assert!(!draft.model_outlet_active());
+        draft.model = Some(1);
+        assert_eq!(draft.model_outlet_key(), None);
+        draft.value.models.push(new_model("gpt-4o".into()));
+        draft.model = Some(2);
+        assert_eq!(draft.model_outlet_key(), None);
     }
 
     #[test]

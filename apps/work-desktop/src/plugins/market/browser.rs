@@ -289,6 +289,44 @@ impl Shell {
             }))
     }
 
+    fn market_rows<'a>(&self, listing: &'a Listing, query: &str) -> Vec<(usize, &'a Metadata)> {
+        let state = &self.resource_settings.plugins.market;
+        listing
+            .releases
+            .iter()
+            .enumerate()
+            .map(|(i, release)| (i, release.metadata()))
+            .filter(|(_, m)| state.matches(&self.desktop_plugins.preferences, m, query))
+            .collect()
+    }
+
+    pub(super) fn market_release_current(&self, key: &str) -> bool {
+        let state = &self.resource_settings.plugins.market;
+        let Some(snapshot) = state
+            .snapshot
+            .as_ref()
+            .filter(|s| s.current(&self.desktop_plugins.preferences))
+        else {
+            return false;
+        };
+        let Some(listing) = snapshot.listing() else {
+            return false;
+        };
+        // The settings close path clears the query. Keep only the immutable release binding.
+        if !self.settings_plugin_open() {
+            return (0..listing.releases.len()).any(|i| snapshot.action_key(i) == key);
+        }
+        let query = self.resource_search.buffer.text.trim().to_lowercase();
+        let rows = self.market_rows(listing, &query);
+        let index = state
+            .page
+            .min(rows.len().div_ceil(RELEASES_PER_PAGE).saturating_sub(1));
+        rows.into_iter()
+            .skip(index * RELEASES_PER_PAGE)
+            .take(RELEASES_PER_PAGE)
+            .any(|(i, _)| snapshot.action_key(i) == key)
+    }
+
     fn market_card(
         &self,
         snapshot: &Snapshot,
@@ -378,6 +416,19 @@ impl Shell {
                 self.palette.muted,
             )));
         }
+        if self.has_plugin_slot(UiSlot::MarketPluginActions)
+            && self.market_ready()
+            && self.resource_settings.plugins.market.source_confirmed()
+            && let Some(actions) = self.market_plugin_section(
+                UiSlot::MarketPluginActions,
+                Some(&snapshot.action_key(position)),
+                self.tr("第三方插件操作", "Third-party plugin actions"),
+                cx,
+            )
+        {
+            // Scope repeated button IDs to this row in GPUI only.
+            card = card.child(actions.id(SharedString::from(snapshot.key(position))));
+        }
         card
     }
 
@@ -458,7 +509,26 @@ impl Shell {
                     ))
                 },
             );
-        let mut body = column().child(self.market_sources(cx)).child(filters)
+        let mut body = column().child(self.market_sources(cx));
+        if !state.installed && state.source_confirmed() && self.market_ready() {
+            body = body
+                .children(self.market_plugin_section(
+                    UiSlot::MarketInstallProviders,
+                    None,
+                    self.tr(
+                        "第三方安装助手 · 安装仍需在 WorkrPi 中确认",
+                        "Third-party installation helpers · Confirm installation in WorkrPi",
+                    ),
+                    cx,
+                ))
+                .children(self.market_plugin_section(
+                    UiSlot::MarketCategoryProviders,
+                    None,
+                    self.tr("第三方插件分类", "Third-party plugin categories"),
+                    cx,
+                ));
+        }
+        let mut body = body.child(filters)
             .child(self.text(self.tr("策略按插件保存。仅检查和固定版本均跳过批量更新，所有安装都需确认。", "Policies apply per plugin. Check only and Pin installed skip batch updates. Installation requires confirmation."), 12., self.palette.muted))
             .when_some(self.plugin_preference_error().filter(|_| state.write_revision == Some(prefs.revision())), |b, message| b.child(self.text(message.to_owned(), 13., self.palette.danger)))
             .when_some(page.download.as_ref().filter(|job| !job.batch()), |b, job| b.child(self.plugin_download_controls(job, cx)));
@@ -520,12 +590,7 @@ impl Shell {
                 self.palette.warning,
             ));
         }
-        let entries: Vec<_> = listing
-            .releases
-            .iter()
-            .enumerate()
-            .filter(|(_, release)| state.matches(prefs, release.metadata(), &query))
-            .collect();
+        let entries = self.market_rows(listing, &query);
         if entries.is_empty() {
             return body.child(empty());
         }
@@ -562,9 +627,7 @@ impl Shell {
                 .into_iter()
                 .skip(index * RELEASES_PER_PAGE)
                 .take(RELEASES_PER_PAGE)
-                .map(|(position, release)| {
-                    self.market_card(snapshot, position, release.metadata(), cx)
-                }),
+                .map(|(position, release)| self.market_card(snapshot, position, release, cx)),
         )
     }
 }

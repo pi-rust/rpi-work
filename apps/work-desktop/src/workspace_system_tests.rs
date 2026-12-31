@@ -67,7 +67,7 @@ fn fixture(cx: &mut gpui::TestAppContext) -> (&mut VisualTestContext, Entity<She
     (cx, view)
 }
 
-fn click(cx: &mut VisualTestContext, selector: &'static str) {
+pub(super) fn click(cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("missing {selector}"));
@@ -75,7 +75,7 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     cx.run_until_parked();
 }
 
-fn expect_navigation(cx: &mut VisualTestContext, view: &Entity<Shell>) {
+pub(super) fn expect_navigation(cx: &mut VisualTestContext, view: &Entity<Shell>) {
     cx.update(|_, cx| {
         view.update(cx, |shell, cx| {
             assert!(shell.plugin_ui.dock_open(UiSlot::CenterTabs));

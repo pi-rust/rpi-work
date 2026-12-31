@@ -14,6 +14,8 @@ mod system;
 #[cfg(all(test, feature = "ui-tests"))]
 #[path = "workspace_system_tests.rs"]
 mod system_tests;
+#[path = "workspace_tools/mod.rs"]
+mod tools;
 pub(super) use native::NativePanel;
 
 pub(crate) struct Workbench {

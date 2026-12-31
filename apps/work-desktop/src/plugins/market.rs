@@ -1,5 +1,6 @@
 //! Explicit, read-only discovery. A row belongs to one immutable source snapshot.
 use super::*;
+use crate::shell::resource_settings::{ResourceTab, outlet_key};
 use catalog::market::{Channel, Error, Listing, Metadata, Publisher, Source as CatalogSource};
 use gpui::SharedString;
 use work_host::plugins::{MarketChange, MarketSource, UpdatePolicy};
@@ -61,6 +62,10 @@ impl Snapshot {
         self.result.as_ref()?.as_ref().ok()
     }
 
+    fn action_key(&self, position: usize) -> String {
+        outlet_key(("market-release", self.request, position))
+    }
+
     fn key(&self, position: usize) -> String {
         format!("market:{}/{position}", self.request)
     }
@@ -98,6 +103,80 @@ fn public_index(value: &str) -> Option<String> {
 }
 
 impl Shell {
+    // These helpers never receive a release identity, archive, source or local query.
+    pub(super) fn market_plugin_section(
+        &self,
+        slot: UiSlot,
+        instance: Option<&str>,
+        heading: &'static str,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let content = self.plugin_outlet(slot, instance, cx)?;
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .gap_1()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(self.palette.line)
+                .bg(self.palette.subtle)
+                .child(self.text(heading, 12., self.palette.muted))
+                .child(content),
+        )
+    }
+
+    pub(super) fn market_review_key(&self, slot: UiSlot) -> String {
+        outlet_key((
+            slot.wire_name(),
+            self.resource_settings.plugins.review_instance,
+        ))
+    }
+
+    pub(in crate::shell) fn market_outlet_current(
+        &self,
+        slot: UiSlot,
+        instance: Option<&str>,
+    ) -> bool {
+        use UiSlot::*;
+        let page = &self.resource_settings.plugins;
+        let state = &page.market;
+        // Opening a panel closes settings. The retained source snapshot and review
+        // generation still have to match when the panel claims the invocation.
+        let on_page = || {
+            !self.settings_plugin_open()
+                || (self.market_settings_visible()
+                    && self.resource_tab == Some(ResourceTab::Plugins)
+                    && !self.resource_settings.downloads)
+        };
+        match slot {
+            MarketCategoryProviders | MarketInstallProviders | MarketPluginActions => {
+                if !on_page()
+                    || !state.open
+                    || state.installed
+                    || !state.source_confirmed()
+                    || !self.market_ready()
+                {
+                    return false;
+                }
+                if slot != MarketPluginActions {
+                    return instance.is_none();
+                }
+                instance.is_some_and(|key| self.market_release_current(key))
+            }
+            MarketReviewItems | MarketDetailsSections => {
+                on_page()
+                    && page.awaiting_review().is_some()
+                    && !self.plugin_install_pending()
+                    && (slot != MarketDetailsSections || page.details_open)
+                    && instance.is_some_and(|key| key == self.market_review_key(slot))
+            }
+            _ => true,
+        }
+    }
+
     fn market_ready(&self) -> bool {
         let page = &self.resource_settings.plugins;
         !self.plugin_ui.saving

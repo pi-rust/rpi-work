@@ -162,7 +162,7 @@ v2 插件可以在 `plugin.json` 顶层声明 `"navigationIcons": { "project": "
 
 ## 桌面挂载点 v2
 
-[桌面挂载位置表](work-plugin-outlets.zh-CN.md)和下文表格合计覆盖 234 个一级槽位。原有 184 个，本次增加 50 个，详见挂载位置表第 82–131 项。用 `plugins.slots` 核对目标宿主并使用兼容的安装器。旧授权不会自动扩大。[移动端组件](mobile-plugins.zh-CN.md)另有清单，须逐项授权。声明桌面槽位不会生成移动入口。
+[桌面挂载位置表](work-plugin-outlets.zh-CN.md)和下文表格合计覆盖 277 个一级槽位。原有 234 个，本次增加 43 个，详见挂载位置表第 132–174 项。用 `plugins.slots` 核对目标宿主并使用兼容的安装器。旧授权不会自动扩大。[移动端组件](mobile-plugins.zh-CN.md)另有清单，须逐项授权。声明桌面槽位不会生成移动入口。
 
 | 挂载位置表编号 | 允许的作用域 | 槽位数 | 支持 `component` 的数量 |
 | --- | --- | --- | --- |
@@ -335,9 +335,9 @@ await work.call('offer', {items:[{id:'checks', title:'评审清单', text:'核�
 
 ### 更多工作台入口、条件与实例
 
-[131 个槽位和试用步骤](work-plugin-outlets.zh-CN.md) · [示例插件](../../examples/work-plugin-outlets/plugin.json)
+[174 个槽位和试用步骤](work-plugin-outlets.zh-CN.md) · [示例插件](../../examples/work-plugin-outlets/plugin.json)
 
-本版共支持 234 个一级槽位和 19 类组件。59 个槽位可使用 `component`，可通过 `plugins.slots` 查看。插件使用新增字段时请声明 `engines.work` 为 `>=0.1.94, <0.2.0`，旧清单及其原有授权范围保持不变。
+本版共支持 277 个一级槽位和 19 类组件。82 个槽位可使用 `component`，可通过 `plugins.slots` 查看。插件使用新增字段时请声明 `engines.work` 为 `>=0.1.94, <0.2.0`，旧清单及其原有授权范围保持不变。
 
 - `showIf` 支持 `{"kind":"and","rules":[...]}`、`{"kind":"or","rules":[...]}` 和 `{"kind":"not","rule":...}`。每组 1 至 8 个子条件，根节点深度 0，最多深度 4、共 32 个节点。每个条件仍需适用于当前槽位。条件不授予数据权限。
 - `desktop.setUiItems` 的每项可带 `instance`，例如 `{"id":"cost","instance":"session-42","label":"120 tokens"}`。选用宿主提供的稳定标识，最长 1024 个 UTF-8 字节。按贡献 ID 和实例去重，精确匹配优先于默认值。相同优先级时面板优先。仅允许同一本机项目可见会话的跨行展示。未公开的自定义模型名不会作为标识传递。搜索候选支持 `category`（64 字节）和 `icon`，图标可用 `clock`、`workflow`、`chartColumn`。搜索词保留在宿主。

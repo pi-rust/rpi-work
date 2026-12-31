@@ -11,6 +11,7 @@ use work_core::api::{
     CredentialLocation, ProviderAction, ProviderCatalog, ProviderEntry, ProviderMutation,
     StoredCredential,
 };
+use work_plugin_api::UiSlot;
 
 use super::Shell;
 
@@ -18,6 +19,8 @@ use super::Shell;
 mod cards;
 #[path = "provider_definition.rs"]
 mod definition;
+#[path = "model_outlets.rs"]
+mod model_outlets;
 
 #[path = "provider_quick_setup.rs"]
 mod quick_setup;
@@ -827,11 +830,21 @@ impl Shell {
         } else if let Some(dialog) = &panel.subscription {
             self.subscription_form(dialog, cx)
         } else if choosing {
-            self.provider_directory(
+            let directory = self.provider_directory(
                 panel.catalog.as_ref()?.as_ref().ok()?,
                 width.min(max_width + 32.0) - 72.0,
                 cx,
-            )
+            );
+            if let Some(setup) = self.provider_outlet(UiSlot::ProviderSetupProviders, None, cx) {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(setup)
+                    .child(directory)
+            } else {
+                directory
+            }
         } else {
             self.provider_definition_form(panel.definition.as_ref()?, cx)
         };

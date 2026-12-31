@@ -149,7 +149,7 @@ Allowed values are `folder`, `message-circle`, `blocks`, `code-xml`, `database`,
 
 ## Version 2 desktop slots
 
-The [desktop outlet tables](work-plugin-outlets.md) and the tables below cover all 234 top-level slots. Rows 82–131 add 50 slots to the previous 184. Check the target host with `plugins.slots` and use a compatible installer. Older grants never expand automatically. [Mobile components](mobile-plugins.md) require a separate bundle manifest and individual grants. Desktop slot declarations do not create mobile entries.
+The [desktop outlet tables](work-plugin-outlets.md) and the tables below cover all 277 top-level slots. Rows 132–174 add 43 slots to the previous 234. Check the target host with `plugins.slots` and use a compatible installer. Older grants never expand automatically. [Mobile components](mobile-plugins.md) require a separate bundle manifest and individual grants. Desktop slot declarations do not create mobile entries.
 
 | Outlet rows | Required scope | Slots | Accept `component` |
 | --- | --- | --- | --- |
@@ -324,7 +324,7 @@ Send 1–16 items. Each unique `id` uses 1–64 ASCII letters, digits or `-_:.`.
 
 [131 outlets and walkthrough](work-plugin-outlets.md) · [Example plugin](../../examples/work-plugin-outlets/plugin.json)
 
-The desktop supports 234 top-level slots and 19 component kinds. Check `plugins.slots` for the 59 slots accepting `component`. Set `engines.work` to `>=0.1.94, <0.2.0` for these additions. Existing manifests and grants retain their previous scope.
+The desktop supports 277 top-level slots and 19 component kinds. Check `plugins.slots` for the 82 slots accepting `component`. Set `engines.work` to `>=0.1.94, <0.2.0` for these additions. Existing manifests and grants retain their previous scope.
 
 - Combine `showIf` rules with `{"kind":"and","rules":[...]}`, `{"kind":"or","rules":[...]}` and `{"kind":"not","rule":...}`. Each group accepts 1–8 rules. The root has depth 0, maximum depth is 4 and the tree is limited to 32 nodes. All predicates must apply to the slot. Visibility never grants access.
 - Each `desktop.setUiItems` item accepts an optional `instance`, for example `{"id":"cost","instance":"session-42","label":"120 tokens"}`. Use a host target identifier of at most 1024 UTF-8 bytes. ID and instance must be unique together. Exact matches precede defaults. Panels take precedence at the same specificity. Cross-row updates apply only to visible sessions in the same local project. Private model names are omitted. Search candidates accept `category` (64 bytes) and `icon` (`clock`, `workflow`, `chartColumn`). Search queries stay local.

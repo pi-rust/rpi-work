@@ -1,8 +1,8 @@
-# WorkrPi 桌面插件的 131 个界面挂载位置
+# WorkrPi 桌面插件的 174 个界面挂载位置
 
 [English](work-plugin-outlets.md) · **简体中文** · [插件规范](work-plugin-spec.zh-CN.md)
 
-桌面端的一级槽位从 184 个增至 234 个，其中 59 个支持原生组件。本页详列 131 个位置，新增的 50 个在第 82–131 项。其余入口见[插件规范](work-plugin-spec.zh-CN.md)。[移动端组件](mobile-plugins.zh-CN.md)另有清单和逐项授权。
+桌面端的一级槽位从 184 个增至 234 个，其中 59 个支持原生组件。本页详列 174 个位置，新增的 43 个在第 132–174 项。其余入口见[插件规范](work-plugin-spec.zh-CN.md)。[移动端组件](mobile-plugins.zh-CN.md)另有清单和逐项授权。
 
 给浏览器加一个检查清单入口，可用 `browser.selection.actions` 搭配 `openPanel`。想收集一次练习评审，可在 `review.summary.sections` 放一个原生 `form`。下表列出每个入口的实际位置、是否必须声明动作，以及能否使用 `component`。
 
@@ -251,3 +251,53 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf example.outlets-1.0.0.tar \
 | 129 | `workspace.recent.items` | 组件 | 点顶栏时钟打开「最近使用与恢复」，查看恢复操作上方的插件内容。 | — |
 | 130 | `workspace.global.status` | 组件 | 在工作台主体下方的「工作区状态」栏查看。 | — |
 | 131 | `settings.search.providers` | 组件 | 在设置中输入搜索词后，查看结果列表末尾的「插件搜索来源」。插件收不到查询词。 | — |
+
+## 模型、会话、开发工具与市场
+
+兼容名称 `model.row.badges` 和 `provider.details.sections` 分别解析为 `model.row.decorations` 和 `provider.detail.sections`，序列化仍用原名。`model.row.actions`、`workspace.activitybar.items` 和 `workspace.welcome.sections` 继续使用原有位置。以下各行的作用域为固定值。所有 `actions` 位置都要声明操作。匿名实例仅用于核对当前目标，无法借此领取正文、选区、命令、参数或账号信息。
+
+| # | 槽位 | 类型 | 位置 | 作用域 |
+| --- | --- | --- | --- | --- |
+| 132 | `model.picker.header` | 组件 | 输入框模型选择器顶部，沿用公开模型标识。 | `device` |
+| 133 | `model.picker.footer` | 组件 | 模型选择器底部的路由建议之后。 | `device` |
+| 134 | `model.parameters.sections` | 组件 | 编辑已保存的模型时，位于上下文和最大输出参数后。 | `device` |
+| 135 | `model.cost.items` | 组件 | 模型编辑表单的测试费用提醒后，不请求推理。 | `device` |
+| 136 | `provider.row.actions` | 动作 | 设置中的模型服务商名称旁。 | `device` |
+| 137 | `provider.status.items` | 组件 | 服务商列表行的状态区。 | `device` |
+| 138 | `provider.health.actions` | 动作 | 服务商管理页的连接与授权按钮旁。 | `device` |
+| 139 | `provider.setup.providers` | 组件 | 添加服务商时，在可写目录的模式选择器之前。 | `device` |
+| 140 | `agent.list.actions` | 动作 | 智能体设置中的后端列表上方。 | `device` |
+| 141 | `agent.row.badges` | 标签 | 后端行的标记，非内置条目使用匿名键。 | `device` |
+| 142 | `agent.details.sections` | 组件 | 展开内置智能体的配置详情。 | `device` |
+| 143 | `agent.template.providers` | 组件 | 智能体列表的添加入口旁。 | `device` |
+| 144 | `agent.runtime.items` | 组件 | 展开的内置智能体运行信息区域。 | `device` |
+| 145 | `agent.history.actions` | 动作 | 会话上下文中的会话信息之后。 | `session` |
+| 146 | `tool.registry.actions` | 动作 | 当前会话能力的工具列表。 | `session` |
+| 147 | `tool.row.badges` | 标签 | 当前会话能力中的工具行，使用匿名行标识。 | `session` |
+| 148 | `tool.permission.sections` | 组件 | 当前会话能力中动态工具的授权区域。 | `session` |
+| 149 | `tool.test.actions` | 动作 | 工具详情中的测试操作，不会自动运行。 | `session` |
+| 150 | `tool.schema.providers` | 组件 | 已确认的工具定义区域，不传递参数。 | `session` |
+| 151 | `context.source.providers` | 组件 | 输入框的会话来源区。提交上下文需单独授权并由用户确认。 | `session` |
+| 152 | `context.item.actions` | 动作 | 选中候选文本后的预览区，使用匿名键。 | `session` |
+| 153 | `context.memory.sections` | 组件 | 输入框扩展区的会话记忆。 | `session` |
+| 154 | `context.budget.items` | 组件 | 会话上下文用量旁。 | `session` |
+| 155 | `context.compression.actions` | 动作 | 会话支持压缩时的用量区域。不会触发自动压缩。 | `session` |
+| 156 | `context.reference.actions` | 动作 | 输入框文件引用标签组，标识不含路径和正文。 | `session` |
+| 157 | `terminal.toolbar.actions` | 动作 | 开发工具的终端页工具栏。 | `project` |
+| 158 | `terminal.tab.actions` | 动作 | 在终端页选中已观察到的命令调用标签。 | `project` |
+| 159 | `terminal.selection.actions` | 动作 | 点击输出行号选择一行，按 Shift 扩选。插件不接收选中的文字。 | `project` |
+| 160 | `terminal.output.actions` | 动作 | 选中的调用有可读文本输出时显示。 | `project` |
+| 161 | `terminal.status.items` | 组件 | 当前所选终端调用的状态旁。 | `project` |
+| 162 | `terminal.profile.providers` | 组件 | 终端页的配置区域。没有运行记录时也可查看。 | `project` |
+| 163 | `debug.toolbar.actions` | 动作 | 在调试页选择已观察到的工具调用。 | `project` |
+| 164 | `debug.variable.actions` | 动作 | 在调试页选择顶层参数名。插件不接收参数名或值。 | `project` |
+| 165 | `test.explorer.providers` | 组件 | 测试页的探索区域，尚未运行测试时也能打开。 | `project` |
+| 166 | `test.result.actions` | 动作 | 选中已完成或失败的测试调用。 | `project` |
+| 167 | `test.coverage.items` | 组件 | 所选测试结果旁，覆盖率由插件提供。 | `project` |
+| 168 | `market.category.providers` | 组件 | 版本市场的来源和筛选条件之间。 | `device` |
+| 169 | `market.plugin.actions` | 动作 | 版本列表的归档卡片底部，目标随来源和筛选变化失效。 | `device` |
+| 170 | `market.details.sections` | 组件 | 下载后展开待审核归档的详细信息。 | `device` |
+| 171 | `market.review.items` | 组件 | 待审核归档的第三方提示区域，授权由宿主确认。 | `device` |
+| 172 | `market.install.providers` | 组件 | 市场的来源选择区下方，不触发自动安装。 | `device` |
+| 173 | `workspace.profile.actions` | 动作 | 设置的常规页面，位于工作区标题下。 | `device` |
+| 174 | `workspace.command.providers` | 组件 | 在搜索与操作中查看插件命令。搜索词不会传给插件。 | `device` |
