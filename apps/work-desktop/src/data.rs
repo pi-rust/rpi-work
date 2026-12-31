@@ -510,8 +510,17 @@ pub(crate) struct OpenedNode {
     pub grant: Option<node_login::Grant>,
 }
 
+pub(super) struct PromptReply {
+    pub response: Result<HostResponse<Value>, ClientError>,
+    pub limit_unconfirmed: bool,
+}
+
 #[derive(Clone)]
 pub enum Prompt {
+    GoalStart {
+        args: String,
+        limit: Option<goal::StartLimit>,
+    },
     Text(String),
     Command {
         kind: &'static str,
@@ -530,6 +539,7 @@ impl Prompt {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Text(_) | Self::Attachments { .. } => "prompt",
+            Self::GoalStart { .. } => "execute_command",
             Self::Command { kind, .. } => kind,
         }
     }
@@ -2129,15 +2139,29 @@ impl Node {
         })
     }
 
-    pub fn prompt(
-        &self,
-        id: String,
-        input: Prompt,
-    ) -> JoinHandle<Result<Result<HostResponse<Value>, ClientError>, String>> {
+    pub fn prompt(&self, id: String, input: Prompt) -> JoinHandle<Result<PromptReply, String>> {
         let client = self.client.clone();
         self.runtime.spawn(async move {
-            Ok(match input {
+            let mut limit_unconfirmed = false;
+            let response = match input {
                 Prompt::Text(text) => client.prompt(&id, &text).await,
+                Prompt::GoalStart { args, limit } => {
+                    let reply: Result<HostResponse<Value>, _> = client
+                        .command(
+                            &id,
+                            json!({"type":"execute_command", "command":"goal", "args":args}),
+                        )
+                        .await;
+                    // Keep both commands on the original node task. A busy or
+                    // dismissed window must not delay the turn budget.
+                    if let Some(limit) = limit {
+                        limit_unconfirmed = limit
+                            .apply(&client, &id, reply.as_ref().ok())
+                            .await
+                            .is_err();
+                    }
+                    reply
+                }
                 Prompt::Command { kind, payload } => {
                     client
                         .command(&id, work_core::api::payload_with_type(kind, payload))
@@ -2159,6 +2183,10 @@ impl Node {
                     .map_err(|_| "准备附件失败。".to_owned())??;
                     client.prompt_content(&id, &content).await
                 }
+            };
+            Ok(PromptReply {
+                response,
+                limit_unconfirmed,
             })
         })
     }

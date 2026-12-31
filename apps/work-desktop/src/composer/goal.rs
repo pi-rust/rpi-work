@@ -166,6 +166,17 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn warn_goal_limit(&mut self, cx: &mut Context<Self>) {
+        let warning = self.tr(
+            "未能确认轮次上限，目标可能仍在运行。请核对目标状态。",
+            "Turn limit unconfirmed. The goal may still be running. Check its status.",
+        );
+        self.composer.goal.error = Some(warning);
+        if self.composer.goal.current.is_none() {
+            self.show_goal_notice(warning.to_owned(), cx);
+        }
+    }
+
     pub(super) fn refresh_goal_after_command(
         &mut self,
         previous: Option<Goal>,
@@ -361,7 +372,15 @@ impl Shell {
                 tip,
             )
         };
-        let preview = goal.title.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut preview = goal.title.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !panel.stale
+            && let Some(limit) = goal.max_turns
+        {
+            let used = goal
+                .turns_used
+                .map_or_else(|| "–".to_owned(), |n| n.to_string());
+            preview = format!("{used}/{limit} · {preview}");
+        }
         let title = self.navigation_tooltip(
             div()
                 .id("goal-summary")
@@ -409,14 +428,10 @@ impl Shell {
                 }))
             }))
             .child(
-                button(
-                    "goal-edit",
-                    "pencil",
-                    self.tr("编辑并替换目标", "Edit and Replace Goal"),
-                )
-                .when(enabled, |b| {
-                    b.on_click(cx.listener(|shell, _, window, cx| shell.edit_goal(window, cx)))
-                }),
+                button("goal-edit", "pencil", self.tr("编辑目标", "Edit goal"))
+                    .when(enabled, |b| {
+                        b.on_click(cx.listener(|shell, _, window, cx| shell.edit_goal(window, cx)))
+                    }),
             );
         let row = div()
             .flex()

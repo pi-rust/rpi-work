@@ -394,8 +394,9 @@ impl Shell {
         if include_draft {
             self.drafts.persist(key, &self.queue);
         }
-        let goal_command = matches!(&input, Prompt::Command { kind: "execute_command", payload }
-            if payload["command"] == "goal")
+        let goal_command = (matches!(&input, Prompt::GoalStart { .. })
+            || matches!(&input, Prompt::Command { kind: "execute_command", payload }
+            if payload["command"] == "goal"))
         .then(|| (self.navigation_revision, self.composer.goal.current.clone()));
         crate::data::plugin_sessions::control::take_over(&id);
         let request = node.prompt(id, input);
@@ -403,12 +404,17 @@ impl Shell {
             self.repaint_transcript(cx);
         }
         cx.spawn(async move |this, cx| {
-            let result = request.await.ok();
+            let (result, limit_unconfirmed) = match request.await {
+                Ok(Ok(reply)) => (Some(Ok(reply.response)), reply.limit_unconfirmed),
+                Ok(Err(error)) => (Some(Err(error)), false),
+                Err(_) => (None, false),
+            };
             let (outcome, feedback) = if goal_command.is_some() {
                 Acknowledgement::goal_response(result)
             } else {
                 (Acknowledgement::response(kind, result), None)
             };
+            let warn_limit = limit_unconfirmed && !matches!(outcome, Acknowledgement::Rejected(_));
             this.update(cx, |shell, cx| {
                 if std::env::var_os("RPI_GPUI_TRACE").is_some() {
                     let label = match &outcome {
@@ -430,6 +436,9 @@ impl Shell {
                     && shell.navigation_revision == revision
                 {
                     shell.refresh_goal_after_command(previous, feedback, cx);
+                    if warn_limit {
+                        shell.warn_goal_limit(cx);
+                    }
                 }
                 shell.send_deferred_prompt(cx);
                 cx.notify();
