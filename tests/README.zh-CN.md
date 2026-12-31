@@ -36,6 +36,8 @@ python3 tests/e2e/desktop-tools.py /path/to/work-desktop /path/to/rpi
 
 测试会在临时项目、Agent 目录和设置下打开真实窗口。本机回环服务模拟模型调用内置扩展，检查会话、文件、设置、网页导航、表单、截图、容器分屏、资源预览和 MCP 配置。安装测试停在信任确认步骤。macOS 上还可运行 `python3 tests/e2e/desktop-tools.py --native-browser` 检查 WebKit 原生控件和重启后的账号隔离。
 
+在已解锁且具备截图权限的 macOS 14 及以上系统，运行 `python3 tests/e2e/desktop-tools.py --native-capture`，用两个重叠的样例窗口检查颜色和窗口隔离。另行运行 `python3 tests/e2e/desktop-tools.py --ui-screenshot /path/to/work-desktop /path/to/rpi`，核对临时测试会话后在该窗口点「允许一次」，验证本机回环模型收到的 JPEG。测试只在内存中处理图片。
+
 macOS 的 rpi-web 桌面联调使用真实桌面节点、rpi 扩展和 Chromium，模型输出由本机测试服务控制。先构建桌面和包含前端资源的兼容扩展，再运行以下命令。测试在临时目录安装扩展，验证安装门槛、密码、信任域名、进行中回复的刷新恢复，以及关闭 Web 后同一原生会话继续运行。
 
 ```sh

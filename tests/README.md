@@ -34,6 +34,8 @@ python3 tests/e2e/desktop-tools.py /path/to/work-desktop /path/to/rpi
 
 The test opens a real window with a temporary project, agent directory and settings. A loopback model calls the bundled extension to test sessions, files, settings, browser navigation, forms, screenshots, tiled profiles, resource previews and MCP configuration. The installation check stops at the trust prompt. On macOS, `python3 tests/e2e/desktop-tools.py --native-browser` also checks native WebKit controls and profile isolation across restarts.
 
+On an unlocked Mac with macOS 14+ and capture permission, run `python3 tests/e2e/desktop-tools.py --native-capture` to verify the color and isolation of two overlapping sample windows. Run `python3 tests/e2e/desktop-tools.py --ui-screenshot /path/to/work-desktop /path/to/rpi` separately. Verify the temporary test session and choose **Allow once** in its window to check the JPEG returned to the loopback model. The test keeps the image in memory.
+
 On macOS build desktop and a compatible rpi-web extension with frontend assets first. The test installs it temporarily, uses Chromium and local model responses, and checks installation, password, domains, refresh during streaming and session continuity after disabling Web.
 
 ```sh

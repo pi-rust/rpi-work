@@ -353,6 +353,8 @@ void work_mac_capture_window(void *view, void *context,
                 CGFloat scale = MIN(filter.pointPixelScale, maxEdge / MAX(size.width, size.height));
                 config.width = MAX(1, round(size.width * scale));
                 config.height = MAX(1, round(size.height * scale));
+                // Encode a consistent sRGB JPEG even on wide-gamut displays.
+                config.colorSpaceName = kCGColorSpaceSRGB;
                 config.showsCursor = NO;
                 [SCScreenshotManager captureImageWithFilter:filter configuration:config
                     completionHandler:^(CGImageRef image, NSError *captureError) {

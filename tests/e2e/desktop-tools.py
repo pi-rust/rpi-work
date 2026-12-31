@@ -2,6 +2,8 @@
 
 Usage: python3 tests/e2e/desktop-tools.py [--browser-only|--project-only|--ui-only] /absolute/work-desktop /absolute/rpi
        python3 tests/e2e/desktop-tools.py --native-browser   (macOS)
+       python3 tests/e2e/desktop-tools.py --native-capture  (macOS 14+)
+       python3 tests/e2e/desktop-tools.py --ui-screenshot /absolute/work-desktop /absolute/rpi (manual approval)
 Requires a graphical session on macOS, Windows or Linux and Python 3.11+.
 """
 
@@ -178,10 +180,10 @@ class Model(BaseHTTPRequestHandler):
                 elif previous == "browser.create_profile":
                     self.server.profile = result["profile"]
             except (KeyError, TypeError, ValueError):
-                self.server.failure = (index, previous, content)
+                self.server.failure = (index, previous, content if previous != "ui.screenshot" else "No screenshot receipt")
                 self.send_error(400, "Invalid tool reply")
                 return
-        if previous == "browser.screenshot":
+        if previous in ("browser.screenshot", "ui.screenshot"):
             images = [part["image_url"]["url"] for message in body["messages"]
                       if isinstance(message.get("content"), list) for part in message["content"]
                       if part.get("type") == "image_url"]
@@ -400,6 +402,16 @@ def check_results(server):
             assert result["status"] == "reload_requested"
         elif action == "browser.viewport":
             assert result["mode"] == args["mode"] and result["status"] == "applied"
+        elif action == "ui.screenshot":
+            assert result == {"scope":"workbench"}
+            assert len(server.snapshots) == 1
+            mime, data = server.snapshots[0]
+            assert mime == "data:image/jpeg;base64" and data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9")
+            header = data.index(b"\xff\xc0") + 5
+            height = int.from_bytes(data[header:header + 2], "big")
+            width = int.from_bytes(data[header+2:header+4], "big")
+            assert 0 < max(width,height) <= 1920 and min(width,height) > 0
+            print(f"Workbench JPEG {width}x{height}, {len(data)} bytes",flush=True)
         elif action == "browser.screenshot":
             assert result["status"] == "captured" and result["width"] > 0 and result["height"] > 0
             mime, data = next(shots, ("", b""))
@@ -460,6 +472,17 @@ def browser_fixture(stack):
     return server
 
 
+def run_native_capture():
+    repo = Path(__file__).resolve().parents[2]
+    with tempfile.TemporaryDirectory() as directory:
+        binary = Path(directory) / "verify-workbench-capture"
+        subprocess.run(["xcrun", "clang", "-fobjc-arc", "-Iapps/work-desktop/src",
+                        "tests/e2e/verify-workbench-capture.m", "-framework", "AppKit",
+                        "-framework", "UserNotifications", "-framework", "CoreGraphics",
+                        "-weak_framework", "ScreenCaptureKit", "-o", binary], cwd=repo, check=True)
+        subprocess.run([binary], cwd=repo, check=True, timeout=20)
+
+
 def run_native_browser():
     repo = Path(__file__).resolve().parents[2]
     with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
@@ -477,7 +500,7 @@ def run_native_browser():
         assert "/clicked" in server.events and server.scrolled.wait(timeout=3), server.events
 
 
-def run(desktop, rpi, *, browser_only=False, project_only=False, ui_only=False):
+def run(desktop, rpi, *, browser_only=False, project_only=False, ui_only=False, screenshot=False):
     with tempfile.TemporaryDirectory(prefix="wrdt-") as directory, ExitStack() as stack:
         root = Path(directory).resolve()
         agent, project, config, temp = (root / name for name in ("agent", "project", "config", "tmp"))
@@ -715,6 +738,10 @@ def run(desktop, rpi, *, browser_only=False, project_only=False, ui_only=False):
                 ("ui.wait_for", lambda: {"id":"files.document", "state":"preview", "instance":server.seen[-1]["instance"]}),
                 ("ui.inspect", lambda: {"id":"files.mode", "instance":server.seen[-1]["element"]["instance"]}),
             ]
+        if screenshot:
+            # Let the isolated workbench paint before requesting manual approval.
+            time.sleep(2)
+            server.calls = [("capabilities", {}), ("ui.screenshot", {})]
         if browser_only:
             # The library is unpacked before the native workbench's first layout.
             # The full suite spends this time on settings and project checks.
@@ -748,18 +775,22 @@ def run(desktop, rpi, *, browser_only=False, project_only=False, ui_only=False):
         if ui_only:
             preferences = json.loads((config / "settings.json").read_text())
             assert preferences["messageWidth"] == "narrow" and preferences["animations"] is False
-        if not browser_only and not project_only and not ui_only:
+        if not browser_only and not project_only and not ui_only and not screenshot:
             assert json.loads((agent / "mcp.json").read_text())["mcpServers"]["example"]["url"] == origin + "/updated"
             assert json.loads((config / "settings.json").read_text())["messageWidth"] == "narrow"
         print(f"PASS {len(server.calls)} calls across {len({name for name, _ in server.calls})} actions")
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--native-browser"] and sys.platform == "darwin":
+    if sys.argv[1:] == ["--native-capture"] and sys.platform == "darwin":
+        run_native_capture()
+    elif sys.argv[1:] == ["--native-browser"] and sys.platform == "darwin":
         run_native_browser()
     else:
         browser_only = sys.argv[1:2] == ["--browser-only"]
         project_only = sys.argv[1:2] == ["--project-only"]
         ui_only = sys.argv[1:2] == ["--ui-only"]
-        paths = sys.argv[2:] if browser_only or project_only or ui_only else sys.argv[1:]
-        run(*(str(Path(path).resolve()) for path in paths), browser_only=browser_only, project_only=project_only, ui_only=ui_only)
+        screenshot = sys.argv[1:2] == ["--ui-screenshot"]
+        paths = sys.argv[2:] if browser_only or project_only or ui_only or screenshot else sys.argv[1:]
+        run(*(str(Path(path).resolve()) for path in paths), browser_only=browser_only,
+            project_only=project_only, ui_only=ui_only, screenshot=screenshot)
