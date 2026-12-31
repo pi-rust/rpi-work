@@ -253,7 +253,8 @@ Stream<WireEvent> _events(
         .transform(
           StreamTransformer<dynamic, WireEvent>.fromHandlers(
             handleData: (message, sink) {
-              if (transport != node._transport ||
+              if (node._history?.revoked == true ||
+                  transport != node._transport ||
                   (revision != node.recovery.revision &&
                       node.recovery._liveProbe != probe)) {
                 sink.addError(_realtimeDisconnected);
@@ -494,22 +495,26 @@ Future<(WebSocket, void Function()?)> _upgradeRealtime(
       timeout: deadline,
     );
     pending = request;
+    final transport = node._transport;
     final cookie = node._sessionCookie();
     request.headers.set(HttpHeaders.cookieHeader, cookie);
     request.headers.set('x-rpi-web', '1');
     final key = _prepareUpgrade(request, protocol: _realtimeProtocol);
     final response = await request.close().timeout(deadline);
+    node._requireTransport(transport);
     if (response.statusCode != HttpStatus.switchingProtocols) {
       unawaited(response.drain<void>().catchError((Object _) {}));
       if (response.statusCode == 401 && node._device != null && recoverCookie) {
         await node._recoverCookie(cookie);
         return await _upgradeRealtime(node, recoverCookie: false);
       }
+      if (response.statusCode == 401) await node._rejectLogin();
       throw _httpError(response.statusCode);
     }
     final responded = node.recovery.p2p.responder(response.connectionInfo);
     final raw = await response.detachSocket().timeout(deadline);
     detached = raw;
+    node._requireTransport(transport);
     final socket = _finishUpgrade(
       raw,
       response,

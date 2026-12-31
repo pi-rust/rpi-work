@@ -333,6 +333,7 @@ extension ProjectReads on WorkNode {
       throw const NodeException('无效的项目路径。');
     }
     if (keepsHistory || _device != null) await _ensureConnection();
+    final transport = _transport;
     final cookie = _sessionCookie();
     final url = _url(
       ['projects', projectId, ...endpoint],
@@ -348,6 +349,7 @@ extension ProjectReads on WorkNode {
         ..headers.set(HttpHeaders.acceptHeader, accept)
         ..headers.set(HttpHeaders.cookieHeader, cookie);
       final response = await request.close().timeout(_timeout);
+      _requireTransport(transport);
       final status = response.statusCode;
       if (status == 401 && _device != null && recoverCookie) {
         await response.listen(null).cancel();
@@ -364,6 +366,7 @@ extension ProjectReads on WorkNode {
           recoverCookie: false,
         );
       }
+      if (status == 401) await _rejectLogin();
       if (status == 400) {
         final reason = await _projectErrorField(response, 'error');
         if (reason == 'select a regular file' &&
@@ -389,7 +392,9 @@ extension ProjectReads on WorkNode {
         if (status < 200 || status >= 300) throw _httpError(status);
         throw const NodeException('此图片格式无法预览。', status: 415);
       }
-      return await read(response, mime);
+      final result = await read(response, mime);
+      _requireTransport(transport);
+      return result;
     } on FormatException {
       throw const NodeException(_invalidResponse);
     } on TimeoutException {

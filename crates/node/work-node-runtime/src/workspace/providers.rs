@@ -294,7 +294,7 @@ fn validate(d: &ProviderDefinition) -> Result<(), WorkspaceError> {
     use DefinitionError as E;
     validate_definition(d).map_err(|error| invalid(match error {
         E::Id | E::Name | E::ModelLimit => "invalid provider identity/name/model count/endpoint length",
-        E::Endpoint => "provider endpoint must be an absolute HTTP(S) URL",
+        E::Endpoint => "provider endpoint requires HTTPS or loopback HTTP",
         E::ModelIdentity | E::Capabilities | E::TokenCount | E::OutputLimit =>
             "invalid or duplicate provider model; token bounds are 1..100000000 and maxTokens <= contextWindow",
     }))
@@ -321,7 +321,7 @@ fn optional_type(raw: &Value, key: &str, check: fn(&Value) -> bool) -> bool {
     raw.get(key).is_none_or(|v| v.is_null() || check(v))
 }
 // Compare against stored credentials without evaluating native config expressions.
-fn saved_secrets(raw: &Value, auth: &Value) -> Vec<String> {
+fn saved_secrets(root: &Path, id: &str, raw: &Value, auth: &Value) -> Vec<String> {
     let mut secrets = Vec::new();
     for value in [
         &raw["apiKey"],
@@ -356,10 +356,12 @@ fn saved_secrets(raw: &Value, auth: &Value) -> Vec<String> {
         }
     }
     // Keep the same model-field redaction for native references and old literals.
-    for raw in [&raw["apiKey"], &auth["key"]] {
-        if let Some(value) = raw
+    for (slot, field) in [("apiKey", &raw["apiKey"]), ("key", &auth["key"])] {
+        if let Some(value) = field
             .as_str()
-            .filter(|s| s.starts_with('!'))
+            .filter(|reference| {
+                reference.starts_with('!') && vault::belongs(root, id, slot, reference)
+            })
             .and_then(vault::resolve)
         {
             spellings.insert(value.replace('$', "$$"));
@@ -383,11 +385,19 @@ fn projected_list(value: &Value, kind: CapabilityList, secrets: &[&str]) -> Opti
     valid_list(&values, kind, secrets).then_some(values)
 }
 
-fn project_definition(id: &str, raw: &Value, auth: &Value) -> Option<ProviderDefinition> {
+fn project_definition(
+    root: &Path,
+    id: &str,
+    raw: &Value,
+    auth: &Value,
+) -> Option<ProviderDefinition> {
+    project_with_secrets(id, raw, &saved_secrets(root, id, raw, auth))
+}
+
+fn project_with_secrets(id: &str, raw: &Value, stored: &[String]) -> Option<ProviderDefinition> {
     if !optional_type(raw, "name", Value::is_string) {
         return None;
     }
-    let stored = saved_secrets(raw, auth);
     let secrets: Vec<_> = stored.iter().map(String::as_str).collect();
     let mut models = Vec::new();
     for m in raw
@@ -445,7 +455,7 @@ fn catalog(s: &Snapshot) -> ProviderCatalog {
         .filter(|id| id_ok(id))
         .map(|id| {
             let raw = defs.and_then(|m| m.get(id));
-            let definition = raw.and_then(|r| project_definition(id, r, &s.auth[id]));
+            let definition = raw.and_then(|r| project_definition(&s.root, id, r, &s.auth[id]));
             ProviderEntry {
                 id: id.clone(),
                 configured: raw.is_some(),
@@ -477,15 +487,14 @@ fn catalog(s: &Snapshot) -> ProviderCatalog {
 fn merge_definition(
     old: Option<&Value>,
     d: &ProviderDefinition,
-    auth: &Value,
+    old_projection: Option<&ProviderDefinition>,
     extended: bool,
 ) -> Value {
     let mut raw = old
         .filter(|v| v.is_object())
         .cloned()
         .unwrap_or_else(|| json!({}));
-    let old_projection = old.and_then(|v| project_definition(&d.id, v, auth));
-    if old_projection.as_ref().is_none_or(|p| p.name != d.name) {
+    if old_projection.is_none_or(|p| p.name != d.name) {
         if d.name.is_empty() {
             raw.as_object_mut().expect("provider object").remove("name");
         } else {
@@ -506,9 +515,8 @@ fn merge_definition(
                 .cloned()
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({}));
-            let projected_model = old_projection
-                .as_ref()
-                .and_then(|p| p.models.iter().find(|m| m.id == model.id));
+            let projected_model =
+                old_projection.and_then(|p| p.models.iter().find(|m| m.id == model.id));
             let projected_json =
                 projected_model.map(|m| serde_json::to_value(m).expect("model serialization"));
             for (k, v) in serde_json::to_value(model)
@@ -718,7 +726,12 @@ fn set_default(
     model: &str,
     thinking_level: Option<&String>,
 ) -> Result<ProviderReceipt, WorkspaceError> {
-    let saved = project_definition(id, &before.models["providers"][id], &before.auth[id]);
+    let saved = project_definition(
+        &before.root,
+        id,
+        &before.models["providers"][id],
+        &before.auth[id],
+    );
     let configured = saved
         .as_ref()
         .and_then(|def| def.models.iter().find(|m| m.id == model));
@@ -751,6 +764,55 @@ fn set_default(
     })
 }
 
+fn ensure_capacity(entries: &Map<String, Value>, id: &str) -> Result<(), WorkspaceError> {
+    if entries.len() >= MAX_PROVIDERS && !entries.contains_key(id) {
+        return Err(invalid("provider document exceeds 1024 providers"));
+    }
+    Ok(())
+}
+
+// Project and validate against one credential snapshot. Re-reading the vault
+// during the same edit could produce a different projection after it locks.
+fn checked_definition(
+    before: &Snapshot,
+    old: Option<&Value>,
+    definition: &ProviderDefinition,
+    key: Option<&str>,
+    extended: bool,
+) -> Result<Value, WorkspaceError> {
+    let id = &definition.id;
+    let secrets = saved_secrets(
+        &before.root,
+        id,
+        old.unwrap_or(&Value::Null),
+        &before.auth[id],
+    );
+    let projection = old.map(|v| project_with_secrets(id, v, &secrets).ok_or_else(|| conflict(
+        "existing provider definition cannot be safely projected; keep original bytes and edit on the node or explicitly delete before recreating",
+    ))).transpose()?;
+    if definition.models.iter().any(|m| {
+        m.supported_thinking_levels
+            .iter()
+            .flatten()
+            .chain(m.input.iter().flatten())
+            .any(|token| {
+                secrets
+                    .iter()
+                    .map(String::as_str)
+                    .chain(key)
+                    .any(|secret| token.contains(secret))
+            })
+    }) {
+        return Err(invalid("invalid provider model capability"));
+    }
+    Ok(merge_definition(
+        old,
+        definition,
+        projection.as_ref(),
+        extended,
+    ))
+}
+
 fn mutate(
     store: &Store,
     request: &ProviderMutation,
@@ -768,8 +830,7 @@ fn mutate(
     let before = snapshot_at_revision(store, &request.expected_revision)?;
     let mut models = before.models.clone();
     let mut auth = before.auth.clone();
-    let mut replacement = None;
-    let (name, value, id) = match &request.action {
+    let (name, value, change) = match &request.action {
         ProviderAction::SetDefaultModel {
             id,
             model,
@@ -786,73 +847,57 @@ fn mutate(
             let providers = models["providers"]
                 .as_object_mut()
                 .expect("providers object");
+            ensure_capacity(providers, &definition.id)?;
             let old = providers.get(&definition.id);
-            if old.is_some_and(|v| {
-                project_definition(&definition.id, v, &auth[&definition.id]).is_none()
-            }) {
-                return Err(conflict(
-                    "existing provider definition cannot be safely projected; keep original bytes and edit on the node or explicitly delete before recreating",
-                ));
-            }
-            let mut secrets = saved_secrets(old.unwrap_or(&Value::Null), &auth[&definition.id]);
-            if let ProviderAction::UpsertWithKey { key, .. } = &request.action {
-                secrets.push(key.clone());
-            }
-            if definition.models.iter().any(|m| {
-                m.supported_thinking_levels
-                    .iter()
-                    .flatten()
-                    .chain(m.input.iter().flatten())
-                    .any(|token| secrets.iter().any(|secret| token.contains(secret)))
-            }) {
-                return Err(invalid("invalid provider model capability"));
-            }
-            let mut merged = merge_definition(old, definition, &auth[&definition.id], extended);
-            if let ProviderAction::UpsertWithKey { key, .. } = &request.action {
-                if old.is_none() && providers.len() >= MAX_PROVIDERS {
-                    return Err(invalid("provider document exceeds 1024 providers"));
-                }
-                let reference = vault::prepare(&before.root, &definition.id, "apiKey", key)?;
-                merged["apiKey"] = json!(reference);
-                replacement = Some(reference);
-            }
+            let key = match &request.action {
+                ProviderAction::UpsertWithKey { key, .. } => Some(key.as_str()),
+                _ => None,
+            };
+            let mut merged = checked_definition(&before, old, definition, key, extended)?;
+            let change = if let Some(key) = key {
+                let change = vault::Change::config(&definition.id);
+                merged["apiKey"] = json!(change.prepare(store, &before, key)?);
+                Some(change)
+            } else {
+                None
+            };
             providers.insert(definition.id.clone(), merged);
-            ("models.json", &models, &definition.id)
-        }
-        ProviderAction::RemoveConfig { id } => {
-            if let Some(p) = models.get_mut("providers").and_then(Value::as_object_mut) {
-                p.remove(id);
-            }
-            ("models.json", &models, id)
+            ("models.json", &models, change)
         }
         ProviderAction::SetKey { id, key } => {
-            let reference = vault::prepare(&before.root, id, "key", key)?;
+            ensure_capacity(auth.as_object().expect("auth object"), id)?;
+            let change = vault::Change::stored(id);
+            let reference = change.prepare(store, &before, key)?;
             auth[id] = json!({"type":"api_key","key":reference});
-            replacement = Some(reference);
-            ("auth.json", &auth, id)
+            ("auth.json", &auth, Some(change))
         }
         ProviderAction::ClearCredential {
             id,
             location: CredentialLocation::Stored,
         } => {
+            let change = vault::Change::stored(id);
+            change.begin(store, &before)?;
             auth.as_object_mut().expect("auth object").remove(id);
-            ("auth.json", &auth, id)
+            ("auth.json", &auth, Some(change))
         }
-        ProviderAction::ClearCredential {
+        ProviderAction::RemoveConfig { id }
+        | ProviderAction::ClearCredential {
             id,
             location: CredentialLocation::Config,
         } => {
-            if let Some(p) = models
-                .get_mut("providers")
-                .and_then(|v| v.get_mut(id))
-                .and_then(Value::as_object_mut)
-            {
-                p.remove("apiKey");
+            let change = vault::Change::config(id);
+            change.begin(store, &before)?;
+            if let Some(items) = models.get_mut("providers").and_then(Value::as_object_mut) {
+                if matches!(request.action, ProviderAction::RemoveConfig { .. }) {
+                    items.remove(id);
+                } else if let Some(item) = items.get_mut(id).and_then(Value::as_object_mut) {
+                    item.remove("apiKey");
+                }
             }
-            ("models.json", &models, id)
+            ("models.json", &models, Some(change))
         }
     };
-    publish_mutation(store, &before, name, value, id, replacement.as_deref())
+    publish_mutation(store, &before, name, value, change.as_ref())
 }
 
 fn publish_mutation(
@@ -860,37 +905,26 @@ fn publish_mutation(
     before: &Snapshot,
     name: &str,
     value: &Value,
-    id: &str,
-    replacement: Option<&str>,
+    change: Option<&vault::Change<'_>>,
 ) -> Result<ProviderReceipt, WorkspaceError> {
-    let (slot, old) = if name == "auth.json" {
-        ("key", &before.auth[id]["key"])
-    } else {
-        ("apiKey", &before.models["providers"][id]["apiKey"])
-    };
     let written = write_one(store, before, name, value);
-    // A directory sync error may happen *after* rename. Never discard a key
-    // until the on-disk version tells us which reference actually won.
     let after = snapshot(store)?;
     let published = if name == "auth.json" {
         &after.auth
     } else {
         &after.models
     };
-    if published != value {
-        if let Some(raw) = replacement.filter(|raw| !vault::active(&before.root, &after, raw)) {
-            vault::remove(&before.root, id, slot, raw)?;
-        }
-        written?;
-        return Err(conflict("provider changed during verification"));
-    }
-    if let Some(raw) = old
-        .as_str()
-        .filter(|raw| !vault::active(&before.root, &after, raw))
+    // A directory sync error can follow rename. If the config changed but
+    // durability is uncertain, leave both accounts journaled for recovery.
+    if let Some(change) = change
+        && (written.is_ok() || after.revision == before.revision)
     {
-        vault::remove(&before.root, id, slot, raw)?;
+        change.recover(store, &after)?;
     }
     written?;
+    if published != value {
+        return Err(conflict("provider changed during verification"));
+    }
     Ok(ProviderReceipt {
         catalog: catalog(&after),
         requires_restart: true,
@@ -1280,7 +1314,8 @@ fn pi_source(s: &Snapshot, id: &str) -> Option<(ProviderDefinition, String, bool
     if !raw["headers"].is_null() && !raw["headers"].as_object().is_some_and(Map::is_empty) {
         return None;
     }
-    let definition = project_definition(id, raw, auth)?;
+    crate::provider_probe::validate_endpoint(raw["baseUrl"].as_str()?).ok()?;
+    let definition = project_definition(&s.root, id, raw, auth)?;
     if definition.models.is_empty() || auth["type"] == "oauth" {
         return None;
     }

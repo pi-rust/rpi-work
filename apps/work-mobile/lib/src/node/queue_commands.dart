@@ -141,16 +141,11 @@ extension WorkNodeQueueCommands on WorkNode {
     required bool mutation,
     required T Function(Json) decode,
     bool allowMissingData = false,
-  }) async => _request(
-    'POST',
-    _session(id, 'commands'),
+  }) => _sessionCommand(
+    id,
+    command,
+    fields,
     mutation: mutation,
-    body: {
-      'type': command,
-      ...fields,
-      if (command == 'queue_message')
-        ...?await _clientProfiles[id]?.forSubmission(),
-    },
     decode: (value) {
       final reply = _object(value);
       if (reply['type'] != 'response' || reply['command'] != command) {
@@ -235,6 +230,7 @@ extension QueueSubmission on WorkNode {
     if (!canExecute()) throw _realtimeDisconnected;
     if (epoch == null) return enqueueMessage(id, text, deliverAs: delivery);
     _session(id);
+    final grant = _grant;
     final revision = recovery.revision;
     final transport = _transport;
     void check() {
@@ -250,6 +246,7 @@ extension QueueSubmission on WorkNode {
     _writes++;
     try {
       final profile = await _clientProfiles[id]?.forSubmission();
+      check();
       final discovery = await _request(
         'GET',
         ['transports'],
@@ -331,6 +328,7 @@ extension QueueSubmission on WorkNode {
       if (!canExecute()) throw _realtimeDisconnected;
       pending = QueueOperationPending((node, session) async {
         if (!identical(node, this) ||
+            grant != _grant ||
             session != id ||
             recovery.ownerEpoch != epoch) {
           return null;
@@ -338,7 +336,7 @@ extension QueueSubmission on WorkNode {
         return _request(
           'GET',
           ['realtime', 'operations', epoch, operation],
-          decode: (status) => recovery.ownerEpoch == epoch
+          decode: (status) => grant == _grant && recovery.ownerEpoch == epoch
               ? _queueAcceptance(status, delivery)
               : null,
         );

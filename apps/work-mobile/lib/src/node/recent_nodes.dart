@@ -48,8 +48,20 @@ class RecentNode {
 // A catalog can be handed to prefetch after a clear, even by another handle.
 final _catalogGenerations = Expando<Object>();
 
+// Handles that restored the same legacy login before its first online check
+// share the new key, including the interval while secure storage is writing it.
+class _LegacyUpgrade {
+  _HistoryCache? pending;
+  _HistoryCache? published;
+}
+
 class _NodeHistory {
   Object? generation = Object();
+  // A local forget also clears generation, but only a replaced or rejected
+  // login invalidates responses already in flight.
+  bool revoked = false;
+  final handles = <WorkNode>{};
+  final upgrades = <String, _LegacyUpgrade>{};
   final deleted = <String>{};
   Object? catalogRequest;
   Map<String, String?>? projects;
@@ -61,6 +73,34 @@ class _NodeHistory {
     unlisted: projects != null && !projects!.containsKey(id),
   );
   final readingWrites = <String, Future<void>>{};
+
+  void invalidate({WorkNode? renewing, _DevicePairing? device}) {
+    revoked = true;
+    generation = null;
+    for (final handle in handles.toList()) {
+      if (handle._closed ||
+          handle._history != this ||
+          identical(handle, renewing)) {
+        continue;
+      }
+      handle.markAuthorizationLost();
+      handle._restoredCache = null;
+      handle._legacy = null;
+      handle._cookie = null;
+      handle._cookieExpiresAt = null;
+      if (renewing != null ||
+          device != null && handle._device?.id == device.id) {
+        handle._device = null;
+        handle._bridge = null;
+        handle._relay?.close();
+        handle._relay = null;
+        handle._bindingSaved = false;
+      }
+      handle.recovery.revokeAuthorization();
+    }
+    handles.clear();
+    upgrades.clear();
+  }
 
   Json filtered(Json data) => deleted.isEmpty || data['sessions'] is! List
       ? data
@@ -98,17 +138,20 @@ class RecentNodes {
   final _histories = <String, _NodeHistory>{};
 
   void _attach(WorkNode node) {
+    node._history?.handles.remove(node);
     node._recent = this;
     node._history = _histories.putIfAbsent(
       node.recentNode.key,
       _NodeHistory.new,
     );
+    node._history!.handles.add(node);
   }
 
   void _replaceGrant(WorkNode node) {
     final entry = node.recentNode;
-    _histories.remove(entry.key)?.generation = null;
-    node._cache = null;
+    _histories.remove(entry.key)?.invalidate(renewing: node);
+    node._restoredCache = null;
+    node._legacy = null;
     node._restoreCredential = null;
     _attach(node);
     node._history!.preparing = _save(() async {
@@ -257,31 +300,43 @@ class RecentNodes {
     return (device, _decode(() => EasyTierProfile.parse(data['easyTier'])));
   }
 
+  // A relay binding can outlive a login. If secure storage was locked at
+  // rejection, the missing grant directory still rules out its cookie/key.
+  Future<Json?> _readGrant(RecentNode entry) async {
+    final value = await _credentials.read(key: 'work-node-${entry.key}');
+    if (value == null) return null;
+    final data = _object(jsonDecode(value));
+    if (data['pin'] != null && data['pin'] != entry._pin) return null;
+    if (data.containsKey('token')) {
+      if (!_secretPattern.hasMatch(_string(data['token']))) return null;
+      if (!data.containsKey('cacheKey')) return data;
+      final cache = _HistoryCache.fromRecord(this, entry, data);
+      if (cache == null) return null;
+      if (await (await cache.folder).exists()) return data;
+    }
+    if (!entry._usesPairing ||
+        data['pin'] != entry._pin ||
+        data['device'] != null ||
+        data['easyTier'] == null) {
+      return null;
+    }
+    return {'pin': data['pin'], 'easyTier': data['easyTier']};
+  }
+
   Future<(_DevicePairing?, EasyTierProfile?)> _savedPairing(
     RecentNode entry,
   ) async {
-    final value = await _credentials.read(key: 'work-node-${entry.key}');
-    if (value == null) return (null, null);
     try {
-      final data = _object(jsonDecode(value));
-      if (!_secretPattern.hasMatch(_string(data['token']))) return (null, null);
-      final cache = _HistoryCache.fromRecord(this, entry, data);
-      if (data.containsKey('cacheKey') &&
-          (cache == null || !await (await cache.folder).exists())) {
-        return (null, null);
-      }
-      return _pairing(data, entry);
+      final data = await _readGrant(entry);
+      return data == null ? (null, null) : _pairing(data, entry);
     } on FormatException {
       return (null, null);
     }
   }
 
-  // A late renewal or revocation cannot overwrite a newer pairing or undo forget.
-  Future<void> _updateDevice(
-    WorkNode node,
-    _DevicePairing device, {
-    bool revoked = false,
-  }) {
+  // Invalidate all handles synchronously. Removing just this grant's directory
+  // also blocks restoration when the keychain is locked during revocation.
+  Future<void> _revokeGrant(WorkNode node, {_DevicePairing? device}) {
     final history = node._history!;
     final entry = node.recentNode;
     if (history.generation == null || _histories[entry.key] != history) {
@@ -289,19 +344,56 @@ class RecentNodes {
     }
     final key = 'work-node-${entry.key}';
     final cache = node._cache;
-    Future<void>? cleanup;
-    if (revoked) {
-      history.generation = null;
-      _histories.remove(entry.key);
-      node._cache = null;
-      cleanup = _save(() async {
-        if (cache != null) {
-          final folder = await cache.folder;
-          if (await folder.exists()) await folder.delete(recursive: true);
+    final upgrading = node._legacy?.pending;
+    final token = node._cookie?.value;
+    _histories.remove(entry.key);
+    history.invalidate(device: device);
+    final cleanup = _save(() async {
+      final grant = cache ?? upgrading;
+      if (grant != null) {
+        final folder = await grant.folder;
+        if (await folder.exists()) await folder.delete(recursive: true);
+      }
+      await _HistoryCache.purge(this, entry, legacyOnly: true);
+    });
+    final pending = _updates.then((_) async {
+      final value = await _credentials.read(key: key);
+      if (value == null) return;
+      final data = _object(jsonDecode(value));
+      final savedId = _HistoryCache.fromRecord(this, entry, data)?.id;
+      if (data['pin'] != entry._pin ||
+          (savedId != cache?.id &&
+              (upgrading == null || savedId != upgrading.id))) {
+        return;
+      }
+      if (device != null) {
+        if (_object(data['device'])['deviceId'] != device.id) return;
+      } else {
+        if (data['device'] != null || data['token'] != token) return;
+        // A login-only QR may have an independent relay binding.
+        if (data['easyTier'] != null) {
+          await _credentials.write(
+            key: key,
+            value: jsonEncode({
+              'pin': data['pin'],
+              'easyTier': data['easyTier'],
+            }),
+          );
+          return;
         }
-        await _HistoryCache.purge(this, entry, legacyOnly: true);
-      });
-    }
+      }
+      await _credentials.delete(key: key);
+    });
+    _updates = pending.catchError((Object _) {});
+    return Future.wait<void>([_updates, cleanup.catchError((Object _) {})])
+        .then((_) {});
+  }
+
+  Future<void> _updateDevice(WorkNode node, _DevicePairing device) {
+    final history = node._history!;
+    final entry = node.recentNode;
+    final key = 'work-node-${entry.key}';
+    final cache = node._cache;
     final pending = _updates.then((_) async {
       final value = await _credentials.read(key: key);
       if (value == null) return;
@@ -311,9 +403,7 @@ class RecentNodes {
           _HistoryCache.fromRecord(this, entry, data)?.id != cache?.id) {
         return;
       }
-      if (revoked) {
-        await _credentials.delete(key: key);
-      } else if (history.generation != null &&
+      if (history.generation != null &&
           !node._closed &&
           identical(node._device, device)) {
         await _credentials.write(
@@ -331,10 +421,62 @@ class RecentNodes {
     _updates = pending.catchError((Object _) {
       if (identical(node._device, device)) node._bindingSaved = false;
     });
-    return Future.wait<void>([
-      _updates,
-      if (cleanup != null) cleanup.catchError((Object _) {}),
-    ]).then((_) {});
+    return _updates;
+  }
+
+  // Only upgrade a restored credential after online verification. This runs
+  // on the credential queue, never inside a cache write awaiting restoration.
+  Future<void> _upgradeHistory(WorkNode node, int transport) {
+    final history = node._history!;
+    final generation = history.generation;
+    final entry = node.recentNode;
+    final token = node._cookie?.value;
+    final upgrade = node._legacy;
+    if (generation == null ||
+        token == null ||
+        upgrade == null ||
+        history.preparing != null) {
+      return Future.value();
+    }
+    bool current() =>
+        node._transport == transport &&
+        node._confirmed &&
+        node._cookie?.value == token &&
+        history.generation == generation &&
+        node._cache == null;
+    final key = 'work-node-${entry.key}';
+    final pending = _updates.then((_) async {
+      if (!current()) return;
+      final value = await _credentials.read(key: key);
+      if (value == null || !current()) return;
+      final data = _object(jsonDecode(value));
+      if (data.containsKey('cacheKey') ||
+          data['pin'] != entry._pin ||
+          data['token'] != token ||
+          _pairing(data, entry).$1?.id != node._device?.id) {
+        return;
+      }
+      data['cacheKey'] = await _HistoryCache.newKey();
+      final cache = _HistoryCache.fromRecord(this, entry, data)!;
+      final folder = await cache.folder;
+      if (!current()) return;
+      await folder.create(recursive: true);
+      final latest = await _credentials.read(key: key);
+      if (latest != value || !current()) return;
+      upgrade.pending = cache;
+      try {
+        await _credentials.write(key: key, value: jsonEncode(data));
+        if (history.generation != null &&
+            await cache.current() &&
+            !history.revoked) {
+          upgrade.published = cache;
+        }
+      } finally {
+        upgrade.pending = null;
+      }
+    });
+    _updates = pending.catchError((Object _) {});
+    return _updates;
   }
 
   Future<List<RecentNode>> _load({bool strict = false}) async {
@@ -406,7 +548,7 @@ class RecentNodes {
         if (cache == null) await (await saved.folder).create(recursive: true);
         if (!await saved.current() || history.generation == null) return;
         history.preparing = null;
-        node._cache = saved;
+        node._restoredCache = saved;
       }
       await _writeConnections({
         'nodes': entries.take(_maxRecent).map((item) => item.toJson()).toList(),
@@ -491,20 +633,15 @@ class RecentNodes {
     try {
       await _updates;
       if (history.preparing != null) return;
-      final value = await _credentials.read(
-        key: 'work-node-${node.recentNode.key}',
-      );
-      if (value == null ||
+      final data = await _readGrant(node.recentNode);
+      if (data == null ||
           generation == null ||
           generation != history.generation ||
           node._closed ||
           node._cookie != null) {
         return;
       }
-      final data = _object(jsonDecode(value));
-      if (data['pin'] != null && data['pin'] != node._certificatePin) return;
-      final token = _string(data['token']);
-      if (!_secretPattern.hasMatch(token)) return;
+      final token = data['token'] as String?;
       final expiresAt = data['expiresAt'];
       final (device, profile) = _pairing(data, node.recentNode);
       final cache = _HistoryCache.fromRecord(this, node.recentNode, data);
@@ -523,12 +660,33 @@ class RecentNodes {
           node._cookie != null) {
         return;
       }
-      node._cache = cache;
+      node._restoredCache = cache;
       if (device != null || profile != null) {
         node._device = device;
         node._bridge = device?.bridge;
         node._setRelay(profile);
         node._bindingSaved = true;
+      }
+      if (token == null) return;
+      if (cache == null) {
+        // Renewal rotates cookies on paired devices. Unpaired logins are
+        // distinguished by their cookie, even at the same pinned origin.
+        final identity = sha256
+            .convert(
+              utf8.encode(
+                jsonEncode([
+                  node._certificatePin,
+                  node.usesPairing,
+                  device?.id,
+                  if (device == null) token,
+                ]),
+              ),
+            )
+            .toString();
+        node._legacy = history.upgrades.putIfAbsent(
+          identity,
+          _LegacyUpgrade.new,
+        );
       }
       node._cookie = Cookie(node._cookieName, token);
       node._cookieExpiresAt = expiresAt is int
@@ -724,31 +882,37 @@ extension WorkNodeHistoryCache on WorkNode {
     if (store == null || generation == null || _closed) return;
     final ready = _readyCache(generation);
     final writes = _history!.readingWrites;
-    final pending = store._save(() async {
-      if (generation != _generation || _history!.deleted.contains(id)) return;
-      final cache = await ready;
-      if (cache == null || generation != _generation) return;
-      final path = '${_history!.snapshot(id)}.reading';
-      if (position == null) {
-        try {
-          await File('${(await cache.folder).path}/$path').delete();
-        } on FileSystemException {
-          // Like snapshots, reading positions are optional local state.
+    // Credential restoration can wait for forget(), which itself queues a
+    // cache purge. Resolve it before taking a slot on the cache write queue.
+    final pending = ready.then(
+      (cache) => store._save(() async {
+        if (cache == null ||
+            generation != _generation ||
+            _history!.deleted.contains(id)) {
+          return;
         }
-      } else {
-        await cache.write(
-          path,
-          {
-            'role': position.role,
-            'entryId': position.id,
-            'top': position.top,
-            'limit': position.limit,
-          },
-          _history!,
-          generation,
-        );
-      }
-    });
+        final path = '${_history!.snapshot(id)}.reading';
+        if (position == null) {
+          try {
+            await File('${(await cache.folder).path}/$path').delete();
+          } on FileSystemException {
+            // Like snapshots, reading positions are optional local state.
+          }
+        } else {
+          await cache.write(
+            path,
+            {
+              'role': position.role,
+              'entryId': position.id,
+              'top': position.top,
+              'limit': position.limit,
+            },
+            _history!,
+            generation,
+          );
+        }
+      }),
+    );
     writes[id] = pending;
     try {
       await pending;
@@ -762,9 +926,10 @@ extension WorkNodeHistoryCache on WorkNode {
     final generation = _generation;
     if (store == null || generation == null) return;
     final history = _history!..deleted.add(id);
+    final cache = await _readyCache(generation);
+    if (cache == null) return;
     await store._save(() async {
-      final cache = await _readyCache(generation);
-      if (cache == null) return;
+      if (generation != _generation) return;
       final path = '${(await cache.folder).path}/${history.snapshot(id)}';
       for (final file in [File(path), File('$path.reading')]) {
         if (await file.exists()) await file.delete();

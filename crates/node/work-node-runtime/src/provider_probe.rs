@@ -16,7 +16,8 @@ pub(crate) use validation::{id_ok, text_ok, valid_list, validate_fields};
 pub use work_node_api::api::{ProviderProbeAction as Request, ProviderProbeOutput as Output};
 
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
-const INVALID_ENDPOINT: &str = "请输入不含凭据、查询或片段的 HTTP(S) 服务地址。";
+pub(crate) const INVALID_ENDPOINT: &str =
+    "远程模型服务需要 HTTPS，HTTP 仅限本机回环地址。地址不能包含凭据、查询或片段。";
 const INVALID_KEY: &str = "请输入有效的 API 密钥。";
 const INVALID_MODEL: &str = "请输入有效的模型 ID。";
 const INVALID_RESPONSE: &str = "供应商返回了无效的协议响应。";
@@ -155,6 +156,14 @@ fn check_response(response: &Response, request: &Request, sent_key: bool) -> Res
     Ok(())
 }
 
+/// Validate an address before probing, storing a new definition or using a saved key.
+/// HTTP is limited to loopback providers. Existing entries remain editable.
+pub fn validate_endpoint(base_url: &str) -> Result<(), DefinitionError> {
+    parse_base_url(base_url)
+        .map(|_| ())
+        .map_err(|_| DefinitionError::Endpoint)
+}
+
 fn parse_base_url(base_url: &str) -> Result<Url, &'static str> {
     let (scheme, rest) = base_url.split_once("://").ok_or(INVALID_ENDPOINT)?;
     let authority = rest.split('/').next().unwrap_or_default();
@@ -169,7 +178,14 @@ fn parse_base_url(base_url: &str) -> Result<Url, &'static str> {
     {
         return Err(INVALID_ENDPOINT);
     }
-    Url::parse(base_url).map_err(|_| INVALID_ENDPOINT)
+    let url = Url::parse(base_url).map_err(|_| INVALID_ENDPOINT)?;
+    // Check the parsed destination, never a string prefix or a DNS lookup.
+    if url.scheme() != "https"
+        && !matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"))
+    {
+        return Err(INVALID_ENDPOINT);
+    }
+    Ok(url)
 }
 
 pub(crate) fn endpoint(
@@ -570,6 +586,52 @@ mod tests {
             format!("authorization: Bearer {KEY}")
         };
         assert_eq!(carrying_key, [expected.as_str()]);
+    }
+
+    #[test]
+    fn remote_provider_requests_require_https_before_credentials_are_attached() {
+        let api = ProviderApi::OpenaiCompletions;
+        for base in [
+            "http://node.invalid",
+            "http://192.0.2.5:8080/v1",
+            "http://[fd00::2]",
+            "http://localhost.invalid",
+            "http://0.0.0.0",
+            "http://[::ffff:192.0.2.5]",
+        ] {
+            for suffix in ["models", "chat/completions", "responses", "messages"] {
+                assert_eq!(endpoint(api, base, suffix), Err(INVALID_ENDPOINT));
+            }
+        }
+        for base in [
+            "http://127.0.0.1:8080/v1",
+            "http://[::1]",
+            "http://localhost",
+            "https://node.invalid/v1",
+        ] {
+            assert!(endpoint(api, base, "models").is_ok());
+        }
+    }
+
+    #[test]
+    fn remote_model_probe_rejects_plaintext_before_sending() {
+        with_runtime(async {
+            for request in [
+                Request::Models,
+                Request::ModelsWithCapabilities,
+                Request::Test("fixture".into()),
+            ] {
+                let error = run(
+                    ProviderApi::OpenaiCompletions,
+                    "http://node.invalid/v1".into(),
+                    KEY.into(),
+                    request,
+                )
+                .await
+                .err();
+                assert_eq!(error.as_deref(), Some(INVALID_ENDPOINT));
+            }
+        });
     }
 
     #[test]

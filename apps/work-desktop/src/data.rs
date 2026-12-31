@@ -1914,10 +1914,14 @@ impl Node {
         &self,
         request: crate::shell::session_management::Request,
         verify_only: bool,
+        scope: std::sync::Weak<()>,
     ) -> JoinHandle<crate::shell::session_management::Outcome> {
         let client = self.client.clone();
-        self.runtime
-            .spawn(async move { request.run(&client, verify_only).await })
+        self.runtime.spawn(async move {
+            request
+                .run(&client, verify_only, || scope.upgrade().is_some())
+                .await
+        })
     }
 
     pub fn observe_config(

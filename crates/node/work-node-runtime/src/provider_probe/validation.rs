@@ -2,7 +2,7 @@
 //! This path performs no I/O and never includes user input in an error.
 use std::collections::BTreeSet;
 
-use super::{CapabilityList, ProviderDefinition, ProviderModel, parse_base_url};
+use super::{CapabilityList, ProviderDefinition, ProviderModel, validate_endpoint};
 
 const MAX_PROVIDER_ID_BYTES: usize = 96;
 const MAX_PROVIDER_NAME_BYTES: usize = 160;
@@ -42,8 +42,7 @@ pub(crate) fn valid_list(values: &[String], kind: CapabilityList, secrets: &[&st
 
 pub fn validate_definition(d: &ProviderDefinition) -> Result<(), DefinitionError> {
     validate_fields(d)?;
-    parse_base_url(&d.base_url).map_err(|_| DefinitionError::Endpoint)?;
-    Ok(())
+    validate_endpoint(&d.base_url)
 }
 
 pub(crate) fn validate_fields(d: &ProviderDefinition) -> Result<(), DefinitionError> {

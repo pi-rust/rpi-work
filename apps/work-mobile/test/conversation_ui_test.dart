@@ -5973,6 +5973,180 @@ void main() {
     );
   }
 
+  for (final rejected in [false, true]) {
+    testWidgets('authorization ignores a late snapshot (rejected: $rejected)', (
+      t,
+    ) async {
+      final auth = ValueNotifier<int>(0);
+      addTearDown(auth.dispose);
+      final node = _Node()..frame = _snapshot(messages: [_saved]);
+      await _open(t, node, authorization: auth, draft: 'local draft');
+      await t.pumpAndSettle();
+      expect(find.text('已保存的消息'), findsOneWidget);
+      final stale = node.snapshotRequest = Completer<SessionSnapshot>();
+      auth.value++;
+      await t.pump();
+      expect(find.text('已保存的消息'), findsNothing);
+      expect(node.snapshotLimits, hasLength(2));
+      node.snapshotRequest = null;
+      node.frame = _snapshot(
+        messages: [
+          {'role': 'assistant', 'content': 'Current reply'},
+        ],
+      );
+      auth.value++;
+      await t.pumpAndSettle();
+      expect(find.text('Current reply'), findsOneWidget);
+      if (rejected) {
+        stale.completeError(const NodeException('Expired', status: 401));
+      } else {
+        stale.complete(_snapshot(messages: [_saved]));
+      }
+      await t.pumpAndSettle();
+      expect(find.text('已保存的消息'), findsNothing);
+      expect(find.text('Current reply'), findsOneWidget);
+      expect(find.text('local draft'), findsOneWidget);
+      expect(node.prompts, isEmpty);
+    });
+  }
+
+  testWidgets('reauthorization cancels an unfinished queue preflight', (
+    t,
+  ) async {
+    final auth = ValueNotifier<int>(0);
+    addTearDown(auth.dispose);
+    final node = _Node()
+      ..commands = {'prompt', 'queue_message', 'get_queue', 'abort'}
+      ..frame = _snapshot(status: 'running');
+    final submission = await _open(
+      t,
+      node,
+      authorization: auth,
+      draft: 'keep me',
+    );
+    final read = node.pendingQueueRead = Completer<List<QueuedMessage>>();
+    await t.tap(_icon('加入消息队列'));
+    await t.pump();
+    expect(submission.sending, isTrue);
+    node.pendingQueueRead = null;
+    auth.value++;
+    await t.pump();
+    await t.pump();
+    read.complete([]);
+    await t.pumpAndSettle();
+    expect(node.queuedTexts, isEmpty);
+    expect(submission.draft, 'keep me');
+    expect(submission.sending, isFalse);
+  });
+
+  for (final echo in [false, true]) {
+    testWidgets(
+      'reauthorization keeps the old prompt draft (new echo: $echo)',
+      (t) async {
+        final auth = ValueNotifier<int>(0);
+        addTearDown(auth.dispose);
+        final node = _Node()..promptRequest = Completer<void>();
+        final writer = _TestWriter();
+        const text = 'same text';
+        final submission = await _open(
+          t,
+          node,
+          authorization: auth,
+          draft: text,
+          writer: writer,
+        );
+        await t.tap(_send);
+        await t.pump();
+        expect(node.prompts, [text]);
+        if (echo) {
+          node.promptRequest!.completeError(_unknown);
+          await t.pump();
+          node.frame = _snapshot(
+            seq: 8,
+            messages: [
+              {'role': 'user', 'entryId': 'other', 'content': text},
+            ],
+          );
+        }
+        auth.value++;
+        await t.pump();
+        await t.pump();
+        if (!echo) node.promptRequest!.complete();
+        await t.pumpAndSettle();
+        expect(submission.draft, text);
+        expect(_editor(t).controller.text, text);
+        expect(writer.latest.unconfirmed, isTrue);
+        expect(node.prompts, [text]);
+      },
+    );
+  }
+
+  testWidgets(
+    'reauthorization never polls a previous queue receipt under a new login',
+    (t) async {
+      final auth = ValueNotifier<int>(0);
+      addTearDown(auth.dispose);
+      var checks = 0;
+      final node = _Node()
+        ..commands = {'prompt', 'queue_message', 'get_queue', 'abort'}
+        ..frame = _snapshot(status: 'running')
+        ..queueFailure = QueueOperationPending((_, _) async {
+          checks++;
+          return true;
+        });
+      final writer = _TestWriter();
+      final submission = await _open(
+        t,
+        node,
+        authorization: auth,
+        draft: 'preserve',
+        writer: writer,
+      );
+      await t.tap(_icon('加入消息队列'));
+      await t.pump();
+      expect(submission.queueOutcomeUnknown, isTrue);
+      auth.value++;
+      await t.pumpAndSettle();
+      await t.pump(const Duration(seconds: 2));
+      await t.pumpAndSettle();
+      expect(checks, 0);
+      expect(submission.draft, 'preserve');
+      expect(submission.queueOutcomeUnknown, isFalse);
+      expect(writer.latest.unconfirmed, isTrue);
+      expect(node.queuedTexts, ['preserve']);
+    },
+  );
+
+  testWidgets('authorization pauses automatic delivery of local attachments', (
+    t,
+  ) async {
+    final auth = ValueNotifier<int>(0);
+    addTearDown(auth.dispose);
+    final writer = _TestWriter();
+    final node = _Node()
+      ..commands = {'prompt', 'queue_message', 'get_queue', 'abort'}
+      ..frame = _snapshot(status: 'running')
+      ..imagePrompts = true;
+    await _open(t, node, writer: writer, draft: '检查截图', authorization: auth);
+    _clipboard(
+      t,
+      () => [
+        {'name': 'clip.png', 'bytes': base64Decode(_pixel)},
+      ],
+    );
+    await _pasteImage(t, shortcut: true);
+    await t.tap(_icon('保存在本机，空闲后发送'));
+    await t.pumpAndSettle();
+    expect(writer.latest.followUps, hasLength(1));
+    node.frame = _snapshot(seq: 8);
+    auth.value++;
+    await t.pumpAndSettle();
+    expect(node.imageRequests, isEmpty);
+    expect(node.prompts, isEmpty);
+    expect(find.textContaining('本机已暂停'), findsOneWidget);
+    expect(writer.latest.followUps.single.files.single.name, 'clip.png');
+  });
+
   testWidgets(
     'Recovered follow-up remains paused and restores the complete file',
     (t) async {
@@ -6691,6 +6865,7 @@ Future<SessionSubmission> _open(
   Widget? drawer,
   String? projectRoot,
   ValueNotifier<bool>? aggregateTools,
+  ValueNotifier<int>? authorization,
   ValueNotifier<WorkPreferences>? preferences,
   DraftWriter? writer,
   SessionSubmission? existing,
@@ -6727,16 +6902,17 @@ Future<SessionSubmission> _open(
                 child: child!,
               ),
             ),
-      home: ValueListenableBuilder(
-        valueListenable: aggregateTools ?? const AlwaysStoppedAnimation(true),
-        builder: (context, aggregate, _) => ConversationScreen(
+      home: ListenableBuilder(
+        listenable: Listenable.merge([aggregateTools, authorization]),
+        builder: (context, _) => ConversationScreen(
+          authorizationRevision: authorization?.value ?? 0,
           node: node,
           session: node.summary,
           submission: submission,
           projectRoot: projectRoot,
           close: () {},
           drawer: drawer,
-          aggregateTools: aggregate,
+          aggregateTools: aggregateTools?.value ?? true,
           authorizationLost: () => fail('Unexpected authorization loss'),
         ),
       ),

@@ -49,7 +49,12 @@ impl LocalWorkspace {
                     ));
                 }
                 let raw = &current.models["providers"][&id];
-                let definition = project_definition(&id, raw, &current.auth[&id])
+                if let Some(address) = raw["baseUrl"].as_str()
+                    && crate::provider_probe::validate_endpoint(address).is_err()
+                {
+                    return Ok(Err(crate::provider_probe::INVALID_ENDPOINT));
+                }
+                let definition = project_definition(&current.root, &id, raw, &current.auth[&id])
                     .ok_or_else(|| invalid("provider has no saved, supported definition"))?;
                 Ok(target(&current, raw, definition))
             })
@@ -131,12 +136,13 @@ fn target(
             return Err(UNRESOLVED_KEY);
         }
     }
+    let stored_secrets = super::saved_secrets(&current.root, &definition.id, raw, auth);
     Ok(Target {
         definition,
         key: key.unwrap_or_default(),
         bearer: raw["authHeader"].as_bool().unwrap_or(false),
         headers,
-        stored_secrets: super::saved_secrets(raw, auth),
+        stored_secrets,
     })
 }
 

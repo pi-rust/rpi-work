@@ -79,6 +79,9 @@ class WorkNode {
   final _sockets = <WebSocket, P2pHeartbeat?>{};
   NodeDialGroup _dials = NodeDialGroup();
   int _transport = 0;
+  // A route or device cookie can change within a login. An interactive
+  // sign-in always starts a new grant, even on the same node and session.
+  Object _grant = Object();
   bool _preferForward = false;
   WorkNode? _directProbe;
   int _writes = 0;
@@ -225,7 +228,9 @@ class WorkNode {
 
   RecentNodes? _recent;
   _NodeHistory? _history;
-  _HistoryCache? _cache;
+  _LegacyUpgrade? _legacy;
+  _HistoryCache? _restoredCache;
+  _HistoryCache? get _cache => _restoredCache ?? _legacy?.published;
   Object? get _generation => _history?.generation;
   Future<void>? _restoreCredential;
   Future<void>? _reconnecting;
@@ -241,6 +246,22 @@ class WorkNode {
   void markAuthorizationLost() {
     needsAuthorization = true;
     _confirmed = false;
+  }
+
+  // Only a response from the node can end a login grant. A locally expired
+  // cookie, a paused share and an unverified connection keep offline history.
+  Future<void> _rejectLogin() async {
+    if (_device != null) return;
+    markAuthorizationLost();
+    final cleanup = _recent?._revokeGrant(this);
+    _cookie = null;
+    _cookieExpiresAt = null;
+    if (cleanup == null) _resetTransport();
+    final transport = _transport;
+    await cleanup;
+    if (_transport != transport) {
+      throw const TransportFailure('The network changed.', LinkFailure.network);
+    }
   }
 
   RecentNode get recentNode => RecentNode._(
@@ -276,6 +297,9 @@ class WorkNode {
         usesPairing != authorized.usesPairing) {
       throw const NodeException('The address belongs to a different node.');
     }
+    _grant = Object();
+    _clearClientProfiles();
+    recovery.ownerEpoch = null;
     // A sign-in only QR renews the login, not the device credential.
     final preserve =
         usesPairing &&
@@ -318,7 +342,11 @@ class WorkNode {
   Future<void> checkConnection() => _ensureConnection(refresh: true);
 
   Future<void> _ensureConnection({bool refresh = false}) async {
+    final history = _history;
     await _restoreCredential;
+    if (history != _history) {
+      throw const TransportFailure('The network changed.', LinkFailure.network);
+    }
     if (keepsHistory && _generation == null) throw _httpError(401);
     if (_device == null) {
       _sessionCookie();
@@ -327,7 +355,7 @@ class WorkNode {
       _confirmed = false;
     }
     if (_confirmed && !refresh && _reconnecting == null) return;
-    final pending = _reconnecting ??= _verifyConnection();
+    final pending = _reconnecting ??= _verifyConnection(_transport);
     try {
       await pending;
     } finally {
@@ -335,8 +363,16 @@ class WorkNode {
     }
   }
 
-  Future<void> _verifyConnection() async {
-    final transport = _transport;
+  Future<void> _verifyConnection(int transport) async {
+    await _verifyLogin(transport);
+    _requireTransport(transport);
+    if (_cache == null && keepsHistory) {
+      await _recent!._upgradeHistory(this, transport);
+      _requireTransport(transport);
+    }
+  }
+
+  Future<void> _verifyLogin(int transport) async {
     final revision = recovery.revision;
     void report(NodeVerificationStep step) {
       _requireTransport(transport, revision: revision);
@@ -976,6 +1012,15 @@ class WorkNode {
   final _appToolSubscriptions = <String, Object>{};
   final _pausedAppTools = <String>{};
 
+  void _clearClientProfiles() {
+    for (final profile in _clientProfiles.values) {
+      profile.close();
+    }
+    _clientProfiles.clear();
+    _appToolSubscriptions.clear();
+    _pausedAppTools.clear();
+  }
+
   Future<SessionAccess> access(String id) => _request(
     'GET',
     _session(id, 'access'),
@@ -1392,33 +1437,55 @@ class WorkNode {
 
   Future<void> abort(String id) => _command(id, 'abort', const {});
 
-  Future<void> _command(String id, String command, Json data) async => _request(
-    'POST',
-    _session(id, 'commands'),
-    mutation: true,
-    body: {
-      'type': command,
-      ...data,
-      if (command == 'prompt') ...?await _clientProfiles[id]?.forSubmission(),
-    },
-    decode: (value) {
-      final reply = _object(value);
-      if (reply['type'] != 'response' || reply['command'] != command) {
-        throw const FormatException();
-      }
-      final success = _boolean(reply['success']);
-      final data = reply['data'];
-      final accepted = data is Json ? data['accepted'] : null;
-      if (!success || accepted == false) {
-        throw const NodeException('节点拒绝了会话操作。');
-      }
-      // RPI acknowledges immediately. An ACP prompt replies at the end of the turn.
-      final acpCompleted = data is Json && data['stopReason'] is String;
-      if (command == 'prompt' && accepted != true && !acpCompleted) {
-        throw const FormatException();
-      }
-    },
-  );
+  Future<T> _sessionCommand<T>(
+    String id,
+    String command,
+    Json fields, {
+    required bool mutation,
+    required T Function(Object?) decode,
+  }) async {
+    final grant = _grant;
+    final profile = command == 'prompt' || command == 'queue_message'
+        ? _clientProfiles[id]
+        : null;
+    final credentials = await profile?.forSubmission();
+    if (grant != _grant ||
+        (profile != null && _clientProfiles[id] != profile)) {
+      throw const NodeException('Request cancelled.');
+    }
+    return _request(
+      'POST',
+      _session(id, 'commands'),
+      mutation: mutation,
+      body: {'type': command, ...fields, ...?credentials},
+      decode: decode,
+    );
+  }
+
+  Future<void> _command(String id, String command, Json data) =>
+      _sessionCommand(
+        id,
+        command,
+        data,
+        mutation: true,
+        decode: (value) {
+          final reply = _object(value);
+          if (reply['type'] != 'response' || reply['command'] != command) {
+            throw const FormatException();
+          }
+          final success = _boolean(reply['success']);
+          final data = reply['data'];
+          final accepted = data is Json ? data['accepted'] : null;
+          if (!success || accepted == false) {
+            throw const NodeException('节点拒绝了会话操作。');
+          }
+          // RPI acknowledges immediately. An ACP prompt replies at the end of the turn.
+          final acpCompleted = data is Json && data['stopReason'] is String;
+          if (command == 'prompt' && accepted != true && !acpCompleted) {
+            throw const FormatException();
+          }
+        },
+      );
 
   Future<void> respondToDialog(
     String id,
@@ -1462,10 +1529,8 @@ class WorkNode {
   void close() {
     if (_closed) return;
     _closed = true;
-    for (final profile in _clientProfiles.values) {
-      profile.close();
-    }
-    _clientProfiles.clear();
+    _history?.handles.remove(this);
+    _clearClientProfiles();
     _transport++;
     recovery._close();
     _directProbe?.close();
@@ -1501,6 +1566,7 @@ class WorkNode {
   Future<Uint8List> synthesizeReply(String text, String voice) async {
     const limit = 2 * 1024 * 1024;
     if (keepsHistory || _device != null) await _ensureConnection();
+    final transport = _transport;
     final cookie = _sessionCookie();
     HttpClientRequest? pending;
     try {
@@ -1514,6 +1580,7 @@ class WorkNode {
       request.headers.set(HttpHeaders.cookieHeader, cookie);
       request.add(utf8.encode(jsonEncode({'text': text, 'voice': voice})));
       final response = await request.close().timeout(_timeout);
+      _requireTransport(transport);
       final status = response.statusCode;
       if (status != HttpStatus.ok) {
         unawaited(response.drain<void>().catchError((Object _) {}));
@@ -1523,6 +1590,7 @@ class WorkNode {
             'Sign-in renewed. Submit the request again.',
           );
         }
+        if (status == 401) await _rejectLogin();
         throw _httpError(status);
       }
       if (response.headers.contentType?.mimeType != 'audio/mpeg' ||
@@ -1538,6 +1606,7 @@ class WorkNode {
         bytes.add(chunk);
       }
       if (bytes.isEmpty) throw const NodeException('节点返回的朗读音频为空。');
+      _requireTransport(transport);
       return bytes.takeBytes();
     } on TimeoutException {
       pending?.abort();
@@ -1549,6 +1618,7 @@ class WorkNode {
 
   void _requireTransport(int transport, {bool unknown = false, int? revision}) {
     if (_closed ||
+        _history?.revoked == true ||
         !recovery.available ||
         transport != _transport ||
         (revision != null && revision != recovery.revision)) {
@@ -1627,12 +1697,13 @@ class WorkNode {
     required T Function(Object?) decode,
   }) async {
     final revision = recovery.revision;
+    final grant = _grant;
     if ((keepsHistory || _device != null) &&
         authenticated &&
         verifyConnection) {
       await _ensureConnection();
     }
-    if (revision != recovery.revision) {
+    if (grant != _grant || revision != recovery.revision) {
       throw const TransportFailure('The network changed.', LinkFailure.network);
     }
     final transport = _transport;
@@ -1670,10 +1741,10 @@ class WorkNode {
         request.headers.set('x-work-device-model', deviceModel);
       }
       final binding = enrolling ?? _relay?.profile;
+      final checkingLogin =
+          method == 'GET' && path.length == 1 && path.single == 'auth';
       if (authenticated &&
-          method == 'GET' &&
-          path.length == 1 &&
-          path.single == 'auth' &&
+          checkingLogin &&
           binding != null &&
           usesPairing &&
           usesAppTls) {
@@ -1722,7 +1793,9 @@ class WorkNode {
         }
         // Device renewal handles its own denial. A paused challenge (403)
         // does not end the grant or require signing in again.
-        if (authenticated &&
+        if (status == 401 && authenticated && _device == null) {
+          await _rejectLogin();
+        } else if (authenticated &&
             keepsHistory &&
             (_device == null || verifyConnection) &&
             (status == 401 ||
@@ -1737,10 +1810,13 @@ class WorkNode {
             : await utf8.decoder.bind(response).join().timeout(timeout),
       );
       _requireTransport(transport, unknown: mutation, revision: revision);
+      if (checkingLogin && data is Json && data['authenticated'] == false) {
+        await _rejectLogin();
+      }
       final result = decode(data);
       responded?.call();
       if (captureCookie) _captureCookie(response);
-      if (method == 'GET' && path.length == 1 && path.single == 'auth') {
+      if (checkingLogin) {
         if (data is Json &&
             data['authenticated'] == true &&
             binding != null &&

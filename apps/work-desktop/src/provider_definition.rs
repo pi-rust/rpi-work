@@ -248,6 +248,7 @@ impl Draft {
     }
 
     fn probe_action(&self, list: bool) -> Result<ProviderProbeAction, FormError> {
+        provider_probe::validate_endpoint(&self.value.base_url).map_err(FormError::Definition)?;
         if list {
             return Ok(ProviderProbeAction::ModelsWithCapabilities);
         }
@@ -742,8 +743,8 @@ fn provider_form_error(error: FormError, locale: Locale) -> &'static str {
             "This provider already has the maximum of 128 models. This removal cannot be undone.",
         ),
         FormError::Definition(DefinitionError::Endpoint) => locale.text(
-            "请输入 HTTP(S) 服务地址，地址中不能包含凭据、查询、片段或空白。",
-            "Enter an HTTP(S) base URL without credentials, a query, a fragment or whitespace.",
+            "远程模型服务需要 HTTPS，HTTP 仅限本机回环地址。地址不能包含凭据、查询、片段或空白。",
+            "Use HTTPS for remote providers. HTTP is limited to loopback. Omit credentials, queries, fragments and whitespace.",
         ),
         FormError::Definition(DefinitionError::ModelIdentity) => locale.text(
             "模型 ID 须唯一且无首尾空白，ID 和名称最多 200 字节。",
@@ -2907,6 +2908,23 @@ mod tests {
             draft.value.base_url = url.into();
             assert!(draft.submission_definition().is_err(), "{url}");
         }
+    }
+
+    #[test]
+    fn remote_http_provider_is_editable_but_cannot_be_probed_or_saved() {
+        let mut legacy = definition_with_models();
+        legacy.base_url = "http://node.invalid/v1".into();
+        let mut draft = Draft::new(Some(legacy));
+        for list in [false, true] {
+            assert!(matches!(
+                draft.probe_action(list),
+                Err(FormError::Definition(DefinitionError::Endpoint))
+            ));
+        }
+        assert!(draft.submission_definition().is_err());
+        draft.value.base_url = "https://node.invalid/v1".into();
+        assert!(draft.probe_action(true).is_ok());
+        assert!(draft.submission_definition().is_ok());
     }
 
     #[test]

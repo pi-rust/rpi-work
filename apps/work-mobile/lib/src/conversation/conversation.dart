@@ -71,6 +71,59 @@ class SessionSubmission extends ChangeNotifier {
   bool _missingFiles = false;
   bool get _needsConfirmation => _checkDelivery || _missingFiles;
   bool _submittingDraft = false;
+  int? _authorizationRevision;
+
+  void _bindAuthorization(int revision) {
+    if (_authorizationRevision == revision) return;
+    if (_authorizationRevision != null) invalidateAuthorization();
+    _authorizationRevision = revision;
+  }
+
+  /// Detach pending deliveries from a login that ended, including while this
+  /// conversation is offscreen. Keep uncertain drafts for explicit review.
+  void invalidateAuthorization() {
+    _authorizationRevision = null;
+    final prompt = _activePrompt;
+    final queued = _queueReceipt;
+    if ((_submittingDraft ||
+            queued?.consumeDraft != null ||
+            (prompt?.consumeDraft != null &&
+                prompt?.draftRevision == draftRevision)) &&
+        hasDraft) {
+      _checkDelivery = true;
+      _failedRevision = draftRevision;
+    }
+    for (final item in _localPrompts) {
+      item.finishWithoutConfirmation();
+    }
+    _localPrompts.clear();
+    _activePrompt = null;
+    queued?.resolve(null, idle: true);
+    _queueReceipt = null;
+    sending = unknown = _submittingDraft = false;
+    cursor = _sendingRevision = null;
+    _stopping = _awaitingStop = false;
+    _firstPromptRevision = null;
+    _runtimeChoices.clear();
+    _runtimeNotice = null;
+    _readingPosition = null;
+    _readingLimit = _initialHistoryLimit;
+    _pauseWaitingMessages();
+    if (_checkDelivery) {
+      _checkpoint();
+      unawaited(flushDraft());
+    }
+  }
+
+  void _pauseWaitingMessages() {
+    for (final message in _priorityQueue) {
+      if (message.stage == PriorityMessageStage.waiting ||
+          (_authorizationRevision == null &&
+              message.stage == PriorityMessageStage.sending)) {
+        message.stage = PriorityMessageStage.paused;
+      }
+    }
+  }
 
   Future<void> restoreDraft({required VoidCallback onError}) async {
     final writer = _writer;
@@ -188,13 +241,22 @@ class SessionSubmission extends ChangeNotifier {
     final writer = _writer;
     if (writer == null || _savingFollowUp) return false;
     final revision = draftRevision;
+    final authorization = _authorizationRevision;
     _savingFollowUp = true;
     notifyListeners();
     writer.update(DraftSnapshot('', followUps: [..._localFollowUps, item]));
     final saved = await writer.flush();
     _savingFollowUp = false;
     if (saved) {
-      _priorityQueue.add(PriorityMessage(item.text, local: item));
+      _priorityQueue.add(
+        PriorityMessage(
+          item.text,
+          local: item,
+          stage: authorization == _authorizationRevision
+              ? PriorityMessageStage.waiting
+              : PriorityMessageStage.paused,
+        ),
+      );
       _consume(revision, item.files);
     }
     refresh();
@@ -279,10 +341,12 @@ class SessionSubmission extends ChangeNotifier {
     if (stopBlocked) return;
     _stopping = true;
     final settled = _settlements;
+    final authorization = _authorizationRevision;
     refresh();
     try {
       if (recoverQueue) {
         final recovery = await node.abortWithQueueRecovery(id);
+        if (_authorizationRevision != authorization) return;
         _reclaimedImages.addAll(
           recovery.messages.expand((message) => message.images),
         );
@@ -290,13 +354,15 @@ class SessionSubmission extends ChangeNotifier {
       } else {
         await node.abort(id);
       }
-      if (settled == _settlements) {
+      if (_authorizationRevision == authorization && settled == _settlements) {
         _awaitingStop = true;
         _stopReceipt++;
       }
     } finally {
-      _stopping = false;
-      refresh();
+      if (_authorizationRevision == authorization) {
+        _stopping = false;
+        refresh();
+      }
     }
   }
 
@@ -387,7 +453,7 @@ class _PendingPrompt {
   }
 
   void confirm() {
-    if (accepted) return;
+    if (receipt.isCompleted) return;
     accepted = true;
     consumeDraft?.call();
     consumeDraft = null;
@@ -661,6 +727,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _link.listen(_linkChanged);
+    _submission._bindAuthorization(widget.authorizationRevision);
     _firstPromptRevision = _submission._firstPromptRevision;
     _submission._firstPromptRevision = null;
     _draft.addListener(_draftUpdated);
@@ -681,33 +748,46 @@ class _ConversationScreenState extends State<ConversationScreen>
   @override
   void didUpdateWidget(covariant ConversationScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.node != oldWidget.node ||
-        widget.session.id != oldWidget.session.id ||
-        widget.authorizationRevision != oldWidget.authorizationRevision) {
-      _dismissBtw();
-      _resetPages(null);
-      _clearLocation();
-      _submission._readingPosition = null;
-      _submission._readingLimit = _initialHistoryLimit;
-      _historyLeaf = _historyBefore = null;
-      _olderQuestions.clear();
-      _historyUnavailable = _historyEnd = false;
-    }
-    if (widget.authorizationRevision != oldWidget.authorizationRevision) {
-      _epoch = null;
-      _cancelLive();
+    if (widget.node == oldWidget.node &&
+        widget.session.id == oldWidget.session.id &&
+        widget.session.projectId == oldWidget.session.projectId &&
+        widget.authorizationRevision == oldWidget.authorizationRevision) {
+      return;
     }
     if (widget.node != oldWidget.node) {
       oldWidget.node.recovery.remove(_linkChanged);
       _link.listen(_linkChanged);
-      _epoch = null;
-      _opened = false;
     }
-    if (_active &&
-        (widget.node != oldWidget.node ||
-            oldWidget.authorizationRevision != widget.authorizationRevision)) {
-      unawaited(_sync());
-    }
+    _generation++;
+    _interruptEntry();
+    _cancelLive();
+    _cancelSyncTimers();
+    _receiptTimer?.cancel();
+    _dismissBtw();
+    _resetPages(null);
+    _clearLocation();
+    _submission._bindAuthorization(widget.authorizationRevision);
+    _syncDraftEditor();
+    _submission._readingPosition = null;
+    _limit = _submission._readingLimit = _initialHistoryLimit;
+    _historyLeaf = _historyBefore = null;
+    _olderQuestions.clear();
+    _historyUnavailable = _historyEnd = false;
+    _epoch = null;
+    _opened = _verifyOpen = _online = _showingCache = false;
+    _transcript = null;
+    _lastSync = null;
+    _access = null;
+    _runtimeStatus = null;
+    _backend = 'rpi';
+    _runtimeSummary = null;
+    _agentConfig = null;
+    _runtimeModels = const {};
+    _canReadState = _pendingResume = _canContinueRun = _runInterrupted = false;
+    _runError = null;
+    _connectionError = _actionError = null;
+    widget.previewChanged?.call('');
+    if (_active) unawaited(_sync());
   }
 
   Future<void> _startWithReadingPosition() async {
@@ -766,10 +846,13 @@ class _ConversationScreenState extends State<ConversationScreen>
   Future<void> _restoreSnapshot() async {
     final node = widget.node;
     final revision = widget.authorizationRevision;
-    final snapshot = await node.cachedSnapshot(_id);
+    final session = widget.session;
+    final snapshot = await node.cachedSnapshot(session.id);
     if (!mounted ||
         node != widget.node ||
         revision != widget.authorizationRevision ||
+        session.id != _id ||
+        session.projectId != widget.session.projectId ||
         _transcript != null ||
         snapshot == null) {
       return;
@@ -2047,6 +2130,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   Future<void> _resumeQueue() async {
     if (!_canResumeQueue) return;
     final submission = _submission;
+    final authorization = submission._authorizationRevision;
     final start = _transcript!.cursor;
     _readbackGeneration = null;
     setState(() {
@@ -2056,13 +2140,16 @@ class _ConversationScreenState extends State<ConversationScreen>
       submission.unknown = false;
     });
     try {
-      if (!await widget.node.resumePending(_id)) {
+      final resumed = await widget.node.resumePending(_id);
+      if (submission._authorizationRevision != authorization) return;
+      if (!resumed) {
         if (submission.cursor == start) _settled();
         if (mounted) await _sync();
       } else if (mounted && submission.cursor == start) {
         setState(() => _pendingResume = false);
       }
     } on NodeException catch (error) {
+      if (submission._authorizationRevision != authorization) return;
       if (submission.cursor == start) {
         if (error.outcomeUnknown) {
           submission.unknown = true;
@@ -2072,7 +2159,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       }
       _actionFailed(error);
     } finally {
-      _submissionFinished(submission);
+      _submissionFinished(submission, authorization);
     }
   }
 
@@ -2080,6 +2167,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     final submission = _submission;
     final revision = submission.draftRevision;
     final files = List.of(submission._attachments);
+    final authorization = submission._authorizationRevision;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -2116,6 +2204,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     );
     return mounted &&
         confirmed == true &&
+        submission._authorizationRevision == authorization &&
         submission.draftRevision == revision &&
         listEquals(files, submission._attachments);
   }
@@ -2187,7 +2276,12 @@ class _ConversationScreenState extends State<ConversationScreen>
     bool Function()? sameTurn,
   }) async {
     final submission = _submission;
+    final authorization = submission._authorizationRevision;
+    final generation = _generation;
     final steer = sameTurn != null;
+    bool current() =>
+        _current(generation) &&
+        submission._authorizationRevision == authorization;
     _readbackGeneration = null;
     setState(() {
       _actionError = null;
@@ -2203,27 +2297,27 @@ class _ConversationScreenState extends State<ConversationScreen>
         try {
           await widget.node.getQueue(_id);
         } on NodeException catch (error) {
+          if (!current()) return false;
           if (error.authorizationLost) rethrow;
         }
       }
-      if (!mounted || !_canFinishEnqueue || (steer && !sameTurn())) {
+      if (!current() || !_canFinishEnqueue || (steer && !sameTurn())) {
         return false;
       }
       if (!steer && submission._writer != null) {
         await submission._beforeDelivery();
-        if (!mounted) return false;
-        if (!_canFinishEnqueue) {
+        if (!current() || !_canFinishEnqueue) {
           return false;
         }
       }
-      final generation = _generation;
       final accepted = await widget.node.enqueueWithReceipt(
         _id,
         text,
         steer: steer,
         canExecute: () =>
-            _current(generation) && _canFinishEnqueue && (!steer || sameTurn()),
+            current() && _canFinishEnqueue && (!steer || sameTurn()),
       );
+      if (submission._authorizationRevision != authorization) return false;
       if (accepted) {
         consumeDraft?.call();
         if (mounted) _queueUpdates.value++;
@@ -2237,11 +2331,12 @@ class _ConversationScreenState extends State<ConversationScreen>
       }
       return accepted;
     } on NodeException catch (error) {
+      if (submission._authorizationRevision != authorization) return false;
       if (!error.outcomeUnknown) rethrow;
       pending = PendingQueueReceipt(error, consumeDraft: consumeDraft);
       submission._queueReceipt = pending;
     } finally {
-      _submissionFinished(submission);
+      _submissionFinished(submission, authorization);
     }
     return pending.result;
   }
@@ -2533,6 +2628,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     final images = files.where((file) => file.mime != null);
     final revision = submission.draftRevision;
     final generation = _generation;
+    final authorization = submission._authorizationRevision;
     if (!continueRun) {
       submission._failedRevision = null;
       submission._sendingRevision = revision;
@@ -2545,7 +2641,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     try {
       if (!continueRun && submission._writer != null) {
         await submission._beforeDelivery();
-        if (pending.accepted) return;
+        if (pending.receipt.isCompleted) return;
         if (!_current(generation) ||
             !_caughtUp ||
             _cancelling ||
@@ -2567,18 +2663,19 @@ class _ConversationScreenState extends State<ConversationScreen>
       ]);
       pending.confirm();
     } on NodeException catch (error) {
+      if (submission._authorizationRevision != authorization) return;
       _promptFailed(submission, pending, error);
       if (mounted && !pending.accepted && !error.outcomeUnknown) {
         _actionFailed(error);
       }
     } finally {
-      if (!continueRun) {
+      if (!continueRun && submission._authorizationRevision == authorization) {
         submission._sendingRevision = null;
         if (!pending.accepted && !submission.unknown) {
           submission._failedRevision = revision;
         }
       }
-      _submissionFinished(submission);
+      _submissionFinished(submission, authorization);
     }
   }
 
@@ -2658,21 +2755,25 @@ class _ConversationScreenState extends State<ConversationScreen>
       return;
     }
     final images = files.where((file) => file.mime != null);
+    final authorization = submission._authorizationRevision;
     message.stage = PriorityMessageStage.sending;
     final pending = _showSentPrompt(text, images);
     try {
       await _dispatch(pending, text, images);
       pending.confirm();
     } on NodeException catch (error) {
+      if (submission._authorizationRevision != authorization) return;
       _promptFailed(submission, pending, error);
       if (!pending.accepted && !error.outcomeUnknown) {
         pending.finishWithoutConfirmation();
         if (mounted) _actionFailed(error);
       }
     } finally {
-      _submissionFinished(submission);
+      _submissionFinished(submission, authorization);
     }
-    if (await pending.receipt.future) {
+    final accepted = await pending.receipt.future;
+    if (submission._authorizationRevision != authorization) return;
+    if (accepted) {
       submission._removePriority(message);
       if (message.local != null) await submission.flushDraft();
     } else {
@@ -2703,7 +2804,8 @@ class _ConversationScreenState extends State<ConversationScreen>
     }
   }
 
-  void _submissionFinished(SessionSubmission submission) {
+  void _submissionFinished(SessionSubmission submission, int? authorization) {
+    if (submission._authorizationRevision != authorization) return;
     submission.sending = false;
     submission._submittingDraft = false;
     if ((submission.unknown &&
@@ -4102,11 +4204,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     final submission = _submission;
     submission._runtimeChoices.clear();
     submission._runtimeNotice = notice;
-    for (final message in submission._priorityQueue) {
-      if (message.stage == PriorityMessageStage.waiting) {
-        message.stage = PriorityMessageStage.paused;
-      }
-    }
+    submission._pauseWaitingMessages();
   }
 
   Future<void> _updateRuntimeChoice(

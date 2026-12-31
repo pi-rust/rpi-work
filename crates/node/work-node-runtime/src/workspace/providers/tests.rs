@@ -38,14 +38,18 @@ fn previously_saved_noncanonical_urls_can_be_corrected_without_losing_fields() {
         "models": [],
         "extra": {"keep": true}
     });
-    let mut d = project_definition("fixture", &old, &Value::Null).unwrap();
+    let original = project_definition(Path::new("."), "fixture", &old, &Value::Null).unwrap();
+    let mut d = original.clone();
     assert!(validate(&d).is_err());
     d.base_url = "HTTPS://fixture.invalid/v1".into();
     validate(&d).unwrap();
-    let fixed = merge_definition(Some(&old), &d, &Value::Null, true);
+    let fixed = merge_definition(Some(&old), &d, Some(&original), true);
     assert_eq!(fixed["extra"], old["extra"]);
     assert_eq!(fixed["baseUrl"], d.base_url);
-    assert_eq!(project_definition("fixture", &fixed, &Value::Null), Some(d));
+    assert_eq!(
+        project_definition(Path::new("."), "fixture", &fixed, &Value::Null),
+        Some(d)
+    );
 }
 
 #[test]
@@ -431,6 +435,7 @@ fn upsert_with_key_preserves_both_files_at_storage_limits() {
         assert!(!format!("{error:?}").contains("size-limit-fixture-key"));
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         assert_eq!(std::fs::read(root.join("auth.json")).unwrap(), b"{}\n");
+        assert!(pending(&s).is_none());
     }
 }
 
@@ -871,7 +876,7 @@ fn invalid_native_efforts_stay_private_and_invalid_updates_leave_the_file_intact
         let provider = &mut document["providers"][&definition.id];
         provider["models"][0]["supportedThinkingLevels"] = json!(invalid);
         assert!(
-            project_definition(&definition.id, provider, &Value::Null)
+            project_definition(s.root().unwrap(), &definition.id, provider, &Value::Null)
                 .unwrap()
                 .models[0]
                 .supported_thinking_levels
@@ -929,4 +934,382 @@ fn key_rotation_preserves_the_prior_reference_until_publication_and_rejects_rebi
         Some("next-fixture")
     );
     assert!(!raw(&s, "auth.json").to_string().contains("fixture"));
+}
+#[test]
+fn review_failed_credential_clear_can_be_retried_after_unlock() {
+    let temp = tempdir();
+    let s = store(temp.path());
+    change(
+        &s,
+        ProviderAction::SetKey {
+            id: def().id,
+            key: "offline-fixture".into(),
+        },
+    )
+    .unwrap();
+    let prior = raw(&s, "auth.json");
+    let old = prior[&def().id]["key"].as_str().unwrap();
+    let clear = || {
+        change(
+            &s,
+            ProviderAction::ClearCredential {
+                id: def().id,
+                location: CredentialLocation::Stored,
+            },
+        )
+    };
+    provider_vault::LOCKED.set(true);
+    let failed = clear();
+    provider_vault::LOCKED.set(false);
+    assert!(failed.is_err());
+    assert_eq!(raw(&s, "auth.json"), prior);
+    assert!(vault::resolve(old).is_some());
+    clear().unwrap();
+    assert!(raw(&s, "auth.json").get(&def().id).is_none());
+    assert!(vault::resolve(old).is_none());
+}
+
+fn pending(s: &Store) -> Option<PathBuf> {
+    std::fs::read_dir(s.root().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "pending"))
+}
+
+fn set_fixture(s: &Store, id: &str) -> String {
+    change(
+        s,
+        ProviderAction::SetKey {
+            id: id.into(),
+            key: "stored-fixture".into(),
+        },
+    )
+    .unwrap();
+    raw(s, "auth.json")[id]["key"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn failed_clear_resumes_only_for_authorized_scope_after_restart() {
+    let temp = tempdir();
+    let s = store(temp.path());
+    let id = def().id;
+    let old = set_fixture(&s, &id);
+    let other = set_fixture(&s, "other");
+    let clear = ProviderAction::ClearCredential {
+        id: id.clone(),
+        location: CredentialLocation::Stored,
+    };
+    let revision = snapshot(&s).unwrap().revision;
+    provider_vault::FAIL_DELETE.set(true);
+    let failed = change(&s, clear.clone());
+    provider_vault::FAIL_DELETE.set(false);
+    assert!(failed.is_err());
+    assert!(raw(&s, "auth.json").get(&id).is_none());
+    let path = pending(&s).unwrap();
+    let journal = std::fs::read_to_string(&path).unwrap();
+    assert!(!journal.contains("fixture"));
+    assert!(!journal.contains(other.rsplit_once(' ').unwrap().1));
+    assert!(
+        mutate(
+            &s,
+            &ProviderMutation {
+                expected_revision: revision,
+                action: clear.clone()
+            }
+        )
+        .is_err()
+    );
+    change(
+        &s,
+        ProviderAction::ClearCredential {
+            id: id.clone(),
+            location: CredentialLocation::Config,
+        },
+    )
+    .unwrap();
+    assert!(vault::resolve(&old).is_some());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), journal);
+
+    let mut restarted = store(temp.path());
+    restarted.salt = [82; 32];
+    change(&restarted, clear).unwrap();
+    assert!(vault::resolve(&old).is_none());
+    assert!(vault::resolve(&other).is_some());
+    assert_eq!(raw(&restarted, "auth.json")["other"]["key"], other);
+    assert!(!path.exists());
+}
+
+#[test]
+fn rotation_checks_delete_readback_and_retries_without_touching_stored_key() {
+    let temp = tempdir();
+    let s = store(temp.path());
+    let id = def().id;
+    let stored = set_fixture(&s, &id);
+    let rotate = |key: &str| {
+        change(
+            &s,
+            ProviderAction::UpsertWithKey {
+                definition: def(),
+                key: key.into(),
+            },
+        )
+    };
+    let selected = || {
+        raw(&s, "models.json")["providers"][&id]["apiKey"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    rotate("first-fixture").unwrap();
+    let old = selected();
+    provider_vault::IGNORE_DELETE.set(true);
+    let failed = rotate("next-fixture");
+    provider_vault::IGNORE_DELETE.set(false);
+    assert!(failed.is_err());
+    let new = selected();
+    assert_ne!(old, new);
+    assert!(vault::resolve(&old).is_some());
+    assert!(matches!(
+        vault::resolve(&new).as_deref(),
+        Some("next-fixture")
+    ));
+    assert!(
+        !std::fs::read_to_string(pending(&s).unwrap())
+            .unwrap()
+            .contains("fixture")
+    );
+    rotate("final-fixture").unwrap();
+    assert!(vault::resolve(&old).is_none());
+    assert!(vault::resolve(&new).is_none());
+    let last = selected();
+    assert!(matches!(
+        vault::resolve(&last).as_deref(),
+        Some("final-fixture")
+    ));
+    change(&s, ProviderAction::RemoveConfig { id }).unwrap();
+    assert!(vault::resolve(&last).is_none());
+    assert!(vault::resolve(&stored).is_some());
+    assert!(pending(&s).is_none());
+}
+
+#[test]
+fn partial_vault_write_preserves_configuration_and_reclaims_unpublished_key() {
+    let temp = tempdir();
+    let s = store(temp.path());
+    let id = def().id;
+    let prior = set_fixture(&s, &id);
+    let original = read(s.root().unwrap(), "auth.json").unwrap();
+    provider_vault::FAIL_AFTER_SET.set(true);
+    provider_vault::FAIL_DELETE.set(true);
+    let failed = change(
+        &s,
+        ProviderAction::SetKey {
+            id: id.clone(),
+            key: "unpublished-fixture".into(),
+        },
+    );
+    provider_vault::FAIL_AFTER_SET.set(false);
+    provider_vault::FAIL_DELETE.set(false);
+    assert!(!format!("{:?}", failed.unwrap_err()).contains("unpublished-fixture"));
+    assert_eq!(read(s.root().unwrap(), "auth.json").unwrap(), original);
+    let data = std::fs::read_to_string(pending(&s).unwrap()).unwrap();
+    assert!(!data.contains("fixture"));
+    let names: [String; 2] = serde_json::from_str(&data).unwrap();
+    let orphan = prior.replace(&names[0], &names[1]);
+    assert!(matches!(
+        vault::resolve(&orphan).as_deref(),
+        Some("unpublished-fixture")
+    ));
+    let saved = set_fixture(&s, &id);
+    assert!(vault::resolve(&orphan).is_none());
+    assert!(vault::resolve(&prior).is_none());
+    assert!(vault::resolve(&saved).is_some());
+    assert!(pending(&s).is_none());
+}
+
+#[test]
+fn interrupted_rotation_rechecks_disk_and_rejects_forged_cleanup_records() {
+    let temp = tempdir();
+    let s = store(temp.path());
+    let id = def().id;
+    let prior = set_fixture(&s, &id);
+    let foreign = set_fixture(&s, "another");
+    let other_temp = tempdir();
+    let other = set_fixture(&store(other_temp.path()), &id);
+    change(
+        &s,
+        ProviderAction::UpsertWithKey {
+            definition: def(),
+            key: "config-fixture".into(),
+        },
+    )
+    .unwrap();
+    let config = raw(&s, "models.json")["providers"][&id]["apiKey"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let scope = vault::Change::stored(&id);
+    let before = snapshot(&s).unwrap();
+    let staged = {
+        let _lock = lock_provider_files(&s).unwrap();
+        scope.prepare(&s, &before, "interrupted-fixture").unwrap()
+    };
+    let path = pending(&s).unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let account = |raw: &str| raw.rsplit_once(' ').unwrap().1.to_owned();
+    let restarted = store(temp.path());
+    let _lock = lock_provider_files(&restarted).unwrap();
+    for bad in [
+        account(&foreign),
+        account(&other),
+        account(&config),
+        "malformed".into(),
+    ] {
+        let forged = json!([account(&staged), bad]);
+        std::fs::write(&path, forged.to_string()).unwrap();
+        assert!(scope.recover(&restarted, &before).is_err());
+        assert!(vault::resolve(&staged).is_some());
+    }
+    #[cfg(unix)]
+    {
+        let outside = temp.path().join("unrelated");
+        std::fs::write(&outside, &original).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+        assert!(scope.recover(&restarted, &before).is_err());
+        assert!(vault::resolve(&staged).is_some());
+        assert_eq!(std::fs::read(&outside).unwrap(), original);
+        std::fs::remove_file(&path).unwrap();
+    }
+    std::fs::write(&path, original).unwrap();
+    let mut auth = before.auth.clone();
+    auth[&id]["key"] = json!(staged);
+    write_one(&restarted, &before, "auth.json", &auth).unwrap();
+    assert!(scope.recover(&restarted, &before).is_err());
+    assert!(vault::resolve(&staged).is_some());
+    scope
+        .recover(&restarted, &snapshot(&restarted).unwrap())
+        .unwrap();
+    assert!(!path.exists());
+    assert!(vault::resolve(&prior).is_none());
+    for kept in [&staged, &foreign, &other, &config] {
+        assert!(vault::resolve(kept).is_some());
+    }
+}
+
+#[test]
+fn full_auth_file_rejects_new_entries_but_allows_rotation() {
+    let temp = tempdir();
+    let s = store(temp.path());
+    let prior = set_fixture(&s, "existing");
+    let mut auth = raw(&s, "auth.json");
+    for i in 1..MAX_PROVIDERS {
+        auth[format!("fixture-{i}")] = json!({});
+    }
+    std::fs::write(s.root().unwrap().join("auth.json"), auth.to_string()).unwrap();
+    assert!(
+        change(
+            &s,
+            ProviderAction::SetKey {
+                id: "extra".into(),
+                key: "extra-fixture".into()
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(raw(&s, "auth.json"), auth);
+    assert!(pending(&s).is_none());
+    let saved = set_fixture(&s, "existing");
+    assert!(vault::resolve(&prior).is_none());
+    assert!(vault::resolve(&saved).is_some());
+}
+
+#[test]
+fn native_login_cleanup_can_resume_after_deletion_before_journal_removal() {
+    let temp = tempdir();
+    let s = store(temp.path());
+    let id = def().id;
+    let prior = set_fixture(&s, &id);
+    let _lock = lock_provider_files(&s).unwrap();
+    let scope = vault::Change::stored(&id);
+    let before = snapshot(&s).unwrap();
+    scope.begin(&s, &before).unwrap();
+    let path = pending(&s).unwrap();
+    let journal = std::fs::read(&path).unwrap();
+    let mut auth = before.auth.clone();
+    auth[&id] = json!({"type":"oauth", "expires":42});
+    write_one(&s, &before, "auth.json", &auth).unwrap();
+    let saved = snapshot(&s).unwrap();
+    scope.recover(&s, &saved).unwrap();
+    assert!(vault::resolve(&prior).is_none());
+    std::fs::write(&path, journal).unwrap();
+    scope.recover(&s, &saved).unwrap();
+    assert!(!path.exists());
+    assert_eq!(raw(&s, "auth.json"), auth);
+}
+
+#[test]
+fn removing_or_rotating_a_moved_reader_cleans_only_its_own_account() {
+    for rotate in [false, true] {
+        let temp = tempdir();
+        let s = store(temp.path());
+        let id = def().id;
+        let prior = set_fixture(&s, &id);
+        let other = set_fixture(&s, "other");
+        let before = snapshot(&s).unwrap();
+        let mut auth = before.auth.clone();
+        let reader = std::env::current_exe().unwrap();
+        let moved = prior.replacen(
+            reader.file_name().unwrap().to_str().unwrap(),
+            "previous-reader",
+            1,
+        );
+        assert_ne!(moved, prior);
+        assert!(vault::resolve(&moved).is_none());
+        auth[&id]["key"] = json!(moved);
+        write_one(&s, &before, "auth.json", &auth).unwrap();
+        if rotate {
+            let new = set_fixture(&s, &id);
+            assert!(vault::resolve(&new).is_some());
+        } else {
+            change(
+                &s,
+                ProviderAction::ClearCredential {
+                    id,
+                    location: CredentialLocation::Stored,
+                },
+            )
+            .unwrap();
+        }
+        assert!(vault::resolve(&other).is_some());
+        assert!(
+            vault::resolve(&prior).is_none(),
+            "obsolete account survived cleanup"
+        );
+        assert!(pending(&s).is_none());
+    }
+}
+
+#[test]
+fn catalog_redaction_does_not_open_another_providers_vault_entry() {
+    let temp = tempdir();
+    let s = store(temp.path());
+    let reference = set_fixture(&s, "original");
+    let mut state = snapshot(&s).unwrap();
+    let item = json!({"api":"openai-completions","baseUrl":"https://fixture.invalid/v1","models":[{"id":"fixture"}]});
+    state.models = json!({"providers":{"original":item}});
+    provider_vault::READS.set(0);
+    let _ = catalog(&state);
+    assert_eq!(provider_vault::READS.get(), 1);
+    state.models = json!({"providers":{"other":item}});
+    state.auth["other"] = json!({"type":"api_key","key":reference});
+    provider_vault::READS.set(0);
+    let _ = catalog(&state);
+    assert_eq!(provider_vault::READS.get(), 0);
+    state.auth.as_object_mut().unwrap().remove("other");
+    state.models = json!({"providers":{"original":item}});
+    state.models["providers"]["original"]["apiKey"] = json!(reference);
+    state.auth.as_object_mut().unwrap().remove("original");
+    let _ = catalog(&state);
+    assert_eq!(provider_vault::READS.get(), 0);
 }

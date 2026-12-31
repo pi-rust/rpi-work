@@ -404,11 +404,19 @@ async fn checked_guard(
         None
     };
     if protected && lease.is_none() {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"error":"authentication required"})),
-        )
-            .into_response();
+        use axum::{body::HttpBody, http::Version};
+        let mut response = authentication_required();
+        // RFC 9112 §9.3: an HTTP/1 server must consume the entire request or
+        // close the connection. Reject without reading an unauthorized upload.
+        if matches!(request.version(), Version::HTTP_10 | Version::HTTP_11)
+            && !request.body().is_end_stream()
+        {
+            response.headers_mut().insert(
+                header::CONNECTION,
+                header::HeaderValue::from_static("close"),
+            );
+        }
+        return response;
     }
     if let Some(lease) = &lease {
         request.extensions_mut().insert(lease.clone());

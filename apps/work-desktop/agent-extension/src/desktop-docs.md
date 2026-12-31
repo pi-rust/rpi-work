@@ -194,6 +194,8 @@ For other extensions, choose **Install Extension** to review the release or copy
 
 ## Models and reasoning
 
+Remote model providers require HTTPS. HTTP is limited to `localhost`, `127.0.0.1` and `[::1]`. You can still edit a saved remote HTTP address. Change it to HTTPS before saving, fetching models or testing the connection.
+
 Updated nodes save new provider API keys in the node’s system credential store. Re-enter an old key and save it to replace its plaintext value. If the store is locked, unlock it and retry after refreshing. Built-in slash command descriptions follow the interface language. Third-party skills keep their own text.
 
 In **Settings → Models**, check the node first. Search by provider, model ID or display name. Click the count to expand a provider. Each provider shows up to 5 models per page. Filter by **Recent** or **Favorites**.
@@ -287,6 +289,8 @@ Match bundled `resources` by kind, name and version or reuse a global resource. 
 ## Connect a computer or phone
 
 Desktop and the CLI require HTTPS for remote nodes, including LAN addresses. HTTP is limited to loopback. For an old HTTP entry, get a fresh authorization code or use the verified HTTPS address. After reconnection each column checks the new connection’s permissions before enabling management actions.
+
+Reconnecting never resends a rename, pin, archive or deletion request. If reconnection occurs during a status check, the old connection cannot start the subsequent archive or deletion. Use the verification action in conversation management if the outcome is uncertain. Local drafts are kept when the new login excludes the conversation.
 
 On the host, open **Settings → Collaboration**, enable local collaboration, prepare `rpi-node` and restart as prompted. Turn on **Allow WorkrPi Connections**. Check the address and certificate fingerprint on the host.
 

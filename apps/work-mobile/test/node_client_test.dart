@@ -462,6 +462,80 @@ void main() {
       expect(catalog, isNot(contains('easyTier')));
     },
   );
+  for (final path in [
+    '/api/v1/projects/project/file',
+    '/api/v1/tts',
+    '/api/v1/realtime',
+  ]) {
+    test('a 401 on $path rejects the saved login', () async {
+      final dir = await Directory.systemTemp.createTemp();
+      addTearDown(() => dir.delete(recursive: true));
+      FlutterSecureStorage.setMockInitialValues({});
+      final store = RecentNodes(directory: () async => dir);
+      final fixture = await _Fixture.start(reply: _cacheReply);
+      final node = await fixture.connect();
+      await store.remember(node);
+      await node.cacheRecentSessions(await node.catalog());
+      expect(await node.cachedSnapshot(_sessionId), isNotNull);
+      fixture.unauthorizedPath = path;
+      final request = switch (path) {
+        '/api/v1/realtime' => node.events(_sessionId, afterSeq: 1).first,
+        '/api/v1/tts' => node.synthesizeReply('hello', 'voice'),
+        _ => node.projectFile('project', 'fixture'),
+      };
+      await expectLater(
+        request,
+        throwsA(isA<NodeException>().having((e) => e.status, 'status', 401)),
+      );
+      expect(node.needsAuthorization, isTrue);
+      expect(await node.cachedCatalog(), isNull);
+      expect((await store.inspectOfflineStorage(node.recentNode)).bytes, 0);
+    });
+  }
+
+  test(
+    'login denial keeps an independent relay binding for the next QR login',
+    () async {
+      final dir = await Directory.systemTemp.createTemp();
+      addTearDown(() => dir.delete(recursive: true));
+      FlutterSecureStorage.setMockInitialValues({});
+      const storage = FlutterSecureStorage();
+      final store = RecentNodes(
+        directory: () async => dir,
+        credentials: storage,
+      );
+      final fixture = await _Fixture.start(reply: _cacheReply);
+      final node = await fixture.connect();
+      await store.remember(node);
+      final entry = node.recentNode;
+      final key = 'work-node-${entry.key}';
+      final record = jsonDecode((await storage.read(key: key))!) as Json;
+      await storage.write(
+        key: key,
+        value: jsonEncode({...record, 'easyTier': _testBinding}),
+      );
+      final restored = store.open(entry);
+      addTearDown(restored.close);
+      await restored.cacheRecentSessions(await restored.catalog());
+      fixture.authenticated = false;
+      await expectLater(
+        restored.checkConnection(),
+        throwsA(isA<NodeException>()),
+      );
+      expect(await restored.cachedCatalog(), isNull);
+      final retained = jsonDecode((await storage.read(key: key))!) as Json;
+      expect(retained['easyTier'], _testBinding);
+      expect(retained.containsKey('token'), isFalse);
+      expect(retained.containsKey('cacheKey'), isFalse);
+      expect((await store.load()).single.hasSavedBinding, isTrue);
+      fixture.authenticated = true;
+      final fresh = await fixture.connect();
+      await store.remember(fresh);
+      expect(fresh.fullBindingId, _testBinding['id']);
+      expect(await fresh.cachedSnapshot(_sessionId), isNull);
+    },
+  );
+
   test(
     'route reports a verified EasyTier forward only after TLS succeeds',
     () async {
@@ -1184,6 +1258,72 @@ void main() {
     });
   });
 
+  for (final queue in [false, true]) {
+    test(
+      'new login cancels an old client profile submission (queue: $queue)',
+      () async {
+        final registering = Completer<void>();
+        final release = Completer<void>();
+        final submitted = <String>[];
+        final registrations = <String>[];
+        final fixture = await _Fixture.start(
+          reply: (uri, body) async {
+            if (uri.pathSegments.last == 'access') {
+              return {
+                'supportedCommands': ['prompt', 'queue_message'],
+                'snapshotLimit': true,
+                'dialogReply': false,
+                'promptContent': {'clientProfileVersion': 1},
+              };
+            }
+            if (uri.pathSegments.last != 'commands') return null;
+            final cmd = jsonDecode(body) as Json;
+            final kind = cmd['type'];
+            if (kind == 'register_client_profile') {
+              registrations.add(cmd['clientProfile'] as String);
+              if (!registering.isCompleted) {
+                registering.complete();
+                await release.future;
+              }
+            } else if (kind == 'prompt' || kind == 'queue_message') {
+              submitted.add(cmd['message'] as String);
+            }
+            return {
+              'type': 'response',
+              'command': kind,
+              'success': true,
+              'data': {'registered': true, 'accepted': true},
+            };
+          },
+        );
+        final node = await fixture.connect();
+        final renewed = await fixture.connect();
+        await node.access(_sessionId);
+        final result =
+            (queue
+                    ? node.enqueueMessage(_sessionId, 'old')
+                    : node.prompt(_sessionId, 'old'))
+                .then<bool>(
+                  (_) => true,
+                  onError: (Object error) {
+                    expect(error, isA<NodeException>());
+                    return false;
+                  },
+                );
+        await registering.future.timeout(const Duration(seconds: 5));
+        node.renewFrom(renewed);
+        release.complete();
+        final accepted = await result;
+        expect(submitted, isEmpty);
+        expect(accepted, isFalse);
+        await node.access(_sessionId);
+        await node.prompt(_sessionId, 'new');
+        expect(submitted, ['new']);
+        expect(registrations.toSet(), hasLength(2));
+      },
+    );
+  }
+
   test(
     'supports queue mutation and distinguishes resume skip and rejection',
     () async {
@@ -1779,6 +1919,8 @@ void _sendEvents(WebSocket socket, Json request, List<Json> events) {
 }
 
 class _Fixture {
+  bool authenticated = true;
+  String? unauthorizedPath;
   Json? bindingRoutes;
   String? checkedBinding;
 
@@ -1875,6 +2017,11 @@ class _Fixture {
       body: await utf8.decoder.bind(request).join(),
     ));
     final response = request.response;
+    if (path == unauthorizedPath) {
+      response.statusCode = HttpStatus.unauthorized;
+      await response.close();
+      return;
+    }
     if (!available) {
       response.statusCode = HttpStatus.serviceUnavailable;
       await response.close();
@@ -1973,7 +2120,7 @@ class _Fixture {
         'capabilities': _capabilities,
       },
       '/api/v1/auth' || '/api/v1/auth/qr/redeem' => {
-        'authenticated': true,
+        'authenticated': authenticated,
         'bindingRoutes': ?bindingRoutes,
       },
       _ => await reply?.call(request.uri, requests.last.body),

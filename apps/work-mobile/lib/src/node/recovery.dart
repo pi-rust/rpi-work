@@ -2,7 +2,7 @@ part of 'work_node.dart';
 
 /// One retry clock per node, shared by the catalog and the active conversation.
 /// A path hint never grants access or proves that a node is reachable.
-enum LinkEvent { offline, lost, retry, blocked, verified }
+enum LinkEvent { offline, lost, retry, blocked, revoked, verified }
 
 /// Milestones from the node identity and login checks, before loading a session.
 enum NodeVerificationStep {
@@ -284,6 +284,20 @@ class NodeRecovery {
     _interruption = Stopwatch()..start();
   }
 
+  /// The node rejected the grant. Discard visible history immediately, even
+  /// if a previous local expiry had already stopped automatic retries.
+  void revokeAuthorization() {
+    if (!_closed) _block(LinkFailure.authorization, LinkEvent.revoked);
+  }
+
+  void _block(LinkFailure reason, LinkEvent event) {
+    blocked = reason;
+    _interrupt(reason);
+    _interruption?.stop();
+    _invalidate();
+    _emit(event);
+  }
+
   void fail(Object? error) {
     if (!available) return;
     final reason = switch (error) {
@@ -308,11 +322,7 @@ class NodeRecovery {
     if (reason == LinkFailure.authorization ||
         reason == LinkFailure.certificate) {
       if (blocked == reason) return;
-      blocked = reason;
-      _interrupt(reason);
-      _interruption?.stop();
-      _invalidate();
-      _emit(LinkEvent.blocked);
+      _block(reason, LinkEvent.blocked);
       return;
     }
     if (waiting || blocked != null) return;

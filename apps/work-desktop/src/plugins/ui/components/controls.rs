@@ -560,6 +560,10 @@ mod tests {
     fn checkbox_requires_explicit_confirmation(cx: &mut gpui::TestAppContext) {
         let root = tempfile::tempdir().unwrap();
         let cx = super::super::super::plugin_tabs_fixture(cx, false, false);
+        // Activation asynchronously refreshes registrations. Finish it before
+        // mounting the isolated plugin, so it cannot replace the test form.
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
         let view = cx.update(|window, cx| {
             let view = Workbench::from_window(window, cx)
                 .unwrap()
@@ -576,8 +580,6 @@ mod tests {
             });
             view
         });
-        cx.run_until_parked();
-        cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
         let toggle = cx.debug_bounds("plugin-field/include").unwrap();
         cx.simulate_click(toggle.center(), Default::default());

@@ -1,7 +1,7 @@
 //! Run the installed provider extension's native login on the owning node.
 use super::{
     LocalError, LocalWorkspace, Path, WorkspaceError, catalog, conflict, invalid,
-    lock_provider_files, snapshot, storage,
+    lock_provider_files, snapshot, storage, vault,
 };
 use rpi_extcore::reply::ReplyKind;
 use std::{process::Stdio, time::Duration};
@@ -121,6 +121,7 @@ async fn launch(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        .kill_on_drop(true)
         .spawn()
         .map_err(|_| unavailable())?;
     let mut stdin = child.stdin.take().ok_or_else(unavailable)?;
@@ -198,11 +199,6 @@ impl LocalWorkspace {
         &self,
         request: SubscriptionStart,
     ) -> Result<SubscriptionChallenge, WorkspaceError> {
-        if self.provider_catalog().await?.revision != request.expected_revision {
-            return Err(conflict(
-                "provider catalog changed; refresh before signing in",
-            ));
-        }
         let _lease = self.inner.lifecycle.read().await;
         drop(self.lock()?);
         let store = &self.inner.providers;
@@ -218,6 +214,12 @@ impl LocalWorkspace {
         } else {
             executable.clone()
         };
+        // The native process can replace a cached account before it asks for input.
+        let _gate = store.gate.lock().await;
+        let _files = lock_provider_files(store)?;
+        let before = super::snapshot_at_revision(store, &request.expected_revision)?;
+        let change = vault::Change::stored(request.provider.id());
+        change.begin(store, &before)?;
         let (login, challenge) = launch(
             &executable,
             store.root()?,
@@ -226,6 +228,7 @@ impl LocalWorkspace {
             request.expected_revision,
         )
         .await?;
+        change.recover(store, &snapshot(store)?)?;
         *slot = Some(Login::Legacy(login));
         Ok(challenge)
     }
@@ -260,6 +263,8 @@ impl LocalWorkspace {
                 "provider catalog changed; refresh before signing in again",
             ));
         }
+        let change = vault::Change::stored(login.provider.id());
+        change.begin(store, &before)?;
         login
             .input
             .take()
@@ -268,6 +273,7 @@ impl LocalWorkspace {
             .map_err(|_| rejected())?;
         (&mut login.child).await.map_err(|_| rejected())??;
         let saved = snapshot(store)?;
+        change.recover(store, &saved)?;
         if saved.revision == before.revision
             || !saved.auth.get(login.provider.id()).is_some_and(|entry| {
                 entry["type"] == "oauth"

@@ -670,13 +670,14 @@ impl Shell {
     ) {
         self.session_tabs.clear_readers();
         let previous = self.node.replace(node.clone());
-        self.reset_session_capabilities(cx);
-        let Some(previous) = previous else {
-            return;
-        };
         if let Some(catalog) = &login {
             self.reconcile_login(catalog, cx);
         }
+        self.rebind_session_management(cx);
+        let Some(previous) = previous else {
+            return;
+        };
+        let source = cx.entity_id();
         let Some(workbench) = self.workbench.as_ref().and_then(|view| view.upgrade()) else {
             return;
         };
@@ -684,19 +685,20 @@ impl Shell {
         // Reconnection can originate in another column's settings dialog.
         cx.defer(move |cx| {
             for view in views {
-                if view
-                    .read(cx)
-                    .node
-                    .as_ref()
-                    .is_some_and(|connection| connection.same_connection(&previous))
+                if view.entity_id() != source
+                    && view
+                        .read(cx)
+                        .node
+                        .as_ref()
+                        .is_some_and(|connection| connection.same_connection(&previous))
                 {
                     view.update(cx, |peer, cx| {
                         peer.session_tabs.clear_readers();
                         peer.node = Some(node.clone());
-                        peer.reset_session_capabilities(cx);
                         if let Some(catalog) = &login {
                             peer.reconcile_login(catalog, cx);
                         }
+                        peer.rebind_session_management(cx);
                         peer.start_remote_health(cx);
                         peer.start_session_catalog(cx);
                         peer.rebind_session(cx);
@@ -742,6 +744,56 @@ mod tests {
                 shell.reconcile_login(&all, cx);
                 assert!(shell.snapshot.sessions[0].visible());
             })
+        });
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn verified_reconnect_refreshes_every_column_sharing_the_client(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                Shell::new(
+                    crate::data::Snapshot::fixture().column_catalog(),
+                    Some(crate::data::Node::column_test_node()),
+                    window.appearance(),
+                    cx,
+                )
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            Workbench::root(view, window, cx)
+        });
+        let bench = cx.update(|window, cx| Workbench::from_window(window, cx).unwrap());
+        cx.update(|window, cx| {
+            Workbench::split(bench.read(cx).active(), "architecture".into(), window, cx)
+        });
+        cx.run_until_parked();
+        let views = cx.update(|_, cx| bench.read(cx).columns.views.clone());
+        assert_eq!(views.len(), 2);
+        cx.update(|_, cx| {
+            for view in &views {
+                view.update(cx, |shell, _| {
+                    shell.session_management.seed_organization_capability()
+                });
+            }
+            views[1].update(cx, |shell, cx| {
+                shell.replace_column_connection(shell.node.clone().unwrap(), None, cx);
+                assert!(!shell.session_management.supports("session_organization"));
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            for view in &views {
+                assert!(
+                    !view
+                        .read(cx)
+                        .session_management
+                        .supports("session_organization")
+                );
+            }
         });
     }
 

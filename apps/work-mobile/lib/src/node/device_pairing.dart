@@ -139,7 +139,7 @@ extension _DeviceRenewal on WorkNode {
         _device = null;
         _bridge = null;
         _setRelay(null);
-        await _recent?._updateDevice(this, device, revoked: true);
+        await _recent?._revokeGrant(this, device: device);
       }
       rethrow;
     }

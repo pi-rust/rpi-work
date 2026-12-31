@@ -44,6 +44,131 @@ class _TabletStore extends WorkPreferenceStore {
 void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
   testWidgets(
+    'server rejection clears the mounted preview even after local expiry',
+    (tester) async {
+      final node =
+          _Node(_catalog(sessions: [_session('a', 'Old conversation')]))
+            ..messages = [
+              {'role': 'assistant', 'content': 'Previously visible reply'},
+            ];
+      await _openWithAuthorization(tester, node, authorizationLost: () {});
+      node.recovery.fail(const NodeException('Expired', status: 401));
+      await tester.pumpAndSettle();
+      expect(find.text('Previously visible reply'), findsOneWidget);
+      node.recovery.revokeAuthorization();
+      await tester.pumpAndSettle();
+      expect(find.text('Previously visible reply'), findsNothing);
+      expect(find.text('Old conversation'), findsNothing);
+      expect(find.byType(ConversationScreen), findsNothing);
+    },
+  );
+
+  testWidgets('narrowed login removes selected transcript', (tester) async {
+    final node = _Node(_catalog(sessions: [_session('a', 'Old conversation')]))
+      ..messages = [
+        {'role': 'assistant', 'content': 'Previously visible reply'},
+      ];
+    final auth = await _openWithAuthorization(tester, node);
+    expect(find.text('Previously visible reply'), findsOneWidget);
+    final before = node.catalogCalls;
+    final catalog = Completer<WorkspaceCatalog>();
+    node.nextCatalog = () => catalog.future;
+    auth.value++;
+    await tester.pump();
+    expect(find.text('Previously visible reply'), findsNothing);
+    expect(find.text('Old conversation'), findsNothing);
+    catalog.complete(_catalog());
+    await tester.pumpAndSettle();
+    expect(node.catalogCalls, greaterThan(before));
+    expect(node.openedSessions, ['a']);
+    expect(find.byType(ConversationScreen), findsNothing);
+    expect(find.text('Previously visible reply'), findsNothing);
+    expect(find.text('Old conversation'), findsNothing);
+  });
+
+  testWidgets(
+    'renewed authorization hides replies even if snapshot is denied',
+    (tester) async {
+      final node =
+          _Node(_catalog(sessions: [_session('a', 'Old conversation')]))
+            ..messages = [
+              {'role': 'assistant', 'content': 'Previously visible reply'},
+            ];
+      final auth = await _openWithAuthorization(
+        tester,
+        node,
+        authorizationLost: () {},
+      );
+      expect(find.text('Previously visible reply'), findsOneWidget);
+      node.nextSnapshotError = const NodeException(
+        'Outside current scope',
+        status: 403,
+      );
+      auth.value++;
+      await tester.pumpAndSettle();
+      expect(node.nextSnapshotError, isNull);
+      expect(find.text('Previously visible reply'), findsNothing);
+    },
+  );
+
+  for (final rejected in [false, true]) {
+    testWidgets(
+      'authorization ignores late catalog (rejected: $rejected) and keeps the draft',
+      (t) async {
+        final node = _Node(
+          _catalog(sessions: [_session('a', 'Old conversation')]),
+        )..commands = {'prompt'};
+        final auth = await _openWithAuthorization(t, node);
+        final submission = t
+            .widget<ConversationScreen>(find.byType(ConversationScreen))
+            .submission;
+        final file = await DraftAttachment.fromBytes(
+          'notes.md',
+          utf8.encode('local notes'),
+        );
+        submission.importWelcomeDraft(
+          DraftSnapshot('local draft', files: [file]),
+        );
+        final stale = Completer<WorkspaceCatalog>();
+        node.nextCatalog = () => stale.future;
+        auth.value++;
+        await t.pump();
+        expect(node.catalogCalls, 2);
+        node.data = _catalog(sessions: [_session('a', 'Current conversation')]);
+        node.messages = [
+          {'role': 'assistant', 'content': 'Current reply'},
+        ];
+        auth.value++;
+        await t.pumpAndSettle();
+        expect(node.catalogCalls, 3);
+        expect(find.text('Current reply'), findsOneWidget);
+        if (rejected) {
+          stale.completeError(const NodeException('Expired', status: 401));
+        } else {
+          stale.complete(_catalog());
+        }
+        await t.pumpAndSettle();
+        expect(find.text('Current reply'), findsOneWidget);
+        expect(find.text('local draft'), findsOneWidget);
+        expect(find.textContaining('notes.md'), findsOneWidget);
+        expect(node.prompts, isEmpty);
+        node.data = _catalog(
+          sessions: [_session('a', 'Different project', project: 'beta')],
+        );
+        auth.value++;
+        await t.pumpAndSettle();
+        expect(find.byType(ConversationScreen), findsNothing);
+        expect(node.openedSessions, ['a', 'a']);
+        await t.tap(find.text('Different project').hitTestable().first);
+        await t.pumpAndSettle();
+        expect(find.text('local draft'), findsNothing);
+        expect(find.textContaining('notes.md'), findsNothing);
+        expect(node.prompts, isEmpty);
+      },
+    );
+  }
+
+  testWidgets(
     'tablet sidebar resize, shortcuts, tabs and scope survive navigation',
     (t) async {
       _setViewport(t, const Size(1194, 834));
@@ -1012,24 +1137,64 @@ void main() {
 
   Future<TextEditingController> showWelcomeSend(
     WidgetTester t,
-    _Node node,
-  ) async {
+    _Node node, {
+    ValueNotifier<int>? authorization,
+  }) async {
     _setViewport(t, const Size(360, 800));
     final draft = TextEditingController(text: 'First message');
     addTearDown(draft.dispose);
+    final store = _Drafts();
     await t.pumpWidget(
       WorkMobileApp(
-        home: WorkspaceScreen(
-          node: node,
-          welcomeDraft: draft,
-          draftStore: _Drafts(),
-          disconnect: (_) => fail('Unexpected disconnect'),
-          authorizationLost: () => fail('Unexpected authorization loss'),
+        home: ValueListenableBuilder<int>(
+          valueListenable: authorization ?? const AlwaysStoppedAnimation(0),
+          builder: (context, revision, _) => WorkspaceScreen(
+            node: node,
+            authorizationRevision: revision,
+            welcomeDraft: draft,
+            draftStore: store,
+            disconnect: (_) => fail('Unexpected disconnect'),
+            authorizationLost: () => fail('Unexpected authorization loss'),
+          ),
         ),
       ),
     );
     await t.pumpAndSettle();
     return draft;
+  }
+
+  for (final creating in [true, false]) {
+    testWidgets(
+      'authorization interrupts welcome send during ${creating ? 'creation' : 'first sync'}',
+      (t) async {
+        final auth = ValueNotifier<int>(0);
+        addTearDown(auth.dispose);
+        final gate = Completer<void>();
+        final node = _Node(_catalog())
+          ..commands = {'prompt'}
+          ..createGate = creating ? gate.future : null
+          ..snapshotGate = creating ? null : gate.future;
+        await showWelcomeSend(t, node, authorization: auth);
+        await t.tap(find.byTooltip('发送消息'));
+        await t.pump();
+        await t.pump();
+        expect(node.sessionProjects, ['alpha']);
+        expect(find.text('等待发送中'), findsOneWidget);
+        node.snapshotGate = null;
+        auth.value++;
+        await t.pumpAndSettle();
+        expect(find.text('First message'), findsOneWidget);
+        gate.complete();
+        await t.pumpAndSettle();
+        expect(find.text('First message'), findsOneWidget);
+        expect(
+          find.byType(ConversationScreen),
+          creating ? findsNothing : findsOneWidget,
+        );
+        expect(node.prompts, isEmpty);
+        expect(node.sessionProjects, ['alpha']);
+      },
+    );
   }
 
   testWidgets(
@@ -4018,6 +4183,34 @@ Future<void> _mount(
     ),
   ),
 );
+
+Future<ValueNotifier<int>> _openWithAuthorization(
+  WidgetTester tester,
+  _Node node, {
+  VoidCallback? authorizationLost,
+}) async {
+  _setViewport(tester, const Size(390, 820));
+  final auth = ValueNotifier<int>(0);
+  addTearDown(auth.dispose);
+  await tester.pumpWidget(
+    WorkMobileApp(
+      home: ValueListenableBuilder<int>(
+        valueListenable: auth,
+        builder: (context, revision, _) => WorkspaceScreen(
+          node: node,
+          authorizationRevision: revision,
+          disconnect: (_) => fail('Unexpected disconnect'),
+          authorizationLost:
+              authorizationLost ?? () => fail('Unexpected authorization loss'),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Old conversation').hitTestable().first);
+  await tester.pumpAndSettle();
+  return auth;
+}
 
 Future<void> _show(WidgetTester tester, _Node node) async {
   await _mount(tester, node);

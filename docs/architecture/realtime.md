@@ -19,6 +19,8 @@
 
 ## 认证与执行边界
 
+当认证中间件在读取请求正文之前拒绝受保护的 HTTP/1.x 请求时，401 响应会带上 `Connection: close`。这可以避免桥接客户端在旧连接关闭前将身份核验请求发到同一连接。客户端仅核验身份和续签，不能自动重发原写操作。HTTP/2 不使用此响应头。
+
 WebSocket 先通过普通 Host/Origin 和认证 middleware，浏览器使用同源 Cookie；URL query 不接受临时票据或另一套认证通道。共享撤权使既有授权 lease/连接失效。升级成功不扩大项目访问、组件本机权限或会话命令能力。当前原生 realtime 客户端使用认证 Cookie（保留的私有控制兼容路径另行处理），明确拒绝 bearer-token 模式。
 
 消息为受校验的 JSON 文本帧；二进制帧不支持。连接、订阅、请求 ID、帧大小和输出队列均有上限；心跳、空闲检测与写超时用于清理失效连接。慢客户端不能无限占用内存，也不能阻止宿主 drain。节点操作仍提交给已有 current-thread / `LocalSet` executor，socket task 不成为新的 Agent owner。

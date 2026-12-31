@@ -105,9 +105,17 @@ impl LocalWorkspace {
                         return Err(conflict("Provider configuration changed"));
                     }
                     let raw = &current.models["providers"][&model.provider];
-                    let definition =
-                        project_definition(&model.provider, raw, &current.auth[&model.provider])
-                            .ok_or_else(|| invalid("Unsupported provider"))?;
+                    crate::provider_probe::validate_endpoint(
+                        raw["baseUrl"].as_str().unwrap_or_default(),
+                    )
+                    .map_err(|_| invalid(crate::provider_probe::INVALID_ENDPOINT))?;
+                    let definition = project_definition(
+                        &current.root,
+                        &model.provider,
+                        raw,
+                        &current.auth[&model.provider],
+                    )
+                    .ok_or_else(|| invalid("Unsupported provider"))?;
                     let item = definition
                         .models
                         .iter()
@@ -272,11 +280,6 @@ async fn generate(
         ),
     };
     let url = endpoint(api, &target.definition.base_url, suffix)?;
-    if url.scheme() != "https"
-        && !matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"))
-    {
-        return Err("Remote provider must use HTTPS");
-    }
     if api == ProviderApi::AnthropicMessages {
         target
             .headers

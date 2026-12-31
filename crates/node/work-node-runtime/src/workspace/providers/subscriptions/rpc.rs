@@ -1,6 +1,6 @@
 //! One isolated RPC process owns the extension's login state across interaction steps.
 use super::{
-    super::{LIMIT, PROVIDER_RPC_ARGS, id_ok, registered_oauth},
+    super::{LIMIT, PROVIDER_RPC_ARGS, id_ok, registered_oauth, vault},
     AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, EXCHANGE_TIMEOUT, Instant, JoinHandle,
     LocalWorkspace, Login, LoginOutput, SUBSCRIPTION_LOGIN_TIMEOUT, SUBSCRIPTION_URL_LIMIT, Stdio,
     WorkspaceError, conflict, flow_id, invalid, lock_provider_files, oneshot, rejected, snapshot,
@@ -252,6 +252,8 @@ impl LocalWorkspace {
                 (login, Some(value), EXCHANGE_TIMEOUT)
             }
         };
+        let change = vault::Change::stored(&login.provider);
+        change.begin(store, &before)?;
         let (tx, rx) = oneshot::channel();
         login.input.try_send((value, tx)).map_err(|_| rejected())?;
         let display = timeout_at(login.deadline.min(Instant::now() + limit), rx)
@@ -261,13 +263,14 @@ impl LocalWorkspace {
                 message: "provider authorization timed out".into(),
             })?
             .map_err(|_| rejected())??;
+        let saved = snapshot(store)?;
+        change.recover(store, &saved)?;
         if let Some(display) = display {
             let flow_id = login.flow_id.clone();
             *slot = Some(Login::Runtime(login));
             return Ok(ProviderLoginStep::Interaction { flow_id, display });
         }
         // Rebinding the same SDK account may leave the credential byte-identical.
-        let saved = snapshot(store)?;
         if !saved.auth.get(&login.provider).is_some_and(|entry| {
             entry["type"] == "oauth" && entry["access"].as_str().is_some_and(|s| !s.is_empty())
         }) {

@@ -778,6 +778,25 @@ async fn durable_device_requires_owner_ticket_and_revokes_all_related_tls_leases
     let pending = signed_renewal(&client, &origin, &id, &key, false).await;
     assert_eq!(registry.relay_ids(&id), ["relay-0", "relay-1"]);
     assert_eq!(registry.revoke_device(&id).unwrap(), ["relay-0", "relay-1"]);
+    // The rejected HTTP/1.1 request body may still be arriving through the
+    // bridge. Its connection cannot be reused for the next identity check.
+    let denied = client
+        .post(format!("{origin}{PROJECTS}"))
+        .version(reqwest::Version::HTTP_11)
+        .header("x-rpi-web", "1")
+        .header("cookie", &renewed)
+        .json(&json!({"name":"revoked"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        denied
+            .headers()
+            .get("connection")
+            .and_then(|v| v.to_str().ok()),
+        Some("close")
+    );
     timeout(Duration::from_secs(3), async {
         while let Some(Ok(message)) = ws.next().await {
             if matches!(message, Message::Close(_)) {

@@ -359,6 +359,14 @@ impl Shell {
     }
 
     fn restart_remote_session(&mut self, cx: &mut Context<Self>) {
+        let Some(node) = self.node.clone() else {
+            return;
+        };
+        self.replace_column_connection(node, None, cx);
+        self.restart_remote_observers(cx);
+    }
+
+    fn restart_remote_observers(&mut self, cx: &mut Context<Self>) {
         self.cancel_node_catalog_refresh();
         self.start_remote_health(cx);
         self.start_session_catalog(cx);
@@ -1170,7 +1178,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.replace_column_connection(node, Some(snapshot), cx);
-        self.restart_remote_session(cx);
+        self.restart_remote_observers(cx);
     }
 
     fn finish_node_connection(
@@ -1511,11 +1519,12 @@ fn reconnect_reuses_verified_session_without_a_credential_prompt(cx: &mut gpui::
         loop {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut headers = BufReader::new(&mut socket).lines();
-            let request = headers.next_line().await.unwrap().unwrap();
+            let Some(request) = headers.next_line().await.unwrap() else { continue };
             while headers.next_line().await.unwrap().is_some_and(|h| !h.is_empty()) {}
             let body = match request.split_whitespace().nth(1).unwrap() {
                 "/api/v1/health" => r#"{"ok":true,"nodeId":"fixture-node"}"#,
                 "/api/v1/auth" => r#"{"required":true,"authenticated":true}"#,
+                "/api/v1/capabilities" => r#"{"protocol":"test","supportedActions":[]}"#,
                 "/api/v1/projects" => r#"{"projects":[]}"#,
                 _ => r#"{"sessions":[]}"#,
             };
@@ -1538,6 +1547,8 @@ fn reconnect_reuses_verified_session_without_a_credential_prompt(cx: &mut gpui::
             snapshot.sessions.clear();
             let mut shell = Shell::new(snapshot, None, window.appearance(), cx);
             shell.node = Some(node.clone());
+            shell.session_management.seed_organization_capability();
+            assert!(shell.session_management.supports("session_organization"));
             shell
         });
         Workbench::root(view, window, cx)
@@ -1555,7 +1566,9 @@ fn reconnect_reuses_verified_session_without_a_credential_prompt(cx: &mut gpui::
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         cx.run_until_parked();
-        if !cx.update(|_, cx| view.read(cx).node_connection_busy()) {
+        if !cx.update(|_, cx| {
+            view.read(cx).node_connection_busy() || view.read(cx).session_capabilities_pending()
+        }) {
             break;
         }
         assert!(Instant::now() < deadline);
@@ -1571,9 +1584,21 @@ fn reconnect_reuses_verified_session_without_a_credential_prompt(cx: &mut gpui::
         assert!(shell.remote_online());
         assert!(shell.node.as_ref().unwrap().same_connection(&node));
     });
+    cx.update(|_, cx| {
+        let shell = view.read(cx);
+        assert!(
+            !shell.session_management.supports("session_organization"),
+            "stale action still available after verified reconnect"
+        );
+    });
     server.abort();
     let paths = requests.try_iter().collect::<Vec<_>>();
     assert!(paths[0].starts_with("GET /api/v1/health "));
     assert!(paths[1].starts_with("GET /api/v1/auth "));
+    assert!(
+        paths
+            .iter()
+            .any(|path| path.starts_with("GET /api/v1/capabilities "))
+    );
     assert!(paths.iter().all(|request| request.starts_with("GET ")));
 }

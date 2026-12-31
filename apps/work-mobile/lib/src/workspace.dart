@@ -357,6 +357,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   String? _lastSessionId;
   WorkspaceCatalog? _catalog;
   SessionSummary? _selected;
+  (String?, String)? _pendingSelection;
   String? _liveSessionStatus;
   String? _projectId;
   String? _welcomeProjectId;
@@ -373,6 +374,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       ? context.tr('正在更新会话列表…', 'Updating conversations…')
       : context.tr('正在连接电脑…', 'Connecting to computer…');
   bool get _online =>
+      _catalog != null &&
       _connectionStatus.value == WorkNodeConnectionStatus.connected;
   bool _checkingInput = false;
   DraftDelivery? _welcomeDelivery;
@@ -399,32 +401,53 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   @override
   void didUpdateWidget(covariant WorkspaceScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.authorizationRevision != widget.authorizationRevision ||
-        widget.node != oldWidget.node) {
-      _taskAlerts.reset();
-      _welcomeOptions = null;
-      _welcomeSelections.clear();
-      _welcomeDelivery = null;
-      _attemptedDraft = null;
-      _foregroundRevision++;
+    final nodeChanged = widget.node != oldWidget.node;
+    if (!nodeChanged &&
+        oldWidget.authorizationRevision == widget.authorizationRevision) {
+      return;
     }
-    if (widget.node != oldWidget.node) {
+    _invalidateCatalog();
+    // Drop the mounted conversation and its previews immediately. Only the
+    // identity may cross grants, pending an authoritative catalog read.
+    if (nodeChanged) {
+      _pendingSelection = null;
       oldWidget.node?.recovery.remove(_linkChanged);
       widget.node?.recovery.listen(_linkChanged);
-      _invalidateCatalog();
-      _catalog = null;
-      _error = null;
-      _catalogSyncedAt = null;
       _sidebar.dispose();
       _loadSidebarPreferences();
+    } else if (_selected case final selected?) {
+      _pendingSelection = (selected.projectId, selected.id);
     }
-    if (widget.node != oldWidget.node ||
-        oldWidget.authorizationRevision != widget.authorizationRevision) {
-      // The connections route can still be listening while it closes.
-      scheduleMicrotask(() {
-        if (mounted) unawaited(_refresh(manual: true));
-      });
+    _clearAuthorizedContent();
+    // The connections route can still be listening while it closes.
+    final revision = _catalogRevision;
+    scheduleMicrotask(() {
+      if (mounted && revision == _catalogRevision) {
+        unawaited(_refresh(manual: true));
+      }
+    });
+  }
+
+  void _clearAuthorizedContent() {
+    for (final submission in _submissions.values) {
+      submission.invalidateAuthorization();
     }
+    _busy = false;
+    _projectsLoaded = false;
+    _selected = null;
+    _lastSessionId = null;
+    _liveSessionStatus = null;
+    _files = null;
+    _tabs.clear();
+    _previews.clear();
+    _catalog = null;
+    _error = null;
+    _catalogSyncedAt = null;
+    _taskAlerts.reset();
+    _welcomeOptions = null;
+    _welcomeSelections.clear();
+    _welcomeDelivery = null;
+    _attemptedDraft = null;
   }
 
   void _loadSidebarPreferences() {
@@ -465,8 +488,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
   Future<void> _restoreCatalog() async {
     final node = widget.node;
+    final authorization = widget.authorizationRevision;
     final catalog = await node?.cachedCatalog();
-    if (mounted && widget.node == node && _catalog == null && catalog != null) {
+    if (mounted &&
+        widget.node == node &&
+        authorization == widget.authorizationRevision &&
+        _catalog == null &&
+        catalog != null) {
       setState(() {
         _catalog = catalog;
         _catalogSyncedAt = catalog.syncedAt;
@@ -495,7 +523,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     }
     setState(() {
       _connectionStatus.value = WorkNodeConnectionStatus.disconnected;
-      if (event == LinkEvent.offline) {
+      if (event == LinkEvent.revoked) {
+        _pendingSelection = null;
+        _clearAuthorizedContent();
+        _error = const NodeException('Sign-in expired.', status: 401);
+      } else if (event == LinkEvent.offline) {
         _error = const TransportFailure(
           'Network offline.',
           LinkFailure.network,
@@ -601,8 +633,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     final active = _loading;
     if (active != null) {
       if (!manual && !afterCompletion) return active;
+      final revision = _catalogRevision;
       await active;
       if (!mounted ||
+          revision != _catalogRevision ||
           _busy ||
           !_foreground ||
           link != widget.node?.recovery ||
@@ -683,6 +717,17 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             _projectId = null;
           }
         });
+      }
+      if (_pendingSelection case (final project, final id)) {
+        _pendingSelection = null;
+        final session = _catalogSession(id);
+        if (_selected == null &&
+            session != null &&
+            session.projectId == project &&
+            (project == null ||
+                catalog.projects.any((item) => item.id == project))) {
+          _openConversation(session);
+        }
       }
       node.recovery.verified();
       _bindWelcome();
@@ -951,11 +996,15 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     final selection =
         _welcomeSelections[visibleProjectId] ?? const RuntimeDefaults();
     final sourceNode = widget.node;
+    final authorization = widget.authorizationRevision;
     final sourceWriter = _welcomeWriter;
     // A connected node already has a project list. A background catalog read
     // must not block creation. The node validates the project on POST.
     if (!await _ensureWelcomeConnection() || !mounted) return;
-    if (attempt != null && !identical(attempt, _attemptedDraft)) return;
+    if (authorization != widget.authorizationRevision ||
+        (attempt != null && !identical(attempt, _attemptedDraft))) {
+      return;
+    }
     final node = widget.node!;
     _welcomeFocus.unfocus();
     final projects = _catalog!.projects;
@@ -978,6 +1027,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     final snapshot = attempt ?? _welcomeSnapshot;
     bool sameDestination() =>
         widget.node == sourceNode &&
+        widget.authorizationRevision == authorization &&
         sourceWriter == _welcomeWriter &&
         !_restoringWelcome &&
         _selected == null &&
@@ -1183,16 +1233,28 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     if (!mounted) return;
     final projects = _catalog?.projects ?? const <WorkProject>[];
     if (_busy || projects.isEmpty) return;
+    final authorization = widget.authorizationRevision;
     final projectId = inProject ?? _projectId ?? await _chooseProject(projects);
-    if (!mounted || projectId == null || _busy) return;
+    if (!mounted ||
+        authorization != widget.authorizationRevision ||
+        projectId == null ||
+        _busy) {
+      return;
+    }
     await _mutate(() async {
       final node = widget.node!;
       final original = _selected;
       final id = backend == null
           ? await node.createSession(projectId)
           : await node.createAgentSession(projectId, backend);
+      bool current() =>
+          mounted &&
+          widget.node == node &&
+          widget.authorizationRevision == authorization &&
+          _selected == original;
+      if (!current()) return;
       final summary = await node.getSession(id);
-      if (mounted && widget.node == node && _selected == original) {
+      if (current()) {
         _openConversation(summary);
       }
     });
@@ -1459,12 +1521,16 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
   Future<void> _mutate(Future<void> Function() operation) async {
     if (_busy) return;
+    final authorization = widget.authorizationRevision;
+    final node = widget.node;
+    bool sameAuthorization() =>
+        node == widget.node && authorization == widget.authorizationRevision;
     _catalogRevision++;
     setState(() => _busy = true);
     try {
       await operation();
     } on NodeException catch (error) {
-      if (!mounted) return;
+      if (!mounted || !sameAuthorization()) return;
       if (error.authorizationLost) {
         widget.authorizationLost();
         return;
@@ -1478,9 +1544,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             : workNodeErrorLabel(context, error),
       );
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && sameAuthorization()) setState(() => _busy = false);
     }
-    if (mounted) await _refresh(manual: true);
+    if (mounted && sameAuthorization()) await _refresh(manual: true);
   }
 
   void _snack(String message) => showWorkNotice(context, message);
@@ -1810,6 +1876,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   );
 
   Future<void> _showSessionSwitcher() async {
+    final authorization = widget.authorizationRevision;
     FocusScope.of(context).unfocus();
     final sessions = _switcherSessions()
         .where(
@@ -1887,7 +1954,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         },
       ),
     );
-    if (mounted && picked != null) _openConversation(picked);
+    if (mounted &&
+        authorization == widget.authorizationRevision &&
+        picked != null) {
+      _openConversation(picked);
+    }
   }
 
   Future<void> _nodeDetails() => showWorkPanel<void>(
@@ -2128,7 +2199,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     if (selected != null && node != null) {
       final current =
           _catalog?.sessions
-              .where((session) => session.id == selected.id)
+              .where(
+                (session) =>
+                    session.id == selected.id &&
+                    session.projectId == selected.projectId,
+              )
               .firstOrNull ??
           selected;
       return PopScope(

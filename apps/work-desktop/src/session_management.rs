@@ -46,12 +46,21 @@ pub(crate) enum Outcome {
     },
     Rejected(String),
     Unverified(String),
+    Superseded,
 }
 
 impl Request {
-    pub(crate) async fn run(&self, client: &WorkspaceClient, verify_only: bool) -> Outcome {
+    pub(crate) async fn run(
+        &self,
+        client: &WorkspaceClient,
+        verify_only: bool,
+        current: impl Fn() -> bool,
+    ) -> Outcome {
+        if !current() {
+            return Outcome::Superseded;
+        }
         if matches!(self.edit, Edit::Delete) {
-            return self.delete(client, verify_only).await;
+            return self.delete(client, verify_only, current).await;
         }
         if !verify_only {
             if self.check_idle {
@@ -65,6 +74,9 @@ impl Request {
                     Ok(_) => return Outcome::Rejected("会话状态已变化，暂时无法归档。".into()),
                     Err(error) => return Outcome::Rejected(error.to_string()),
                 }
+            }
+            if !current() {
+                return Outcome::Superseded;
             }
             let result = match &self.edit {
                 Edit::Rename(title) => {
@@ -94,6 +106,9 @@ impl Request {
                 _ => {}
             }
         }
+        if !current() {
+            return Outcome::Superseded;
+        }
         let session = match bounded("核对会话资料", client.get_session(&self.id)).await {
             Ok(session) => SessionItem::from(session),
             Err(error) if verify_only && session_not_found(&error) => {
@@ -117,7 +132,12 @@ impl Request {
         }
     }
 
-    async fn delete(&self, client: &WorkspaceClient, verify_only: bool) -> Outcome {
+    async fn delete(
+        &self,
+        client: &WorkspaceClient,
+        verify_only: bool,
+        current: impl Fn() -> bool,
+    ) -> Outcome {
         let session = match bounded("核对会话状态", client.get_session(&self.id)).await {
             Err(error) if session_not_found(&error) => return Outcome::Deleted,
             Err(error) if verify_only => return Outcome::Unverified(error.to_string()),
@@ -127,12 +147,6 @@ impl Request {
             }
             Ok(session) => session,
         };
-        if self.allow_pre_start_recovery && reported_activity(&session) == SessionActivity::Running
-        {
-            // A prompt can be acknowledged before the native host emits agent_start.
-            // Try to release that pre-start operation before retiring the record.
-            let _ = bounded("终止尚未启动的运行", client.abort(&self.id)).await;
-        }
         let blocker = if session.session_id != self.id
             || session.project_id.as_deref() != Some(self.project.as_str())
         {
@@ -166,6 +180,18 @@ impl Request {
         if let Some((chinese, english)) = blocker {
             return Outcome::DeleteBlocked { chinese, english };
         }
+        if !current() {
+            return Outcome::Superseded;
+        }
+        if self.allow_pre_start_recovery && reported_activity(&session) == SessionActivity::Running
+        {
+            // A prompt can be acknowledged before the native host emits agent_start.
+            // Try to release that pre-start operation before retiring the record.
+            let _ = bounded("终止尚未启动的运行", client.abort(&self.id)).await;
+            if !current() {
+                return Outcome::Superseded;
+            }
+        }
         match bounded("永久删除会话", client.delete_session(&self.id)).await {
             Ok(()) => Outcome::Deleted,
             Err(error) => {
@@ -177,6 +203,9 @@ impl Request {
                 };
                 if !missing && !matches!(failure, Outcome::Unverified(_)) {
                     return failure;
+                }
+                if !current() {
+                    return Outcome::Superseded;
                 }
                 // The node may have removed the record before the reply was lost.
                 // Check once without issuing a second destructive request.
@@ -276,6 +305,11 @@ pub(super) struct Panel {
     delete_focus: Option<FocusHandle>,
     settled_scope: Option<FocusHandle>,
     dialog_revision: u64,
+    connection_revision: u64,
+    edit_revision: u64,
+    // Only the panel holds the strong reference. A detached worker may finish
+    // a dispatched operation but cannot start another step after a rebind.
+    edit_scope: std::sync::Arc<()>,
     status: Option<SessionActivity>,
     status_poll: Option<Task<()>>,
     capabilities: Option<Capabilities>,
@@ -288,7 +322,41 @@ pub(super) struct Panel {
     quick_feedback: bool,
 }
 
+// A verified reconnect may reuse the same Node. Both its identity and the
+// column's observation generation must still match when a reply arrives.
+struct ManagementConnection {
+    node: crate::data::Node,
+    revision: u64,
+}
+
+impl ManagementConnection {
+    fn capture(shell: &Shell) -> Option<Self> {
+        Some(Self {
+            node: shell.node.clone()?,
+            revision: shell.session_management.connection_revision,
+        })
+    }
+
+    fn current(&self, shell: &Shell) -> bool {
+        self.revision == shell.session_management.connection_revision
+            && shell
+                .node
+                .as_ref()
+                .is_some_and(|node| node.same_connection(&self.node))
+    }
+}
+
 impl Panel {
+    #[cfg(all(test, feature = "ui-tests"))]
+    pub(super) fn seed_organization_capability(&mut self) {
+        self.capabilities = Some(
+            serde_json::from_value(
+                serde_json::json!({"protocol":"test","supportedActions":["session_organization"]}),
+            )
+            .unwrap(),
+        );
+    }
+
     pub(super) fn open(&self) -> bool {
         self.dialog.is_some()
     }
@@ -527,47 +595,57 @@ impl Shell {
     }
 
     fn poll_session_status(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.node.is_none() {
+        let Some(connection) = ManagementConnection::capture(self) else {
             self.session_management.status = self.snapshot.sessions[index].activity;
             return;
-        }
-        let id = self.snapshot.sessions[index].id.clone();
+        };
+        let session = &self.snapshot.sessions[index];
+        let id = session.id.clone();
+        let project = session.project_id.clone();
         let revision = self.session_management.dialog_revision;
         let timer = cx.background_executor().clone();
         self.session_management.status_poll = Some(cx.spawn(async move |this, cx| {
+            let current = |shell: &Self| {
+                connection.current(shell)
+                    && shell.session_management.dialog_revision == revision
+                    && shell.session_management.open()
+                    && shell.snapshot.sessions.get(index).is_some_and(|row| {
+                        row.id == id
+                            && row.project_id == project
+                            && !row.deleted
+                            && !row.project_removed
+                    })
+            };
             loop {
-                let Ok(read) = this.update(cx, |shell, _| {
-                    if shell.live_session_activity(index).is_some() {
-                        return None;
-                    }
-                    shell
-                        .node
-                        .as_ref()
-                        .map(|node| node.read_session_status(id.clone()))
+                let Ok(Some(needs_read)) = this.update(cx, |shell, _| {
+                    current(shell).then(|| shell.live_session_activity(index).is_none())
                 }) else {
                     break;
                 };
-                if let Some(read) = read {
+                if needs_read {
+                    let read = connection.node.read_session_status(id.clone());
                     let abort = AbortRead(read.abort_handle());
                     let status = read
                         .await
                         .ok()
                         .and_then(Result::ok)
-                        .filter(|summary| summary.session_id == id)
+                        .filter(|summary| {
+                            summary.session_id == id
+                                && summary.project_id.as_deref().unwrap_or_default() == project
+                        })
                         .map_or(SessionActivity::Unknown, |summary| {
                             reported_activity(&summary)
                         });
                     drop(abort);
-                    let current = this.update(cx, |shell, cx| {
-                        let panel = &mut shell.session_management;
-                        if panel.dialog_revision != revision || panel.dialog.is_none() {
+                    let updated = this.update(cx, |shell, cx| {
+                        if !current(shell) {
                             return false;
                         }
-                        panel.status = Some(status);
+                        shell.session_management.status = Some(status);
                         cx.notify();
                         true
                     });
-                    if !matches!(current, Ok(true)) {
+                    if !matches!(updated, Ok(true)) {
                         break;
                     }
                 }
@@ -576,13 +654,45 @@ impl Shell {
         }));
     }
 
-    pub(super) fn reset_session_capabilities(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn rebind_session_management(&mut self, cx: &mut Context<Self>) {
         self.navigation.session_shortcut = None;
         let panel = &mut self.session_management;
+        panel.connection_revision = panel.connection_revision.wrapping_add(1);
+        panel.edit_scope = std::sync::Arc::default();
         panel.capabilities = None;
         panel.reading_capabilities = None;
         panel.capability_error = None;
+        panel.status = None;
+        panel.status_poll = None;
+        // Drop the old observer only. Keep the request for an explicit readback
+        // on the new connection. Reconnecting must never replay a mutation.
+        panel.pending = None;
+        panel.error = None;
+        let available = |index: usize| {
+            self.snapshot
+                .sessions
+                .get(index)
+                .is_some_and(|row| !row.deleted && !row.project_removed)
+        };
+        if panel
+            .request
+            .as_ref()
+            .is_some_and(|request| !available(request.index))
+        {
+            // An excluded row is not proof of deletion. Leave its draft intact.
+            panel.request = None;
+        }
+        match panel.dialog {
+            Some(
+                Dialog::Actions(i) | Dialog::Status(i) | Dialog::Rename(i) | Dialog::Delete(i),
+            ) if !available(i) => {
+                self.close_session_management();
+            }
+            Some(Dialog::Actions(i) | Dialog::Status(i)) => self.poll_session_status(i, cx),
+            _ => {}
+        }
         self.read_session_management_capabilities(cx);
+        cx.notify();
     }
 
     pub(super) fn session_capabilities_pending(&self) -> bool {
@@ -590,15 +700,14 @@ impl Shell {
     }
 
     pub(super) fn read_session_management_capabilities(&mut self, cx: &mut Context<Self>) {
+        let Some(connection) = ManagementConnection::capture(self) else {
+            return;
+        };
         let panel = &mut self.session_management;
         if panel.capabilities.is_some() || panel.reading_capabilities.is_some() {
             return;
         }
-        let Some(node) = self.node.as_ref() else {
-            return;
-        };
-        let connection = node.clone();
-        let request = node.read_capabilities();
+        let request = connection.node.read_capabilities();
         panel.capability_error = None;
         panel.reading_capabilities = Some(cx.spawn(async move |this, cx| {
             let result = request
@@ -606,11 +715,7 @@ impl Shell {
                 .map_err(|error| error.to_string())
                 .and_then(|reply| reply.map_err(|error| error.to_string()));
             let _ = this.update(cx, |shell, cx| {
-                if !shell
-                    .node
-                    .as_ref()
-                    .is_some_and(|current| current.same_connection(&connection))
-                {
+                if !connection.current(shell) {
                     return;
                 }
                 let failure = shell.tr("读取节点操作能力失败", "Could not read node capabilities");
@@ -805,66 +910,91 @@ impl Shell {
     }
 
     fn submit_session_edit(&mut self, request: Request, verify_only: bool, cx: &mut Context<Self>) {
-        let Some(node) = self.node.as_ref() else {
+        let Some(connection) = ManagementConnection::capture(self) else {
             return;
         };
-        if self.session_management.pending.is_some()
-            || verify_only && self.session_management.request.as_ref() != Some(&request)
-        {
+        let panel = &mut self.session_management;
+        if panel.pending.is_some() || verify_only && panel.request.as_ref() != Some(&request) {
             return;
         }
-        let dialog_revision = self.session_management.dialog_revision;
-        self.session_management.request = Some(request.clone());
-        self.session_management.error = None;
-        self.session_management.quick_feedback = request.quick;
-        let check = node.edit_session(request.clone(), verify_only);
-        self.session_management.pending = Some(cx.spawn(async move |this, cx| {
+        let dialog_revision = panel.dialog_revision;
+        panel.edit_revision = panel.edit_revision.wrapping_add(1);
+        let edit_revision = panel.edit_revision;
+        panel.request = Some(request.clone());
+        panel.error = None;
+        panel.quick_feedback = request.quick;
+        let check = connection.node.edit_session(
+            request.clone(),
+            verify_only,
+            std::sync::Arc::downgrade(&panel.edit_scope),
+        );
+        panel.pending = Some(cx.spawn(async move |this, cx| {
             let outcome = check
                 .await
                 .unwrap_or_else(|error| Outcome::Unverified(error.to_string()));
             let _ = this.update(cx, |shell, cx| {
-                shell.session_management.pending = None;
-                match outcome {
-                    Outcome::Observed { session, matched } => shell.finish_session_metadata(
-                        &request,
-                        session,
-                        matched,
-                        dialog_revision,
-                        cx,
-                    ),
-                    Outcome::Deleted => {
-                        shell.session_management.request = None;
-                        if shell.session_management.dialog_revision == dialog_revision
-                            && matches!(shell.session_management.dialog, Some(Dialog::Delete(_)))
-                        {
-                            shell.session_management.settled_scope =
-                                shell.session_management.scope.clone();
-                            if matches!(
-                                shell.session_management.return_after_delete.take(),
-                                Some(Dialog::Archives)
-                            ) {
-                                shell.session_management.dialog = Some(Dialog::Archives);
-                                shell.session_management.delete_focus = None;
-                            } else {
-                                shell.close_session_management();
-                            }
-                        }
-                        shell.remove_deleted_session(&request, cx);
-                    }
-                    Outcome::DeleteBlocked { chinese, english } => {
-                        shell.session_management.request = None;
-                        shell.session_management.error =
-                            Some(shell.tr(chinese, english).to_owned());
-                    }
-                    Outcome::Rejected(error) => {
-                        shell.session_management.request = None;
-                        shell.session_management.error = Some(error);
-                    }
-                    Outcome::Unverified(error) => shell.session_management.error = Some(error),
-                }
-                cx.notify();
+                shell.complete_session_edit(
+                    &connection,
+                    edit_revision,
+                    dialog_revision,
+                    &request,
+                    outcome,
+                    cx,
+                );
             });
         }));
+        cx.notify();
+    }
+
+    fn complete_session_edit(
+        &mut self,
+        connection: &ManagementConnection,
+        edit_revision: u64,
+        dialog_revision: u64,
+        request: &Request,
+        outcome: Outcome,
+        cx: &mut Context<Self>,
+    ) {
+        if !connection.current(self)
+            || self.session_management.edit_revision != edit_revision
+            || self.session_management.request.as_ref() != Some(request)
+        {
+            return;
+        }
+        self.session_management.pending = None;
+        match outcome {
+            Outcome::Observed { session, matched } => {
+                self.finish_session_metadata(request, session, matched, dialog_revision, cx)
+            }
+            Outcome::Deleted => {
+                self.session_management.request = None;
+                if self.session_management.dialog_revision == dialog_revision
+                    && matches!(self.session_management.dialog, Some(Dialog::Delete(_)))
+                {
+                    self.session_management.settled_scope = self.session_management.scope.clone();
+                    if matches!(
+                        self.session_management.return_after_delete.take(),
+                        Some(Dialog::Archives)
+                    ) {
+                        self.session_management.dialog = Some(Dialog::Archives);
+                        self.session_management.delete_focus = None;
+                    } else {
+                        self.close_session_management();
+                    }
+                }
+                self.remove_deleted_session(request, cx);
+            }
+            Outcome::DeleteBlocked { chinese, english } => {
+                self.session_management.request = None;
+                self.session_management.error = Some(self.tr(chinese, english).to_owned());
+            }
+            Outcome::Rejected(error) => {
+                self.session_management.request = None;
+                self.session_management.error = Some(error);
+            }
+            Outcome::Unverified(error) => self.session_management.error = Some(error),
+            Outcome::Superseded => return,
+        }
         cx.notify();
     }
 
@@ -1748,17 +1878,140 @@ mod tests {
             shell.node = Some(Node::column_test_node());
             shell.read_session_management_capabilities(cx);
             assert!(shell.session_capabilities_pending());
-            shell.session_management.capabilities = Some(
-                serde_json::from_value(serde_json::json!({
-                    "protocol":"test", "supportedActions":["session_organization"]
-                }))
-                .unwrap(),
-            );
+            shell.session_management.seed_organization_capability();
             shell.session_management.capability_error = Some("old".into());
             shell.replace_column_connection(Node::column_test_node(), None, cx);
             assert!(!shell.session_management.supports("session_organization"));
             assert!(shell.session_management.capability_error.is_none());
             assert!(shell.session_capabilities_pending());
+        });
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn reconnect_during_delete_preflight_prevents_the_later_write(cx: &mut gpui::TestAppContext) {
+        use super::{Edit, Request};
+        use crate::data::{Node, Snapshot};
+        use std::time::Duration;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let node = Node::remote_test_node(&format!("http://{}", listener.local_addr().unwrap()));
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            super::Shell::new(Snapshot::fixture(), None, window.appearance(), cx)
+        });
+        view.update(cx, |shell, cx| {
+            shell.node = Some(node.clone());
+            let row = &mut shell.snapshot.sessions[0];
+            row.id = "original".into();
+            row.project_id = "project".into();
+            shell.submit_session_edit(
+                Request {
+                    index: 0,
+                    id: "original".into(),
+                    project: "project".into(),
+                    edit: Edit::Delete,
+                    quick: true,
+                    check_idle: false,
+                    allow_pre_start_recovery: false,
+                },
+                false,
+                cx,
+            );
+        });
+        let rt = node.provider_request_runtime();
+        let (listener, mut stream) = rt.block_on(async {
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+            let (socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut stream = BufReader::new(socket);
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("GET /api/v1/sessions/original "));
+            while line != "\r\n" {
+                line.clear();
+                assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+            }
+            (listener, stream)
+        });
+        view.update(cx, |shell, cx| shell.rebind_session_management(cx));
+        rt.block_on(async move {
+            let body=r#"{"sessionId":"original","projectId":"project","status":"idle","createdAt":1,"updatedAt":2,"lastSeq":0}"#;
+            let response=format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
+            stream.write_all(response.as_bytes()).await.unwrap();
+            drop(stream);
+            while let Ok(Ok((socket,_)))=tokio::time::timeout(Duration::from_millis(250),listener.accept()).await {
+                let mut line=String::new();
+                BufReader::new(socket).read_line(&mut line).await.unwrap();
+                assert!(line.is_empty() || line.starts_with("GET /api/v1/capabilities "),"old preflight started a write after reconnect");
+            }
+        });
+        view.update(cx, |shell, _| {
+            assert!(shell.session_management.has_request());
+            assert!(!shell.snapshot.sessions[0].deleted);
+        });
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn reconnect_keeps_edit_for_readback_and_ignores_late_results(cx: &mut gpui::TestAppContext) {
+        use super::{Edit, ManagementConnection, Outcome, Request, Task};
+        use crate::data::{Node, Snapshot};
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            super::Shell::new(Snapshot::fixture(), None, window.appearance(), cx)
+        });
+        view.update(cx, |shell, cx| {
+            let node = Node::column_test_node();
+            shell.node = Some(node.clone());
+            let old = ManagementConnection::capture(shell).unwrap();
+            let session = &shell.snapshot.sessions[0];
+            let request = Request {
+                index: 0,
+                id: session.id.clone(),
+                project: session.project_id.clone(),
+                edit: Edit::Delete,
+                quick: true,
+                check_idle: false,
+                allow_pre_start_recovery: false,
+            };
+            let title = session.title.clone();
+            shell.session_management.request = Some(request.clone());
+            shell.session_management.pending = Some(Task::ready(()));
+            shell.session_management.status = Some(SessionActivity::Running);
+            shell.replace_column_connection(node, None, cx);
+            assert!(shell.session_management.status.is_none());
+            assert!(shell.session_management.pending.is_none());
+            assert!(shell.session_management.request.as_ref() == Some(&request));
+            shell.complete_session_edit(&old, 0, 0, &request, Outcome::Deleted, cx);
+            shell.complete_session_edit(&old, 0, 0, &request, Outcome::Rejected("late".into()), cx);
+            assert!(!shell.snapshot.sessions[0].deleted);
+            assert_eq!(shell.snapshot.sessions[0].title, title);
+            assert!(shell.session_management.error.is_none());
+            let current = ManagementConnection::capture(shell).unwrap();
+            shell.session_management.edit_revision = 1;
+            shell.complete_session_edit(&current, 0, 0, &request, Outcome::Deleted, cx);
+            assert!(shell.session_management.has_request());
+            assert!(!shell.snapshot.sessions[0].deleted);
+            shell.complete_session_edit(
+                &current,
+                1,
+                0,
+                &request,
+                Outcome::Rejected("verified".into()),
+                cx,
+            );
+            assert!(!shell.session_management.has_request());
+            assert_eq!(shell.session_management.error.as_deref(), Some("verified"));
         });
     }
 
@@ -1949,7 +2202,7 @@ mod tests {
                 }
             };
             let (outcome, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                tokio::join!(request.run(&client, false), serve)
+                tokio::join!(request.run(&client, false, || true), serve)
             })
             .await
             .unwrap();
@@ -1959,6 +2212,46 @@ mod tests {
                 ),
                 None => assert!(matches!(outcome, Outcome::Deleted)),
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn pre_start_delete_never_aborts_before_confirming_identity_and_resume_state() {
+        use super::{Edit, Outcome, Request, WorkspaceClient};
+        for (id, project, pending) in [
+            ("different", "project", false),
+            ("original", "other", false),
+            ("original", "project", true),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client =
+                WorkspaceClient::new(&format!("http://{}", listener.local_addr().unwrap()))
+                    .unwrap();
+            let request = Request {
+                index: 0,
+                id: "original".into(),
+                project: "project".into(),
+                edit: Edit::Delete,
+                quick: false,
+                check_idle: false,
+                allow_pre_start_recovery: true,
+            };
+            let record = serde_json::json!({"sessionId":id,"projectId":project,"status":"running","pendingResume":pending,"createdAt":1,"updatedAt":2,"lastSeq":0}).to_string();
+            let run = async {
+                let result = request.run(&client, false, || true);
+                tokio::pin!(result);
+                tokio::select! {
+                    () = session_reply(&listener,"GET","200 OK",&record) => (),
+                    _ = &mut result => panic!("preflight did not wait for the session summary"),
+                }
+                tokio::select! {
+                    outcome = result => assert!(matches!(outcome,Outcome::DeleteBlocked{..})),
+                    _ = listener.accept() => panic!("unexpected follow-up after a blocked deletion"),
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(5), run)
+                .await
+                .unwrap();
         }
     }
 
@@ -1994,7 +2287,7 @@ mod tests {
                 session_reply(&listener, "GET", status, body).await;
             };
             let (outcome, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                tokio::join!(request.run(&client, false), serve)
+                tokio::join!(request.run(&client, false, || true), serve)
             })
             .await
             .unwrap();
@@ -2033,7 +2326,7 @@ mod tests {
                     ("404 Not Found", r#"{"error":"missing"}"#),
                 ] {
                     let reply = session_reply(&listener, "GET", status, body);
-                    let (outcome, ()) = tokio::join!(request.run(&client, true), reply);
+                    let (outcome, ()) = tokio::join!(request.run(&client, true, || true), reply);
                     match status {
                         "200 OK" => assert!(matches!(outcome, Outcome::Observed { session, matched: false } if session.title == "Other title")),
                         "404 Not Found" => assert!(matches!(outcome, Outcome::Rejected(_))),

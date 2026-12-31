@@ -6,6 +6,7 @@ WorkrPi App runs on Android and iOS. The computer's node owns projects, conversa
 
 ## Connect and reconnect
 
+- When the node rejects a login or confirms device revocation, the app hides open history and invalidates the cache for that grant. Brief outages, paused sharing and local cookie expiry preserve offline reading. After sign-in, the app checks the new scope before reopening a conversation. Drafts and attachments are kept. If a send or queue request was unconfirmed, review the history and queue before resending. A matching message under the new login cannot clear the old draft.
 - On the computer, go to Settings → Collaboration and allow WorkrPi connections. Use Nearby nodes on the same network, scan the node's QR code, or sign in with its shared password.
 - For roaming, enable pairing and automatic reconnection in the computer's External discovery settings. Scan and choose Confirm pairing and sign in. Connection diagnostics shows the active path and connection status.
 - The banner below a conversation title shows reconnect and catch-up progress. Use Reconnect to retry. Verify a changed certificate against the computer's Address and certificate settings. Sign in or pair again when the app indicates that authorization has expired.
@@ -37,6 +38,7 @@ const _appDocsZh = r'''# WorkrPi App 使用指南
 
 ## 连接和重连
 
+- 节点明确拒绝登录或确认设备撤权时，应用会隐藏已打开的历史并使该授权的缓存失效。暂时断网、暂停共享或仅本机登录到期时仍可阅读已有缓存。重新登录后，应用会先核对会话范围，再打开仍可访问的会话。草稿和附件会保留。如果上次发送或排队的结果尚未确认，请核对历史和队列，再决定是否重发。新登录中的同文消息不会清除旧草稿。
 - 在电脑「设置 → 工作协同」启用本机协同，打开「允许 WorkrPi 连接」。同网时可用「附近节点」，也可扫电脑协同首页的二维码或用共享密码登录。
 - 跨网使用需要在电脑「外网发现」中允许跨网配对和自动重连。手机扫码后点「确认绑定并登录」。在「连接诊断」查看当前连接路径和状态。
 - 会话标题下的提示会显示重连、权限确认和消息同步进度。可以点「重连」。如提示证书有变，先在电脑的「地址与证书」核对指纹。如登录失效，按提示重新登录或扫码。

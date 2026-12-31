@@ -6,6 +6,10 @@ use std::{
     sync::{LazyLock, Mutex},
 };
 thread_local! {
+    pub static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static FAIL_DELETE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub static IGNORE_DELETE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub static FAIL_AFTER_SET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub static LOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 struct Builder;
@@ -33,9 +37,13 @@ impl CredentialApi for Record {
             .lock()
             .unwrap()
             .insert(self.0.clone(), value.to_vec());
+        if FAIL_AFTER_SET.get() {
+            return Err(keyring::Error::Invalid("fixture".into(), "write".into()));
+        }
         Ok(())
     }
     fn get_secret(&self) -> keyring::Result<Vec<u8>> {
+        READS.set(READS.get() + 1);
         RECORDS
             .lock()
             .unwrap()
@@ -44,6 +52,12 @@ impl CredentialApi for Record {
             .ok_or(keyring::Error::NoEntry)
     }
     fn delete_credential(&self) -> keyring::Result<()> {
+        if FAIL_DELETE.get() {
+            return Err(keyring::Error::Invalid("fixture".into(), "delete".into()));
+        }
+        if IGNORE_DELETE.get() {
+            return Ok(());
+        }
         RECORDS
             .lock()
             .unwrap()

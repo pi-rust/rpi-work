@@ -65,7 +65,9 @@ Close the panel and use `/btw` to reopen the latest answer. **Stop side question
 
 ### Offline and reconnecting
 
-The app encrypts the conversation list, snapshots and reading positions with AES-256-GCM. Each sign-in gets a new key in system secure storage. Locked storage or damaged files leave the preview unavailable. A temporary pause keeps the cache. Once the phone learns that a device binding was revoked, its history becomes unavailable. Upgrading discards old plaintext history and rebuilds it on sync. Drafts and their attachments are preserved.
+The app encrypts the conversation list, snapshots and reading positions with AES-256-GCM. Each sign-in gets a new key in system secure storage. Locked storage or damaged files leave the preview unavailable. Upgrading discards legacy plaintext history. When the last node opens automatically, the first successful online verification provisions a key and synchronization rebuilds the cache.
+
+When the node rejects a login or confirms device revocation, the app hides open history and invalidates the cache for that grant. This includes other open views sharing the grant, even during an upgrade of a legacy cache. Brief outages, paused sharing and local cookie expiry preserve offline reading. After sign-in, the app checks the new scope before reopening a conversation. Drafts and attachments are kept. If a send or queue request was unconfirmed, review the history and queue before resending. A matching message under the new login cannot clear the old draft.
 
 During reconnection, the welcome screen shows when the app is connecting to your computer or updating conversations. An open conversation shows when the app is loading messages or catching up on missed messages. The notice clears when the conversation is ready.
 
