@@ -1,5 +1,5 @@
 """Run on macOS or Linux with the ui-tests binary, rpi executable and rpi-goal dynamic library, in that order.
-Add --start-turns for an extension advertising the atomic start option."""
+Add --start-turns to test atomic start, native retry and a 100-turn budget."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -94,3 +94,4 @@ if __name__ == '__main__':
     verify(*paths, 2, atomic, 'wait')
     if atomic:
         verify(*paths, 4, atomic, 'retry')
+        verify(*paths, 100, atomic)
