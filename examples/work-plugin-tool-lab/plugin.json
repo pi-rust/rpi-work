@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 2,
+  "id": "example.tool-lab",
+  "name": "Tool Lab · 工具审核",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.94, <0.2.0"},
+  "limits": {"directTools":["read"]},
+  "contributions": [
+    {"type":"ui","slot":"inspector.tabs","scope":"project","id":"lab","title":"Tool Lab · 工具审核","text":"Local interactive panel unavailable · 本机交互面板不可用"},
+    {"type":"ui","slot":"project.row.menu","scope":"project","id":"review","title":"Review read · 审核读取","action":{"type":"openPanel","target":"lab"}},
+    {"type":"ui","slot":"editor.context.menu","scope":"project","id":"test","title":"Tool Lab · 工具测试","action":{"type":"openPanel","target":"lab"}}
+  ]
+}

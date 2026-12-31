@@ -5,6 +5,7 @@ mod metrics;
 mod process;
 pub mod project;
 mod router;
+mod runtime;
 mod sandbox;
 mod service;
 mod supervisor;
@@ -12,6 +13,7 @@ mod tools;
 mod worker;
 use super::{Archive, InspectorAdmission, Record, Store, archive_path, validate_inspector_grants};
 use process::Process;
+pub use runtime::Lifecycle;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -20,7 +22,7 @@ use std::{
 };
 pub use supervisor::{Client, Command, Supervisor};
 pub use tools::GRANT as TOOL_GRANT;
-use work_plugin_api::Activation;
+use work_plugin_api::{Activation, Background};
 use worker::FRAME;
 pub use worker::{WORKER_FLAG, run_worker};
 
@@ -35,10 +37,18 @@ struct Worker {
     retry: Instant,
     failures: u32,
     stopped: bool,
+    notified: bool,
+    recovery_pending: bool,
+    restarts: u32,
+    quota: Option<runtime::Quota>,
 }
 impl Worker {
     fn new(record: Record) -> Self {
         Self {
+            quota: record
+                .inspector_grants
+                .contains(Background::RUNTIME_QUOTA)
+                .then(runtime::Quota::new),
             record,
             process: None,
             services: BTreeMap::new(),
@@ -49,6 +59,9 @@ impl Worker {
             retry: Instant::now(),
             failures: 0,
             stopped: false,
+            notified: false,
+            recovery_pending: false,
+            restarts: 0,
         }
     }
     fn log(&mut self, message: &str) {
@@ -63,9 +76,10 @@ impl Worker {
         self.tools.clear();
         self.subscriptions.clear();
     }
-    fn fail(&mut self, error: &str) {
+    fn fail(&mut self, error: &'static str) {
         self.clear();
         self.log(error);
+        self.recovery_pending = !self.stopped;
         self.failures = self.failures.saturating_add(1);
         self.retry = Instant::now() + Duration::from_secs(1 << self.failures.min(6));
     }
@@ -143,7 +157,17 @@ impl Manager {
 
     fn authorize(&self, id: &str, permission: &str) -> Result<InspectorAdmission, String> {
         let worker = self.workers.get(id).ok_or("Worker unavailable")?;
-        Store::admit_worker_at(&self.directory, &worker.record, permission)
+        let admission = Store::admit_worker_at(&self.directory, &worker.record, permission)?;
+        self.check_epoch()?;
+        Ok(admission)
+    }
+
+    // Called under registry admission. A safe-mode round trip expires in-flight work.
+    fn check_epoch(&self) -> Result<(), String> {
+        if crate::plugins::Preferences::load_at(&self.directory)?.safe_epoch() != self.safe_epoch {
+            return Err("Worker authorization expired".into());
+        }
+        Ok(())
     }
 
     fn script(&self, id: &str) -> Result<String, String> {
@@ -182,11 +206,11 @@ impl Manager {
             return Ok(());
         }
         let result = self.launch(id).await;
-        if let Err(error) = &result
+        if result.is_err()
             && let Some(worker) = self.workers.get_mut(id)
             && worker.retry <= Instant::now()
         {
-            worker.fail(error);
+            worker.fail("Worker launch failed");
         }
         result
     }
@@ -196,7 +220,12 @@ impl Manager {
         drop(self.authorize(id, "background.run")?);
         let process = Process::start(&self.exe, id, &script).await?;
         self.workers.get_mut(id).ok_or("Missing worker")?.process = Some(process);
-        Box::pin(self.dispatch(id, json!({"kind":"activate"}))).await?;
+        let lifecycle = self.permits(id, Background::LIFECYCLE);
+        Box::pin(self.dispatch(id, json!({"kind":"activate", "lifecycle":lifecycle}))).await?;
+        self.workers
+            .get_mut(id)
+            .ok_or("Missing worker")?
+            .recovery_pending = false;
         Ok(())
     }
 
@@ -214,11 +243,10 @@ impl Manager {
         self.stack.pop();
         let worker = self.workers.get_mut(id).ok_or("Missing worker")?;
         worker.metrics.record(&kind, started, result.is_ok());
-        match &result {
-            Ok(_) => {
-                worker.process = Some(process);
-            }
-            Err(error) => worker.fail(error),
+        if result.is_ok() {
+            worker.process = Some(process);
+        } else {
+            worker.fail("Worker dispatch failed");
         }
         result
     }
@@ -254,6 +282,15 @@ impl Manager {
                 )
             {
                 return Err("Worker is shutting down".into());
+            }
+            if let Some(quota) = self
+                .workers
+                .get_mut(id)
+                .and_then(|worker| worker.quota.as_mut())
+                && !quota.admit(Instant::now())
+            {
+                message = json!({"error":"Worker bridge quota exceeded"});
+                continue;
             }
             message = match self.route(id, request).await {
                 Ok(value) => json!({"value":value}),

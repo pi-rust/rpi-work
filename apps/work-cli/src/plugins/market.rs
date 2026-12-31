@@ -89,6 +89,10 @@ pub(super) async fn install(
         .archive_with_progress(network, HOST_VERSION, &|_| {})
         .await
         .map_err(|_| "Could not verify plugin archive or host compatibility")?;
+    release
+        .recheck_install(network, HOST_VERSION, &archive)
+        .await
+        .map_err(|_| INVALID_SOURCE)?;
     if let Some(record) = prior
         && record.sha256 == archive.sha256()
         && installer.grants.is_empty()

@@ -3,9 +3,9 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use work_host::plugins::{
     Store,
-    background::{Command, Supervisor, WORKER_FLAG, hooks::Hook, run_worker},
+    background::{Command, Lifecycle, Supervisor, WORKER_FLAG, hooks::Hook, run_worker},
 };
-use work_plugin_api::Archive;
+use work_plugin_api::{Archive, Background};
 const VERSION: &str = "0.1.72";
 const PROVIDER: &str = r"
 let withdraw
@@ -54,7 +54,16 @@ work.on('message', async input => {
 ";
 
 fn archive(id: &str, activation: &str, grants: &[&str], code: &str) -> Vec<u8> {
-    let manifest = json!({"schemaVersion":2,"id":id,"version":"1.0.0","name":id,"engines":{"work":"*"},"background":{"activation":activation,"permissions":grants}}).to_string();
+    versioned_archive(id, "1.0.0", activation, grants, code)
+}
+fn versioned_archive(
+    id: &str,
+    version: &str,
+    activation: &str,
+    grants: &[&str],
+    code: &str,
+) -> Vec<u8> {
+    let manifest = json!({"schemaVersion":2,"id":id,"version":version,"name":id,"engines":{"work":"*"},"background":{"activation":activation,"permissions":grants}}).to_string();
     let mut builder = tar::Builder::new(Vec::new());
     for (name, text) in [
         ("plugin.json", manifest.as_str()),
@@ -175,6 +184,12 @@ impl Fixture {
             .iter()
             .find(|r| r.manifest.id == id)
             .unwrap()
+    }
+    async fn invoke(&self, id: &str, command: Command) -> Result<Value, String> {
+        self.supervisor
+            .client
+            .invoke(id, self.store.revision, &self.record(id).sha256, command)
+            .await
     }
     async fn control(&self, command: Command) -> Result<Value, String> {
         self.supervisor
@@ -424,6 +439,7 @@ async fn check() {
     fixture.independent_refresh().await;
     fixture.recovery_and_revocation().await;
     drop(fixture);
+    device_runtime().await;
     offline_mailbox().await;
     tokio::time::timeout(std::time::Duration::from_secs(12), project_scope())
         .await
@@ -612,4 +628,351 @@ async fn offline_mailbox() {
     println!(
         "Offline mailbox persisted, replayed until acknowledgement and rejected stale generations"
     );
+}
+
+const PHASES: &str = r"
+work.on('lifecycle', phase => work.log(phase))
+work.on('signal', (...args) => { if (args.length) throw Error('payload'); work.log('signal') })
+work.on('message', () => 'ordinary')
+work.on('deactivate', () => work.log('deactivate'))
+work.on('dispose', () => work.log('dispose'))
+";
+const PHASE_GRANTS: &[&str] = &["background.run", Background::LIFECYCLE, Background::SIGNAL];
+
+async fn device_runtime() {
+    let mut fixture = Fixture {
+        store: install("legacy", "onDemand", &["background.run"], PHASES),
+        supervisor: Supervisor::start(VERSION).unwrap(),
+    };
+    for action in ["desktop.runtime.signal", "desktop.runtime.lifecycle"] {
+        assert!(Command::from_panel(action, json!({})).is_err());
+    }
+    for command in [
+        Command::Signal,
+        Command::Lifecycle(Lifecycle::Installed),
+        Command::Lifecycle(Lifecycle::BeforeDisable),
+    ] {
+        assert!(fixture.invoke("legacy", command).await.is_err());
+    }
+    assert_eq!(
+        fixture.invoke("legacy", Command::Status).await.unwrap()["running"],
+        false
+    );
+    fixture.invoke("legacy", Command::Start).await.unwrap();
+    assert_eq!(
+        fixture.invoke("legacy", Command::Logs).await.unwrap(),
+        json!([])
+    );
+    let legacy = fixture.invoke("legacy", Command::Metrics).await.unwrap();
+    assert!(legacy.get("resourceUsage").is_none() && legacy.get("recovery").is_none());
+    lifecycle_events(&mut fixture).await;
+    bridge_quota(&mut fixture).await;
+    signal_revocation(&mut fixture).await;
+    bounded_recovery(&mut fixture).await;
+    println!(
+        "Device notifications, explicit activation, bridge quota, recovery and revocation passed"
+    );
+}
+
+async fn lifecycle_events(fixture: &mut Fixture) {
+    let id = "phases";
+    fixture.store = install(id, "onDemand", PHASE_GRANTS, PHASES);
+    let post = || Command::Lifecycle(Lifecycle::Installed);
+    assert_eq!(
+        fixture.invoke(id, Command::Status).await.unwrap()["running"],
+        false
+    );
+    fixture.invoke(id, post()).await.unwrap();
+    assert!(fixture.invoke(id, post()).await.is_err());
+    let spoof = json!({"kind":"lifecycle", "input":"beforeUninstall"});
+    assert_eq!(
+        fixture.invoke(id, Command::Message(spoof)).await.unwrap(),
+        "ordinary"
+    );
+    assert_eq!(
+        fixture.invoke(id, Command::Logs).await.unwrap(),
+        json!(["started", "installed"])
+    );
+    let old = fixture.record(id).clone();
+    let previous_revision = fixture.store.revision;
+    let bytes = versioned_archive(id, "1.1.0", "onDemand", PHASE_GRANTS, PHASES);
+    let current = Archive::parse(&bytes, VERSION).unwrap();
+    fixture.store = Store::install_with_inspector_grants(
+        &current,
+        None,
+        Some(&old),
+        old.inspector_grants.clone(),
+    )
+    .unwrap()
+    .commit_with_archive(&bytes)
+    .unwrap();
+    assert!(
+        fixture
+            .supervisor
+            .client
+            .invoke(id, previous_revision, &old.sha256, post())
+            .await
+            .is_err()
+    );
+    fixture
+        .invoke(id, Command::Lifecycle(Lifecycle::Updated))
+        .await
+        .unwrap();
+    fixture
+        .invoke(id, Command::Lifecycle(Lifecycle::BeforeDisable))
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.invoke(id, Command::Logs).await.unwrap(),
+        json!([
+            "started",
+            "updated",
+            "beforeDisable",
+            "stopping",
+            "deactivate",
+            "dispose"
+        ])
+    );
+    assert!(fixture.invoke(id, Command::Signal).await.is_err());
+    fixture.store = Store::change(id, Some(false), VERSION).unwrap();
+    assert!(fixture.invoke(id, Command::Signal).await.is_err());
+    fixture.store = Store::change(id, Some(true), VERSION).unwrap();
+    fixture.invoke(id, Command::Signal).await.unwrap();
+    fixture
+        .invoke(id, Command::Lifecycle(Lifecycle::BeforeUninstall))
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.invoke(id, Command::Logs).await.unwrap(),
+        json!([
+            "started",
+            "signal",
+            "beforeUninstall",
+            "stopping",
+            "deactivate",
+            "dispose"
+        ])
+    );
+    reinstall_lifecycle(fixture, id, &bytes).await;
+}
+
+async fn reinstall_lifecycle(fixture: &mut Fixture, id: &str, bytes: &[u8]) {
+    let previous_revision = fixture.store.revision;
+    let current = Archive::parse(bytes, VERSION).unwrap();
+    let previous = fixture.record(id).clone();
+    Store::uninstall(&previous).unwrap();
+    fixture.store = Store::install_with_inspector_grants(
+        &current,
+        None,
+        None,
+        previous.inspector_grants.clone(),
+    )
+    .unwrap()
+    .commit_with_archive(bytes)
+    .unwrap();
+    assert_eq!(fixture.record(id).sha256, previous.sha256);
+    assert!(
+        fixture
+            .supervisor
+            .client
+            .invoke(id, previous_revision, &previous.sha256, Command::Signal)
+            .await
+            .is_err()
+    );
+    fixture
+        .invoke(id, Command::Lifecycle(Lifecycle::BeforeUninstall))
+        .await
+        .unwrap();
+    assert_eq!(fixture.invoke(id, Command::Logs).await.unwrap(), json!([]));
+    assert_eq!(
+        fixture.invoke(id, Command::Metrics).await.unwrap()["calls"],
+        0
+    );
+    Store::uninstall(fixture.record(id)).unwrap();
+}
+
+async fn bridge_quota(fixture: &mut Fixture) {
+    let id = "metered";
+    fixture.store = install(
+        id,
+        "onDemand",
+        &["background.run", Background::RUNTIME_QUOTA],
+        r"
+        work.on('message', count => {
+          try { for (let i=0;i<count;i++) work.log('ok') } catch(e) { return e.message }
+          return 'accepted'
+        })
+    ",
+    );
+    for _ in 0..4 {
+        assert_eq!(
+            fixture
+                .invoke(id, Command::Message(json!(32)))
+                .await
+                .unwrap(),
+            "accepted"
+        );
+    }
+    fixture.invoke(id, Command::Reload).await.unwrap();
+    assert_eq!(
+        fixture
+            .invoke(id, Command::Message(json!(1)))
+            .await
+            .unwrap(),
+        "Worker bridge quota exceeded"
+    );
+    let metrics = fixture.invoke(id, Command::Metrics).await.unwrap();
+    assert_eq!(
+        metrics["resourceUsage"],
+        json!({"windowSeconds":60,"bridgeLimit":128,"bridgeUsed":128,"rejected":1})
+    );
+    assert!(!metrics.to_string().contains("accepted"));
+    assert_eq!(
+        fixture
+            .invoke(id, Command::Logs)
+            .await
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        64
+    );
+    Store::change(id, Some(false), VERSION).unwrap();
+    fixture.store = Store::change(id, Some(true), VERSION).unwrap();
+    assert_eq!(
+        fixture.invoke(id, Command::Metrics).await.unwrap()["resourceUsage"]["bridgeUsed"],
+        0
+    );
+}
+
+async fn signal_revocation(fixture: &mut Fixture) {
+    use work_host::plugins::{MarketChange, Preferences};
+    let id = "late-signal";
+    fixture.store = install(
+        id,
+        "onDemand",
+        &[
+            "background.run",
+            Background::SIGNAL,
+            Background::BOUNDED_RECOVERY,
+        ],
+        r"
+        work.on('signal', async () => {
+            await Promise.resolve()
+            const until = Date.now()+400
+            while (Date.now() < until) {}
+            work.log('late')
+        })
+    ",
+    );
+    let toggle_safe_mode = || {
+        for enabled in [true, false] {
+            let prefs = Preferences::load().unwrap();
+            Preferences::set_market(prefs.revision(), MarketChange::SafeMode(enabled))
+                .unwrap()
+                .unwrap();
+        }
+    };
+    // The admission callback runs on the supervisor after queueing and before refresh.
+    let queued = fixture
+        .supervisor
+        .client
+        .invoke_if(
+            id,
+            fixture.store.revision,
+            &fixture.record(id).sha256,
+            Command::Signal,
+            move || {
+                toggle_safe_mode();
+                Ok(())
+            },
+        )
+        .await;
+    assert!(queued.is_err());
+    assert_eq!(
+        fixture.invoke(id, Command::Status).await.unwrap()["running"],
+        false
+    );
+    fixture.invoke(id, Command::Start).await.unwrap();
+    let (stale, ()) = tokio::join!(fixture.invoke(id, Command::Signal), async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        toggle_safe_mode();
+    });
+    assert!(stale.is_err());
+    assert_eq!(fixture.invoke(id, Command::Logs).await.unwrap(), json!([]));
+    fixture.invoke(id, Command::Start).await.unwrap();
+    let (late, revoked) = tokio::join!(fixture.invoke(id, Command::Signal), async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        Store::revoke_inspector_grants(fixture.record(id)).unwrap()
+    });
+    assert!(late.is_err());
+    fixture.store = revoked;
+    for command in [
+        Command::Signal,
+        Command::Start,
+        Command::Lifecycle(Lifecycle::BeforeUninstall),
+    ] {
+        assert!(fixture.invoke(id, command).await.is_err());
+    }
+}
+
+async fn bounded_recovery(fixture: &mut Fixture) {
+    let id = "faulty";
+    fixture.store = install(
+        id,
+        "onDemand",
+        &[
+            "background.run",
+            Background::SIGNAL,
+            Background::BOUNDED_RECOVERY,
+        ],
+        r"
+        work.on('activate', () => work.log('ready'))
+        work.on('signal', () => { work.log('once'); throw Error('synthetic-private-error') })
+    ",
+    );
+    for _ in 0..2 {
+        assert!(fixture.invoke(id, Command::Signal).await.is_err());
+        assert_eq!(
+            fixture.invoke(id, Command::Metrics).await.unwrap()["recovery"]["pending"],
+            true
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if fixture.invoke(id, Command::Status).await.unwrap()["running"] == true {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    assert!(fixture.invoke(id, Command::Signal).await.is_err());
+    let metrics = fixture.invoke(id, Command::Metrics).await.unwrap();
+    assert_eq!(
+        metrics["recovery"],
+        json!({"limit":2,"attempts":2,"pending":false,"exhausted":true})
+    );
+    assert_eq!(metrics["errors"], 3);
+    let logs = fixture.invoke(id, Command::Logs).await.unwrap();
+    assert!(!logs.to_string().contains("synthetic-private-error"));
+    assert_eq!(
+        logs.as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| **v == "once")
+            .count(),
+        3
+    );
+    assert_eq!(
+        fixture
+            .invoke("legacy", Command::Message(Value::Null))
+            .await
+            .unwrap(),
+        "ordinary"
+    );
+    let revoked = Store::revoke_inspector_grants(fixture.record(id)).unwrap();
+    fixture.store = revoked;
+    assert!(fixture.invoke(id, Command::Start).await.is_err());
 }

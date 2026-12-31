@@ -309,6 +309,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(all(test, feature = "ui-tests"))]
+        if self.plugin_ui.headless_panel_port {
+            return;
+        }
         if !self.live_inspector(token, window) {
             return;
         }
@@ -956,6 +960,9 @@ async fn invoke(
                     work_plugin_api::GET_UI_REVISION=>{
                         serde_json::from_value::<EmptyArguments>(arguments).map_err(|_|"Expected no arguments")?;
                         shell.panel_ui_revision(token).map(Dispatch::Immediate)
+                    }
+                    work_plugin_api::OFFER_EDITOR_SERVICES => {
+                        shell.offer_editor_services(token,arguments,cx).map(Dispatch::Immediate)
                     }
                     work_plugin_api::OFFER_CONTEXT=>{
                         let plugin=surface.key.plugin.clone();

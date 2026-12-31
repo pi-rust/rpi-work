@@ -3,7 +3,7 @@ import {parseArgs} from 'node:util';
 import {spawnSync} from 'node:child_process';
 import {writeFileSync, lstatSync} from 'node:fs';
 import {resolve, dirname, sep} from 'node:path';
-import {desktopVersion, directory, inspect, source} from './dev/archive.mjs';
+import {desktopVersion, directory, inspect, prepareInspector, source} from './dev/archive.mjs';
 import {scaffold} from './dev/scaffold.mjs';
 import {screenshots} from './dev/screenshots.mjs';
 import {simulate} from './dev/simulator.mjs';
@@ -48,6 +48,7 @@ async function run([command, ...args]) {
   if (command === 'serve' || command === 'studio') {
     const port = Number(values.port ?? 0);
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(usage);
+    prepareInspector();
     const server = await serve(load, bytes => inspect(bytes, host), port,
       command === 'studio' ? studioOptions(versions, inspect) : undefined);
     console.log(server.url);

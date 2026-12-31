@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "example.editor-services",
+  "version": "1.0.0",
+  "title": "Editor services · 编辑器建议",
+  "description": "Suggest changes to the current selection. 仅针对本次选区生成建议。",
+  "panels": [{"id":"editor","title":"Editor services · 编辑器建议","slot":"workspace.bottom.panels","entry":"editor.html","protocol":1}],
+  "actions": {
+    "take": {"capability":"desktop.takeUiAction","localOnly":true},
+    "offer": {"capability":"desktop.offerEditorServices","localOnly":true}
+  }
+}

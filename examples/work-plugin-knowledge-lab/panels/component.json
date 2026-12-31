@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "example.knowledge-lab",
+  "version": "1.0.0",
+  "title": "Knowledge Lab · 知识库",
+  "description": "Local notes and reviewed context candidates · 本机记忆与上下文候选审核",
+  "panels": [
+    {"id":"project","title":"Project notes · 项目记忆","slot":"workspace.bottom.panels","entry":"project.html","protocol":1},
+    {"id":"session","title":"Session notes · 会话记忆","slot":"workspace.bottom.panels","entry":"session.html","protocol":1}
+  ],
+  "actions": {
+    "read": {"capability":"desktop.storage.get","localOnly":true},
+    "write": {"capability":"desktop.storage.set","localOnly":true},
+    "offer": {"capability":"desktop.offerContext","localOnly":true}
+  }
+}

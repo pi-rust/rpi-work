@@ -62,3 +62,5 @@ For browser prototypes run `npm ci --prefix tools` and `npm run install-browser 
 ## Plugin compatibility and performance
 
 Run `python3 tests/e2e/plugin-release-source.py <rpi-work>` in an isolated fixture to exercise schema 2 discovery, stable selection and digest rejection. Use `python3 tests/e2e/plugin-performance.py <previous-test-binary> <new-test-binary>` to alternate the same desktop `ui-tests` workloads on a single macOS or Linux host. Match the compiler, features and optimization profile. One warm-up precedes seven measured runs by default. The medians cover whole test process duration and peak resident memory. These include fixture setup and teardown and cannot represent individual keystroke latency or native startup time.
+
+Run `python3 tests/e2e/editor-services.py <rpi-work> <desktop-test-binary>` for isolated registration, real selection, approval, revocation, apply and undo. The GPUI test window uses a fixture-driven port because it has no native WebView handle. Run the SDK `editor.test.mjs` and `model-lab.cjs`, `agent-lab.cjs`, `knowledge-lab.cjs`, `tool-lab.cjs` under `tests/e2e/` for separate panel and script coverage.

@@ -23,8 +23,15 @@ use crate::shell::desktop_plugins::MAX_SELECTION_BYTES as PLUGIN_SELECTION_MAX_B
 #[path = "source_symbols.rs"]
 mod symbols;
 
+#[path = "source_editor_services/edits.rs"]
+mod edits;
 #[path = "source_editor_providers.rs"]
 mod providers;
+#[path = "source_editor_services/services.rs"]
+mod services;
+#[path = "source_editor_services/views.rs"]
+mod views;
+pub(in crate::shell) use services::EditorStamp;
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(in crate::shell) struct DocumentId {
@@ -51,11 +58,13 @@ pub(super) struct Document {
     _subscription: Subscription,
     _selection_observer: Subscription,
     edit_revision: u64,
+    composing: bool,
     selection: Option<Range<usize>>,
     cursor_row: usize,
     scope: Option<lookup::Scope>,
     sequence: u64,
     language: &'static str,
+    service_icon: Option<&'static str>,
     saved: SharedString,
     sha256: String,
     crlf: bool,
@@ -268,8 +277,10 @@ impl Shell {
             else {
                 return;
             };
+            let was_composing = document.composing;
             let selection = input.update(cx, |input, cx| {
-                if input.marked_text_range(window, cx).is_some() {
+                document.composing = input.marked_text_range(window, cx).is_some();
+                if document.composing {
                     return None;
                 }
                 let range = input.selected_text_range(false, window, cx)?.range;
@@ -288,7 +299,10 @@ impl Shell {
             let changed = document.selection != selection;
             document.cursor_row = row;
             document.selection = selection;
-            if (changed && shell.has_plugin_slot(UiSlot::EditorSelectionActions))
+            let composition_changed = was_composing != document.composing;
+            if shell.has_editor_offer()
+                || composition_changed
+                || (changed && shell.has_plugin_slot(UiSlot::EditorSelectionActions))
                 || ((moved || changed)
                     && (shell.has_editor_line_plugins() || shell.has_source_providers()))
             {
@@ -302,11 +316,13 @@ impl Shell {
                 _subscription: subscription,
                 _selection_observer: selection_observer,
                 edit_revision: 0,
+                composing: false,
                 selection: None,
                 cursor_row: 0,
                 scope: self.files.plugin_scope.clone(),
                 sequence,
                 language,
+                service_icon: None,
                 sha256: digest(&file.content),
                 saved: value.clone(),
                 crlf,
@@ -691,6 +707,25 @@ impl Shell {
                 .flex_none()
                 .items_center()
                 .gap(px(3.0))
+                .when(
+                    document.service_icon.is_some()
+                        || document.language != symbols::language(&id.path),
+                    |row| {
+                        let editor = document.input.entity_id();
+                        row.child(
+                            self.project_toolbar_button(
+                                "reset-source-appearance",
+                                "rotate-ccw",
+                                self.tr("恢复文件图标和语言", "Reset file icon and language"),
+                                keyboard,
+                            )
+                            .debug_selector(|| "reset-source-appearance".into())
+                            .on_click(cx.listener(
+                                move |shell, _, _, cx| shell.reset_source_appearance(editor, cx),
+                            )),
+                        )
+                    },
+                )
                 .children(self.plugin_editor().and_then(|(_, id)| {
                     self.plugin_context_group(
                         UiSlot::EditorToolbar,
@@ -1104,6 +1139,7 @@ impl Shell {
                 )
                 .children(self.editor_line_plugins(cx))
                 .children(self.source_providers(cx))
+                .children(self.editor_service_view(cx))
                 .child(
                     div()
                         .flex_1()

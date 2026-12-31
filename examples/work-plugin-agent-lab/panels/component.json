@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "example.agent-lab",
+  "version": "1.0.0",
+  "title": "Agent Lab · 工作流",
+  "description": "Local workflows with manual review · 本地工作流与人工审核",
+  "panels": [
+    {"id":"lab","title":"Agent Lab · 工作流","slot":"inspector.tabs","entry":"lab.html","protocol":1}
+  ],
+  "actions": {"open":{"capability":"desktop.openProjectSession","localOnly":true}}
+}

@@ -160,6 +160,12 @@ async fn local_directory_verifies_archive_and_distrusts_index_claims() {
             .await,
         Err(Error::InvalidArchive)
     ));
+    // A stale selection may still preview the original pinned bytes, but may
+    // not commit an installation after the authority changed the digest.
+    assert_eq!(
+        release.recheck_install(&network, HOST, &archive).await,
+        Err(Error::InvalidIndex)
+    );
     // A different index cannot mutate a previous selection.
     assert!(
         release
@@ -508,4 +514,299 @@ async fn promotion_requires_paired_official_tags_and_exact_digests() {
     listing.releases[1].source = source;
     listing.releases[0].metadata.publisher = Publisher::Unverified;
     assert!(listing.promotion(0, &installed, &archive).is_none());
+}
+
+fn reviewed(review: Value) -> Value {
+    let mut item = row("1.0.1");
+    item["author"] = json!("example");
+    item["review"] = review;
+    json!({"schemaVersion":2, "plugins":[item]})
+}
+
+#[test]
+fn source_hints_are_bounded_and_cannot_mint_a_publisher_or_feedback_url() {
+    let parse = |review| {
+        index::parse(
+            &custom(),
+            Channel::Stable,
+            reviewed(review).to_string().as_bytes(),
+        )
+    };
+    for invalid in [
+        json!({"publisher":"official"}),
+        json!({"verified":true}),
+        json!({"risk":"standard"}),
+        json!({"issueUrl":"https://untrusted.invalid"}),
+        json!({"withdrawn":"true"}),
+        json!({"withdrawn":null}),
+        json!({"advisory":"bad\u{202e}id"}),
+        json!({"advisory":"x".repeat(1025)}),
+        json!({"advisory":"line\nbreak"}),
+        json!({"work":"=bad"}),
+        json!({"platforms":["linux"]}),
+        json!({"platforms":["linux-x86_64","linux-x86_64"]}),
+        json!({"platforms":["../outside"]}),
+        json!({"collections":["a","a"]}),
+        json!({"collections":[" a"]}),
+        json!({"collections":vec!["a";9]}),
+    ] {
+        assert!(matches!(parse(invalid), Err(Error::InvalidIndex)));
+    }
+    let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    let listing = parse(json!({"work":">=0.1.90, <1.0.0","platforms":[platform],"collections":["Tools"],"advisory":"[help](file:///tmp/demo) <b>text</b>"})).unwrap();
+    let release = &listing.releases[0];
+    assert_eq!(release.collections(), ["Tools"]);
+    assert_eq!(release.metadata().publisher, Publisher::Unverified);
+    assert_eq!(release.issue_page(), None);
+    assert_eq!(release.compatibility(HOST), Compatibility::Matches);
+    assert_eq!(release.compatibility("1.0.0"), Compatibility::Incompatible);
+    assert!(!release.can_review("invalid"));
+    assert_eq!(release.declared_risk(), Risk::High);
+    assert_eq!(
+        release.advisory(),
+        Some("[help](file:///tmp/demo) <b>text</b>")
+    );
+    let no_claims = parse(json!({})).unwrap();
+    assert_eq!(no_claims.releases[0].declared_risk(), Risk::Unknown);
+    assert_eq!(
+        no_claims.releases[0].compatibility(HOST),
+        Compatibility::Unknown
+    );
+    let unsupported = parse(json!({"platforms":["other-unknown"]})).unwrap();
+    assert!(!unsupported.releases[0].can_review(HOST));
+    let mut legacy = reviewed(json!({"withdrawn":true}));
+    legacy["schemaVersion"] = json!(1);
+    assert!(index::parse(&custom(), Channel::Stable, legacy.to_string().as_bytes()).is_err());
+}
+
+#[tokio::test]
+async fn withdrawal_before_or_during_transfer_blocks_preview_and_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = Source::local(dir.path()).unwrap();
+    let network = NetworkSettings::direct();
+    let write =
+        |review| fs::write(dir.path().join(INDEX_FILE), reviewed(review).to_string()).unwrap();
+    write(json!({}));
+    let original = source
+        .discover(Channel::Stable, &network)
+        .await
+        .unwrap()
+        .releases
+        .remove(0);
+    write(json!({"withdrawn":true}));
+    let withdrawn = source
+        .discover(Channel::Stable, &network)
+        .await
+        .unwrap()
+        .releases
+        .remove(0);
+    assert!(withdrawn.withdrawn());
+    assert!(matches!(
+        withdrawn
+            .archive_with_progress(&network, HOST, &|_| panic!("must not start"))
+            .await,
+        Err(Error::InvalidIndex)
+    ));
+    assert!(matches!(
+        withdrawn.offline_package(&network, HOST).await,
+        Err(Error::InvalidIndex)
+    ));
+    assert!(matches!(
+        original
+            .archive_with_progress(&network, HOST, &|event| assert!(matches!(
+                event,
+                ArchiveProgress::Resolving
+            )))
+            .await,
+        Err(Error::InvalidIndex)
+    ));
+    write(json!({"work":">=100.0.0"}));
+    let incompatible = source
+        .discover(Channel::Stable, &network)
+        .await
+        .unwrap()
+        .releases
+        .remove(0);
+    assert!(matches!(
+        incompatible
+            .archive_with_progress(&network, HOST, &|_| panic!("no TAR access"))
+            .await,
+        Err(Error::InvalidIndex)
+    ));
+    write(json!({}));
+    fs::write(dir.path().join(FILE), TAR).unwrap();
+    assert!(matches!(
+        original
+            .archive_with_progress(&network, HOST, &|event| {
+                if matches!(event, ArchiveProgress::Verifying) {
+                    write(json!({"withdrawn":true}));
+                }
+            })
+            .await,
+        Err(Error::InvalidIndex)
+    ));
+    fs::remove_file(dir.path().join(INDEX_FILE)).unwrap();
+    assert!(matches!(
+        original
+            .archive_with_progress(&network, HOST, &|_| {})
+            .await,
+        Err(Error::Unavailable)
+    ));
+}
+
+#[tokio::test]
+async fn official_advisories_use_only_exact_repository_assets_and_recheck_the_tag() {
+    let mut current = record("1.0.1", false, false);
+    current["body"] = json!("workrpi-withdrawn [click](https://untrusted.invalid)");
+    current["assets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"workrpi-advisory","label":"Update required","size":1}));
+    let (base, handler) = server(vec![(
+        "/api?per_page=100&page=1",
+        "200 OK",
+        json!([current]).to_string().into_bytes(),
+    )])
+    .await;
+    let listing = official::pages(
+        &Source::official().unwrap(),
+        Channel::Stable,
+        &base.join("api").unwrap(),
+        &loopback(),
+    )
+    .await
+    .unwrap();
+    handler.await.unwrap();
+    let release = &listing.releases[0];
+    assert!(!release.withdrawn());
+    assert_eq!(release.metadata().publisher, Publisher::OfficialRepository);
+    assert_eq!(
+        release.issue_page().as_deref(),
+        Some("https://github.com/pi-rust/rpi-plugins/issues/new")
+    );
+    assert_eq!(release.advisory(), Some("Update required"));
+    let check = |data: &Value| official::check_record(release, data.to_string().as_bytes());
+    assert!(check(&current).is_ok());
+    let mut changed = current.clone();
+    changed["author"]["login"] = json!("other");
+    assert_eq!(check(&changed), Err(Error::InvalidIndex));
+    current["assets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"workrpi-withdrawn","size":1}));
+    assert_eq!(check(&current), Err(Error::InvalidIndex));
+}
+
+#[tokio::test]
+async fn offline_directory_roundtrips_verified_bytes_and_never_exports_authority() {
+    let input = tempfile::tempdir().unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let network = NetworkSettings::direct();
+    let mut doc = reviewed(json!({"collections":["Tools"],"advisory":"Read before use"}));
+    doc["plugins"][0]["releaseNotes"] = json!("private notes");
+    fs::write(input.path().join(FILE), TAR).unwrap();
+    fs::write(input.path().join(INDEX_FILE), doc.to_string()).unwrap();
+    fs::write(dest.path().join(FILE), b"existing").unwrap();
+    let source = Source::local(input.path()).unwrap();
+    let release = source
+        .discover(Channel::Stable, &network)
+        .await
+        .unwrap()
+        .releases
+        .remove(0);
+    let folder = release
+        .offline_package(&network, HOST)
+        .await
+        .unwrap()
+        .save(dest.path())
+        .unwrap();
+    assert_eq!(folder.parent(), Some(dest.path()));
+    assert_eq!(fs::read(dest.path().join(FILE)).unwrap(), b"existing");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+    let new_doc = fs::read_to_string(folder.join(INDEX_FILE)).unwrap();
+    assert!(
+        !new_doc.contains("private notes")
+            && !new_doc.contains("example")
+            && !new_doc.contains(source.identity())
+    );
+    let offline = Source::local(&folder)
+        .unwrap()
+        .discover(Channel::Stable, &network)
+        .await
+        .unwrap()
+        .releases
+        .remove(0);
+    assert_eq!(offline.advisory(), Some("Read before use"));
+    assert_eq!(offline.metadata().publisher, Publisher::Unverified);
+    assert_eq!(offline.collections(), ["Tools"]);
+    let (checked, bytes) = offline
+        .archive_with_progress(&network, HOST, &|_| {})
+        .await
+        .unwrap();
+    assert_eq!(bytes, TAR);
+    assert_eq!(archive_risk(&checked), Risk::Elevated);
+    fs::write(folder.join(FILE), vec![0; TAR.len()]).unwrap();
+    assert!(matches!(
+        offline.archive_with_progress(&network, HOST, &|_| {}).await,
+        Err(Error::InvalidArchive)
+    ));
+}
+
+#[tokio::test]
+async fn policies_never_cross_sources_or_convert_a_preview_to_stable() {
+    let network = NetworkSettings::direct();
+    let mut active = reviewed(json!({}));
+    active["plugins"][0]["permissions"] = json!(["background.run"]);
+    active["plugins"]
+        .as_array_mut()
+        .unwrap()
+        .push(row("1.1.0-rc.1"));
+    let primary = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    fs::write(primary.path().join(INDEX_FILE), active.to_string()).unwrap();
+    fs::write(primary.path().join(FILE), TAR).unwrap();
+    fs::write(
+        other.path().join(INDEX_FILE),
+        reviewed(json!({"withdrawn":true})).to_string(),
+    )
+    .unwrap();
+    let listing = Source::local(primary.path())
+        .unwrap()
+        .discover(Channel::IncludePreview, &network)
+        .await
+        .unwrap();
+    let withdrawn = Source::local(other.path())
+        .unwrap()
+        .discover(Channel::Stable, &network)
+        .await
+        .unwrap();
+    assert!(withdrawn.releases[0].withdrawn());
+    assert!(listing.releases[0].metadata().preview);
+    assert!(matches!(
+        listing.releases[0].offline_package(&network, HOST).await,
+        Err(Error::InvalidIndex)
+    ));
+    let stable = &listing.releases[1];
+    assert_eq!(stable.declared_risk(), Risk::High);
+    let (archive, _) = stable
+        .archive_with_progress(&network, HOST, &|_| {})
+        .await
+        .unwrap();
+    assert_eq!(archive_risk(&archive), Risk::Elevated);
+    let mut manifest = archive.manifest().clone();
+    assert_eq!(manifest_risk(&manifest, false), Risk::Standard);
+    manifest.dependencies.push(
+        serde_json::from_value(json!({"name":"example","version":"^1.0.0","kind":"extension"}))
+            .unwrap(),
+    );
+    assert_eq!(manifest_risk(&manifest, false), Risk::High);
+    fs::write(
+        primary.path().join(INDEX_FILE),
+        reviewed(json!({"advisory":"New warning"})).to_string(),
+    )
+    .unwrap();
+    assert!(matches!(
+        stable.archive_with_progress(&network, HOST, &|_| {}).await,
+        Err(Error::InvalidIndex)
+    ));
 }

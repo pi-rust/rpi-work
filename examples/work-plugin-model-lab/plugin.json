@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 2,
+  "id": "example.model-lab",
+  "name": "Model Lab · 模型决策",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.94, <0.2.0"},
+  "contributions": [
+    {"type":"ui","scope":"device","id":"lab","slot":"inspector.tabs","title":"Model Lab · 模型决策"},
+    {"type":"ui","scope":"device","id":"pick","slot":"model.picker.header","title":"Model Lab · 模型决策","action":{"type":"runAction","target":"lab"}},
+    {"type":"ui","scope":"device","id":"route","slot":"model.routing.providers","title":"Route · 路由建议","action":{"type":"runAction","target":"lab"}},
+    {"type":"ui","scope":"device","id":"profile","slot":"model.row.actions","title":"Profile · 能力价格","action":{"type":"runAction","target":"lab"}},
+    {"type":"ui","scope":"device","id":"params","slot":"model.parameters.sections","title":"Settings · 参数试算","action":{"type":"runAction","target":"lab"}},
+    {"type":"ui","scope":"device","id":"cost","slot":"model.cost.items","title":"Cost · 成本估算","action":{"type":"runAction","target":"lab"}},
+    {"type":"ui","scope":"device","id":"compare","slot":"model.benchmark.actions","title":"Compare · 结果评分","action":{"type":"runAction","target":"lab"}}
+  ]
+}

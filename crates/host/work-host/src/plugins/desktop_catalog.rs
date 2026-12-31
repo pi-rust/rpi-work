@@ -40,6 +40,10 @@ impl Release {
         let version = Version::parse(version).ok()?;
         (!self.draft
             && !self.prerelease
+            && !self
+                .assets
+                .iter()
+                .any(|asset| asset.name == "workrpi-withdrawn")
             && is_plugin_id(id)
             && version.pre.is_empty()
             && version.build.is_empty()

@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "example.model-lab",
+  "version": "1.0.0",
+  "title": "Model Lab · 模型决策",
+  "description": "Local model estimates and comparisons · 本地模型估算和对比",
+  "panels": [
+    {"id":"lab","title":"Model Lab · 模型决策","slot":"inspector.tabs","entry":"lab.html","protocol":1}
+  ],
+  "actions": {"take":{"capability":"desktop.takeUiAction","localOnly":true}}
+}

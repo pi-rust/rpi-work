@@ -679,3 +679,14 @@ Request `background.run`, `background.host.receiveUiAction` and `background.host
 Use `ctx.call('desktop.reportUiAction',{invocationId,status:'progress',progress:30})` with strictly increasing integer percentages from 0 through 100. A terminal report contains only `invocationId` and `status` set to `completed`, `failed`, or `cancelled` after a cancellation request. Omit content and error messages. The management debugger sends `uiActionCancel` for the chosen operation. Cancellation needs acknowledgement. After five minutes without a terminal result the status becomes `unknown`, with no replay. Expired, completed and revoked operations reject further reports.
 
 [Plugin Studio, manifest validation and templates](../../crates/foundation/work-plugin-api/sdk/STUDIO.md)
+
+## Editor and offline plugin examples
+
+[Editor suggestions](editor-services.md) require the independent `desktop.offerEditorServices` grant. The panel responds to a gesture bound to a specific document, panel, selection and authorization on a local project node. Package just `plugin.json` and `panels/`. Keep documentation outside the archive.
+
+- [Model Lab](../../examples/work-plugin-model-lab/plugin.json) accepts manually entered capabilities and prices. Compare cost estimates, budgets, routing and existing result scores without changing models or running inference.
+- [Agent Lab](../../examples/work-plugin-agent-lab/README.md) manages local roles, dependencies, reviews and handoffs. A draft requires an explicit request and is never sent automatically.
+- [Knowledge Lab](../../examples/work-plugin-knowledge-lab/README.md) separates project and session memory in panel documents. It supports confirmed writes, vector retrieval and context suggestions. Closing a panel discards unexported content.
+- [Tool Lab](tool-lab.md) offers parameter forms, validation, dependency graphs and offline tests. Live operations are limited to reviewed local reads.
+
+See [worker lifecycle and quotas](plugin-runtime.md), [release security, publishers and offline distribution](plugin-market.md) and [mobile native views](mobile-plugins.md).

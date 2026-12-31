@@ -196,6 +196,14 @@ impl Shell {
     // The host renders all archive facts first and owns the separate confirmation bar.
     pub(in crate::shell) fn market_review_sections(&self, body: Div, cx: &Context<Self>) -> Div {
         let page = &self.resource_settings.plugins;
+        let body = if let Some(preview) = page
+            .awaiting_review()
+            .filter(|p| page.release_for(p).is_some())
+        {
+            body.child(self.market_archive_risk(catalog::market::archive_risk(&preview.archive)))
+        } else {
+            body
+        };
         if (!self.has_plugin_slot(UiSlot::MarketDetailsSections)
             && !self.has_plugin_slot(UiSlot::MarketReviewItems))
             || page.awaiting_review().is_none()

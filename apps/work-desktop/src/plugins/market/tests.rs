@@ -238,17 +238,22 @@ fn user_loads_local_index_and_reviews_the_selected_older_version(cx: &mut gpui::
 }
 
 #[cfg(feature = "ui-tests")]
+#[path = "review_tests.rs"]
+mod review_tests;
+
+#[cfg(feature = "ui-tests")]
+fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing {selector}"));
+    cx.simulate_click(bounds.center(), Default::default());
+    cx.run_until_parked();
+}
+
+#[cfg(feature = "ui-tests")]
 mod outlets {
     use super::*;
     use crate::shell::resource_settings::outlet_tests::{fixture, plugin};
-
-    fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
-        let bounds = cx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("missing {selector}"));
-        cx.simulate_click(bounds.center(), Default::default());
-        cx.run_until_parked();
-    }
 
     fn provider(slot: UiSlot, revision: u64, enabled: bool) -> Store {
         let mut catalog = serde_json::to_value(&plugin(&[slot]).0).unwrap();

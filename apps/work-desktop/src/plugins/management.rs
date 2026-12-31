@@ -21,8 +21,23 @@ struct Totals {
     errors: u64,
     total_us: u64,
     peak_us: u64,
+    resource_usage: Option<BridgeUsage>,
+    recovery: Option<Restarts>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BridgeUsage {
+    window_seconds: u64,
+    bridge_limit: u64,
+    bridge_used: u64,
+    rejected: u64,
+}
+#[derive(serde::Deserialize)]
+struct Restarts {
+    attempts: u64,
+    limit: u64,
+}
 impl Totals {
     fn record(&mut self, elapsed: Duration, failed: bool) {
         let micros = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
@@ -598,7 +613,28 @@ impl Shell {
                 )
                 .to_owned(),
             Metrics::Ready(totals) => {
-                totals_summary(self.tr("设备后台调用", "Device worker calls"), totals)
+                let mut summary =
+                    totals_summary(self.tr("设备后台调用", "Device worker calls"), totals);
+                if let Some(u) = &totals.resource_usage {
+                    summary.push_str(&format!(
+                        " · {} {}/{} ({} s) · {} {}",
+                        self.tr("桥接", "Bridge"),
+                        u.bridge_used,
+                        u.bridge_limit,
+                        u.window_seconds,
+                        self.tr("已拒绝", "Rejected"),
+                        u.rejected
+                    ));
+                }
+                if let Some(r) = &totals.recovery {
+                    summary.push_str(&format!(
+                        " · {} {}/{}",
+                        self.tr("自动重启", "Restarts"),
+                        r.attempts,
+                        r.limit
+                    ));
+                }
+                summary
             }
         };
         let refresh = !matches!(debugger.metrics, Metrics::Loading);

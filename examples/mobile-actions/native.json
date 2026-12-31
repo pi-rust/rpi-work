@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "id": "overview",
+      "slot": "mobile.workspace.cards",
+      "title": "Milestones",
+      "operation": "show",
+      "text": "workrpi-view/1\n[[\"stat\",\"Reviewed\",\"3 / 4\",75],[\"list\",\"Next steps\",[\"Review docs\",\"Check tests\"]],[\"table\",\"Checks\",[\"Name\",\"State\"],[[\"UI\",\"Ready\"],[\"Docs\",\"Pending\"]]],[\"details\",\"About\",\"Static example data.\"]]"
+    },
+    {
+      "id": "preferences",
+      "slot": "mobile.settings.sections",
+      "title": "Review preferences",
+      "operation": "show",
+      "text": "workrpi-view/1\n[[\"input\",\"Label\"],[\"toggle\",\"Include notes\",false],[\"choice\",\"Layout\",[\"Compact\",\"Full\"]]]"
+    },
+    {
+      "id": "notice",
+      "slot": "mobile.notification.items",
+      "title": "Release notes",
+      "operation": "show",
+      "text": "workrpi-view/1\n[[\"details\",\"Changes\",\"The checklist was updated.\"],[\"confirm\",\"Read the changes\"]]"
+    }
+  ]
+}

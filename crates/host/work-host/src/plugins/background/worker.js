@@ -21,7 +21,7 @@
   const work = Object.freeze({
     id,
     on(event, handler) {
-      if (!['activate', 'deactivate', 'dispose', 'message', 'job'].includes(event)) throw new Error('Unknown lifecycle event')
+      if (!['activate', 'deactivate', 'dispose', 'message', 'job', 'lifecycle', 'signal'].includes(event)) throw new Error('Unknown lifecycle event')
       handlers.set(event, check(handler))
     },
     log(message) { send('log', {message: String(message)}) },
@@ -87,7 +87,7 @@
   })
   Object.defineProperty(globalThis, 'work', {value: work})
   return async raw => {
-    const {kind, caller, name, input, context, transform, intercept} = JSON.parse(raw)
+    const {kind, caller, name, input, context, transform, intercept, lifecycle} = JSON.parse(raw)
     let value = null
     switch (kind) {
       case 'hook': {
@@ -112,8 +112,23 @@
         }
         break
       }
+      case 'activate':
+        value = await invoke(handlers.get('activate'), input)
+        if (lifecycle) await invoke(handlers.get('lifecycle'), 'started')
+        break
       case 'shutdown':
-        try { await invoke(handlers.get('deactivate')) } finally { await invoke(handlers.get('dispose')) }
+        try {
+          if (lifecycle) {
+            if (input) await invoke(handlers.get('lifecycle'), input)
+            await invoke(handlers.get('lifecycle'), 'stopping')
+          }
+        } finally {
+          try { await invoke(handlers.get('deactivate')) } finally { await invoke(handlers.get('dispose')) }
+        }
+        break
+      case 'signal': await invoke(handlers.get('signal'))
+        break
+      case 'lifecycle': await invoke(handlers.get('lifecycle'), input)
         break
       default: value = await invoke(handlers.get(kind), input)
     }

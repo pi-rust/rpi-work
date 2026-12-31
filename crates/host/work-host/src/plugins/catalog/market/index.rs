@@ -38,6 +38,8 @@ struct Row {
     permissions: Vec<String>,
     #[serde(default)]
     dependencies: Vec<String>,
+    #[serde(default)]
+    review: super::review::Review,
 }
 
 impl From<Entry> for Row {
@@ -52,11 +54,12 @@ impl From<Entry> for Row {
             release_notes: None,
             permissions: vec![],
             dependencies: vec![],
+            review: super::review::Review::default(),
         }
     }
 }
 
-fn valid_text(value: &str, limit: usize, multiline: bool) -> bool {
+pub(super) fn valid_text(value: &str, limit: usize, multiline: bool) -> bool {
     !value.trim().is_empty() && value.len() <= limit && value.chars().all(|c| {
         // Reject bidi overrides and isolates that can visually reorder ID or permission text.
         (!c.is_control() || (multiline && matches!(c, '\n'|'\t'|'\r'))) && !matches!(c, '\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
@@ -67,7 +70,7 @@ pub(super) fn valid_notes(value: &str) -> bool {
     valid_text(value, MAX_NOTES, true)
 }
 
-fn valid_list(values: &[String], count: usize, length: usize) -> bool {
+pub(super) fn valid_list(values: &[String], count: usize, length: usize) -> bool {
     values.len() <= count && values.iter().all(|s| valid_text(s, length, false))
 }
 
@@ -193,13 +196,16 @@ pub(super) fn parse(source: &Source, channel: Channel, bytes: &[u8]) -> Result<L
     }
     let releases = rows
         .into_iter()
-        .map(|row| {
+        .map(|mut row| {
+            let review = std::mem::take(&mut row.review);
+            review.validate()?;
             let mut metadata = row.checked()?;
             metadata.preview |= tag
                 .as_ref()
                 .is_some_and(|t| t.ends_with(super::PREVIEW_SUFFIX));
             Ok(Release {
                 source: source.clone(),
+                review,
                 metadata,
                 tag: tag.clone(),
             })

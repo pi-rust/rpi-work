@@ -2558,6 +2558,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             ],
           ),
           ?mobileButton(context, _mobile, MobileSlot.workspaceCards),
+          ?mobileDestinations(context, _mobile, tablet: _showSidebar),
           const SizedBox(height: 8),
           Row(
             children: [

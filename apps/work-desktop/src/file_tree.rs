@@ -748,6 +748,7 @@ impl Shell {
         };
         let palette = self.palette;
         let keyboard = self.project_keyboard_enabled();
+        let icons = self.service_file_icons();
         let listing = directory.listing.as_ref();
         let next = listing
             .and_then(|listing| listing.pagination.as_ref())
@@ -772,6 +773,7 @@ impl Shell {
                             directory.pending.is_some() && directory.listing.is_none()
                         });
                         let (shape, color) = entry_icon(&entry.name, folder, open, palette);
+                        let shape=if folder {shape} else {icons.get(entry_path.as_str()).copied().unwrap_or(shape)};
                         let id = SharedString::from(format!("tree-entry:{entry_path}"));
                         let indent = 6.0 + depth.min(6) as f32 * indent_step;
                         if let Some(editor) = self.inline_rename(&entry_path, cx) {

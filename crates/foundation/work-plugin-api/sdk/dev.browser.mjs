@@ -5,7 +5,7 @@ import {createRequire} from 'node:module';
 import {mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {desktopVersion, directory, inspect, source} from './dev/archive.mjs';
+import {desktopVersion, directory, inspect, prepareInspector, source} from './dev/archive.mjs';
 import {scaffold} from './dev/scaffold.mjs';
 import {screenshots} from './dev/screenshots.mjs';
 import {serve} from './dev/server.mjs';
@@ -28,6 +28,7 @@ test('sandboxed SDK handshake, grant, revoke, reload, invalidation and recovery'
     return {actions, panels:[{id:'hello',scope:'project',
       html:readFileSync(html, 'utf8') + `<script type="module">${sdk}</script>`}]};
   }
+  if (process.env.WORK_SDK_CONTRACT === '1') prepareInspector();
   const server = await serve(source(path), process.env.WORK_SDK_CONTRACT === '1' ? bytes => inspect(bytes, host) : fixture);
   t.after(server.close);
   const browser = await chromium.launch();

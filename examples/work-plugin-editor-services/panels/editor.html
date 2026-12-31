@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Editor services · 编辑器建议</title>
+<style>
+body { color-scheme:light dark; margin:12px; font:14px/1.5 system-ui; overflow-wrap:anywhere }
+p { margin:0 0 8px }
+section { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:8px }
+button,input { font:inherit; padding:4px 8px; border:1px solid GrayText; border-radius:6px; max-width:100%; box-sizing:border-box }
+button:enabled { cursor:pointer }
+code { font-weight:bold }
+</style>
+<body>
+<p id="status" role="status"></p>
+<section><button id="inspect" disabled></button><button id="format" disabled></button>
+<button id="fix" disabled></button><button id="complete" disabled></button></section>
+<section><label for="name" id="label"></label><code id="target" dir="auto"></code>
+<input id="name" disabled maxlength="128" autocomplete="off" spellcheck="false"><button id="rename" disabled></button></section>
+<script>
+// Standalone protocol 1 bootstrap. Only one outstanding call is needed by this panel.
+function connect(event) {
+  if (event.source !== parent || event.data?.type !== 'rpi-component-init' ||
+      event.data.protocol !== 1 || event.ports.length !== 1) return;
+  window.removeEventListener('message', connect);
+  const port = event.ports[0];
+  let sequence = 0, pending, theme, closed = false;
+  const finish = (error, value) => {
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    const {resolve, reject} = pending;
+    pending = undefined;
+    if (error) reject(); else resolve(value);
+  };
+  port.onmessage = ({data}) => {
+    if (data?.type === 'theme') theme?.(data);
+    if (data?.type === 'result' && pending && pending.id === data.id) finish(typeof data.error === 'string', data.value);
+  };
+  window.addEventListener('pagehide', () => {
+    closed = true;
+    finish(true);
+    port.close();
+  }, {once:true});
+  const timeoutMs = 240000; // The protocol 1 SDK request timeout.
+  const detail = {
+    onEvent(listener) { theme = listener; },
+    call(action, args) {
+      if (closed || pending) return Promise.reject();
+      return new Promise((resolve,reject) => {
+        const id = String(++sequence);
+        pending = {id, resolve, reject, timer:setTimeout(() => finish(true), timeoutMs)};
+        try { port.postMessage({type:'call', id, action, arguments:args}); }
+        catch { finish(true); }
+      });
+    }
+  };
+  window.dispatchEvent(new CustomEvent('work-ready', {detail}));
+}
+window.addEventListener('message', connect);
+parent.postMessage({type:'rpi-component-ready',protocol:1}, '*');
+</script>
+<script>
+window.addEventListener('work-ready', async ({detail:ctx}) => {
+  const ui = id => document.getElementById(id);
+  const labels = {
+    waiting:['Reading selection…','正在读取选区…'],
+    unavailable:['In a supported local project, grant both actions, select code and choose Analyze selection.','请在支持此功能的本机项目中授权两个操作，选中源码后选择「分析选区」。'],
+    ready:['Choose once. Review changes in the editor before applying them.','每次可选择一项。修改须在编辑器中预览并确认。'],
+    submitted:['Suggestions sent. Review them in the editor.','已提交建议，请在编辑器中查看。'],
+    pending:['Sending suggestions…','正在提交建议…'],
+    failed:['Could not confirm delivery. Check the editor and grants before starting again.','无法确认提交结果。请先检查编辑器和授权，再重新选择。'],
+    smaller:['Select a smaller fragment and try again.','请缩小选区后重试。'],
+    inspect:['Inspect selection','查看选区分析'], format:['Trim line ends','清理行尾空白'],
+    fix:['Fix first trailing space run','修复首处行尾空白'], complete:['Complete last word','补全末尾单词'],
+    label:['Rename matches of','重命名选区内的同名单词'], rename:['Suggest rename','建议重命名'],
+    bytes:['Selection size in bytes','选区字节数'], fold:['Fold selected lines','折叠所选行'],
+    problem:['Trailing whitespace','行尾有空白'], first:['First declaration','首个声明'],
+    symbol:['Selected symbol','选区符号'], workspace:['Symbol in project file','项目文件中的符号'],
+    link:['Go to declaration','转到声明'], token:['Function name','函数名'],
+    reference:['Next matching word','下一个同名单词'], matches:['Word matches','同名单词数'],
+    preview:['Selection preview','选区预览'], changes:['Trimmed selection','清理后的选区'],
+    language:['Language from extension','按扩展名识别的语言'], icon:['File icon from extension','按扩展名建议的图标'],
+    inline:['Insert matching suffix','插入匹配的后缀']
+  };
+  let locale = 0, status = 'waiting', selection, reference, model;
+  const tr = key => labels[key][locale];
+  const encoder = new TextEncoder();
+  const bytes = value => encoder.encode(value).length;
+  const identifier = /^[_\p{ID_Start}][\p{ID_Continue}]*$/u;
+  // The desktop panel bridge has a smaller per-call budget than the offer parser.
+  const maxArgumentBytes = 16 * 1024;
+  function render() {
+    const ready = status === 'ready';
+    document.documentElement.lang = locale ? 'zh-CN' : 'en';
+    ui('status').textContent = tr(status);
+    for (const id of ['inspect','format','fix','complete','label','rename']) ui(id).textContent = tr(id);
+    ui('target').textContent = model?.name ?? '';
+    ui('inspect').disabled = !ready;
+    ui('format').disabled = ui('fix').disabled = !ready || !model.space;
+    ui('complete').disabled = !ready || !model.completion;
+    ui('name').disabled = !ready || !model.name;
+    ui('rename').disabled = ui('name').disabled || !identifier.test(ui('name').value) || ui('name').value === model.name;
+  }
+  ctx.onEvent(event => {
+    if (event.type !== 'theme') return;
+    locale = Number(event.locale === 'zh-CN');
+    document.documentElement.style.colorScheme = event.mode === 'dark' ? 'dark' : 'light';
+    render();
+  });
+  function analyze({text,start,end,path}) {
+    const range = {start,end};
+    const span = (index,word) => {
+      const from = start + bytes(text.slice(0,index));
+      return {start:from,end:from + bytes(word)};
+    };
+    const words = [...text.matchAll(/[_\p{ID_Start}][\p{ID_Continue}]*/gu)];
+    const declaration = words.find((word,i) => i > 0 && /^(fn|def|function)$/.test(words[i-1][0]) &&
+      !text.slice(words[i-1].index + words[i-1][0].length, word.index).trim());
+    const name = (declaration ?? words[0])?.[0];
+    const matches = words.filter(word => word[0] === name);
+    const last = words.at(-1)?.[0];
+    const completion = last && text.endsWith(last) && words.find(([word]) => word !== last && word.startsWith(last))?.[0];
+    const space = /[ \t]+$/m.exec(text);
+    const trimmed = text.replace(/[ \t]+$/gm, '');
+    const languages = new Map([['rs','rust'],['py','python'],['js','javascript'],['ts','typescript'],['json','json'],['md','markdown'],['txt','text']]);
+    const language = languages.get(path.split('.').at(-1));
+    return {range,span,declaration,name,matches,last,completion,space,trimmed,language};
+  }
+  function inspect() {
+    const {range,span,declaration,matches,space,language} = model;
+    const {text,path} = selection;
+    const count = String(matches.length);
+    const items = [
+      {kind:'hover',range,title:tr('bytes'),detail:String(bytes(text))},
+      {kind:'virtualDocument',title:tr('preview'),text}
+    ];
+    if (text.includes('\n')) items.push({kind:'fold',range,title:tr('fold')});
+    if (space) {
+      items.push({kind:'diagnostic',title:tr('problem'),range:span(space.index,space[0]),style:'warning'});
+      const diff = text.split(/\r?\n/).filter(line => /[ \t]$/.test(line))
+        .map(line => `-${line}\n+${line.replace(/[ \t]+$/, '')}`).join('\n');
+      const maxTextBytes = 32 * 1024;
+      if (bytes(diff) <= maxTextBytes) items.push({kind:'diff',title:tr('changes'),text:diff});
+    }
+    if (declaration) {
+      const token = span(declaration.index,declaration[0]);
+      items.push(
+        {kind:'definition',title:tr('first'),range:token},
+        {kind:'documentSymbol',title:tr('symbol'),range:token},
+        {kind:'workspaceSymbol',title:tr('workspace'),range:token,path},
+        {kind:'documentLink',title:tr('link'),range:token,path},
+        {kind:'semanticToken',title:tr('token'),range:token,style:'function'},
+        {kind:'inlayHint',title:`${tr('matches')} · ${count}`,range:token},
+        {kind:'codeLens',title:tr('matches'),detail:count,range:token});
+    }
+    const next = matches.find(match => match !== (declaration ?? matches[0]));
+    if (next) items.push({kind:'references',title:tr('reference'),range:span(next.index,next[0])});
+    if (language) items.push(
+      {kind:'language',title:tr('language'),language},
+      {kind:'fileIcon',title:tr('icon'),path,style:language === 'markdown' ? 'book' : language === 'json' ? 'config' : language === 'text' ? 'file' : 'code'});
+    return items;
+  }
+  function suggestions(id) {
+    const {text,end} = selection;
+    const {range,span,name,matches,last,completion,space,trimmed} = model;
+    if (id === 'inspect') return inspect();
+    if (id === 'format') return [{kind:'formatting',title:tr(id),edits:[{range,expected:text,text:trimmed}]}];
+    if (id === 'fix') return [{kind:'quickFix',title:tr(id),edits:[{range:span(space.index,space[0]),expected:space[0],text:''}]}];
+    if (id === 'complete') return [
+      {kind:'completion',title:tr(id),edits:[{range:{start:end-bytes(last),end},expected:last,text:completion}]},
+      {kind:'inlineCompletion',title:tr('inline'),edits:[{range:{start:end,end},expected:'',text:completion.slice(last.length)}]}
+    ];
+    const replacement = ui('name').value;
+    // Count each intervening UTF-8 segment once even for many matching words.
+    let offset = selection.start, cursor = 0;
+    const width = bytes(name);
+    const edits = matches.map(match => {
+      offset += bytes(text.slice(cursor,match.index));
+      cursor = match.index;
+      return {range:{start:offset,end:offset+width},expected:name,text:replacement};
+    });
+    return [{kind:'rename',title:tr(id),edits}];
+  }
+  async function submit(id) {
+    if (status !== 'ready' || ui(id).disabled) return;
+    status = 'pending';
+    render();
+    try {
+      if (id === 'rename' && model.matches.length * bytes(ui('name').value) > maxArgumentBytes) {
+        status = 'smaller';
+        return;
+      }
+      const items = suggestions(id);
+      const request = {reference,items};
+      if (bytes(JSON.stringify(request)) > maxArgumentBytes) status = 'smaller';
+      else {
+        const receipt = await ctx.call('offer', request);
+        status = receipt?.offered === items.length ? 'submitted' : 'failed';
+      }
+    } catch { status = 'failed'; }
+    finally {
+      selection = reference = model = undefined;
+      ui('name').value = '';
+      render();
+    }
+  }
+  for (const id of ['inspect','format','fix','complete','rename']) ui(id).onclick = () => submit(id);
+  ui('name').oninput = render;
+  render();
+  try {
+    const action = await ctx.call('take',{});
+    const data = action?.context;
+    if (action?.slot !== 'editor.selection.actions' || action.action !== 'suggest' || data?.kind !== 'editorSelection' ||
+        typeof action.editorReference !== 'string' || !action.editorReference || typeof data.path !== 'string' ||
+        typeof data.text !== 'string' || !data.text || !Number.isSafeInteger(data.start) || data.start < 0 ||
+        !Number.isSafeInteger(data.end) || data.end - data.start !== bytes(data.text)) {
+      status = 'unavailable';
+    } else {
+      model = analyze(data);
+      selection = data;
+      reference = action.editorReference;
+      status = 'ready';
+    }
+  } catch { status = 'unavailable'; }
+  render();
+}, {once:true});
+</script></body></html>

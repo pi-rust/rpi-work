@@ -1,0 +1,612 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tool Lab · 工具审核</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f3f6fa,#15191f);--card:light-dark(#fff,#202630);--fg:light-dark(#172031,#eaf1ff);--muted:light-dark(#526074,#b6c4dc);--line:light-dark(#c9d3df,#475469);--accent:light-dark(#145f92,#8bcdff);--green:light-dark(#086349,#73deb1);--red:light-dark(#aa302d,#ff9d93)}
+*{box-sizing:border-box;min-width:0}body{max-width:860px;margin:auto;padding:12px;color:var(--fg);background:var(--bg);font:14px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}
+h1,h2,p,pre{margin:0}h1{font-size:19px;letter-spacing:-.03em}h2,summary{font-size:15px;font-weight:650}summary,button,select{cursor:pointer}
+section,details{padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--card);margin-block:10px}
+.row{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.spread{justify-content:space-between}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:9px}
+button,input,textarea,select{font:inherit;max-width:100%;background:var(--bg);color:inherit;border:1px solid var(--line);border-radius:7px;padding:7px 9px}
+input:not([type=checkbox]),select,textarea{display:block;width:100%}textarea{resize:vertical}input[type=checkbox]{accent-color:var(--accent)}
+button{font-weight:600}button:enabled:hover,button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}button.primary:enabled{color:var(--card);background:var(--accent);border-color:var(--accent)}button:disabled{opacity:.52;cursor:default}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}p,label,.hint{color:var(--muted);font-size:13px}label{display:block}label input,label textarea,label select{color:var(--fg);margin-block:3px}
+pre,textarea,code{font:13px/1.5 ui-monospace,monospace;tab-size:2}pre{white-space:pre-wrap;overflow:auto;max-height:19rem;background:var(--bg);border-radius:7px;padding:9px;unicode-bidi:plaintext}pre:empty{display:none}
+.stack>*+*,details[open]>*+*{margin-top:9px}#approval{border:2px solid var(--accent)}#notice,#connection{font-weight:600;color:var(--accent)}#notice:not(:empty){padding:8px 0}#links{display:block;width:min(100%,310px);margin-inline:auto;color:var(--accent)}#links:empty{display:none}#links text{fill:currentColor;font-size:13px;font-weight:650}#links path,#links rect{fill:none;stroke:currentColor;stroke-width:1.5}#links .focus{fill:var(--accent)}#links .focus+text{fill:var(--card)}#graph{display:grid;gap:5px}#graph button{text-align:left;border-left-width:4px}#graph [data-state=pass]{border-left-color:var(--green)}#graph [data-state=fail],#graph [data-state=error]{border-left-color:var(--red)}
+[data-state=pass] strong{color:var(--green)}[data-state=fail] strong,[data-state=error] strong{color:var(--red)}[hidden]{display:none!important}
+@media(max-width:360px){body{padding:7px}section,details{padding:9px}}
+</style></head><body>
+<header class="row spread"><h1>Tool Lab <span class="hint">/ read</span></h1><button id="locale"></button></header>
+<details><summary data-k="guide"></summary><p data-k="start"></p><p data-k="rights"></p><p data-k="danger"></p><p data-k="expiry"></p></details>
+<section class="stack"><h2 data-k="target"></h2>
+<p data-k="privacy"></p><p id="connection" role="status"></p>
+<div class="row"><button id="open" data-k="open"></button><button id="release" data-k="release"></button><button id="status" data-k="query"></button></div>
+<details id="schemaBox" hidden><summary data-k="signature"></summary><pre tabindex="0" id="schema"></pre></details>
+</section>
+<section id="form" class="stack"><h2 data-k="form"></h2>
+<div class="grid"><label><span data-k="file"></span><select id="path"><option value="" data-k="choose"></option><option>README.md</option><option>LICENSE</option><option>CHANGELOG.md</option></select></label>
+<label><span data-k="offset"></span><input id="offset" inputmode="numeric" maxlength="6" autocomplete="off"></label>
+<label><span data-k="limit"></span><input id="limit" inputmode="numeric" maxlength="4" autocomplete="off"></label></div>
+<div class="grid"><label><span data-k="format"></span><select id="format"><option value="text" data-k="plain"></option><option value="object" data-k="object"></option><option value="array" data-k="array"></option></select></label>
+<label><span data-k="contains"></span><input id="contains" maxlength="200" autocomplete="off"></label>
+<label><span data-k="timeout"></span><input id="timeout" inputmode="numeric" maxlength="3" autocomplete="off"></label></div>
+<label><span data-k="after"></span><select id="after"></select></label>
+<p data-k="depsHint"></p>
+<div class="row"><button id="live" class="primary" data-k="live"></button></div>
+<label><span data-k="source"></span><textarea spellcheck="false" autocomplete="off" rows="3" id="source" maxlength="8192"></textarea></label>
+<div class="row"><button id="sample" data-k="sample"></button><button id="mock" data-k="mock"></button></div>
+</section>
+<details id="suiteBox"><summary data-k="suite"></summary><p data-k="syntax"></p>
+<label><span data-k="cases"></span><textarea spellcheck="false" autocomplete="off" rows="9" id="cases" maxlength="24576"></textarea></label>
+<div class="row"><button id="demo" data-k="demo"></button><button id="suite" data-k="runSuite"></button></div></details>
+<div id="notice" role="status" tabindex="-1"></div>
+<section id="approval" class="stack" hidden><h2 id="heading" tabindex="-1"></h2><p id="scope"></p><pre id="snapshot" tabindex="0"></pre>
+<label><input id="accept" type="checkbox" autocomplete="off"><span data-k="accept"></span></label><div class="row"><button id="confirm" class="primary"></button><button id="reject" data-k="reject"></button></div></section>
+<section class="stack"><h2 data-k="graph"></h2><p data-k="graphHint"></p><div id="graph"></div>
+<div id="detail" class="stack" hidden><strong id="verdict" role="status"></strong><svg id="links" aria-hidden="true"></svg><pre tabindex="0" id="meta"></pre><label><span data-k="view"></span><select id="view"><option value="raw" data-k="raw"></option><option value="pretty" data-k="pretty"></option><option value="numbered" data-k="lines"></option></select></label><pre id="output" tabindex="0" dir="auto"></pre></div></section>
+<section class="stack"><h2 data-k="cost"></h2><label><span data-k="rate"></span><input id="rate" inputmode="decimal" autocomplete="off" maxlength="12"></label><p data-k="measure"></p><pre id="stats" tabindex="0"></pre><button id="clear" data-k="clear"></button></section>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const text = (id,value) => { $(id).textContent = value; };
+let zh = navigator.language.startsWith('zh'), chosen = false;
+const copy = {
+ guide:['How to use this panel & permissions','使用方法与权限'],
+ start:['Choose an example, review the exact input, tick the box and confirm. Simulations and suites only slice the supplied lines. They never open files.','载入示例，审核实际输入，勾选并确认。模拟与套件仅截取输入的文本行，不打开文件。'],
+ rights:['Local session only. Bind opens the selected session handle and lists its read schema. Each read needs separate native confirmation. Status looks up one request. Release drops the handle.','仅限本机会话。关联会取得所选会话句柄及 read 结构。每次读取还需原生单独确认。查询仅核对单条回执。解除会释放句柄。'],
+ danger:['Only approve a trusted built-in read and a known, non-sensitive regular file. Check the session working directory and symlinks yourself. The tool can follow links. Decline an unfamiliar tool or path.','仅批准可信的内置 read 和已知非敏感的普通文件。请核实会话工作目录及符号链接，工具可能跟随链接。工具或路径不符时请拒绝。'],
+ expiry:['A wait timeout does not cancel execution. Check the original receipt. Never infer failure from a missing receipt. Closing, switching sessions or revocation may discard results.','等待超时不会取消执行。请查原回执，查无记录也不能推定执行失败。关闭面板、切换会话或撤权可能丢失结果。'],
+ target:['01   Local session','01   本机会话'],privacy:['Starts offline. No model, messages, network or saved history. Bind only to inspect read in a trusted session.','默认离线。无模型、发信、联网或持久历史。仅在可信会话中关联并检查 read。'],
+ offline:['Offline only · desktop bridge unavailable','仅离线 · 桌面桥不可用'],idle:['Offline · no session bound','离线 · 未关联会话'],open:['Bind & list read','关联并列出 read'],release:['Release & clear','解除并清空'],query:['Check receipt','查原回执'],signature:['Session definition · inspect before approving','会话定义 · 批准前请核对'],
+ binding:['Waiting for host approval…','等待宿主批准…'],listing:['Checking the read schema…','正在核对 read 结构…'],bound:['Bound · read available','已关联 · 可用 read'],unsupported:['No compatible read definition. Use simulation.','无兼容的 read 定义，请用模拟。'],denied:['Access denied or stale. Live access disabled. Close the panel to discard any remaining handle.','权限不足或已失效。已停用真实调用。关闭面板可丢弃残留句柄。'],releasing:['Releasing the session handle…','正在解除会话关联…'],
+ form:['02   Parameters & checks','02   参数与校验'],file:['Relative file','相对文件名'],choose:['Choose a document','请选择文档'],offset:['First line (optional)','起始行（选填）'],limit:['Lines (optional)','行数（选填）'],format:['Required result','结果要求'],plain:['Nonblank text','非空文本'],object:['JSON object','JSON 对象'],array:['JSON array','JSON 数组'],contains:['Must contain (optional)','必须包含（选填）'],timeout:['Wait limit (seconds)','等待上限（秒）'],after:['Depends on a passed call','依赖已通过的调用'],none:['None','无'],depsHint:['Dependencies enforce order only. Live calls can depend only on a verified live read. Empty line fields use tool defaults.','依赖仅控制顺序。真实调用只能依赖校验通过的真实读取。行参数留空使用工具默认值。'],
+ source:['Simulation only · paste sample text','仅供模拟 · 粘贴示例文本'],sample:['Fill example','填入示例'],live:['Review live read','审核真实读取'],mock:['Review simulation','审核模拟'],suite:['Offline test suite','离线测试套件'],cases:['Cases (JSON)','用例（JSON）'],syntax:['Each case needs id, path and source. Optional offset, limit, format (text/object/array), contains and after (case IDs). A failed check blocks its descendants.','每项必填 id、path、source。可选 offset、limit、format（text/object/array）、contains 及 after（用例 ID 数组）。校验失败会阻止下游运行。'],demo:['Fill four cases','填入四项用例'],runSuite:['Review suite','审核套件'],
+ accept:['I checked this input and scope.','我已核对输入和范围。'],confirmLive:['Request native review','请求原生审核'],confirmLocal:['Run offline','离线运行'],reject:['Reject','拒绝'],plainScope:['Offline only. No file or host access.','仅离线，不访问文件或宿主。'],realScope:['Sends only the listed read arguments with the session binding and request ID. Verify the native prompt, the working directory and a trusted regular file. No automatic retry.','仅提交列出的 read 参数、会话绑定信息和请求 ID。请核实原生提示、工作目录与可信普通文件。不会自动重试。'],
+ graph:['03   Call dependencies & results','03   调用依赖与结果'],graphHint:['Arrows point from prerequisites to a call. Select a node to inspect its input, outcome and timing.','箭头由前置项指向调用。选择节点查看输入、结果和耗时。'],view:['Display','显示方式'],raw:['Raw text','原文'],pretty:['Format JSON','格式化 JSON'],lines:['Number lines','显示行号'],empty:['No calls yet','尚无调用'],badJSON:['Invalid or deeply nested JSON. Switch to raw text.','JSON 无效或嵌套过深，请切回原文。'],
+ cost:['04   Cost estimate','04   成本估算'],rate:['USD per KiB returned (optional)','每 KiB 返回数据的美元单价（选填）'],measure:['User rate × received UTF-8 bytes / 1024. Excludes unseen data. Time includes approval and any manual wait. These are panel estimates only.','用户单价 × 已收到的 UTF-8 字节数 / 1024。不含未收到的数据。时长含审批和手动等待。仅为面板估算。'],badRate:['Use 0–99999 with up to six decimals.','请输入 0–99999，最多六位小数。'],unpriced:['No price set','未设单价'],clear:['Clear local data','清空本地数据'],calls:['attempts','次尝试'],verified:['passed','通过'],waiting:['unresolved','未决'],omitted:['blocked','阻塞'],
+ liveKind:['Live','真实'],mockKind:['Simulation','模拟'],suiteKind:['Suite','套件'],pending:['Awaiting native review','等待原生审核'],running:['Submitted · waiting for result','已提交 · 等待结果'],lookup:['Pending · check receipt again','仍未结算 · 请再次查回执'],timeoutState:['Wait timed out · check receipt only','等待超时 · 仅查回执'],unknown:['Outcome unknown · check original receipt','结果未知 · 请查原回执'],notFound:['No receipt found · do not resubmit','查无回执 · 请勿重发'],cancelled:['Cancelled by host','宿主已取消'],error:['Tool error','工具报错'],pass:['Passed','校验通过'],fail:['Check failed','校验失败'],blocked:['Blocked by prerequisite','前置项未通过'],truncated:['Incomplete output · cannot verify','输出被截断 · 无法确认'],blank:['Empty output','输出为空'],missing:['Required text missing','缺少指定文本'],shape:['JSON type or syntax mismatch','JSON 类型或语法不符'],
+ invalid:['Check file, required input, line range (1–100000, count 1–500), result checks and wait limit (1–180 s).','请核对文件、必填内容、行范围（起始 1–100000，行数 1–500）、校验条件和等待上限（1–180 秒）。'],badSchema:['The session schema does not support these fields or values.','会话结构不支持这些字段或取值。'],badCases:['Use 1–16 valid cases with unique ASCII IDs, known fields and acyclic dependencies.','请输入 1–16 项有效用例，ID 为唯一英文数字短名，字段必须已知，依赖不能成环。'],badDep:['Select a passed prerequisite from the same mode.','请选择相同模式下已通过的前置项。'],full:['History full. Clear data or release first.','历史已满，请先清空或解除关联。'],edited:['Input changed. Review again.','输入已变更，请重新审核。'],rejected:['Review rejected. Nothing sent.','已拒绝，未发送。'],expired:['Review expired. Review again.','审核已过期，请重新审核。'],checking:['Checking the original receipt…','正在查询原回执…'],badReply:['Invalid or mismatched receipt. No result accepted.','回执无效或不匹配，未接收结果。'],released:['Released. Local data cleared.','已解除，本地数据已清空。'],cleared:['Local data cleared.','已清空本地数据。'],unavailable:['No response. Close and reopen the panel before binding again.','未收到响应，请关闭面板并重新打开后再关联。']
+};
+const tr = key => copy[key][zh ? 1 : 0];
+// Local limits keep previews, histories and test graphs bounded. The host caps text at 8192 bytes.
+const MAX_OUTPUT = 8192, MAX_SUITE = 24576, MAX_CASES = 16, MAX_ROWS = 64;
+const MAX_LINE = 100000, MAX_COUNT = 500, DEFAULT_WAIT = 30, MAX_WAIT = 180;
+const REVIEW_MS = 60000, HOST_MS = 60000, MAX_JSON_DEPTH = 32, MAX_NEEDLE = 200;
+const FILES = ['README.md','LICENSE','CHANGELOG.md'];
+const encoder = new TextEncoder();
+const bytes = s => encoder.encode(s).length;
+const json = data => JSON.stringify(data,null,2);
+const object = o => o !== null && typeof o === 'object' && !Array.isArray(o);
+const fields = (obj,keys) => object(obj) && Object.keys(obj).every(k => keys.includes(k));
+const requireValue = (ok,key='invalid') => { if (!ok) throw new Error(key); };
+const uuid = v => typeof v === 'string' && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(v) && !/^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(v);
+// Opaque origins may omit crypto.randomUUID. Use the SDK's canonical request format.
+function requestId() {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 15) | 64;
+  b[8] = (b[8] & 63) | 128;
+  return Array.from(b,(n,i) => ([4,6,8,10].includes(i)?'-':'')+n.toString(16).padStart(2,'0')).join('');
+}
+function parsed(s) {
+  const value = JSON.parse(s);
+  function checkDepth(v,level) {
+    requireValue(level <= MAX_JSON_DEPTH && (typeof v !== 'number' || Number.isFinite(v)));
+    if (v && typeof v === 'object') for (const item of Object.values(v)) checkDepth(item,level+1);
+  }
+  checkDepth(value,0);
+  return value;
+}
+function validateCase(item,local) {
+  const {path,offset,limit,format='text',contains='',source} = item;
+  requireValue(FILES.includes(path) && ['text','object','array'].includes(format));
+  requireValue(typeof contains === 'string' && contains.length <= MAX_NEEDLE);
+  if (local) requireValue(typeof source === 'string' && bytes(source) <= MAX_OUTPUT);
+  const args = {path};
+  for (const [key,v,max] of [['offset',offset,MAX_LINE],['limit',limit,MAX_COUNT]]) {
+    if (v === undefined) continue;
+    requireValue(Number.isSafeInteger(v) && v >= 1 && v <= max);
+    args[key] = v;
+  }
+  return {arguments:args,format,contains,...(local ? {source} : {})};
+}
+function readSuite(raw) {
+  requireValue(bytes(raw) <= MAX_SUITE);
+  const list = parsed(raw);
+  requireValue(Array.isArray(list) && list.length && list.length <= MAX_CASES);
+  const index = new Map();
+  for (const v of list) {
+    requireValue(fields(v,['id','path','offset','limit','format','contains','source','after']));
+    const {id,after=[]} = v;
+    requireValue(typeof id === 'string' && /^[A-Za-z][A-Za-z0-9_-]{0,23}$/.test(id) && !index.has(id));
+    requireValue(Array.isArray(after) && after.length < MAX_CASES && new Set(after).size === after.length);
+    index.set(id,{id,after,...validateCase(v,true)});
+  }
+  const order = [], done = new Set(), visiting = new Set();
+  function visit(id) {
+    if (done.has(id)) return;
+    requireValue(index.has(id) && !visiting.has(id));
+    visiting.add(id);
+    index.get(id).after.forEach(visit);
+    visiting.delete(id);
+    done.add(id);
+    order.push(index.get(id));
+  }
+  index.forEach((_,id) => visit(id));
+  return order;
+}
+function checkOutput(item,result) {
+  if (result.isError) return 'error';
+  if (result.truncated) return 'truncated';
+  if (!result.text.trim()) return 'blank';
+  if (!result.text.includes(item.contains)) return 'missing';
+  if (item.format !== 'text') {
+    try {
+      const value = parsed(result.text);
+      if (!(item.format === 'array' ? Array.isArray(value) : object(value))) return 'shape';
+    } catch { return 'shape'; }
+  }
+  return 'pass';
+}
+function simulate(item) {
+  const {offset=1,limit=MAX_OUTPUT} = item.arguments;
+  return {text:item.source.split(/\r?\n/).slice(offset-1,offset-1+limit).join('\n'),isError:false,truncated:false};
+}
+// Treat the returned definition as data. Only the fixed read action is callable.
+function readDefinition(catalog) {
+  if (!object(catalog) || catalog.supported !== true || catalog.truncated !== false || !uuid(catalog.generation)
+      || !Array.isArray(catalog.tools) || catalog.tools.length !== 1) return null;
+  const tool = catalog.tools[0];
+  if (!object(tool) || tool.name !== 'read' || typeof tool.description !== 'string' || bytes(tool.description) > MAX_OUTPUT
+      || typeof tool.schemaId !== 'string' || !/^[0-9a-f]{64}$/i.test(tool.schemaId)) return null;
+  const schema = tool.parameters;
+  if (!object(schema) || schema.type !== 'object' || !object(schema.properties) || schema.properties.path?.type !== 'string'
+      || !Array.isArray(schema.required) || !schema.required.includes('path') || !schema.required.every(k => ['path','offset','limit'].includes(k))) return null;
+  try {
+    const raw = JSON.stringify(tool);
+    if (bytes(raw) > MAX_SUITE) return null;
+    parsed(raw);
+  } catch { return null; }
+  return {generation:catalog.generation,schemaId:tool.schemaId,tool};
+}
+function fits(schema,args) {
+  return schema.required.every(key => Object.hasOwn(args,key)) && Object.entries(args).every(([key,value]) => {
+    const field = schema.properties[key];
+    if (!object(field) || (key === 'path' ? field.type !== 'string' : !['number','integer'].includes(field.type))) return false;
+    if (field.enum !== undefined && (!Array.isArray(field.enum) || !field.enum.includes(value))) return false;
+    return (field.minimum === undefined || (Number.isFinite(field.minimum) && value >= field.minimum)) &&
+      (field.maximum === undefined || (Number.isFinite(field.maximum) && value <= field.maximum));
+  });
+}
+let port = null, serial = 0, pending = null, handle = null, definition = null, connection = 'offline';
+let review = null, reviewTimer, active = null, waitTimer, early = null;
+let historyRows = [], selected = null, notice = '';
+const decimal = id => /^\d+$/.test($(id).value) ? Number($(id).value) : NaN;
+function draft(kind) {
+  if (kind === 'suite') {
+    try { return {kind,items:readSuite($('cases').value)}; }
+    catch { throw new Error('badCases'); }
+  }
+  const item = validateCase({path:$('path').value,offset:$('offset').value ? decimal('offset') : undefined,
+    limit:$('limit').value ? decimal('limit') : undefined,format:$('format').value,
+    contains:$('contains').value,source:$('source').value},kind === 'mock');
+  if (kind === 'live') {
+    requireValue(connection === 'bound' && definition && fits(definition.tool.parameters,item.arguments),'badSchema');
+    item.timeout = decimal('timeout');
+    requireValue(item.timeout >= 1 && item.timeout <= MAX_WAIT);
+    item.generation = definition.generation;
+    item.schemaId = definition.schemaId;
+  }
+  item.after = $('after').value ? [decimal('after')] : [];
+  for (const n of item.after) {
+    const prev = historyRows[n-1];
+    requireValue(prev?.state === 'pass' && (prev.kind === 'live') === (kind === 'live'),'badDep');
+  }
+  return {kind,items:[item]};
+}
+function message(key,focus=false) {
+  notice = key;
+  text('notice',key ? tr(key) : '');
+  if (focus) $('notice').focus();
+}
+function dismiss(key='') {
+  clearTimeout(reviewTimer);
+  review = null;
+  $('approval').hidden = true;
+  $('accept').checked = false;
+  text('snapshot','');
+  message(key);
+  controls();
+}
+function prepare(kind) {
+  dismiss();
+  try {
+    const data = draft(kind);
+    requireValue(historyRows.length + data.items.length <= MAX_ROWS,'full');
+    review = {...data,until:performance.now()+REVIEW_MS};
+    reviewTimer = setTimeout(() => dismiss('expired'),REVIEW_MS);
+    text('snapshot',json(data.items));
+    $('approval').hidden = false;
+    controls();
+    $('heading').focus();
+  } catch (e) { message(Object.hasOwn(copy,e.message) ? e.message : 'invalid',true); }
+}
+function approve() {
+  if (!review || !$('accept').checked) return;
+  if (performance.now() >= review.until) return dismiss('expired');
+  const {kind,items} = review;
+  try {
+    if (JSON.stringify(draft(kind).items) !== JSON.stringify(items)) return dismiss('edited');
+  } catch { return dismiss('edited'); }
+  dismiss();
+  if (kind === 'live') return submit(items[0]);
+  const rows = new Map();
+  for (const item of items) {
+    const prereq = kind === 'suite' ? item.after.map(id => rows.get(id).n) : item.after;
+    const row = addRow(kind,item,prereq);
+    if (prereq.some(n => historyRows[n-1].state !== 'pass')) row.state = 'blocked';
+    else settle(row,simulate(item));
+    rows.set(item.id,row);
+  }
+  render();
+  $('graph').lastElementChild.focus();
+}
+function addRow(kind,item,after) {
+  selected = {n:historyRows.length+1,kind,item,after,state:'pending',start:performance.now(),ms:0,size:0};
+  historyRows.push(selected);
+  $('view').value = 'raw';
+  return selected;
+}
+function settle(row,result) {
+  row.ms = Math.round(performance.now()-row.start);
+  row.result = result;
+  row.size = bytes(result.text);
+  row.reason = checkOutput(row.item,result);
+  row.state = ['pass','error'].includes(row.reason) ? row.reason : 'fail';
+}
+function controls() {
+  const busy = !!(pending || active);
+  $('open').disabled = connection !== 'idle' || busy || !!review;
+  $('release').disabled = !handle || busy || !!review;
+  $('status').disabled = !active || !!pending;
+  $('live').disabled = connection !== 'bound' || busy;
+  $('mock').disabled = $('suite').disabled = busy;
+  $('clear').disabled = busy || !!handle;
+  $('confirm').disabled = !review || !$('accept').checked || busy;
+  text('connection',tr(connection));
+  $('schemaBox').hidden = !definition;
+  text('schema',definition ? json(definition.tool) : '');
+  if (review) {
+    text('heading',tr(review.kind === 'suite' ? 'runSuite' : review.kind));
+    text('scope',tr(review.kind === 'live' ? 'realScope' : 'plainScope'));
+    text('confirm',tr(review.kind === 'live' ? 'confirmLive' : 'confirmLocal'));
+  }
+}
+function label(row) {
+  return `#${row.n} ${tr(row.kind+'Kind')} ${row.item.id || row.item.arguments.path}`;
+}
+// The button list is the accessible graph. Draw the selected node and its
+// immediate neighbours separately so long histories remain readable at 280 px.
+function drawEdges(row) {
+  const svg = $('links');
+  svg.replaceChildren();
+  if (!row) return;
+  const parents = row.after;
+  const children = historyRows.filter(r => r.after.includes(row.n)).map(r => r.n);
+  if (!parents.length && !children.length) return;
+  const W = 260, STEP = 32, HALF = 23, TOP = 16;
+  const height = STEP*Math.max(parents.length,children.length);
+  svg.setAttribute('viewBox',`0 0 ${W} ${height}`);
+  function add(tag,attrs) {
+    const el = document.createElementNS('http://www.w3.org/2000/svg',tag);
+    for (const [name,value] of Object.entries(attrs)) el.setAttribute(name,value);
+    svg.append(el);
+    return el;
+  }
+  function node(x,y,n) {
+    add('rect',{x:x-HALF,y:y-12,width:HALF*2,height:24,rx:6,class:n === row.n ? 'focus' : ''});
+    add('text',{x,y:y+4,'text-anchor':'middle'}).textContent = '#'+n;
+  }
+  function edge(x,y,endX,endY) {
+    const a = x+HALF, b = endX-HALF-2, mid = (a+b)/2;
+    add('path',{d:`M${a} ${y} C${mid} ${y} ${mid} ${endY} ${b} ${endY} m-5 -4 l5 4 -5 4`});
+  }
+  const center = W/2, middle = height/2;
+  node(center,middle,row.n);
+  parents.forEach((n,i) => {
+    const y = TOP+i*STEP;
+    node(HALF+2,y,n);
+    edge(HALF+2,y,center,middle);
+  });
+  children.forEach((n,i) => {
+    const y = TOP+i*STEP;
+    node(W-HALF-2,y,n);
+    edge(center,middle,W-HALF-2,y);
+  });
+}
+function renderDetail() {
+  drawEdges(selected);
+  const row = selected;
+  $('detail').hidden = !row;
+  if (!row) {
+    delete $('detail').dataset.state;
+    for (const key of ['meta','output','verdict']) text(key,'');
+    return;
+  }
+  $('detail').dataset.state = row.state;
+  text('verdict',`${label(row)} · ${tr(row.state)}${row.reason && row.reason !== row.state ? ' · '+tr(row.reason) : ''}`);
+  const {source,...input} = row.item;
+  text('meta',json({...input,requestId:row.requestId,callId:row.callId,truncated:row.result?.truncated,bytes:row.size,ms:row.ms}));
+  let out = row.result?.text || '';
+  if (out && $('view').value === 'pretty') {
+    try { out = json(parsed(out)); } catch { out = tr('badJSON'); }
+  } else if (out && $('view').value === 'numbered') out = out.split('\n').map((line,i) => `${i+1}  ${line}`).join('\n');
+  text('output',out);
+}
+function renderCost() {
+  const rate = $('rate').value;
+  if (rate && (!/^\d{1,5}(\.\d{1,6})?$/.test(rate) || Number(rate) > 99999)) return text('stats',tr('badRate'));
+  const details = ['live','mock','suite'].map(kind => {
+    const rows = historyRows.filter(r => r.kind === kind);
+    const sum = k => rows.reduce((a,row) => a+row[k],0);
+    const blocked = rows.filter(r => r.state === 'blocked').length;
+    const passes = rows.filter(r => r.state === 'pass').length;
+    const cost = rate ? `$${(Number(rate)*sum('size')/1024).toFixed(6)}` : tr('unpriced');
+    return `${tr(kind+'Kind')} · ${rows.length-blocked} ${tr('calls')} · ${passes} ${tr('verified')} · ${blocked} ${tr('omitted')} · ${rows.includes(active)?1:0} ${tr('waiting')}\n${sum('size')} B · ${sum('ms')} ms · ${cost}`;
+  });
+  text('stats',details.join('\n\n'));
+}
+function render() {
+  controls();
+  const before = $('after').value;
+  $('after').replaceChildren(new Option(tr('none'),''));
+  $('graph').replaceChildren();
+  for (const row of historyRows) {
+    if (row.state === 'pass') $('after').add(new Option(label(row),String(row.n)));
+    const button = document.createElement('button');
+    const edges = row.after.length ? row.after.map(n => '#'+n).join(' + ')+' → ' : '';
+    button.textContent = `${edges}${label(row)} · ${tr(row.state)}`;
+    button.dataset.state = row.state;
+    button.setAttribute('aria-pressed',String(row === selected));
+    button.onclick = () => {
+      selected = row;
+      $('view').value = 'raw';
+      for (const b of $('graph').children) b.setAttribute('aria-pressed',String(b === button));
+      renderDetail();
+    };
+    $('graph').append(button);
+  }
+  if (!historyRows.length) text('graph',tr('empty'));
+  if (historyRows.some(r => String(r.n) === before && r.state === 'pass')) $('after').value = before;
+  renderDetail();
+  renderCost();
+}
+// Only one bridge request may own the current UI. A wait deadline drops the
+// transport ID, never the request UUID needed for an explicit receipt lookup.
+function retire() {
+  clearTimeout(pending?.timer);
+  pending = null;
+}
+function reset(state) {
+  retire();
+  clearTimeout(waitTimer);
+  handle = definition = active = early = selected = null;
+  historyRows = [];
+  connection = state;
+  for (const id of ['path','offset','limit','contains','source','cases','rate']) $(id).value = '';
+  $('format').value = 'text';
+  $('view').value = 'raw';
+  $('timeout').value = DEFAULT_WAIT;
+  $('schemaBox').open = false;
+  dismiss();
+  render();
+}
+function call(action,args) {
+  const id = String(++serial);
+  pending = {id,action};
+  if (action !== 'read') pending.timer = setTimeout(() => {
+    if (pending?.id !== id) return;
+    retire();
+    if (action === 'receipt') uncertain('timeoutState');
+    else reset('unavailable');
+  },HOST_MS);
+  controls();
+  try { port.postMessage({type:'call',id,action,arguments:args}); }
+  catch { retire(); denied(action); }
+}
+function submit(item) {
+  const key = requestId();
+  active = addRow('live',item,item.after);
+  active.requestId = key;
+  const {generation,schemaId} = item;
+  waitTimer = setTimeout(() => {
+    if (active?.requestId !== key) return;
+    if (pending?.action === 'read') retire();
+    uncertain('timeoutState');
+  },item.timeout*1000);
+  call('read',{handle,generation,schemaId,arguments:item.arguments,requestId:key});
+  render();
+  $('graph').lastElementChild.focus();
+}
+function uncertain(state,warning='') {
+  clearTimeout(waitTimer);
+  early = null;
+  active.ms = Math.round(performance.now()-active.start);
+  active.state = state;
+  active.lookupOnly = true;
+  message(warning);
+  render();
+}
+function denied(action) {
+  if (action === 'read') {
+    // A rejected transport may have lost the acknowledgement. Retain only
+    // the outstanding lookup, and disable all new reads on this binding.
+    definition = null;
+    connection = 'denied';
+    for (const row of historyRows) if (row.kind === 'live') delete row.result;
+    uncertain('unknown','denied');
+  } else if (action === 'catalog') {
+    connection = 'denied';
+    render();
+  } else reset('denied');
+}
+function matches(id) {
+  return uuid(id) && (!active.callId || active.callId === id) && !historyRows.some(row => row !== active && row.callId === id);
+}
+function classify(result) {
+  if (!object(result) || !matches(result.callId)) return null;
+  if (result.unknown === true && fields(result,['callId','unknown'])) return 'unknown';
+  if (result.cancelled === true && fields(result,['callId','cancelled'])) return 'cancelled';
+  if (!fields(result,['callId','text','isError','truncated']) || typeof result.text !== 'string' || bytes(result.text) > MAX_OUTPUT
+      || typeof result.isError !== 'boolean' || typeof result.truncated !== 'boolean') return null;
+  return result.isError ? 'failed' : 'completed';
+}
+function finish(result) {
+  const state = classify(result);
+  if (!state) return uncertain('unknown','badReply');
+  clearTimeout(waitTimer);
+  active.callId = result.callId;
+  if (state === 'unknown') return uncertain('unknown');
+  if (state === 'cancelled') {
+    active.state = state;
+    active.ms = Math.round(performance.now()-active.start);
+  } else settle(active,result);
+  selected = active;
+  active = early = null;
+  message('');
+  render();
+}
+function receiveReceipt(value) {
+  if (fields(value,['state']) && value.state === 'notFound') return uncertain('notFound');
+  if (!fields(value,['state','callId','result']) || !matches(value.callId)) return uncertain('unknown','badReply');
+  if (value.state === 'pending' && !('result' in value)) {
+    active.callId = value.callId;
+    active.state = active.lookupOnly ? 'lookup' : 'running';
+    message('');
+    render();
+    return;
+  }
+  if (value.result?.callId !== value.callId || !value.state || classify(value.result) !== value.state) return uncertain('unknown','badReply');
+  finish(value.result);
+}
+function receiveEvent(value) {
+  if (!active || active.lookupOnly || value?.handle !== handle || !matches(value.result?.callId)) return;
+  if (!active.callId) {
+    // Only expose an early result once the host acknowledges its exact ID.
+    if (pending?.action === 'read' && classify(value.result)) early = value.result;
+    return;
+  }
+  if (pending?.action === 'receipt') retire();
+  finish(value.result);
+}
+function reply(data) {
+  if (!pending || data.id !== pending.id) return;
+  const {action} = pending;
+  retire();
+  if ('error' in data) return denied(action);
+  const value = data.value;
+  switch (action) {
+    case 'bind':
+      if (!uuid(value?.handle)) return reset('denied');
+      handle = value.handle;
+      connection = 'listing';
+      call('catalog',{handle});
+      break;
+    case 'catalog':
+      definition = readDefinition(value);
+      connection = definition ? 'bound' : 'unsupported';
+      render();
+      break;
+    case 'release':
+      if (value?.released !== true) return reset('denied');
+      reset('idle');
+      message('released');
+      break;
+    case 'read':
+      if (!matches(value?.callId)) return uncertain('unknown','badReply');
+      active.callId = value.callId;
+      active.state = 'running';
+      if (early?.callId === active.callId) return finish(early);
+      early = null;
+      render();
+      break;
+    case 'receipt': receiveReceipt(value); break;
+  }
+}
+function translate() {
+  document.documentElement.lang = zh ? 'zh-CN' : 'en';
+  for (const el of document.querySelectorAll('[data-k]')) el.textContent = tr(el.dataset.k);
+  text('locale',zh ? 'English' : '中文');
+  $('locale').lang = zh ? 'en' : 'zh-CN';
+  message(notice);
+  render();
+}
+function hostMessage({data}) {
+  if (data?.type === 'theme') {
+    const root = document.documentElement;
+    if (['light','dark'].includes(data.mode)) root.style.colorScheme = data.mode;
+    for (const key of ['--bg','--fg','--card','--muted','--line','--accent','--green','--red']) {
+      const v = data.values?.[key];
+      if (typeof v === 'string' && /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(v)) root.style.setProperty(key,v);
+    }
+    if (!chosen && ['en','zh-CN'].includes(data.locale)) {
+      zh = data.locale === 'zh-CN';
+      translate();
+    }
+  } else if (data?.type === 'result') reply(data);
+  else if (data?.type === 'hostState' && data.field === 'toolResult') receiveEvent(data.value);
+}
+function connect(event) {
+  if (event.source !== parent || event.data?.type !== 'rpi-component-init' || event.data.protocol !== 1 || event.ports.length !== 1) return;
+  window.removeEventListener('message',connect);
+  port = event.ports[0];
+  port.onmessage = hostMessage;
+  port.onmessageerror = () => reset('denied');
+  connection = 'idle';
+  controls();
+}
+for (const id of ['form','cases']) $(id).addEventListener('input',() => { if (review) dismiss('edited'); });
+for (const kind of ['mock','suite','live']) $(kind).onclick = () => prepare(kind);
+$('accept').onchange = controls;
+$('confirm').onclick = approve;
+$('reject').onclick = () => { const kind = review.kind; dismiss('rejected'); $(kind).focus(); };
+document.addEventListener('keydown',event => { if (review && event.key === 'Escape') $('reject').click(); });
+$('view').onchange = renderDetail;
+$('rate').oninput = renderCost;
+$('locale').onclick = () => { chosen = true; zh = !zh; translate(); };
+$('sample').onclick = () => {
+  dismiss();
+  $('path').value = FILES[0];
+  $('offset').value = '2';
+  $('limit').value = '1';
+  $('format').value = 'object';
+  $('source').value = 'Example\n{"color":"amber"}\nEnd';
+  $('contains').value = 'amber';
+  $('after').value = '';
+};
+$('demo').onclick = () => {
+  dismiss();
+  $('cases').value = json([
+    {id:'intro',path:FILES[0],source:'Guide\nStart',limit:1,contains:'Guide'},
+    {id:'data',path:FILES[0],source:'[1,2]',format:'array',after:['intro']},
+    {id:'mismatch',path:FILES[1],source:'Draft',contains:'Final',after:['intro']},
+    {id:'last',path:FILES[2],source:'Release',after:['data','mismatch']}
+  ]);
+};
+$('open').onclick = () => { message(''); connection = 'binding'; call('bind',{}); };
+$('status').onclick = () => { message('checking'); call('receipt',{handle,requestId:active.requestId}); };
+$('release').onclick = () => {
+  const target = handle;
+  reset('releasing');
+  call('release',{handle:target});
+};
+$('clear').onclick = () => { reset(connection); message('cleared'); };
+window.addEventListener('pagehide',() => {
+  window.removeEventListener('message',connect);
+  if (port) { port.onmessage = null; port.close(); port = null; }
+  reset('offline');
+});
+reset('offline');
+translate();
+window.addEventListener('message',connect);
+if (window.parent !== window) parent.postMessage({type:'rpi-component-ready',protocol:1},'*');
+</script></body></html>

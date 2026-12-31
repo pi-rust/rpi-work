@@ -1,10 +1,14 @@
-use super::{Activation, Duration, Instant, Manager, Value, json};
+use super::{Activation, Duration, Instant, Lifecycle, Manager, Value, json};
 use crate::plugins::settings_directory;
 use std::{path::PathBuf, thread};
 use tokio::sync::{mpsc, oneshot};
 
 /// Native desktop actions. The panel bridge must bind the installation and action itself.
 pub enum Command {
+    /// Native-only, payload-free user signal to an approved on-demand registration.
+    Signal,
+    /// Native-only lifecycle notification bound to the exact store revision and archive.
+    Lifecycle(Lifecycle),
     Start,
     Stop,
     Reload,
@@ -56,6 +60,7 @@ struct Request {
     revision: u64,
     digest: String,
     command: Command,
+    safe_epoch: Option<u64>,
     reply: oneshot::Sender<Result<Value, String>>,
     admit: Box<dyn FnOnce() -> Result<(), String> + Send>,
 }
@@ -89,6 +94,15 @@ impl Client {
         {
             return Err("Worker message too big".into());
         }
+        let safe_epoch = if matches!(command, Command::Signal | Command::Lifecycle(_)) {
+            let preferences = crate::plugins::Preferences::load()?;
+            if preferences.safe_mode() {
+                return Err("plugin_safe_mode".into());
+            }
+            Some(preferences.safe_epoch())
+        } else {
+            None
+        };
         let (reply, rx) = oneshot::channel();
         self.0
             .try_send(Request {
@@ -96,6 +110,7 @@ impl Client {
                 revision,
                 digest: digest.into(),
                 command,
+                safe_epoch,
                 admit: Box::new(admit),
                 reply,
             })
@@ -187,7 +202,7 @@ impl Manager {
                     if request.reply.is_closed() {continue;}
                     let result = match (request.admit)() {
                         Ok(()) if request.reply.is_closed() => continue,
-                        Ok(()) => self.handle(&request.id,request.revision,&request.digest,request.command).await,
+                        Ok(()) => self.handle(&request.id,request.revision,&request.digest,request.safe_epoch,request.command).await,
                         Err(reason) => Err(reason),
                     };
                     let _ = request.reply.send(result);
@@ -196,7 +211,7 @@ impl Manager {
         }
         let _ = tokio::time::timeout(Duration::from_secs(1), async {
             for id in self.workers.keys().cloned().collect::<Vec<_>>() {
-                self.shutdown(&id).await;
+                let _ = self.shutdown(&id, None).await;
             }
         })
         .await;
@@ -222,7 +237,7 @@ impl Manager {
                 } else if !startup && process.used.elapsed() >= Duration::from_secs(60) {
                     return Some((id.clone(), Action::Idle));
                 }
-            } else if startup {
+            } else if worker.should_start(startup) {
                 return Some((id.clone(), Action::User(Command::Start)));
             }
         }
@@ -234,10 +249,12 @@ impl Manager {
         id: &str,
         revision: u64,
         digest: &str,
+        safe_epoch: Option<u64>,
         command: Command,
     ) -> Result<Value, String> {
         self.refresh()?;
-        if self.revision != Some(revision)
+        if safe_epoch.is_some_and(|epoch| epoch != self.safe_epoch)
+            || self.revision != Some(revision)
             || self
                 .workers
                 .get(id)
@@ -246,17 +263,19 @@ impl Manager {
             return Err("Worker installation changed".into());
         }
         let value = self.execute(id, Action::User(command)).await?;
-        drop(super::Store::admit_inspector_call_at(
+        let _admission = super::Store::admit_inspector_call_at(
             &self.directory,
             revision,
             id,
             digest,
             "background.run",
-        )?);
+        )?;
+        self.check_epoch()?;
         Ok(value)
     }
 
     async fn execute(&mut self, id: &str, command: Action) -> Result<Value, String> {
+        let idle = matches!(command, Action::Idle);
         self.remaining = 64;
         let result =
             tokio::time::timeout(Duration::from_secs(3), self.execute_inner(id, command)).await;
@@ -272,31 +291,26 @@ impl Manager {
             {
                 if let Some(worker) = self.workers.get_mut(&active) {
                     worker.fail("Worker deadline exceeded");
+                    if idle {
+                        worker.recovery_pending = false;
+                    }
                 }
             }
             Err("Worker deadline exceeded".into())
         }
     }
 
-    async fn shutdown(&mut self, id: &str) {
-        if self.workers.get(id).is_some_and(|w| w.process.is_some()) {
-            let _ = self.dispatch(id, json!({"kind":"shutdown"})).await;
-            if let Some(worker) = self.workers.get_mut(id) {
-                worker.clear();
-            }
-        }
-    }
-
     async fn execute_inner(&mut self, id: &str, command: Action) -> Result<Value, String> {
         let mut value = Value::Null;
         match command {
+            Action::User(Command::Lifecycle(event)) => self.lifecycle(id, event).await?,
+            Action::User(Command::Signal) => self.signal(id).await?,
             Action::User(Command::Metrics) => {
                 return Ok(self
                     .workers
-                    .get(id)
+                    .get_mut(id)
                     .ok_or("Missing worker")?
-                    .metrics
-                    .snapshot());
+                    .metrics_snapshot());
             }
             Action::User(Command::Status) => {
                 let worker = self.workers.get(id).ok_or("Missing worker")?;
@@ -309,13 +323,15 @@ impl Manager {
             }
             Action::Idle | Action::User(Command::Stop) => {
                 if matches!(command, Action::User(Command::Stop)) {
-                    self.workers.get_mut(id).ok_or("Missing worker")?.stopped = true;
+                    let worker = self.workers.get_mut(id).ok_or("Missing worker")?;
+                    worker.stopped = true;
+                    worker.recovery_pending = false;
                 }
-                self.shutdown(id).await;
+                let _ = self.shutdown(id, None).await;
             }
             Action::User(Command::Reload | Command::Start) => {
                 if matches!(command, Action::User(Command::Reload)) {
-                    self.shutdown(id).await;
+                    let _ = self.shutdown(id, None).await;
                 }
                 let worker = self.workers.get_mut(id).ok_or("Missing worker")?;
                 worker.stopped = false;

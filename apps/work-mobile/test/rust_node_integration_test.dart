@@ -105,6 +105,30 @@ void main() {
         await restored.invokeMobileComponent(generation, cards().single),
         'Preview mobile.workspace.cards',
       );
+      await change('mobile-remove');
+      await change('mobile-native');
+      final nativeItem = cards().single;
+      for (final slot in [
+        MobileSlot.workspaceCards,
+        MobileSlot.settings,
+        MobileSlot.notifications,
+      ]) {
+        final entry = catalog.items(slot).single;
+        final reply = await restored.invokeMobileComponent(generation, entry);
+        final view = MobileView.decode(entry, reply)!;
+        expect(view.blocks.first, switch (slot) {
+          MobileSlot.workspaceCards => isA<MobileStat>(),
+          MobileSlot.settings => isA<MobileInput>(),
+          _ => isA<MobileDetails>(),
+        });
+      }
+      await change('mobile-remove');
+      await change('mobile-native');
+      expect(cards().single.generation, isNot(nativeItem.generation));
+      await expectLater(
+        restored.invokeMobileComponent(generation, nativeItem),
+        throwsA(isA<NodeException>()),
+      );
       catalog.clear();
       final defaultParent = await restored.projectFolders('');
       expect(defaultParent.canCreate, isTrue);

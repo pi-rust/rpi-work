@@ -1,7 +1,9 @@
 //! User-initiated actions. An invocation belongs to a single document and grant.
+mod editor;
 mod locate;
 use super::{Contribution, Shell, Surface, UiAction, UiSlot};
 use crate::shell::project_files::plugin_relative_path;
+pub(super) use editor::EditorOffer;
 use gpui::{
     AnyElement, App, Context, RenderImage, SharedString, WeakEntity, Window, div, prelude::*, px,
 };
@@ -324,6 +326,7 @@ impl super::workspace::PluginCommand {
 
 pub(super) struct Invocation {
     locating: bool,
+    editor: Option<crate::shell::project_files::EditorStamp>,
     action: ContextAction,
     expires: Instant,
     payload: Option<Vec<u8>>,
@@ -1013,6 +1016,7 @@ impl Shell {
             } else {
                 None
             };
+        let editor = self.editor_gesture(&action, cx);
         // Never deliver a new gesture to an old port, even for the same tab.
         *self.plugin_ui.document_mut(slot) = None;
         self.show_plugin_panel(panel, window, cx);
@@ -1033,6 +1037,7 @@ impl Shell {
             .detach();
             doc.invocation = Some(Invocation {
                 locating: false,
+                editor,
                 action,
                 expires: Instant::now() + ACTION_LIFETIME,
                 payload,
@@ -1109,6 +1114,16 @@ impl Shell {
         }
         let action = &invocation.action;
         let mut result = json!({"action":action.source.key.contribution,"slot":action.slot,"context":action.target.as_ref()});
+        if invocation.editor.is_some() {
+            if self.editor_gesture(action, cx).as_ref() != invocation.editor.as_ref() {
+                return None;
+            }
+            let reference = uuid::Uuid::new_v4().to_string();
+            result["editorReference"] = json!(reference);
+            invocation.reference = Some(reference);
+            self.plugin_ui.document_for_mut(token)?.invocation = Some(invocation);
+            return Some(result);
+        }
         if action.slot == UiSlot::WorkspaceSearchResultActions {
             let reference = action.target.instance()?;
             self.plugin_search_target(reference, cx)?;

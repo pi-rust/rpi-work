@@ -4,7 +4,7 @@ import {createRequire} from 'node:module';
 import {mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {inspect, source} from './archive.mjs';
+import {inspect, prepareInspector, source} from './archive.mjs';
 import {scaffold} from './scaffold.mjs';
 import {serve} from './server.mjs';
 import {studioOptions} from './studio-server.mjs';
@@ -26,6 +26,7 @@ test('Studio edits and downloads drafts, rejects late validation and clears mock
   scaffold(dir,plugin,host);
   const file = join(dir,'plugin.json'), original = readFileSync(file,'utf8');
   const parser = process.env.WORK_SDK_CONTRACT === '1' ? inspect : fixture;
+  if (process.env.WORK_SDK_CONTRACT === '1') prepareInspector();
   const server = await serve(source(dir), bytes => parser(bytes,host), 0, studioOptions([host,'0.9.0'],parser));
   t.after(server.close);
   const browser = await chromium.launch();

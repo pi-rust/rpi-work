@@ -67,6 +67,14 @@ impl Shell {
                 )
                 .to_owned();
         }
+        if error == "market_release_changed" {
+            return self
+                .tr(
+                    "发行版本已变更、撤回或暂时无法核验，请重新加载。",
+                    "Release changed, was withdrawn or cannot be verified. Reload releases.",
+                )
+                .to_owned();
+        }
         let reasons = [
             (
                 "another plugin references",
@@ -262,7 +270,11 @@ impl Shell {
                 if shell.resource_settings.plugins.pending.is_some() {
                     return;
                 }
+                let event = shell.worker_retirement(&record.manifest.id, true, cx);
                 shell.run_plugin_write(None, cx, move || {
+                    if let Some(event) = event {
+                        event.notify();
+                    }
                     let mut messages = vec![message.to_owned()];
                     let (store, ()) =
                         Registry::uninstall_reviewed(&record, HOST_VERSION, |identities| {

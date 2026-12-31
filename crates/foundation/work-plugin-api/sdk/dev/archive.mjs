@@ -136,8 +136,14 @@ function buildInspector() {
   throw new Error(build.stderr || tr('Inspector build failed', '检查器构建失败'));
 }
 
-export function inspect(bytes, host) {
+// Prepare the trusted toolchain before listening. No package data is read
+// until a validated browser request reaches the snapshot route.
+export function prepareInspector() {
   inspector ??= buildInspector();
+}
+
+export function inspect(bytes, host) {
+  prepareInspector();
   const result = spawnSync(inspector, [host], {cwd:root, input:bytes, encoding:'utf8', maxBuffer:ARCHIVE_BYTES});
   if (result.error) throw result.error;
   if (!result.stdout) throw new Error(result.stderr || tr('Inspector failed', '检查器运行失败'));

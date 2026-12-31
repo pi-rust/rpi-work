@@ -1,7 +1,10 @@
 //! Explicit, read-only discovery. A row belongs to one immutable source snapshot.
 use super::*;
 use crate::shell::resource_settings::{ResourceTab, outlet_key};
-use catalog::market::{Channel, Error, Listing, Metadata, Publisher, Source as CatalogSource};
+use catalog::market::{
+    Channel, Compatibility, Error, Listing, Metadata, Publisher, Release, Risk,
+    Source as CatalogSource,
+};
 use gpui::SharedString;
 use work_host::plugins::{MarketChange, MarketSource, UpdatePolicy};
 
@@ -24,8 +27,32 @@ pub(super) struct State {
     policy: Option<UpdatePolicy>,
     tag: Option<String>,
     notes: Option<usize>,
+    group: Option<Group>,
+    copied: Option<usize>,
+    export: Option<Task<()>>,
+    exported: Option<bool>,
     page: usize,
     _observer: Option<gpui::Subscription>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Group {
+    Publisher(String, Publisher),
+    Collection(String),
+    Matrix(String),
+}
+
+impl Group {
+    fn contains(&self, release: &Release) -> bool {
+        let m = release.metadata();
+        match self {
+            Self::Publisher(name, badge) => {
+                m.author.as_ref() == Some(name) && m.publisher == *badge
+            }
+            Self::Collection(name) => release.collections().contains(name),
+            Self::Matrix(id) => canonical_plugin_id(id) == canonical_plugin_id(&m.id),
+        }
+    }
 }
 
 struct Snapshot {
@@ -35,6 +62,7 @@ struct Snapshot {
     read: Option<Task<()>>,
     result: Option<Result<Listing, Error>>,
     selected: Option<usize>,
+    checked: Option<(usize, Arc<std::sync::OnceLock<Risk>>)>,
 }
 
 impl Snapshot {
@@ -50,6 +78,7 @@ impl Snapshot {
             read: None,
             result: None,
             selected: None,
+            checked: None,
         }
     }
 
@@ -90,6 +119,10 @@ impl State {
     fn reset_results(&mut self) {
         self.snapshot = None;
         self.notes = None;
+        self.group = None;
+        self.copied = None;
+        self.export = None;
+        self.exported = None;
         self.tag = None;
         self.page = 0;
     }
@@ -183,6 +216,7 @@ impl Shell {
             && page.pending.is_none()
             && page.download.is_none()
             && page.market.picker.is_none()
+            && page.market.export.is_none()
             && page.preview.is_none()
     }
 
@@ -360,6 +394,24 @@ impl Shell {
             .promotion(snapshot.selected?, record, &preview.archive)
     }
 
+    // Recheck the exact row on every gesture and again after native prompts.
+    fn market_selection(&self, request: uuid::Uuid, position: usize) -> Option<&Release> {
+        let state = &self.resource_settings.plugins.market;
+        let snapshot = state.snapshot.as_ref()?;
+        if !state.open
+            || state.installed
+            || !state.source_confirmed()
+            || !self.market_settings_visible()
+            || self.resource_tab != Some(ResourceTab::Plugins)
+            || self.resource_settings.downloads
+            || request != snapshot.request
+            || !self.market_release_current(&snapshot.action_key(position))
+        {
+            return None;
+        }
+        snapshot.listing()?.releases.get(position)
+    }
+
     fn preview_market_release(
         &mut self,
         request: uuid::Uuid,
@@ -369,24 +421,19 @@ impl Shell {
         if !self.market_ready() {
             return;
         }
-        let state = &mut self.resource_settings.plugins.market;
-        if !state.open || !state.source_confirmed() || state.installed {
-            return;
-        }
-        let Some(snapshot) = &mut state.snapshot else {
-            return;
-        };
-        if snapshot.request != request || !snapshot.current(&self.desktop_plugins.preferences) {
-            return;
-        }
-        let Some(release) = snapshot
-            .listing()
-            .and_then(|l| l.releases.get(position))
+        let Some(release) = self
+            .market_selection(request, position)
+            .filter(|r| r.can_review(HOST_VERSION))
             .cloned()
         else {
             return;
         };
+        let Some(snapshot) = &mut self.resource_settings.plugins.market.snapshot else {
+            return;
+        };
         snapshot.selected = Some(position);
+        let checked = Arc::new(std::sync::OnceLock::new());
+        snapshot.checked = Some((position, checked.clone()));
         let key = snapshot.key(position);
         let label = format!("{} v{}", release.metadata().id, release.metadata().version);
         let error = self.tr(
@@ -396,6 +443,7 @@ impl Shell {
         self.download_plugin_preview(
             key,
             label,
+            Some(release.clone()),
             move |network, progress| async move {
                 let (archive, bytes) = release
                     .archive_with_progress(&network, HOST_VERSION, &|event| {
@@ -403,6 +451,7 @@ impl Shell {
                     })
                     .await
                     .map_err(|_| error.to_owned())?;
+                let _ = checked.set(catalog::market::archive_risk(&archive));
                 Ok(Arc::new(Preview {
                     archive,
                     bytes,

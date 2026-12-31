@@ -1,4 +1,6 @@
 //! Review a portable plugin before registering its UI and global resources.
+#[path = "worker_events.rs"]
+mod device_events;
 #[path = "download.rs"]
 mod download;
 #[path = "extension_review.rs"]
@@ -73,6 +75,8 @@ pub(super) struct Page {
     pub(super) unread: bool,
     preview: Option<Arc<Preview>>,
     review_instance: uuid::Uuid,
+    // Preserve the authority through a retry without keeping old TARs alive.
+    release_checks: Vec<(std::sync::Weak<Preview>, catalog::market::Release)>,
     list_offset: Point<Pixels>,
     details_open: bool,
     installations: Vec<Installation>,
@@ -136,6 +140,13 @@ impl Page {
                 && manifest.version == version
                 && canonical_plugin_id(&manifest.id) == canonical_plugin_id(id)
         })
+    }
+
+    fn release_for(&self, preview: &Arc<Preview>) -> Option<&catalog::market::Release> {
+        self.release_checks
+            .iter()
+            .find(|(weak, _)| std::ptr::eq(weak.as_ptr(), Arc::as_ptr(preview)))
+            .map(|(_, release)| release)
     }
 
     fn awaiting_review(&self) -> Option<&Arc<Preview>> {
@@ -946,6 +957,7 @@ impl Shell {
                         match result {
                             Ok(Some(store)) => {
                                 updated += 1;
+                                shell.notify_worker_install(&store, cx);
                                 shell.publish_plugin_store(store, cx);
                             }
                             Ok(None) => (),
@@ -1962,6 +1974,22 @@ impl Shell {
             );
         }
         let (zh, en) = match grant {
+            work_plugin_api::Background::LIFECYCLE => (
+                "接收安装和启动等生命周期事件，安装或升级后可唤起后台",
+                "Receive lifecycle events and allow worker activation after installation or upgrade",
+            ),
+            work_plugin_api::Background::SIGNAL => (
+                "允许用户从调试器唤起后台并发送无内容信号",
+                "Let the user wake the worker with a content-free signal",
+            ),
+            work_plugin_api::Background::BOUNDED_RECOVERY => (
+                "允许按退避策略有限重启，已受理操作不重发",
+                "Allow bounded restarts after cooldown without replaying actions",
+            ),
+            work_plugin_api::Background::RUNTIME_QUOTA => (
+                "按时间窗口限制后台桥接次数，并显示用量",
+                "Limit worker bridge calls per time window and display usage",
+            ),
             "background.run" => (
                 "允许桌面启动后台脚本，关闭面板后仍可运行",
                 "Run a worker in the desktop app even after the panel closes",
@@ -2153,6 +2181,10 @@ impl Shell {
             work_plugin_api::LOCATE_SEARCH_RESULT => (
                 "经确认定位到本次点选的搜索结果",
                 "Ask to locate the selected search result",
+            ),
+            work_plugin_api::OFFER_EDITOR_SERVICES => (
+                "为本次本机编辑器操作提交建议。修改须经审核，不自动保存",
+                "Offer suggestions for this local editor action. Changes require review and are never auto-saved",
             ),
             work_plugin_api::GET_UI_REVISION => (
                 "检查本实例的界面更新版本和数量",
@@ -2787,6 +2819,7 @@ impl Shell {
                     .map_or(&entry.id, |r| &r.manifest.name),
                 entry.version
             ),
+            None,
             move |network, progress| async move {
                 index
                     .preview(position, &network, &|event| {
@@ -2802,6 +2835,7 @@ impl Shell {
         self.download_plugin_preview(
             portal_download_key(&entry),
             format!("{} v{}", self.portal_plugin_title(&entry), entry.version),
+            None,
             move |network, progress| async move {
                 let client = catalog::http_with_network(&network)?;
                 let (url, archive, bytes) = catalog::desktop_portal_archive_with_progress(
@@ -2828,6 +2862,7 @@ impl Shell {
         &mut self,
         key: String,
         release: String,
+        authority: Option<catalog::market::Release>,
         preview: Download,
         cx: &mut Context<Self>,
     ) where
@@ -2861,7 +2896,15 @@ impl Shell {
                 let cancelled = shell.tr("已取消下载", "Download cancelled");
                 let page = &mut shell.resource_settings.plugins;
                 match page.finish_download(result) {
-                    Ok(Some(preview)) => shell.show_plugin_preview(preview, offset, cx),
+                    Ok(Some(preview)) => {
+                        page.release_checks
+                            .retain(|(weak, _)| weak.strong_count() > 0);
+                        if let Some(authority) = authority {
+                            page.release_checks
+                                .push((Arc::downgrade(&preview), authority));
+                        }
+                        shell.show_plugin_preview(preview, offset, cx);
+                    }
                     Ok(None) => {
                         page.download_result = Some((
                             InstallFeedback::Cancelled,
@@ -3929,7 +3972,18 @@ impl Shell {
         let installed_resource = self.tr("已安装", "Installed");
         let reused_resource = self.tr("已复用", "Reused");
         let (registering, phase) = tokio::sync::oneshot::channel();
+        let network = self.download_network().clone();
+        let release = page.release_for(&preview).cloned();
         self.run_plugin_write(Some((preview.clone(), phase)), cx, move || {
+            if let Some(release) = release {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|_| "market_release_changed")?;
+                runtime
+                    .block_on(release.recheck_install(&network, HOST_VERSION, &preview.archive))
+                    .map_err(|_| "market_release_changed")?;
+            }
             let (store, resources) =
                 save_plugin_archive(&preview, previous.as_ref(), client, mode, || {
                     let _ = registering.send(());
@@ -3980,7 +4034,13 @@ impl Shell {
         } else {
             self.tr("已停用工作台插件。", "Workbench plugin disabled.")
         };
+        let event = (!enabled)
+            .then(|| self.worker_retirement(&id, false, cx))
+            .flatten();
         self.run_plugin_write(None, cx, move || {
+            if let Some(event) = event {
+                event.notify();
+            }
             work_host::plugins::Store::change(&id, Some(enabled), HOST_VERSION)
                 .map(|store| (Store(store), vec![message.to_owned()]))
         });
@@ -4060,6 +4120,9 @@ impl Shell {
                     Ok((store, notice)) => {
                         if digest.is_none() {
                             page.notice = Some(Ok(notice));
+                        }
+                        if digest.is_some() {
+                            shell.notify_worker_install(&store, cx);
                         }
                         shell.publish_plugin_store(store, cx);
                     }

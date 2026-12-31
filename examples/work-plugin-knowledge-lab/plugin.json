@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 2,
+  "id": "example.knowledge-lab",
+  "name": "Knowledge Lab · 知识库",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.94, <0.2.0"},
+  "contributions": [
+    {"type":"ui","slot":"workspace.bottom.panels","scope":"project","id":"project","title":"Project notes · 项目记忆","text":"Local panel required · 请启用本机交互面板"},
+    {"type":"ui","slot":"workspace.bottom.panels","scope":"session","id":"session","title":"Session notes · 会话记忆","text":"Local panel required · 请启用本机交互面板"},
+    {"type":"ui","slot":"composer.context.providers","scope":"project","id":"project-source","title":"Project notes · 项目记忆","action":{"type":"openPanel","target":"project"}},
+    {"type":"ui","slot":"context.source.providers","scope":"session","id":"session-source","title":"Session notes · 会话记忆","action":{"type":"openPanel","target":"session"}}
+  ]
+}

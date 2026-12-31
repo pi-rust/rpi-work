@@ -1,0 +1,4 @@
+{
+  "project.html": {"module":"client/lab.mjs","assets":{"labels":"client/labels.json","style":"client/lab.css"}},
+  "session.html": {"module":"client/lab.mjs","assets":{"labels":"client/labels.json","style":"client/lab.css"}}
+}

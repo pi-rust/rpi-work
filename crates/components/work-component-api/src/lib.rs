@@ -113,6 +113,8 @@ pub const GET_UI_REVISION: &str = "desktop.getUiRevision";
 pub const LOCATE_SEARCH_RESULT: &str = "desktop.locateSearchResult";
 /// Offer plain text for host preview and explicit user selection without reading a draft.
 pub const OFFER_CONTEXT: &str = "desktop.offerContext";
+/// Offer inert suggestions for one explicit, version-bound local editor gesture.
+pub const OFFER_EDITOR_SERVICES: &str = "desktop.offerEditorServices";
 /// Publish display state and local search candidates for declared plugin entries.
 pub const SET_UI_ITEMS: &str = "desktop.setUiItems";
 /// Apply one revision-checked batch of UI updates.
@@ -144,6 +146,7 @@ pub const INSPECTOR_OPERATIONS: &[&str] = &[
     GET_UI_REVISION,
     LOCATE_SEARCH_RESULT,
     OFFER_CONTEXT,
+    OFFER_EDITOR_SERVICES,
     SET_UI_ITEMS,
     PATCH_UI_ITEMS,
     REMOVE_UI_ITEMS,
@@ -202,6 +205,7 @@ fn supports_desktop_action(name: &str) -> bool {
         || SESSION_OPERATIONS.contains(&name)
 }
 
+pub mod editor;
 pub mod jobs;
 pub mod mobile;
 mod project;
@@ -369,6 +373,7 @@ impl Bundle {
                     || matches!(a.capability.as_str(), LIST_UI_GROUPS | OBSERVE_CORRELATED)
                     || a.capability == "desktop.readToolDefinitionUsage"
                     || a.capability.starts_with("desktop.runtime.")
+                    || a.capability == OFFER_EDITOR_SERVICES
                     || matches!(
                         a.capability.as_str(),
                         "desktop.openProjectSession" | "desktop.listProjectModels"

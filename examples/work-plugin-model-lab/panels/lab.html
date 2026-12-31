@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Model Lab · 模型决策</title>
+<style>
+  :root { color-scheme: light dark; font: 14px/1.5 system-ui,sans-serif; --stroke: color-mix(in srgb,CanvasText 24%,Canvas); --accent: light-dark(#156054,#88e0ce) }
+  * { box-sizing: border-box; min-width: 0 }
+  body { margin: 0 auto; max-width: 62rem; padding: 12px; background: Canvas; color: CanvasText; overflow-wrap: anywhere }
+  header,.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap }
+  header { justify-content: space-between }
+  h1 { font-size: 1.2rem; margin: 0 }
+  h2 { font-size: 1rem; margin: 0 0 8px }
+  p { margin: 6px 0 }
+  section,article { border: 1px solid var(--stroke); border-radius: 10px; padding: 11px; margin: 10px 0 }
+  article { background: color-mix(in srgb,CanvasText 4%,Canvas) }
+  summary { cursor: pointer; font-weight: 650; color: var(--accent); padding-block: 6px }
+  .grid { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit,minmax(min(100%,10rem),1fr)); margin: 8px 0 }
+  input,textarea,button,select { font: inherit; background: Canvas; color: CanvasText; border: 1px solid var(--stroke); border-radius: 6px; padding: 6px; max-width: 100% }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+  input:not([type=checkbox]),select,textarea { width: 100%; display: block }
+  textarea { resize: vertical; min-height: 6rem }
+  button { cursor: pointer; padding-inline: 10px }
+  button:disabled { opacity: .6; cursor: default }
+  button.primary { color: Canvas; background: var(--accent); font-weight: 600 }
+  output { display: block; white-space: pre-wrap; margin-block: 6px; font-variant-numeric: tabular-nums }
+  strong { color: var(--accent) }
+  .alert,[aria-invalid=true] { color: light-dark(#a3240c,#ffa998); border-color: currentColor }
+  .answer { white-space: pre-wrap; max-height: 14rem; overflow: auto; unicode-bidi: plaintext }
+  .row label { display: flex; align-items: center }
+</style>
+<header><h1>Model Lab · 模型决策</h1><button id="lang">中文</button></header>
+<p id="privacy"></p>
+<nav class="row"><button id="goCatalog"></button><button id="goRoute"></button><button id="goScore"></button></nav>
+<details><summary id="guide"></summary>
+  <ol><li id="setup"></li><li id="demo"></li><li id="math"></li><li id="quality"></li></ol>
+  <p id="scope"></p>
+</details>
+<section>
+  <div class="row"><button id="take" disabled></button><button id="use" hidden></button></div>
+  <output id="receipt" aria-live="polite"></output>
+  <p id="help"></p>
+</section>
+<section>
+  <h2 id="catalogTitle"></h2>
+  <div id="catalog"></div>
+  <div class="row"><button id="example"></button><button id="newModel"></button></div>
+  <details id="editor" open>
+    <summary id="editTitle"></summary>
+    <p id="rates"></p>
+    <div class="grid" id="profile"></div>
+    <div class="row" id="features"></div>
+    <p><button class="primary" id="review"></button></p>
+    <output id="preview" aria-live="polite"></output>
+    <button class="primary" id="commit" hidden></button>
+  </details>
+</section>
+<section>
+  <h2 id="routeTitle"></h2>
+  <p id="routeHelp"></p>
+  <div id="filters" class="row"></div>
+  <div id="parameters" class="grid"></div>
+  <details open><summary id="budgetTitle"></summary>
+    <div class="grid" id="limits"></div>
+  </details>
+  <button class="primary" id="calculate"></button>
+  <output id="advice" aria-live="polite"></output>
+  <div id="estimates"></div>
+</section>
+<section>
+  <h2 id="scoreTitle"></h2>
+  <p id="scoreHelp"></p>
+  <div class="grid"><div id="left"></div><div id="right"></div></div>
+  <button class="primary" id="compare"></button>
+  <output id="verdict" aria-live="polite"></output>
+  <div class="grid" id="comparison"></div>
+</section>
+<details><summary id="resetTitle"></summary><button id="reset"></button></details>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+let zh = navigator.language.startsWith('zh');
+const tr = (en, cn) => zh ? cn : en;
+const labels = [];
+function label(element, en, cn) {
+  labels.push(() => { element.textContent = tr(en, cn); });
+}
+function add(parent, tag, text = '') {
+  const element = document.createElement(tag);
+  element.textContent = text;
+  parent.append(element);
+  return element;
+}
+function field(container, id, en, cn, initial = '', type = 'text') {
+  const wrap = add($(container), 'label');
+  label(add(wrap, 'span'), en, cn);
+  const control = add(wrap, ['textarea','select'].includes(type) ? type : 'input');
+  control.id = id;
+  control.autocomplete = 'off';
+  if (control.tagName === 'INPUT') control.type = type;
+  if (type === 'text' && id !== 'model') control.inputMode = 'decimal';
+  if (type !== 'checkbox') control.value = initial;
+  if (type === 'textarea') control.spellcheck = false;
+  return control;
+}
+function choice(select, value, en, cn) {
+  const option = add(select, 'option');
+  option.value = value;
+  label(option, en, cn);
+}
+const MAX_MODELS = 32;
+const MAX_ID = 80;
+const MAX_ANSWER = 8192;
+const MAX_CONTEXT = 10000000;
+const MAX_USAGE = 1000000000000;
+const MAX_BATCH = 100000;
+const MAX_MONEY = 1000000000;
+const MICROS = 1000000n;
+const PER_MILLION = 1000000n;
+const USD = MICROS * PER_MILLION;
+const features = [ ['vision','Images','图像'], ['tools','Tools','工具'], ['json','JSON output','JSON 输出'], ['reason','Reasoning','推理'] ];
+label($('privacy'), 'This panel only · No saving, requests to models or changes to your session.', '仅本面板使用 · 不保存、不请求模型、不修改会话。');
+for (const [button,heading,en,cn] of [
+  ['goCatalog','catalogTitle','Profiles','目录'],
+  ['goRoute','routeTitle','Estimate','估算'],
+  ['goScore','scoreTitle','Compare','对比']
+]) {
+  label($(button),en,cn);
+  $(heading).tabIndex = -1;
+  $(button).onclick = () => { $(heading).focus(); $(heading).scrollIntoView(); };
+}
+label($('guide'), 'How to use Model Lab · Worked example', '使用说明和示例');
+label($('setup'), 'On a local node, grant desktop.takeUiAction to use an ID from the model picker, a model row, or the parameter or cost section. Read the ID, verify it and fill the form. Enter prices yourself and confirm the preview.',
+  '在本机节点授权 desktop.takeUiAction 后，从模型选择器、模型行、参数或费用入口打开面板。点击读取并核对公开标识，填入表单后自行录入价格，预览并确认。');
+label($('demo'), 'With an empty catalog, load the two fictional models. Keep 1,000 input tokens and 500 output tokens. Estimate one call. Swift costs $0.002. Require images and recalculate to select Vista at $0.006.',
+  '在空目录载入两个虚构模型，保留输入 1000、输出 500 token，估算一次调用。Swift 成本为 0.002 美元。勾选图像并重新估算，推荐会变为 Vista，成本为 0.006 美元。');
+label($('math'), 'Enter spending and tokens for the same period. Each token count times its rate divided by one million gives the input or output cost. Excludes cache discounts and extra fees. Reaching the threshold warns. Exceeding either limit rules a model out.',
+  '请按同一周期填写已用金额和 token。输入和输出费用分别按 token 数乘对应单价再除以一百万计算，未计缓存折扣和附加费。达到阈值会预警，超出任一上限将排除该模型。');
+label($('quality'), 'Compare existing answers and confirm both ratings. Choose quality ranking and recalculate. A tie goes to the lower cost. Ratings describe only the answers you supplied.',
+  '对比已有结果并确认两组评分，选择质量优先后重新估算。同分时优先推荐成本较低的模型。评分只代表本次提供的结果。');
+label($('scope'), 'Use non-sensitive samples. Entries stay in this device panel until cleared or unloaded. There is no background monitoring or automatic routing.',
+  '请使用非敏感样例。记录只保留在此设备面板内，清空或卸载面板后丢弃。不在后台监控用量或自动路由。');
+label($('take'), 'Read clicked ID', '读取已点击的标识');
+label($('use'), 'Use ID in form', '将标识填入表单');
+label($('help'), 'Open from a model entry and read once within 30 s, or enter a label below.', '从模型入口打开后 30 秒内可读取一次，也可在下方手动填写。');
+label($('catalogTitle'), '1 · Capabilities & prices', '1 · 能力和价格目录');
+label($('example'), 'Load two fictional models', '载入两个虚构模型');
+label($('newModel'), 'New model', '新建模型');
+label($('editTitle'), 'Profile editor', '编辑模型');
+label($('rates'), 'USD per million tokens · Up to 6 decimals. Enter 0 for free. Use a unique label per provider.', '每百万 token 的美元单价 · 最多 6 位小数，免费请填 0。不同供应商请使用不同名称。');
+field('profile','model','Model label','模型名称').maxLength = MAX_ID;
+field('profile','context','Context tokens','上下文 token');
+field('profile','inputRate','Input rate','输入单价');
+field('profile','outputRate','Output rate','输出单价');
+for (const [key,en,cn] of features) {
+  field('features',key,en,cn,'','checkbox');
+  field('filters','need'+key,en,cn,'','checkbox');
+}
+label($('review'), 'Review profile', '核对资料');
+label($('commit'), 'Confirm profile', '确认录入');
+label($('routeTitle'), '2 · Route & cost estimate', '2 · 路由和成本估算');
+label($('routeHelp'), 'Check all required capabilities. Cost assumes the full output limit for every call. Sampling settings are for planning only.', '勾选所有必需能力。按每次用满输出上限估算费用。采样参数仅供规划。');
+field('parameters','candidate','Candidate','候选范围','','select');
+const priority = field('parameters','priority','Rank by','排序依据','','select');
+choice(priority,'price','Lowest cost','成本最低');
+choice(priority,'score','Rated only · best score','仅已评分 · 质量优先');
+field('parameters','inputTokens','Input tokens / call','每次输入 token','1000');
+field('parameters','outputTokens','Output limit / call','每次输出上限','500');
+field('parameters','calls','Calls','调用次数','1');
+field('parameters','temperature','Temperature (0–2)','温度 (0–2)','0.7');
+field('parameters','topP','Top P (0–1)','Top P (0–1)','1');
+label($('budgetTitle'), 'Period limits & usage', '周期预算和用量');
+field('limits','budget','Budget (USD)','预算 (USD)','10');
+field('limits','spent','Spent (USD)','已用 (USD)','0');
+field('limits','quota','Token quota','token 配额','1000000');
+field('limits','used','Tokens used','已用 token','0');
+field('limits','warning','Warn at % (1–100)','预警百分比 (1–100)','80');
+label($('calculate'), 'Check limits & recommend', '检查用量并推荐');
+label($('scoreTitle'), '3 · Compare existing answers', '3 · 对比已有结果');
+label($('scoreHelp'), 'Paste two answers to the same task. Rate each 1–5. The mean is used for quality routing until you change the comparison.', '粘贴相同任务的两个已有结果。每项打 1–5 分。均分用于质量路由，修改对比后失效。');
+for (const [side,letter] of [['left','A'],['right','B']]) {
+  field(side,side+'Id',`Model ${letter}`,`模型 ${letter}`,'','select');
+  field(side,side+'Text','Existing answer','已有结果','','textarea').maxLength = MAX_ANSWER;
+  field(side,side+'Accuracy','Accuracy','准确性');
+  field(side,side+'Fit','Relevance','相关性');
+}
+label($('compare'), 'Confirm scores & compare', '确认评分并对比');
+label($('resetTitle'), 'Clear this panel', '清空本面板');
+label($('reset'), 'Confirm clearing all entries and answers', '确认清空所有记录和结果');
+</script>
+<script>
+'use strict';
+// Decimal USD values become integer microdollars before any arithmetic.
+function money(amount) {
+  const fraction = String(amount % USD).padStart(12,'0').replace(/0+$/, '');
+  return '$' + String(amount / USD) + (fraction ? '.' + fraction : '');
+}
+function fail(id, reason) {
+  const field = $(id);
+  field.setAttribute('aria-invalid','true');
+  field.closest('details')?.setAttribute('open','');
+  field.focus();
+  throw new RangeError(`${field.labels[0].firstChild.textContent} · ${reason}`);
+}
+function numeric(id, min, max, decimals = false) {
+  const raw = $(id).value.trim();
+  const syntax = decimals ? /^\d{1,13}(?:\.\d{1,6})?$/ : /^\d{1,13}$/;
+  if (!syntax.test(raw) || Number(raw) < min || Number(raw) > max) {
+    const kind = decimals ? tr('up to 6 decimal places','最多 6 位小数') : tr('integer','整数');
+    fail(id, `${min}–${max} · ${kind}`);
+  }
+  return Number(raw);
+}
+function dollars(id, positive = false) {
+  numeric(id, positive ? 0.000001 : 0, MAX_MONEY, true);
+  const [whole,fraction = ''] = $(id).value.trim().split('.');
+  return BigInt(whole) * MICROS + BigInt(fraction.padEnd(6, '0'));
+}
+function validate(output, read) {
+  const target = $(output);
+  target.textContent = '';
+  target.classList.remove('alert');
+  try { return read(); }
+  catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    target.classList.add('alert');
+    target.textContent = error.message;
+    return null;
+  }
+}
+function checked(prefix) {
+  return features.filter(([key]) => $(prefix+key).checked).map(([key]) => key);
+}
+function describe(profile) {
+  const {name,context,input,output,caps} = profile;
+  const names = features.filter(([key]) => caps.includes(key)).map(([,en,cn]) => tr(en,cn));
+  return `${name} · ${context} ${tr('context tokens','上下文 token')}\n` +
+    `${tr('In','输入')} ${money(input * PER_MILLION)} / ${tr('Out','输出')} ${money(output * PER_MILLION)} · ${tr('per 1M','每百万')}\n` +
+    [tr('Text','文本'),...names].join(' · ');
+}
+const catalog = new Map();
+let editing = null;
+let pendingProfile = null;
+let comparison = null;
+let plan = null;
+function readProfile() {
+  const name = $('model').value.trim();
+  if (!name || name.length > MAX_ID || !/^[\p{L}\p{N}][\p{L}\p{N}_.+ /:@-]*$/u.test(name)) {
+    fail('model',tr('Start with a letter or number. Use letters, digits, spaces or _.+ /:@-','以字母、汉字或数字开头，仅限文字、数字、空格或 _.+ /:@-'));
+  }
+  if (editing !== name && catalog.has(name)) fail('model',tr('Already listed. Choose Edit.','名称重复，请选择编辑。'));
+  if (editing === null && catalog.size >= MAX_MODELS) fail('model',tr('Catalog full','目录已满'));
+  return {name,context:numeric('context',1,MAX_CONTEXT),input:dollars('inputRate'),output:dollars('outputRate'),caps:checked('')};
+}
+function clearReview() {
+  pendingProfile = null;
+  $('preview').textContent = '';
+  $('commit').hidden = true;
+}
+function editProfile(name = '') {
+  clearReview();
+  const profile = catalog.get(name);
+  editing = profile?.name ?? null;
+  $('model').value = name;
+  $('context').value = profile?.context ?? '';
+  $('inputRate').value = profile ? money(profile.input * PER_MILLION).slice(1) : '';
+  $('outputRate').value = profile ? money(profile.output * PER_MILLION).slice(1) : '';
+  for (const [key] of features) $(key).checked = profile?.caps.includes(key) ?? false;
+  $('editor').querySelectorAll('[aria-invalid]').forEach(el => el.removeAttribute('aria-invalid'));
+  $('editor').open = true;
+  $('model').focus();
+}
+function renderCatalog() {
+  $('catalog').replaceChildren();
+  $('example').hidden = catalog.size > 0;
+  for (const profile of catalog.values()) {
+    const card = add($('catalog'),'article');
+    add(card,'output',describe(profile));
+    const button = add(card,'button',tr('Edit','编辑'));
+    button.onclick = () => editProfile(profile.name);
+  }
+  for (const id of ['candidate','leftId','rightId']) {
+    const select = $(id);
+    const selected = select.value;
+    const empty = id === 'candidate' ? tr('All models','全部模型') : tr('Choose…','请选择…');
+    select.replaceChildren(new Option(empty,''));
+    for (const name of catalog.keys()) select.add(new Option(name,name));
+    if (catalog.has(selected)) select.value = selected;
+  }
+}
+$('review').onclick = () => {
+  clearReview();
+  pendingProfile = validate('preview',readProfile);
+  if (!pendingProfile) return;
+  renderReview();
+};
+function renderReview() {
+  $('preview').textContent = (editing ? `${tr('Replace','替换')} ${editing}\n` : '') + describe(pendingProfile);
+  $('commit').hidden = false;
+}
+$('commit').onclick = () => {
+  if (!pendingProfile) return;
+  if (editing && editing !== pendingProfile.name) catalog.delete(editing);
+  catalog.set(pendingProfile.name,pendingProfile);
+  clearComparison();
+  renderCatalog();
+  editProfile();
+  $('editor').open = false;
+  $('candidate').focus();
+};
+$('newModel').onclick = () => editProfile();
+$('example').onclick = () => {
+  if (catalog.size) return;
+  catalog.set('Demo Swift',{name:'Demo Swift',context:8192,input:MICROS,output:2n*MICROS,caps:['json','tools']});
+  catalog.set('Demo Vista',{name:'Demo Vista',context:65536,input:3n*MICROS,output:6n*MICROS,caps:['json','vision','reason']});
+  clearReview();
+  clearPlan();
+  renderCatalog();
+};
+function clearPlan() {
+  plan = null;
+  $('advice').textContent = '';
+  $('estimates').replaceChildren();
+}
+function clearComparison() {
+  comparison = null;
+  $('verdict').textContent = '';
+  $('comparison').replaceChildren();
+  clearPlan();
+}
+function readAnswer(side) {
+  const name = $(side+'Id').value;
+  if (!catalog.has(name)) fail(side+'Id',tr('Select a profile','请选择目录中的模型'));
+  const text = $(side+'Text').value;
+  if (!text.trim() || text.length > MAX_ANSWER) fail(side+'Text',tr('Answer required, up to 8192 characters','须提供结果，最多 8192 个字符'));
+  const accuracy = numeric(side+'Accuracy',1,5);
+  const fit = numeric(side+'Fit',1,5);
+  return {name,text,score:(accuracy + fit) / 2};
+}
+function renderComparison() {
+  if (!comparison) return;
+  const [a,b] = comparison;
+  $('verdict').textContent = a.score === b.score ? tr('Equal scores','同分') :
+    `${tr('Higher score','分数更高')} · ${a.score > b.score ? a.name : b.name}`;
+  $('comparison').replaceChildren();
+  for (const {name,text,score} of comparison) {
+    const card = add($('comparison'),'article');
+    add(card,'strong',`${name} · ${score}/5`);
+    add(card,'p',`${Array.from(text).length} ${tr('characters','个字符')}`);
+    const answer = add(card,'p',text);
+    answer.className = 'answer';
+    answer.tabIndex = 0;
+  }
+}
+$('compare').onclick = () => {
+  clearComparison();
+  comparison = validate('verdict', () => {
+    const a = readAnswer('left');
+    const b = readAnswer('right');
+    if (a.name === b.name) fail('rightId',tr('Choose a different model','请选择不同模型'));
+    return [a,b];
+  });
+  renderComparison();
+};
+function readPlan() {
+  if (!catalog.size) fail('candidate',tr('First add a model','请先添加模型'));
+  const candidate = $('candidate').value;
+  if (candidate && !catalog.has(candidate)) fail('candidate',tr('Unknown model','未知模型'));
+  return {
+    candidate, quality:$('priority').value === 'score', required:checked('need'),
+    input:numeric('inputTokens',0,MAX_CONTEXT), output:numeric('outputTokens',1,MAX_CONTEXT), calls:numeric('calls',1,MAX_BATCH),
+    temperature:numeric('temperature',0,2,true), topP:numeric('topP',0,1,true),
+    budget:dollars('budget',true)*PER_MILLION, spent:dollars('spent')*PER_MILLION,
+    quota:numeric('quota',1,MAX_USAGE), used:numeric('used',0,MAX_USAGE), warning:numeric('warning',1,100)
+  };
+}
+function estimate(model, p) {
+  const score = comparison?.find(row => row.name === model.name)?.score;
+  const input = model.input * BigInt(p.input * p.calls);
+  const output = model.output * BigInt(p.output * p.calls);
+  const cost = input + output;
+  const total = p.spent + cost;
+  const tokens = (p.input + p.output) * p.calls + p.used;
+  const missing = features.filter(([key]) => p.required.includes(key) && !model.caps.includes(key));
+  const blocked = [];
+  if (missing.length) blocked.push(tr('Missing ','缺少') + missing.map(([,en,cn]) => tr(en,cn)).join(', '));
+  if (model.context < p.input + p.output) blocked.push(tr('Context too small','上下文不足'));
+  if (p.quality && !score) blocked.push(tr('No rating','缺少评分'));
+  if (total > p.budget) blocked.push(tr('Over budget','超出预算'));
+  if (tokens > p.quota) blocked.push(tr('Over token quota','超出 token 配额'));
+  const warnings = [];
+  if (total * 100n >= p.budget * BigInt(p.warning)) warnings.push(tr('Budget warning','预算预警'));
+  if (tokens * 100 >= p.quota * p.warning) warnings.push(tr('Token warning','用量预警'));
+  return {name:model.name,input,output,cost,total,tokens,score,blocked,warnings};
+}
+function renderPlan() {
+  if (!plan) return;
+  const rows = [...catalog.values()].filter(m => !plan.candidate || m.name === plan.candidate)
+    .map(model => estimate(model,plan)).sort((a,b) =>
+      Number(!!a.blocked.length) - Number(!!b.blocked.length) ||
+      (plan.quality && (b.score ?? 0) - (a.score ?? 0)) || (a.cost < b.cost ? -1 : a.cost > b.cost ? 1 : 0));
+  const best = rows.find(row => !row.blocked.length);
+  $('advice').textContent = (best ? `${tr('Suggested','建议')} · ${best.name} · ${money(best.cost)}` : tr('No eligible models','没有满足条件的模型')) +
+    `\n${tr('Temperature','温度')} ${plan.temperature} · Top P ${plan.topP} · ${tr('Output limit','输出上限')} ${plan.output}`;
+  $('estimates').replaceChildren();
+  for (const row of rows) {
+    const card = add($('estimates'),'article');
+    add(card,'strong',`${row.name} · ${money(row.cost)}${row.score ? ` · ${row.score}/5` : ''}`);
+    add(card,'p',`${tr('Input','输入')} ${money(row.input)} + ${tr('Output','输出')} ${money(row.output)}`);
+    add(card,'p',`${tr('Projected','预计累计')} ${money(row.total)} / ${money(plan.budget)} · ${row.tokens} / ${plan.quota} token`);
+    if (row.warnings.length) add(card,'p',row.warnings.join(' · ')).className = 'alert';
+    if (row.blocked.length) add(card,'p',`${tr('Excluded','已排除')} · ${row.blocked.join(' · ')}`).className = 'alert';
+  }
+}
+$('calculate').onclick = () => {
+  clearPlan();
+  plan = validate('advice',readPlan);
+  renderPlan();
+};
+document.addEventListener('input',event => {
+  event.target.removeAttribute('aria-invalid');
+  if (event.target.closest('#editor')) clearReview();
+  else if (event.target.closest('#left,#right')) clearComparison();
+  else clearPlan();
+});
+</script>
+<script>
+'use strict';
+// Only the current port can deliver a one-shot model outlet. The desktop
+// validates the grant, document binding and public ID before replying.
+const outlets = new Map([
+  ['pick','model.picker.header'],['route','model.routing.providers'],
+  ['profile','model.row.actions'],['params','model.parameters.sections'],
+  ['cost','model.cost.items'],['compare','model.benchmark.actions']
+]);
+const RECEIPT_MS = 30000;
+const messages = {
+  offline:['Host unavailable. Enter a label manually.','宿主不可用，可手动填写。'],
+  ready:['Ready for one explicit read.','可主动读取一次。'],
+  reading:['Waiting for the local host…','正在等待本机宿主…'],
+  denied:['Read refused. Check the local grant and reopen the panel.','读取被拒，请检查本机授权并重新打开面板。'],
+  expired:['Missing or expired entry. Click the model entry again.','没有可用入口或已过期，请重新点击模型入口。'],
+  private:['No public ID. Enter a label manually.','无公开标识，请手动填写。'],
+  invalid:['Unexpected response discarded.','已丢弃异常响应。'],
+  preview:['Public model ID','公开模型标识'],
+  used:['Review capabilities and prices below.','请在下方核对能力和价格。']
+};
+let port = null;
+let serial = 0;
+let request = null;
+let selected = null;
+let timer;
+let deadline;
+let statusKey = 'offline';
+function receipt(status) {
+  statusKey = status;
+  $('take').disabled = !port || !!request || !!selected;
+  $('use').hidden = !selected;
+  $('receipt').textContent = tr(...messages[status]) + (selected ? ` · ${selected}` : '');
+}
+function cancelRead(status) {
+  clearTimeout(timer);
+  request = null;
+  selected = null;
+  receipt(status);
+}
+function receive(data) {
+  if (data?.type === 'theme') {
+    if (['dark','light'].includes(data.mode)) document.documentElement.style.colorScheme = data.mode;
+    if (['en','zh-CN'].includes(data.locale) && zh !== (data.locale === 'zh-CN')) localize(!zh);
+    return;
+  }
+  if (!request || data?.type !== 'result' || data.id !== request) return;
+  request = null;
+  if (performance.now() >= deadline) return cancelRead('expired');
+  if ('error' in data) return cancelRead('denied');
+  const item = data.value;
+  if (item === null) return cancelRead('expired');
+  if (!outlets.has(item?.action) || outlets.get(item.action) !== item.slot || item.context?.kind !== 'outlet') {
+    return cancelRead('invalid');
+  }
+  const id = item.context.instance;
+  if (id === null) return cancelRead('private');
+  if (typeof id !== 'string' || id.length > MAX_ID || !/^[a-z0-9][a-z0-9._-]*$/.test(id)) return cancelRead('invalid');
+  selected = id;
+  receipt('preview');
+}
+$('take').onclick = () => {
+  if (!port || request || selected) return;
+  request = String(++serial);
+  deadline = performance.now() + RECEIPT_MS;
+  timer = setTimeout(() => cancelRead('expired'), RECEIPT_MS);
+  receipt('reading');
+  try { port.postMessage({type:'call',id:request,action:'take',arguments:{}}); }
+  catch { cancelRead('denied'); }
+};
+$('use').onclick = () => {
+  if (!selected || performance.now() >= deadline) return cancelRead('expired');
+  editProfile(selected);
+  cancelRead('used');
+};
+function localize(chinese) {
+  zh = chinese;
+  document.documentElement.lang = zh ? 'zh-CN' : 'en';
+  $('lang').textContent = tr('中文','English');
+  for (const apply of labels) apply();
+  for (const id of ['advice','preview','verdict']) {
+    if ($(id).classList.contains('alert')) $(id).textContent = '';
+  }
+  if (pendingProfile) renderReview();
+  renderCatalog();
+  renderComparison();
+  renderPlan();
+  receipt(statusKey);
+}
+const defaults = [...document.querySelectorAll('input,textarea,select')].map(el => [el,el.value]);
+function clearPanel() {
+  cancelRead(port ? 'ready' : 'offline');
+  clearReview();
+  clearComparison();
+  editing = null;
+  catalog.clear();
+  for (const [control,value] of defaults) {
+    control.value = value;
+    control.checked = false;
+    control.removeAttribute('aria-invalid');
+  }
+  renderCatalog();
+  $('editor').open = true;
+  $('reset').closest('details').open = false;
+}
+$('lang').onclick = () => localize(!zh);
+$('reset').onclick = () => { clearPanel(); $('model').focus(); };
+function connect(event) {
+  if (parent === window || event.source !== parent || event.data?.type !== 'rpi-component-init' ||
+      event.data.protocol !== 1 || event.ports.length !== 1) return;
+  window.removeEventListener('message',connect);
+  const channel = event.ports[0];
+  port = channel;
+  channel.onmessage = ({data}) => { if (port === channel) receive(data); };
+  channel.onmessageerror = () => cancelRead('invalid');
+  receipt('ready');
+}
+window.addEventListener('pagehide',() => {
+  window.removeEventListener('message',connect);
+  port?.close();
+  port = null;
+  clearPanel();
+});
+localize(zh);
+window.addEventListener('message',connect);
+parent.postMessage({type:'rpi-component-ready',protocol:1},'*');
+</script>
+</html>

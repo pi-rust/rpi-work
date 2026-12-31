@@ -717,3 +717,14 @@ xvfb-run -a cargo run --manifest-path "$scratch/Cargo.toml" --bin verify
 用 `ctx.call('desktop.reportUiAction',{invocationId,status:'progress',progress:30})` 报告严格递增的 0–100 整数进度。结束时只传 `invocationId` 和 `status`，状态为 `completed`、`failed` 或收到取消请求后的 `cancelled`。不得携带正文或错误信息。点击管理页调试器的取消按钮会发出 `uiActionCancel`，请求本身不代表已经取消。5 分钟仍无终态时标记 `unknown`，不自动重发。过期、已完成和已撤销的操作不能继续上报。
 
 [插件工作室、清单校验和模板](../../crates/foundation/work-plugin-api/sdk/STUDIO.zh-CN.md)
+
+## 编辑器与离线插件示例
+
+[编辑器建议](editor-services.zh-CN.md)使用 `desktop.offerEditorServices` 独立授权。面板只能响应用户点击，提议绑定当前文档、面板、选区和授权。只有项目本机节点支持此操作。安装示例时只打包 `plugin.json` 和 `panels/`，勿将说明文件打进归档。
+
+- [模型实验室](../../examples/work-plugin-model-lab/plugin.json)可手动录入模型能力和单价，比较成本、预算、路由建议和已有结果评分。试算不会切换模型或发起推理。
+- [工作流实验室](../../examples/work-plugin-agent-lab/README.zh-CN.md)在本地安排角色、依赖、审核和交接，显式申请草稿写入，不自动发送。
+- [知识实验室](../../examples/work-plugin-knowledge-lab/README.zh-CN.md)在面板内区分项目与会话记忆，支持用户确认写入、向量检索及上下文候选。关闭面板后不会恢复未导出的内容。
+- [工具审核](tool-lab.zh-CN.md)提供参数表单、验证、依赖图和离线测试。真实操作仅支持用户审核的本机只读调用。
+
+参阅[后台生命周期和配额](plugin-runtime.zh-CN.md)、[版本安全、发布者和离线分发](plugin-market.zh-CN.md)与[移动端原生视图](mobile-plugins.zh-CN.md)。

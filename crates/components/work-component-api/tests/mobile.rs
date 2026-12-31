@@ -422,3 +422,45 @@ fn remote_removal_cannot_retire_even_an_ungranted_mobile_registration() {
     reloaded.remove("mobile-test").unwrap();
     assert_eq!(reloaded.catalog().unwrap().len(), 0);
 }
+
+#[test]
+fn native_views_preserve_v1_and_require_a_fresh_exact_grant() {
+    let root = tempfile::tempdir().unwrap();
+    let host = Host::open(root.path().into()).unwrap();
+    let document = include_str!("../../../../examples/mobile-actions/native.json");
+    let install = || {
+        work_component_api::mobile::install_request(
+            "example.mobile",
+            "1.0.0",
+            document.into(),
+            &["preferences".to_owned()].into(),
+        )
+        .unwrap()
+    };
+    host.install(install()).unwrap();
+    let catalog = host.mobile_catalog().unwrap();
+    assert!(catalog.valid());
+    assert_eq!(catalog.items.len(), 1);
+    let selected = catalog.items[0].clone();
+    assert_eq!(selected.operation, "show");
+    assert_eq!(selected.id, "preferences");
+    let reply = host.mobile_invoke(selected.clone()).unwrap();
+    assert!(reply.matches(&selected));
+    let source: Value = serde_json::from_str(document).unwrap();
+    assert_eq!(source["items"][1]["text"], reply.text);
+    let mut extra = serde_json::to_value(&selected).unwrap();
+    extra["fields"] = json!({"Label": "never sent"});
+    assert!(serde_json::from_value::<Item>(extra).is_err());
+    let mut unapproved = selected.clone();
+    unapproved.id = "notice".into();
+    unapproved.slot = "mobile.notification.items".into();
+    unapproved.title = "Release notes".into();
+    assert!(host.mobile_invoke(unapproved).is_err());
+    host.remove("example.mobile").unwrap();
+    assert!(host.mobile_invoke(selected.clone()).is_err());
+    host.install(install()).unwrap();
+    assert!(host.mobile_invoke(selected).is_err());
+    let fresh = host.mobile_catalog().unwrap().items.remove(0);
+    assert!(!reply.matches(&fresh));
+    assert_eq!(host.mobile_invoke(fresh).unwrap().text, reply.text);
+}

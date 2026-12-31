@@ -360,3 +360,13 @@ Use List local archives to review a previous package and its permissions. Pinned
 To switch a preview to a stable release with the same version, include previews and load both releases from the official repository. Review stable release appears only for matched sources, IDs, versions, tags and digests with the preview digest installed. Confirm both digests and the new permissions. If publication evidence is missing, choose a newer version. Normal installation continues to reject different bytes at the same version.
 
 The Plugin management debugger shows progress for authorized project workers. Choose Request cancellation and wait for the receipt. If an action times out, verify its actual outcome before running it again.
+
+### Review editor suggestions
+
+Select source in a local project and use an authorized selection action. Inspect suggestions above the editor and expand details. Choose Review, check the affected files and changes on each page, then choose Apply to Buffers. Saving remains manual. Request fresh suggestions after changing the panel, document or selection.
+
+### Release review and worker limits
+
+The release browser offers publisher pages, collections, a compatibility matrix, risk labels and source advisories. A withdrawn release cannot be downloaded or installed from that market. Select a new destination to export a verified stable archive with its index. Imports still require grant review. Feedback copies a template by default.
+
+Open the debugger in Plugin management. Only approved device workers declaring the matching capabilities offer wake signals, bridge quotas or bounded recovery metrics. Signals carry no conversation or composer content.

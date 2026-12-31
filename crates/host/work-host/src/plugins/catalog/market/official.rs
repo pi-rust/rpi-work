@@ -17,6 +17,9 @@ use super::{
 
 const MAX_PAGES: usize = 5;
 const MAX_LOGIN_BYTES: usize = 64;
+// Reserved GitHub release asset names. Their bodies are never downloaded.
+const WITHDRAWN: &str = "workrpi-withdrawn";
+const ADVISORY: &str = "workrpi-advisory";
 
 #[derive(Deserialize)]
 struct Record {
@@ -35,6 +38,7 @@ struct Account {
 
 #[derive(Deserialize)]
 struct Asset {
+    label: Option<String>,
     name: String,
     size: usize,
     digest: Option<String>,
@@ -83,12 +87,30 @@ impl Record {
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'[' | b']'))
         });
-        let publisher = if author.is_some() && sha256.is_some() {
+        let publisher = if matches!(source.0, super::Origin::Official(_))
+            && author.is_some()
+            && sha256.is_some()
+        {
             Publisher::OfficialRepository
         } else {
             Publisher::Unverified
         };
+        let mut notices = self.assets.iter().filter(|asset| asset.name == ADVISORY);
+        let advisory = notices
+            .next()
+            .map(|a| a.label.clone().ok_or(Error::InvalidIndex))
+            .transpose()?;
+        if notices.next().is_some() {
+            return Err(Error::InvalidIndex);
+        }
+        let review = super::review::Review {
+            withdrawn: self.assets.iter().any(|asset| asset.name == WITHDRAWN),
+            advisory,
+            ..Default::default()
+        };
+        review.validate()?;
         Ok(Some(Release {
+            review,
             source: source.clone(),
             tag: Some(self.tag_name.clone()),
             metadata: Metadata {
@@ -177,6 +199,40 @@ fn asset_redirects() -> Policy {
             attempt.stop()
         }
     })
+}
+
+pub(super) async fn recheck(release: &Release, network: &NetworkSettings) -> Result<(), Error> {
+    let api = work_downloads::bundled_url(RELEASES).map_err(|_| Error::InvalidSource)?;
+    let tag = release.tag.as_deref().ok_or(Error::InvalidIndex)?;
+    let url = work_downloads::append_path(api, &["tags", tag]);
+    let bytes = download(
+        &directory_client(network)?,
+        url,
+        MAX_RELEASE_PAGE_BYTES,
+        "plugin release",
+    )
+    .await
+    .map_err(|_| Error::Unavailable)?;
+    check_record(release, &bytes)
+}
+
+pub(super) fn check_record(release: &Release, bytes: &[u8]) -> Result<(), Error> {
+    let record: Record = serde_json::from_slice(bytes).map_err(|_| Error::InvalidIndex)?;
+    let fresh = record
+        .release(release.source(), Channel::IncludePreview)?
+        .ok_or(Error::InvalidIndex)?;
+    let (a, b) = (release.metadata(), fresh.metadata());
+    if fresh.withdrawn()
+        || fresh.tag != release.tag
+        || fresh.review != release.review
+        || a.sha256 != b.sha256
+        || a.author != b.author
+        || a.preview != b.preview
+        || a.size != b.size
+    {
+        return Err(Error::InvalidIndex);
+    }
+    Ok(())
 }
 
 pub(super) async fn archive(

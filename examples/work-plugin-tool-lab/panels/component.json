@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "example.tool-lab",
+  "version": "1.0.0",
+  "title": "Tool Lab · 工具审核",
+  "description": "Review a local read and check its receipt · 逐项审核本地读取并校验回执",
+  "panels": [{"id":"lab","title":"Tool Lab · 工具审核","slot":"inspector.tabs","entry":"lab.html","protocol":1}],
+  "actions": {
+    "bind": {"capability":"desktop.sessions.open","localOnly":true},
+    "catalog": {"capability":"desktop.tools.list","localOnly":true},
+    "read": {"capability":"desktop.tools.call","localOnly":true},
+    "receipt": {"capability":"desktop.tools.status","localOnly":true},
+    "release": {"capability":"desktop.sessions.release","localOnly":true}
+  }
+}

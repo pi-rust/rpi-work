@@ -70,6 +70,221 @@ void main() {
   }
 
   testWidgets(
+    'mobile components render overview and read notices in the tablet sidebar',
+    (t) async {
+      _setViewport(t, const Size(1194, 834));
+      final node = _MobileNode()..useNativeExample();
+      final draft = TextEditingController();
+      addTearDown(draft.dispose);
+      await t.pumpWidget(
+        WorkMobileApp(
+          home: WorkspaceScreen(
+            node: node,
+            welcomeDraft: draft,
+            disconnect: (_) {},
+            authorizationLost: () {},
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final sidebar = find.byKey(const ValueKey('mobile-tablet-links'));
+      expect(
+        find.descendant(of: sidebar, matching: find.text('插件设置')),
+        findsOneWidget,
+      );
+      expect(node.calls, isEmpty);
+      await tap(t, find.text('工作区插件'));
+      await tap(
+        t,
+        find.descendant(
+          of: find.byType(WorkPanel),
+          matching: find.text('Milestones'),
+        ),
+      );
+      expect(find.text('3 / 4'), findsOneWidget);
+      expect(
+        t
+            .widget<LinearProgressIndicator>(
+              find.byType(LinearProgressIndicator),
+            )
+            .value,
+        0.75,
+      );
+      expect(find.text('• Review docs'), findsOneWidget);
+      expect(find.byType(DataTable), findsOneWidget);
+      expect(find.text('Pending'), findsOneWidget);
+      expect(find.text('Static example data.'), findsNothing);
+      await tap(t, find.text('About'));
+      expect(find.text('Static example data.'), findsOneWidget);
+      await tap(t, find.byTooltip('关闭'));
+      await tap(t, find.descendant(of: sidebar, matching: find.text('插件通知中心')));
+      expect(find.byIcon(Icons.mark_email_unread_outlined), findsOneWidget);
+      await tap(t, find.text('Release notes'));
+      await tap(t, find.text('核对内容'));
+      await tap(t, find.text('仅本机确认'));
+      expect(find.text('已在本机确认'), findsOneWidget);
+      await tap(t, find.text('返回列表'));
+      expect(find.byIcon(Icons.drafts_outlined), findsOneWidget);
+      expect(node.calls, [
+        MobileSlot.workspaceCards,
+        MobileSlot.notifications,
+        MobileSlot.notifications,
+      ]);
+      expect(node.reads, 1);
+      expect(node.prompts, isEmpty);
+    },
+  );
+
+  Future<void> openSettings(WidgetTester t) async {
+    await tap(t, find.text('插件设置'));
+    await tap(t, find.text('Review preferences'));
+  }
+
+  testWidgets(
+    'mobile components confirm settings locally and isolate session changes',
+    (t) async {
+      _setViewport(t, const Size(320, 680));
+      final node = _MobileNode()..useNativeExample();
+      await _show(t, node);
+      await openSettings(t);
+      await tap(t, find.text('核对内容'));
+      expect(find.text('请输入有效的单行文本。'), findsOneWidget);
+      await t.enterText(find.byType(TextFormField), 'local only');
+      await tap(t, find.text('Include notes'));
+      await tap(t, find.text('Full'));
+      await tap(t, find.text('核对内容'));
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('local only'),
+        ),
+        findsOneWidget,
+      );
+      await tap(t, find.text('取消'));
+      expect(node.calls, [MobileSlot.settings]);
+      await tap(t, find.text('核对内容'));
+      await tap(t, find.text('仅本机确认'));
+      expect(find.text('已在本机确认'), findsOneWidget);
+      expect(node.calls, [MobileSlot.settings, MobileSlot.settings]);
+      await tap(t, find.byType(BackButton));
+      await openSettings(t);
+      expect(find.text('local only'), findsOneWidget);
+      expect(
+        t.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        isTrue,
+      );
+      expect(
+        t.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Full')).selected,
+        isTrue,
+      );
+      await tap(t, find.byType(BackButton));
+      await tap(t, find.text('Old conversation'));
+      t.widget<ConversationScreen>(find.byType(ConversationScreen)).close();
+      await t.pumpAndSettle();
+      await openSettings(t);
+      expect(find.text('local only'), findsNothing);
+      expect(node.prompts, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'mobile components isolate identical settings in English by plugin',
+    (t) async {
+      const channel = MethodChannel('rpi_work/language');
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async => 'en');
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final node = _MobileNode();
+      node.views['settings'] = 'workrpi-view/1\n[["input","Name"]]';
+      final entries = MobileComponent.decodeList({
+        'schemaVersion': 1,
+        'items': [
+          for (final plugin in ['alpha', 'beta'])
+            {
+              ...componentItem(MobileSlot.settings),
+              'plugin': plugin,
+              'operation': 'show',
+              'title': 'Options $plugin',
+            },
+        ],
+      });
+      node.listing = Completer()..complete(entries);
+      await _show(t, node);
+      expect(find.text('Plugin notifications'), findsNothing);
+      await tap(t, find.text('Plugin settings'));
+      await tap(t, find.text('Options alpha'));
+      await t.enterText(find.byType(TextFormField), 'only alpha');
+      await tap(t, find.text('Review values'));
+      await tap(t, find.text('Confirm locally'));
+      expect(find.text('Confirmed locally'), findsOneWidget);
+      await tap(t, find.text('Back to list'));
+      await tap(t, find.text('Options beta'));
+      expect(find.text('only alpha'), findsNothing);
+      expect(find.text('Confirmed locally'), findsNothing);
+      await tap(t, find.text('Back to list'));
+      await tap(t, find.text('Options alpha'));
+      expect(find.text('only alpha'), findsOneWidget);
+      expect(node.prompts, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'mobile components leave empty catalogs without destinations or calls',
+    (t) async {
+      final node = _MobileNode();
+      node.listing = Completer()..complete([]);
+      await _show(t, node);
+      expect(find.text('插件设置'), findsNothing);
+      expect(find.text('插件通知中心'), findsNothing);
+      expect(find.text('工作区插件'), findsNothing);
+      expect(node.calls, isEmpty);
+      expect(node.reads, 1);
+    },
+  );
+
+  for (final mode in ['deny', 'changed', 'revoke', 'late', 'invalid']) {
+    testWidgets('mobile components retire native confirmations on $mode', (
+      t,
+    ) async {
+      final node = _MobileNode()..useNativeExample();
+      final wait = Completer<MobileSnapshot>();
+      if (mode == 'revoke' || mode == 'late') {
+        node.watch = (read) async {
+          if (read.after == null) {
+            return (revision: '1' * 64, items: await node.listing!.future);
+          }
+          return wait.future;
+        };
+      }
+      if (mode == 'invalid') {
+        node.views['preferences'] = 'workrpi-view/1\n[["script","bad"]]';
+      }
+      await _show(t, node);
+      await openSettings(t);
+      if (mode != 'invalid') {
+        await t.enterText(find.byType(TextFormField), 'discard');
+        await tap(t, find.text('核对内容'));
+        if (mode == 'deny') node.deny = true;
+        if (mode == 'changed') node.views['preferences'] = 'new reply';
+        if (mode == 'late') node.pending = Completer();
+        if (mode != 'revoke') await tap(t, find.text('仅本机确认'));
+        if (mode == 'revoke' || mode == 'late') {
+          wait.complete((revision: '2' * 64, items: <MobileComponent>[]));
+          await t.pumpAndSettle();
+          node.pending?.complete(node.views['preferences']);
+          await t.pumpAndSettle();
+        }
+      }
+      expect(find.text('已在本机确认'), findsNothing);
+      expect(find.text('仅本机确认'), findsNothing);
+      expect(find.text('discard'), findsNothing);
+      expect(find.textContaining('插件不可用'), findsWidgets);
+      expect(node.calls.length, mode == 'revoke' || mode == 'invalid' ? 1 : 2);
+      await t.pumpWidget(const SizedBox());
+    });
+  }
+
+  testWidgets(
     'mobile components reach all ten surfaces with one catalog read',
     (t) async {
       _setViewport(t, const Size(320, 680));
@@ -5104,6 +5319,31 @@ class _MobileNode extends _Node {
     ];
   }
   final calls = <MobileSlot>[];
+  final views = <String, String>{};
+  void useNativeExample() {
+    final document = jsonDecode(
+      File('../../examples/mobile-actions/native.json').readAsStringSync(),
+    ) as Json;
+    final raw = <Json>[];
+    for (final entry in (document['items'] as List).cast<Json>()) {
+      final slot = MobileSlot.values.singleWhere(
+        (s) => s.wire == entry['slot'],
+      );
+      final id = entry['id'] as String;
+      views[id] = entry['text'] as String;
+      raw.add({
+        ...componentItem(slot),
+        'id': id,
+        'operation': entry['operation'],
+        'title': entry['title'],
+      });
+    }
+    listing = Completer()
+      ..complete(
+        MobileComponent.decodeList({'schemaVersion': 1, 'items': raw}),
+      );
+  }
+
   int reads = 0;
   Object? generation = Object();
   Completer<String>? pending;
@@ -5134,7 +5374,7 @@ class _MobileNode extends _Node {
     expect(generation, same(this.generation));
     calls.add(item.slot);
     if (deny) throw const NodeException('Denied', status: 403);
-    return pending?.future ?? 'Preview **${item.id}**';
+    return pending?.future ?? views[item.id] ?? 'Preview **${item.id}**';
   }
 }
 

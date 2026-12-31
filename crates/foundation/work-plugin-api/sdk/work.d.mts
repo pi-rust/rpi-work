@@ -187,12 +187,36 @@ export type UiActionTarget =
   {kind:'activity',calls:number,thoughts:number,running:number,failed:number} |
   (UiAttachmentReference & ({kind:'attachment',name:string,index:number,mime:string} |
     {kind:'image',name:string,index:number,width:number,height:number}));
-export type UiActionInvocation = {action:string,slot:string,context:UiActionTarget};
+/** Only a fresh local editor click with a separate offer grant can include editorReference. */
+export type UiActionInvocation = {action:string,slot:string,context:UiActionTarget,editorReference?:string};
+/** Half-open UTF-8 byte offsets into the original document, never JS string indexes. */
+export type EditorSpan = {start:number,end:number};
+/** Omit path for the bound document. expected must match the original range exactly. */
+export type EditorEdit = {path?:string,range:EditorSpan,expected:string,text:string};
+/** Language identifiers accepted by the host for plain-text editor suggestions. */
+export type EditorLanguage = 'rust'|'python'|'javascript'|'typescript'|'json'|'markdown'|'text';
+/** An inert alternative. Navigation and changes always require a separate host interaction. */
+export type EditorItem = {title:string,detail?:string,range?:EditorSpan,text?:string,language?:EditorLanguage} & (
+  {kind:'formatting'|'completion'|'inlineCompletion'|'quickFix'|'rename',edits:EditorEdit[],path?:never,style?:never} |
+  {edits?:never} & (
+    {kind:'hover'|'inlayHint'|'codeLens'|'fold',range:EditorSpan,path?:never,style?:never} |
+    {kind:'diagnostic',range:EditorSpan,path?:never,style?:'error'|'warning'|'info'} |
+    {kind:'semanticToken',range:EditorSpan,path?:never,style?:'keyword'|'string'|'comment'|'number'|'type'|'function'} |
+    {kind:'definition'|'references'|'documentSymbol'|'workspaceSymbol'|'documentLink',range:EditorSpan,path?:string,style?:never} |
+    {kind:'diff'|'virtualDocument',text:string,path?:string,style?:never} |
+    {kind:'fileIcon',path:string,style:'file'|'code'|'book'|'test'|'image'|'config'} |
+    {kind:'language',language:EditorLanguage,path?:string,style?:'spaces2'|'spaces4'|'tabs'}
+  )
+);
+/** Single-use reference and 1–32 suggestions, up to 64 KiB of JSON in total. */
+export type EditorOffer = {reference:string,items:EditorItem[]};
 export type UiPresentation = {id:string,instance?:string,label?:string,visible?:boolean,component?:LiveComponent,icon?:'clock'|'workflow'|'chartColumn',results?:Array<{id:string,title:string,detail?:string,category?:string,icon?:'clock'|'workflow'|'chartColumn'}>};
 export type UiChangeReceipt = {count:number,revision:number};
 export type ProjectOperations = {
   /** Requires its own grant. Returns null when no invocation is pending. */
   'desktop.takeUiAction': [NoArgs,UiActionInvocation|null];
+  /** Local project panels only. The count acknowledges presentation, never application. */
+  'desktop.offerEditorServices': [EditorOffer,{offered:number}];
   /** Atomically replace this panel's own presentation overrides and local search results. */
   'desktop.setUiItems': [{items:UiPresentation[]},{count:number}];
   /** Incremental updates are local to this mount or project script. Start at revision zero. */

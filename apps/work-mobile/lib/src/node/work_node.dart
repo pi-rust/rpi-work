@@ -27,6 +27,7 @@ part 'history_cache.dart';
 part 'history_reads.dart';
 part 'invitations.dart';
 part 'mobile_components.dart';
+part 'mobile_view.dart';
 part 'node_models.dart';
 part 'node_management.dart';
 part 'resource_selection.dart';

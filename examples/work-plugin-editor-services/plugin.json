@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 2,
+  "id": "example.editor-services",
+  "name": "Editor services · 编辑器建议",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.94, <0.2.0"},
+  "contributions": [
+    {"type":"ui","slot":"workspace.bottom.panels","scope":"project","id":"editor","title":"Editor services · 编辑器建议"},
+    {"type":"ui","slot":"editor.selection.actions","scope":"project","id":"suggest","title":"Analyze selection · 分析选区","action":{"type":"runAction","target":"editor"}}
+  ]
+}

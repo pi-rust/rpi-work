@@ -57,6 +57,15 @@ pub enum Activation {
 }
 
 impl Background {
+    /// Allow native registration notifications and worker start/stop events on this device.
+    pub const LIFECYCLE: &'static str = "background.lifecycle.observe";
+    /// Allow an explicit, payload-free native signal to wake an on-demand device worker.
+    pub const SIGNAL: &'static str = "background.activation.signal";
+    /// Opt in to a finite automatic recovery budget for this device worker registration.
+    pub const BOUNDED_RECOVERY: &'static str = "background.recovery.bounded";
+    /// Apply a cumulative bridge quota and expose aggregate usage in worker metrics.
+    pub const RUNTIME_QUOTA: &'static str = "background.runtime.quota";
+
     /// Read aggregate status only. This never grants node job control or access to payloads.
     pub const SCHEDULE_SUMMARY: &'static str = "desktop.schedules.summary";
     /// Worker-only subscription to explicit clicks on this plugin's runWorker contributions.
@@ -102,7 +111,8 @@ impl Background {
         {
             return Err("Declare limits.domains for worker credentials".into());
         }
-        if !permissions.contains("background.run")
+        if (permissions.contains(Self::SIGNAL) && self.activation != Activation::OnDemand)
+            || !permissions.contains("background.run")
             || ((permissions.contains("background.hooks.intercept")
                 || permissions.contains("background.hooks.transform"))
                 && !permissions.contains("background.hooks.observe"))
@@ -112,6 +122,10 @@ impl Background {
                 !matches!(
                     *name,
                     "background.run"
+                        | Self::LIFECYCLE
+                        | Self::SIGNAL
+                        | Self::BOUNDED_RECOVERY
+                        | Self::RUNTIME_QUOTA
                         | "background.hooks.observe"
                         | "background.hooks.transform"
                         | "background.hooks.intercept"
@@ -195,6 +209,34 @@ impl Archive {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_runtime_grants_are_independent_and_closed_to_project_workers() {
+        for grant in [
+            Background::LIFECYCLE,
+            Background::SIGNAL,
+            Background::BOUNDED_RECOVERY,
+            Background::RUNTIME_QUOTA,
+        ] {
+            let mut worker = Background {
+                activation: Activation::OnDemand,
+                permissions: vec!["background.run".into(), grant.into()],
+            };
+            worker.validate("example.worker", None).unwrap();
+            assert!(worker.project_actions().is_empty());
+            worker.activation = Activation::Startup;
+            assert_eq!(
+                worker.validate("example.worker", None).is_ok(),
+                grant != Background::SIGNAL
+            );
+            worker.activation = Activation::Project;
+            worker.permissions.push("background.host.state.get".into());
+            assert!(worker.validate("example.worker", None).is_err());
+            worker.activation = Activation::OnDemand;
+            worker.permissions.remove(0);
+            assert!(worker.validate("example.worker", None).is_err());
+        }
+    }
 
     #[test]
     fn worker_subscriptions_are_independent_and_do_not_grant_panel_actions() {

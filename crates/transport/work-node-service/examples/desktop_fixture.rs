@@ -89,6 +89,7 @@ async fn main() {
             let result=match command["op"].as_str().unwrap_or(""){
                 "sharing"=>{sharing.set_enabled(command["enabled"].as_bool().unwrap());json!({"enabled":sharing.enabled()})},
                 "revoke"=>devices.as_ref().unwrap().devices(command["deviceId"].as_str()).unwrap(),
+                "mobile-native" if mobile_tls => {install_mobile_document(&owner, include_str!("../../../../examples/mobile-actions/native.json")); json!(true)},
                 "mobile-remove" if mobile_tls => {owner.component_remove("example.mobile").unwrap(); json!(true)},
                 "mobile-install" if mobile_tls => {install_mobile_fixture(&owner); json!(true)},
                 "catalog"=>json!({"sessions":owner.sessions().await.unwrap()}),
@@ -163,7 +164,13 @@ fn start_mobile(
 
 // The fixture installs plain data only. A real owner selects grants via the CLI.
 fn install_mobile_fixture(owner: &LocalWorkspace) {
-    let document = include_str!("../../../../examples/mobile-actions/mobile.json");
+    install_mobile_document(
+        owner,
+        include_str!("../../../../examples/mobile-actions/mobile.json"),
+    );
+}
+
+fn install_mobile_document(owner: &LocalWorkspace, document: &str) {
     let parsed: Value = serde_json::from_str(document).unwrap();
     let grants = parsed["items"]
         .as_array()

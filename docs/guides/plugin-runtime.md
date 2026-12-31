@@ -1,0 +1,50 @@
+# Device worker lifecycle and limits
+
+[简体中文](plugin-runtime.zh-CN.md) · [Plugin specification](work-plugin-spec.md)
+
+Package `background/main.js` with a schema 2 manifest. The following `background` field permits an explicit signal from the native host. Merely installing this example leaves the worker asleep.
+
+```json
+{
+  "background": {
+    "activation": "onDemand",
+    "permissions": ["background.run", "background.activation.signal"]
+  }
+}
+```
+
+```js
+let signals = 0
+work.on('signal', () => { signals += 1 })
+work.on('message', () => ({ signals }))
+```
+
+Each additional grant requires declaration and approval for the archive. These grants apply to device workers only. They give no access to projects, sessions, files, network or native commands. Hosts that do not recognize a permission reject that manifest. Existing manifests keep their activation and retry policies.
+
+| Permission | Effect |
+| --- | --- |
+| `background.activation.signal` | Only for `onDemand`. An explicit native action can wake the worker and call `signal` with zero arguments. A manually stopped worker must be started first. |
+| `background.lifecycle.observe` | Allows installation and update notifications to wake the approved worker. `work.on('lifecycle', phase => {})` receives a phase name without user data. |
+| `background.recovery.bounded` | Allows up to two automatic restarts following failures, including for `onDemand`. The worker starts fresh after the existing exponential cooldown. Failed requests, events and timers are never replayed by recovery. |
+| `background.runtime.quota` | Limits bridge operations to 128 in each 60-second window, including logging, failed calls and operations during activation. Excess operations throw before reaching the destination. |
+
+## Native host contract
+
+Use `Client::invoke` with the target ID, current store revision and exact archive digest. Only the native host can issue `Command::Signal` or `Command::Lifecycle`. Panel commands and ordinary message bodies cannot synthesize either notification. A host must bind the signal to an explicit user action. Lifecycle delivery depends on the host invoking the corresponding registration command.
+
+| Native event | Script order and conditions |
+| --- | --- |
+| New process | `activate`, then `started` for lifecycle subscribers. |
+| `Lifecycle::Installed` or `Lifecycle::Updated` | Send after commit with the new registration. `installed` or `updated` follows startup if a launch was needed. The supervisor accepts one post-commit notification per live registration. |
+| `Lifecycle::BeforeDisable` or `Lifecycle::BeforeUninstall` | Send after confirmation while the old registration is still authorized. Only a running worker receives `beforeDisable` or `beforeUninstall`, followed by normal shutdown. Dormant workers stay asleep. |
+| Normal shutdown | `stopping` for subscribers, then `deactivate` and `dispose`. Only log and registration removal requests are accepted during shutdown. |
+
+Treat notifications as best effort. Never make revocation depend on cleanup. Revocation, safe mode, process failure and forced termination may skip cleanup entirely. A stale revision, replacement registration or safe-mode transition invalidates delivery. Never retry an uncertain operation automatically.
+
+## Resource use and isolation
+
+`startup` launches an enabled, approved worker at supervisor startup. `onDemand` waits for an authorized trigger and sleeps after 60 seconds without use when no timer is pending. QuickJS runs in a separate child process with a 16 MiB JavaScript heap limit and a 384 KiB stack limit. The existing 64 KiB frame limit, 64-operation budget per supervisor action and three-second action deadline still apply. An unresponsive worker loses its process and live registrations.
+
+`Command::Metrics` retains aggregate counts, durations and up to 64 recent operations. With the quota grant, `resourceUsage` adds `windowSeconds`, `bridgeLimit`, `bridgeUsed` and cumulative `rejected`. With bounded recovery, `recovery` reports `attempts`, `limit`, `pending` and `exhausted`. Restart and quota counters live in the supervisor for the current authorization lifetime. Reloading a process preserves them. Replacing the registration, changing safe mode or restarting the supervisor clears them. Metrics omit arguments, results and exception text. Keep sensitive information out of `work.log`.
+
+Cross-plugin services and events continue to require reciprocal `background.connect.<peer>` grants and the relevant service or event grants. `work.services.call` checks the requested version and input/output signature. `work.events.publish` targets live subscribers. For offline delivery use `enqueue`, `receive` and `ack` with their own grants. A new registration cannot consume the prior installation's mailbox.

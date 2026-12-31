@@ -46,7 +46,7 @@ mod review_cache;
 mod source_editor;
 pub(super) use file_preview::{answer_image_path, local_file};
 use source_editor::DocumentId;
-pub(super) use source_editor::{Edit, Save};
+pub(super) use source_editor::{Edit, EditorStamp, Save};
 
 pub(super) const SPLIT_VIEW_WIDTH: f32 = 570.0;
 const DEFAULT_FILE_TREE_WIDTH: f32 = 152.0;

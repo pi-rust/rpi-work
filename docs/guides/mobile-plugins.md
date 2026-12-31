@@ -2,7 +2,7 @@
 
 [简体中文](mobile-plugins.zh-CN.md)
 
-The node owner can review individual actions during local component installation. An authorized mobile client previews plain text when the owner taps a granted item. Invitations, restricted shares and expired or revoked access cannot use these actions. Older nodes do not support the mobile manifest or endpoints. Older clients cannot display the items. Hide unsupported entries and never fall back to a generic component call or another node.
+The node owner can review individual actions during local component installation. An authorized mobile client previews plain text or a limited native view when the owner taps a granted item. Invitations, restricted shares and expired or revoked access cannot use these actions. Nodes and clients without mobile component support cannot display the items. Hide unsupported entries and never fall back to a generic component call or another node.
 
 ## Install on the owner device
 
@@ -50,13 +50,42 @@ For example, `InstallRequest.grants` set to `["node.mobile.hello","node.mobile.i
 
 ## Operations and bounds
 
-- `show` previews the declared `text` as plain text.
+- `show` previews the declared `text` as plain text by default. A version marker can enable the native views described below.
 - `context` is allowed only in `mobile.composer.context.items`. Preview the declared `text` first. Append it only after explicit confirmation while the session and draft are unchanged. Never send it automatically.
 - `health` omits `text`. The node supplies the installed version and the number of granted mobile items for that component.
 
 Supported slots are `mobile.composer.actions`, `mobile.composer.context.items`, `mobile.message.actions`, `mobile.message.footer`, `mobile.session.actions`, `mobile.session.decorations`, `mobile.workspace.cards`, `mobile.notification.items`, `mobile.settings.sections` and `mobile.bottom.sheet`.
 
 Component and item IDs use 1–96 ASCII letters, digits, dots, underscores or hyphens, excluding `.` and `..`. Titles and text must contain non-whitespace content. Titles allow up to 120 UTF-8 bytes and text up to 4096. Both reject bidirectional controls and control characters, except LF and tab in text. Unknown fields are rejected. A bundle still allows 32 actions total and 2 MiB serialized. Installation fails if it would exceed 64 granted mobile items across the node.
+
+## Native views and local confirmation
+
+Use the local installation procedure above with the [native example](../../examples/mobile-actions/native.json). Run this command at the repository root. Omit any `--allow` and its item name to withhold that grant.
+
+```sh
+rpi-work mobile-install demo.views 1.0.0 examples/mobile-actions/native.json --allow overview --allow preferences --allow notice
+```
+
+Reconnect and open **Workspace plugins**, **Plugin settings** or **Plugin notifications** from the phone session list or pinned tablet sidebar. Only granted destinations appear. Tap an item to fetch its content. Plugin notifications mark viewed items as read. Metrics and notices are static declarations. They provide no live task tracking or system push delivery.
+
+Only `show` supports the `workrpi-view/1` prefix followed by one LF and a JSON array in `text`. The entire `text`, including the prefix, must fit in 4096 UTF-8 bytes. Existing v1 nodes pass this string through and older v1 clients display plain text. Other versions, ordinary text, `context` and `health` retain plain text behavior. A malformed view with the recognized prefix fails in full.
+
+The array holds 1–16 blocks. Each block uses one of the exact array shapes below. Decoded strings must meet the title rules, except that the details body follows the text rules. Unknown blocks, extra arguments, script callbacks and nested controls are invalid. All strings render literally.
+
+| Example block | Constraints and behavior |
+| --- | --- |
+| `["stat","Reviewed","3 / 4",75]` | Optional final integer from 0 to 100 adds a bar |
+| `["list","Next steps",["Review docs"]]` | 1–16 rows |
+| `["table","Checks",["Name","State"],[["UI","Ready"]]]` | 1–6 columns and 1–16 rows, each matching the header width |
+| `["details","About","Static data"]` | Tap to expand or collapse the body |
+| `["input","Label"]` | Required single line with up to 120 Unicode scalar values |
+| `["toggle","Include notes",false]` | Boolean default |
+| `["choice","Layout",["Compact","Full"]]` | 1–8 distinct options with the first selected by default |
+| `["confirm","Read the changes"]` | Local acknowledgment through the host dialog |
+
+Form and acknowledgment labels must be unique within the view. Tap **Review values** to inspect your local entries. Canceling makes no request. **Confirm locally** resends only the original catalog item to verify access and an identical reply. Input stays out of node requests, other plugins and drafts. Confirmation grants no permissions. Avoid entering sensitive information.
+
+Only confirmed settings survive closing the view. They stay in memory for the current session, isolated by plugin, item and exact reply. Closing other views discards their input. Switching sessions, backgrounding the app, connection or authorization changes and catalog replacement clear temporary settings and read markers and invalidate pending confirmations. There is no cross-device sync or offline copy.
 
 ## Owner API
 

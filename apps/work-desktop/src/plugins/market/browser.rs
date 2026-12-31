@@ -1,7 +1,11 @@
 use super::*;
 
+#[path = "browser/details.rs"]
+mod details;
 #[path = "browser/history.rs"]
 mod history;
+#[path = "browser/offline.rs"]
+mod offline;
 
 // Bound GPUI element creation even for an index with many versions and tags.
 const RELEASES_PER_PAGE: usize = 10;
@@ -289,19 +293,27 @@ impl Shell {
             }))
     }
 
-    fn market_rows<'a>(&self, listing: &'a Listing, query: &str) -> Vec<(usize, &'a Metadata)> {
+    fn market_rows<'a>(&self, listing: &'a Listing, query: &str) -> Vec<(usize, &'a Release)> {
         let state = &self.resource_settings.plugins.market;
         listing
             .releases
             .iter()
             .enumerate()
-            .map(|(i, release)| (i, release.metadata()))
-            .filter(|(_, m)| state.matches(&self.desktop_plugins.preferences, m, query))
+            .filter(|(_, release)| {
+                state
+                    .group
+                    .as_ref()
+                    .is_none_or(|group| group.contains(release))
+                    && state.matches(&self.desktop_plugins.preferences, release.metadata(), query)
+            })
             .collect()
     }
 
     pub(super) fn market_release_current(&self, key: &str) -> bool {
         let state = &self.resource_settings.plugins.market;
+        if matches!(state.group, Some(Group::Matrix(_))) {
+            return false;
+        }
         let Some(snapshot) = state
             .snapshot
             .as_ref()
@@ -331,9 +343,10 @@ impl Shell {
         &self,
         snapshot: &Snapshot,
         position: usize,
-        m: &Metadata,
+        release: &Release,
         cx: &Context<Self>,
     ) -> Div {
+        let m = release.metadata();
         let request = snapshot.request;
         let channel = if m.preview { "/preview" } else { "" };
         let key = format!("{}/{}{channel}", m.id, m.version);
@@ -345,43 +358,49 @@ impl Shell {
         } else {
             self.tr("稳定版", "Stable")
         };
-        let download = self.market_action(
-            format!("market-download/{key}"),
-            self.tr("下载并预览", "Download and review"),
-            self.market_ready() && self.resource_settings.plugins.market.source_confirmed(),
-            cx,
-            move |shell, cx| shell.preview_market_release(request, position, cx),
-        );
-        let scope = match m.publisher {
-            Publisher::OfficialRepository => self.tr("仅核实官方仓库发布账号和归档摘要，不保证真实身份或插件安全。", "Verified repository account and archive digest only. Identity and plugin safety are unverified."),
-            Publisher::Unverified => self.tr("来源提供，发布者未经验证", "Source-provided, publisher unverified"),
-        };
-        let author = m
-            .author
-            .as_deref()
-            .unwrap_or_else(|| self.tr("未提供", "Unknown"));
+        let download = release.can_review(HOST_VERSION).then(|| {
+            self.market_action(
+                format!("market-download/{key}"),
+                self.tr("下载并预览", "Download and review"),
+                self.market_ready() && self.resource_settings.plugins.market.source_confirmed(),
+                cx,
+                move |shell, cx| shell.preview_market_release(request, position, cx),
+            )
+            .into_any_element()
+        });
         let mut card = self
             .catalog_card(
                 &m.id,
                 &m.version.to_string(),
                 Some(kind),
                 installed,
-                Some(download.into_any_element()),
+                download,
             )
-            .child(self.text(
-                format!("{} · {author} · {scope}", self.tr("发布者", "Publisher")),
-                12.,
-                self.palette.muted,
-            ))
+            .child(self.publisher_row(snapshot, position, &key, release, cx))
+            .child(
+                self.market_safety(
+                    release,
+                    &key,
+                    snapshot
+                        .checked
+                        .as_ref()
+                        .filter(|(i, _)| *i == position)
+                        .and_then(|(_, risk)| risk.get().copied()),
+                ),
+            )
             .child(self.market_policy(&key, &m.id, cx));
         let mut tags = row().children(m.tags.iter().enumerate().map(|(i, label)| {
             let tag = label.clone();
             self.market_action(
                 format!("market-tag/{key}/{i}"),
                 &format!("#{label}"),
-                true,
+                self.market_ready(),
                 cx,
                 move |shell, cx| {
+                    if !shell.market_ready() || shell.market_selection(request, position).is_none()
+                    {
+                        return;
+                    }
                     let state = &mut shell.resource_settings.plugins.market;
                     state.tag = Some(tag.clone());
                     state.page = 0;
@@ -399,9 +418,13 @@ impl Shell {
             tags = tags.child(self.market_action(
                 format!("market-notes/{key}"),
                 label,
-                true,
+                self.market_ready(),
                 cx,
                 move |shell, cx| {
+                    if !shell.market_ready() || shell.market_selection(request, position).is_none()
+                    {
+                        return;
+                    }
                     shell.resource_settings.plugins.market.notes = (!open).then_some(position);
                     cx.notify();
                 },
@@ -416,6 +439,7 @@ impl Shell {
                 self.palette.muted,
             )));
         }
+        card = card.child(self.release_actions(snapshot, position, release, &key, cx));
         if self.has_plugin_slot(UiSlot::MarketPluginActions)
             && self.market_ready()
             && self.resource_settings.plugins.market.source_confirmed()
@@ -509,7 +533,9 @@ impl Shell {
                     ))
                 },
             );
-        let mut body = column().child(self.market_sources(cx));
+        let mut body = column()
+            .child(self.market_sources(cx))
+            .children(self.offline_status());
         if !state.installed && state.source_confirmed() && self.market_ready() {
             body = body
                 .children(self.market_plugin_section(
@@ -590,6 +616,9 @@ impl Shell {
                 self.palette.warning,
             ));
         }
+        if let Some(group) = &state.group {
+            body = body.child(self.market_group_header(group, listing, cx));
+        }
         let entries = self.market_rows(listing, &query);
         if entries.is_empty() {
             return body.child(empty());
@@ -621,6 +650,26 @@ impl Shell {
                         },
                     )),
             );
+        }
+        if matches!(state.group, Some(Group::Matrix(_))) {
+            return body
+                .child(self.text(
+                    format!(
+                        "{} {HOST_VERSION} · {}-{}",
+                        self.tr("当前", "Current"),
+                        std::env::consts::OS,
+                        std::env::consts::ARCH
+                    ),
+                    12.,
+                    self.palette.muted,
+                ))
+                .children(
+                    entries
+                        .into_iter()
+                        .skip(index * RELEASES_PER_PAGE)
+                        .take(RELEASES_PER_PAGE)
+                        .map(|(position, release)| self.matrix_row(position, release)),
+                );
         }
         body.children(
             entries

@@ -77,6 +77,18 @@ impl Shell {
         let id = debugger.plugin.clone();
         let request = Arc::downgrade(&debugger.request);
         let running = status.running;
+        let signal = self
+            .desktop_plugins
+            .archives
+            .records()
+            .iter()
+            .any(|record| {
+                record.manifest.id == id
+                    && record
+                        .inspector_grants
+                        .contains(work_plugin_api::Background::SIGNAL)
+            });
+        let signal_request = request.clone();
         let action = if running {
             self.tr("停止后台", "Stop worker")
         } else {
@@ -89,6 +101,21 @@ impl Shell {
                 .items_center()
                 .gap_2()
                 .child(self.text(label, 13., self.palette.text))
+                .when(signal, |row| {
+                    row.child(
+                        self.catalog_text_action(
+                            SharedString::from(format!("worker-signal/{id}")),
+                            self.tr("发送唤醒信号", "Send wake signal"),
+                            true,
+                        )
+                        .debug_selector(|| format!("worker-signal/{id}"))
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            if let Some(request) = signal_request.upgrade() {
+                                shell.control_worker(&request, running, true, cx);
+                            }
+                        })),
+                    )
+                })
                 .child(
                     self.catalog_text_action(
                         SharedString::from(format!("worker-recovery/{id}")),
@@ -98,14 +125,20 @@ impl Shell {
                     .debug_selector(|| format!("worker-recovery/{id}"))
                     .on_click(cx.listener(move |shell, _, _, cx| {
                         if let Some(request) = request.upgrade() {
-                            shell.control_worker(&request, running, cx);
+                            shell.control_worker(&request, running, false, cx);
                         }
                     })),
                 ),
         )
     }
 
-    fn control_worker(&mut self, request: &Arc<()>, running: bool, cx: &mut Context<Self>) {
+    fn control_worker(
+        &mut self,
+        request: &Arc<()>,
+        running: bool,
+        signal: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(debugger) = self.resource_settings.plugins.debugger.as_ref() else {
             return;
         };
@@ -136,7 +169,9 @@ impl Shell {
         let plugin = debugger.plugin.clone();
         let digest = debugger.digest.clone();
         let revision = debugger.revision;
-        let command = if running {
+        let command = if signal {
+            Command::Signal
+        } else if running {
             Command::Stop
         } else {
             Command::Start

@@ -68,3 +68,5 @@ Dioxus 和 React 的历史验证流程保留在 [v0.1.27 的测试说明](https:
 ## 插件兼容与性能对比
 
 用 `python3 tests/e2e/plugin-release-source.py <rpi-work>` 在隔离目录复测版本 2 索引、稳定版选择和错误摘要拒绝。用 `python3 tests/e2e/plugin-performance.py <旧测试二进制> <新测试二进制>` 在同一台 macOS 或 Linux 主机交替运行相同的桌面 `ui-tests` 工作负载。两次构建使用同一工具链、特性和优化级别。每项预热一次，默认测七次，报告完整测试进程耗时和峰值常驻内存的中位数。测量包含夹具建立和退出时间，不能当作单次输入延迟或原生启动耗时。
+
+运行 `python3 tests/e2e/editor-services.py <rpi-work> <桌面测试程序>`，在隔离注册表中用真实选区验证引用、审核、撤权、应用和撤销。GPUI 模拟窗口不创建原生 WebView，面板端口由测试夹具驱动。SDK `editor.test.mjs` 和 `tests/e2e/` 下的 `model-lab.cjs`、`agent-lab.cjs`、`knowledge-lab.cjs`、`tool-lab.cjs` 独立测试面板与脚本。

@@ -5,6 +5,7 @@
 //! `<id>-<version>.tar`. Schema 1 uses the original four entry fields. Schema
 //! 2 permits multiple distinct versions and optional `author`, `tags`,
 //! `releaseNotes`, `permissions` and `dependencies` (the lists contain strings).
+//! An optional v2 `review` contains source-local warnings and compatibility hints.
 //! Only [`requirements`] on a checked archive describes actual requests.
 
 use std::{collections::BTreeSet, path::Path, sync::Arc};
@@ -22,6 +23,10 @@ use super::{
 mod index;
 mod local;
 mod official;
+mod offline;
+pub use offline::OfflinePackage;
+mod review;
+pub use review::{Compatibility, Risk, archive_risk, manifest_risk};
 #[cfg(test)]
 mod tests;
 
@@ -234,6 +239,7 @@ impl Listing {
         let m = &target.metadata;
         let tag = format!("{}-v{}", m.id, m.version);
         if !matches!(target.source.0, Origin::Official(_))
+            || target.withdrawn()
             || m.preview
             || m.publisher != Publisher::OfficialRepository
             || target.tag.as_deref() != Some(&tag)
@@ -299,6 +305,7 @@ impl Listing {
 #[derive(Clone)]
 pub struct Release {
     source: Source,
+    review: review::Review,
     metadata: Metadata,
     tag: Option<String>,
 }
@@ -328,7 +335,11 @@ impl Release {
         host_version: &str,
         progress: &(dyn Fn(ArchiveProgress) + Sync),
     ) -> Result<(Archive, Vec<u8>), Error> {
+        if !self.can_review(host_version) {
+            return Err(Error::InvalidIndex);
+        }
         progress(ArchiveProgress::Resolving);
+        self.recheck(network).await?;
         let m = &self.metadata;
         let file = format!("{}-{}.tar", m.id, m.version);
         let report = |received| {
@@ -367,6 +378,7 @@ impl Release {
         progress(ArchiveProgress::Verifying);
         let archive = verify_archive(&bytes, &entry, &file, host_version)
             .map_err(|_| Error::InvalidArchive)?;
+        self.recheck(network).await?;
         Ok((archive, bytes))
     }
 }

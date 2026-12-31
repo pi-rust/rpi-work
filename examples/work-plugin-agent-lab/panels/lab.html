@@ -1,0 +1,606 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent Lab</title>
+<style>
+:root {color-scheme:light dark;--bg:#f5f6fa;--card:#fff;--fg:#182431;--muted:#536271;--line:#ccd6dd;--accent:#2257aa;--green:#157156;--red:#ac3048;--gold:#925b06}
+@media(prefers-color-scheme:dark){:root{--bg:#14191f;--card:#1e2631;--fg:#e3eaf1;--muted:#b3c2cc;--line:#475464;--accent:#8fc5ff;--green:#79dfbb;--red:#ff99ad;--gold:#f0bc66}}
+*{box-sizing:border-box;min-width:0;overflow-wrap:anywhere}
+[hidden]{display:none!important}
+body{max-width:920px;margin:auto;padding:12px;color:var(--fg);background:var(--bg);font:14px/1.5 system-ui,sans-serif}
+header,.row,nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header,nav{justify-content:space-between}
+h1,h2,p,pre{margin:0}h1{font-size:19px;letter-spacing:-.5px}h2,summary{font-size:15px;font-weight:650}
+small,.hint{color:var(--muted);font-size:13px}small{display:block}
+section,details,article{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:12px;margin-top:10px}
+.stack,details[open]>div{display:grid;gap:10px}details[open]>div{margin-top:10px}
+input,textarea,select,button{max-width:100%;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--fg);font:inherit;padding:7px 9px}
+textarea,select,input:not([type=checkbox]){display:block;width:100%;margin-top:4px;background:var(--bg)}textarea{resize:vertical}
+button,summary{cursor:pointer}button{font-weight:580}button:hover:enabled,summary:hover,.primary{color:var(--accent);border-color:var(--accent)}button:disabled{cursor:default;opacity:.55}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+input[type=checkbox]{width:17px;height:17px;vertical-align:middle;accent-color:var(--accent)}
+fieldset{border:1px solid var(--line);border-radius:7px;margin:0}fieldset label{display:block}
+pre{white-space:pre-wrap;max-height:17rem;overflow:auto;background:var(--bg);border-radius:8px;padding:9px;font:13px/1.6 ui-monospace,monospace}
+#graph{position:relative;display:grid;gap:30px}.layer{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:8px}
+svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;stroke:var(--muted);stroke-width:1.5;fill:none;opacity:.75}
+.node{position:relative;text-align:left;border-left:4px solid var(--line);font-weight:500}.node[aria-pressed=true]{outline:2px solid var(--accent);outline-offset:1px;background:var(--bg)}
+.node b{display:block}.node[data-state=done]{border-left-color:var(--green)}.node[data-state=review],.node[data-state=paused]{border-left-color:var(--gold)}.node[data-state=failed]{border-left-color:var(--red)}.node[data-state=running],.node[data-state=ready]{border-left-color:var(--accent)}
+#notice,#hostStatus{white-space:pre-wrap;color:var(--accent)}#notice:empty{display:none}#notice{position:sticky;bottom:5px;background:var(--card);box-shadow:0 2px 10px #0002;padding:8px;margin-top:6px;border-radius:8px;border:1px solid var(--line)}#notice.error{color:var(--red)}
+#past{border-color:var(--gold)}progress{width:100%;height:7px;accent-color:var(--green)}
+@media(max-width:360px){body,section,article,details{padding:8px}.layer{grid-template-columns:1fr 1fr}}
+</style></head><body>
+<header><h1>Agent Lab</h1><button id="lang" lang="zh-CN">中文</button></header>
+<p class="hint" data-t="scope"></p>
+<div id="editor">
+<details id="roles"><summary data-t="roles"></summary><div>
+<div id="roster"></div>
+<label><span data-t="agent"></span><input id="agent" maxlength="40" autocomplete="off"></label>
+<label><span data-t="prompt"></span><textarea id="prompt" rows="3" maxlength="1000"></textarea></label>
+<small data-t="vars"></small><button id="addRole" data-t="addRole"></button>
+</div></details>
+<details id="composer"><summary data-t="task"></summary><div>
+<label><span data-t="name"></span><input id="name" maxlength="80" autocomplete="off"></label>
+<label><span data-t="owner"></span><select id="owner"></select></label>
+<label><span data-t="work"></span><textarea id="work" rows="3" maxlength="1200"></textarea></label>
+<fieldset><legend data-t="dependencies"></legend><div id="deps"></div></fieldset>
+<label><span data-t="operation"></span><select id="op"><option value="manual" data-t="manual"></option><option value="lines" data-t="lines"></option><option value="json" data-t="json"></option></select></label>
+<small id="opHelp"></small>
+<label id="limitRow" hidden><span data-t="limit"></span><select id="limit"><option>0</option><option>1</option><option>2</option></select></label>
+<label><span data-t="rule"></span><select id="rule"><option value="nonempty" data-t="nonempty"></option><option value="contains" data-t="contains"></option><option value="validJson" data-t="validJson"></option></select></label>
+<label id="needleRow" hidden><span data-t="needle"></span><input id="needle" maxlength="80"></label>
+<button id="enqueue" class="primary" data-t="enqueue"></button>
+</div></details>
+</div>
+<section class="stack">
+<nav><h2 data-t="queue"></h2><button id="sample" data-t="sample"></button><button id="nextTask" data-t="nextTask"></button></nav>
+<div><span id="counts"></span><progress aria-labelledby="counts" id="progress"></progress></div>
+<div id="graph"></div><small id="empty" data-t="empty"></small>
+</section>
+<section class="stack" id="past" hidden>
+<nav><h2 data-t="replay"></h2><button id="live" data-t="live"></button></nav>
+<input id="cursor" type="range" min="0" data-label="replay">
+<div class="row"><button id="prev" data-t="prev"></button><button id="next" data-t="next"></button></div><p id="stamp"></p>
+</section>
+<article class="stack" id="detail" hidden>
+<h2 id="selected"></h2><div id="meta"></div>
+<details id="instructions"><summary data-t="brief"></summary><div><pre id="brief"></pre></div></details>
+<div id="evidence" class="stack"></div>
+<div class="stack" id="controls">
+<div class="row"><button id="start" class="primary"></button><button id="resume" data-t="resume"></button></div>
+<label id="inputRow"><span id="inputLabel"></span><textarea id="input" rows="4" maxlength="4096"></textarea><small id="inputHelp"></small></label>
+<div class="row"><button id="test" data-t="test"></button><button id="run" class="primary" data-t="run"></button><button id="pause" data-t="pause"></button></div>
+<pre id="preview" hidden></pre>
+<label id="noteRow"><span data-t="note"></span><textarea id="note" rows="2" maxlength="500"></textarea></label>
+<div id="transferRow"><label><span data-t="target"></span><select id="target"></select></label><button id="transfer" data-t="transfer"></button></div>
+<div id="reviewRow" class="stack"><label><input type="checkbox" id="reviewed"><span data-t="reviewed"></span></label>
+<div class="row"><button id="approve" class="primary" data-t="approve"></button><button id="reject" data-t="reject"></button></div></div>
+<div id="session" class="stack">
+<button id="prepare" data-t="prepare"></button>
+<div id="sheet" class="stack" hidden><small data-t="warning"></small><pre id="draft"></pre>
+<div class="row"><button id="open" data-t="open"></button><button id="cancel" data-t="cancel"></button></div></div>
+</div>
+</div></article>
+<p id="hostStatus" role="status"></p>
+<details id="history"><summary data-t="history"></summary><div><small data-t="retention"></small><div class="stack" id="events"></div></div></details>
+<p id="notice" role="status"></p>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const labels = {
+  scope:['Local only · Manual review · Closing or remounting clears all work.','仅本地运行 · 人工审核 · 关闭或重新挂载面板将清空所有内容。'],
+  roles:['01   Agents & templates','01   角色与模板'],agent:['Agent role','Agent 角色'],prompt:['Instruction template','指令模板'],
+  vars:['Optional fields: {task} task name, {input} instructions, {upstream} approved outputs, {handoff} latest handoff. Plain text only.','可用字段 {task} 任务名、{input} 说明、{upstream} 已通过的上游结果、{handoff} 最近交接。仅按纯文本替换。'],
+  addRole:['Add agent','添加角色'],task:['02   Add a task','02   添加任务'],name:['Task name','任务名称'],owner:['Assign to','分配给'],work:['Instructions','任务说明'],dependencies:['Wait for approval of','依赖任务（全部通过后解锁）'],
+  operation:['Local operation','本地操作'],manual:['Manual result','人工填写结果'],lines:['Merge unique lines','合并并去重'],json:['Format JSON candidates','格式化候选 JSON'],
+  manualHelp:['Enter a result yourself. The template is a reading aid.','自行填写结果，可展开查看模板指令。'],linesHelp:['Combine approved outputs in dependency order, then your text. Trim lines, drop blanks and keep first occurrences.','按依赖顺序合并已审核结果与手填内容，逐行去空白、删除空行并保留首次出现。'],jsonHelp:['Enter one JSON candidate per line. On parse or validation failure, try the next line within the retry limit.','每行填写一个 JSON 候选。解析或验证失败时，在重试上限内尝试下一行。'],
+  limit:['Automatic local retries after the first line','首行失败后的本地自动重试上限'],rule:['Validation','结果验证'],nonempty:['Non-empty text','非空文本'],contains:['Contains literal text (case sensitive)','包含指定文本（区分大小写）'],validJson:['Valid JSON','合法 JSON'],needle:['Required text','必含文本'],enqueue:['Queue task','加入队列'],
+  queue:['Dependency graph','依赖图'],sample:['Load 3-task example','载入三任务示例'],nextTask:['Next ready task','下一项就绪任务'],empty:['Start with an agent template, or load the local example.','先创建角色模板，或载入本地示例。'],complete:['approved','已通过'],
+  ready:['Ready','就绪'],blocked:['Blocked','等待上游'],running:['In progress','进行中'],paused:['Paused','已暂停'],review:['Awaiting review','待审核'],failed:['Needs retry','待重试'],done:['Approved','已通过'],
+  replay:['Read-only replay','只读回放'],live:['Return to live graph','返回当前工作流'],prev:['Previous','上一步'],next:['Next','下一步'],brief:['Expanded instructions','展开模板指令'],start:['Start task','开始任务'],retry:['Retry manually','手动重试'],resume:['Resume checkpoint','从检查点继续'],
+  input:['Local input','本地输入'],result:['Result','结果'],test:['Test offline','离线测试'],run:['Validate & submit for review','验证并提交审核'],pause:['Save checkpoint & pause','设置检查点并暂停'],note:['Note · required for handoff or rejection','备注 · 交接或驳回时必填'],target:['New owner','新负责人'],transfer:['Hand off','交接'],reviewed:['I reviewed the result and its inputs.','我已审核结果及其输入。'],approve:['Approve & unlock','通过并解锁下游'],reject:['Reject','驳回'],
+  prepare:['Preview project draft','预览项目草稿'],warning:['Opens a local project conversation with tools disabled. Insert this draft only if empty. No sending. A panel remount loses this graph. Check the sidebar before repeating an uncertain request.','将在本机项目打开无工具会话，仅向空会话插入以下草稿，不发送。重新挂载面板会丢失当前任务图。状态不明时请先核对侧栏。'],open:['Request native approval','请求宿主确认'],cancel:['Cancel','取消'],
+  offline:['Project bridge unavailable. Local operations remain available.','项目桥接不可用，仍可进行本地操作。'],waiting:['Waiting for host approval…','等待宿主确认…'],denied:['Host declined or failed. Check permission and the sidebar before trying again.','宿主拒绝或失败。请检查授权及侧栏后再操作。'],unknown:['Unknown outcome. Check the conversation and draft. No automatic retry.','结果未知，请核对会话和草稿。不会自动重试。'],inserted:['Host confirmed draft insertion. Nothing sent.','宿主已确认插入草稿，未发送。'],opened:['Host opened the conversation without inserting a draft.','宿主已打开会话，未插入草稿。'],
+  history:['History & replay','历史与回放'],retention:['Last 96 local changes in this panel. Select an event to inspect its graph.','本面板最近 96 次本地变更。选择事件查看当时的任务图。'],
+  added:['Agent added','已添加角色'],queued:['Task queued','已入队'],started:['Task started','已开始'],retried:['Manual retry','已手动重试'],resumed:['Checkpoint resumed','已从检查点继续'],passed:['Validation passed','验证通过'],rejected:['Rejected','已驳回'],transferred:['Handed off','已交接'],checkpoint:['Checkpoint','检查点'],attempt:['Attempt','尝试'],auto:['Local retry','本地重试'],dry:['Offline test · first candidate only · no state changes','离线测试 · 仅首个候选 · 不改变状态'],
+  invalid:['Check required fields, lengths and control characters.','请检查必填项、长度和控制字符。'],duplicate:['Role already exists.','角色名重复。'],capacity:['Panel limit reached (12 agents, 24 tasks).','达到面板上限（12 个角色、24 个任务）。'],illegal:['This action is unavailable in the current state.','当前状态不允许此操作。'],badJson:['Invalid JSON','JSON 格式错误'],missing:['Required text missing','缺少必含文本'],blank:['Empty result','结果为空'],size:['Text exceeds the size limit.','超出文本大小上限。'],missingReview:['Review the result and check the box first.','请先审核结果并勾选确认。'],
+  writer:['Writer','撰写者'],analyst:['Analyst','分析者'],editor:['Editor','编辑'],red:['List two colors','列出两种颜色'],blue:['Prepare a JSON list','准备 JSON 清单'],join:['Combine findings','汇总结果'],first:['Enter one color per line.','每行写一种颜色。'],second:['Test the fallback candidate.','测试备选输入。'],third:['Check the combined list.','核对合并清单。'],
+};
+let chinese = navigator.language.startsWith('zh'), languageChosen = false;
+const tr = key => labels[key][Number(chinese)];
+const MAX_AGENTS = 12, MAX_TASKS = 24, MAX_HISTORY = 96, MAX_INPUT = 4096, MAX_OUTPUT = 8192;
+const MAX_RETRIES = 2, MAX_DRAFT_BYTES = 8192, HOST_TIMEOUT = 60000;
+const show = (id, yes) => { $(id).hidden = !yes; };
+const text = (id, value) => { $(id).textContent = value; };
+function el(tag, value) {
+  const element = document.createElement(tag);
+  if (value !== undefined) element.textContent = value;
+  return element;
+}
+function requireThat(ok, reason = 'illegal') {
+  if (!ok) throw new Error(reason);
+}
+const unsafeText = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u;
+function field(value, max, required = true) {
+  requireThat(typeof value === 'string' && value.length <= max && (!required || value.trim()) &&
+    !unsafeText.test(value), 'invalid');
+  return value;
+}
+// Committed records are replaced, never mutated. Unchanged records are shared across snapshots.
+let graph = {agents:[], tasks:[]};
+const events = [];
+let serial = 0, selection = 0, replay = null;
+const snapshot = () => replay === null ? graph : events[replay].graph;
+const current = () => snapshot().tasks[selection - 1];
+function stateOf(g, task) {
+  if (task.state !== 'queued') return task.state;
+  return task.deps.every(id => g.tasks[id - 1].state === 'done') ? 'ready' : 'blocked';
+}
+function commit(change, kind, id = 0, info = '') {
+  requireThat(replay === null);
+  graph = {...graph, ...change};
+  events.push({graph, kind, id, info, n:++serial, time:new Date().toLocaleTimeString()});
+  if (events.length > MAX_HISTORY) events.shift();
+  if (id) selection = id;
+}
+function update(task, change, kind, info) {
+  requireThat(task === graph.tasks[task.id - 1]);
+  const tasks = graph.tasks.slice();
+  tasks[task.id - 1] = {...task, ...change};
+  commit({tasks}, kind, task.id, info);
+  return tasks[task.id - 1];
+}
+function addAgent(name, prompt) {
+  requireThat(graph.agents.length < MAX_AGENTS, 'capacity');
+  name = field(name, 40).trim();
+  requireThat(!graph.agents.some(a => a.name === name), 'duplicate');
+  commit({agents:[...graph.agents, {name, prompt:field(prompt, 1000)}]}, 'added', 0, name);
+}
+function createTask({name, owner, work, deps, op, rule, needle = '', limit = 0, input = ''}) {
+  requireThat(graph.tasks.length < MAX_TASKS, 'capacity');
+  requireThat(Number.isInteger(owner) && graph.agents[owner], 'invalid');
+  // Edges only point backwards, so a cycle is impossible, even with forged form values.
+  requireThat(new Set(deps).size === deps.length && deps.every(id => Number.isInteger(id) && id > 0 && id <= graph.tasks.length));
+  requireThat(['manual','lines','json'].includes(op) && ['nonempty','contains','validJson'].includes(rule));
+  requireThat(Number.isInteger(limit) && limit >= 0 && limit <= (op === 'json' ? MAX_RETRIES : 0));
+  const id = graph.tasks.length + 1;
+  const task = {id, name:field(name, 80).trim(), owner, work:field(work, 1200), deps, op, rule, limit,
+    needle:rule === 'contains' ? field(needle, 80) : '', state:'queued', input, output:'', note:'',
+    checkpoint:'', handoff:'', attempt:0, failure:'', retries:0};
+  commit({tasks:[...graph.tasks, task]}, 'queued', id);
+}
+function sample() {
+  requireThat(!graph.tasks.length && !graph.agents.length);
+  for (const name of ['writer','analyst','editor']) addAgent(tr(name), '{task}\n{input}\n{upstream}\n{handoff}');
+  createTask({name:tr('red'), owner:0, work:tr('first'), deps:[], op:'manual', rule:'nonempty', input:'Amber\nBlue'});
+  createTask({name:tr('blue'), owner:1, work:tr('second'), deps:[], op:'json', rule:'validJson', limit:1, input:'[Amber]\n["Amber", "Green"]'});
+  createTask({name:tr('join'), owner:2, work:tr('third'), deps:[1,2], op:'lines', rule:'contains', needle:'Amber'});
+  selection = 1;
+}
+function upstream(g, task) {
+  return task.deps.map(id => g.tasks[id - 1]).filter(t => t.state === 'done').map(t => t.output).join('\n');
+}
+function brief(g, task) {
+  const agent = g.agents[task.owner];
+  const fields = {task:task.name, input:task.work, upstream:upstream(g, task), handoff:task.handoff};
+  // A repeated upstream placeholder must not expand into an unbounded preview.
+  let remaining = MAX_DRAFT_BYTES;
+  const expanded = agent.prompt.replace(/\{(task|input|upstream|handoff)\}/g, (_, key) => {
+    remaining -= fields[key].length;
+    return remaining < 0 ? '' : fields[key];
+  });
+  const draft = agent.name + '\n' + expanded;
+  return remaining < 0 || new TextEncoder().encode(draft).length > MAX_DRAFT_BYTES ? null : draft;
+}
+function validate(task, output) {
+  if (!output.trim()) return 'blank';
+  if (output.length > MAX_OUTPUT) return 'size';
+  if (task.rule === 'contains' && !output.includes(task.needle)) return 'missing';
+  if (task.rule === 'validJson') {
+    try { JSON.parse(output); } catch { return 'badJson'; }
+  }
+  return '';
+}
+function evaluateLocal(g, task, input) {
+  let output = input;
+  if (task.op === 'lines') {
+    const rows = (upstream(g, task) + '\n' + input).split(/\r?\n/).map(line => line.trim());
+    output = Array.from(new Set(rows.filter(Boolean))).join('\n');
+  } else if (task.op === 'json') {
+    try { output = JSON.stringify(JSON.parse(input), null, 2); }
+    catch { return {output:'', failure:'badJson'}; }
+  }
+  if (unsafeText.test(output)) return {output:'',failure:'invalid'};
+  const failure = validate(task, output);
+  return {output:failure === 'size' ? '' : output, failure};
+}
+function execute(task, input) {
+  const candidates = task.op === 'json' ? input.split(/\r?\n/, task.limit + 1) : [input];
+  for (const [retries, value] of candidates.entries()) {
+    const {output, failure} = evaluateLocal(graph, task, value);
+    task = update(task, {input, output, failure, retries, state:failure ? 'failed' : 'review'}, failure || 'passed');
+    if (!failure) break;
+  }
+}
+function transition(action, input, note, target, reviewed) {
+  requireThat(replay === null && current());
+  const t = current(), state = stateOf(graph, t);
+  switch (action) {
+    case 'start':
+      requireThat(['ready','failed'].includes(state));
+      update(t, {state:'running', attempt:t.attempt + 1, retries:0, output:'', failure:''}, state === 'failed' ? 'retried' : 'started');
+      break;
+    case 'resume':
+      requireThat(state === 'paused');
+      update(t, {state:'running'}, 'resumed');
+      break;
+    case 'pause':
+      requireThat(state === 'running');
+      update(t, {state:'paused', input:field(input, MAX_INPUT, false), checkpoint:field(note, 500, false)}, 'checkpoint');
+      break;
+    case 'transfer': {
+      requireThat(['ready','blocked','running','paused','failed'].includes(state));
+      requireThat(Number.isInteger(target) && graph.agents[target] && target !== t.owner);
+      const route = graph.agents[t.owner].name + ' → ' + graph.agents[target].name;
+      update(t, {owner:target, handoff:field(note, 500), input:state === 'running' ? field(input, MAX_INPUT, false) : t.input}, 'transferred', route);
+      break;
+    }
+    case 'run':
+      requireThat(state === 'running');
+      execute(t, field(input, MAX_INPUT, false));
+      break;
+    case 'approve':
+      requireThat(state === 'review' && !validate(t, t.output));
+      requireThat(reviewed, 'missingReview');
+      update(t, {state:'done', note:field(note, 500, false)}, 'done');
+      break;
+    case 'reject':
+      requireThat(state === 'review');
+      update(t, {state:'failed', note:field(note, 500), failure:'rejected'}, 'rejected');
+      break;
+    default: throw new Error('illegal');
+  }
+}
+// Draw edges behind accessible task buttons. Dependency numbers remain available on narrow views.
+const edges = document.createElementNS('http://www.w3.org/2000/svg','svg');
+edges.setAttribute('aria-hidden','true');
+function drawEdges() {
+  edges.replaceChildren();
+  const area = $('graph').getBoundingClientRect();
+  for (const task of snapshot().tasks) {
+    const to = $('node' + task.id).getBoundingClientRect();
+    for (const id of task.deps) {
+      const from = $('node' + id).getBoundingClientRect();
+      const x = from.left + from.width / 2 - area.left, y = from.bottom - area.top;
+      const end = to.left + to.width / 2 - area.left, bottom = to.top - area.top;
+      const mid = (bottom + y) / 2;
+      const path = document.createElementNS(edges.namespaceURI, 'path');
+      path.setAttribute('d', `M${x},${y} C${x},${mid} ${end},${mid} ${end},${bottom} m-4,-6 l4,5 4,-5`);
+      edges.append(path);
+    }
+  }
+}
+new ResizeObserver(drawEdges).observe($('graph'));
+function drawGraph(g) {
+  const done = g.tasks.filter(t => t.state === 'done').length;
+  text('counts', `${done} / ${g.tasks.length} ${tr('complete')}`);
+  $('progress').max = g.tasks.length || 1;
+  $('progress').value = done;
+  show('empty', !g.tasks.length);
+  show('sample', replay === null && !g.tasks.length && !g.agents.length);
+  show('nextTask', g.tasks.length && replay === null);
+  $('nextTask').disabled = !g.tasks.some(t => stateOf(g,t) === 'ready');
+  const depths = [], layers = [];
+  for (const task of g.tasks) {
+    const level = 1 + Math.max(-1, ...task.deps.map(id => depths[id]));
+    depths[task.id] = level;
+    if (!layers[level]) {
+      layers[level] = el('div');
+      layers[level].className = 'layer';
+    }
+    const button = el('button');
+    button.id = 'node' + task.id;
+    button.className = 'node';
+    button.dataset.state = stateOf(g,task);
+    button.setAttribute('aria-pressed', String(task.id === selection));
+    button.append(el('b', `#${task.id} ${task.name}`), el('span',g.agents[task.owner].name), el('small',tr(button.dataset.state)));
+    if (task.deps.length) button.append(el('small','← ' + task.deps.map(id => '#' + id).join(' · ')));
+    button.onclick = () => selectTask(task.id);
+    layers[level].append(button);
+  }
+  $('graph').replaceChildren(edges, ...layers);
+  drawEdges();
+}
+function drawEditor(g) {
+  $('roster').replaceChildren(...g.agents.map(a => {
+    const details = el('details');
+    details.append(el('summary',a.name),el('pre',a.prompt));
+    return details;
+  }));
+  const selected = $('owner').value;
+  $('owner').replaceChildren(...g.agents.map((a,i) => new Option(a.name,i)));
+  if (selected !== '') $('owner').value = selected;
+  const checked = selectedDeps();
+  $('deps').replaceChildren(...g.tasks.map(t => {
+    const label = el('label'), check = el('input');
+    check.type = 'checkbox';
+    check.value = t.id;
+    check.checked = checked.includes(t.id);
+    label.append(check, ` #${t.id} ${t.name}`);
+    return label;
+  }));
+  if (!g.tasks.length) text('deps','—');
+  $('enqueue').disabled = !g.agents.length;
+  composerOptions();
+}
+function selectedDeps() {
+  return Array.from($('deps').querySelectorAll(':checked'), x => Number(x.value));
+}
+function composerOptions() {
+  show('needleRow', $('rule').value === 'contains');
+  show('limitRow', $('op').value === 'json');
+  text('opHelp', tr($('op').value + 'Help'));
+}
+// Keep unsubmitted fields in the panel only. Neither replay nor draft export reads them.
+const buffers = new WeakMap();
+let editing = null;
+function drawDetail(g) {
+  const t = current(), live = replay === null;
+  show('detail', t);
+  const edit = live ? t : null;
+  if (editing !== edit) {
+    if (editing) buffers.set(editing, {input:$('input').value, note:$('note').value});
+    editing = edit;
+    const fields = edit && buffers.get(edit);
+    $('input').value = fields?.input ?? edit?.input ?? '';
+    $('note').value = fields?.note ?? '';
+    $('reviewed').checked = false;
+    show('preview',false);
+  }
+  if (!t) return;
+  const state = stateOf(g,t), running = state === 'running', review = state === 'review';
+  text('selected', `#${t.id} ${t.name} · ${tr(state)}`);
+  const meta = [g.agents[t.owner].name, tr(t.op), tr(t.rule) + (t.needle ? ` “${t.needle}”` : ''), `${tr('attempt')} ${t.attempt}`];
+  if (t.op === 'json') meta.push(`${tr('auto')} ${t.retries}/${t.limit}`);
+  text('meta', meta.join(' · '));
+  text('brief',brief(g,t) ?? tr('size'));
+  const evidence = $('evidence');
+  evidence.replaceChildren();
+  function record(label, value) {
+    if (value) evidence.append(el('strong',tr(label)), el('pre',value));
+  }
+  record('work',t.work);
+  for (const id of t.deps) {
+    const source = g.tasks[id - 1];
+    evidence.append(el('small',`#${id} ${source.name} · ${tr(stateOf(g,source))}`));
+    if (source.state === 'done') evidence.append(el('pre',source.output));
+  }
+  record('transfer',t.handoff);
+  record('checkpoint',t.checkpoint);
+  record('note',t.note);
+  if ((!running || !live) && (t.op !== 'manual' || !t.output)) record('input',t.input);
+  record('result',t.output);
+  if (t.failure) evidence.append(el('strong',tr(t.failure)));
+  else if (review || state === 'done') evidence.append(el('strong',tr('passed')));
+  show('controls',live && state !== 'done');
+  show('start',state === 'ready' || state === 'failed');
+  text('start',tr(state === 'failed' ? 'retry' : 'start'));
+  show('resume',state === 'paused');
+  for (const id of ['inputRow','pause','run','test']) show(id,running);
+  text('inputLabel',tr(t.op === 'manual' ? 'result' : 'input'));
+  text('inputHelp',tr(t.op + 'Help'));
+  show('reviewRow',review);
+  const transfer = g.agents.length > 1 && !review && state !== 'done';
+  show('transferRow',transfer);
+  show('noteRow',transfer || running || review);
+  const priorTarget = $('target').value;
+  $('target').replaceChildren(...g.agents.flatMap((a,i) => i === t.owner ? [] : [new Option(a.name,i)]));
+  if (priorTarget && Number(priorTarget) !== t.owner) $('target').value = priorTarget;
+  show('session',running);
+}
+function eventTitle(e) {
+  const task = e.graph.tasks[e.id - 1];
+  const retry = task?.retries && (e.kind === 'passed' || e.kind === task.failure && e.kind !== 'rejected') ? ` · ${tr('auto')} ${task.retries}` : '';
+  return `${e.n} · ${e.time} · ${task ? '#' + task.id + ' ' : ''}${tr(e.kind)}${retry}${e.info ? ' · ' + e.info : ''}`;
+}
+function drawHistory() {
+  show('past',replay !== null);
+  if (replay !== null) {
+    $('cursor').max = events.length - 1;
+    $('cursor').value = replay;
+    $('prev').disabled = !replay;
+    $('next').disabled = replay === events.length - 1;
+    text('stamp',eventTitle(events[replay]));
+  }
+  $('events').replaceChildren(...events.map((e,i) => {
+    const button = el('button',eventTitle(e));
+    button.onclick = () => seek(i);
+    return button;
+  }).reverse());
+}
+function seek(index) {
+  if (replay === null) liveSelection = selection;
+  replay = index;
+  const entry = events[index];
+  selection = entry ? entry.id || entry.graph.tasks[0]?.id || 0 : liveSelection;
+  $('history').open = false;
+  draw();
+  if (index === null) $('node' + selection)?.focus();
+  else $('cursor').focus();
+}
+let liveSelection = 0;
+function selectTask(id) {
+  selection = id;
+  draw();
+  $('node' + id).focus();
+}
+function notice(key, error = false) {
+  $('notice').classList.toggle('error',error);
+  text('notice',key ? tr(key) : '');
+}
+function draw() {
+  notice();
+  hideSheet();
+  if (pending && (pending.task !== current() || replay !== null)) finish('unknown');
+  const g = snapshot();
+  show('editor',replay === null);
+  show('hostStatus',replay === null);
+  if (replay === null) drawEditor(g);
+  drawGraph(g);
+  drawDetail(g);
+  drawHistory();
+  renderHost();
+}
+function translate() {
+  document.documentElement.lang = chinese ? 'zh-CN' : 'en';
+  text('lang', chinese ? 'English' : '中文');
+  $('lang').lang = chinese ? 'en' : 'zh-CN';
+  document.querySelectorAll('[data-t]').forEach(node => node.textContent = tr(node.dataset.t));
+  document.querySelectorAll('[data-label]').forEach(node => node.setAttribute('aria-label',tr(node.dataset.label)));
+  show('preview',false);
+  draw();
+}
+function bind(id, fn) {
+  $(id).onclick = event => {
+    try { notice(); fn(event); }
+    catch (error) {
+      if (!Object.hasOwn(labels,error.message)) throw error;
+      notice(error.message,true);
+    }
+  };
+}
+bind('lang',() => { languageChosen = true; chinese = !chinese; translate(); });
+bind('sample',() => { sample(); draw(); $('node1').focus(); });
+bind('addRole',() => {
+  addAgent($('agent').value,$('prompt').value);
+  $('agent').value = $('prompt').value = '';
+  draw();
+  $('owner').value = graph.agents.length - 1;
+  $('composer').open = true;
+  $('name').focus();
+});
+$('op').onchange = $('rule').onchange = composerOptions;
+bind('enqueue',() => {
+  requireThat($('owner').value !== '', 'invalid');
+  createTask({name:$('name').value, owner:Number($('owner').value), work:$('work').value, deps:selectedDeps(),
+    op:$('op').value, rule:$('rule').value, needle:$('needle').value, limit:$('op').value === 'json' ? Number($('limit').value) : 0});
+  $('name').value = $('work').value = $('needle').value = '';
+  $('rule').value = 'nonempty';
+  $('op').value = 'manual';
+  $('limit').value = '0';
+  $('deps').replaceChildren();
+  $('roles').open = $('composer').open = false;
+  selectTask(selection);
+});
+bind('nextTask',() => {
+  const ready = graph.tasks.filter(t => stateOf(graph,t) === 'ready');
+  selectTask((ready.find(t => t.id > selection) || ready[0]).id);
+});
+for (const action of ['start','resume','pause','transfer','run','approve','reject']) {
+  bind(action,() => {
+    transition(action, $('input').value, $('note').value, Number($('target').value), $('reviewed').checked);
+    draw();
+    const t = current();
+    if (t.state === 'running') $('input').focus();
+    else if (t.state === 'review') $('reviewed').focus();
+    else $('node' + t.id).focus();
+    notice(t.failure || events.at(-1).kind, Boolean(t.failure));
+  });
+}
+$('input').oninput = () => show('preview',false);
+bind('test',() => {
+  const t = current();
+  requireThat(replay === null && t.state === 'running');
+  const value = field($('input').value,MAX_INPUT,false);
+  const {output,failure} = evaluateLocal(graph,t,t.op === 'json' ? value.split(/\r?\n/,1)[0] : value);
+  text('preview',`${tr('dry')}\n${tr(failure || 'passed')}\n${output}`);
+  show('preview',true);
+});
+bind('prev',() => seek(replay - 1));
+bind('next',() => seek(replay + 1));
+$('cursor').oninput = () => seek(Number($('cursor').value));
+bind('live',() => seek(null));
+
+// A bridge operation never changes workflow state. Only the host can authorize or create a session.
+let port = null, pending = null, prepared = null, sequence = 0, status = 'offline', statusTask = 0;
+const mount = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8,'0')).join('');
+function renderHost() {
+  $('prepare').disabled = !port || !!pending;
+  text('hostStatus',status ? (statusTask ? `#${statusTask} · ` : '') + tr(status) : '');
+}
+function hideSheet() {
+  show('sheet',false);
+  text('draft','');
+  prepared = null;
+}
+function finish(key) {
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  pending = null;
+  status = key;
+  renderHost();
+}
+bind('prepare',() => {
+  const t = current();
+  requireThat(port && !pending && replay === null && t.state === 'running');
+  hideSheet();
+  const draft = brief(graph,t);
+  requireThat(draft !== null, 'size');
+  field(draft,MAX_DRAFT_BYTES);
+  const title = `Agent Lab #${t.id}`;
+  prepared = {task:t, args:{key:`lab-${mount}-${t.id}`,title,tools:'none',draft,onlyIfEmpty:true}};
+  text('draft',title + '\n\n' + draft);
+  show('sheet',true);
+});
+bind('cancel',hideSheet);
+bind('open',event => {
+  requireThat(event.isTrusted && port && !pending && prepared && replay === null && current() === prepared.task);
+  const {task,args} = prepared;
+  hideSheet();
+  statusTask = task.id;
+  status = 'waiting';
+  const id = String(++sequence);
+  pending = {task,id,timer:setTimeout(() => finish('unknown'),HOST_TIMEOUT)};
+  renderHost();
+  try { port.postMessage({type:'call',id,action:'open',arguments:args}); }
+  catch { finish('unknown'); }
+});
+function onMessage({data}) {
+  if (data?.type === 'theme') {
+    const root = document.documentElement;
+    if (['dark','light'].includes(data.mode)) root.style.colorScheme = data.mode;
+    for (const key of ['--bg','--fg','--card','--muted','--line','--accent','--red','--green','--gold']) {
+      const value = data.values?.[key];
+      if (typeof value === 'string' && /^#[\da-f]{6}([\da-f]{2})?$/i.test(value)) root.style.setProperty(key,value);
+    }
+    if (!languageChosen && ['en','zh-CN'].includes(data.locale) && chinese !== (data.locale === 'zh-CN')) {
+      chinese = !chinese;
+      translate();
+    }
+    return;
+  }
+  if (data?.type !== 'result' || !pending || data.id !== pending.id) return;
+  if (pending.task !== current() || replay !== null) return finish('unknown');
+  if ('error' in data) return finish('denied');
+  const value = data.value;
+  if (value?.opened !== true || typeof value.inserted !== 'boolean') return finish('unknown');
+  finish(value.inserted ? 'inserted' : 'opened');
+}
+function connect(event) {
+  if (event.source !== parent || event.data?.type !== 'rpi-component-init' || event.data.protocol !== 1 || event.ports.length !== 1) return;
+  window.removeEventListener('message',connect);
+  port = event.ports[0];
+  port.onmessage = onMessage;
+  status = '';
+  renderHost();
+}
+window.addEventListener('pagehide',() => {
+  window.removeEventListener('message',connect);
+  port?.close();
+  port = null;
+  hideSheet();
+  finish('unknown');
+  renderHost();
+});
+translate();
+window.addEventListener('message',connect);
+parent.postMessage({type:'rpi-component-ready',protocol:1},'*');
+</script></body></html>

@@ -239,6 +239,11 @@ pub(in crate::shell) struct State {
     pub(in crate::shell) view_menu: bool,
     pub(in crate::shell) inspector_menu: bool,
     pub(in crate::shell) pinned: bool,
+    // GPUI TestWindow lacks a platform handle. Only tests that drive the
+    // panel port separately may opt out of mounting the native view.
+    #[cfg(all(test, feature = "ui-tests"))]
+    pub(in crate::shell) headless_panel_port: bool,
+    editor_offer: Option<actions::EditorOffer>,
     usage: OnceCell<(Usage, Metrics)>,
     error: Option<String>,
     pub(in crate::shell) saving: bool,
@@ -2094,6 +2099,9 @@ impl Shell {
 
     pub(in crate::shell) fn reconcile_plugin_surfaces(&mut self) {
         self.plugin_ui.usage.take();
+        if self.desktop_plugins.preferences.safe_mode() {
+            self.plugin_ui.editor_offer = None;
+        }
         if self.desktop_plugins.preferences.safe_mode() {
             self.plugin_ui.workers.clear();
             self.plugin_ui.documents.clear();
