@@ -102,7 +102,7 @@ extension WorkNodeHistoryReads on WorkNode {
     String? beforeId,
     String? leafId,
   }) {
-    const limit = 10;
+    const limit = messageSummaryPageSize;
     _checkHistoryCursors([beforeId, leafId]);
     if (beforeId != null && leafId == null) {
       throw const NodeException('Question paging requires a leaf ID.');
@@ -154,7 +154,7 @@ extension WorkNodeHistoryReads on WorkNode {
     String? beforeId,
     String? afterId,
   }) {
-    const limit = 48;
+    const limit = messagePageSize;
     final positions = [anchorId, beforeId, afterId];
     _checkHistoryCursors([leafId, ...positions]);
     if (positions.nonNulls.length != 1) {

@@ -210,7 +210,7 @@ Use standard JSON. Omitted fields use defaults. `color` accepts light, dark or s
 ## Extensions and Host mode
 
 - Turn on **General → Quick Access → Goal Mode** to check for `rpi-goal`. Git actions and the Collaboration shortcut are in the same group.
-- Open **Tools & MCP → MCP Servers** to check for `rpi-mcp-adapter` and add a server on the computer running the node. The **Desktop Tools** tab manages built-in actions.
+- Open **Tools & MCP → MCP Servers** to check for `rpi-mcp-adapter` and add a server on the computer running the node. The **Desktop Tools** tab manages built-in actions. The MCP adapter reads headers literally. The editor and desktop tools accept only public `Accept-Language`, `User-Agent`, `X-Client-Name` and `X-Client-Version` headers. Keep credentials out of URLs and tool arguments. Existing headers remain on the same endpoint. Remove private headers before changing the URL.
 - Open **Chatbots** on the bot computer to check for `rpi-im-message`. Save a Feishu or WeCom profile and run the copied start command in a local terminal.
 
 Click **Install Extension** to review the release. Check its source, choose the node and scope, then click **Trust and Install**. After the download, return to the feature to recheck installation. Alternatively, copy the install command, run it on the execution node and click **Recheck**. For Goal Mode and MCP, enable the extension in **Resource Configuration** and test in a new RPI chat.

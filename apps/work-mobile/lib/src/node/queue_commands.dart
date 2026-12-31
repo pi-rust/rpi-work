@@ -166,3 +166,207 @@ extension WorkNodeQueueCommands on WorkNode {
     },
   );
 }
+
+/// The node reserved a queue operation, but its acknowledgement was lost.
+/// [read] checks that original reference only, without executing a command.
+class QueueOperationPending extends NodeException {
+  const QueueOperationPending(this.read)
+    : super(_invalidResponse, outcomeUnknown: true);
+
+  final Future<bool?> Function(WorkNode node, String session) read;
+}
+
+// Operation references are embedded as individual HTTP path segments.
+String _queueReference(Object? value) {
+  final id = _string(value);
+  if (!_validRealtimeId(id) ||
+      id == '.' ||
+      id == '..' ||
+      id.contains('/') ||
+      id.contains('\\')) {
+    throw const FormatException();
+  }
+  return id;
+}
+
+bool? _queueAcceptance(Object? status, String delivery) {
+  if (status case {
+    'state': 'knownResult',
+    'outcome': {'status': 'failed', 'error': {'code': String code}},
+  }) {
+    return code == 'outcomeUnknown' ? null : false;
+  }
+  if (status case {
+    'state': 'knownResult',
+    'outcome': {'status': 'succeeded', 'value': Json reply},
+  }) {
+    if (reply['type'] != 'response' || reply['command'] != 'queue_message') {
+      return null;
+    }
+    if (!_boolean(reply['success'])) return false;
+    final data = _object(reply['data']);
+    if (!_boolean(data['accepted'])) return false;
+    // Follow-ups historically acknowledge with just accepted:true. Steering
+    // requires both the target queue and its entry ID, as in enqueueMessage.
+    final steer = delivery == 'steer';
+    if ((steer || data.containsKey('queue')) && data['queue'] != delivery) {
+      return null;
+    }
+    if ((steer || data.containsKey('entryId')) &&
+        !_validRealtimeId(_string(data['entryId']))) {
+      return null;
+    }
+    return true;
+  }
+  return null;
+}
+
+extension QueueSubmission on WorkNode {
+  /// Reserve one realtime v1 operation for the active owner. Nodes without a
+  /// realtime identity use the original HTTP command once, with no replay.
+  Future<bool> enqueueWithReceipt(
+    String id,
+    String text, {
+    required bool steer,
+    required bool Function() canExecute,
+  }) async {
+    final epoch = recovery.ownerEpoch;
+    final delivery = steer ? 'steer' : 'followUp';
+    if (!canExecute()) throw _realtimeDisconnected;
+    if (epoch == null) return enqueueMessage(id, text, deliverAs: delivery);
+    _session(id);
+    final revision = recovery.revision;
+    final transport = _transport;
+    void check() {
+      _requireTransport(transport, revision: revision);
+      if (recovery.ownerEpoch != epoch) throw _realtimeDisconnected;
+    }
+
+    // The live subscription owns its stream. Use a short-lived authenticated
+    // command socket so events and command replies cannot consume each other.
+    WebSocket? opened;
+    StreamIterator<dynamic>? incoming;
+    QueueOperationPending? pending;
+    _writes++;
+    try {
+      final profile = await _clientProfiles[id]?.forSubmission();
+      final discovery = await _request(
+        'GET',
+        ['transports'],
+        decode: (value) {
+          final data = _object(value);
+          if (data['path'] != _realtimePath ||
+              data['subprotocol'] != _realtimeProtocol) {
+            throw const FormatException();
+          }
+          return _realtimeIdentity(this, data);
+        },
+      );
+      check();
+      if (_queueReference(discovery.ownerEpoch) != epoch) {
+        throw _realtimeDisconnected;
+      }
+      final (socket, responded) = await _upgradeRealtime(
+        this,
+        recoverCookie: false,
+      );
+      opened = socket;
+      check();
+      _sockets[socket] = null;
+      final frames = incoming = StreamIterator<dynamic>(socket);
+      Future<Json> receive(String type, [String? request]) async {
+        if (!await frames.moveNext().timeout(_timeout)) {
+          throw _realtimeDisconnected;
+        }
+        check();
+        final raw = _string(frames.current);
+        if (utf8.encode(raw).length > _maxRealtimeBytes) {
+          throw const FormatException();
+        }
+        final frame = _object(jsonDecode(raw));
+        if (_integer(frame['version']) != _realtimeVersion ||
+            frame['type'] != type ||
+            frame['requestId'] != request) {
+          throw const FormatException();
+        }
+        responded?.call();
+        return frame;
+      }
+
+      final hello = _object((await receive('hello'))['hello']);
+      if (_realtimeIdentity(this, hello) != discovery ||
+          !_validRealtimeId(_string(hello['connectionId']))) {
+        throw const FormatException();
+      }
+      socket.add(
+        jsonEncode({
+          'type': 'reserve',
+          'version': _realtimeVersion,
+          'requestId': 'reserve',
+          'sessionId': id,
+          'kind': 'sessionCommand',
+          'clientInstanceId': _AppClientProfile._randomHex(16),
+        }),
+      );
+      final reserved = await receive('reserved', 'reserve');
+      final reference = _object(reserved['operation']);
+      if (reference['ownerEpoch'] != epoch) throw const FormatException();
+      final operation = _queueReference(reference['operationId']);
+      final execute = jsonEncode({
+        'type': 'execute',
+        'version': _realtimeVersion,
+        'requestId': 'execute',
+        'operation': {'ownerEpoch': epoch, 'operationId': operation},
+        'payload': {
+          'type': 'queue_message',
+          'message': text,
+          'deliverAs': delivery,
+          ...?profile,
+        },
+      });
+      if (utf8.encode(execute).length > _maxRealtimeBytes) {
+        throw const FormatException();
+      }
+      check();
+      if (!canExecute()) throw _realtimeDisconnected;
+      pending = QueueOperationPending((node, session) async {
+        if (!identical(node, this) ||
+            session != id ||
+            recovery.ownerEpoch != epoch) {
+          return null;
+        }
+        return _request(
+          'GET',
+          ['realtime', 'operations', epoch, operation],
+          decode: (status) => recovery.ownerEpoch == epoch
+              ? _queueAcceptance(status, delivery)
+              : null,
+        );
+      });
+      socket.add(execute);
+      final reply = await receive('status', 'execute');
+      final ref = _object(reply['operation']);
+      if (ref['ownerEpoch'] != epoch || ref['operationId'] != operation) {
+        throw pending;
+      }
+      return _queueAcceptance(reply['status'], delivery) ?? (throw pending);
+    } on NodeException catch (error) {
+      throw pending ?? error;
+    } on FormatException {
+      throw pending ?? const NodeException(_invalidResponse);
+    } on TimeoutException {
+      throw pending ?? _realtimeDisconnected;
+    } on IOException {
+      throw pending ?? _realtimeDisconnected;
+    } on StateError {
+      throw pending ?? _realtimeDisconnected;
+    } finally {
+      _writes--;
+      incoming?.cancel().ignore();
+      if (opened != null) {
+        _sockets.remove(opened);
+        unawaited(_closeSocket(opened));
+      }
+    }
+  }
+}

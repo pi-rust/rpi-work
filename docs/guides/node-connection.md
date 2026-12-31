@@ -6,7 +6,9 @@ A node owns its projects, sessions and history. Clients on the same node see the
 
 ## Desktop connections
 
-Run `task desktop` for the local workspace or `task desktop -- --connect HTTP(S)_ORIGIN` with `RPI_WORK_PASSWORD` for a running node. Install `rpi-node` when prompted. Nearby, manual, recent, ordinary authorization QR and command-line connections require it. Client-side sharing may stay off. Only verified LAN announcements appear nearby. Successful addresses enter local recents. Choose the node when adding a project. Resolve unsaved edits before removing a node. Remote tasks continue.
+Desktop and the CLI require HTTPS for remote nodes, including LAN addresses. HTTP is limited to loopback. For an old HTTP entry, get a fresh authorization code or use the verified HTTPS address. After reconnection each column checks the new connection’s permissions before enabling management actions.
+
+Run `task desktop` for the local workspace or `task desktop -- --connect HTTPS_ORIGIN` with `RPI_WORK_PASSWORD` for a running node. Install `rpi-node` when prompted. Nearby, manual, recent, ordinary authorization QR and command-line connections require it. Client-side sharing may stay off. Only verified LAN announcements appear nearby. Successful addresses enter local recents. Choose the node when adding a project. Resolve unsaved edits before removing a node. Remote tasks continue.
 
 ## Connect a computer or phone
 

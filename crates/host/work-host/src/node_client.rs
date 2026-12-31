@@ -19,6 +19,7 @@ use crate::{local_node, setup};
 
 const START_TIMEOUT: Duration = Duration::from_secs(12);
 const UPDATE_REQUIRED: &str = "请安装或更新支持远程连接的 rpi-node 扩展后重试。";
+const INVALID_ORIGIN: &str = "节点地址无效。跨设备连接需要 HTTPS，本机回环地址可使用 HTTP。";
 const PIN_REQUIRED: &str =
     "严格安全模式要求 HTTPS 和已核对的节点证书指纹。请从节点生成的二维码图片连接。";
 pub const STRICT_SECURITY_ENV: &str = "RPI_WORK_STRICT_COLLABORATION";
@@ -52,7 +53,12 @@ fn read_strict_security_mode(path: &Path) -> bool {
     }
 }
 
-fn validate_transport(endpoint: &url::Url, pin: Option<&str>, strict: bool) -> Result<(), String> {
+fn validate_transport(origin: &str, pin: Option<&str>, strict: bool) -> Result<url::Url, String> {
+    let endpoint = WorkClient::session_endpoint(origin).ok_or(if strict {
+        PIN_REQUIRED
+    } else {
+        INVALID_ORIGIN
+    })?;
     if strict
         && !(endpoint.scheme() == "https"
             && pin.is_some_and(|pin| {
@@ -61,7 +67,7 @@ fn validate_transport(endpoint: &url::Url, pin: Option<&str>, strict: bool) -> R
     {
         return Err(PIN_REQUIRED.into());
     }
-    Ok(())
+    Ok(endpoint)
 }
 
 #[must_use]
@@ -138,22 +144,14 @@ pub async fn connect_invitation(
 /// Create an HTTP(S)/WebSocket client whose TCP connections all go through rpi-node.
 ///
 /// # Errors
+/// Rejects remote HTTP and invalid origins before starting the extension.
 /// The extension may be unavailable, incompatible, or fail to start.
 pub async fn connect(origin: &str, pin: Option<&str>) -> Result<(WorkClient, Connection), String> {
-    let endpoint = url::Url::parse(origin).map_err(|_| "节点地址无效。")?;
-    validate_transport(&endpoint, pin, strict_security_mode())?;
+    let endpoint = validate_transport(origin, pin, strict_security_mode())?;
     let (host, port) = endpoint
         .host_str()
         .zip(endpoint.port_or_known_default())
-        .filter(|_| {
-            matches!(endpoint.scheme(), "http" | "https")
-                && endpoint.username().is_empty()
-                && endpoint.password().is_none()
-                && endpoint.path() == "/"
-                && endpoint.query().is_none()
-                && endpoint.fragment().is_none()
-        })
-        .ok_or("节点地址无效。")?;
+        .ok_or(INVALID_ORIGIN)?;
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let token = work_http_runtime::random_secret()?;
     let mut process = command("--node=connect")?
@@ -270,15 +268,19 @@ mod tests {
 
     #[test]
     fn strict_collaboration_requires_https_with_an_explicit_pin() {
-        let http = url::Url::parse("http://node.example").unwrap();
-        let https = url::Url::parse("https://node.example").unwrap();
+        let http = "http://node.example";
+        let https = "https://node.example";
         let pin = "a".repeat(64);
-        assert!(validate_transport(&http, None, false).is_ok());
-        assert!(validate_transport(&https, None, false).is_ok());
-        assert!(validate_transport(&http, Some(&pin), true).is_err());
-        assert!(validate_transport(&https, None, true).is_err());
-        assert!(validate_transport(&https, Some("invalid"), true).is_err());
-        assert!(validate_transport(&https, Some(&pin), true).is_ok());
+        assert!(validate_transport(http, None, false).is_err());
+        assert!(validate_transport(http, Some(&pin), false).is_err());
+        let local = "http://[::1]:13031/";
+        assert!(validate_transport(local, None, false).is_ok());
+        assert!(validate_transport(local, None, true).is_err());
+        assert!(validate_transport(https, None, false).is_ok());
+        assert!(validate_transport(http, Some(&pin), true).is_err());
+        assert!(validate_transport(https, None, true).is_err());
+        assert!(validate_transport(https, Some("invalid"), true).is_err());
+        assert!(validate_transport(https, Some(&pin), true).is_ok());
     }
 
     #[test]

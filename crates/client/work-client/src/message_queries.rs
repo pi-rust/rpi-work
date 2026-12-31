@@ -20,7 +20,7 @@ pub struct MessageSummaryQuery {
 impl Default for MessageSummaryQuery {
     fn default() -> Self {
         Self {
-            limit: 10,
+            limit: work_core::api::MESSAGE_SUMMARY_PAGE_SIZE,
             role: "user".into(),
             before_id: None,
             leaf_id: None,
@@ -46,7 +46,7 @@ pub struct MessageWindowQuery {
 impl Default for MessageWindowQuery {
     fn default() -> Self {
         Self {
-            limit: 48,
+            limit: crate::MESSAGE_PAGE_SIZE,
             anchor_id: None,
             before_id: None,
             after_id: None,
@@ -100,7 +100,9 @@ fn invalid(context: &str) -> ClientError {
 }
 
 fn validate_query(limit: u64, ids: &[Option<&str>]) -> Result<(), ClientError> {
-    if !(1..=100).contains(&limit) || ids.iter().flatten().any(|id| !valid_id(id)) {
+    if !(1..=work_core::api::MESSAGE_QUERY_LIMIT).contains(&limit)
+        || ids.iter().flatten().any(|id| !valid_id(id))
+    {
         return Err(invalid("limit or entry cursor"));
     }
     Ok(())

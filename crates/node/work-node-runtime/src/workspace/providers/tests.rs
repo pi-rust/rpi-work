@@ -1,4 +1,6 @@
 use super::*;
+#[path = "../../../../../../tests/fixtures/provider_vault.rs"]
+mod provider_vault;
 use crate::workspace::test_tempdir as tempdir;
 use work_node_api::api::ProviderApi;
 
@@ -91,6 +93,7 @@ fn settings_can_select_a_builtin_model_without_a_saved_definition() {
 }
 
 fn store(root: &Path) -> Store {
+    provider_vault::install();
     Store {
         model_scan: Mutex::default(),
         root: Some(root.join("agent")),
@@ -275,10 +278,20 @@ fn read_is_lazy_and_crud_is_native_single_file_cas() {
         },
     )
     .unwrap();
-    assert_eq!(
-        raw(&s, "auth.json")[&def().id]["key"],
-        "$!do-not-run $$VAR $${SECRET} $$(touch marker)"
-    );
+    let doc = raw(&s, "auth.json");
+    let reference = doc[&def().id]["key"].as_str().unwrap();
+    assert!(!doc.to_string().contains("do-not-run"));
+    assert_eq!(vault::resolve(reference).as_deref(), Some(key));
+    assert!(vault::active(
+        s.root().unwrap(),
+        &snapshot(&s).unwrap(),
+        reference
+    ));
+    assert!(!vault::active(
+        temp.path(),
+        &snapshot(&s).unwrap(),
+        reference
+    ));
     assert!(
         !serde_json::to_string(&keyed)
             .unwrap()
@@ -301,9 +314,10 @@ fn read_is_lazy_and_crud_is_native_single_file_cas() {
     )
     .unwrap();
     assert!(cleared.catalog.providers.is_empty());
+    assert!(vault::resolve(reference).is_none());
 }
 #[test]
-fn upsert_with_key_writes_literal_config_and_redacts_the_receipt() {
+fn upsert_with_key_writes_vault_reference_and_redacts_the_receipt() {
     let temp = tempdir();
     let s = store(temp.path());
     let root = s.root().unwrap();
@@ -342,9 +356,10 @@ fn upsert_with_key_writes_literal_config_and_redacts_the_receipt() {
     let saved = raw(&s, "models.json");
     assert_eq!(saved["customRoot"], models["customRoot"]);
     assert_eq!(saved["providers"]["other"], models["providers"]["other"]);
+    assert!(!saved.to_string().contains("atomic-fixture-key"));
     assert_eq!(
-        saved["providers"][&def().id]["apiKey"],
-        "$!atomic-fixture-key $$VAR $${TEST_ONLY}"
+        vault::resolve(saved["providers"][&def().id]["apiKey"].as_str().unwrap()).as_deref(),
+        Some("!atomic-fixture-key $VAR ${TEST_ONLY}")
     );
 }
 
@@ -874,4 +889,44 @@ fn invalid_native_efforts_stay_private_and_invalid_updates_leave_the_file_intact
         );
         assert_eq!(raw(&s, "models.json"), original);
     }
+}
+
+#[test]
+fn key_rotation_preserves_the_prior_reference_until_publication_and_rejects_rebinding() {
+    let temp = tempdir();
+    let s = store(temp.path());
+    let set = |key: &str| {
+        change(
+            &s,
+            ProviderAction::SetKey {
+                id: def().id,
+                key: key.into(),
+            },
+        )
+    };
+    set("old-fixture").unwrap();
+    let first = raw(&s, "auth.json");
+    let reference = first[&def().id]["key"].as_str().unwrap();
+    provider_vault::LOCKED.set(true);
+    assert!(set("next-fixture").is_err());
+    assert!(probe::provider_key(&snapshot(&s).unwrap(), &def().id).is_err());
+    assert_eq!(raw(&s, "auth.json"), first);
+    provider_vault::LOCKED.set(false);
+    let mut state = snapshot(&s).unwrap();
+    assert_eq!(
+        probe::provider_key(&state, &def().id).unwrap().as_deref(),
+        Some("old-fixture")
+    );
+    state.auth["malformed"] = first[&def().id].clone();
+    assert!(probe::provider_key(&state, "malformed").is_err());
+    assert!(vault::resolve(&format!("{reference} extra")).is_none());
+    set("next-fixture").unwrap();
+    assert!(vault::resolve(reference).is_none());
+    assert_eq!(
+        probe::provider_key(&snapshot(&s).unwrap(), &def().id)
+            .unwrap()
+            .as_deref(),
+        Some("next-fixture")
+    );
+    assert!(!raw(&s, "auth.json").to_string().contains("fixture"));
 }

@@ -99,7 +99,7 @@ impl LocalWorkspace {
             let state = host
                 .resource_state()
                 .await
-                .map_err(|_| conflict(SessionConflict::SkillState.message()))?;
+                .map_err(|_| conflict(SessionConflict::SkillState.code()))?;
             state.body["loadedSkills"]
                 .as_array()
                 .and_then(|skills| skills.iter().find(|skill| skill["name"] == name))
@@ -284,8 +284,8 @@ fn parse_skill_invocation(text: &str) -> Option<(&str, &str)> {
 }
 
 fn read_skill(path: &Path) -> Result<String, WorkspaceError> {
-    let bad_file = || conflict(SessionConflict::SkillFile.message());
-    let too_large = || conflict(SessionConflict::SkillSize.message());
+    let bad_file = || conflict(SessionConflict::SkillFile.code());
+    let too_large = || conflict(SessionConflict::SkillSize.code());
     let directory = path
         .parent()
         .filter(|_| path.is_absolute() && path.ends_with("SKILL.md"))
@@ -321,14 +321,14 @@ fn parse_skill<'a>(
     name: &str,
     source: &'a str,
 ) -> Result<(yaml_serde::Value, &'a str), WorkspaceError> {
-    let bad_format = || conflict(SessionConflict::SkillFormat.message());
+    let bad_format = || conflict(SessionConflict::SkillFormat.code());
     let (header, body) = source
         .strip_prefix("---\n")
         .and_then(|rest| rest.split_once("\n---\n"))
         .ok_or_else(bad_format)?;
     let metadata: yaml_serde::Value = yaml_serde::from_str(header).map_err(|_| bad_format())?;
     if metadata["name"].as_str() != Some(name) {
-        return Err(conflict(SessionConflict::SkillName.message()));
+        return Err(conflict(SessionConflict::SkillName.code()));
     }
     Ok((metadata, body.trim()))
 }
@@ -342,7 +342,7 @@ fn format_skill_prompt(
     let (_, body) = parse_skill(name, &source)?;
     let directory = path
         .parent()
-        .ok_or_else(|| conflict(SessionConflict::SkillFile.message()))?;
+        .ok_or_else(|| conflict(SessionConflict::SkillFile.code()))?;
     let location = path
         .display()
         .to_string()
@@ -562,7 +562,7 @@ mod skill_invocation_tests {
         let rejects = |name, reason: SessionConflict| {
             let error = format_skill_prompt(name, &path, "").unwrap_err();
             assert!(
-                matches!(error, WorkspaceError::Local(LocalError::Service {message, ..}) if message == reason.message())
+                matches!(error, WorkspaceError::Local(LocalError::Service {message, ..}) if message == reason.code())
             );
         };
         rejects("other", SessionConflict::SkillName);

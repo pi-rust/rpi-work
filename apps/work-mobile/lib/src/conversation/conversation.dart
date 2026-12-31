@@ -38,6 +38,7 @@ import 'live_questions.dart';
 import 'message_queue.dart';
 import 'minimal_activity.dart';
 import 'question_history.dart';
+import 'queue_receipt.dart';
 import 'read_aloud.dart';
 import 'runtime_panel.dart';
 import 'agent_model_picker.dart';
@@ -168,8 +169,7 @@ class SessionSubmission extends ChangeNotifier {
   bool _readingAttachments = false;
   final _localPrompts = <_PendingPrompt>[];
   _PendingPrompt? _activePrompt;
-  _PendingPrompt? _queuedPrompt;
-  Set<String>? _priorQueueIds;
+  PendingQueueReceipt? _queueReceipt;
   final _priorityQueue = <PriorityMessage>[];
   bool _savingFollowUp = false;
   bool _transferringPriority = false;
@@ -361,7 +361,7 @@ class SessionSubmission extends ChangeNotifier {
 
   bool sending = false;
   bool unknown = false;
-  bool get queueOutcomeUnknown => _queuedPrompt != null;
+  bool get queueOutcomeUnknown => _queueReceipt != null;
   int? cursor;
 }
 
@@ -376,7 +376,6 @@ class _PendingPrompt {
   final ChatMessage? anchor;
   final int cursor;
   bool accepted = false;
-  bool steer = false;
   int? draftRevision;
   List<DraftAttachment> draftFiles = const [];
   VoidCallback? consumeDraft;
@@ -2195,14 +2194,14 @@ class _ConversationScreenState extends State<ConversationScreen>
       submission.sending = true;
     });
     if (defaultTargetPlatform == TargetPlatform.android) _delivery.start();
-    Set<String>? queueIds;
-    _PendingPrompt? pending;
+    PendingQueueReceipt? pending;
     try {
-      if (_access?.commands.contains('get_queue') == true) {
+      // Legacy HTTP nodes still get the authorization preflight. Queue
+      // contents are never evidence that this device submitted an item.
+      if (_link.ownerEpoch == null &&
+          _access?.commands.contains('get_queue') == true) {
         try {
-          queueIds = (await widget.node.getQueue(_id))
-              .map((item) => item.entryId)
-              .toSet();
+          await widget.node.getQueue(_id);
         } on NodeException catch (error) {
           if (error.authorizationLost) rethrow;
         }
@@ -2210,9 +2209,6 @@ class _ConversationScreenState extends State<ConversationScreen>
       if (!mounted || !_canFinishEnqueue || (steer && !sameTurn())) {
         return false;
       }
-      pending = _PendingPrompt(ChatMessage.pendingPrompt(text), _transcript!)
-        ..steer = steer
-        ..consumeDraft = consumeDraft;
       if (!steer && submission._writer != null) {
         await submission._beforeDelivery();
         if (!mounted) return false;
@@ -2220,13 +2216,16 @@ class _ConversationScreenState extends State<ConversationScreen>
           return false;
         }
       }
-      final accepted = await widget.node.enqueueMessage(
+      final generation = _generation;
+      final accepted = await widget.node.enqueueWithReceipt(
         _id,
         text,
-        deliverAs: steer ? 'steer' : 'followUp',
+        steer: steer,
+        canExecute: () =>
+            _current(generation) && _canFinishEnqueue && (!steer || sameTurn()),
       );
       if (accepted) {
-        pending.confirm();
+        consumeDraft?.call();
         if (mounted) _queueUpdates.value++;
       } else if (mounted && !steer) {
         setState(
@@ -2238,15 +2237,13 @@ class _ConversationScreenState extends State<ConversationScreen>
       }
       return accepted;
     } on NodeException catch (error) {
-      if (!error.outcomeUnknown || pending == null) rethrow;
-      submission
-        .._queuedPrompt = pending
-        .._priorQueueIds = queueIds;
-      if (mounted) _reconcilePrompts(_transcript!);
+      if (!error.outcomeUnknown) rethrow;
+      pending = PendingQueueReceipt(error, consumeDraft: consumeDraft);
+      submission._queueReceipt = pending;
     } finally {
       _submissionFinished(submission);
     }
-    return pending.receipt.future;
+    return pending.result;
   }
 
   WorkConnectionIssue? get _connectionIssue => WorkConnectionIssue.of(_link);
@@ -2711,7 +2708,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     submission._submittingDraft = false;
     if ((submission.unknown &&
             submission._activePrompt?.consumeDraft != null) ||
-        submission._queuedPrompt?.consumeDraft != null) {
+        submission._queueReceipt?.consumeDraft != null) {
       submission._checkDelivery = true;
     }
     submission.refresh();
@@ -2748,12 +2745,6 @@ class _ConversationScreenState extends State<ConversationScreen>
   void _reconcilePrompts(Transcript transcript) {
     final submission = _submission;
     final claimed = <ChatMessage>{};
-    final queued = submission._queuedPrompt;
-    if (queued != null &&
-        transcript.cursor > queued.cursor &&
-        queued.takeEcho(transcript, claimed)) {
-      _finishQueueReceipt(queued, confirmed: true);
-    }
     final prompts = submission._localPrompts;
     // Prefer the latest submission when several prompts have the same text.
     for (var index = prompts.length - 1; index >= 0; index--) {
@@ -2826,70 +2817,45 @@ class _ConversationScreenState extends State<ConversationScreen>
         _settled();
       });
     }
-    final queued = _submission._queuedPrompt;
-    if (queued == null || _readingQueueReceipt) return;
-    if (_access?.commands.contains('get_queue') == true) {
+    final queued = _submission._queueReceipt;
+    if (queued != null && !_readingQueueReceipt) {
       unawaited(_readQueueReceipt(queued, _generation));
-    } else if (idle) {
-      setState(() => _finishQueueReceipt(queued, confirmed: false));
     }
   }
 
-  Future<void> _readQueueReceipt(_PendingPrompt queued, int generation) async {
+  Future<void> _readQueueReceipt(
+    PendingQueueReceipt queued,
+    int generation,
+  ) async {
     _readingQueueReceipt = true;
+    bool current() =>
+        _current(generation) &&
+        _caughtUp &&
+        identical(_submission._queueReceipt, queued);
     try {
-      final items = await widget.node.getQueue(_id);
-      if (!_current(generation) ||
-          !identical(_submission._queuedPrompt, queued)) {
+      bool? accepted;
+      try {
+        accepted = await queued.read(widget.node, _id);
+      } on NodeException catch (error) {
+        if (!current()) return;
+        if (error.authorizationLost ||
+            error is TransportFailure ||
+            error is NodeCertificateException) {
+          _liveFailed(generation, error);
+          return;
+        }
+        // Missing, expired or malformed receipts leave the draft unconfirmed.
+      }
+      if (!current() || !queued.resolve(accepted, idle: _idleForReadback)) {
         return;
       }
-      final prior = _submission._priorQueueIds;
-      final confirmed =
-          prior != null &&
-          items.any(
-            (item) =>
-                !prior.contains(item.entryId) &&
-                item.queue == (queued.steer ? 'steer' : 'followUp') &&
-                item.editableText?.trim() == queued.message.text.trim(),
-          );
-      // A running node can consume an item between the snapshot and this read.
-      // Wait for its turn to settle so a user-message echo can still confirm it.
-      if (confirmed || (_caughtUp && _idleForReadback)) {
-        setState(() => _finishQueueReceipt(queued, confirmed: confirmed));
-      }
-    } on NodeException catch (error) {
-      if (!_current(generation)) return;
-      if (error.authorizationLost ||
-          error is TransportFailure ||
-          error is NodeCertificateException) {
-        _liveFailed(generation, error);
-      } else {
-        setState(() => _finishQueueReceipt(queued, confirmed: false));
-      }
+      setState(() => _submission._queueReceipt = null);
+      _queueUpdates.value++;
+      _schedulePendingWork();
     } finally {
       _readingQueueReceipt = false;
       if (mounted && generation != _generation) _checkReadback();
     }
-  }
-
-  void _finishQueueReceipt(_PendingPrompt queued, {required bool confirmed}) {
-    _submission
-      .._queuedPrompt = null
-      .._priorQueueIds = null;
-    if (confirmed) {
-      queued.confirm();
-    } else {
-      final hasDraft = queued.consumeDraft != null;
-      queued.finishWithoutConfirmation();
-      if (hasDraft) {
-        _actionError = (
-          '未找到这条排队消息，草稿已保留。',
-          'The queued message was not found. Your draft was kept.',
-        );
-      }
-    }
-    _queueUpdates.value++;
-    _schedulePendingWork();
   }
 
   bool get _canAbort => !_submission._changingGoal && _actions.abort;

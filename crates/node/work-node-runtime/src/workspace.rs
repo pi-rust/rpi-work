@@ -26,7 +26,7 @@ use work_node_api::api::{
     History, HostResponse, ModelDescriptor, Project, ProjectFolder, ProjectFolders,
     QueueCancellation, QueueMutation, QueueSnapshot, RuntimeState, SessionActivity, SessionBranch,
     SessionMutation, SessionPreferences, SessionSummary, Snapshot, ToolCatalog, WireEvent,
-    payload_with_type,
+    payload_with_type, realtime::SessionConflict,
 };
 use work_node_api::{AgentDescriptor, CapabilitySet, TransportIdentity};
 mod access;
@@ -53,6 +53,7 @@ mod project_file_save;
 mod project_git;
 mod project_search;
 pub(crate) mod providers;
+pub use providers::native_credential_reader;
 mod resources;
 mod rpidive;
 mod rpidive_mcp;
@@ -88,7 +89,7 @@ pub enum LocalError {
     DuplicateProject(String),
     #[error("native service initialization failed: {0}")]
     Initialization(String),
-    #[error("native service returned {kind:?}: {message}")]
+    #[error("{}", service_detail(*.kind, .message))]
     Service { kind: ReplyKind, message: String },
     #[error("native operation is unsupported: {0}")]
     Unsupported(String),
@@ -104,11 +105,31 @@ pub enum LocalError {
     Poisoned,
 }
 
+// Preserve a typed session code through string-only load error storage.
+fn service_detail(kind: ReplyKind, message: &str) -> String {
+    if kind == ReplyKind::Conflict && SessionConflict::from_code(message).is_some() {
+        return message.to_owned();
+    }
+    format!("native service returned {kind:?}: {message}")
+}
+
 /// Recognize the pinned native host's bounded ready handshake failure.
 /// Keep this text stable across the local facade and the HTTP adapter.
 pub const HOST_STARTUP_TIMEOUT: &str = "native rpi host startup timed out";
 
 impl LocalError {
+    /// Normalize native session conflicts before passing them to a session client.
+    #[must_use]
+    pub fn session_conflict(&self) -> Option<SessionConflict> {
+        match self {
+            Self::Service {
+                kind: ReplyKind::Conflict,
+                message,
+            } => Some(SessionConflict::from_message(message)),
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub fn is_host_startup_timeout(&self) -> bool {
         matches!(self, Self::Service { kind: ReplyKind::HostUnavailable, message }
@@ -1722,7 +1743,7 @@ impl LocalWorkspace {
         {
             return Err(LocalError::Service {
                 kind: ReplyKind::Conflict,
-                message: "Session host changed while reading the transcript".into(),
+                message: SessionConflict::Changed.code().into(),
             }
             .into());
         }

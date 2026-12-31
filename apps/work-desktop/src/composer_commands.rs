@@ -4,7 +4,7 @@ use gpui::{AnyElement, Context, IntoElement, ScrollHandle, Task, Window, div, pr
 use serde_json::{Value, json};
 use work_core::api::{SessionSlashCommands, SlashCommandKind, is_slash_name};
 
-use super::{DraftKey, Shell, desktop_plugins::SlashCommand};
+use super::{DraftKey, Shell, desktop_plugins::SlashCommand, settings::Locale};
 
 #[path = "composer_commands/plugin_commands.rs"]
 mod plugin_commands;
@@ -29,18 +29,40 @@ enum Command {
 type CommandOption = (Command, String, String, &'static str);
 
 impl Command {
-    const OPTIONS: [(Self, &str, &str, &str); 5] = [
-        (Self::New, "/new", "新对话", "compose"),
-        (Self::Status, "/status", "查看会话上下文", "message-circle"),
-        (Self::Review, "/review", "审查当前改动", "file-diff"),
-        (Self::Skills, "/skills", "查看或调用技能", "blocks"),
-        (
-            Self::Compact,
-            "/compact",
-            "压缩会话上下文",
-            "message-circle",
-        ),
-    ];
+    fn options(locale: Locale) -> [(Self, &'static str, &'static str, &'static str); 5] {
+        [
+            (
+                Self::New,
+                "/new",
+                locale.text("新对话", "New conversation"),
+                "compose",
+            ),
+            (
+                Self::Status,
+                "/status",
+                locale.text("查看会话上下文", "View conversation context"),
+                "message-circle",
+            ),
+            (
+                Self::Review,
+                "/review",
+                locale.text("审查当前改动", "Review current changes"),
+                "file-diff",
+            ),
+            (
+                Self::Skills,
+                "/skills",
+                locale.text("查看或调用技能", "Browse or invoke skills"),
+                "blocks",
+            ),
+            (
+                Self::Compact,
+                "/compact",
+                locale.text("压缩会话上下文", "Compact conversation context"),
+                "message-circle",
+            ),
+        ]
+    }
 }
 
 #[derive(Default)]
@@ -524,7 +546,8 @@ impl Shell {
         let skill_filter = skill_query(name);
         let name = skill_filter.unwrap_or(name).to_ascii_lowercase();
         let mut options = Vec::new();
-        for (command, token, label, icon) in Command::OPTIONS {
+        let builtins = Command::options(self.preferences.locale);
+        for &(ref command, token, label, icon) in &builtins {
             let enabled = match command {
                 Command::New => self.project.is_some(),
                 Command::Status => self.session.is_some(),
@@ -534,7 +557,7 @@ impl Shell {
                 _ => unreachable!(),
             };
             if skill_filter.is_none() && enabled && token[1..].starts_with(&name) {
-                options.push((command, token.into(), label.into(), icon));
+                options.push((command.clone(), token.into(), label.into(), icon));
             }
         }
         let natives = self
@@ -596,8 +619,8 @@ impl Shell {
                             catalog
                                 .skill_descriptions
                                 .get(skill)
-                                .map(|label| label.trim())
-                                .filter(|label| !label.is_empty())
+                                .map(String::as_str)
+                                .filter(|label| !label.trim().is_empty())
                                 .unwrap_or_else(|| self.tr("节点目录", "Node catalog"))
                                 .to_owned(),
                             "blocks",
@@ -626,7 +649,7 @@ impl Shell {
                 options.push((Command::Plugin(Box::new(command)), token, label, icon));
             }
             for (token, label) in self.plugin_completions(&format!("/{name}")) {
-                if !Command::OPTIONS
+                if !builtins
                     .iter()
                     .any(|(_, command, _, _)| command.eq_ignore_ascii_case(&token))
                     && !options
@@ -1008,6 +1031,20 @@ mod tests {
     };
 
     #[test]
+    fn builtin_language_changes_only_the_descriptions() {
+        use super::{Command, Locale};
+        let chinese = Command::options(Locale::ZhCn);
+        let english = Command::options(Locale::EnUs);
+        for ((command, token, zh, icon), (other, key, en, glyph)) in
+            chinese.into_iter().zip(english)
+        {
+            assert!(command == other);
+            assert_eq!((token, icon), (key, glyph));
+            assert!(!zh.is_ascii() && en.is_ascii() && !en.is_empty(), "{token}");
+        }
+    }
+
+    #[test]
     fn btw_only_matches_the_standalone_slash_command() {
         assert_eq!(btw_args(" /btw 问题\n下一行 "), Some("问题\n下一行"));
         assert_eq!(btw_args("/btw"), Some(""));
@@ -1062,6 +1099,19 @@ mod tests {
             shell.update(cx, |shell, cx| {
                 use crate::shell::settings::Locale;
                 let locale = shell.preferences.locale;
+                shell.replace_command(0..0, "/new");
+                shell.composer.commands.dismissed = false;
+                for (language, label) in
+                    [(Locale::ZhCn, "新对话"), (Locale::EnUs, "New conversation")]
+                {
+                    shell.preferences.locale = language;
+                    let (_, options) = shell.command_options().unwrap();
+                    let entry = options.iter().find(|item| item.0 == Command::New).unwrap();
+                    assert_eq!(entry.1, "/new");
+                    assert_eq!(entry.2, label);
+                }
+                let key = shell.draft_key();
+                shell.drafts.edit(key).input.clear_after_send();
                 let token = "/skill:grill-me";
                 shell.replace_command(0..0, token);
                 shell.composer.commands.dismissed = false;
@@ -1079,7 +1129,6 @@ mod tests {
                     shell.preferences.locale = language;
                     assert_eq!(shell.command_options().unwrap().1[0].2, fallback);
                 }
-                shell.preferences.locale = locale;
                 shell
                     .composer
                     .slash_catalog
@@ -1088,10 +1137,14 @@ mod tests {
                     .unwrap()
                     .commands[0]
                     .description = "逐项追问方案细节".into();
+                for language in [Locale::ZhCn, Locale::EnUs] {
+                    shell.preferences.locale = language;
+                    let (_, options) = shell.command_options().unwrap();
+                    assert_eq!(options.len(), 1);
+                    assert_eq!(options[0].1, token);
+                    assert_eq!(options[0].2, "逐项追问方案细节");
+                }
                 let (_, options) = shell.command_options().unwrap();
-                assert_eq!(options.len(), 1);
-                assert_eq!(options[0].1, token);
-                assert_eq!(options[0].2, "逐项追问方案细节");
                 shell.run_composer_command(options[0].0.clone(), window, cx);
                 let key = shell.draft_key();
                 assert_eq!(
@@ -1100,6 +1153,7 @@ mod tests {
                 );
                 shell.drafts.edit(key).input.clear_after_send();
 
+                shell.preferences.locale = locale;
                 let mut wire =
                     json!({"commands":[], "incomplete":false, "skillSuggestions":["review"]});
                 shell.replace_command(0..0, "/skills re");
@@ -1108,12 +1162,12 @@ mod tests {
                     Some(serde_json::from_value::<SessionSlashCommands>(wire.clone()).unwrap());
                 let (_, options) = shell.command_options().unwrap();
                 assert_eq!(options[0].2, shell.tr("节点目录", "Node catalog"));
-                wire["skillDescriptions"] = json!({"review":"审查代码变更"});
+                wire["skillDescriptions"] = json!({"review":" 审查代码变更 "});
                 shell.composer.slash_catalog.result = Some(serde_json::from_value(wire).unwrap());
                 let (_, options) = shell.command_options().unwrap();
                 assert_eq!(options.len(), 1);
                 assert_eq!(options[0].1, "/skill:review");
-                assert_eq!(options[0].2, "审查代码变更");
+                assert_eq!(options[0].2, " 审查代码变更 ");
                 shell.run_composer_command(Command::SuggestedSkill("review".into()), window, cx);
                 assert_eq!(
                     shell.drafts.get(&shell.draft_key()).unwrap().input.text,

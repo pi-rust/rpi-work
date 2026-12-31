@@ -669,7 +669,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.session_tabs.clear_readers();
-        let Some(previous) = self.node.replace(node.clone()) else {
+        let previous = self.node.replace(node.clone());
+        self.reset_session_capabilities(cx);
+        let Some(previous) = previous else {
             return;
         };
         if let Some(catalog) = &login {
@@ -691,6 +693,7 @@ impl Shell {
                     view.update(cx, |peer, cx| {
                         peer.session_tabs.clear_readers();
                         peer.node = Some(node.clone());
+                        peer.reset_session_capabilities(cx);
                         if let Some(catalog) = &login {
                             peer.reconcile_login(catalog, cx);
                         }

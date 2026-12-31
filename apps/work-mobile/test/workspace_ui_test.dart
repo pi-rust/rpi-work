@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:crypto/crypto.dart';
+import 'package:cryptography/cryptography.dart' show AesGcm;
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:work_mobile/src/conversation/draft_attachment.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -668,7 +669,7 @@ void main() {
     const origin = 'https://workstation.example:13031';
     const nodeId = 'workstation-fixture';
     final key = sha256.convert(utf8.encode('$origin\n$nodeId'));
-    final sessionKey = sha256.convert(utf8.encode('a'));
+    final sessionKey = sha256.convert(utf8.encode(jsonEncode(['alpha', 'a'])));
     final cache = '${folder.path}/node-history-v1';
     Directory('$cache/$key').createSync(recursive: true);
     File('$cache/connections.json').writeAsStringSync(
@@ -678,8 +679,34 @@ void main() {
         ],
       }),
     );
-    File('$cache/$key/catalog.json').writeAsStringSync(
-      jsonEncode({
+    await tester.runAsync(() async {
+      // Seed a valid offline grant with an expired cookie and fixed sync times.
+      final cipher = AesGcm.with256bits();
+      final secret = await cipher.newSecretKey();
+      final encoded = base64Encode(await secret.extractBytes());
+      final token = 'cd' * 32;
+      FlutterSecureStorage.setMockInitialValues({
+        'work-node-$key': jsonEncode({
+          'token': token,
+          'expiresAt': 1,
+          'cacheKey': encoded,
+        }),
+      });
+      final grant = sha256.convert(
+        utf8.encode(jsonEncode(['$key', null, false, token, encoded])),
+      );
+      final path = '$key/cache-v2-$grant';
+      await Directory('$cache/$path').create(recursive: true);
+      Future<void> seed(String name, Json data) async {
+        final box = await cipher.encrypt(
+          utf8.encode(jsonEncode(data)),
+          secretKey: secret,
+          aad: utf8.encode('$path/$name'),
+        );
+        await File('$cache/$path/$name').writeAsBytes(box.concatenation());
+      }
+
+      await seed('catalog.json', {
         'syncedAt': DateTime(2026, 2, 12, 11, 35).millisecondsSinceEpoch,
         'projects': [
           {'id': 'alpha', 'name': 'Alpha', 'path': '/work/alpha'},
@@ -694,10 +721,8 @@ void main() {
             'lastSeq': 1,
           },
         ],
-      }),
-    );
-    File('$cache/$key/$sessionKey.snapshot.json').writeAsStringSync(
-      jsonEncode({
+      });
+      await seed('$sessionKey.snapshot.json', {
         'syncedAt': DateTime(2026, 2, 12, 10, 12).millisecondsSinceEpoch,
         'sessionId': 'a',
         'status': 'idle',
@@ -706,9 +731,7 @@ void main() {
           {'role': 'assistant', 'content': 'Cached reply'},
         ],
         'events': [],
-      }),
-    );
-    await tester.runAsync(() async {
+      });
       await tester.pumpWidget(
         WorkMobileApp(
           home: WorkHome(

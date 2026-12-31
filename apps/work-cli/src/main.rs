@@ -13,6 +13,13 @@ pub(crate) const DEADLINE: Duration = Duration::from_secs(15);
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    if let Some(ok) = work_host::native_credential_reader() {
+        return if ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     // Parsing and command validation always precede stdin, client construction,
     // network traffic, or explicit compatibility-mode process creation.
     let arguments: Result<Vec<String>, _> = env::args_os()
@@ -66,7 +73,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                 .map_err(|_| "native compatibility operation failed (details omitted)".into())
         }
         Action::Command { name, args } => {
-            let client = WorkClient::new(&cli.endpoint)
+            let client = WorkClient::new_native_session(&cli.endpoint)
                 .map_err(|_| "could not construct HTTP client".to_string())?;
             let password = if cli.password_stdin {
                 Some(password::stdin_password().await?)

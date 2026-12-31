@@ -36,13 +36,13 @@ pub(super) fn parameters(query: &HashMap<String, String>, window: bool) -> Resul
         Some(_) => return Err(invalid()),
         None => {
             if window {
-                48
+                work_node_api::api::MESSAGE_PAGE_SIZE
             } else {
-                10
+                work_node_api::api::MESSAGE_SUMMARY_PAGE_SIZE
             }
         }
     };
-    if !(1..=100).contains(&limit) {
+    if !(1..=work_node_api::api::MESSAGE_QUERY_LIMIT).contains(&limit) {
         return Err(invalid());
     }
     let mut payload = json!({"limit":limit});

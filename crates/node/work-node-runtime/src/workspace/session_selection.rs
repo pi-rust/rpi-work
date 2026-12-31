@@ -4,7 +4,7 @@ use super::{LocalError, LocalWorkspace, WorkspaceError, decode, local, service};
 use rpi_extcore::{
     host::HostSession,
     protocol::ApiCommand,
-    reply::{ReplyKind, ServiceReply},
+    reply::{IntoReply, ReplyKind, ServiceReply},
     service::Service,
 };
 use serde::{Deserialize, Serialize};
@@ -33,7 +33,7 @@ pub(super) struct Selections(Mutex<HashMap<String, Arc<tokio::sync::Mutex<LiveSe
 pub(super) struct LiveSelection {
     host: Weak<HostSession>,
     released: bool,
-    restore_error: Option<&'static str>,
+    restore_error: Option<SessionConflict>,
 }
 
 type SelectionGuard = OwnedMutexGuard<LiveSelection>;
@@ -272,12 +272,24 @@ impl LocalWorkspace {
             {
                 let _: Value = decode(service::close_idle_session(&service, id.clone()).await)?;
             }
-            let summary = decode(match project {
+            let reply = match project {
                 Some(project) => {
                     service::open_saved_session(&service, id.clone(), Some(&project)).await
                 }
                 None => service::open_session(&service, id.clone()).await,
-            })?;
+            }
+            .into_reply();
+            if reply.kind == ReplyKind::Conflict {
+                // The native writer lock has a code. Older native resource failures
+                // only have a diagnostic. Normalize both at session admission.
+                let reason = if native_writer_locked(&reply) {
+                    SessionConflict::Busy
+                } else {
+                    SessionConflict::from_message(reply.value["error"].as_str().unwrap_or_default())
+                };
+                return Err(super::resources::conflict(reason.code()));
+            }
+            let summary = decode(reply)?;
             selection.released = false;
             let host = service
                 .live_session(&id)
@@ -406,7 +418,7 @@ impl LocalWorkspace {
                 }
             } else {
                 let message = "The host did not confirm the requested provider and model";
-                selection.restore_error = Some(message);
+                selection.restore_error = Some(SessionConflict::SavedModel);
                 Err(LocalError::InvalidInput(message.into()).into())
             }
         } else {
@@ -451,7 +463,7 @@ impl LiveSelection {
         }
         self.restore_error = match read(path) {
             Ok(saved) => saved.restore(host).await,
-            Err(_) => Some(SessionConflict::SavedSelection.message()),
+            Err(_) => Some(SessionConflict::SavedSelection),
         };
         self.host = Arc::downgrade(host);
     }
@@ -460,11 +472,11 @@ impl LiveSelection {
         if matches!(
             command,
             "prompt" | "queue_message" | "queue_prompt_if_current" | "resume_pending"
-        ) && let Some(message) = self.restore_error
+        ) && let Some(reason) = self.restore_error
         {
             return Err(LocalError::Service {
                 kind: ReplyKind::Conflict,
-                message: message.into(),
+                message: reason.code().into(),
             }
             .into());
         }
@@ -473,7 +485,7 @@ impl LiveSelection {
 }
 
 impl SavedSelection {
-    async fn restore(self, host: &HostSession) -> Option<&'static str> {
+    async fn restore(self, host: &HostSession) -> Option<SessionConflict> {
         let model_unavailable = if let Some(model) = self.model {
             if host.supports_command("set_model") {
                 match host
@@ -510,7 +522,7 @@ impl SavedSelection {
                 )
                 .await;
         }
-        model_unavailable.then_some(SessionConflict::SavedModel.message())
+        model_unavailable.then_some(SessionConflict::SavedModel)
     }
 }
 
@@ -612,6 +624,21 @@ fn save(path: &Path, selection: Selection<'_>) -> Result<(), LocalError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_failure_preserves_the_conflict_code_for_local_clients() {
+        let reason = SessionConflict::SavedModel;
+        let selection = LiveSelection {
+            restore_error: Some(reason),
+            ..LiveSelection::default()
+        };
+        let WorkspaceError::Local(error) = selection.check_run("prompt").unwrap_err() else {
+            panic!()
+        };
+        assert_eq!(error.session_conflict(), Some(reason));
+        assert_eq!(error.to_string(), reason.code());
+        assert!(selection.check_run("set_model").is_ok());
+    }
 
     #[test]
     fn choosing_a_model_repairs_corrupt_selection_without_masking_io_errors() {

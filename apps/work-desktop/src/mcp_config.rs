@@ -14,6 +14,7 @@ pub(super) enum ConfigError {
     Name,
     Url,
     Headers,
+    CredentialUnsupported,
     Duplicate,
     Changed,
     Write,
@@ -126,6 +127,22 @@ pub(super) fn save(
     save_settings(path, name, input, original, headers, policy)
 }
 
+// The pinned MCP adapter treats every header as a literal. It has no
+// vault callback, so only public client metadata may be added to mcp.json.
+fn public_headers(headers: &Map<String, Value>) -> bool {
+    headers.iter().all(|(name, value)| {
+        matches!(
+            name.to_ascii_lowercase().as_str(),
+            "accept-language" | "user-agent" | "x-client-name" | "x-client-version"
+        ) && value.as_str().is_some_and(|value| {
+            !value
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("bearer ")
+        })
+    })
+}
+
 pub(super) fn save_settings(
     path: &Path,
     name: &str,
@@ -143,8 +160,8 @@ pub(super) fn save_settings(
         return Err(ConfigError::Name);
     }
     let url = parse_endpoint(input).ok_or(ConfigError::Url)?;
-    if let Some(headers) = headers {
-        let headers = headers
+    if let Some(fields) = headers {
+        let headers = fields
             .iter()
             .map(|(key, value)| {
                 let value = value.as_str().ok_or(ConfigError::Headers)?;
@@ -158,6 +175,9 @@ pub(super) fn save_settings(
         })
         .validate()
         .map_err(|_| ConfigError::Headers)?;
+        if !public_headers(fields) {
+            return Err(ConfigError::CredentialUnsupported);
+        }
     }
     let directory = path.parent().ok_or(ConfigError::Directory)?;
     fs::create_dir_all(directory).map_err(|_| ConfigError::Write)?;
@@ -181,6 +201,17 @@ pub(super) fn save_settings(
         } else {
             ConfigError::Duplicate
         });
+    }
+    // Never silently forward pre-existing credentials to a different endpoint.
+    if headers.is_none()
+        && original.is_some_and(|server| {
+            http_url(server).and_then(parse_endpoint).as_ref() != Some(&url)
+                && server
+                    .get("headers")
+                    .is_some_and(|fields| !fields.as_object().is_some_and(public_headers))
+        })
+    {
+        return Err(ConfigError::CredentialUnsupported);
     }
     let mut server = original.cloned().unwrap_or_else(|| json!({}));
     server["url"] = json!(url.as_str());
@@ -232,7 +263,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mcp.json");
         let url = "https://docs.example/mcp";
-        let initial = json!({"mcpServers":{"docs":{"url":url,"headers":{"X-Test":"value"},"exposure":"hidden","toolPolicy":{"deny":["write"]}}}});
+        let initial = json!({"mcpServers":{"docs":{"url":url,"headers":{"X-Client-Name":"value"},"exposure":"hidden","toolPolicy":{"deny":["write"]}}}});
         session_storage::write(&path, &initial).unwrap();
         let original = &initial["mcpServers"]["docs"];
         assert_eq!(
@@ -285,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn editing_an_endpoint_preserves_credentials_and_rejects_stale_writes() {
+    fn editing_an_endpoint_requires_clearing_legacy_credentials_and_rejects_stale_writes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mcp.json");
         let initial = json!({"mcpServers":{
@@ -294,11 +325,20 @@ mod tests {
         }, "other":true});
         session_storage::write(&path, &initial).unwrap();
         let original = &initial["mcpServers"]["http"];
-        let updated = save(&path, "http", "https://next.example/", Some(original), None).unwrap();
         assert_eq!(
-            updated["mcpServers"]["http"]["headers"],
-            original["headers"]
+            save(&path, "http", "https://next.example/", Some(original), None),
+            Err(ConfigError::CredentialUnsupported)
         );
+        assert_eq!(load(&path).unwrap(), initial);
+        let updated = save(
+            &path,
+            "http",
+            "https://next.example/",
+            Some(original),
+            Some(&Map::new()),
+        )
+        .unwrap();
+        assert!(updated["mcpServers"]["http"].get("headers").is_none());
         assert_eq!(
             updated["mcpServers"]["local"],
             initial["mcpServers"]["local"]

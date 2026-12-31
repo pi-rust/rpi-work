@@ -1,5 +1,5 @@
 use std::{collections::BTreeSet, env::VarError};
-use url::Url;
+use work_client::WorkClient;
 
 use crate::plugins;
 
@@ -15,7 +15,8 @@ Default: http://127.0.0.1:13031/ (HTTP or HTTPS origin only).
 Authentication: RPI_WORK_PASSWORD or --password-stdin (one UTF-8 line, <=4096
 bytes including newline, then EOF; stdin overrides env). Passwords are never
 accepted as argv values. Authentication/cookies exist only for this invocation;
-auth does NOT save login for later commands. Prefer HTTPS for remote passwords.
+auth does NOT save login for later commands.
+Remote nodes require HTTPS. HTTP is limited to loopback.
 
 Local plugin commands:
   rpi-work install ID|FILE.tar [--source github|cdn|URL] [--grant-panel CAPABILITY]
@@ -110,32 +111,11 @@ impl Cli {
     }
 }
 
-// Validate the raw origin as well: Url normalizes /a/.. and empty userinfo.
 // Never include the supplied URL (which might contain credentials) in errors.
 pub(crate) fn endpoint(value: &str) -> Result<String, String> {
-    let invalid = || {
-        "invalid node URL: expected http(s)://HOST[:PORT]/ without userinfo, path, query, or fragment".to_string()
-    };
-    if value.trim() != value || value.contains(['\\', '\r', '\n', '\t']) {
-        return Err(invalid());
-    }
-    let url = Url::parse(value).map_err(|_| invalid())?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.path() != "/"
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(invalid());
-    }
-    let (_, rest) = value.split_once("://").ok_or_else(invalid)?;
-    let boundary = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    if rest[..boundary].contains('@') || !matches!(&rest[boundary..], "" | "/") {
-        return Err(invalid());
-    }
-    Ok(url.to_string())
+    WorkClient::session_endpoint(value)
+        .map(|url| url.to_string())
+        .ok_or_else(|| "invalid node URL: expected an HTTPS or loopback HTTP origin without userinfo, path, query, or fragment".to_owned())
 }
 
 #[cfg(test)]
@@ -462,6 +442,9 @@ mod tests {
             "http://@host",
             "http://host/path",
             "http://host/a/..",
+            "https://host/a/..",
+            "https://@host",
+            "http://localhost/path",
             "http://host?",
             "http://host#",
             "ftp://host/",
@@ -476,6 +459,15 @@ mod tests {
             assert!(endpoint(url).is_ok());
         }
     }
+    #[test]
+    fn session_transport_rejects_remote_http_from_flags_and_environment() {
+        let remote = "http://192.0.2.1:13031";
+        for flag in ["--url", "--node"] {
+            assert!(parsed(&[flag, remote, "auth"], None).is_err());
+        }
+        assert!(parse(vec!["sessions".into()], None, Some(remote)).is_err());
+    }
+
     #[test]
     fn explicit_transport_and_alias() {
         assert!(parsed(&["health"], Some("invalid")).is_err());

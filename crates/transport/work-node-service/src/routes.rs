@@ -214,10 +214,11 @@ impl ApiError {
             404 => Code::NotFound,
             501 => Code::Unsupported,
             409 => {
-                let reason = work_node_api::api::realtime::SessionConflict::from_message(&self.1);
+                use work_node_api::api::realtime::SessionConflict;
+                let reason = SessionConflict::from_code(&self.1).unwrap_or(SessionConflict::Other);
                 return work_node_api::api::realtime::RealtimeError {
                     code: Code::Conflict,
-                    message: reason.message().into(),
+                    message: reason.code().into(),
                 };
             }
             413 | 429 => Code::LimitExceeded,

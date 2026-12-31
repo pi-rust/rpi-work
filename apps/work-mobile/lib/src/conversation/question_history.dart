@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
+import '../node/history_limits.g.dart';
 import '../node/work_node.dart';
 import '../work_controls.dart' show WorkDisclosureChevron;
 import '../work_language.dart';
@@ -15,9 +16,6 @@ import 'minimal_activity.dart';
 import 'transcript.dart';
 import 'skill_prompt.dart';
 import 'tool_icons.dart';
-
-const _questionPageSize = 10;
-const _contextPageSize = 48;
 
 /// Signals that [showQuestionHistory]'s fork callback was cancelled.
 class QuestionHistoryForkCancelled implements Exception {
@@ -313,7 +311,7 @@ class _QuestionHistoryState extends State<_QuestionHistory>
     if (_busy || _forking) return;
     if (_loadedQuestions != null) {
       if (_loadedStart == 0) return;
-      final start = max(0, _loadedStart - _contextPageSize);
+      final start = max(0, _loadedStart - messagePageSize);
       _loadLocalWindow(start, _loadedEnd, anchor: _loadedAnchor());
     } else if (_window?.nextBeforeId case final before?) {
       _loadWindow(before: before);
@@ -324,7 +322,7 @@ class _QuestionHistoryState extends State<_QuestionHistory>
     if (_busy || _forking) return;
     if (_loadedQuestions != null) {
       if (_loadedEnd >= widget.messages.length) return;
-      final end = min(_loadedEnd + _contextPageSize, widget.messages.length);
+      final end = min(_loadedEnd + messagePageSize, widget.messages.length);
       _loadLocalWindow(_loadedStart, end, anchor: _loadedAnchor());
     } else if (_window?.nextAfterId case final after?) {
       _loadWindow(after: after);
@@ -360,13 +358,13 @@ class _QuestionHistoryState extends State<_QuestionHistory>
     final start = max(
       0,
       min(
-        index - _contextPageSize ~/ 2,
-        widget.messages.length - _contextPageSize,
+        index - messagePageSize ~/ 2,
+        widget.messages.length - messagePageSize,
       ),
     );
     _loadLocalWindow(
       start,
-      min(start + _contextPageSize, widget.messages.length),
+      min(start + messagePageSize, widget.messages.length),
       anchor: index,
     );
   }
@@ -555,10 +553,10 @@ class _QuestionHistoryState extends State<_QuestionHistory>
     final native = _questions?.questions
         .where((q) => !_goalIds.contains(q.entryId))
         .toList();
-    final start = _loadedPage * _questionPageSize;
+    final start = _loadedPage * messageSummaryPageSize;
     final count = loaded == null
         ? native?.length ?? 0
-        : (loaded.length - start).clamp(0, _questionPageSize);
+        : (loaded.length - start).clamp(0, messageSummaryPageSize);
     if (count == 0) {
       return Center(
         child: Text(
@@ -633,7 +631,7 @@ class _QuestionHistoryState extends State<_QuestionHistory>
       earlierLabel: context.tr('更早的提问', 'Earlier questions'),
       laterLabel: context.tr('更新的提问', 'Newer questions'),
       earlier: loaded != null
-          ? ((_loadedPage + 1) * _questionPageSize < loaded.length
+          ? ((_loadedPage + 1) * messageSummaryPageSize < loaded.length
                 ? () => setState(() => _loadedPage++)
                 : null)
           : (before == null ? null : () => _loadQuestions(before, step: 1)),

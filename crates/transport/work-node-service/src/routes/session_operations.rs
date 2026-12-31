@@ -67,15 +67,18 @@ mod tests {
             SessionConflict::SkillState,
             SessionConflict::Busy,
         ] {
-            let error = ApiError(StatusCode::CONFLICT, reason.message().into()).into_realtime();
+            let error = ApiError(StatusCode::CONFLICT, reason.code().into()).into_realtime();
             assert_eq!(error.code, RealtimeErrorCode::Conflict);
-            assert_eq!(error.message, reason.message());
+            assert_eq!(error.message, reason.code());
         }
         let error = ApiError(StatusCode::CONFLICT, "private prompt /path".into()).into_realtime();
-        assert_eq!(error.message, SessionConflict::Other.message());
+        assert_eq!(error.message, SessionConflict::Other.code());
+        // Diagnostics alone cannot select a recovery on a new node.
+        let diagnostic = ApiError(StatusCode::CONFLICT, "Session is busy".into()).into_realtime();
+        assert_eq!(diagnostic.message, SessionConflict::Other.code());
         let uncertain = ApiError(
             StatusCode::GATEWAY_TIMEOUT,
-            SessionConflict::SkillFile.message().into(),
+            SessionConflict::SkillFile.code().into(),
         )
         .into_realtime();
         assert_eq!(uncertain.code, RealtimeErrorCode::OutcomeUnknown);

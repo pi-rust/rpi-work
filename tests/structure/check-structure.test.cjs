@@ -22,6 +22,9 @@ function check(mode) {
         if (mode === 'crlf') result = Buffer.from(lf.replace(/\\n/g, '\\r\\n'), 'latin1');
         if (mode === 'drift') result = Buffer.concat([result, Buffer.from('changed')]);
       }
+      if (mode === 'history-limit' && name.endsWith('/history_limits.g.dart')) {
+        result = result.replace(/messagePageSize = [0-9]+/, 'messagePageSize = 0');
+      }
       if (mode === 'missing-language' && name.endsWith('/docs/README.md') && typeof result === 'string') {
         result = result.replace('README.zh-CN.md', 'README.md');
       }
@@ -45,6 +48,7 @@ for (const mode of ['lf', 'crlf']) {
 }
 for (const [mode, error] of [
   ['drift', /Frozen design changed/],
+  ['history-limit', /Stale mobile history limits/],
   ['missing-script', /Missing workflow script/],
   ['missing-language', /missing language switch/],
 ]) {

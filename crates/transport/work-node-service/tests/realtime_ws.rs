@@ -897,7 +897,7 @@ async fn failed_selection_restore_survives_websocket_prompt_delivery() {
         panic!("expected a definite rejection from the node");
     };
     assert_eq!(status, reqwest::StatusCode::CONFLICT);
-    assert_eq!(message, SessionConflict::SavedSelection.message());
+    assert_eq!(message, SessionConflict::SavedSelection.code());
     client.logout().await.unwrap();
     f.finish().await;
 }

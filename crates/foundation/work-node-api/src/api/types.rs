@@ -653,6 +653,10 @@ pub const SESSION_SYNC_QUERY: (&str, &str) = ("sync", "1");
 /// One native page, indexed locally by usize and requested over HTTP as u64.
 pub const MESSAGE_PAGE_LEN: usize = 48;
 pub const MESSAGE_PAGE_SIZE: u64 = MESSAGE_PAGE_LEN as u64;
+/// Default question history size for native summary queries.
+pub const MESSAGE_SUMMARY_PAGE_SIZE: u64 = 10;
+/// Inclusive limit for native message windows and summaries.
+pub const MESSAGE_QUERY_LIMIT: u64 = 100;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

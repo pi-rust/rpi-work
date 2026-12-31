@@ -1,4 +1,4 @@
-//! Native-only, endpoint-bound cookie snapshots. These are credentials, not auth proof.
+//! Native session origins and endpoint-bound cookie credentials.
 
 use reqwest::{Url, cookie::CookieStore};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
@@ -100,8 +100,7 @@ pub(super) fn root_endpoint(value: &str) -> Option<Url> {
         return None;
     }
     let url = Url::parse(value).ok()?;
-    (matches!(url.scheme(), "http" | "https")
-        && url.host_str().is_some()
+    (crate::session_transport_allowed(&url)
         && url.username().is_empty()
         && url.password().is_none()
         && url.path() == "/"
@@ -143,6 +142,22 @@ fn cookie_pairs(header: &str) -> Option<Vec<(&str, &str)>> {
 }
 
 impl WorkClient {
+    /// Parse a native session origin. Only HTTPS and loopback HTTP can carry session data.
+    #[must_use]
+    pub fn session_endpoint(origin: &str) -> Option<Url> {
+        root_endpoint(origin)
+    }
+
+    /// Open a direct native session, keeping plaintext loopback traffic off system proxies.
+    ///
+    /// # Errors
+    /// Rejects invalid or insecure origins and failures to build the HTTP client.
+    pub fn new_native_session(origin: &str) -> Result<Self, ClientError> {
+        let endpoint = root_endpoint(origin)
+            .ok_or_else(|| ClientError::ProtocolMismatch("Invalid node endpoint".into()))?;
+        Self::new(endpoint.as_str())
+    }
+
     /// Snapshot only RPI auth cookies applicable to `/api/v1/auth`.
     ///
     /// `now` is Unix seconds. No password, bearer token, cookie attributes, or jar
@@ -191,7 +206,7 @@ impl WorkClient {
 
     /// Restore into a new native HTTP client and a new host-only cookie jar.
     ///
-    /// Rejects non-root HTTP(S) addresses, different normalized origins (including
+    /// Rejects remote HTTP, non-root addresses, different normalized origins (including
     /// scheme and port), malformed payloads, future save times and expired snapshots
     /// before any network I/O. Redirects remain disabled. Call `auth()` afterwards;
     /// local expiry does not supersede server expiry, revocation or logout.
@@ -202,8 +217,7 @@ impl WorkClient {
         now: u64,
     ) -> Result<Self, ClientError> {
         let invalid = || ClientError::InvalidRememberedSession;
-        let endpoint = root_endpoint(base_url).ok_or_else(invalid)?;
-        let client = Self::new(endpoint.as_str()).map_err(|_| invalid())?;
+        let client = Self::new_native_session(base_url).map_err(|_| invalid())?;
         client.install_cookies(&saved, now)?;
         Ok(client)
     }
@@ -379,6 +393,36 @@ mod tests {
             &client.base_url,
         );
         assert!(client.remembered_session(100).is_none());
+    }
+
+    #[test]
+    fn session_transport_checks_the_destination_before_proxying_or_restoring() {
+        for origin in [
+            "http://node.invalid/",
+            "http://localhost.example/",
+            "http://127.0.0.1.example/",
+            "http://192.168.1.2/",
+            "http://[fd00::1]/",
+            "http://[::ffff:192.0.2.1]/",
+            "http://0.0.0.0/",
+            "http://[::]/",
+        ] {
+            assert!(WorkClient::new(origin).is_err());
+            assert!(WorkClient::new_with_token(origin, Some("fixture")).is_err());
+            assert!(WorkClient::new_native_session(origin).is_err());
+            assert!(WorkClient::via_node_extension(origin, None, 1, "fixture".into()).is_err());
+            assert!(serde_json::from_value::<RememberedSession>(payload(origin)).is_err());
+        }
+        for origin in [
+            "http://localhost/",
+            "http://127.0.0.2/",
+            "http://[::1]/",
+            "http://[::ffff:7f00:1]/",
+            "https://node.invalid/",
+        ] {
+            assert!(WorkClient::via_node_extension(origin, None, 1, "fixture".into()).is_ok());
+            assert!(WorkClient::restore_session(origin, saved(origin), 101).is_ok());
+        }
     }
 
     #[test]

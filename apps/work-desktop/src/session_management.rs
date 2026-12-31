@@ -576,6 +576,15 @@ impl Shell {
         }));
     }
 
+    pub(super) fn reset_session_capabilities(&mut self, cx: &mut Context<Self>) {
+        self.navigation.session_shortcut = None;
+        let panel = &mut self.session_management;
+        panel.capabilities = None;
+        panel.reading_capabilities = None;
+        panel.capability_error = None;
+        self.read_session_management_capabilities(cx);
+    }
+
     pub(super) fn session_capabilities_pending(&self) -> bool {
         self.session_management.reading_capabilities.is_some()
     }
@@ -588,6 +597,7 @@ impl Shell {
         let Some(node) = self.node.as_ref() else {
             return;
         };
+        let connection = node.clone();
         let request = node.read_capabilities();
         panel.capability_error = None;
         panel.reading_capabilities = Some(cx.spawn(async move |this, cx| {
@@ -596,13 +606,19 @@ impl Shell {
                 .map_err(|error| error.to_string())
                 .and_then(|reply| reply.map_err(|error| error.to_string()));
             let _ = this.update(cx, |shell, cx| {
+                if !shell
+                    .node
+                    .as_ref()
+                    .is_some_and(|current| current.same_connection(&connection))
+                {
+                    return;
+                }
+                let failure = shell.tr("读取节点操作能力失败", "Could not read node capabilities");
                 let panel = &mut shell.session_management;
                 panel.reading_capabilities = None;
                 match result {
                     Ok(capabilities) => panel.capabilities = Some(capabilities),
-                    Err(error) => {
-                        panel.capability_error = Some(format!("读取节点操作能力失败：{error}"))
-                    }
+                    Err(error) => panel.capability_error = Some(format!("{failure} · {error}")),
                 }
                 shell.complete_session_shortcut(cx);
                 cx.notify();
@@ -1703,6 +1719,37 @@ impl Shell {
 mod tests {
     use super::{ConnectionState, RunPhase, RunProjection, SessionActivity, live_activity};
     use work_core::SettlementOutcome;
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn reconnect_replaces_the_pending_read_and_drops_old_permissions(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::data::{Node, Snapshot};
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            super::Shell::new(Snapshot::fixture(), None, window.appearance(), cx)
+        });
+        view.update(cx, |shell, cx| {
+            shell.node = Some(Node::column_test_node());
+            shell.read_session_management_capabilities(cx);
+            assert!(shell.session_capabilities_pending());
+            shell.session_management.capabilities = Some(
+                serde_json::from_value(serde_json::json!({
+                    "protocol":"test", "supportedActions":["session_organization"]
+                }))
+                .unwrap(),
+            );
+            shell.session_management.capability_error = Some("old".into());
+            shell.replace_column_connection(Node::column_test_node(), None, cx);
+            assert!(!shell.session_management.supports("session_organization"));
+            assert!(shell.session_management.capability_error.is_none());
+            assert!(shell.session_capabilities_pending());
+        });
+    }
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]

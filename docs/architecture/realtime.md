@@ -4,6 +4,10 @@
 
 ## 传输选择
 
+跨设备的 WorkClient 会话使用 HTTPS 和 WSS。明文 HTTP 限本机回环，私有 IPC 使用自己的连接器。V1 会话冲突继续使用 `conflict`，`message` 携带 `sessionConflict.*` 稳定原因码。旧节点的已知诊断只在协议边界转换，未知原因统一为 `sessionConflict.other`。旧客户端仍可解析响应，可能只显示通用冲突提示。
+
+移动端排队在已确认节点实例时先预留操作，再执行一次。断线后按原 `ownerEpoch` 和 `operationId` 查询回执。旧节点无法提供操作引用时，结果未知的提交保留草稿，不自动重发。历史分页默认值由 `work-node-api` 定义，修改后运行 `node tools/review/history-limits.cjs` 同步移动端常量。
+
 `WorkClient` 的远程实时通道固定为 WebSocket：
 
 1. HTTP 负责认证、项目/文件/资源等请求，以及认证后的 `GET /api/v1/transports` 发现。

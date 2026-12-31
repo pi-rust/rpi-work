@@ -68,7 +68,7 @@ mod tests {
     fn manual_addresses_use_phone_policy() {
         for (raw, expected) in [
             (" HTTPS://PC.example:13030/ ", "https://pc.example:13030"),
-            ("http://192.168.1.8:13030", "http://192.168.1.8:13030"),
+            ("https://192.168.1.8:13030", "https://192.168.1.8:13030"),
             ("https://[2001:db8::8]:443/", "https://[2001:db8::8]:443"),
         ] {
             let attempt = manual_prepare(raw, NodePassword::new("fixture-only".into(), raw));
@@ -79,6 +79,7 @@ mod tests {
             "",
             "pc.example:13030",
             "rpi-work://local",
+            "http://192.168.1.8:13030",
             "http://localhost:13030",
             "http://127.0.0.1",
             "http://[::1]",

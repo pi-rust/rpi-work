@@ -10505,6 +10505,7 @@ dependencies = [
  "futures-core",
  "futures-util",
  "getrandom 0.3.4",
+ "keyring",
  "libc",
  "reqwest",
  "rpi-extcore 0.2.27",

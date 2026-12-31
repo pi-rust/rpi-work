@@ -5,7 +5,8 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
-import 'package:cryptography/cryptography.dart' show Ed25519;
+import 'package:cryptography/cryptography.dart'
+    show AesGcm, Ed25519, SecretBox, SecretKey;
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -14,6 +15,7 @@ import 'package:rpi_node/rpi_node.dart';
 
 import '../raster_image.dart';
 import 'easytier_link.dart';
+import 'history_limits.g.dart';
 import 'p2p.dart';
 import 'relay_access.dart';
 
@@ -21,6 +23,7 @@ part 'bridge.dart';
 part 'client_profile.dart';
 part 'client_help.dart';
 part 'device_pairing.dart';
+part 'history_cache.dart';
 part 'history_reads.dart';
 part 'invitations.dart';
 part 'node_models.dart';
@@ -222,6 +225,7 @@ class WorkNode {
 
   RecentNodes? _recent;
   _NodeHistory? _history;
+  _HistoryCache? _cache;
   Object? get _generation => _history?.generation;
   Future<void>? _restoreCredential;
   Future<void>? _reconnecting;
@@ -288,7 +292,11 @@ class WorkNode {
       _device = device;
       _bridge = device?.bridge;
       _setRelay(easyTier);
+    } else {
+      _resetTransport();
     }
+    // A new interactive grant can be narrower even on the same device.
+    _recent?._replaceGrant(this);
     _deviceName = authorized.deviceName;
     recovery.route = _lastConnectionRoute = authorized.lastConnectionRoute;
     _cookie = authorized._cookie;
@@ -311,6 +319,7 @@ class WorkNode {
 
   Future<void> _ensureConnection({bool refresh = false}) async {
     await _restoreCredential;
+    if (keepsHistory && _generation == null) throw _httpError(401);
     if (_device == null) {
       _sessionCookie();
     } else if (_cookie == null ||
@@ -697,6 +706,7 @@ class WorkNode {
   Future<WorkspaceCatalog> catalog({void Function()? onProjectsLoaded}) async {
     final generation = _generation;
     final deletedCount = _history?.deleted.length;
+    final request = _history?.catalogRequest = Object();
     final revision = recovery.revision;
     final projectData = await _request(
       'GET',
@@ -739,10 +749,9 @@ class WorkNode {
     if (history != null &&
         generation != null &&
         generation == _generation &&
+        request == history.catalogRequest &&
         deletedCount == history.deleted.length) {
-      final store = _recent!;
-      final path = '${recentNode.key}/catalog.json';
-      store._save(() => store._write(path, history.filtered(data)));
+      _saveCatalog(catalog, data, history);
     }
     return catalog;
   }
@@ -825,7 +834,9 @@ class WorkNode {
   );
 
   Future<void> deleteSession(String id, {required String? projectId}) async {
+    final generation = _generation;
     await _deleteCheckedSession(id, projectId);
+    if (generation != _generation) return;
     try {
       await _removeCachedSession(id);
     } on Exception {
@@ -1709,7 +1720,10 @@ class WorkNode {
             markForbiddenAsAuthorizationLost: markForbiddenAsAuthorizationLost,
           );
         }
-        if (keepsHistory &&
+        // Device renewal handles its own denial. A paused challenge (403)
+        // does not end the grant or require signing in again.
+        if (authenticated &&
+            keepsHistory &&
             (_device == null || verifyConnection) &&
             (status == 401 ||
                 (status == 403 && markForbiddenAsAuthorizationLost))) {

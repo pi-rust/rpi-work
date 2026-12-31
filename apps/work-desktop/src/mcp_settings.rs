@@ -116,7 +116,7 @@ impl HeaderRow {
             name: cx.new(|cx| {
                 InputState::new(window, cx)
                     .default_value(name.to_owned())
-                    .placeholder("Authorization")
+                    .placeholder("Accept-Language")
             }),
             value: cx.new(|cx| {
                 InputState::new(window, cx)
@@ -164,6 +164,10 @@ impl ConfigError {
             Self::Url => shell.tr(
                 "请输入有效的 HTTP(S) MCP URL，地址中不要包含用户名、密码或片段。",
                 "Enter a valid HTTP(S) MCP URL without a username, password, or fragment.",
+            ),
+            Self::CredentialUnsupported => shell.tr(
+                "当前 MCP 适配器无法读取系统凭据库。请移除认证信息，仅保留公开的客户端名称、版本、语言或 User-Agent。",
+                "The MCP adapter cannot read the system vault. Remove credentials and keep only public client name, version, language or User-Agent headers.",
             ),
             Self::Headers => shell.tr(
                 "请检查请求头名称和值。名称不能重复，也不能使用协议保留的请求头。",
@@ -527,7 +531,10 @@ impl Shell {
             .flex_col()
             .gap_2()
             .child(self.text(
-                self.tr("请求头（可选）", "Request Headers (Optional)"),
+                self.tr(
+                    "公开请求头（请勿填写凭据）",
+                    "Public headers only (no credentials)",
+                ),
                 13.0,
                 self.palette.text,
             ))
@@ -606,7 +613,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("mcp.json");
         let original = json!({
-            "url": "https://old.example/mcp", "headers": {"X-Test": "fixture"}, "timeout": 25,
+            "url": "https://old.example/mcp", "headers": {"X-Client-Name": "fixture"}, "timeout": 25,
             "enabled": false, "toolPolicy": {"allow": ["search"]}
         });
         let stdio = json!({"command": "fixture", "args": ["--stdio"]});

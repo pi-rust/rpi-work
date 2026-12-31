@@ -142,6 +142,26 @@ fn session_creation_authenticates_then_uses_existing_node_typed_route() {
 }
 
 #[test]
+fn session_transport_keeps_loopback_login_off_environment_proxies() {
+    let node = Node::start(true);
+    let proxy = Node::start(false);
+    let output = Command::new(env!("CARGO_BIN_EXE_work-cli"))
+        .args(["--node", &node.url, "auth"])
+        .env_remove("RPI_WORK_TRANSPORT")
+        .env("RPI_WORK_PASSWORD", "synthetic-password")
+        .env_remove("RPI_WORK_VERIFICATION_CODE")
+        .env("HTTP_PROXY", &proxy.url)
+        .env("http_proxy", &proxy.url)
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .output()
+        .unwrap();
+    assert!(proxy.requests.lock().unwrap().is_empty());
+    assert!(output.status.success());
+    assert_eq!(node.requests.lock().unwrap().len(), 2);
+}
+
+#[test]
 fn optional_auth_does_not_authorize_a_session_creation() {
     let node = Node::start(false);
     let output = node.cli(&["session-create", "project-a"], false);

@@ -1,4 +1,6 @@
 //! Provider API tests never use the developer's home, configuration, or agent.
+#[path = "../../../../tests/fixtures/provider_vault.rs"]
+mod provider_vault;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use work_client::{LocalWorkspace, WorkClient, WorkspaceClient};
@@ -55,6 +57,7 @@ async fn isolated_provider_worker() {
     let Some(root) = std::env::var_os("RPI_PROVIDER_TEST_ROOT") else {
         return;
     };
+    provider_vault::install();
     let root = std::path::PathBuf::from(root);
     assert_eq!(
         std::env::var_os("HOME"),
@@ -156,7 +159,8 @@ async fn isolated_provider_worker() {
         let auth: Value = serde_json::from_slice(&std::fs::read(root.join("agent/auth.json")).unwrap()).unwrap();
         // Native resolves config-value strings. Stored input is escaped literal,
         // never shell or environment interpolation.
-        assert_eq!(auth["transport-test"]["key"], KEY.replace('$', "$$"));
+        assert!(!auth.to_string().contains("provider-secret"));
+        assert!(auth["transport-test"]["key"].as_str().unwrap().starts_with('!'));
         assert_eq!(data(&keyed.catalog), data(NodeApi::provider_catalog(&remote).await.unwrap()));
         assert_eq!(NodeApi::provider_mutate(&remote, mutation(&saved.catalog.revision,
             json!({"type":"setKey","id":"transport-test","key":KEY}))).await.unwrap_err().kind, NodeErrorKind::Conflict);

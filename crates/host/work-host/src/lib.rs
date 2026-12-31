@@ -17,7 +17,7 @@ pub mod setup;
 mod terminal;
 pub use terminal::open_project_terminal;
 pub use work_downloads::{GITHUB_PREFIX_PRESETS, tls as download_tls};
-pub use work_node_runtime::managed_acp;
+pub use work_node_runtime::{managed_acp, workspace::native_credential_reader};
 
 /// Connect to the supervised node, or to an owner started by a library caller.
 #[must_use]

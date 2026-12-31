@@ -68,6 +68,9 @@ struct PluginWorkers(work_host::plugins::background::Supervisor);
 impl gpui::Global for PluginWorkers {}
 
 fn main() {
+    if let Some(ok) = work_host::native_credential_reader() {
+        std::process::exit(i32::from(!ok));
+    }
     #[cfg(unix)]
     raise_file_descriptor_limit();
     crash_report::install();

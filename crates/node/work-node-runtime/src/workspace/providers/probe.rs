@@ -85,19 +85,40 @@ impl LocalWorkspace {
     }
 }
 
+pub(super) fn provider_key(current: &Snapshot, id: &str) -> Result<Option<String>, &'static str> {
+    let auth = &current.auth[id];
+    let stored = (auth["type"] == "api_key")
+        .then(|| auth["key"].as_str())
+        .flatten();
+    for (slot, raw, overlay) in [
+        ("key", stored, &auth["env"]),
+        (
+            "apiKey",
+            current.models["providers"][id]["apiKey"].as_str(),
+            &Value::Null,
+        ),
+    ] {
+        let Some(raw) = raw else { continue };
+        if raw.starts_with('!') {
+            if !super::vault::belongs(&current.root, id, slot, raw) {
+                return Err(UNRESOLVED_KEY);
+            }
+            return super::vault::resolve(raw).map(Some).ok_or(UNRESOLVED_KEY);
+        }
+        if let Some(value) = resolve_value(raw, overlay) {
+            return Ok(Some(value));
+        }
+    }
+    Ok(None)
+}
+
 fn target(
     current: &Snapshot,
     raw: &Value,
     definition: ProviderDefinition,
 ) -> Result<Target, &'static str> {
     let auth = &current.auth[&definition.id];
-    let stored_key = (auth["type"] == "api_key")
-        .then(|| auth["key"].as_str())
-        .flatten();
-    let configured_key = raw["apiKey"].as_str();
-    let key = stored_key
-        .and_then(|value| resolve_value(value, &auth["env"]))
-        .or_else(|| configured_key.and_then(|value| resolve_value(value, &Value::Null)));
+    let key = provider_key(current, &definition.id)?;
     let headers = saved_headers(raw)?;
     let has_header_auth = ["authorization", "x-api-key", "cf-aig-authorization"]
         .iter()

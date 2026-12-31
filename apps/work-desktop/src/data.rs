@@ -2895,13 +2895,23 @@ impl<'a> AccessObservation<'a> {
     }
 }
 
+const ACCESS_RETRY_INITIAL: Duration = Duration::from_millis(500);
+const ACCESS_RETRY_FACTOR: u32 = 2;
+const ACCESS_RETRY_MAX: Duration = Duration::from_secs(8);
+
+fn next_access_retry(delay: Duration) -> Duration {
+    delay
+        .saturating_mul(ACCESS_RETRY_FACTOR)
+        .min(ACCESS_RETRY_MAX)
+}
+
 async fn refresh_session_access<F>(
     mut read: impl FnMut() -> F,
 ) -> Result<SessionAccess, ClientError>
 where
     F: std::future::Future<Output = Result<SessionAccess, ClientError>>,
 {
-    let mut delay = Duration::from_millis(500);
+    let mut delay = ACCESS_RETRY_INITIAL;
     loop {
         match read().await {
             Ok(access) => return Ok(access),
@@ -2909,7 +2919,7 @@ where
             Err(_) => {}
         }
         tokio::time::sleep(delay).await;
-        delay = (delay * 2).min(Duration::from_secs(8));
+        delay = next_access_retry(delay);
     }
 }
 
@@ -2967,6 +2977,17 @@ impl Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn access_retry_grows_and_stays_bounded() {
+        let delays =
+            std::iter::successors(Some(ACCESS_RETRY_INITIAL), |d| Some(next_access_retry(*d)))
+                .take(6)
+                .map(|d| d.as_millis())
+                .collect::<Vec<_>>();
+        assert_eq!(delays, [500, 1000, 2000, 4000, 8000, 8000]);
+        assert_eq!(next_access_retry(Duration::MAX), ACCESS_RETRY_MAX);
+    }
 
     #[test]
     fn settlement_replay_recovers_a_long_turn_without_accepting_gaps_or_other_lanes() {

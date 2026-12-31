@@ -24,7 +24,7 @@ After you switch tabs, columns or projects, an open or still-running local conve
 {"action":"mcp.add","arguments":{"name":"docs","url":"https://example.com/mcp"}}
 ```
 
-Use paths relative to the project and tab IDs from `browser.list`. Resource kinds are `extension`, `package`, `skill` and `plugin`. Pass `source` for local resources and a project file path for plugin TARs. For `awaiting_trust` or `awaiting_confirmation`, wait for the user to confirm in the workbench. Check `resources.list` afterward. Supply a model catalog `definition` to `providers.add` and enter keys in the desktop form. `mcp.add` and `mcp.update` accept an optional `headers` object whose values are strings. Omit it to preserve saved headers or supply `{}` to clear them. Enter credentials in **Settings → Integrations → Tools & MCP → MCP Servers**, since tool arguments can be recorded. MCP listings expose only names and transport types. Sessions use the loaded adapter's configuration.
+Use paths relative to the project and tab IDs from `browser.list`. Resource kinds are `extension`, `package`, `skill` and `plugin`. Pass `source` for local resources and a project file path for plugin TARs. For `awaiting_trust` or `awaiting_confirmation`, wait for the user to confirm in the workbench. Check `resources.list` afterward. Supply a model catalog `definition` to `providers.add` and enter keys in the desktop form. `mcp.add` and `mcp.update` accept an optional `headers` object whose values are strings. Omit it to preserve saved headers or supply `{}` to clear them. The MCP adapter reads headers literally. The editor and desktop tools accept only public `Accept-Language`, `User-Agent`, `X-Client-Name` and `X-Client-Version` headers. Keep credentials out of URLs and tool arguments. Existing headers remain on the same endpoint. Remove private headers before changing the URL. MCP listings expose only names and transport types. Sessions use the loaded adapter's configuration.
 
 ### Project queries and panels
 
@@ -187,6 +187,8 @@ For other extensions, choose **Install Extension** to review the release or copy
 
 ## Models and reasoning
 
+Updated nodes save new provider API keys in the node’s system credential store. Re-enter an old key and save it to replace its plaintext value. If the store is locked, unlock it and retry after refreshing. Built-in slash command descriptions follow the interface language. Third-party skills keep their own text.
+
 In **Settings → Models**, check the node first. Search by provider, model ID or display name. Click the count to expand a provider. Each provider shows up to 5 models per page. Filter by **Recent** or **Favorites**.
 
 1. Open **Settings → Models → Add Provider**. In **Basic mode**, enter the provider's key or choose **Sign in to subscription** or **Sign In** under **Subscriptions & Sign-in**. If the extension is missing, check the target node and click **Install rpi-provider**. For browser approval, click **Open Authorization Page**. The current node supplies the available login options. For a manual callback, paste the redirect URL or code and click **Finish Sign-In**.
@@ -276,6 +278,8 @@ In `plugin.json` schema 2, declare exact names and SemVer ranges in `dependencie
 Match bundled `resources` by kind, name and version or reuse a global resource. Pin `observed.sha256` with `sha256`. Legacy installer resources need readable versions and pinned hashes. A pinned dependency also listed in resources must use the global source and the same hash.
 
 ## Connect a computer or phone
+
+Desktop and the CLI require HTTPS for remote nodes, including LAN addresses. HTTP is limited to loopback. For an old HTTP entry, get a fresh authorization code or use the verified HTTPS address. After reconnection each column checks the new connection’s permissions before enabling management actions.
 
 On the host, open **Settings → Collaboration**, enable local collaboration, prepare `rpi-node` and restart as prompted. Turn on **Allow WorkrPi Connections**. Check the address and certificate fingerprint on the host.
 

@@ -26,6 +26,8 @@ use work_node_api::api::{
 
 pub(super) mod probe;
 mod subscriptions;
+mod vault;
+pub use vault::native_credential_reader;
 
 const LIMIT: u64 = 2 * 1024 * 1024;
 const MAX_PROVIDERS: usize = 1024;
@@ -229,6 +231,7 @@ fn document(bytes: Option<&[u8]>) -> Result<Value, WorkspaceError> {
     Ok(value)
 }
 struct Snapshot {
+    root: PathBuf,
     models: Value,
     auth: Value,
     defaults: Option<ProviderDefaults>,
@@ -280,6 +283,7 @@ fn snapshot(store: &Store) -> Result<Snapshot, WorkspaceError> {
         }
     }
     Ok(Snapshot {
+        root: root.to_owned(),
         models,
         auth,
         defaults,
@@ -349,6 +353,17 @@ fn saved_secrets(raw: &Value, auth: &Value) -> Vec<String> {
         spellings.insert(value.to_owned());
         if value.contains('$') {
             spellings.insert(value.replace("$!", "!").replace("$$", "$"));
+        }
+    }
+    // Keep the same model-field redaction for native references and old literals.
+    for raw in [&raw["apiKey"], &auth["key"]] {
+        if let Some(value) = raw
+            .as_str()
+            .filter(|s| s.starts_with('!'))
+            .and_then(vault::resolve)
+        {
+            spellings.insert(value.replace('$', "$$"));
+            spellings.insert(value);
         }
     }
     spellings.into_iter().collect()
@@ -522,16 +537,12 @@ fn merge_definition(
     raw["models"] = json!(models);
     raw
 }
-// Native expands config strings; escape user input as LITERAL, never !command or
-// $ENV interpolation. No resolver is called by this application.
-fn literal(key: &str) -> String {
-    let escaped = key.replace('$', "$$");
-    escaped
-        .strip_prefix('!')
-        .map_or_else(|| escaped.clone(), |s| format!("$!{s}"))
-}
 fn validate_key(id: &str, key: &str) -> Result<(), WorkspaceError> {
-    if id_ok(id) && !key.is_empty() && text_ok(key, ProviderDefinition::MAX_KEY_BYTES) {
+    if id_ok(id)
+        && !key.is_empty()
+        && key.trim() == key
+        && text_ok(key, ProviderDefinition::MAX_KEY_BYTES)
+    {
         Ok(())
     } else {
         Err(invalid(
@@ -757,7 +768,8 @@ fn mutate(
     let before = snapshot_at_revision(store, &request.expected_revision)?;
     let mut models = before.models.clone();
     let mut auth = before.auth.clone();
-    let (name, value) = match &request.action {
+    let mut replacement = None;
+    let (name, value, id) = match &request.action {
         ProviderAction::SetDefaultModel {
             id,
             model,
@@ -800,27 +812,31 @@ fn mutate(
                 if old.is_none() && providers.len() >= MAX_PROVIDERS {
                     return Err(invalid("provider document exceeds 1024 providers"));
                 }
-                merged["apiKey"] = json!(literal(key));
+                let reference = vault::prepare(&before.root, &definition.id, "apiKey", key)?;
+                merged["apiKey"] = json!(reference);
+                replacement = Some(reference);
             }
             providers.insert(definition.id.clone(), merged);
-            ("models.json", &models)
+            ("models.json", &models, &definition.id)
         }
         ProviderAction::RemoveConfig { id } => {
             if let Some(p) = models.get_mut("providers").and_then(Value::as_object_mut) {
                 p.remove(id);
             }
-            ("models.json", &models)
+            ("models.json", &models, id)
         }
         ProviderAction::SetKey { id, key } => {
-            auth[id] = json!({"type":"api_key","key":literal(key)});
-            ("auth.json", &auth)
+            let reference = vault::prepare(&before.root, id, "key", key)?;
+            auth[id] = json!({"type":"api_key","key":reference});
+            replacement = Some(reference);
+            ("auth.json", &auth, id)
         }
         ProviderAction::ClearCredential {
             id,
             location: CredentialLocation::Stored,
         } => {
             auth.as_object_mut().expect("auth object").remove(id);
-            ("auth.json", &auth)
+            ("auth.json", &auth, id)
         }
         ProviderAction::ClearCredential {
             id,
@@ -833,11 +849,48 @@ fn mutate(
             {
                 p.remove("apiKey");
             }
-            ("models.json", &models)
+            ("models.json", &models, id)
         }
     };
-    write_one(store, &before, name, value)?;
+    publish_mutation(store, &before, name, value, id, replacement.as_deref())
+}
+
+fn publish_mutation(
+    store: &Store,
+    before: &Snapshot,
+    name: &str,
+    value: &Value,
+    id: &str,
+    replacement: Option<&str>,
+) -> Result<ProviderReceipt, WorkspaceError> {
+    let (slot, old) = if name == "auth.json" {
+        ("key", &before.auth[id]["key"])
+    } else {
+        ("apiKey", &before.models["providers"][id]["apiKey"])
+    };
+    let written = write_one(store, before, name, value);
+    // A directory sync error may happen *after* rename. Never discard a key
+    // until the on-disk version tells us which reference actually won.
     let after = snapshot(store)?;
+    let published = if name == "auth.json" {
+        &after.auth
+    } else {
+        &after.models
+    };
+    if published != value {
+        if let Some(raw) = replacement.filter(|raw| !vault::active(&before.root, &after, raw)) {
+            vault::remove(&before.root, id, slot, raw)?;
+        }
+        written?;
+        return Err(conflict("provider changed during verification"));
+    }
+    if let Some(raw) = old
+        .as_str()
+        .filter(|raw| !vault::active(&before.root, &after, raw))
+    {
+        vault::remove(&before.root, id, slot, raw)?;
+    }
+    written?;
     Ok(ProviderReceipt {
         catalog: catalog(&after),
         requires_restart: true,
@@ -1231,15 +1284,7 @@ fn pi_source(s: &Snapshot, id: &str) -> Option<(ProviderDefinition, String, bool
     if definition.models.is_empty() || auth["type"] == "oauth" {
         return None;
     }
-    let key = (auth["type"] == "api_key")
-        .then(|| auth["key"].as_str())
-        .flatten()
-        .and_then(|key| probe::resolve_value(key, &auth["env"]))
-        .or_else(|| {
-            raw["apiKey"]
-                .as_str()
-                .and_then(|key| probe::resolve_value(key, &Value::Null))
-        })?;
+    let key = probe::provider_key(s, id).ok()??;
     if key.chars().any(char::is_control) {
         return None;
     }
@@ -1257,6 +1302,7 @@ mod pi_tests {
     #[test]
     fn only_explicit_supported_key_sources_can_be_shared() {
         let mut saved = Snapshot {
+            root: PathBuf::new(),
             models: json!({"providers":{"example":{"baseUrl":"https://example.invalid/v1","api":"openai-completions","models":[{"id":"group/a"}]}}}),
             auth: json!({"example":{"type":"api_key","key":"literal$$escaped"}}),
             revision: String::new(),

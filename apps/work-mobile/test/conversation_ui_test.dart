@@ -6217,11 +6217,17 @@ void main() {
   });
 
   for (final beforeReadback in [true, false]) {
-    for (final confirmed in [false, true]) {
+    for (final (queue, confirmed) in [
+      ('followUp', false),
+      ('steer', false),
+      ('steer', true),
+    ]) {
       testWidgets(
-        'uncertain steer checks the queue kind without replay ($confirmed, event before readback: $beforeReadback)',
+        'uncertain steer needs its own receipt without replay ($queue, $confirmed, event before readback: $beforeReadback)',
         (t) async {
-          final node = runningWithQueue()..queueFailure = _unknown;
+          bool? receipt;
+          final node = runningWithQueue()
+            ..queueFailure = QueueOperationPending((_, _) async => receipt);
           final submission = await _open(t, node, draft: '另一个草稿');
           await t.pumpAndSettle();
           await t.tap(_icon('立即发送'));
@@ -6234,9 +6240,8 @@ void main() {
           }
           expect(node.afterSequences, beforeReadback ? [7] : [7, 7]);
           expect(find.text('更改方向 · 等待节点确认'), findsOneWidget);
-          node.queueItems.add(
-            _QueueItem('new', '更改方向', confirmed ? 'steer' : 'followUp'),
-          );
+          node.queueItems.add(_QueueItem('new', '更改方向', queue));
+          if (confirmed) receipt = true;
           // The mock stream has no replay buffer. Snapshots taken after event 8
           // must include its cursor so that settlement 9 remains contiguous.
           node.frame = _snapshot(seq: 8, status: 'running');
@@ -6329,33 +6334,85 @@ void main() {
     expect(find.text('后续消息'), findsNothing);
   });
 
-  for (final accepted in [false, true]) {
+  for (final otherDevice in [false, true]) {
     testWidgets(
-      'uncertain queue submission checks new IDs (accepted: $accepted)',
+      'uncertain queue submission keeps draft despite identical text (other device: $otherDevice)',
       (t) async {
         const text = '排队的消息';
+        final writer = _TestWriter();
         final node = _Node()
           ..commands = {'prompt', 'abort', 'queue_message', 'get_queue'}
           ..frame = _snapshot(status: 'running')
-          ..queueFailure = _unknown
+          ..queueFailure = const TransportFailure(
+            'timeout',
+            LinkFailure.timeout,
+            outcomeUnknown: true,
+          )
           ..queueItems = [_QueueItem('old', text)];
-        final submission = await _open(t, node, draft: text);
+        final submission = await _open(t, node, draft: text, writer: writer);
         await t.tap(_icon('加入消息队列'));
         await t.pumpAndSettle();
-        if (accepted) node.queueItems.add(_QueueItem('new', text));
+        if (otherDevice) node.queueItems.add(_QueueItem('new', text));
         await t.pump(const Duration(seconds: 1));
         await t.pumpAndSettle();
         expect(node.queuedTexts, [text]);
-        expect(submission.draft, accepted ? '' : text);
-        expect(submission.queueOutcomeUnknown, !accepted);
-        if (!accepted) {
-          node.emit('agent_settled', 8);
+        expect(submission.draft, text);
+        expect(submission.queueOutcomeUnknown, isTrue);
+        if (otherDevice) {
+          node.queueItems.clear();
+          node.emit('message_end', 8, {
+            'message': {'role': 'user', 'content': text},
+          });
           await t.pumpAndSettle();
-          expect(submission.queueOutcomeUnknown, isFalse);
-          expect(_enabled(t, _send), isTrue);
+          expect(submission.queueOutcomeUnknown, isTrue);
           expect(submission.draft, text);
         }
+        node.emit('agent_settled', otherDevice ? 9 : 8);
+        await t.pumpAndSettle();
+        expect(submission.queueOutcomeUnknown, isFalse);
+        expect(_enabled(t, _send), isTrue);
+        expect(submission.draft, text);
+        expect(writer.latest.text, text);
+        expect(writer.latest.unconfirmed, isTrue);
         expect(find.byType(Dialog), findsNothing);
+        await t.tap(_send);
+        await t.pumpAndSettle();
+        expect(find.text('上次发送结果未确认'), findsOneWidget);
+        await t.tap(find.text('返回核对'));
+        await t.pumpAndSettle();
+        expect(node.queuedTexts, [text]);
+        expect(node.prompts, isEmpty);
+      },
+    );
+  }
+
+  for (final edit in [false, true]) {
+    testWidgets(
+      'uncertain queue submission uses original receipt after consumption (edited: $edit)',
+      (t) async {
+        const text = '排队的消息';
+        final response = Completer<bool?>();
+        final node = _Node()
+          ..commands = {'prompt', 'abort', 'queue_message', 'get_queue'}
+          ..frame = _snapshot(status: 'running')
+          ..queueFailure = QueueOperationPending((_, _) => response.future);
+        final writer = _TestWriter();
+        final submission = await _open(t, node, draft: text, writer: writer);
+        await t.tap(_icon('加入消息队列'));
+        await t.pumpAndSettle();
+        await t.pump(const Duration(seconds: 1));
+        await t.pumpAndSettle();
+        expect(submission.queueOutcomeUnknown, isTrue);
+        expect(writer.latest.unconfirmed, isTrue);
+        if (edit) await t.enterText(_input, '后来编辑');
+        response.complete(true);
+        await t.pumpAndSettle();
+        expect(submission.draft, edit ? '后来编辑' : '');
+        expect(writer.latest.text, submission.draft);
+        expect(writer.latest.unconfirmed, isFalse);
+        expect(submission.queueOutcomeUnknown, isFalse);
+        expect(node.queuedTexts, [text]);
+        expect(node.prompts, isEmpty);
       },
     );
   }

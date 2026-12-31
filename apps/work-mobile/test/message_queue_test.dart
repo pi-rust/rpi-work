@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:work_mobile/src/conversation/message_queue.dart';
+import 'package:work_mobile/src/conversation/queue_receipt.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 
 import 'support/node_tls.dart';
@@ -222,6 +223,117 @@ void main() {
       expect(actual, item['result'], reason: item.toString());
     }
   });
+
+  test(
+    'unverifiable queue writes retain the draft and never accept late results',
+    () async {
+      var consumed = 0;
+      for (final accepted in [null, false, true]) {
+        final pending = PendingQueueReceipt(
+          const NodeException('timeout', outcomeUnknown: true),
+          consumeDraft: () => consumed++,
+        );
+        expect(pending.resolve(null, idle: false), isFalse);
+        expect(pending.resolve(accepted, idle: true), isTrue);
+        expect(pending.resolve(true, idle: true), isFalse);
+        expect(await pending.result, accepted == true);
+        expect(consumed, accepted == true ? 1 : 0);
+      }
+    },
+  );
+
+  for (final scenario in [
+    'closed',
+    'wrong operation',
+    'wrong queue',
+    'missing steer ID',
+    'accepted',
+    'rejected',
+    'revoked',
+  ]) {
+    test('queue realtime operation is executed once ($scenario)', () async {
+      final server = _OperationServer(scenario);
+      final node = await _node((_) => fail('HTTP replay'), operations: server);
+      node.recovery.ownerEpoch = 'owner';
+      final steer = scenario == 'wrong queue' || scenario == 'missing steer ID';
+      var checks = 0;
+      final result = node.enqueueWithReceipt(
+        _session,
+        _message,
+        steer: steer,
+        canExecute: () => ++checks == 1 || scenario != 'revoked',
+      );
+      if (scenario == 'revoked') {
+        await expectLater(
+          result,
+          throwsA(
+            isA<NodeException>().having(
+              (e) => e.outcomeUnknown,
+              'unknown',
+              isFalse,
+            ),
+          ),
+        );
+        expect(server.reservations, 1);
+        expect(server.executions, 0);
+        return;
+      }
+      if (scenario == 'accepted' || scenario == 'rejected') {
+        expect(await result, scenario == 'accepted');
+        expect(server.reads, 0);
+      } else {
+        final QueueOperationPending pending;
+        try {
+          await result;
+          fail('missing original receipt');
+        } on QueueOperationPending catch (error) {
+          pending = error;
+        }
+        expect(await pending.read(node, 'other-session'), isNull);
+        node.recovery.ownerEpoch = 'restarted';
+        expect(await pending.read(node, _session), isNull);
+        expect(server.reads, 0);
+        node.recovery.ownerEpoch = 'owner';
+        for (final state in ['dispatching', 'outcomeUnknown']) {
+          server.status = {'state': state};
+          expect(await pending.read(node, _session), isNull);
+        }
+        server.status = _operationStatus({
+          'accepted': true,
+          'queue': steer ? 'followUp' : 'steer',
+          'entryId': 'other',
+        });
+        expect(await pending.read(node, _session), isNull);
+        server.status = _operationStatus({
+          'accepted': true,
+          'queue': steer ? 'steer' : 'followUp',
+          'entryId': 'original',
+        });
+        expect(await pending.read(node, _session), isTrue);
+        expect(server.reads, 4);
+        for (final code in ['outcomeUnknown', 'accessDenied']) {
+          server.status = {
+            'state': 'knownResult',
+            'outcome': {
+              'status': 'failed',
+              'error': {'code': code, 'message': 'test'},
+            },
+          };
+          expect(
+            await pending.read(node, _session),
+            code == 'outcomeUnknown' ? null : false,
+          );
+        }
+        server.status = _operationStatus({'accepted': 'true'});
+        await expectLater(
+          pending.read(node, _session),
+          throwsA(isA<NodeException>()),
+        );
+      }
+      expect(server.reservations, 1);
+      expect(server.executions, 1);
+    });
+  }
 
   test('steer requires a matching receipt and a nonempty entry ID', () async {
     final requests = <Json>[];
@@ -522,7 +634,11 @@ Json _reply(Object? command, Json? data) => {
   'data': data,
 };
 
-Future<WorkNode> _node(Json Function(Json) command, {String? btwKind}) async {
+Future<WorkNode> _node(
+  Json Function(Json) command, {
+  String? btwKind,
+  _OperationServer? operations,
+}) async {
   const nodeId = 'queue-test-node';
   final nodeHash = sha256
       .convert(utf8.encode('mobile-tls:$nodeId'))
@@ -533,6 +649,7 @@ Future<WorkNode> _node(Json Function(Json) command, {String? btwKind}) async {
   addTearDown(() => server.close(force: true));
   server.listen((request) async {
     final response = request.response;
+    if (operations != null && await operations.handle(request)) return;
     final payload = switch (request.uri.path) {
       '/api/v1/health' => {'sharingEnabled': true, 'nodeId': nodeId},
       '/api/v1/auth' || '/api/v1/auth/qr/redeem' => {'authenticated': true},
@@ -562,4 +679,115 @@ Future<WorkNode> _node(Json Function(Json) command, {String? btwKind}) async {
   final node = await tls.connect(nodeId);
   addTearDown(node.close);
   return node;
+}
+
+Json _operationStatus(Json data) => {
+  'state': 'knownResult',
+  'outcome': {'status': 'succeeded', 'value': _reply('queue_message', data)},
+};
+
+class _OperationServer {
+  _OperationServer(this.scenario);
+  final String scenario;
+  int reservations = 0;
+  int executions = 0;
+  int reads = 0;
+  Json status = {'state': 'outcomeUnknown'};
+
+  Future<bool> handle(HttpRequest request) async {
+    const identity = {
+      'version': 1,
+      'nodeId': 'queue-test-node',
+      'ownerEpoch': 'owner',
+      'capabilities': {
+        'jsonText': true,
+        'binary': false,
+        'maxMessageBytes': 2097152,
+        'maxEventsPerFrame': 256,
+        'commandQueries': true,
+      },
+    };
+    const operation = {'ownerEpoch': 'owner', 'operationId': 'original-id'};
+    const protocol = 'rpi-work.realtime.v1';
+    final path = request.uri.path;
+    if (path == '/api/v1/realtime') {
+      final socket = await WebSocketTransformer.upgrade(
+        request,
+        protocolSelector: (_) => protocol,
+      );
+      socket.add(
+        jsonEncode({
+          'type': 'hello',
+          'version': 1,
+          'hello': {...identity, 'connectionId': 'connection'},
+        }),
+      );
+      socket.listen((raw) {
+        final frame = jsonDecode(raw as String) as Json;
+        if (frame['type'] == 'reserve') {
+          reservations++;
+          expect(frame['sessionId'], _session);
+          expect(frame['kind'], 'sessionCommand');
+          socket.add(
+            jsonEncode({
+              'type': 'reserved',
+              'version': 1,
+              'requestId': frame['requestId'],
+              'operation': operation,
+            }),
+          );
+          return;
+        }
+        executions++;
+        expect(frame['type'], 'execute');
+        expect(frame['operation'], operation);
+        final steer =
+            scenario == 'wrong queue' || scenario == 'missing steer ID';
+        expect(frame['payload'], {
+          'type': 'queue_message',
+          'message': _message,
+          'deliverAs': steer ? 'steer' : 'followUp',
+        });
+        if (scenario == 'closed') {
+          socket.close();
+          return;
+        }
+        socket.add(
+          jsonEncode({
+            'type': 'status',
+            'version': 1,
+            'requestId': frame['requestId'],
+            'operation': {
+              ...operation,
+              if (scenario == 'wrong operation') 'operationId': 'another-id',
+            },
+            'status': _operationStatus({
+              'accepted': scenario != 'rejected',
+              if (steer)
+                'queue': scenario == 'wrong queue' ? 'followUp' : 'steer',
+              if (scenario != 'missing steer ID') 'entryId': 'q1',
+            }),
+          }),
+        );
+      });
+      return true;
+    }
+    if (path == '/api/v1/transports') {
+      request.response.write(
+        jsonEncode({
+          ...identity,
+          'path': '/api/v1/realtime',
+          'subprotocol': protocol,
+        }),
+      );
+    } else if (path == '/api/v1/realtime/operations/owner/original-id') {
+      expect(request.method, 'GET');
+      reads++;
+      request.response.write(jsonEncode(status));
+    } else {
+      return false;
+    }
+    await request.response.close();
+    return true;
+  }
 }

@@ -37,6 +37,7 @@ for (const file of files(path.join(root, 'apps/work-desktop/src')).filter(file =
   }
 }
 console.log(checkProductDocs());
+require('./history-limits.cjs').check();
 const guides = files(path.join(root, 'docs')).filter(file => file.endsWith('.md'));
 const usage = [
   'README.md', 'docs/README.md', 'tools/README.md', 'tests/README.md',

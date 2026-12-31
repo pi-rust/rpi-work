@@ -191,7 +191,7 @@ pub enum ClientError {
     InvalidBaseUrl(#[from] url::ParseError),
     #[error("HTTP request failed: {0}")]
     Http(#[from] reqwest::Error),
-    #[error("API returned HTTP {status}: {message}")]
+    #[error("{}", realtime_error::api_detail(*.status, .message))]
     Api { status: StatusCode, message: String },
     #[error("{0}")]
     PortalAcquisitionFailed(String),
@@ -311,11 +311,31 @@ pub fn normalize_event(event_type: &str, data: &Value) -> Result<EventKind, Clie
 
 use work_core::api::payload_with_type;
 
+fn session_transport_allowed(url: &Url) -> bool {
+    // Check the ultimate destination, even when the first hop is a local SOCKS proxy.
+    let local = match url.host() {
+        None => return false,
+        Some(url::Host::Domain(name)) => name == "localhost",
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => {
+            ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+    };
+    url.scheme() == "https" || (url.scheme() == "http" && local)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn build_http_client(
     jar: std::sync::Arc<reqwest::cookie::Jar>,
+    url: &Url,
 ) -> Result<reqwest::Client, reqwest::Error> {
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder();
+    let builder = if url.scheme() == "http" {
+        builder.no_proxy()
+    } else {
+        builder
+    };
+    builder
         .cookie_provider(jar)
         // A scanned authorization ticket is bound to one endpoint. Never
         // forward it (or a password) through an HTTP redirect.
@@ -396,12 +416,23 @@ fn authenticated(
 }
 
 impl WorkClient {
+    /// Accepts HTTPS or loopback HTTP. Local IPC has its own connector.
     pub fn new(base_url: &str) -> Result<Self, ClientError> {
         Self::new_with_token(base_url, None)
     }
 
+    /// Rejects unprotected remote transport before attaching credentials.
     pub fn new_with_token(base_url: &str, bearer_token: Option<&str>) -> Result<Self, ClientError> {
-        let mut base_url = Url::parse(base_url)?;
+        let url = Url::parse(base_url)?;
+        if !session_transport_allowed(&url) {
+            return Err(ClientError::ProtocolMismatch(
+                "HTTPS required for remote nodes".into(),
+            ));
+        }
+        Self::from_endpoint(url, bearer_token)
+    }
+
+    fn from_endpoint(mut base_url: Url, bearer_token: Option<&str>) -> Result<Self, ClientError> {
         if !base_url.path().ends_with('/') {
             let path = format!("{}/", base_url.path());
             base_url.set_path(&path);
@@ -414,7 +445,7 @@ impl WorkClient {
         let cookie_jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
         Ok(Self {
             #[cfg(not(target_arch = "wasm32"))]
-            http: build_http_client(cookie_jar.clone())?,
+            http: build_http_client(cookie_jar.clone(), &base_url)?,
             #[cfg(target_arch = "wasm32")]
             http: build_http_client()?,
             base_url: Arc::new(base_url),
@@ -591,8 +622,9 @@ impl WorkClient {
         let http = http.unix_socket(endpoint);
         #[cfg(windows)]
         let http = http.windows_named_pipe(endpoint);
-        let mut client = Self::new(work_core::api::LOCAL_CONTROL_ORIGIN)?
-            .with_local_control(http, capability)?;
+        let mut client =
+            Self::from_endpoint(Url::parse(work_core::api::LOCAL_CONTROL_ORIGIN)?, None)?
+                .with_local_control(http, capability)?;
         client.local_ipc = Some(Arc::from(endpoint));
         Ok(client)
     }

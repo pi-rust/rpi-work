@@ -39,17 +39,11 @@ pub(super) struct ErrorView {
     dismissed: bool,
 }
 
-// A direct remote rejection includes the HTTP status. Local rejections and
-// recovered receipts carry the same diagnostic without the HTTP wrapper.
 fn session_conflict(kind: ErrorKind, detail: &str) -> Option<SessionConflict> {
-    if !matches!(kind, ErrorKind::Rejected | ErrorKind::Load) {
-        return None;
+    match kind {
+        ErrorKind::Rejected | ErrorKind::Load => SessionConflict::from_code(detail),
+        _ => None,
     }
-    if let Some(message) = detail.strip_prefix("API returned HTTP 409 Conflict: ") {
-        return Some(SessionConflict::from_message(message));
-    }
-    let reason = SessionConflict::from_message(detail);
-    (detail == reason.message()).then_some(reason)
 }
 
 fn classify(kind: ErrorKind, detail: &str) -> Recovery {
@@ -182,14 +176,7 @@ fn classify(kind: ErrorKind, detail: &str) -> Recovery {
         "节点连接已断开",
         "操作未发送到节点",
     ]) || (kind == ErrorKind::Load
-        && has(&[
-            "connection refused",
-            "connection reset",
-            "http request failed",
-            "websocket transport handshake failed",
-            "api returned http 401",
-            "remembered session is invalid",
-        ]))
+        && work_client::ClientError::session_load_needs_reconnect(detail))
     {
         Recovery::Reconnect
     } else {
@@ -478,8 +465,8 @@ impl Shell {
         };
         let problem = self.recovery(kind, detail);
         let (title, hint, label) = self.recovery_labels(kind, problem);
-        let (title, hint) = session_conflict(kind, detail)
-            .map_or((title, hint), |reason| self.conflict_labels(reason));
+        let conflict = session_conflict(kind, detail);
+        let (title, hint) = conflict.map_or((title, hint), |reason| self.conflict_labels(reason));
         let (action, label) = if problem == Recovery::Compact && !self.can_compact_for_recovery() {
             (Recovery::Model, self.tr("切换模型", "Switch Model"))
         } else {
@@ -510,12 +497,8 @@ impl Shell {
                 }
                 _ => self.node.is_some(),
             };
-        let copy_text = if detail.trim().is_empty() {
-            title
-        } else {
-            detail
-        }
-        .to_owned();
+        let diagnostic = !detail.trim().is_empty() && conflict.is_none();
+        let copy_text = if diagnostic { detail } else { title }.to_owned();
         let dismiss = id.clone();
         let recover = id.clone();
         let palette = self.palette;
@@ -586,7 +569,7 @@ impl Shell {
                         }))
                     }),
             )
-            .when(!detail.trim().is_empty(), |row| {
+            .when(diagnostic, |row| {
                 row.child(
                     self.navigation_control(
                         self.button(
@@ -673,21 +656,26 @@ mod tests {
             (SessionConflict::SavedSelection, Recovery::Model),
             (SessionConflict::Busy, Recovery::Reload),
             (SessionConflict::SkillState, Recovery::Reload),
+            (SessionConflict::ResourcesPending, Recovery::Resources),
+            (SessionConflict::Changed, Recovery::Reload),
+            (SessionConflict::Other, Recovery::Reload),
         ] {
-            let message = reason.message();
-            let remote = format!("API returned HTTP 409 Conflict: {message}");
-            for detail in [message, remote.as_str()] {
-                assert_eq!(session_conflict(ErrorKind::Rejected, detail), Some(reason));
-                assert_eq!(classify(ErrorKind::Rejected, detail), recovery);
-                assert_eq!(classify(ErrorKind::Delivery, detail), Recovery::Verify);
+            let detail = reason.code();
+            for kind in [ErrorKind::Rejected, ErrorKind::Load] {
+                assert_eq!(session_conflict(kind, detail), Some(reason));
+                assert_eq!(classify(kind, detail), recovery);
             }
+            assert_eq!(classify(ErrorKind::Delivery, detail), Recovery::Verify);
+            assert_eq!(session_conflict(ErrorKind::Reply, detail), None);
         }
-        let old = "API returned HTTP 409 Conflict: remote realtime operation failed";
         assert_eq!(
-            session_conflict(ErrorKind::Rejected, old),
-            Some(SessionConflict::Other)
+            session_conflict(ErrorKind::Rejected, "Session is busy"),
+            None
         );
-        assert_eq!(session_conflict(ErrorKind::Reply, old), None);
+        assert_eq!(
+            session_conflict(ErrorKind::Load, "sessionConflict.unknown"),
+            None
+        );
     }
 
     #[test]
@@ -701,7 +689,7 @@ mod tests {
             Recovery::Reconnect
         );
         assert_eq!(
-            classify(ErrorKind::Load, "API returned HTTP 401: expired"),
+            classify(ErrorKind::Load, "connection refused"),
             Recovery::Reconnect
         );
         assert_eq!(

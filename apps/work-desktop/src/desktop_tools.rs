@@ -154,8 +154,8 @@ actions! {
     NodeRefresh => ("nodes.refresh", "", "刷新本机协同状态", "Refresh local collaboration status"),
     Updates => ("updates.check", "", "检查桌面应用更新", "Check for desktop application updates"),
     McpList => ("mcp.list", "", "列出本机 MCP 服务器名称及传输类型", "List local MCP servers and their transports"),
-    McpAdd => ("mcp.add", "name, url, headers?", "新增本机 HTTP MCP 服务器，可选请求头", "Add a local HTTP MCP server with optional headers"),
-    McpUpdate => ("mcp.update", "name, url, headers?", "更新 HTTP MCP 地址，可选替换请求头", "Update an HTTP MCP address and optionally replace headers"),
+    McpAdd => ("mcp.add", "name, url, headers?", "新增本机 HTTP MCP 服务器，可选公开请求头", "Add a local HTTP MCP server with optional public headers"),
+    McpUpdate => ("mcp.update", "name, url, headers?", "更新 HTTP MCP 地址，可选替换公开请求头", "Update an HTTP MCP address and optionally replace public headers"),
 }
 impl Action {
     fn catalog(disabled: &BTreeSet<String>) -> Vec<Value> {
@@ -1363,7 +1363,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mcp.json");
         let url = "https://docs.example/mcp";
-        let fixture = json!({"Authorization":"Bearer fixture-token"});
+        for fields in [
+            json!({"Authorization":"Bearer fixture-token"}),
+            json!({"x-api-key":"fixture-token"}),
+            json!({"Cookie":"fixture-token"}),
+            json!({"X-Custom":"fixture-token"}),
+        ] {
+            let blocked = json!({"name":"docs", "url":url, "headers":fields});
+            assert_eq!(
+                mcp_action_at(&path, Action::McpAdd, &blocked).unwrap_err(),
+                "MCP save: CredentialUnsupported"
+            );
+            assert!(!path.exists());
+        }
+        let fixture = json!({"Accept-Language":"en-US"});
         let add = json!({"name":"docs", "url":url, "headers":fixture});
         let saved = json!({"status":"saved", "name":"docs"});
         Action::McpAdd.validate(&add).unwrap();

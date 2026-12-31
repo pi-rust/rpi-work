@@ -34,6 +34,8 @@ Each message accepts up to 4 PNG or JPEG images in sessions with ordered content
 
 ## Follow-ups and recovery
 
+Only confirmation of the original queue operation clears the matching draft. If the node cannot confirm it, check the conversation and queue before sending manually. An identical message from another device cannot confirm your submission.
+
 During a run the composer shows Send when it contains text or attachments and Stop when empty. A disabled arrow preserves your draft.
 
 - **Add to message queue** queues plain text on supported nodes. **Send now** withdraws a queued text message and sends it to the current task after the node confirms withdrawal. A running tool may finish first. The phone skips messages already claimed by the node. **Send next** prioritizes a later turn.
@@ -62,6 +64,8 @@ In a native session with `rpi-btw` loaded, choose **Session actions → Side que
 Close the panel and use `/btw` to reopen the latest answer. **Stop side question** or `/btw cancel` cancels side generation and its queue. `/btw new question` replaces the current side thread and `/btw clear` clears it. The node keeps the side thread in memory.
 
 ### Offline and reconnecting
+
+The app encrypts the conversation list, snapshots and reading positions with AES-256-GCM. Each sign-in gets a new key in system secure storage. Locked storage or damaged files leave the preview unavailable. A temporary pause keeps the cache. Once the phone learns that a device binding was revoked, its history becomes unavailable. Upgrading discards old plaintext history and rebuilds it on sync. Drafts and their attachments are preserved.
 
 During reconnection, the welcome screen shows when the app is connecting to your computer or updating conversations. An open conversation shows when the app is loading messages or catching up on missed messages. The notice clears when the conversation is ready.
 

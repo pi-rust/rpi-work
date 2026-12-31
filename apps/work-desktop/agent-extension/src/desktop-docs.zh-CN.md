@@ -36,7 +36,7 @@
 {"action":"mcp.add","arguments":{"name":"docs","url":"https://example.com/mcp"}}
 ```
 
-文件路径属于当前项目。浏览器的 `id` 来自 `browser.list`。资源种类可选 `extension`、`package`、`skill`、`plugin`。安装本地资源时传入 `source`；导入桌面插件 TAR 时使用当前项目内的文件路径。操作返回 `awaiting_trust` 或 `awaiting_confirmation` 时，用户可在工作台核对内容并确认。随后调用 `resources.list` 核对实际安装项。`providers.add` 可携带模型目录格式的 `definition`；API Key 在桌面表单填写。`mcp.add` 和 `mcp.update` 支持可选的 `headers` 对象，值为字符串。省略时保留已保存的请求头，传入 `{}` 可清空。工具参数可能被记录，请在「设置 → 集成 → 工具与 MCP → MCP 服务器」中填写凭据。MCP 保存后，加载相应适配器的会话按该适配器的配置生效。工具的 MCP 列表只返回名称和传输类型。
+文件路径属于当前项目。浏览器的 `id` 来自 `browser.list`。资源种类可选 `extension`、`package`、`skill`、`plugin`。安装本地资源时传入 `source`；导入桌面插件 TAR 时使用当前项目内的文件路径。操作返回 `awaiting_trust` 或 `awaiting_confirmation` 时，用户可在工作台核对内容并确认。随后调用 `resources.list` 核对实际安装项。`providers.add` 可携带模型目录格式的 `definition`；API Key 在桌面表单填写。`mcp.add` 和 `mcp.update` 支持可选的 `headers` 对象，值为字符串。省略时保留已保存的请求头，传入 `{}` 可清空。当前 MCP 适配器会原样发送请求头。编辑器和桌面工具只接受公开的 `Accept-Language`、`User-Agent`、`X-Client-Name` 和 `X-Client-Version`。请勿在 URL 或工具参数中填写凭据。原地址已有的请求头会保留，变更地址前请先移除私密请求头。MCP 保存后，加载相应适配器的会话按该适配器的配置生效。工具的 MCP 列表只返回名称和传输类型。
 
 ### 项目查询与面板操作
 
@@ -220,6 +220,8 @@ For a visible password field, supply `text` only with explicit user authorizatio
 
 ## 设置、模型与资源
 
+新版本节点把新保存的供应商 API Key 放入节点的系统凭据库。要替换旧的明文密钥，请在原位置重新输入并保存。凭据库锁定时，请先解锁，刷新后再试。内置斜杠命令说明跟随界面语言，第三方技能保留作者提供的文案。
+
 - 左下角齿轮或 `⌘,`（`Ctrl+,`）打开「设置」。在左栏搜索分类或控件。窄窗口可点「浏览分类」。点击「常规」右侧的「高级编辑」即可编辑本机设置 JSON。编辑器内的「复制路径」可复制设置文件的完整路径。
 - 在「设置 → 通知」开启「会话完成与审批通知」。也可以搜索「会话完成通知」直接定位。工作台在前台时会显示提示，切到后台后会向系统发送通知。点「发送测试通知」检查系统投递。
 - 「设置 → 模型」可按供应商、模型 ID 或显示名称搜索。点模型数量展开，各供应商独立分页，每页最多 5 个模型，可筛选「最近使用」和「收藏」。
@@ -275,6 +277,8 @@ For a visible password field, supply `text` only with explicit user authorizatio
 依赖可由归档 `resources` 中同类型、同名且版本匹配的资源提供，也可复用本机全局资源。可用 `sha256` 固定资源目录中的 `observed.sha256`。旧版原生安装器登记的资源需要可读版本和固定摘要。若同一归档也在 `resources` 中声明了固定摘要的依赖，该资源须使用 `global` 来源并指定同一个摘要。
 
 ## 工作协同
+
+桌面端和命令行连接其他电脑时必须使用 HTTPS，局域网也一样。HTTP 仅限本机回环地址。旧的 HTTP 记录无法连接时，请重新获取授权码或使用已核对的 HTTPS 地址。重连后，每个分栏会重新读取当前连接的权限，再启用会话管理操作。
 
 - 到「设置 → 工作协同 → 连接另一台电脑」查看附近节点、输入地址、选择最近连接或「从二维码图片连接」。连接成功后从左栏打开节点项目。
 - 重启时，已记住的远程节点在后台重连。配对码或设备邀请可选「绑定并自动重连」，普通直连码可选「授权并记住登录」，仅在原登录有效期内恢复。「仅本次」保留节点入口。「断开连接」会暂停自动重连。

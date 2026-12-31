@@ -242,7 +242,7 @@ App TLS 入口默认使用 `13033`，沿用远程协作的监听网卡。可用 
 
 ### 工具与 MCP
 
-「设置 → 工具与 MCP → MCP 服务器」可检查 `rpi-mcp-adapter`，新增或编辑 Streamable HTTP 服务器的名称和 URL（例如 `https://example.com/mcp`）。配置保存在本机 rpi 用户目录的 `mcp.json`，默认是 `~/.rpi/agent/mcp.json`，也支持 `RPI_CODING_AGENT_DIR`。已有服务器的其他配置字段会保留。安装后在新会话的资源配置中启用 `rpi-mcp-adapter`，再用「复制会话用法」把带服务器名称和配置路径的 `mcp_list` 用法贴到会话。远程节点的 MCP 配置需要在运行该节点的电脑上管理。
+「设置 → 工具与 MCP → MCP 服务器」可检查 `rpi-mcp-adapter`，新增或编辑 Streamable HTTP 服务器的名称和 URL（例如 `https://example.com/mcp`）。配置保存在本机 rpi 用户目录的 `mcp.json`，默认是 `~/.rpi/agent/mcp.json`，也支持 `RPI_CODING_AGENT_DIR`。已有服务器的其他配置字段会保留。安装后在新会话的资源配置中启用 `rpi-mcp-adapter`，再用「复制会话用法」把带服务器名称和配置路径的 `mcp_list` 用法贴到会话。远程节点的 MCP 配置需要在运行该节点的电脑上管理。当前 MCP 适配器会原样发送请求头。编辑器和桌面工具只接受公开的 `Accept-Language`、`User-Agent`、`X-Client-Name` 和 `X-Client-Version`。请勿在 URL 或工具参数中填写凭据。原地址已有的请求头会保留，变更地址前请先移除私密请求头。
 
 ### Host 模式
 
