@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 2,
+  "id": "example.controls",
+  "version": "1.0.0",
+  "name": "面板按钮示例",
+  "engines": {"work": ">=0.1.93, <0.2.0"},
+  "contributions": [
+    {"type":"ui", "slot":"inspector.tabs", "scope":"session", "id":"counter", "title":"计数器"}
+  ]
+}

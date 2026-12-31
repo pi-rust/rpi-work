@@ -67,6 +67,8 @@
 
 `ui.tree` 和 `ui.find` 可用 `limit`（1–100）分页。将 `nextOffset` 作为同一查询的 `offset`，直到返回 `null`。`action` 为 `null` 的控件只读。`ui.wait_for` 可直接传布尔值。用户接管、会话重新打开或权限被撤销时，正在等待的请求会失效。
 
+点击 `workbench.files.open` 后，等待 `files.tree.status` 为 `ready`。用 `ui.find` 按 `folder` 或 `file` 角色查找已加载的目录项，使用返回的 ID 点击目录或打开文件。目录折叠后其子项不可用。`files.tree` 支持滚动。收到 `open_requested` 后，可等待 `files.document` 返回 `preview`、`source`、`image` 或 `failed`。支持预览的文本文件可用 `ui.select` 将 `files.mode` 切换为 `preview` 或 `source`。列目录须启用 `files.list`，打开文件还需 `files.open`，查看或切换文档模式还需 `files.tabs`。用 `floating.close` 关闭当前插件浮动面板。
+
 用 `catalog.search` 填写关键词，再点击 `search-resources` 发起在线查询。打开「下载任务」后，`ui.inspect` 可读取 `plugins.transfer` 的 `progress`，包括百分比 `percent`、已接收字节 `received` 和总字节 `total`。仅在传输阶段且总大小已知时返回。用 `context.close` 或 `drawer.close` 从智能体打开的上下文或侧栏返回。
 
 `ui.toggle` 传入 `checked`，`ui.select` 从 `options` 中选取 `value`。设置会保存在当前设备。`ui.fill` 可填写搜索框或空草稿，不能发送消息或覆盖已有草稿。`ui.scroll` 的 `dy` 为像素，向下为正。`ui.wait_for` 最多等待 10 秒，可传 `state` 为 `present`、`absent` 或控件的状态字符串。`dispatched` 只代表已派发。可从资源目录的 `catalog.downloads` 查看已登记的安装任务状态。

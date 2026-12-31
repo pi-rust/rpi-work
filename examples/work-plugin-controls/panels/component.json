@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1, "id": "example.controls", "version": "1.0.0",
+  "title": "计数器", "description": "向当前工作台登记一个计数按钮，计数只在面板中保留。",
+  "panels": [{"id":"counter", "title":"计数器", "slot":"inspector.tabs", "entry":"counter.html", "protocol":1}],
+  "actions": {"publish":{"capability":"desktop.setUiControls", "localOnly":true}}
+}

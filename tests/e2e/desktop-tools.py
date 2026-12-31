@@ -269,7 +269,10 @@ def check_results(server):
                 assert {"workbench.settings.open", "conversation"} <= ids, ids
             assert "fixture draft" not in json.dumps(result)
         elif action == "ui.find":
-            assert any(item["id"] == "preferences.animations" for item in result["elements"]), result
+            if args.get("role") in ("file", "folder"):
+                assert [item["label"] for item in result["elements"]] == [args["query"]], result
+            else:
+                assert any(item["id"] == "preferences.animations" for item in result["elements"]), result
         elif action == "ui.inspect":
             assert result["element"]["state"] == "narrow", result
         elif action == "ui.wait_for":
@@ -277,14 +280,22 @@ def check_results(server):
                 assert result["element"] is None, result
             else:
                 assert result["element"]["id"] == args["id"], result
+                if args["id"] == "files.document":
+                    assert result["element"]["state"] == args["state"], result
+                    assert result["element"]["label"] == "guides/介绍 demo.md", result
                 if args.get("state") in ("false", False):
                     assert result["element"]["state"] is False
         elif action == "ui.click":
-            assert result["status"] in ("dispatched", "opened", "closed"), result
+            if args["id"].startswith("tree/file/"):
+                assert result == {"status":"open_requested", "id":args["id"]}, result
+            else:
+                assert result["status"] in ("dispatched", "opened", "closed"), result
         elif action == "ui.scroll":
             assert result["status"] == "scrolled" and result["top"] >= 0, result
         elif action == "ui.fill":
             assert not result["submitted"] and result["status"] == "filled", result
+        elif action == "ui.select" and args["id"] == "files.mode":
+            assert result["status"] == "dispatched", result
         elif action in ("ui.toggle", "ui.select"):
             assert result["status"] == "saved" and result["state"] == args.get("value", args.get("checked")), result
         elif action == "workspace.state":
@@ -460,6 +471,10 @@ def run(desktop, rpi, *, browser_only=False, project_only=False, ui_only=False):
         for path in (agent, project, config, temp):
             path.mkdir(mode=0o700)
         (project / ".rpi/extensions").mkdir(parents=True)
+        if ui_only:
+            (project / "guides").mkdir()
+            (project / "guides" / "介绍 demo.md").write_text("# Preview fixture", encoding="utf-8")
+            (project / ".env.fixture").write_text("hidden test file")
         (project / "sample.txt").write_text("Desktop tools integration fixture")
         def git(*args):
             subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
@@ -633,6 +648,12 @@ def run(desktop, rpi, *, browser_only=False, project_only=False, ui_only=False):
             ("mcp.list", {}),
         ]
         if ui_only:
+            def choose_row():
+                entries = server.seen[-1]["elements"]
+                if len(entries) != 1:
+                    server.failure = ("Expected one file tree match", entries)
+                    return {"id":"missing"}
+                return {"id":entries[0]["id"]}
             server.calls = [
                 ("capabilities", {}), ("ui.tree", {}),
                 ("ui.tree", {"offset": 1, "limit": 2}),
@@ -657,6 +678,18 @@ def run(desktop, rpi, *, browser_only=False, project_only=False, ui_only=False):
                 ("ui.wait_for", {"id": "composer.input"}),
                 ("ui.fill", {"id": "composer.input", "text": "fixture draft"}),
                 ("ui.tree", {}),
+                ("ui.click", {"id":"workbench.files.open"}),
+                ("ui.wait_for", {"id":"files.tree.status", "state":"ready"}),
+                ("ui.find", {"query":"guides", "role":"folder"}),
+                ("ui.click", choose_row),
+                ("ui.wait_for", {"id":"files.tree.status", "state":"ready"}),
+                ("ui.find", {"query":"guides/介绍 demo.md", "role":"file"}),
+                ("ui.click", choose_row),
+                ("ui.wait_for", {"id":"files.document", "state":"preview"}),
+                ("ui.select", {"id":"files.mode","value":"source"}),
+                ("ui.wait_for", {"id":"files.document", "state":"source"}),
+                ("ui.select", {"id":"files.mode","value":"preview"}),
+                ("ui.wait_for", {"id":"files.document", "state":"preview"}),
             ]
         if browser_only:
             # The library is unpacked before the native workbench's first layout.

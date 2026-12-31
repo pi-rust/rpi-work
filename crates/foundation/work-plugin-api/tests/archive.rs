@@ -705,3 +705,43 @@ fn quick_tools_example_covers_all_twelve_new_locations() {
         work_plugin_api::SET_UI_ITEMS
     );
 }
+
+#[test]
+fn panel_control_example_only_requests_its_button_grant() {
+    let mut tar = tar::Builder::new(Vec::new());
+    macro_rules! example {
+        ($file:literal) => {
+            include_bytes!(concat!("../../../../examples/work-plugin-controls/", $file))
+        };
+    }
+    add(&mut tar, "plugin.json", example!("plugin.json"));
+    add(
+        &mut tar,
+        "panels/component.json",
+        example!("panels/component.json"),
+    );
+    add(
+        &mut tar,
+        "panels/client.json",
+        example!("panels/client.json"),
+    );
+    add(
+        &mut tar,
+        "panels/counter.html",
+        example!("panels/counter.html"),
+    );
+    let module = [
+        include_bytes!("../sdk/work.mjs").as_slice(),
+        b"\n",
+        example!("counter.mjs"),
+    ]
+    .concat();
+    add(&mut tar, "panels/client/counter.mjs", &module);
+    let archive = Archive::parse(&tar.into_inner().unwrap(), "0.1.93").unwrap();
+    let panel = archive.inspector_bundle().unwrap();
+    assert_eq!(panel.actions().len(), 1);
+    let publish = &panel.actions()["publish"];
+    assert!(publish.local_only);
+    assert_eq!(publish.capability, work_plugin_api::SET_UI_CONTROLS);
+    assert!(panel.html("counter").unwrap().contains("registerUiButtons"));
+}

@@ -573,6 +573,8 @@ xvfb-run -a cargo run --manifest-path "$scratch/Cargo.toml" --bin verify
 
 ## 向桌面工具登记按钮和后台动作
 
+[面板按钮示例](../../examples/work-plugin-controls/plugin.json)只请求 `desktop.setUiControls`。在仓库根目录运行 `python3 examples/work-plugin-controls/build.py example.controls.tar`，再从资源目录导入。打开本机会话中的「计数器」，调用 `ui.find` 查找「加一」，点击返回的 ID 并手动确认。面板内的「注销按钮」可撤回注册，重新登记后需重新查找。`dispatched` 表示宿主已分派点击，实际结果以面板计数为准。
+
 交互面板可在 `panels/component.json` 的 `actions` 中声明 `"publish":{"capability":"desktop.setUiControls"}` 并单独申请授权。`registerUiButtons` 替换当前面板的按钮列表，最多 32 个，ID 遵循插件 ID 规则，标签最长 120 个 UTF-8 字节。只有当前挂载的面板能收到用户逐次批准的 `uiControl` 事件。列表替换、面板关闭、会话切换、撤权或重新加载后，旧 ID 失效。该授权不会让插件操作宿主控件。旧版宿主不识别该权限。见 [SDK 用例](../../crates/foundation/work-plugin-api/sdk/README.md)。
 
 后台 `work.tools.register` 继续沿用 `background.tools.provide`。使用 `plugins.tools` 发现的 `action` 和 `registration`，向 `plugin/<插件 ID>/<工具名>` 传 `registration` 和 `input`。未返回 `action` 的旧宿主仍可用 `plugins.call_tool`。两种调用都核对前台会话、有效注册和单次批准。

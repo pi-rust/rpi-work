@@ -528,6 +528,8 @@ xvfb-run -a cargo run --manifest-path "$scratch/Cargo.toml" --bin verify
 
 ## Register panel buttons and background actions
 
+The [panel button example](../../examples/work-plugin-controls/plugin.json) requests only `desktop.setUiControls`. From the repository root, run `python3 examples/work-plugin-controls/build.py example.controls.tar` and import the archive in the resource catalog. Open the counter in a local conversation, find `加一` with `ui.find`, click its returned ID and approve the prompt manually. Withdraw with `注销按钮`. Find the new ID after registering again. `dispatched` confirms dispatch only. Check the counter in the panel for the result.
+
 Declare `"publish":{"capability":"desktop.setUiControls"}` in the `actions` of `panels/component.json` and request its separate grant. `registerUiButtons` replaces the mounted panel’s button list. Supply at most 32 unique IDs following the plugin ID rules, with labels up to 120 UTF-8 bytes. Only the current mount can receive individually approved `uiControl` events. Replacement, unmount, conversation changes, revocation and reload invalidate previous IDs. This grant does not give plugins control of the host UI. Older hosts do not recognize this grant. See the [SDK example](../../crates/foundation/work-plugin-api/sdk/README.md).
 
 Background `work.tools.register` still requires `background.tools.provide`. Discover `action` and `registration` with `plugins.tools`. Pass `registration` and `input` to `plugin/<plugin ID>/<tool name>`. Older hosts without an `action` field support `plugins.call_tool`. Both routes check the foreground session, registration and one-time approval.

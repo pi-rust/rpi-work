@@ -3,7 +3,11 @@
 #[cfg(any(target_os = "macos", all(test, feature = "ui-tests")))]
 use super::Workbench;
 use super::{Action, Reply, Request, Shell, required, search};
-use crate::shell::{Overlay, project_files::Tab, resource_settings::ResourceTab};
+use crate::shell::{
+    Overlay,
+    project_files::{FileControl, Tab},
+    resource_settings::ResourceTab,
+};
 use gpui::{Context, ScrollHandle, Window, px};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -32,6 +36,8 @@ enum Target {
     CloseFind,
     CloseContext,
     CloseDrawer,
+    CloseFloating,
+    ProjectFile(FileControl),
     InspectorTab(Tab),
     SubmitResourceSearch,
     FindStep(bool),
@@ -78,7 +84,7 @@ impl Control {
     fn button(id: impl Into<String>, label: impl Into<String>, target: Target) -> Self {
         Self::new(id, label, "button", target)
     }
-    fn state(mut self, state: impl Into<Value>) -> Self {
+    pub(in crate::shell) fn state(mut self, state: impl Into<Value>) -> Self {
         self.state = state.into();
         self
     }
@@ -117,14 +123,33 @@ impl Control {
         self.progress = progress;
         self
     }
-    fn scroll(id: &str, label: &str, scroll: &ScrollHandle) -> Self {
+    pub(in crate::shell) fn scroll(id: &str, label: &str, scroll: &ScrollHandle) -> Self {
         Self::new(id, label, "scroll", Target::Scroll(scroll.clone())).state(json!({
             "top": -f32::from(scroll.offset().y), "max": f32::from(scroll.max_offset().height)
         }))
     }
+    pub(in crate::shell) fn file(
+        id: String,
+        label: &str,
+        role: &'static str,
+        control: FileControl,
+    ) -> Self {
+        Self::new(id, label, role, Target::ProjectFile(control))
+    }
+    pub(in crate::shell) fn document_mode(label: &str, source: bool) -> Self {
+        let mut item = Self::new(
+            "files.mode",
+            label,
+            "select",
+            Target::ProjectFile(FileControl::Mode),
+        )
+        .state(if source { "source" } else { "preview" });
+        item.options = vec!["preview".into(), "source".into()];
+        item
+    }
     fn operation(&self) -> Option<Action> {
         match self.role {
-            "button" => Some(Action::UiClick),
+            "button" | "folder" | "file" => Some(Action::UiClick),
             "textbox" => Some(Action::UiFill),
             "switch" => Some(Action::UiToggle),
             "select" => Some(Action::UiSelect),
@@ -386,6 +411,19 @@ impl Shell {
                         .push(Control::button(id, label, Target::InspectorTab(tab)).state(active));
                 }
             }
+            if self.files.tab == Tab::Files
+                && self.plugin_ui.inspector.is_none()
+                && !self
+                    .plugin_ui
+                    .dock_open(work_plugin_api::UiSlot::EditorTabs)
+                && self.ui_enabled(Action::FileList)
+            {
+                self.file_controls(
+                    &mut controls,
+                    self.ui_enabled(Action::File),
+                    self.ui_enabled(Action::FileTabs),
+                );
+            }
         }
         if drawer.is_some() || self.layout.inspector_fullscreen {
             if self.ui_enabled(Action::PluginPanels) && self.ui_enabled(Action::PluginOpen) {
@@ -468,6 +506,13 @@ impl Shell {
             }
         }
         if self.ui_enabled(Action::PluginPanels) && self.ui_enabled(Action::PluginOpen) {
+            if self.floating_visible() {
+                controls.push(Control::button(
+                    "floating.close",
+                    self.tr("关闭浮动面板", "Close floating panel"),
+                    Target::CloseFloating,
+                ));
+            }
             if let Some(panels) = self.desktop_plugin_panels()["panels"].as_array() {
                 for panel in panels {
                     let (Some(plugin), Some(id), Some(label)) = (
@@ -678,6 +723,14 @@ impl Shell {
                     return Err("Drawer unavailable".into());
                 }
             }
+            Target::ProjectFile(control) => {
+                self.perform_file_control(control, args["value"].as_str(), window, cx)?
+            }
+            Target::CloseFloating => {
+                if !self.dismiss_floating_panel(window) {
+                    return Err("Floating panel unavailable".into());
+                }
+            }
             Target::CloseSearch => self.close_workbench_search(window, cx),
             Target::CloseFind => {
                 self.close_transcript_search(window, cx);
@@ -708,6 +761,16 @@ impl Shell {
 }
 
 impl Shell {
+    pub(super) fn ui_file_target(&self, id: &str, window: &Window) -> Option<String> {
+        self.control_surface(window)
+            .controls
+            .into_iter()
+            .find_map(|item| match item.target {
+                Target::ProjectFile(FileControl::File(path)) if item.id == id => Some(path),
+                _ => None,
+            })
+    }
+
     pub(super) fn dispatch_ui(
         &mut self,
         request: Request,
@@ -716,6 +779,25 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if action == Action::UiClick
+            && let Some(id) = request.arguments["id"]
+                .as_str()
+                .filter(|id| id.starts_with("tree/file/"))
+        {
+            let Some(path) = self.ui_file_target(id, window) else {
+                return respond(Err("File control unavailable".into()));
+            };
+            let Some(session) = self.session else {
+                return respond(Err("Session unavailable".into()));
+            };
+            if self.focused_input_is_marked(window) {
+                return respond(Err("Finish composing first".into()));
+            }
+            let Some(query) = Action::File.project_query(&json!({"path":path})) else {
+                return respond(Err("File query unavailable".into()));
+            };
+            return self.dispatch_project_query(session, request, query, respond, window, cx);
+        }
         let revision = self.navigation_revision;
         let current = super::caller::Caller::capture(self, &request.session, cx.entity_id());
         let current = move |shell: &Shell,
@@ -967,6 +1049,17 @@ mod tests {
         run(cx, Action::UiClick, json!({"id":"drawer.close"})).unwrap();
         cx.simulate_resize(gpui::size(px(1280.), px(820.)));
         cx.run_until_parked();
+        let store = crate::shell::desktop_plugins::Store(serde_json::from_value(json!({"records":[{
+            "manifest":{"schemaVersion":2,"id":"test.plugin","version":"1.0.0","name":"Test","engines":{"work":"*"},"contributions":[
+                {"type":"ui","slot":"workspace.floating.panel","scope":"session","id":"quick","title":"Quick"}
+            ]},"enabled":true,"sha256":"a".repeat(64)
+        }]})).unwrap());
+        cx.update(|_, cx| view.update(cx, |shell, _| shell.desktop_plugins.set_archives(store)));
+        run(cx, Action::UiClick, json!({"id":"panel/test.plugin/quick"})).unwrap();
+        assert!(cx.update(|_, cx| view.read(cx).floating_visible()));
+        run(cx, Action::UiClick, json!({"id":"floating.close"})).unwrap();
+        assert!(!cx.update(|_, cx| view.read(cx).floating_visible()));
+        assert!(run(cx, Action::UiClick, json!({"id":"floating.close"})).is_err());
         let draft = json!({"id":"composer.input","text":"测试草稿"});
         assert_eq!(
             run(cx, Action::UiFill, draft.clone()).unwrap()["submitted"],

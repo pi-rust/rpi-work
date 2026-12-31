@@ -230,6 +230,69 @@ impl Shell {
         (!self.files.show_source.contains(&id)).then_some(format)
     }
 
+    pub(super) fn select_document_mode(
+        &mut self,
+        id: super::DocumentId,
+        source: bool,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_document_id().as_ref() != Some(&id) {
+            return;
+        }
+        if source {
+            self.files.show_source.insert(id);
+            self.request_source_focus(window);
+        } else {
+            self.files.show_source.remove(&id);
+            self.sync_file_preview(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn preview_controls(
+        &self,
+        controls: &mut Vec<crate::shell::desktop_tools::ui::Control>,
+    ) {
+        use crate::shell::desktop_tools::ui::Control;
+        let Some(id) = self
+            .active_document_id()
+            .filter(|id| crate::data::plugin_project::visible(&id.path))
+        else {
+            return;
+        };
+        let state = match &self.files.result {
+            Some(Ok(Contents::Source(file))) if file.path == id.path => {
+                if TextPreview::for_path(&id.path).is_some() {
+                    let source = self.files.show_source.contains(&id);
+                    controls.push(Control::document_mode(
+                        self.tr("文档显示模式", "Document mode"),
+                        source,
+                    ));
+                    if !source
+                        && self
+                            .files
+                            .preview
+                            .as_ref()
+                            .is_none_or(|preview| preview.view.is_none())
+                    {
+                        "loading"
+                    } else if source {
+                        "source"
+                    } else {
+                        "preview"
+                    }
+                } else {
+                    "source"
+                }
+            }
+            Some(Ok(Contents::Image(_))) => "image",
+            Some(Err(_)) => "failed",
+            _ => "loading",
+        };
+        controls.push(Control::status("files.document".into(), id.path, state));
+    }
+
     pub(super) fn preview_switch(&self, path: &str, cx: &Context<Self>) -> Option<AnyElement> {
         let format = TextPreview::for_path(path)?;
         let id = self.active_document_id()?;
@@ -258,13 +321,7 @@ impl Shell {
                         })
                         .on_click(cx.listener(
                             move |shell, _, window, cx| {
-                                if source {
-                                    shell.files.show_source.insert(id.clone());
-                                    shell.request_source_focus(window);
-                                } else {
-                                    shell.files.show_source.remove(&id);
-                                }
-                                cx.notify();
+                                shell.select_document_mode(id.clone(),source,window,cx);
                             },
                         ))
                     }),

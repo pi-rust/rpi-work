@@ -11,6 +11,10 @@ use work_core::api::FileEntry;
 use super::{ActionTarget, Contents, Pending, Route, Shell, UiSlot, plugin_relative_path};
 use crate::{icons::icon, shell::file_format::FileFormat, theme::Palette};
 
+#[path = "file_tree_controls.rs"]
+mod controls;
+pub(in crate::shell) use controls::FileControl;
+
 #[path = "file_tree_cache.rs"]
 mod cache;
 

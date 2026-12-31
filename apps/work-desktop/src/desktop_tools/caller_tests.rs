@@ -38,6 +38,12 @@ async fn serve_project(listener: std::net::TcpListener) {
             "/api/v1/projects" => {
                 json!({"projects":[{"id":"rpi-work","name":"Caller","path":"/caller"}]})
             }
+            "/api/v1/projects/rpi-work/files?path=&page=1" => json!({
+                "path":"", "entries":[{"name":"note.txt","path":"note.txt","kind":"file","size":11}]
+            }),
+            "/api/v1/projects/rpi-work/file-location?path=note.txt" => json!({
+                "root":"/caller", "path":"note.txt", "worktree":false
+            }),
             "/api/v1/projects/rpi-work/file?path=note.txt" => {
                 json!({"path":"note.txt","content":"from caller"})
             }
@@ -331,5 +337,72 @@ fn pending_ui_wait_cannot_survive_takeover_rebinding_or_revocation(cx: &mut gpui
         cx.run_until_parked();
         let error = rx.try_recv().unwrap().unwrap_err();
         assert!(!error.contains("Timed out"), "{error}");
+    }
+}
+
+#[gpui::test]
+fn file_click_rechecks_permissions_and_selection_after_node_resolution(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::shell::project_files::Tab;
+    let (view, cx) = fixture(cx);
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+    cx.update(|window, cx| {
+        view.update(cx, |shell, cx| {
+            shell.session = Some(0);
+            shell.project = Some(0);
+            shell.files.tab = Tab::Files;
+            shell.reveal_inspector(window);
+            shell.reset_project_files(cx);
+        })
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let id = loop {
+        let rx = submit(
+            cx,
+            &view,
+            "ui.find",
+            json!({"role":"file","query":"note.txt"}),
+        );
+        let result = finish(cx, &rx).unwrap();
+        if let Some(id) = result["elements"][0]["id"].as_str() {
+            break id.to_owned();
+        }
+        assert!(Instant::now() < deadline, "{result}");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    for change in ["files.list", "files.open", "ui.click", "selection", "none"] {
+        let (tx, rx) = mpsc::channel();
+        cx.update(|window, cx| {
+            route(
+                &view,
+                Request::new("dark", "ui.click", json!({"id":id})),
+                move |reply| tx.send(reply).unwrap(),
+                window,
+                cx,
+            );
+            view.update(cx, |shell, cx| match change {
+                "selection" => shell.reset_project_files(cx),
+                "none" => (),
+                permission => {
+                    shell
+                        .preferences
+                        .disabled_desktop_actions
+                        .insert(permission.into());
+                }
+            });
+        });
+        let result = finish(cx, &rx);
+        if change == "none" {
+            assert_eq!(result.unwrap()["status"], "open_requested");
+        } else {
+            assert!(result.is_err(), "{change}");
+            cx.update(|_, cx| {
+                view.update(cx, |shell, _| {
+                    assert!(!shell.files.has_open_document("rpi-work", "note.txt"));
+                    shell.preferences.disabled_desktop_actions.clear();
+                })
+            });
+        }
     }
 }

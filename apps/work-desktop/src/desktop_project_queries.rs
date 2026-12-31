@@ -1,5 +1,5 @@
 //! Local desktop-tools reads share project routing and pagination with the inspector.
-use super::{Action, Reply, Request, Shell, Workbench};
+use super::{Action, Reply, Request, Shell};
 use crate::data::plugin_project::{DesktopRead, Query};
 use gpui::{Context, Window, prelude::*};
 use serde_json::{Value, json};
@@ -74,7 +74,9 @@ impl Shell {
             respond(Err("Select the calling session's local project".into()));
             return;
         };
-        let opening = request.action == Action::File.id();
+        let from_tree = request.action == Action::UiClick.id();
+        let opening = from_tree || request.action == Action::File.id();
+        let sequence = self.file_view_sequence();
         if opening
             && !self.project.is_some_and(|i| {
                 self.snapshot
@@ -94,13 +96,9 @@ impl Shell {
             }
         };
         let owner = cx.entity_id();
-        let binding = if opening {
-            None
-        } else {
-            match super::caller::Caller::capture(self, &request.session, owner) {
-                Ok(binding) => Some(binding),
-                Err(error) => return respond(Err(error)),
-            }
+        let binding = match super::caller::Caller::capture(self, &request.session, owner) {
+            Ok(binding) => binding,
+            Err(error) => return respond(Err(error)),
         };
         let revision = self.navigation_revision;
         let id = project.id.clone();
@@ -117,31 +115,40 @@ impl Shell {
             };
             let result = this
                 .update_in(cx, |shell, window, cx| {
-                    if let Some(binding) = binding {
+                    if !opening {
                         binding.check(shell, &request, window, cx)?;
                         return result;
                     }
-                    let (current, action) = shell.validated_request(&request)?;
-                    if request.expired()
-                        || !Workbench::shows(owner, window, cx)
-                        || shell.navigation_revision != revision
-                        || !shell
-                            .query_project(current)
-                            .is_some_and(|p| p.id == id && p.path == root)
-                    {
+                    binding.check_foreground(shell, &request, window, cx)?;
+                    if shell.navigation_revision != revision {
                         return Err("The calling session or project changed".into());
                     }
                     let mut result = result?;
-                    if action == Action::File {
-                        let file = result["linkPath"]
-                            .as_str()
-                            .and_then(FileReference::parse)
-                            .ok_or("Invalid file location")?;
-                        shell.with_agent_navigation(|shell| {
-                            shell.open_file_reference(&id, &file, window, cx);
-                        });
-                        result["status"] = json!("open_requested");
+                    if from_tree {
+                        let target = super::required(&request.arguments, "id")?;
+                        let path = shell
+                            .ui_file_target(target, window)
+                            .ok_or("File control expired")?;
+                        if sequence != shell.file_view_sequence()
+                            || shell.focused_input_is_marked(window)
+                            || result["worktree"] != false
+                            || result["path"] != path
+                            || result["linkPath"] != path
+                        {
+                            return Err("File selection changed".into());
+                        }
                     }
+                    let file = result["linkPath"]
+                        .as_str()
+                        .and_then(FileReference::parse)
+                        .ok_or("Invalid file location")?;
+                    shell.with_agent_navigation(|shell| {
+                        shell.open_file_reference(&id, &file, window, cx);
+                    });
+                    if from_tree {
+                        return Ok(json!({"status":"open_requested","id":request.arguments["id"]}));
+                    }
+                    result["status"] = json!("open_requested");
                     Ok(result)
                 })
                 .unwrap_or_else(|_| Err("Workbench closed".into()));

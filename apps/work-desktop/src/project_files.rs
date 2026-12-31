@@ -34,6 +34,7 @@ pub(crate) use changes_refresh::Observation;
 mod file_preview;
 #[path = "file_tree.rs"]
 mod file_tree;
+pub(super) use file_tree::FileControl;
 #[path = "project_lookup.rs"]
 mod lookup;
 #[path = "project_review_cache.rs"]
@@ -841,6 +842,7 @@ impl Shell {
         let Some(route) = route else { return };
         if let Some(draft) = self.retained_source() {
             self.files.result = Some(Ok(draft));
+            self.sync_file_preview(cx);
             return;
         }
         let Some(project) = self
@@ -876,6 +878,8 @@ impl Shell {
                         shell.observe_line_counts(cx);
                     } else {
                         shell.files.result = Some(result);
+                        // A hidden window may not draw while an agent waits for a preview.
+                        shell.sync_file_preview(cx);
                         cx.notify();
                     }
                 }
@@ -885,6 +889,10 @@ impl Shell {
             _display: display,
             request,
         });
+    }
+
+    pub(super) fn file_view_sequence(&self) -> u64 {
+        self.files.sequence
     }
 
     pub(super) fn show_project_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
