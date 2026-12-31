@@ -130,8 +130,10 @@ impl Shell {
                 .placeholder(self.tr("例如 100k，留空不限", "e.g. 100k, blank for no limit"))
         });
         let turns = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(self.tr("例如 5，留空不限", "e.g. 5, blank for no limit"))
+            InputState::new(window, cx).placeholder(self.tr(
+                "例如 100，留空按扩展设置",
+                "e.g. 100, blank for extension defaults",
+            ))
         });
         let events = [&title, &notes, &budget, &turns]
             .into_iter()
@@ -306,8 +308,8 @@ impl Shell {
         };
         let Ok(turns) = turn_limit(&form.turns.read(cx).value()) else {
             form.error = Some(locale.text(
-                "轮次上限须为正整数，留空表示不限。",
-                "Enter a positive whole number for the turn limit or leave it blank.",
+                "轮次上限须为正整数，留空按扩展设置。",
+                "Enter a positive whole number or leave blank for extension defaults.",
             ));
             cx.notify();
             return;
@@ -1037,7 +1039,11 @@ mod tests {
             })
         });
         let wait = |cx: &mut gpui::VisualTestContext, ready: fn(&Shell) -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(12);
+            // A hundred real RPC turns take longer than a short fixture. Keep
+            // the same stall deadline and renew it only on confirmed progress.
+            const STALL_TIMEOUT: Duration = Duration::from_secs(12);
+            let mut deadline = Instant::now() + STALL_TIMEOUT;
+            let mut observed = 0;
             loop {
                 cx.run_until_parked();
                 if cx.update(|_, cx| ready(shell.read(cx))) {
@@ -1052,6 +1058,12 @@ mod tests {
                             g.error,
                             g.current
                         );
+                        if let Some(used) = g.current.as_ref().and_then(|goal| goal.turns_used)
+                            && used > observed
+                        {
+                            observed = used;
+                            deadline = Instant::now() + STALL_TIMEOUT;
+                        }
                         assert!(
                             Instant::now() < deadline,
                             "{:?} {:?}",

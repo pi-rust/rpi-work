@@ -138,7 +138,11 @@ impl Shell {
             .child(div().h(gpui::px(1.)).bg(p.divider))
             .child(metric(
                 self.tr("已用轮次", "Turns used"),
-                budget(goal.turns_used, goal.max_turns, unlimited),
+                budget(
+                    goal.turns_used,
+                    goal.max_turns,
+                    self.tr("未设总上限", "No total limit"),
+                ),
             ))
             .when_some(goal.automatic_turns, |card, turns| {
                 card.child(metric(
