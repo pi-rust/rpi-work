@@ -19,6 +19,11 @@ fn control_id(kind: &str, project: &str, path: &str) -> String {
     format!("tree/{kind}/{:x}", digest.finalize())
 }
 
+fn openable(path: &str) -> bool {
+    work_viewmodel::conversation::markdown::FileReference::parse(path)
+        .is_some_and(|file| file.line.is_none() && file.path == path)
+}
+
 impl Shell {
     pub(in crate::shell) fn file_controls(
         &self,
@@ -44,6 +49,22 @@ impl Shell {
         ));
         if tabs && open {
             self.preview_controls(controls);
+            // An open document remains selectable after its directory collapses.
+            if let Some(strip) = self.files.source_tabs.get(&project.id) {
+                for path in &strip.paths {
+                    if visible(path) && openable(path) {
+                        controls.push(
+                            Control::file(
+                                control_id("tab", &project.id, path),
+                                path,
+                                "fileTab",
+                                FileControl::File(path.clone()),
+                            )
+                            .state(strip.active.as_ref() == Some(path)),
+                        );
+                    }
+                }
+            }
         }
         let active = match &self.files.route {
             Some(Route::Source(path)) if tabs => Some(path.as_str()),
@@ -83,13 +104,7 @@ impl Shell {
                             pending.push(path);
                         }
                     }
-                    "file"
-                        if open
-                            && work_viewmodel::conversation::markdown::FileReference::parse(
-                                path,
-                            )
-                            .is_some_and(|file| file.line.is_none() && file.path == path) =>
-                    {
+                    "file" if open && openable(path) => {
                         let mut item = Control::file(
                             control_id("file", &project.id, path),
                             path,
@@ -246,7 +261,34 @@ fn controls_only_expose_loaded_rows_in_the_bound_project(cx: &mut gpui::TestAppC
                 control_id("file", "another-project", "docs/文 档.md")
             );
             assert_eq!(items(shell, false).len(), 1);
+            let tabs = shell.files.source_tabs.entry(project).or_default();
+            tabs.paths = vec!["docs/文 档.md".into(), ".env.local".into()];
+            tabs.active = Some(tabs.paths[0].clone());
+            shell
+                .files
+                .tree
+                .directories
+                .get_mut("docs")
+                .unwrap()
+                .expanded = false;
+            let tab_rows = |shell: &Shell, open, tabs| {
+                let mut controls = Vec::new();
+                shell.file_controls(&mut controls, open, tabs);
+                controls
+                    .iter()
+                    .map(|control| control.describe(shell))
+                    .filter(|item| item["role"] == "fileTab")
+                    .collect::<Vec<_>>()
+            };
+            let rows = tab_rows(shell, true, true);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["label"], "docs/文 档.md");
+            assert_eq!(rows[0]["state"], true);
+            assert_ne!(rows[0]["id"], expanded[1]["id"]);
+            assert!(tab_rows(shell, true, false).is_empty());
+            assert!(tab_rows(shell, false, true).is_empty());
             shell.project = Some(1);
+            assert!(tab_rows(shell, true, true).is_empty());
             assert!(items(shell, true).is_empty());
         });
     });

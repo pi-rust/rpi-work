@@ -58,6 +58,7 @@ pub(super) struct Page {
     download_result: Option<(InstallFeedback, String)>,
     pub(super) unread: bool,
     preview: Option<Arc<Preview>>,
+    review_instance: uuid::Uuid,
     list_offset: Point<Pixels>,
     details_open: bool,
     installations: Vec<Installation>,
@@ -73,6 +74,7 @@ fn portal_download_key(plugin: &catalog::PortalPlugin) -> String {
 }
 
 struct Installation {
+    instance: uuid::Uuid,
     preview: Arc<Preview>,
     stage: InstallationStage,
     task: Option<Task<()>>,
@@ -2749,6 +2751,7 @@ impl Shell {
                     || !matches!(job.stage, InstallationStage::Finished(Ok(_)))
             });
         }
+        page.review_instance = uuid::Uuid::new_v4();
         page.preview = Some(preview);
         page.details_open = false;
         page.list_offset = offset;
@@ -2869,16 +2872,20 @@ impl Shell {
                     self.tr("插件下载", "Plugin transfer").into(),
                     job.status(),
                 )
+                .bound(job.instance)
                 .transfer(job.transfer()),
             );
         }
         if let Some(preview) = page.awaiting_review() {
             let manifest = preview.archive.manifest();
-            controls.push(Control::status(
-                format!("install/{}", manifest.id),
-                manifest.name.clone(),
-                "review",
-            ));
+            controls.push(
+                Control::status(
+                    format!("install/{}", manifest.id),
+                    manifest.name.clone(),
+                    "review",
+                )
+                .bound(page.review_instance),
+            );
         }
         for job in page.installations.iter().rev() {
             let manifest = job.preview.archive.manifest();
@@ -2889,11 +2896,14 @@ impl Shell {
                 InstallationStage::Finished(Ok(_)) => "installed",
                 InstallationStage::Finished(Err(_)) => "failed",
             };
-            controls.push(Control::status(
-                format!("install/{}/{}", manifest.id, manifest.version),
-                manifest.name.clone(),
-                state,
-            ));
+            controls.push(
+                Control::status(
+                    format!("install/{}/{}", manifest.id, manifest.version),
+                    manifest.name.clone(),
+                    state,
+                )
+                .bound(job.instance),
+            );
         }
     }
 
@@ -3798,6 +3808,7 @@ impl Shell {
                 page.installations.remove(old);
             }
             page.installations.push(Installation {
+                instance: uuid::Uuid::new_v4(),
                 preview,
                 stage: InstallationStage::Queued,
                 task: Some(task),

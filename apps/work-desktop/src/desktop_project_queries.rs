@@ -146,7 +146,12 @@ impl Shell {
                         shell.open_file_reference(&id, &file, window, cx);
                     });
                     if from_tree {
-                        return Ok(json!({"status":"open_requested","id":request.arguments["id"]}));
+                        let mut reply =
+                            json!({"status":"open_requested","id":request.arguments["id"]});
+                        if let Some(instance) = shell.open_document_instance(&file.path) {
+                            reply["instance"] = json!(instance.to_string());
+                        }
+                        return Ok(reply);
                     }
                     result["status"] = json!("open_requested");
                     Ok(result)

@@ -61,6 +61,7 @@ pub(in crate::shell) struct Control {
     state: Value,
     options: Vec<String>,
     progress: Option<(u64, usize, usize)>,
+    instance: Option<uuid::Uuid>,
     target: Target,
 }
 
@@ -78,6 +79,7 @@ impl Control {
             state: Value::Null,
             options: Vec::new(),
             progress: None,
+            instance: None,
             target,
         }
     }
@@ -119,6 +121,18 @@ impl Control {
     pub(in crate::shell) fn status(id: String, label: String, state: &str) -> Self {
         Self::new(id, label, "status", Target::Status).state(state)
     }
+    pub(in crate::shell) fn bound(mut self, instance: uuid::Uuid) -> Self {
+        self.instance = Some(instance);
+        self
+    }
+    fn check_instance(&self, args: &Value) -> Result<(), String> {
+        if let Some(expected) = args["instance"].as_str()
+            && self.instance.is_none_or(|id| id.to_string() != expected)
+        {
+            return Err("Control instance changed. Inspect the current target again.".into());
+        }
+        Ok(())
+    }
     pub(in crate::shell) fn transfer(mut self, progress: Option<(u64, usize, usize)>) -> Self {
         self.progress = progress;
         self
@@ -149,7 +163,7 @@ impl Control {
     }
     fn operation(&self) -> Option<Action> {
         match self.role {
-            "button" | "folder" | "file" => Some(Action::UiClick),
+            "button" | "folder" | "file" | "fileTab" => Some(Action::UiClick),
             "textbox" => Some(Action::UiFill),
             "switch" => Some(Action::UiToggle),
             "select" => Some(Action::UiSelect),
@@ -171,6 +185,9 @@ impl Control {
         };
         let mut descriptor = json!({"id":self.id, "label":self.label, "role":self.role, "state":self.state,
             "options":self.options, "action":action, "source":source});
+        if let Some(instance) = self.instance {
+            descriptor["instance"] = json!(instance.to_string());
+        }
         if let Some((percent, received, total)) = self.progress {
             descriptor["progress"] = json!({"percent":percent,"received":received,"total":total});
         }
@@ -183,9 +200,30 @@ struct Surface {
     controls: Vec<Control>,
 }
 impl Surface {
+    fn instance(&self, args: &Value) -> Option<uuid::Uuid> {
+        self.controls
+            .iter()
+            .find(|c| c.id == args["id"])
+            .and_then(|c| c.instance)
+    }
+    fn poll(&self, shell: &Shell, args: &Value, expected: &mut Option<uuid::Uuid>) -> Reply {
+        if let Some(instance) = self.instance(args) {
+            if *expected.get_or_insert(instance) != instance {
+                return Err("Control instance changed while waiting".into());
+            }
+        } else if (expected.is_some() || args.get("instance").is_some())
+            && args["state"] != "absent"
+        {
+            return Err("Control instance is no longer available".into());
+        }
+        self.read(shell, Action::UiWait, args)
+    }
     fn read(&self, shell: &Shell, action: Action, args: &Value) -> Reply {
         if matches!(action, Action::UiInspect | Action::UiWait) {
             let item = self.controls.iter().find(|item| item.id == args["id"]);
+            if let Some(item) = item {
+                item.check_instance(args)?;
+            }
             if action == Action::UiWait {
                 if self.name == "protected" && args["id"] != "dialog" {
                     return Err("Workbench UI unavailable or under user control".into());
@@ -623,6 +661,7 @@ impl Shell {
             .into_iter()
             .find(|c| c.id == id && c.operation() == Some(action))
             .ok_or("Control or operation unavailable in this view")?;
+        item.check_instance(args)?;
         let mut forward = |shell: &mut Shell, delegate: Action, params: Value| {
             let session = shell.session.ok_or("Missing active session")?;
             Action::resolve(delegate.id(), &shell.preferences.disabled_desktop_actions)?;
@@ -782,7 +821,7 @@ impl Shell {
         if action == Action::UiClick
             && let Some(id) = request.arguments["id"]
                 .as_str()
-                .filter(|id| id.starts_with("tree/file/"))
+                .filter(|id| id.starts_with("tree/file/") || id.starts_with("tree/tab/"))
         {
             let Some(path) = self.ui_file_target(id, window) else {
                 return respond(Err("File control unavailable".into()));
@@ -815,6 +854,9 @@ impl Shell {
         };
         if action == Action::UiWait {
             let owned_page = self.agent_owns_page();
+            // Capture before yielding. A new tab or batch item may already own
+            // the same public control ID by the time the first poll runs.
+            let mut expected = self.control_surface(window).instance(&request.arguments);
             let timeout = request.arguments["timeout_ms"]
                 .as_u64()
                 .map_or(WAIT_DEFAULT, Duration::from_millis);
@@ -827,9 +869,8 @@ impl Shell {
                             if owned_page && !shell.agent_owns_page() {
                                 return Err("The user took control of this page".into());
                             }
-                            shell
-                                .control_surface(window)
-                                .read(shell, action, &request.arguments)
+                            let surface = shell.control_surface(window);
+                            surface.poll(shell, &request.arguments, &mut expected)
                         })
                         .unwrap_or_else(|_| Err("Workbench closed".into()));
                     if !matches!(state, Ok(Value::Null)) {
@@ -930,6 +971,14 @@ mod tests {
         use super::super::plugin_tools::bind_alias;
         for (action, args) in [
             (Action::UiFind, json!({})),
+            (
+                Action::UiInspect,
+                json!({"id":"files.document","instance":"bad"}),
+            ),
+            (
+                Action::UiSelect,
+                json!({"id":"files.mode","instance":false,"value":"source"}),
+            ),
             (Action::UiFind, json!({"limit":1})),
             (Action::UiTree, json!({"limit":0})),
             (Action::UiTree, json!({"offset":-1})),
@@ -965,6 +1014,73 @@ mod tests {
         ] {
             assert!(Action::resolve(invalid, &Default::default()).is_err());
         }
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn waits_follow_the_original_transfer_and_document_only(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+            let view = cx.new(|cx| {
+                Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    None,
+                    gpui::WindowAppearance::Light,
+                    cx,
+                )
+            });
+            let shell = view.read(cx);
+            for id in ["files.document", "plugins.transfer", "install/sample/1.0.0"] {
+                let original = uuid::Uuid::new_v4();
+                let next = uuid::Uuid::new_v4();
+                let surface = |key, state: &str| Surface {
+                    name: "workbench",
+                    controls: vec![Control::status(id.into(), "sample".into(), state).bound(key)],
+                };
+                let mut expected = None;
+                let args = json!({"id":id,"state":"done"});
+                assert_eq!(
+                    surface(original, "loading")
+                        .poll(shell, &args, &mut expected)
+                        .unwrap(),
+                    Value::Null
+                );
+                assert_eq!(expected, Some(original));
+                assert!(
+                    surface(next, "done")
+                        .poll(shell, &args, &mut expected)
+                        .is_err()
+                );
+                let done = surface(original, "done")
+                    .poll(shell, &args, &mut expected)
+                    .unwrap();
+                assert_eq!(done["element"]["instance"], original.to_string());
+                let stale = json!({"id":id,"instance":original.to_string()});
+                assert!(
+                    surface(next, "done")
+                        .read(shell, Action::UiInspect, &stale)
+                        .is_err()
+                );
+                assert!(
+                    surface(next, "done")
+                        .poll(shell, &stale, &mut None)
+                        .is_err()
+                );
+                let empty = Surface {
+                    name: "workbench",
+                    controls: Vec::new(),
+                };
+                assert!(empty.poll(shell, &args, &mut expected).is_err());
+                assert!(
+                    empty
+                        .poll(shell, &json!({"id":id,"state":"absent"}), &mut expected)
+                        .unwrap()["element"]
+                        .is_null()
+                );
+            }
+        });
     }
 
     #[cfg(feature = "ui-tests")]

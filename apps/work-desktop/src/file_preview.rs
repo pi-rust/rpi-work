@@ -265,10 +265,10 @@ impl Shell {
             Some(Ok(Contents::Source(file))) if file.path == id.path => {
                 if TextPreview::for_path(&id.path).is_some() {
                     let source = self.files.show_source.contains(&id);
-                    controls.push(Control::document_mode(
-                        self.tr("文档显示模式", "Document mode"),
-                        source,
-                    ));
+                    controls.push(
+                        Control::document_mode(self.tr("文档显示模式", "Document mode"), source)
+                            .bound(self.files.document_instance),
+                    );
                     if !source
                         && self
                             .files
@@ -290,7 +290,10 @@ impl Shell {
             Some(Err(_)) => "failed",
             _ => "loading",
         };
-        controls.push(Control::status("files.document".into(), id.path, state));
+        controls.push(
+            Control::status("files.document".into(), id.path, state)
+                .bound(self.files.document_instance),
+        );
     }
 
     pub(super) fn preview_switch(&self, path: &str, cx: &Context<Self>) -> Option<AnyElement> {

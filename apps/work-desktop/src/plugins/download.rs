@@ -5,6 +5,7 @@ use tokio::sync::watch;
 use work_host::plugins::catalog::ArchiveProgress;
 
 pub(super) struct PluginDownload {
+    pub(super) instance: uuid::Uuid,
     pub(super) target: DownloadTarget,
     pub(super) cancel: watch::Sender<bool>,
     phase: ArchiveProgress,
@@ -32,6 +33,7 @@ impl PluginDownload {
 
     pub(super) fn new(target: DownloadTarget, cancel: watch::Sender<bool>) -> Self {
         Self {
+            instance: uuid::Uuid::new_v4(),
             target,
             cancel,
             phase: ArchiveProgress::Resolving,
@@ -44,11 +46,13 @@ impl PluginDownload {
     pub(super) fn observe(&mut self, cx: &mut Context<Shell>) -> watch::Sender<ArchiveProgress> {
         let (tx, mut rx) = watch::channel(self.phase);
         let cancel = self.cancel.clone();
+        let instance = self.instance;
         self.observer = Some(cx.spawn(async move |this, cx| {
             while rx.changed().await.is_ok() {
                 let next = *rx.borrow_and_update();
                 let _ = this.update(cx, |shell, cx| {
                     if let Some(job) = shell.resource_settings.plugins.download.as_mut()
+                        && job.instance == instance
                         && job.cancel.same_channel(&cancel)
                         && !*cancel.borrow()
                         && job.phase != next
@@ -193,6 +197,7 @@ impl Shell {
             }
         };
         let cancel = job.cancel.clone();
+        let instance = job.instance;
         let header = div()
             .flex()
             .flex_wrap()
@@ -210,6 +215,7 @@ impl Shell {
                         .debug_selector(|| "cancel-plugin-download".into())
                         .on_click(cx.listener(move |shell, _, _, cx| {
                             if let Some(job) = &shell.resource_settings.plugins.download
+                                && job.instance == instance
                                 && job.cancel.same_channel(&cancel)
                                 && job.can_cancel()
                             {
@@ -338,6 +344,17 @@ mod tests {
             });
             assert!(job.batch());
             assert_eq!(job.can_cancel(), expected);
+            let next = PluginDownload::new(
+                DownloadTarget::Batch {
+                    finished: finished + 1,
+                    total: 3,
+                    writing: false,
+                    release: "Next".into(),
+                },
+                job.cancel.clone(),
+            );
+            assert!(next.cancel.same_channel(&job.cancel));
+            assert_ne!(next.instance, job.instance);
         }
     }
 
@@ -407,6 +424,7 @@ mod tests {
             ),
         ] {
             let (mut job, stop) = PluginDownload::start(target);
+            let instance = job.instance;
             let progress = cx.update(|window, cx| {
                 view.update(cx, |shell, cx| {
                     let progress = job.observe(cx);
@@ -453,6 +471,7 @@ mod tests {
                     shell.plugin_task_controls(&mut items);
                     let item = items.first().unwrap().describe(shell);
                     assert_eq!(item["state"], "downloading");
+                    assert_eq!(item["instance"], instance.to_string());
                     assert_eq!(
                         item["progress"],
                         json!({"percent":25,"received":256,"total":1024})
@@ -564,6 +583,7 @@ mod tests {
                     .plugins
                     .installations
                     .push(Installation {
+                        instance: uuid::Uuid::new_v4(),
                         preview: preview.clone(),
                         stage: InstallationStage::Installing,
                         task: Some(Task::ready(())),

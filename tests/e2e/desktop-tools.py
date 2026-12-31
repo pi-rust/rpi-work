@@ -257,6 +257,7 @@ def tool_result(content):
 def check_results(server):
     shots = iter(server.snapshots)
     screenshot_sizes = []
+    opened_instances = set()
     for (action, args), result in zip(server.calls, server.seen[1:], strict=True):
         if action in EXPECTED_STATUS:
             assert result["status"] == EXPECTED_STATUS[action], (action, result)
@@ -269,12 +270,18 @@ def check_results(server):
                 assert {"workbench.settings.open", "conversation"} <= ids, ids
             assert "fixture draft" not in json.dumps(result)
         elif action == "ui.find":
-            if args.get("role") in ("file", "folder"):
+            if args.get("role") in ("file", "folder", "fileTab"):
                 assert [item["label"] for item in result["elements"]] == [args["query"]], result
+                if args["role"] == "fileTab":
+                    assert result["elements"][0]["state"] is False, result
             else:
                 assert any(item["id"] == "preferences.animations" for item in result["elements"]), result
         elif action == "ui.inspect":
-            assert result["element"]["state"] == "narrow", result
+            if args["id"] == "files.mode":
+                assert result["element"]["instance"] == args["instance"], result
+                assert result["element"]["state"] == "preview", result
+            else:
+                assert result["element"]["state"] == "narrow", result
         elif action == "ui.wait_for":
             if args.get("state") == "absent":
                 assert result["element"] is None, result
@@ -282,12 +289,18 @@ def check_results(server):
                 assert result["element"]["id"] == args["id"], result
                 if args["id"] == "files.document":
                     assert result["element"]["state"] == args["state"], result
-                    assert result["element"]["label"] == "guides/介绍 demo.md", result
+                    assert result["element"]["label"] == current_file, result
+                    assert result["element"]["instance"] == current_instance, result
                 if args.get("state") in ("false", False):
                     assert result["element"]["state"] is False
         elif action == "ui.click":
-            if args["id"].startswith("tree/file/"):
-                assert result == {"status":"open_requested", "id":args["id"]}, result
+            if args["id"].startswith(("tree/file/", "tree/tab/")):
+                current_file = server.file_labels[args["id"]]
+                current_instance = result["instance"]
+                assert str(uuid.UUID(current_instance)) == current_instance
+                assert current_instance not in opened_instances
+                opened_instances.add(current_instance)
+                assert result == {"status":"open_requested", "id":args["id"], "instance":current_instance}, result
             else:
                 assert result["status"] in ("dispatched", "opened", "closed"), result
         elif action == "ui.scroll":
@@ -648,11 +661,13 @@ def run(desktop, rpi, *, browser_only=False, project_only=False, ui_only=False):
             ("mcp.list", {}),
         ]
         if ui_only:
+            server.file_labels = {}
             def choose_row():
                 entries = server.seen[-1]["elements"]
                 if len(entries) != 1:
                     server.failure = ("Expected one file tree match", entries)
                     return {"id":"missing"}
+                server.file_labels[entries[0]["id"]] = entries[0]["label"]
                 return {"id":entries[0]["id"]}
             server.calls = [
                 ("capabilities", {}), ("ui.tree", {}),
@@ -686,10 +701,19 @@ def run(desktop, rpi, *, browser_only=False, project_only=False, ui_only=False):
                 ("ui.find", {"query":"guides/介绍 demo.md", "role":"file"}),
                 ("ui.click", choose_row),
                 ("ui.wait_for", {"id":"files.document", "state":"preview"}),
-                ("ui.select", {"id":"files.mode","value":"source"}),
+                ("ui.select", lambda: {"id":"files.mode","value":"source","instance":server.seen[-1]["element"]["instance"]}),
                 ("ui.wait_for", {"id":"files.document", "state":"source"}),
                 ("ui.select", {"id":"files.mode","value":"preview"}),
                 ("ui.wait_for", {"id":"files.document", "state":"preview"}),
+                ("ui.find", {"query":"guides", "role":"folder"}),
+                ("ui.click", choose_row),
+                ("ui.find", {"query":"sample.txt", "role":"file"}),
+                ("ui.click", choose_row),
+                ("ui.wait_for", lambda: {"id":"files.document", "state":"source", "instance":server.seen[-1]["instance"]}),
+                ("ui.find", {"query":"guides/介绍 demo.md", "role":"fileTab"}),
+                ("ui.click", choose_row),
+                ("ui.wait_for", lambda: {"id":"files.document", "state":"preview", "instance":server.seen[-1]["instance"]}),
+                ("ui.inspect", lambda: {"id":"files.mode", "instance":server.seen[-1]["element"]["instance"]}),
             ]
         if browser_only:
             # The library is unpacked before the native workbench's first layout.

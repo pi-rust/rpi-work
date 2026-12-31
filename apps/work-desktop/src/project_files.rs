@@ -344,6 +344,7 @@ pub(super) struct Panel {
     preview: Option<file_preview::Preview>,
     open_error: Option<String>,
     sequence: u64,
+    document_instance: uuid::Uuid,
     pub(super) source_line: Option<u32>,
     focus_source_on_load: bool,
     pending: Option<Pending>,
@@ -838,6 +839,9 @@ impl Shell {
         self.files.route = route.clone();
         self.prune_source_documents();
         self.files.sequence += 1;
+        if matches!(route, Some(Route::Source(_))) {
+            self.files.document_instance = uuid::Uuid::new_v4();
+        }
         cx.notify();
         let Some(route) = route else { return };
         if let Some(draft) = self.retained_source() {
@@ -889,6 +893,12 @@ impl Shell {
             _display: display,
             request,
         });
+    }
+
+    pub(super) fn open_document_instance(&self, path: &str) -> Option<uuid::Uuid> {
+        (self.files.tab == Tab::Files
+            && matches!(&self.files.route, Some(Route::Source(active)) if active == path))
+        .then_some(self.files.document_instance)
     }
 
     pub(super) fn file_view_sequence(&self) -> u64 {

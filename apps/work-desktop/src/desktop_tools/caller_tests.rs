@@ -44,6 +44,12 @@ async fn serve_project(listener: std::net::TcpListener) {
             "/api/v1/projects/rpi-work/file-location?path=note.txt" => json!({
                 "root":"/caller", "path":"note.txt", "worktree":false
             }),
+            "/api/v1/projects/rpi-work/file?path=first.md" => {
+                json!({"path":"first.md","content":"# One"})
+            }
+            "/api/v1/projects/rpi-work/file?path=second.md" => {
+                json!({"path":"second.md","content":"# Two"})
+            }
             "/api/v1/projects/rpi-work/file?path=note.txt" => {
                 json!({"path":"note.txt","content":"from caller"})
             }
@@ -405,4 +411,71 @@ fn file_click_rechecks_permissions_and_selection_after_node_resolution(
             });
         }
     }
+}
+
+#[gpui::test]
+fn document_wait_and_mode_selection_cannot_follow_a_different_file(cx: &mut gpui::TestAppContext) {
+    let clock = cx.executor();
+    let (view, cx) = fixture(cx);
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+    let open = |cx: &mut gpui::VisualTestContext, path: &str| {
+        cx.update(|window, cx| {
+            view.update(cx, |shell, cx| {
+                shell.session = Some(0);
+                shell.project = Some(0);
+                shell.reset_project_files(cx);
+                shell.open_tool_source("rpi-work", path, None, window, cx);
+                shell.open_document_instance(path).unwrap().to_string()
+            })
+        })
+    };
+    let first = open(cx, "first.md");
+    let pending = submit(
+        cx,
+        &view,
+        "ui.wait_for",
+        json!({"id":"files.document","state":"source"}),
+    );
+    cx.run_until_parked();
+    assert!(matches!(pending.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    let second = open(cx, "second.md");
+    assert_ne!(first, second);
+    clock.advance_clock(Duration::from_millis(150));
+    cx.run_until_parked();
+    assert!(
+        pending
+            .try_recv()
+            .unwrap()
+            .unwrap_err()
+            .contains("instance")
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let read = submit(
+            cx,
+            &view,
+            "ui.inspect",
+            json!({"id":"files.document","instance":second}),
+        );
+        let result = finish(cx, &read).unwrap();
+        if result["element"]["state"] == "preview" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{result}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let stale = submit(
+        cx,
+        &view,
+        "ui.select",
+        json!({"id":"files.mode","instance":first,"value":"source"}),
+    );
+    assert!(finish(cx, &stale).unwrap_err().contains("instance"));
+    let read = submit(
+        cx,
+        &view,
+        "ui.inspect",
+        json!({"id":"files.mode","instance":second}),
+    );
+    assert_eq!(finish(cx, &read).unwrap()["element"]["state"], "preview");
 }

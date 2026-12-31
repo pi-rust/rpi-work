@@ -53,13 +53,13 @@ actions! {
     Capabilities => ("capabilities", "", "列出动作、设置分类和当前可用的工作台命令", "List available actions, commands and settings sections"),
     UiTree => ("ui.tree", "offset?, limit?", "列出当前工作台的可自动化控件，不读取输入内容", "List automation controls in this workbench without input contents"),
     UiFind => ("ui.find", "query?, role?, offset?, limit?", "按控件名称、ID 或角色查找", "Find workbench controls by name, ID or role"),
-    UiInspect => ("ui.inspect", "id", "读取当前控件的状态和可用操作", "Inspect a current control's state and operations"),
+    UiInspect => ("ui.inspect", "id, instance?", "读取当前控件的状态和可用操作", "Inspect a current control's state and operations"),
     UiClick => ("ui.click", "id", "触发已登记的工作台按钮，保留原有确认", "Activate a registered workbench button with normal confirmations"),
     UiFill => ("ui.fill", "id, text", "填写搜索框或空草稿，不发送内容", "Fill a search field or an empty draft without submitting"),
-    UiSelect => ("ui.select", "id, value", "选择控件列出的选项", "Choose a listed control option"),
+    UiSelect => ("ui.select", "id, value, instance?", "选择控件列出的选项", "Choose a listed control option"),
     UiToggle => ("ui.toggle", "id, checked", "将开关设置为指定状态", "Set a switch to a specific state"),
     UiScroll => ("ui.scroll", "id, dy", "按像素滚动工作台区域，正值向下", "Scroll a workbench region in pixels, positive down"),
-    UiWait => ("ui.wait_for", "id, state?, timeout_ms?", "等待控件出现、消失或达到指定状态", "Wait for a control to appear, disappear or reach a state"),
+    UiWait => ("ui.wait_for", "id, state?, timeout_ms?, instance?", "等待控件出现、消失或达到指定状态", "Wait for a control to appear, disappear or reach a state"),
     #[cfg(target_os="macos")]
     UiScreenshot => ("ui.screenshot", "", "经逐次确认后截取当前工作台窗口（macOS 14 及以上）", "Capture this workbench window after one-time approval (macOS 14+)"),
     ReadPrefs => ("preferences.get", "", "读取可修改的桌面偏好", "Read editable desktop preferences"),
@@ -221,6 +221,9 @@ impl Action {
                 {
                     value.as_str().is_some_and(work_plugin_api::is_plugin_id)
                 }
+                "instance" => value.as_str().is_some_and(|id| {
+                    uuid::Uuid::try_parse(id).is_ok_and(|key| key.to_string() == id)
+                }),
                 "id" if self.id().starts_with("ui.") => value.as_str().is_some_and(ui::valid_id),
                 "state" if self == Self::UiWait && value.is_boolean() => true,
                 "role" | "state" => value.as_str().is_some_and(|s| {
