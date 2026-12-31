@@ -123,7 +123,10 @@ impl Render for Clock {
         let label = shell
             .text(duration(elapsed), 12., shell.palette.muted)
             .flex_none();
-        if goal.status == Status::Active && goal.active_since.is_some() && self.tick.is_none() {
+        if goal.display_status() == Status::Active
+            && goal.active_since.is_some()
+            && self.tick.is_none()
+        {
             let delay = cx.background_executor().timer(Duration::from_secs(1));
             self.tick = Some(cx.spawn(async move |clock, cx| {
                 delay.await;
@@ -360,7 +363,7 @@ impl Shell {
         let label = if panel.stale {
             self.tr("状态待核对", "Status unknown")
         } else {
-            self.goal_status_label(goal.status, narrow)?
+            self.goal_status_label(goal.display_status(), narrow)?
         };
         let enabled = panel.write.is_none() && !panel.stale && self.goal_available();
         let toggle = goal.toggle();

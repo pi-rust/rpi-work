@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import time
+import time
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -16,6 +17,11 @@ class Fixture(BaseHTTPRequestHandler):
         self.rfile.read(int(self.headers['Content-Length']))
         self.server.calls += 1
         turn = self.server.calls
+        if self.server.failure and turn == 1:
+            self.send_error(503 if self.server.failure == 'retry' else 400, 'fixture error')
+            return
+        if self.server.failure == 'wait':
+            time.sleep(0.2)  # Allow the resume acknowledgement to precede settlement.
         if turn > self.server.limit:
             self.send_error(400, 'Turn limit exceeded')
             return
@@ -29,7 +35,7 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(b'data: [DONE]\n\n')
 
 
-def verify(test, runtime, extension, limit, atomic):
+def verify(test, runtime, extension, limit, atomic, failure=None):
     with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Fixture) as server:
         root = Path(tmp).resolve()
         agent = root / 'agent'
@@ -44,6 +50,7 @@ fi
 exec "$FIXTURE_RPI" "$@"
 ''')
         launcher.chmod(0o700)
+        server.failure = failure
         server.limit = limit
         server.calls = 0
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -51,12 +58,14 @@ exec "$FIXTURE_RPI" "$@"
                     'apiKey': 'fixture', 'models': [{'id': 'test', 'contextWindow': 131072, 'maxTokens': 512}]}
         (agent / 'models.json').write_text(json.dumps({'providers': {'fixture': provider}}))
         (agent / 'settings.json').write_text(json.dumps({
-            'defaultProvider': 'fixture', 'defaultModel': 'test', 'retry': {'enabled': False},
+            'defaultProvider': 'fixture', 'defaultModel': 'test', 'retry': {'enabled': failure == 'retry', 'maxRetries': 2, 'baseDelayMs': 100},
         }))
         env = dict(PATH=os.environ['PATH'], HOME=str(root), TMPDIR=str(root), RPI_WORK_HOME=str(root / 'work'),
                    RPI_WORK_CONFIG_DIR=str(root / 'config'), RPI_CODING_AGENT_DIR=str(agent),
                    PROJECT_FIXTURE_RPI=str(launcher), FIXTURE_RPI=str(runtime), FIXTURE_GOAL=str(extension),
                    FIXTURE_TURNS=str(limit))
+        if failure == 'wait':
+            env['FIXTURE_PROVIDER_WAIT'] = '1'
         if atomic:
             env['FIXTURE_START_TURNS'] = '1'
         name = 'shell::goal::dialog::tests::live_goal_turn_limit'
@@ -82,3 +91,6 @@ if __name__ == '__main__':
     paths = [Path(arg).resolve(strict=True) for arg in (sys.argv[1:-1] if atomic else sys.argv[1:])]
     for limit in (1, 2):
         verify(*paths, limit, atomic)
+    verify(*paths, 2, atomic, 'wait')
+    if atomic:
+        verify(*paths, 4, atomic, 'retry')
