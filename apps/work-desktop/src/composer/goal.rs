@@ -16,6 +16,8 @@ use crate::icons::icon;
 
 #[path = "goal_dialog.rs"]
 mod dialog;
+#[path = "goal_status.rs"]
+mod status;
 
 pub(super) struct Panel {
     dialog: Option<dialog::Dialog>,
@@ -49,11 +51,10 @@ const GOAL_FEEDBACK_DURATION: Duration = Duration::from_secs(6);
 
 impl Panel {
     pub(super) fn new(cx: &mut Context<Shell>) -> Self {
-        let owner = cx.weak_entity();
         Self {
             dialog: None,
             open_when_bound: false,
-            clock: cx.new(|_| Clock { owner, tick: None }),
+            clock: Clock::new(cx),
             current: None,
             read: None,
             again: false,
@@ -93,6 +94,13 @@ fn duration(seconds: u64) -> String {
 struct Clock {
     owner: WeakEntity<Shell>,
     tick: Option<Task<()>>,
+}
+
+impl Clock {
+    fn new(cx: &mut Context<Shell>) -> Entity<Self> {
+        let owner = cx.weak_entity();
+        cx.new(|_| Self { owner, tick: None })
+    }
 }
 
 impl Render for Clock {
@@ -231,6 +239,9 @@ impl Shell {
                 }
                 if changed || panel.dialog.is_some() {
                     panel.clock.update(cx, |_, cx| cx.notify());
+                    if let Some(dialog) = &panel.dialog {
+                        dialog.clock.update(cx, |_, cx| cx.notify());
+                    }
                     cx.notify();
                 }
                 if std::mem::take(&mut panel.again) {
