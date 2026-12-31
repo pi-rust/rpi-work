@@ -27,6 +27,8 @@ Local plugin commands:
   rpi-work remove ID
   rpi-work list
   rpi-work search [TERM] [--source github|cdn|URL]
+For v2 catalogs pass an absolute directory or a public HTTPS plugin-index.json.
+Only stable builds are selected. Local paths are never stored in the registry.
 Catalogs default to GitHub. RPI_WORK_PLUGIN_INDEX_URL overrides that default;
 RPI_WORK_PLUGIN_CDN_INDEX_URL configures the CDN catalog. Updates use the saved
 source unless --source is supplied. Installing trusts the selected source. Missing official dependencies are installed

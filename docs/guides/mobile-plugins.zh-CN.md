@@ -17,6 +17,8 @@ rpi-work mobile-list
 
 [十个入口的完整声明](../../examples/mobile-actions/mobile.json)可直接用于 `mobile-install`。例如 `--allow workspace.cards --allow composer.context.items` 只开放工作区卡片和输入框上下文。运行 `tests/e2e/mobile-components.py` 时传入 `rpi-work` 和 `rpi` 可执行文件路径，可在临时目录验证安装、撤销、重装和错误摘要。按[移动端测试说明](../../apps/work-mobile/README.zh-CN.md)构建真实节点夹具后，Flutter 集成测试会通过配对桥接和 TLS 直连逐一调用十个入口。
 
+通用远程组件接口同样不能移除含移动声明的包，即使所有条目都未获授权。只有持有本机数据目录的所有者可以移除这类包。普通组件的现有管理权限保持不变。
+
 ## 打包与逐项授权
 
 保留版本 1 的 `settings` 面板和 HTML 入口，例如 `index.html`。在 `Bundle.files` 中新增 `mobile.json`，值为**字符串**。以下是组件 `demo` 的清单解码示例。

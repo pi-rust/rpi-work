@@ -132,23 +132,30 @@ impl LocalWorkspace {
             .components
             .install(request)
             .map_err(LocalError::InvalidInput)?;
-        let descriptors = self
-            .inner
-            .components
-            .rpidive_providers()
-            .map_err(LocalError::Initialization)?;
-        self.inner
-            .rpidive
-            .reload(&descriptors)
-            .map_err(LocalError::Initialization)?;
+        self.reload_component_providers()?;
         Ok(installed)
     }
+
+    /// Network callers may only remove components that support remote management.
+    pub fn component_remove_remote(&self, id: &str) -> Result<(), WorkspaceError> {
+        drop(self.lock()?);
+        self.inner
+            .components
+            .remove_remote(id)
+            .map_err(LocalError::InvalidInput)?;
+        self.reload_component_providers()
+    }
+
     pub fn component_remove(&self, id: &str) -> Result<(), WorkspaceError> {
         drop(self.lock()?);
         self.inner
             .components
             .remove(id)
             .map_err(LocalError::InvalidInput)?;
+        self.reload_component_providers()
+    }
+
+    fn reload_component_providers(&self) -> Result<(), WorkspaceError> {
         let descriptors = self
             .inner
             .components

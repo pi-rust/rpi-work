@@ -183,9 +183,9 @@ impl Preferences {
             }
             _ => {}
         }
-        // Serialize mode transitions with the shared admission guards. A new
-        // operation must observe the latest persisted mode before it starts.
-        let _guard = matches!(change, MarketChange::SafeMode(_))
+        // Serialize safe mode with admission and pins with installation. Both
+        // paths acquire the registration lock before the preferences lock.
+        let _guard = matches!(change, MarketChange::SafeMode(_) | MarketChange::Policy(..))
             .then(|| crate::plugins::store::lock(directory))
             .transpose()?;
         Self::edit_at(directory, |prefs| {

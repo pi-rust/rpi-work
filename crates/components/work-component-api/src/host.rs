@@ -248,7 +248,17 @@ impl Host {
         r.refresh();
         Ok(installed)
     }
+    /// Remove a component on behalf of the local owner.
     pub fn remove(&self, id: &str) -> Result<(), String> {
+        self.remove_checked(id, true)
+    }
+
+    /// Keep mobile declarations under local control, including packages with no active grants.
+    pub fn remove_remote(&self, id: &str) -> Result<(), String> {
+        self.remove_checked(id, false)
+    }
+
+    fn remove_checked(&self, id: &str, local: bool) -> Result<(), String> {
         if !valid_id(id) {
             return Err("Invalid component identity".into());
         }
@@ -263,8 +273,11 @@ impl Host {
         if b.contains(id) {
             return Err("Bundled component cannot be removed".into());
         }
-        if !r.records.contains_key(id) {
-            return Err("Component not installed".into());
+        // Check the record under the same lock that commits removal. Even an
+        // identical ID can be reinstalled with a different declaration.
+        let record = r.records.get(id).ok_or("Component not installed")?;
+        if !local && record.bundle.requests_mobile() {
+            return Err("mobile_local_remove_required".into());
         }
         std::fs::remove_file(self.root.join(format!("{id}.json"))).map_err(|e| e.to_string())?;
         r.records.remove(id);

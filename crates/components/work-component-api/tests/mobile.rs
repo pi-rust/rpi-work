@@ -406,3 +406,19 @@ fn legacy_grant_does_not_authorize_a_mobile_item_or_its_reinstallation() {
     std::fs::write(file, serde_json::to_vec(&persisted).unwrap()).unwrap();
     assert!(Host::open(root.path().into()).is_err());
 }
+
+#[test]
+fn remote_removal_cannot_retire_even_an_ungranted_mobile_registration() {
+    let root = tempfile::tempdir().unwrap();
+    let host = Host::open(root.path().into()).unwrap();
+    let bundle = package("mobile-test", entries()).unwrap();
+    host.install(request(bundle, &[])).unwrap();
+    assert_eq!(
+        host.remove_remote("mobile-test").unwrap_err(),
+        "mobile_local_remove_required"
+    );
+    let reloaded = Host::open(root.path().into()).unwrap();
+    assert_eq!(reloaded.catalog().unwrap().len(), 1);
+    reloaded.remove("mobile-test").unwrap();
+    assert_eq!(reloaded.catalog().unwrap().len(), 0);
+}

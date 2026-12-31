@@ -51,6 +51,14 @@ impl Shell {
     }
 
     pub(super) fn plugin_install_error(&self, error: &str) -> String {
+        if error == "plugin_version_pinned" {
+            return self
+                .tr(
+                    "当前版本已固定，请先在版本市场调整更新策略。",
+                    "Version pinned. Change the update policy in the release browser first.",
+                )
+                .to_owned();
+        }
         let reasons = [
             (
                 "another plugin references",

@@ -769,6 +769,8 @@ async fn mobile_components_bind_node_owner_grant_and_installation() {
             let mut forged = item.clone();
             forged.id = "context".into();
             assert!(remote.mobile_invoke(forged).await.is_err());
+            assert!(remote.component_remove(&item.plugin).await.is_err());
+            assert_eq!(remote.mobile_invoke(item.clone()).await.unwrap(), reply);
             local.component_remove(&item.plugin).await.unwrap();
             assert!(remote.mobile_invoke(item.clone()).await.is_err());
             local

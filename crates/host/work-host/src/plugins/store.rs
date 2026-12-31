@@ -718,6 +718,16 @@ impl Store {
             .iter_mut()
             .find(|record| canonical_plugin_id(&record.manifest.id) == id);
         mode.check_target(store.revision, installed.as_deref(), previous, &incoming)?;
+        // All entry points, including a direct TAR install without a prior
+        // snapshot, share the policy check and retain this lock through commit.
+        if installed
+            .as_ref()
+            .is_some_and(|old| old.sha256 != incoming.sha256)
+            && super::Preferences::load_at(directory)?.update_policy(id)
+                == super::UpdatePolicy::Pinned
+        {
+            return Err("plugin_version_pinned".into());
+        }
         let prior = installed.as_deref().cloned();
         if let Some(record) = installed.as_ref() {
             if incoming.development != record.development

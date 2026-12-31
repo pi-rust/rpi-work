@@ -49,6 +49,8 @@ rpi-work search --source https://mirror.example/plugins/plugin-index.json
 
 第三方 HTTPS 源提供 JSON 索引。索引含 `schemaVersion: 1` 和 `plugins` 数组，每项提供 `id`、`version`、TAR 字节数 `size` 和小写十六进制 `sha256`。自定义索引可省略 `releaseTag`，TAR 放在索引同一路径，文件名为 `<id>-<version>.tar`。官方源附带 `releaseTag`，CLI 根据该 tag 下载对应的不可变版本路径。下载后核对大小、SHA-256、归档身份、版本和 Work 兼容范围，再安装。
 
+CLI 的 `search`、`install` 和 `update` 可以读取版本 2 目录。给 `--source` 传本机目录的绝对路径或以 `/plugin-index.json` 结尾的公开 HTTPS 地址。每个插件选择最高稳定版，继续核验归档和宿主兼容性，校验失败时停止。公开 HTTPS 目录不接受重定向。本机目录只保存来源标识，后续更新要重新指定目录，或在桌面版本市场选中同一目录。来源缺失时不会自动切回官方仓库。固定版本会阻止所有安装入口替换当前归档，包括直接导入 TAR。先在版本市场解除固定再更新。
+
 ## 归档和清单
 
 使用未压缩的 POSIX ustar。文件名建议为 `<id>-<version>.tar`。归档上限为 32 MiB、512 条记录，`plugin.json` 上限为 64 KiB。目录条目可省略，由文件路径推导。除 `plugin.json` 外，每个文件须归属一个声明的资源或桌面富面板。路径按 `/` 分段，最多 12 层、共 160 字节。每段允许 ASCII 字母、数字、点、下划线和连字符，最多 96 字节，禁止前导点、尾随点和 Windows 保留名。归档拒绝绝对路径、反斜杠、路径穿越、大小写冲突、重复路径、空目录、链接、特殊条目、PAX/GNU 扩展头和拼接归档。文件模式等 TAR 元数据不参与安装。

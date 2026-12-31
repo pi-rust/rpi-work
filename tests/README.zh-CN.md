@@ -64,3 +64,7 @@ python3 tools/review/smoke-easytier.py --network-sdk apps/work-mobile/build/rpi-
 HTML 设计原型与浏览器验证使用 `npm ci --prefix tools` 和 `npm run install-browser --prefix tools`。已有 Chrome 时可设置 `CHROME_PATH`。节点与资源的独立集成回归仍位于 `tests/e2e/`。
 
 Dioxus 和 React 的历史验证流程保留在 [v0.1.27 的测试说明](https://github.com/pi-rust/rpi-work/tree/8c57933a73c5313ddca618ff1a93eec6fc34d695/tests/README.md)。
+
+## 插件兼容与性能对比
+
+用 `python3 tests/e2e/plugin-release-source.py <rpi-work>` 在隔离目录复测版本 2 索引、稳定版选择和错误摘要拒绝。用 `python3 tests/e2e/plugin-performance.py <旧测试二进制> <新测试二进制>` 在同一台 macOS 或 Linux 主机交替运行相同的桌面 `ui-tests` 工作负载。两次构建使用同一工具链、特性和优化级别。每项预热一次，默认测七次，报告完整测试进程耗时和峰值常驻内存的中位数。测量包含夹具建立和退出时间，不能当作单次输入延迟或原生启动耗时。

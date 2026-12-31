@@ -58,3 +58,7 @@ python3 tools/review/smoke-easytier.py --network-sdk apps/work-mobile/build/rpi-
 Both modes check concurrent phone access, peer isolation, unsolicited connections and other ports against a reachable control. Default mode also checks revocation, restart, relay loss and direct fallback. `--p2p` tests direct loopback peers only.
 
 For browser prototypes run `npm ci --prefix tools` and `npm run install-browser --prefix tools` or set `CHROME_PATH`. Node and resource integration lives in `tests/e2e/`. [Historical Dioxus and React tests](https://github.com/pi-rust/rpi-work/tree/8c57933a73c5313ddca618ff1a93eec6fc34d695/tests/README.md)
+
+## Plugin compatibility and performance
+
+Run `python3 tests/e2e/plugin-release-source.py <rpi-work>` in an isolated fixture to exercise schema 2 discovery, stable selection and digest rejection. Use `python3 tests/e2e/plugin-performance.py <previous-test-binary> <new-test-binary>` to alternate the same desktop `ui-tests` workloads on a single macOS or Linux host. Match the compiler, features and optimization profile. One warm-up precedes seven measured runs by default. The medians cover whole test process duration and peak resident memory. These include fixture setup and teardown and cannot represent individual keystroke latency or native startup time.

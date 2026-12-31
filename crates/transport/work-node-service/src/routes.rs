@@ -957,7 +957,11 @@ async fn perform(
             json!(w.component_call(id, typed_body(&body)?, state.security.is_control())?)
         }
         ("DELETE", ["components", id]) => {
-            w.component_remove(id)?;
+            if desktop {
+                w.component_remove(id)?;
+            } else {
+                w.component_remove_remote(id)?;
+            }
             json!({"ok":true})
         }
         ("GET", ["providers"]) => {

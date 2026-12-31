@@ -17,6 +17,8 @@ Start the node again and connect the mobile client. Only explicitly approved ite
 
 The [ten-slot example](../../examples/mobile-actions/mobile.json) can be used directly with `mobile-install`. For example, `--allow workspace.cards --allow composer.context.items` grants just workspace cards and composer context. Pass the `rpi-work` and `rpi` executable paths to `tests/e2e/mobile-components.py` to check installation, revocation, reinstallation and wrong digests in a temporary directory. Build the fixtures as described in the [mobile tests](../../apps/work-mobile/README.md). Flutter integration tests invoke all ten items through both the pairing bridge and direct TLS.
 
+The generic remote component API also denies removal of a package with mobile declarations, even when no item is granted. Only the local owner of the data directory may remove it. Existing management rules for ordinary components are unchanged.
+
 ## Package and grant an action
 
 Keep the schema 1 `settings` HTML panel, for example `index.html`. Add `mobile.json` as a **string** in `Bundle.files`. The decoded file for a component named `demo` could contain the following JSON.

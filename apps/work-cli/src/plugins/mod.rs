@@ -16,6 +16,7 @@ type PluginIndexes = HashMap<Option<Url>, Result<(Url, Catalog), String>>;
 
 const HOST_VERSION: &str = env!("RPI_WORK_DESKTOP_VERSION");
 
+mod market;
 mod mobile;
 
 pub(crate) enum Command {
@@ -102,6 +103,15 @@ pub(crate) async fn run(command: Command) -> Result<(), String> {
                 return Err("Expected a plugin ID or a local TAR path".into());
             }
             let network = download_network();
+            if let Some(source) = market::selected(selected.as_deref())? {
+                let listing = market::fetch(&source, &network).await?;
+                let mut installer = Installer {
+                    grants,
+                    ..Installer::default()
+                };
+                let result = market::install(&mut installer, &listing, &id, None, &network).await;
+                return installer.finish(result);
+            }
             let client = catalog::http_with_network(&network)?;
             let (url, catalog) = plugin_index(&client, selected.as_deref(), &network).await?;
             let entry = lookup(&catalog.plugins, &id, |entry| &entry.id)?;
@@ -153,25 +163,35 @@ pub(crate) async fn run(command: Command) -> Result<(), String> {
             }
             Ok(())
         }
-        Command::Search(query, source) => {
-            let network = download_network();
-            let (_, catalog) = plugin_index(
-                &catalog::http_with_network(&network)?,
-                source.as_deref(),
-                &network,
-            )
-            .await?;
-            let query = query.unwrap_or_default().to_ascii_lowercase();
-            for entry in catalog
-                .plugins
-                .iter()
-                .filter(|entry| entry.id.contains(&query))
-            {
-                println!("{}\t{}", entry.id, entry.version);
-            }
-            Ok(())
-        }
+        Command::Search(query, source) => search(query.as_deref(), source.as_deref()).await,
     }
+}
+
+async fn search(query: Option<&str>, source: Option<&str>) -> Result<(), String> {
+    let query = query.unwrap_or_default().to_ascii_lowercase();
+    let network = download_network();
+    if let Some(source) = market::selected(source)? {
+        let listing = market::fetch(&source, &network).await?;
+
+        for entry in market::latest(&listing)
+            .map(catalog::market::Release::metadata)
+            .filter(|m| m.id.contains(&query))
+        {
+            println!("{}\t{}", entry.id, entry.version);
+        }
+        return Ok(());
+    }
+    let (_, catalog) =
+        plugin_index(&catalog::http_with_network(&network)?, source, &network).await?;
+
+    for entry in catalog
+        .plugins
+        .iter()
+        .filter(|entry| entry.id.contains(&query))
+    {
+        println!("{}\t{}", entry.id, entry.version);
+    }
+    Ok(())
 }
 
 fn local_archive(input: &str) -> bool {
@@ -221,6 +241,7 @@ async fn update(
     let network = download_network();
     let client = catalog::http_with_network(&network)?;
     let mut catalogs = HashMap::new();
+    let mut sources = market::Snapshots::default();
     let mut installer = Installer {
         grants,
         ..Installer::default()
@@ -244,6 +265,7 @@ async fn update(
         let result = update_one(
             &client,
             &mut catalogs,
+            &mut sources,
             &mut installer,
             record,
             selected,
@@ -269,6 +291,7 @@ async fn update(
 async fn update_one(
     client: &Client,
     catalogs: &mut PluginIndexes,
+    sources: &mut market::Snapshots,
     installer: &mut Installer,
     record: &Record,
     source: Option<&str>,
@@ -280,6 +303,9 @@ async fn update_one(
             .as_deref()
             .filter(|url| !catalog::is_official_source(url))
     });
+    if let Some(market) = market::selected(selected)? {
+        return sources.update(&market, installer, record, network).await;
+    }
     let selected = selected
         .map(|value| catalog::source_with_network(Some(value), None, network))
         .transpose()?;

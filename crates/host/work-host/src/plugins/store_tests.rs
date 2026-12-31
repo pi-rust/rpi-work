@@ -929,3 +929,40 @@ fn safe_mode_serializes_with_admission_and_preserves_grants() {
     assert!(resumed.safe_epoch() > paused.safe_epoch());
     assert!(admit().is_ok());
 }
+
+#[test]
+fn pinned_policy_protects_cli_direct_install_and_pending_writes() {
+    use crate::plugins::{MarketChange, Preferences, UpdatePolicy};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let first = manifest(2, ID, "1.0.0");
+    let second = manifest(2, ID, "2.0.0");
+    let installed = install_manifest(dir, &first, FIRST_HASH, None, None)
+        .unwrap()
+        .commit()
+        .unwrap();
+    let change = |revision, policy| {
+        Preferences::set_market_at(dir, revision, MarketChange::Policy(ID.into(), policy))
+    };
+    let pinned = change(0, UpdatePolicy::Pinned).unwrap().unwrap();
+    assert!(install_manifest(dir, &second, SECOND_HASH, None, None).is_err());
+    assert!(
+        install_manifest(
+            dir,
+            &second,
+            SECOND_HASH,
+            None,
+            Some(&installed.records()[0])
+        )
+        .is_err()
+    );
+    assert!(install_manifest(dir, &first, FIRST_HASH, None, None).is_ok());
+    assert_eq!(Store::load_at(dir).unwrap().records()[0].sha256, FIRST_HASH);
+    let unlocked = change(pinned.revision(), UpdatePolicy::Manual)
+        .unwrap()
+        .unwrap();
+    let pending = install_manifest(dir, &second, SECOND_HASH, None, None).unwrap();
+    assert!(change(unlocked.revision(), UpdatePolicy::Pinned).is_err());
+    let updated = pending.commit().unwrap();
+    assert_eq!(updated.records()[0].sha256, SECOND_HASH);
+}
