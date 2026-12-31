@@ -14,7 +14,29 @@ fn check_id(id: &str) -> Result<(), ClientError> {
     }
 }
 
+use work_component_api::mobile::{Catalog, Item, Reply};
+
 impl WorkClient {
+    /// Retrieve owner-authorized declarative contributions from this node only.
+    pub async fn mobile_catalog(&self) -> Result<Catalog, ClientError> {
+        let catalog: Catalog = self.get("api/v1/components/mobile").await?;
+        if !catalog.valid() {
+            return Err(ClientError::ProtocolMismatch(
+                "mobile_catalog_invalid".into(),
+            ));
+        }
+        Ok(catalog)
+    }
+    /// Invoke the exact item picked by the owner. No client-side content is accepted.
+    pub async fn mobile_invoke(&self, item: Item) -> Result<Reply, ClientError> {
+        let reply: Reply = self
+            .post("api/v1/components/mobile/invoke", json!(item))
+            .await?;
+        if !reply.matches(&item) {
+            return Err(ClientError::ProtocolMismatch("mobile_reply_invalid".into()));
+        }
+        Ok(reply)
+    }
     pub async fn component_catalog(&self) -> Result<Vec<Installed>, ClientError> {
         self.get("api/v1/components").await
     }
@@ -48,6 +70,22 @@ impl WorkClient {
 }
 
 impl WorkspaceClient {
+    /// Read authorized items from the selected owner, without local fallback.
+    pub async fn mobile_catalog(&self) -> Result<Catalog, ClientError> {
+        match self {
+            Self::Remote(c) => c.mobile_catalog().await,
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(c) => c.node_owner().mobile_catalog().map_err(Into::into),
+        }
+    }
+    /// Resolve a user selection against the same node and installation epoch.
+    pub async fn mobile_invoke(&self, item: Item) -> Result<Reply, ClientError> {
+        match self {
+            Self::Remote(c) => c.mobile_invoke(item).await,
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(c) => c.node_owner().mobile_invoke(item).map_err(Into::into),
+        }
+    }
     /// Resolve a granted capability through the node's package declarations.
     /// Clients composing node functions need no component ID or presence check.
     pub async fn component_capability(

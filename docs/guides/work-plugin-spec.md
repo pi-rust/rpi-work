@@ -147,6 +147,18 @@ Allowed values are `folder`, `message-circle`, `blocks`, `code-xml`, `database`,
 
 ## Version 2 desktop slots
 
+The [desktop outlet tables](work-plugin-outlets.md) and the tables below cover all 234 top-level slots. Rows 82–131 add 50 slots to the previous 184. Check the target host with `plugins.slots` and use a compatible installer. Older grants never expand automatically. [Mobile components](mobile-plugins.md) require a separate bundle manifest and individual grants. Desktop slot declarations do not create mobile entries.
+
+| Outlet rows | Required scope | Slots | Accept `component` |
+| --- | --- | --- | --- |
+| 82–89 · Composer | `project` or `session` | 8 | 3 |
+| 90–101 · Execution and replies | `session` | 12 | 6 |
+| 102–113 · Files and source | `project` | 12 | 8 |
+| 114–121 · Nodes and collaboration | `device` | 8 | 5 |
+| 122–131 · System and workspace | `device` | 10 | 6 |
+
+For these 50 entries, `.menu` and `.actions` require an action. Other entries may display a label alone. All 50 accept authorized live updates. `showIf` may use `hasDraft` and `hasSelection` on the eight composer entries and `fileExtension` on the seven `editor.*` entries. Conditions reveal no text. The editor can supply path and line keys. It does not provide a language server or apply edits. Tray and notification gestures open host UI for a second click. Startup and shutdown entries have no power to launch processes or block quitting.
+
 Use a compatible CLI and desktop. Mix up to 32 `promptTemplate`, `settingsPanel` and `ui` contributions.
 
 ```sh
@@ -225,21 +237,28 @@ Install with `rpi-work install ./review-workbench-ui.tar` or import in the deskt
 | `project.create.actions` | Optional action in local project registration. Requires `project` scope and `openPanel`. |
 | `project.tree.actions` | Action in the expanded current local project. Requires `project` scope and `openPanel`. |
 | `project.row.menu` | Project context and ⋯ menus below New Conversation. Requires `project` scope and `openPanel`. |
-| `sidebar.entries`, `sidebar.footer.actions` | Navigation and footer actions require `action` |
+| `sidebar.entries` | Navigation action. Requires `action`. |
+| `sidebar.footer.actions` | Sidebar footer action. Requires `action`. |
 | `sidebar.rail.actions` | Far-left rail. Set `icon` to `clock`, `chartColumn` or `workflow`. Hover to see `title` and click to run `openPanel` or `openSettings`. |
 | `conversation.message.actions` | Session message menu, requires an action |
-| `conversation.turn.after`, `conversation.tool.result` | Session cards after turns or results. Match exact `tool` names for results. |
+| `conversation.turn.after` | Card after a turn (session) |
+| `conversation.tool.result` | Card below a tool result. Requires `session` and an exact `tool` name. |
 | `inspector.tabs` | Right pane tabs. Click × to close a tab. Reopen it from the ⋯ menu or with `openPanel`. |
 | `sidebar.tabs` | Open a left column via `openPanel` from `sidebar.rail.actions`. Click the icon again or press Esc in the workbench to close it. |
-| `browser.toolbar` | Browser toolbar | Requires an icon and `openPanel` targeting an owned panel |
-| `browser.menu` | Browser menu | `openPanel` targeting an owned panel |
+| `browser.toolbar` | Browser toolbar. Requires an icon and `openPanel` targeting an owned panel. |
+| `browser.menu` | Browser menu. Use `openPanel` targeting an owned panel. |
 | `inspector.menu` | Right pane menu with pinning |
-| `composer.actions`, `composer.controls`, `composer.footer.items` | Toolbar actions, panel or draft controls and footer. Metrics require session scope. |
+| `composer.actions` | Composer toolbar. Requires `action`. |
+| `composer.controls` | Composer controls to open a panel or append to a draft |
+| `composer.footer.items` | Composer footer. Metrics require `session`. |
 | `composer.commands` | Use `title` for the slash command and `text` for its description. Supports `icon`, `scope`, `order`, `when` and the actions `openPanel`, `openSettings` and `runCommand`. |
 | `composer.completions` | Set `title` to the token and `text` to an optional description. Supports `scope`, `order` and `when`. |
-| `settings.menu.items`, `settings.sections` | Navigation and searchable toggle/choice settings |
-| `session.row.menu`, `session.title.view` | Selected session row or View menu with optional session |
-| `markdown.code.block`, `markdown.code.after` | Wrap or replace native code rendering or add content below a language matched by `tool` |
+| `settings.menu.items` | Settings navigation action |
+| `settings.sections` | Searchable settings with toggle and choice fields |
+| `session.row.menu` | Menu bound to the selected conversation row |
+| `session.title.view` | View menu in the conversation header. Allows `sessionMaybe`. |
+| `markdown.code.block` | Native code rendering can be wrapped or replaced through the `markdown-code-block` host slot. |
+| `markdown.code.after` | Content below a code block. Use `tool` to match its language. |
 | `nested.components` | Reusable child components |
 
 Use `browser.toolbar` and `browser.menu` to open a panel bound to the visible page. See the [browser capability reference](browser-automation.md) and [read-only example](../../examples/work-plugin-browser-reader/plugin.json).
@@ -254,7 +273,7 @@ Closing an `inspector.tabs` tab affects only the current workbench. Closing the 
 
 ### Instance updates, search references and correlated activity
 
-The 184 top-level slots include these 13 additions. Require a host and installer with this feature set in `>=0.1.94, <0.2.0`. `session.row.decorations` also accepts `device`. Cross-row updates remain limited to visible sessions in the current local project. Nodes and saved previews use opaque keys. Preview actions never implicitly connect or select a conversation.
+These 13 entries include group, node and preview actions. Require a host and installer with this feature set in `>=0.1.94, <0.2.0`. `session.row.decorations` also accepts `device`. Cross-row updates remain limited to visible sessions in the current local project. Nodes and saved previews use opaque keys. Preview actions never implicitly connect or select a conversation.
 
 | Slot | Location | Scope |
 |---|---|---|
@@ -285,16 +304,30 @@ Device panels can separately request `desktop.listUiGroups` with `localOnly:true
 
 **Correlated activity**. Grant local `desktop.observeCorrelated` or `background.host.observeCorrelated` separately. Use `{subscribe:true}` to replace this instance’s lifecycle subscription or `false` to cancel. Only verified events include random `turnId`, `toolId` or `subagentId` fields. Authorized job receipts for this plugin may generate `job.status` with `jobId` and `status`. Correlation keys expire within five minutes and grant no access. Existing subscriptions keep their original type and sequence fields. Project scripts can request `background.host.schedules.summary` separately for `ctx.call('desktop.schedules.summary',{})`. Only counts, the next scheduled time and the latest completion status are returned for the local project. Stop updating on an unsupported node.
 
+### Query a publication, locate a result or offer context
+
+Declare each capability separately under `actions` in `panels/component.json`. Use the declared action ID in `work.call`. These actions are optional and require user grants. On a host that lacks an action, leave the feature unavailable.
+
+- **Publication revision** — Map `revision` to `desktop.getUiRevision` and call `await work.call('revision', {})`. A local project worker needs its own `background.host.getUiRevision` for `await ctx.call('desktop.getUiRevision', {})`. Each returns `{revision,count}` for that publisher alone. The count covers current entries in this navigation. No contents are returned. After a full replacement or a stale version error, read the revision again and reconcile the intended changes before supplying `expectedRevision`. A read grants no write access.
+- **Search location** — For `workspace.search.result.actions`, claim the click using `desktop.takeUiAction`. Within the original 30 seconds, use `context.instance` once, either to read the kind with `desktop.takeSearchResult` or to request a native prompt with the separately granted `desktop.locateSearchResult` and `{reference:instance}`. The latter returns `{accepted:true}` when the prompt is presented. The panel never receives the decision. Only after confirmation and fresh checks can the host select a conversation, open a project welcome page or focus a command or plugin result. Focus never executes an action. Cancellation consumes the attempt. Expiry, a new search, remounting, connection changes and revocation invalidate pending requests.
+- **Context preview** — Map `offer` to `desktop.offerContext`. The same plugin needs a visible `composer.context.providers` entry with the panel’s binding and an online conversation with prompt access. Wait for composition, attachment loading and submission to finish. A new offer replaces the previous list. The host returns `{offered:n}` without reading the draft back to the plugin. Only selecting one item, previewing it and confirming appends plain text. The host rechecks the draft, session, connection, registration and grants. Nothing is sent automatically.
+
+```js
+await work.call('offer', {items:[{id:'checks', title:'Review checklist', text:'Check the tests.'}]})
+```
+
+Send 1–16 items. Each unique `id` uses 1–64 ASCII letters, digits or `-_:.`. A single-line `title` allows 160 UTF-8 bytes and `text` allows 8 KiB. Both must contain non-whitespace text. The combined IDs, titles and texts allow 32 KiB, subject to the bridge’s 16 KiB argument limit. Optional `tokens` is an unsigned 32-bit estimate. Unknown fields, bidirectional control characters and other control characters are rejected except for tab, CR and LF in `text`.
+
 ### Additional workbench outlets, conditions and instances
 
-[81 new outlets and walkthrough](work-plugin-outlets.md) · [Example plugin](../../examples/work-plugin-outlets/plugin.json)
+[131 outlets and walkthrough](work-plugin-outlets.md) · [Example plugin](../../examples/work-plugin-outlets/plugin.json)
 
-The desktop supports 184 top-level slots and 19 component kinds. Check `plugins.slots` for the 31 slots accepting `component`. Set `engines.work` to `>=0.1.94, <0.2.0` for these additions. Existing manifests and grants retain their previous scope.
+The desktop supports 234 top-level slots and 19 component kinds. Check `plugins.slots` for the 59 slots accepting `component`. Set `engines.work` to `>=0.1.94, <0.2.0` for these additions. Existing manifests and grants retain their previous scope.
 
 - Combine `showIf` rules with `{"kind":"and","rules":[...]}`, `{"kind":"or","rules":[...]}` and `{"kind":"not","rule":...}`. Each group accepts 1–8 rules. The root has depth 0, maximum depth is 4 and the tree is limited to 32 nodes. All predicates must apply to the slot. Visibility never grants access.
 - Each `desktop.setUiItems` item accepts an optional `instance`, for example `{"id":"cost","instance":"session-42","label":"120 tokens"}`. Use a host target identifier of at most 1024 UTF-8 bytes. ID and instance must be unique together. Exact matches precede defaults. Panels take precedence at the same specificity. Cross-row updates apply only to visible sessions in the same local project. Private model names are omitted. Search candidates accept `category` (64 bytes) and `icon` (`clock`, `workflow`, `chartColumn`). Search queries stay local.
 - The new `metric`, `sparkline`, `chart`, `timeline`, `empty` and `alert` components support live data. Charts take up to 96 values. Declare `tabs`, `segmented`, `input`, `select`, `checkbox` and `form` statically. A user confirmation delivers fields once to the same plugin’s target panel. Never enter credentials.
-- Local project workers request `background.host.observeLifecycle` and `background.host.receiveUiAction` independently. Once the user starts the worker, call `ctx.call('desktop.observeLifecycle',{subscribe:true})` or `ctx.call('desktop.receiveUiAction',{subscribe:true})`. Listen for `lifecycle` or `uiAction` using `ctx.onEvent`. Pass `false` to unsubscribe. `{"type":"runWorker"}` is limited to new non-browser `project` and `session` outlets. It sends `{action,slot,instance}` without form values or message content. Closing a panel leaves the worker available. Stopping it, revocation or changing node, session or project invalidates delivery. Each worker admits one click at a time with a 100 ms cooldown.
+- Local project workers request `background.host.observeLifecycle` and `background.host.receiveUiAction` independently. Once the user starts the worker, call `ctx.call('desktop.observeLifecycle',{subscribe:true})` or `ctx.call('desktop.receiveUiAction',{subscribe:true})`. Listen for `lifecycle` or `uiAction` using `ctx.onEvent`. Pass `false` to unsubscribe. `{"type":"runWorker"}` is limited to non-browser `project` and `session` outlets other than `conversation.tool.snapshot.actions`. It sends `{action,slot,instance}` without form values or message content. Closing a panel leaves the worker available. Stopping it, revocation or changing node, session or project invalidates delivery. Each worker admits one click at a time with a 100 ms cooldown.
 - Browser outlets open the right inspector with `openPanel`. Declare `desktop.browser.selection` with `localOnly:true` separately. Call with `{}` once within 30 seconds of opening from `browser.selection.actions`. Only selected visible text from the same active tab and origin is eligible. An empty selection, expired gesture, changed target or missing permission fails closed. Editable, hidden and form contents are excluded. Ordinary page reads do not grant selection access.
 
 ### Workbench components and events
@@ -345,6 +378,16 @@ Declare `"take":{"capability":"desktop.takeUiAction"}` in the `actions` of `pane
 Reading attachment or image bytes requires the additional `desktop.readUiAttachment` grant. Supply the returned `reference` and a byte `offset` starting at 0 to receive `{base64,next,done}` in chunks of up to 24 KiB. The viewer exposes the current BGRA raster with its dimensions. Message attachments expose only inline data up to 10 MiB. The host never follows URLs or opens disk paths for this operation. Invocations and references expire within 30 seconds and become invalid on binding changes, revocation, closure or replacement. Never persist or log references.
 
 Use the desktop tool `plugins.slots` to list the host version, slots, panel types and host outlet key types. Pass `plugin` to inspect contributions and states such as `hidden`, `scopeUnavailable`, `grantRequired`, `unknownSlot`, `keyMismatch` and `replaced`. `eligible` describes registration and static matching only. Actual rendering depends on the active view, key and data. The `slot` in `plugins.panels` identifies each panel position.
+
+In **Plugin Management → Debug plugin**, inspect registration, action grant and actual mounting separately. The host checks existing roots and panel documents for loading, failure or a loaded panel. Non-panel items render on demand. Inspecting nested placements uses an isolated resolver and creates no visible mount.
+
+For a local project worker, grant `background.run` and `background.host.receiveUiAction`, start it and subscribe. `plugins.slots` with `plugin` returns `workerAction.state` (`workerStopped`, `workerInactive`, `workerNotSubscribed`, `workerBusy`, `workerQueueFull` or `eligible`). `workerAction.lastReceipt` can be `null` and belongs to the live subscription. The click notice reports queue admission only. `queued` gives no execution result. `queueFull`, `busy`, `workerStopped`, `grantChanged` and `targetChanged` indicate failed delivery. An early refusal or retired subscription may leave no new stored receipt. Check the worker and target before another click. Never replay an uncertain write automatically.
+
+### SDK and offline development
+
+The [client SDK](../../crates/foundation/work-plugin-api/sdk/CLIENT.md) provides `panel.i18n`, `panel.theme.subscribe`, `panel.metrics()` and `panel.exportDiagnostics()`. The local schema 1 report covers aggregate timings and up to 64 recent outcomes without arguments, action names or result bodies. It does not fetch host logs or upload data. `migrateState` requires separate local state read and transaction grants. It verifies writes and can roll back only against the committed revision. Device scripts use `createServiceClient` with mutual connection grants and service permissions to check exact versions before calling.
+
+Use the [offline CLI](../../crates/foundation/work-plugin-api/sdk/DEVELOPMENT.md) for `init`, `report`, `check`, `serve`, `simulate`, `test` and `pack`. The `--screenshots` check validates local PNG files outside the TAR. The preview simulates `desktop.notify`. A successful simulated grant check still needs validation against the actual host, panel and permissions.
 
 ### Left rail icons
 
@@ -612,3 +655,9 @@ The [panel button example](../../examples/work-plugin-controls/plugin.json) requ
 Declare `"publish":{"capability":"desktop.setUiControls"}` in the `actions` of `panels/component.json` and request its separate grant. `registerUiButtons` replaces the mounted panel’s button list. Supply at most 32 unique IDs following the plugin ID rules, with labels up to 120 UTF-8 bytes. Only the current mount can receive individually approved `uiControl` events. Replacement, unmount, conversation changes, revocation and reload invalidate previous IDs. This grant does not give plugins control of the host UI. Older hosts do not recognize this grant. See the [SDK example](../../crates/foundation/work-plugin-api/sdk/README.md).
 
 Background `work.tools.register` still requires `background.tools.provide`. Discover `action` and `registration` with `plugins.tools`. Pass `registration` and `input` to `plugin/<plugin ID>/<tool name>`. Older hosts without an `action` field support `plugins.call_tool`. Both routes check the foreground session, registration and one-time approval.
+
+## Release directories and migration
+
+[Release browsing and recovery](desktop-user-guide.md) starts on the stable channel. Official preview tags use `<id>-v<version>-preview`. The `releaseTag` in `plugin-index.json` must match the tag, while the archive remains `<id>-<version>.tar`. Local directories and HTTPS sources can supply an index with `schemaVersion` set to 2 and a `plugins` array. Each entry requires `id`, `version`, `size` in bytes and `sha256`. Optional fields are `author`, `tags`, `releaseNotes`, `permissions` and `dependencies`. Keep TAR files next to the index. Use a SemVer prerelease for previews. All entries remain subject to archive verification and explicit grants. Schema 1 catalogs remain supported.
+
+Preference migration exchanges non-sensitive settings only. Review pins the device preferences revision, registration revision and the exact import snapshot. Source or channel changes invalidate earlier selections. Batch updates skip check-only and pinned plugins. Rollback requires an exact previous digest and retains node resource verification.

@@ -832,3 +832,100 @@ fn scoped_publication_and_lookup_do_not_share_grants() {
         check_panel_grant(capability, &capabilities);
     }
 }
+
+#[test]
+fn rollback_requires_previous_digest_fresh_revision_and_new_grants() {
+    use super::InstallMode;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let actions = json!({"notify":{"capability":"desktop.notify"}});
+    let old = inspector_archive("1.0.0", "<p>Older</p>", actions.clone());
+    let replaced = inspector_archive("1.0.0", "<p>Substituted</p>", actions.clone());
+    let current = inspector_archive("1.1.0", "<p>Current</p>", actions);
+    let install = |archive, prior, mode, grants| {
+        Store::install_archive_with_mode(dir, archive, Some("test".into()), prior, grants, mode)
+    };
+    let grants = || BTreeSet::from(["desktop.notify".into()]);
+    let first = install(&old, None, InstallMode::Standard, grants())
+        .unwrap()
+        .commit()
+        .unwrap();
+    let second = install(
+        &current,
+        Some(&first.records()[0]),
+        InstallMode::Standard,
+        grants(),
+    )
+    .unwrap()
+    .commit()
+    .unwrap();
+    let prior = &second.records()[0];
+    assert!(prior.permits_rollback(&old));
+    assert!(!prior.permits_rollback(&replaced));
+    let mode = InstallMode::Rollback(second.revision);
+    assert!(install(&old, Some(prior), InstallMode::Standard, grants()).is_err());
+    assert!(install(&replaced, Some(prior), mode, grants()).is_err());
+    assert!(
+        install(
+            &old,
+            Some(prior),
+            InstallMode::Rollback(first.revision),
+            grants()
+        )
+        .is_err()
+    );
+    assert!(install(&old, Some(prior), mode, BTreeSet::new()).is_err());
+    let restored = install(&old, Some(prior), mode, grants())
+        .unwrap()
+        .commit()
+        .unwrap();
+    assert_eq!(restored.records()[0].sha256, old.sha256());
+    assert_eq!(restored.records()[0].inspector_grants, grants());
+    assert_eq!(
+        restored.records()[0].data_predecessors,
+        vec![("1.1.0".into(), current.sha256().into())]
+    );
+}
+
+#[test]
+fn safe_mode_serializes_with_admission_and_preserves_grants() {
+    use crate::plugins::{MarketChange, Preferences};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let archive = inspector_archive(
+        "1.0.0",
+        "<p>Demo</p>",
+        json!({"notify":{"capability":"desktop.notify"}}),
+    );
+    let store = Store::install_archive_at(
+        dir,
+        &archive,
+        None,
+        None,
+        BTreeSet::from(["desktop.notify".into()]),
+    )
+    .unwrap()
+    .commit()
+    .unwrap();
+    let admit = || {
+        Store::admit_inspector_call_at(
+            dir,
+            store.revision,
+            &archive.manifest().id,
+            archive.sha256(),
+            "desktop.notify",
+        )
+    };
+    let set =
+        |revision, safe| Preferences::set_market_at(dir, revision, MarketChange::SafeMode(safe));
+    let guard = admit().unwrap();
+    assert!(set(0, true).is_err());
+    drop(guard);
+    let paused = set(0, true).unwrap().unwrap();
+    assert!(paused.safe_mode());
+    assert!(admit().is_err());
+    assert!(set(0, false).unwrap().is_none());
+    let resumed = set(paused.revision(), false).unwrap().unwrap();
+    assert!(resumed.safe_epoch() > paused.safe_epoch());
+    assert!(admit().is_ok());
+}

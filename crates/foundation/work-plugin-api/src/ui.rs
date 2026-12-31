@@ -23,6 +23,56 @@ macro_rules! ui_slots {
 }
 
 ui_slots! {
+    ComposerSendMenu => "composer.send.menu";
+    ComposerPreflightSections => "composer.preflight.sections";
+    ComposerPasteActions => "composer.paste.actions";
+    ComposerVoiceActions => "composer.voice.actions";
+    ComposerDraftActions => "composer.draft.actions";
+    ComposerContextProviders => "composer.context.providers";
+    ComposerTokenBudget => "composer.token.budget";
+    ComposerDropHandlers => "composer.drop.handlers";
+    ConversationAgentHeader => "conversation.agent.header";
+    ConversationAgentActions => "conversation.agent.actions";
+    ConversationToolArguments => "conversation.tool.arguments";
+    ConversationToolError => "conversation.tool.error";
+    ConversationToolRunning => "conversation.tool.running";
+    ConversationTurnHeader => "conversation.turn.header";
+    ConversationTurnChanges => "conversation.turn.changes";
+    ConversationCheckpointActions => "conversation.checkpoint.actions";
+    ConversationHandoffActions => "conversation.handoff.actions";
+    ConversationQuestionActions => "conversation.question.actions";
+    ConversationBtwActions => "conversation.btw.actions";
+    ConversationResponseRating => "conversation.response.rating";
+    FileTreeProviders => "file.tree.providers";
+    FileTreeFilters => "file.tree.filters";
+    FileTreeDropActions => "file.tree.drop.actions";
+    FilePreviewActions => "file.preview.actions";
+    FileCreateProviders => "file.create.providers";
+    EditorStatusbar => "editor.statusbar";
+    EditorBreadcrumbActions => "editor.breadcrumb.actions";
+    EditorFindActions => "editor.find.actions";
+    EditorFormatProviders => "editor.format.providers";
+    EditorCompletionProviders => "editor.completion.providers";
+    EditorDefinitionProviders => "editor.definition.providers";
+    EditorReferencesProviders => "editor.references.providers";
+    NodeConnectionSections => "node.connection.sections";
+    NodeHealthSections => "node.health.sections";
+    NodeMonitorItems => "node.monitor.items";
+    NodeResourceActions => "node.resource.actions";
+    CollaborationMemberActions => "collaboration.member.actions";
+    CollaborationActivityItems => "collaboration.activity.items";
+    CollaborationSessionActions => "collaboration.session.actions";
+    CollaborationPresenceItems => "collaboration.presence.items";
+    TrayMenu => "tray.menu";
+    TrayStatusItems => "tray.status.items";
+    NotificationActions => "notification.actions";
+    WorkspaceStartupItems => "workspace.startup.items";
+    WorkspaceShutdownReview => "workspace.shutdown.review";
+    WorkspaceRecoveryActions => "workspace.recovery.actions";
+    WorkspaceShortcutGroups => "workspace.shortcut.groups";
+    WorkspaceRecentItems => "workspace.recent.items";
+    WorkspaceGlobalStatus => "workspace.global.status";
+    SettingsSearchProviders => "settings.search.providers";
     ProjectGroupMenu => "project.group.menu";
     ProjectGroupDecorations => "project.group.decorations";
     NodeRowActions => "node.row.actions";
@@ -342,7 +392,15 @@ impl UiVisibility {
             }
             Self::HasDraft {} | Self::HasSelection {} => matches!(
                 slot,
-                S::ComposerDraftStatus
+                S::ComposerSendMenu
+                    | S::ComposerPreflightSections
+                    | S::ComposerPasteActions
+                    | S::ComposerVoiceActions
+                    | S::ComposerDraftActions
+                    | S::ComposerContextProviders
+                    | S::ComposerTokenBudget
+                    | S::ComposerDropHandlers
+                    | S::ComposerDraftStatus
                     | S::ComposerContextItems
                     | S::ComposerActions
                     | S::ComposerFooterItems
@@ -357,7 +415,14 @@ impl UiVisibility {
             Self::FileExtension { extension } => {
                 matches!(
                     slot,
-                    S::EditorGutter
+                    S::EditorStatusbar
+                        | S::EditorBreadcrumbActions
+                        | S::EditorFindActions
+                        | S::EditorFormatProviders
+                        | S::EditorCompletionProviders
+                        | S::EditorDefinitionProviders
+                        | S::EditorReferencesProviders
+                        | S::EditorGutter
                         | S::EditorCodelens
                         | S::EditorHover
                         | S::EditorInlineDecorations
@@ -402,7 +467,57 @@ impl UiSlot {
     pub fn is_outlet(self) -> bool {
         matches!(
             self,
-            Self::ProjectGroupMenu
+            Self::ComposerSendMenu
+                | Self::ComposerPreflightSections
+                | Self::ComposerPasteActions
+                | Self::ComposerVoiceActions
+                | Self::ComposerDraftActions
+                | Self::ComposerContextProviders
+                | Self::ComposerTokenBudget
+                | Self::ComposerDropHandlers
+                | Self::ConversationAgentHeader
+                | Self::ConversationAgentActions
+                | Self::ConversationToolArguments
+                | Self::ConversationToolError
+                | Self::ConversationToolRunning
+                | Self::ConversationTurnHeader
+                | Self::ConversationTurnChanges
+                | Self::ConversationCheckpointActions
+                | Self::ConversationHandoffActions
+                | Self::ConversationQuestionActions
+                | Self::ConversationBtwActions
+                | Self::ConversationResponseRating
+                | Self::FileTreeProviders
+                | Self::FileTreeFilters
+                | Self::FileTreeDropActions
+                | Self::FilePreviewActions
+                | Self::FileCreateProviders
+                | Self::EditorStatusbar
+                | Self::EditorBreadcrumbActions
+                | Self::EditorFindActions
+                | Self::EditorFormatProviders
+                | Self::EditorCompletionProviders
+                | Self::EditorDefinitionProviders
+                | Self::EditorReferencesProviders
+                | Self::NodeConnectionSections
+                | Self::NodeHealthSections
+                | Self::NodeMonitorItems
+                | Self::NodeResourceActions
+                | Self::CollaborationMemberActions
+                | Self::CollaborationActivityItems
+                | Self::CollaborationSessionActions
+                | Self::CollaborationPresenceItems
+                | Self::TrayMenu
+                | Self::TrayStatusItems
+                | Self::NotificationActions
+                | Self::WorkspaceStartupItems
+                | Self::WorkspaceShutdownReview
+                | Self::WorkspaceRecoveryActions
+                | Self::WorkspaceShortcutGroups
+                | Self::WorkspaceRecentItems
+                | Self::WorkspaceGlobalStatus
+                | Self::SettingsSearchProviders
+                | Self::ProjectGroupMenu
                 | Self::ProjectGroupDecorations
                 | Self::NodeRowActions
                 | Self::NodeStatusItems
@@ -577,7 +692,35 @@ impl UiSlot {
     pub fn supports_component(self) -> bool {
         matches!(
             self,
-            Self::NodeStatusItems
+            Self::ComposerPreflightSections
+                | Self::ComposerContextProviders
+                | Self::ComposerTokenBudget
+                | Self::ConversationAgentHeader
+                | Self::ConversationToolArguments
+                | Self::ConversationToolError
+                | Self::ConversationToolRunning
+                | Self::ConversationTurnHeader
+                | Self::ConversationTurnChanges
+                | Self::FileTreeProviders
+                | Self::FileTreeFilters
+                | Self::FileCreateProviders
+                | Self::EditorStatusbar
+                | Self::EditorFormatProviders
+                | Self::EditorCompletionProviders
+                | Self::EditorDefinitionProviders
+                | Self::EditorReferencesProviders
+                | Self::NodeConnectionSections
+                | Self::NodeHealthSections
+                | Self::NodeMonitorItems
+                | Self::CollaborationActivityItems
+                | Self::CollaborationPresenceItems
+                | Self::WorkspaceStartupItems
+                | Self::WorkspaceShutdownReview
+                | Self::WorkspaceShortcutGroups
+                | Self::WorkspaceRecentItems
+                | Self::WorkspaceGlobalStatus
+                | Self::SettingsSearchProviders
+                | Self::NodeStatusItems
                 | Self::SessionCapabilitiesSections
                 | Self::ConversationBookmarks
                 | Self::ConversationAnnotations
@@ -702,7 +845,19 @@ impl UiSlot {
     pub fn file_outlet(self) -> bool {
         matches!(
             self,
-            Self::FileSearchResultActions
+            Self::FileTreeProviders
+                | Self::FileTreeFilters
+                | Self::FileTreeDropActions
+                | Self::FilePreviewActions
+                | Self::FileCreateProviders
+                | Self::EditorStatusbar
+                | Self::EditorBreadcrumbActions
+                | Self::EditorFindActions
+                | Self::EditorFormatProviders
+                | Self::EditorCompletionProviders
+                | Self::EditorDefinitionProviders
+                | Self::EditorReferencesProviders
+                | Self::FileSearchResultActions
                 | Self::ConversationToolFileActions
                 | Self::ConversationToolSnapshotActions
                 | Self::EditorGutter
@@ -725,6 +880,44 @@ impl UiSlot {
 
     fn permits_scope(self, scope: UiScope) -> bool {
         match self {
+            Self::ComposerSendMenu
+            | Self::ComposerPreflightSections
+            | Self::ComposerPasteActions
+            | Self::ComposerVoiceActions
+            | Self::ComposerDraftActions
+            | Self::ComposerContextProviders
+            | Self::ComposerTokenBudget
+            | Self::ComposerDropHandlers => matches!(scope, UiScope::Project | UiScope::Session),
+            Self::ConversationAgentHeader
+            | Self::ConversationAgentActions
+            | Self::ConversationToolArguments
+            | Self::ConversationToolError
+            | Self::ConversationToolRunning
+            | Self::ConversationTurnHeader
+            | Self::ConversationTurnChanges
+            | Self::ConversationCheckpointActions
+            | Self::ConversationHandoffActions
+            | Self::ConversationQuestionActions
+            | Self::ConversationBtwActions
+            | Self::ConversationResponseRating => scope == UiScope::Session,
+            Self::NodeConnectionSections
+            | Self::NodeHealthSections
+            | Self::NodeMonitorItems
+            | Self::NodeResourceActions
+            | Self::CollaborationMemberActions
+            | Self::CollaborationActivityItems
+            | Self::CollaborationSessionActions
+            | Self::CollaborationPresenceItems
+            | Self::TrayMenu
+            | Self::TrayStatusItems
+            | Self::NotificationActions
+            | Self::WorkspaceStartupItems
+            | Self::WorkspaceShutdownReview
+            | Self::WorkspaceRecoveryActions
+            | Self::WorkspaceShortcutGroups
+            | Self::WorkspaceRecentItems
+            | Self::WorkspaceGlobalStatus
+            | Self::SettingsSearchProviders => scope == UiScope::Device,
             Self::ProjectGroupMenu
             | Self::ProjectGroupDecorations
             | Self::NodeRowActions

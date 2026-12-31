@@ -2094,6 +2094,10 @@ impl Shell {
 
     pub(in crate::shell) fn reconcile_plugin_surfaces(&mut self) {
         self.plugin_ui.usage.take();
+        if self.desktop_plugins.preferences.safe_mode() {
+            self.plugin_ui.workers.clear();
+            self.plugin_ui.documents.clear();
+        }
         self.plugin_ui.workers.retain(|id, run| {
             self.desktop_plugins
                 .archives

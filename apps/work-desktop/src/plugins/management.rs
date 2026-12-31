@@ -114,6 +114,9 @@ impl DebugEvents {
     }
 }
 
+#[path = "management/recovery.rs"]
+mod recovery;
+
 enum Metrics {
     Unavailable,
     Loading,
@@ -126,6 +129,7 @@ pub(super) struct Debugger {
     digest: String,
     request: Arc<()>,
     metrics: Metrics,
+    device: Option<recovery::Status>,
     local: Option<LocalScope>,
     events: DebugEvents,
 }
@@ -492,6 +496,7 @@ impl Shell {
             revision,
             request: request.clone(),
             metrics: Metrics::Unavailable,
+            device: None,
             local: LocalScope::capture(self),
             events: DebugEvents::default(),
         };
@@ -506,7 +511,15 @@ impl Shell {
                     .invoke(&plugin, revision, &digest, Command::Metrics)
                     .await
                     .ok()?;
-                serde_json::from_value::<Totals>(result).ok()
+                let totals = serde_json::from_value::<Totals>(result).ok()?;
+                let state = client
+                    .invoke(&plugin, revision, &digest, Command::Status)
+                    .await
+                    .ok()?;
+                Some((
+                    totals,
+                    serde_json::from_value::<recovery::Status>(state).ok()?,
+                ))
             });
             cx.spawn(async move |shell, cx| {
                 let totals = job.await.ok().flatten();
@@ -528,7 +541,12 @@ impl Shell {
                             current.current(r, registry.revision) && Debugger::supports_metrics(r)
                         })
                     {
-                        current.metrics = totals.map_or(Metrics::Unavailable, Metrics::Ready);
+                        if let Some((totals, state)) = totals {
+                            current.metrics = Metrics::Ready(totals);
+                            current.device = Some(state);
+                        } else {
+                            current.metrics = Metrics::Unavailable;
+                        }
                         cx.notify();
                     }
                 });
@@ -631,6 +649,9 @@ impl Shell {
                         }),
                     ),
             )
+            .when(local, |body| {
+                body.children(self.worker_controls(debugger, cx))
+            })
             .when(local, |body| {
                 let events = &debugger.events;
                 body.child(self.text(

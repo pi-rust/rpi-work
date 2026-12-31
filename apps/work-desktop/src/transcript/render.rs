@@ -18,6 +18,10 @@ use work_client::NoticePhase;
 use work_plugin_api::UiSlot;
 use work_viewmodel::conversation::markdown::MarkdownView;
 
+// Turn header and changes share the first row key (user/<id> or goal/<id>).
+// Ratings use the canonical final text/<id>-text-<part> row. Tool and pending
+// question targets use tool/<callId> and question/<requestId>. The session's
+// single side conversation has the literal instance "btw".
 // Session entry and projection IDs may come from a remote node. Allow a single
 // opaque ID after the host namespace, including the local compaction fallback.
 fn conversation_row_key(key: &str) -> Option<&str> {
@@ -84,6 +88,14 @@ impl Shell {
             .flex_none()
             .min_w_0()
             .mt(spacing)
+            // Pending queue bubbles are appended outside the projected page.
+            .when(index < page.rows.len() && row.starts_turn(), |outer| {
+                outer.children(self.conversation_outlet(
+                    UiSlot::ConversationTurnHeader,
+                    conversation_row_key(row.key()),
+                    cx,
+                ))
+            })
             .when_some(header, |outer, summary| {
                 outer.child(self.process_header(summary, cx))
             });
@@ -210,6 +222,26 @@ impl Shell {
                 })
                 .child(item),
         )
+    }
+
+    // Tool and pending dialog IDs come from the node. Use one key across
+    // disclosure states, independent of the host's virtual list element IDs.
+    pub(in crate::shell) fn conversation_target_outlet(
+        &self,
+        slot: UiSlot,
+        id: &str,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        if !self.has_plugin_slot(slot) {
+            return None;
+        }
+        let namespace = if slot == UiSlot::ConversationQuestionActions {
+            "question"
+        } else {
+            "tool"
+        };
+        let key = format!("{namespace}/{id}");
+        self.conversation_outlet(slot, conversation_row_key(&key), cx)
     }
 
     fn conversation_row_outlets(&self, row: &Row, cx: &Context<Self>) -> Option<Div> {
@@ -546,6 +578,11 @@ impl Shell {
                     self.turn_changes_panel(summary, cx)
                         .debug_selector(|| "minimal-file-changes".into()),
                 )
+                .children(self.conversation_outlet(
+                    UiSlot::ConversationTurnChanges,
+                    conversation_row_key(rows[summary.start].key()),
+                    cx,
+                ))
                 .children(
                     self.reply_actions(fork, copy, self.preferences.minimal_activity, cx)
                         .map(|actions| actions.mt(px(if compact { 4.0 } else { 6.0 }))),
@@ -649,7 +686,22 @@ impl Shell {
                         None => tail_finished,
                     },
                 |outer| {
-                    outer.children(self.plugin_items(
+                    // A single persisted reply can span multiple text and attachment
+                    // rows. Only the canonical last part has an entry to rate.
+                    let rating = match row {
+                        Row::Assistant {
+                            key,
+                            streaming: false,
+                            reply: Some(reply),
+                            ..
+                        } if reply.entry_id.is_some() => self.conversation_outlet(
+                            UiSlot::ConversationResponseRating,
+                            conversation_row_key(key),
+                            cx,
+                        ),
+                        _ => None,
+                    };
+                    outer.children(rating).children(self.plugin_items(
                         UiSlot::ConversationTurnAfter,
                         PluginInput {
                             instance: Some(row.key()),

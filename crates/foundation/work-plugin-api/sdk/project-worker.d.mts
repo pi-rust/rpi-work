@@ -8,7 +8,7 @@ type WorkerOperations = ProjectOperations & {
 };
 /** A user click on this plugin's runWorker contribution. No panel data or submission fields. */
 export type WorkerUiActionEvent = {type:'hostState',field:'uiAction',value:{action:string,slot:string,instance:string|null}};
-export type HostAction = 'desktop.schedules.summary'|'desktop.setUiItems'|'desktop.patchUiItems'|'desktop.removeUiItems'|'desktop.clearUiItems'|'desktop.observeCorrelated'|'desktop.observeLifecycle'|'desktop.receiveUiAction' | Exclude<Extract<keyof ProjectOperations,`desktop.${Group}.${string}`>,'desktop.sessions.open'>;
+export type HostAction = 'desktop.getUiRevision'|'desktop.schedules.summary'|'desktop.setUiItems'|'desktop.patchUiItems'|'desktop.removeUiItems'|'desktop.clearUiItems'|'desktop.observeCorrelated'|'desktop.observeLifecycle'|'desktop.receiveUiAction' | Exclude<Extract<keyof ProjectOperations,`desktop.${Group}.${string}`>,'desktop.sessions.open'>;
 type Args<A extends HostAction> = WorkerOperations[A][0];
 type Output<A extends HostAction> = WorkerOperations[A][1];
 type Method<A extends HostAction> = A extends 'desktop.tools.call' ?

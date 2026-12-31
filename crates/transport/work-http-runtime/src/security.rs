@@ -103,6 +103,10 @@ impl AuthLease {
         self.entry.device.get()?.scope.as_ref()
     }
 
+    /// An invitation is delegated even if its project and session lists are unrestricted.
+    pub fn invited(&self) -> bool {
+        self.entry.device.get().is_some_and(|device| device.invited)
+    }
     pub fn principal(&self) -> &str {
         &self.entry.principal
     }
@@ -635,12 +639,7 @@ pub async fn issue_qr(
 ) -> Response {
     // Upgrading a managed device session to a standalone cookie would bypass
     // its deadline and create a session that cannot be revoked with the device.
-    if lease
-        .entry
-        .device
-        .get()
-        .is_some_and(|device| device.invited)
-    {
+    if lease.invited() {
         return StatusCode::FORBIDDEN.into_response();
     }
     if !body.as_object().is_some_and(serde_json::Map::is_empty) {

@@ -257,7 +257,7 @@ impl Shell {
                 },
             )
             .children(plugin_links)
-            .children(self.agent_card_group(block, cx))
+            .children(self.tool_call_outlets(block, history, cx))
             .children(detail.map(|panel| {
                 self.fade_activity(
                     panel.debug_selector(|| format!("tool-detail-{key}")),

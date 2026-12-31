@@ -9,6 +9,11 @@ use work_plugin_api::canonical_plugin_id;
 use super::{open_lock, settings_directory, write_settings};
 
 mod layout;
+mod market;
+mod migration;
+
+pub use market::{MarketChange, MarketSource, UpdatePolicy};
+pub use migration::{MigrationItem, MigrationReview};
 
 const PREFERENCES_FILE: &str = "gpui-plugin-preferences.json";
 
@@ -17,6 +22,8 @@ const PREFERENCES_FILE: &str = "gpui-plugin-preferences.json";
 pub struct Preferences {
     #[serde(default)]
     revision: u64,
+    #[serde(default)]
+    market: market::Market,
     #[serde(default)]
     plugins: BTreeMap<String, BTreeMap<String, ContributionPreferences>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -186,7 +193,7 @@ impl Preferences {
             .get(contribution)
     }
 
-    fn load_at(directory: &Path) -> Result<Self, String> {
+    pub(super) fn load_at(directory: &Path) -> Result<Self, String> {
         match File::open(directory.join(PREFERENCES_FILE)) {
             Ok(file) => serde_json::from_reader(file).map_err(|error| error.to_string()),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(Self::default()),

@@ -19,6 +19,9 @@ use work_node_runtime::{
     workspace::{LocalError, WorkspaceError},
 };
 
+// An encoded v1 item has seven bounded scalar fields and no nested content.
+const MAX_ITEM_BYTES: usize = 4096;
+
 mod browser;
 #[path = "desktop_events.rs"]
 mod desktop_events;
@@ -659,6 +662,41 @@ async fn perform(
         }
         _ => {}
     }
+    // Keep mobile invocation out of the generic JSON decoder so duplicate keys
+    // are rejected. A scoped grant cannot opt into an owner surface.
+    if matches!(
+        (method.as_str(), parts.as_slice()),
+        ("GET", ["components", "mobile"]) | ("POST", ["components", "mobile", "invoke"])
+    ) {
+        let lease = auth
+            .as_ref()
+            .filter(|lease| !lease.invited() && !policy.limited())
+            .filter(|_| {
+                !matches!(state.project_file_access, ProjectFileAccess::Browser(..))
+                    && !state.security.is_control()
+            })
+            .ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "mobile_owner_required".into()))?;
+        let invalid = || ApiError(StatusCode::BAD_REQUEST, "mobile_item_invalid".into());
+        if !query.is_empty() || bytes.len() > MAX_ITEM_BYTES {
+            return Err(invalid());
+        }
+        let item = if method == Method::POST {
+            Some(serde_json::from_slice(&bytes).map_err(|_| invalid())?)
+        } else if bytes.is_empty() {
+            None
+        } else {
+            return Err(invalid());
+        };
+        let result = state
+            .security
+            .while_authorized(lease, &state.sharing, || match item {
+                Some(item) => w.mobile_invoke(item).map(|v| Json(v).into_response()),
+                None => w.mobile_catalog().map(|v| Json(v).into_response()),
+            })
+            .await
+            .ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "mobile_access_expired".into()))??;
+        return Ok(([(header::CACHE_CONTROL, "no-store")], result).into_response());
+    }
     let body: Value = if bytes.is_empty() {
         Value::Null
     } else {
@@ -904,7 +942,14 @@ async fn perform(
             )
         }
         ("GET", ["components"]) => json!(w.component_catalog()?),
-        ("POST", ["components"]) => json!(w.component_install(typed_body(&body)?)?),
+        ("POST", ["components"]) => {
+            let request = typed_body(&body)?;
+            json!(if desktop {
+                w.component_install(request)?
+            } else {
+                w.component_install_remote(request)?
+            })
+        }
         ("GET", ["components", id, "panels", panel]) => {
             json!({"html":w.component_panel(id, panel)?})
         }

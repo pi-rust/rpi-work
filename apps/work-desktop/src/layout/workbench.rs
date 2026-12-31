@@ -327,7 +327,17 @@ impl Shell {
             .size(relative(1.0))
             .bg(palette.bg)
             .child(self.workspace_header(window, width, inspector_visible, cx))
+            .children(self.workspace_strip(UiSlot::WorkspaceStartupItems, cx))
+            .when(
+                self.local_node_unavailable()
+                    || self
+                        .node
+                        .as_ref()
+                        .is_some_and(|node| !node.is_local() && !self.remote_online()),
+                |body| body.children(self.workspace_strip(UiSlot::WorkspaceRecoveryActions, cx)),
+            )
             .child(self.workbench_body(&geometry, welcome, window, cx))
+            .children(self.workspace_strip(UiSlot::WorkspaceGlobalStatus, cx))
             .when(
                 navigation > 0.0 || self.layout.overlay == Some(Overlay::Navigation),
                 |body| {
@@ -960,6 +970,9 @@ impl Shell {
                 )
             })
             .when_some(self.session_result_alert(cx), |body, alert| {
+                let alert = alert.when(self.native_surface_unobscured(), |row| {
+                    row.children(self.plugin_outlet(UiSlot::NotificationActions, None, cx))
+                });
                 body.child(gpui::deferred(alert).with_priority(120))
             })
             .when_some(self.workbench_notice(), |body, message| {
@@ -974,6 +987,13 @@ impl Shell {
                             .justify_center()
                             .items_center()
                             .gap_2()
+                            .when(self.native_surface_unobscured(), |row| {
+                                row.children(self.plugin_outlet(
+                                    UiSlot::NotificationActions,
+                                    None,
+                                    cx,
+                                ))
+                            })
                             .children(self.plugin_group(
                                 "plugin-notice",
                                 UiSlot::NotificationProvider,

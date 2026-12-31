@@ -6,7 +6,7 @@ use gpui::{
 };
 use work_plugin_api::UiSlot;
 
-const BUTTON_WIDTH: f32 = 28.;
+pub(super) const BUTTON_WIDTH: f32 = 28.;
 const ACTION_WIDTH: f32 = 156.;
 const PANEL_WIDTH: f32 = 480.;
 const PANEL_HEIGHT: f32 = 540.;
@@ -34,6 +34,9 @@ impl NativePanel {
             UiSlot::WorkspaceModal => shell.tr("插件对话框", "Plugin dialog"),
             UiSlot::WorkspaceDrawer => shell.tr("插件抽屉", "Plugin drawer"),
             UiSlot::WorkspaceNotificationItems => shell.tr("通知中心", "Notifications"),
+            UiSlot::TrayMenu => shell.tr("托盘插件操作与状态", "Tray plugin actions and status"),
+            UiSlot::WorkspaceShutdownReview => shell.tr("退出前检查", "Review before quitting"),
+            UiSlot::WorkspaceRecentItems => shell.tr("最近使用与恢复", "Recent items and recovery"),
             _ => unreachable!("only native workspace surfaces have launch buttons"),
         }
     }
@@ -42,11 +45,40 @@ impl NativePanel {
         if self != Self::new(shell, self.slot) {
             return None;
         }
-        shell.plugin_outlet(self.slot, None, cx)
+        shell.system_panel_content(self.slot, cx)
     }
 }
 
 impl Shell {
+    pub(super) fn open_native_panel(
+        &mut self,
+        slot: UiSlot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = NativePanel::new(self, slot);
+        if !self.navigation_keyboard_enabled()
+            || self.composer_is_marked()
+            || panel.content(self, cx).is_none()
+        {
+            return;
+        }
+        if slot == UiSlot::WorkspaceWindow {
+            // open_window draws synchronously. Release the owner's update first.
+            let owner = cx.weak_entity();
+            cx.defer(move |cx| NativeWindow::open(owner, panel, cx));
+            return;
+        }
+        self.dismiss_menus_for_search(window);
+        self.dismiss_drawer(window);
+        self.close_resource_catalog();
+        self.composer.inputs.end_drag();
+        self.workbench_search.open = true;
+        self.workbench_search.native = Some(panel);
+        self.workbench_search.close_focus.focus(window);
+        cx.notify();
+    }
+
     pub(in crate::shell) fn workspace_header(
         &self,
         window: &Window,
@@ -61,9 +93,16 @@ impl Shell {
             (UiSlot::WorkspaceModal, "browser-window"),
             (UiSlot::WorkspaceDrawer, "panel-right"),
             (UiSlot::WorkspaceNotificationItems, "bell"),
+            (UiSlot::TrayMenu, "plug"),
+            (UiSlot::WorkspaceRecentItems, "clock"),
+            (UiSlot::WorkspaceShutdownReview, "list-checks"),
         ] {
             let panel = NativePanel::new(self, slot);
-            if !self.has_plugin_slot(slot) || panel.content(self, cx).is_none() {
+            let visible = panel.content(self, cx).is_some();
+            if slot == UiSlot::TrayMenu && window.is_window_active() {
+                self.sync_tray_actions(visible);
+            }
+            if !visible {
                 continue;
             }
             buttons.push(
@@ -74,26 +113,9 @@ impl Shell {
                     )
                     .debug_selector(move || slot.wire_name().into())
                     .on_click(cx.listener(move |shell, _, window, cx| {
-                        if !shell.navigation_keyboard_enabled()
-                            || shell.composer_is_marked()
-                            || panel.content(shell, cx).is_none()
-                        {
-                            return;
+                        if panel == NativePanel::new(shell, slot) {
+                            shell.open_native_panel(slot, window, cx);
                         }
-                        if slot == UiSlot::WorkspaceWindow {
-                            // open_window draws synchronously. Release the owner's update first.
-                            let owner = cx.weak_entity();
-                            cx.defer(move |cx| NativeWindow::open(owner, panel, cx));
-                            return;
-                        }
-                        shell.dismiss_menus_for_search(window);
-                        shell.dismiss_drawer(window);
-                        shell.close_resource_catalog();
-                        shell.composer.inputs.end_drag();
-                        shell.workbench_search.open = true;
-                        shell.workbench_search.native = Some(panel);
-                        shell.workbench_search.close_focus.focus(window);
-                        cx.notify();
                     })),
                     panel.title(self),
                 ),
@@ -235,6 +257,43 @@ impl Shell {
                                 .child(self.text(panel.title(self), 15., self.palette.text))
                                 .child(close),
                         )
+                        .when(panel.slot == UiSlot::WorkspaceShutdownReview, |card| {
+                            // This optional review never runs in the OS close/quit path.
+                            card.child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(self.text(
+                                        self.tr(
+                                            "以下是插件建议，可直接退出。",
+                                            "Plugin suggestions are optional.",
+                                        ),
+                                        12.,
+                                        self.palette.muted,
+                                    ))
+                                    .child(
+                                        self.dialog_button(
+                                            "review-quit",
+                                            self.tr("退出 WorkrPi", "Quit WorkrPi"),
+                                            true,
+                                            false,
+                                        )
+                                        .tab_index(0)
+                                        .debug_selector(|| "review-quit".into())
+                                        .on_click(
+                                            cx.listener(move |shell, _, window, cx| {
+                                                if shell.workbench_search.native == Some(panel) {
+                                                    shell.close_workbench_search(window, cx);
+                                                    crate::shell::exit_guard::quit(cx);
+                                                }
+                                            }),
+                                        ),
+                                    ),
+                            )
+                        })
                         .child(
                             div()
                                 .id("workspace-native-content")

@@ -1,3 +1,4 @@
+/// <reference path="./background.d.ts" />
 // Compile with tsc --strict --noEmit --module nodenext --target es2022.
 import type {PanelClient, ProjectClient, ToolLookup} from './work.mjs';
 import {newRequestId} from './work.mjs';
@@ -129,4 +130,44 @@ export function checkWorker(worker:ProjectWorker) {
     // @ts-expect-error Read from a handle, never a host ID.
     await ctx.sessions.observe?.({sessionId:'other'});
   });
+}
+
+import {migrateState,createServiceClient} from './work.mjs';
+import type {ClientJson,PanelLocale} from './work.mjs';
+export async function checkClient(client: PanelClient) {
+  const tr = client.i18n({en:{welcome:'Hello {name}'},'zh-CN':{welcome:'你好，{name}'}});
+  const off = client.theme.subscribe(theme=>{
+    const current:PanelLocale = theme.locale ?? tr.locale;
+    void current;
+    void theme.values['--accent'];
+    // @ts-expect-error Snapshots cannot be modified by subscribers.
+    theme.values['--fg'] = '#000000';
+  });
+  off();
+  tr.tr('welcome',{name:'demo'});
+  // @ts-expect-error Fallback must be a desktop locale.
+  client.i18n({},'de');
+  const ms:number = client.metrics().peakMs;
+  const local:string = client.exportDiagnostics();
+  void [ms,local];
+  // @ts-expect-error No upload or destinations are available.
+  client.exportDiagnostics({url:'test'});
+  client.clearDiagnostics();
+  const panel = client as ProjectClient<{read:'desktop.state.get',commit:'desktop.state.transaction'}>;
+  const actions = {get:'read',transaction:'commit'} as const;
+  const options = {keys:['data'],versionKey:'schema',steps:[(data:Record<string,ClientJson>)=>{ data.data = 1; }]};
+  await migrateState(panel,actions,options);
+  await migrateState(client.scope(),actions,options);
+  // @ts-expect-error The get and transaction capabilities cannot swap roles.
+  await migrateState(panel,{get:'commit',transaction:'read'},options);
+  // @ts-expect-error A migration needs a versioned transaction action.
+  await migrateState(panel,{get:'read'},options);
+}
+export function checkDevice(worker:WorkBackground) {
+  const services = createServiceClient(worker);
+  const result = services.call('example.peer','count','1.0.0',{list:[]});
+  if (result.ok) return result.value;
+  if (result.code === 'versionMismatch') return result.available;
+  // @ts-expect-error No service payload on failure.
+  return result.value;
 }

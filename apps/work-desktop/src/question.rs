@@ -6,6 +6,7 @@ use gpui::{
     ClipboardItem, Context, Div, FocusHandle, FontWeight, ScrollHandle, Window, div, prelude::*, px,
 };
 use work_core::api::{PendingDialog, UiDialogOption, UiDialogPayload};
+use work_plugin_api::UiSlot;
 use work_viewmodel::conversation::{
     markdown::{self, MarkdownView},
     tool_display,
@@ -809,7 +810,12 @@ impl Shell {
                     .child(submit),
             );
         }
-        Some(card)
+        // approvals() omits this card while the matching dialog owns the request.
+        Some(card.children(self.conversation_target_outlet(
+            UiSlot::ConversationQuestionActions,
+            &dialog.request_id,
+            cx,
+        )))
     }
 
     pub(super) fn question_dialog(
@@ -1068,6 +1074,11 @@ impl Shell {
                                         ),
                                 )
                             })
+                            .children(self.conversation_target_outlet(
+                                UiSlot::ConversationQuestionActions,
+                                &question.dialog.request_id,
+                                cx,
+                            ))
                             .when_some(request, |footer, request| {
                                 footer.child(
                                     self.text(request.status().to_owned(), 12.0, palette.muted)

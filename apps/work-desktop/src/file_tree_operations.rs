@@ -720,6 +720,27 @@ impl Shell {
         }
     }
 
+    fn create_file_providers(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
+        let slot = super::UiSlot::FileCreateProviders;
+        if !self.has_plugin_slot(slot) {
+            return None;
+        }
+        let form = self.files.tree.operations.form.as_ref()?;
+        let Operation::NewFile(directory) = &form.operation else {
+            return None;
+        };
+        if !self.tree_writes_available(&form.scope) || !self.files.tree.loaded_directory(directory)
+        {
+            return None;
+        }
+        // Do not share the proposed file name or submit the host's form.
+        self.project_outlet(
+            slot,
+            (!directory.is_empty()).then_some(directory.as_str()),
+            cx,
+        )
+    }
+
     pub(super) fn tree_operation_control(&self, cx: &Context<Self>) -> Option<Div> {
         let state = &self.files.tree.operations;
         if state
@@ -743,6 +764,7 @@ impl Shell {
                     panel
                         .child(self.text(form.operation.title(self), 12.0, self.palette.text))
                         .child(Input::new(&form.input).disabled(busy))
+                        .children(self.create_file_providers(cx))
                         .child(
                             div()
                                 .flex()
@@ -962,4 +984,121 @@ mod delete_tests {
             }]
         );
     }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn tree_outlets_filter_loaded_rows_and_require_a_current_create_target(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::{Directory, FileEntry, FileListing, UiSlot};
+    use crate::shell::project_files::{
+        Tab,
+        plugin_slots::tests::{catalog_with_outlets, fixture},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let (view, cx) = fixture(cx, root.path());
+    let slots = [
+        UiSlot::FileTreeProviders,
+        UiSlot::FileTreeFilters,
+        UiSlot::FileTreeDropActions,
+        UiSlot::FileCreateProviders,
+    ];
+    cx.update(|_, cx| {
+        view.update(cx, |shell, cx| {
+            shell
+                .desktop_plugins
+                .set_archives(catalog_with_outlets(&[], &slots));
+            shell.files.tab = Tab::Files;
+            shell.layout.inspector_width = Some(800.);
+            shell.files.tree.project = Some(shell.snapshot.projects[0].id.clone());
+            let entries = [
+                ("src", "directory"),
+                ("foo.RS", "file"),
+                ("doc.txt", "file"),
+            ]
+            .into_iter()
+            .map(|(name, kind)| FileEntry {
+                name: name.into(),
+                path: name.into(),
+                kind: kind.into(),
+                size: 0,
+            })
+            .collect();
+            shell.files.tree.directories.insert(
+                String::new(),
+                Directory {
+                    expanded: true,
+                    listing: Some(FileListing {
+                        path: String::new(),
+                        entries,
+                        pagination: None,
+                    }),
+                    ..Default::default()
+                },
+            );
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    for slot in &slots[..2] {
+        assert!(cx.debug_bounds(slot.wire_name()).is_some());
+    }
+    let toggle = cx.debug_bounds("tree-filter-toggle").unwrap();
+    cx.simulate_click(toggle.center(), Default::default());
+    cx.run_until_parked();
+    cx.simulate_input(".rs");
+    let rows = |shell: &Shell| {
+        let mut controls = Vec::new();
+        shell.file_controls(&mut controls, true, true);
+        controls
+            .into_iter()
+            .map(|item| item.describe(shell))
+            .filter(|item| matches!(item["role"].as_str(), Some("file" | "folder")))
+            .map(|item| item["label"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    cx.update(|_, cx| assert_eq!(rows(view.read(cx)), ["src", "foo.RS"]));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |shell, cx| {
+            assert_eq!(rows(shell), ["src", "foo.RS", "doc.txt"]);
+            let scope = shell.tree_scope().unwrap();
+            shell.offer_tree_drop(&scope, false, cx);
+            assert!(!shell.files.tree.show_drop_actions);
+            shell.offer_tree_drop(&scope, true, cx);
+            assert!(shell.files.tree.show_drop_actions);
+            assert!(shell.files.tree.operations.pending.is_none());
+            shell.open_tree_form(scope, Operation::NewFile("src".into()), window, cx);
+        })
+    });
+    cx.run_until_parked();
+    for slot in &slots[2..] {
+        assert!(cx.debug_bounds(slot.wire_name()).is_some());
+    }
+    cx.update(|window, cx| {
+        view.update(cx, |shell, cx| {
+            let form = shell.files.tree.operations.form.as_ref().unwrap();
+            assert!(form.input.focus_handle(cx).is_focused(window));
+            assert!(shell.create_file_providers(cx).is_some());
+            shell.files.tree.directories.clear();
+            assert!(shell.create_file_providers(cx).is_none());
+            let scope = shell.tree_scope().unwrap();
+            shell.open_tree_form(
+                scope.clone(),
+                Operation::NewDirectory(String::new()),
+                window,
+                cx,
+            );
+            assert!(shell.create_file_providers(cx).is_none());
+            shell.open_tree_form(scope.clone(), Operation::NewFile(String::new()), window, cx);
+            assert!(shell.create_file_providers(cx).is_some());
+            shell.project = Some(1);
+            assert!(shell.create_file_providers(cx).is_none());
+            shell.files.tree.show_drop_actions = false;
+            shell.offer_tree_drop(&scope, true, cx);
+            assert!(!shell.files.tree.show_drop_actions);
+        })
+    });
 }

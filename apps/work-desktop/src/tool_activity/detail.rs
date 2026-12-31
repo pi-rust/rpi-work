@@ -83,6 +83,11 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_1()
+                    .children(self.conversation_target_outlet(
+                        work_plugin_api::UiSlot::ConversationToolArguments,
+                        &block.id,
+                        cx,
+                    ))
                     .children(primary.as_deref().map(|value| {
                         self.tool_code_panel().child(self.tool_output(
                             "tool-primary",
@@ -446,6 +451,7 @@ impl Shell {
         let palette = self.palette;
         let keyboard = self.navigation_keyboard_enabled() && self.layout.overlay.is_none();
         div()
+            .debug_selector(|| format!("tool-tabs/{key}"))
             .flex()
             .flex_wrap()
             .items_center()

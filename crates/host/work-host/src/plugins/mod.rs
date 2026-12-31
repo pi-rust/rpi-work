@@ -15,7 +15,9 @@ mod preferences;
 mod store;
 
 pub use legacy::{LegacyCatalog, Plugin, Prompt};
-pub use preferences::Preferences;
+pub use preferences::{
+    MarketChange, MarketSource, MigrationItem, MigrationReview, Preferences, UpdatePolicy,
+};
 pub use store::{ExportError, InspectorAdmission, PanelStorage, Record, Store};
 
 fn settings_directory() -> Result<PathBuf, String> {

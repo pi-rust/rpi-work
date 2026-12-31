@@ -14,9 +14,12 @@ use super::{
     source,
 };
 
-const RELEASES: &str = "RPI_WORK_PLUGIN_RELEASES_API_URL";
+pub(super) const RELEASES: &str = "RPI_WORK_PLUGIN_RELEASES_API_URL";
 const OFFICIAL_REPOSITORY: &str = "https://github.com/pi-rust/rpi-plugins";
 const PAGE_SIZE: usize = 24;
+pub(super) const RELEASE_PAGE_SIZE: usize = 100;
+pub(super) const MAX_RELEASE_PAGE_BYTES: usize = 4 * 1024 * 1024;
+pub(super) const RELEASE_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Deserialize)]
 struct Release {
@@ -210,12 +213,12 @@ async fn release_indexes(
         for number in 1_usize.. {
             let mut url = api.clone();
             url.query_pairs_mut()
-                .append_pair("per_page", "100")
+                .append_pair("per_page", &RELEASE_PAGE_SIZE.to_string())
                 .append_pair("page", &number.to_string());
-            let bytes = download(client, url, 4 * 1024 * 1024, "plugin releases").await?;
+            let bytes = download(client, url, MAX_RELEASE_PAGE_BYTES, "plugin releases").await?;
             let releases: Vec<Release> =
                 serde_json::from_slice(&bytes).map_err(|_| "Invalid plugin release list")?;
-            let last = releases.len() < 100;
+            let last = releases.len() < RELEASE_PAGE_SIZE;
             let mut groups = BTreeMap::<String, Vec<(Version, String)>>::new();
             for release in releases {
                 let Some((id, version)) = release.plugin_version() else {
@@ -255,7 +258,7 @@ async fn release_indexes(
     };
     // Publish indexes as each plugin completes. A slow release must not erase the others.
     let complete = matches!(
-        tokio::time::timeout(Duration::from_secs(12), collect).await,
+        tokio::time::timeout(RELEASE_DISCOVERY_TIMEOUT, collect).await,
         Ok(Ok(true))
     );
     (

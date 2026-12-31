@@ -3,10 +3,16 @@
 mod download;
 #[path = "extension_review.rs"]
 mod extension_review;
+#[path = "inspection.rs"]
+mod inspection;
 #[path = "layout.rs"]
 mod layout;
 #[path = "management.rs"]
 mod management;
+#[path = "market.rs"]
+mod market;
+#[path = "migration.rs"]
+mod migration;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -48,6 +54,8 @@ fn matches_plugin_query(query: &str, fields: &[&str]) -> bool {
 pub(super) struct Page {
     pub(super) installed: bool,
     expanded_plugin: Option<String>,
+    market: market::State,
+    migration: migration::State,
     layout_open: bool,
     layouts: layout::Layouts,
     project_metrics: management::ProjectMetrics,
@@ -289,11 +297,18 @@ fn plugin_resource_client(
     }
 }
 
+#[derive(Clone, Copy)]
+enum Registration {
+    Standard,
+    Reinstall,
+    Rollback(u64),
+}
+
 fn save_plugin_archive(
     preview: &Preview,
     previous: Option<&Record>,
     client: Option<work_client::WorkspaceClient>,
-    reinstall: bool,
+    mode: Registration,
     registering: impl FnOnce(),
 ) -> Result<(Store, Vec<work_plugin_api::PluginResourceResult>), String> {
     let grants = preview
@@ -311,15 +326,22 @@ fn save_plugin_archive(
                 .flat_map(|bg| bg.permissions.iter().cloned()),
         )
         .collect();
-    let pending = if reinstall {
-        work_host::plugins::Store::reinstall_local_archive(&preview.archive, previous, grants)?
-    } else {
-        work_host::plugins::Store::install_with_inspector_grants(
+    let pending = match mode {
+        Registration::Rollback(revision) => work_host::plugins::Store::rollback_archive(
+            &preview.archive,
+            previous.ok_or("rollback_target_changed")?,
+            revision,
+            grants,
+        )?,
+        Registration::Reinstall => {
+            work_host::plugins::Store::reinstall_local_archive(&preview.archive, previous, grants)?
+        }
+        Registration::Standard => work_host::plugins::Store::install_with_inspector_grants(
             &preview.archive,
             preview.source.clone(),
             previous,
             grants,
-        )?
+        )?,
     };
     let resources = match client {
         Some(client) => Node::install_plugin_resources(
@@ -353,6 +375,11 @@ impl Shell {
     }
 
     pub(super) fn refresh_plugin_page(&mut self, cx: &mut Context<Self>) {
+        if self.resource_settings.plugins.market.open {
+            let prefs = &self.desktop_plugins.preferences;
+            self.load_market(&prefs.market_source().clone(), prefs.preview(), cx);
+            return;
+        }
         if self.resource_settings.plugins.pending.is_some() {
             return;
         }
@@ -379,6 +406,9 @@ impl Shell {
     }
 
     pub(super) fn open_plugin_catalog(&mut self, cx: &mut Context<Self>) {
+        if self.resource_settings.plugins.market.open {
+            return;
+        }
         let page = &self.resource_settings.plugins;
         let needs_index = page.index.is_none()
             && (!page.installed || !self.desktop_plugins.archives.records().is_empty());
@@ -394,12 +424,18 @@ impl Shell {
     }
 
     pub(super) fn search_plugin_portal(&mut self, cx: &mut Context<Self>) {
+        if self.resource_settings.plugins.market.open {
+            return;
+        }
         if !self.resource_settings.plugins.installed && self.resource_search.buffer.is_committed() {
             self.read_plugin_portal(1, self.resource_search.buffer.text.trim().to_owned(), cx);
         }
     }
 
     fn request_plugin_page(&mut self, number: u32, cx: &mut Context<Self>) {
+        if self.resource_settings.plugins.market.open {
+            return;
+        }
         if !self.resource_search.buffer.is_committed() {
             return;
         }
@@ -634,6 +670,13 @@ impl Shell {
         matches_plugin_query(query, &[&m.name, &m.id, &m.version])
     }
 
+    fn plugin_batch_eligible(&self, record: &Record) -> bool {
+        self.desktop_plugins
+            .preferences
+            .update_policy(&record.manifest.id)
+            == work_host::plugins::UpdatePolicy::Manual
+    }
+
     pub(super) fn plugin_update_all_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let page = &self.resource_settings.plugins;
         let query = self.resource_search.buffer.text.trim().to_lowercase();
@@ -647,7 +690,8 @@ impl Shell {
                     .records()
                     .iter()
                     .filter(|record| {
-                        Self::matches_installed_plugin(record, &query)
+                        self.plugin_batch_eligible(record)
+                            && Self::matches_installed_plugin(record, &query)
                             && index.update_for(record).is_some()
                     })
                     .count()
@@ -685,7 +729,9 @@ impl Shell {
             .archives
             .records()
             .iter()
-            .filter(|record| Self::matches_installed_plugin(record, &query))
+            .filter(|record| {
+                self.plugin_batch_eligible(record) && Self::matches_installed_plugin(record, &query)
+            })
             .filter_map(|record| {
                 let (position, _) = index.update_for(record)?;
                 Some((record.clone(), position))
@@ -846,6 +892,15 @@ impl Shell {
                             return Err(skipped.to_owned());
                         }
                     }
+                    if !this
+                        .update(cx, |shell, _| {
+                            shell.plugin_batch_eligible(&previous)
+                                && !shell.market_conflict(&preview.archive)
+                        })
+                        .map_err(|error| error.to_string())?
+                    {
+                        return Err(skipped.to_owned());
+                    }
                     let client = plugin_resource_client(&preview, no_local_node)?;
                     // Once a registry write starts, only later items can be stopped.
                     this.update(cx, |shell, cx| {
@@ -866,8 +921,14 @@ impl Shell {
                             if *stop.borrow() {
                                 return Ok(None);
                             }
-                            save_plugin_archive(&preview, Some(&previous), client, false, || {})
-                                .map(|(store, _)| Some(store))
+                            save_plugin_archive(
+                                &preview,
+                                Some(&previous),
+                                client,
+                                Registration::Standard,
+                                || {},
+                            )
+                            .map(|(store, _)| Some(store))
                         })
                         .await
                 }
@@ -934,7 +995,12 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_3()
-            .when(page.installed, |body| {
+            .child(self.market_controls(cx))
+            .when(page.market.open, |body| {
+                body.child(self.market_browser(cx))
+                    .child(self.migration_controls(cx))
+            })
+            .when(!page.market.open && page.installed, |body| {
                 body.child(
                     div()
                         .flex()
@@ -984,10 +1050,10 @@ impl Shell {
                 ),
                 Err(error) => body.child(self.text(error.clone(), 13.0, palette.danger)),
             })
-            .when(!page.installed, |body| {
+            .when(!page.market.open && !page.installed, |body| {
                 body.child(self.official_plugin_list(cx))
             })
-            .when(page.installed, |body| {
+            .when(!page.market.open && page.installed, |body| {
                 body.child(self.installed_plugin_list(cx))
             })
     }
@@ -1261,6 +1327,7 @@ impl Shell {
                                         self.tr("启动项目后台", "Start project worker")
                                     };
                                     let enabled = !busy
+                                        && !self.desktop_plugins.preferences.safe_mode()
                                         && (running
                                             || (self.project.is_some()
                                                 && self.node.as_ref().is_some_and(Node::is_local)));
@@ -2067,6 +2134,18 @@ impl Shell {
                 "读取本机分组与可见会话标识，不含标题和正文",
                 "Read local group and visible conversation IDs without titles or content",
             ),
+            work_plugin_api::OFFER_CONTEXT => (
+                "提供可预览的上下文，由用户确认追加到草稿",
+                "Offer context for review before the user adds it to a draft",
+            ),
+            work_plugin_api::LOCATE_SEARCH_RESULT => (
+                "经确认定位到本次点选的搜索结果",
+                "Ask to locate the selected search result",
+            ),
+            work_plugin_api::GET_UI_REVISION => (
+                "检查本实例的界面更新版本和数量",
+                "Check this instance’s UI revision and item count",
+            ),
             work_plugin_api::TAKE_SEARCH_RESULT => (
                 "一次领取用户点选的搜索结果标识",
                 "Claim a selected search result identifier once",
@@ -2366,6 +2445,56 @@ impl Shell {
 
     fn plugin_entry_location(&self, slot: UiSlot) -> &'static str {
         let (zh, en) = match slot {
+            UiSlot::ComposerSendMenu => ("发送菜单", "Send menu"),
+            UiSlot::ComposerPreflightSections => ("发送前检查", "Preflight checks"),
+            UiSlot::ComposerPasteActions => ("粘贴操作", "Paste actions"),
+            UiSlot::ComposerVoiceActions => ("语音操作", "Voice actions"),
+            UiSlot::ComposerDraftActions => ("草稿操作", "Draft actions"),
+            UiSlot::ComposerContextProviders => ("上下文来源", "Context sources"),
+            UiSlot::ComposerTokenBudget => ("用量预算", "Token budget"),
+            UiSlot::ComposerDropHandlers => ("拖放处理", "Drop handlers"),
+            UiSlot::ConversationAgentHeader => ("智能体信息", "Agent details"),
+            UiSlot::ConversationAgentActions => ("智能体操作", "Agent actions"),
+            UiSlot::ConversationToolArguments => ("工具参数说明", "Tool argument details"),
+            UiSlot::ConversationToolError => ("工具错误", "Tool errors"),
+            UiSlot::ConversationToolRunning => ("工具运行状态", "Running tools"),
+            UiSlot::ConversationTurnHeader => ("回合开头", "Turn header"),
+            UiSlot::ConversationTurnChanges => ("回合变更", "Turn changes"),
+            UiSlot::ConversationCheckpointActions => ("检查点操作", "Checkpoint actions"),
+            UiSlot::ConversationHandoffActions => ("交接操作", "Handoff actions"),
+            UiSlot::ConversationQuestionActions => ("提问操作", "Question actions"),
+            UiSlot::ConversationBtwActions => ("旁路提问操作", "Side question actions"),
+            UiSlot::ConversationResponseRating => ("回复评价", "Response rating"),
+            UiSlot::FileTreeProviders => ("文件树来源", "File tree sources"),
+            UiSlot::FileTreeFilters => ("文件筛选", "File filters"),
+            UiSlot::FileTreeDropActions => ("文件树拖放操作", "File drop actions"),
+            UiSlot::FilePreviewActions => ("文件预览操作", "File preview actions"),
+            UiSlot::FileCreateProviders => ("文件模板", "File templates"),
+            UiSlot::EditorStatusbar => ("编辑器状态栏", "Editor status bar"),
+            UiSlot::EditorBreadcrumbActions => ("文件路径操作", "Breadcrumb actions"),
+            UiSlot::EditorFindActions => ("查找操作", "Find actions"),
+            UiSlot::EditorFormatProviders => ("格式化建议", "Formatting providers"),
+            UiSlot::EditorCompletionProviders => ("补全建议", "Completion providers"),
+            UiSlot::EditorDefinitionProviders => ("定义跳转", "Definition providers"),
+            UiSlot::EditorReferencesProviders => ("引用查找", "Reference providers"),
+            UiSlot::NodeConnectionSections => ("节点连接详情", "Node connection details"),
+            UiSlot::NodeHealthSections => ("节点健康", "Node health"),
+            UiSlot::NodeMonitorItems => ("节点监控", "Node monitoring"),
+            UiSlot::NodeResourceActions => ("节点资源操作", "Node resource actions"),
+            UiSlot::CollaborationMemberActions => ("成员操作", "Member actions"),
+            UiSlot::CollaborationActivityItems => ("协作动态", "Collaboration activity"),
+            UiSlot::CollaborationSessionActions => ("共享会话操作", "Shared session actions"),
+            UiSlot::CollaborationPresenceItems => ("在线状态", "Presence"),
+            UiSlot::TrayMenu => ("托盘菜单", "Tray menu"),
+            UiSlot::TrayStatusItems => ("托盘状态", "Tray status"),
+            UiSlot::NotificationActions => ("通知操作", "Notification actions"),
+            UiSlot::WorkspaceStartupItems => ("启动提示", "Startup notices"),
+            UiSlot::WorkspaceShutdownReview => ("退出检查", "Shutdown review"),
+            UiSlot::WorkspaceRecoveryActions => ("恢复操作", "Recovery actions"),
+            UiSlot::WorkspaceShortcutGroups => ("快捷键分组", "Shortcut groups"),
+            UiSlot::WorkspaceRecentItems => ("最近使用", "Recent items"),
+            UiSlot::WorkspaceGlobalStatus => ("工作区状态", "Workspace status"),
+            UiSlot::SettingsSearchProviders => ("设置搜索", "Settings search sources"),
             UiSlot::ProjectGroupMenu => ("分组菜单", "Project-group menu"),
             UiSlot::ProjectGroupDecorations => ("分组标记", "Project-group badges"),
             UiSlot::NodeRowActions => ("节点操作", "Node actions"),
@@ -3034,7 +3163,23 @@ impl Shell {
         let installed = matches!(stage, Some(InstallationStage::Finished(Ok(_))));
         let working = stage.is_some_and(|stage| stage.feedback() == InstallFeedback::Working);
         let available = !manifest.needs_local_resources() || work_host::client().is_some();
-        let can_install = page.can_install(archive) && available;
+        let registered = self.registered_plugin(manifest);
+        let older = registered
+            .is_some_and(|r| newer_resource_version(&r.manifest.version, &manifest.version));
+        let rollback = registered.is_some_and(|r| r.permits_rollback(archive));
+        let pinned = registered.is_some_and(|r| {
+            r.sha256 != archive.sha256()
+                && self
+                    .desktop_plugins
+                    .preferences
+                    .update_policy(&r.manifest.id)
+                    == work_host::plugins::UpdatePolicy::Pinned
+        });
+        let can_install = page.can_install(archive)
+            && available
+            && !self.market_conflict(archive)
+            && !pinned
+            && (!older || rollback);
         let native_code = manifest
             .resources
             .iter()
@@ -3043,9 +3188,8 @@ impl Shell {
                 .dependencies
                 .iter()
                 .any(|dependency| dependency.kind == NativeKind::Extension);
-        let registered = self.registered_plugin(manifest);
-        let prior =
-            registered.filter(|r| newer_resource_version(&manifest.version, &r.manifest.version));
+        let prior = registered
+            .filter(|r| rollback || newer_resource_version(&manifest.version, &r.manifest.version));
         let reinstall = extension_review::requires_confirmation(preview, registered, stage);
         let version = prior.filter(|_| !installed).map_or_else(
             || format!("v{}", manifest.version),
@@ -3064,6 +3208,7 @@ impl Shell {
         let grants =
             manifest.background.is_some() || panel.is_some_and(|panel| !panel.actions().is_empty());
         let confirm = match (prior.is_some(), grants) {
+            _ if rollback => self.tr("核对并回滚", "Review rollback"),
             _ if reinstall => self.tr("核对并重装", "Review Reinstall"),
             (true, true) => self.tr("信任、授权并更新", "Trust, Grant and Update"),
             (true, false) => self.tr("信任并更新", "Trust and Update"),
@@ -3181,6 +3326,9 @@ impl Shell {
             .child(header)
             .when(working, |body| body.child(self.pending_download_bar("plugin-review-progress").debug_selector(|| "plugin-review-progress".into())))
             .child(self.text(self.plugin_host_requirement(manifest), 13.0, palette.muted))
+            .child(self.market_inspection(archive,cx))
+            .when(pinned, |body|body.child(self.text(self.tr("当前版本已固定。请先在版本市场调整更新策略。","Version pinned. Change its update policy in the release browser first."),13.,palette.warning)))
+            .when(older && !rollback,|body|body.child(self.text(self.tr("只能回滚到此来源下曾安装过且摘要一致的版本。","Rollback requires an exact digest from this installation’s history."),13.,palette.warning)))
             .when_some(error, |body, error| body.child(self.text(self.plugin_install_error(error), 13.0, palette.danger)))
             .when(!available && !installed && !working, |body| {
                 let message = self.tr(
@@ -3688,11 +3836,19 @@ impl Shell {
         &mut self,
         preview: Arc<Preview>,
         previous: Option<Record>,
-        reinstall: bool,
+        mode: Registration,
         cx: &mut Context<Self>,
     ) {
         let page = &self.resource_settings.plugins;
-        if !page.can_install(&preview.archive)
+        if previous.as_ref().is_some_and(|r| {
+            r.sha256 != preview.archive.sha256()
+                && self
+                    .desktop_plugins
+                    .preferences
+                    .update_policy(&r.manifest.id)
+                    == work_host::plugins::UpdatePolicy::Pinned
+        }) || !page.can_install(&preview.archive)
+            || self.market_conflict(&preview.archive)
             || page
                 .preview
                 .as_ref()
@@ -3708,7 +3864,7 @@ impl Shell {
         let (registering, phase) = tokio::sync::oneshot::channel();
         self.run_plugin_write(Some((preview.clone(), phase)), cx, move || {
             let (store, resources) =
-                save_plugin_archive(&preview, previous.as_ref(), client, reinstall, || {
+                save_plugin_archive(&preview, previous.as_ref(), client, mode, || {
                     let _ = registering.send(());
                 })?;
             let notice = resources

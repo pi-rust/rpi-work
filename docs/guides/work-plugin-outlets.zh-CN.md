@@ -1,6 +1,8 @@
-# WorkrPi 桌面插件的 81 个界面挂载位置
+# WorkrPi 桌面插件的 131 个界面挂载位置
 
 [English](work-plugin-outlets.md) · **简体中文** · [插件规范](work-plugin-spec.zh-CN.md)
+
+桌面端的一级槽位从 184 个增至 234 个，其中 59 个支持原生组件。本页详列 131 个位置，新增的 50 个在第 82–131 项。其余入口见[插件规范](work-plugin-spec.zh-CN.md)。[移动端组件](mobile-plugins.zh-CN.md)另有清单和逐项授权。
 
 给浏览器加一个检查清单入口，可用 `browser.selection.actions` 搭配 `openPanel`。想收集一次练习评审，可在 `review.summary.sections` 放一个原生 `form`。下表列出每个入口的实际位置、是否必须声明动作，以及能否使用 `component`。
 
@@ -17,7 +19,7 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf example.outlets-1.0.0.tar \
 
 在本机测试节点打开「设置 → 集成 → 资源目录 → 已安装 → 插件 → 导入插件 TAR」。核对 ID `example.outlets`、版本、摘要和权限后，选择「信任并安装」并启用插件。试用表单时请授权 `desktop.takeUiAction`。[组件清单](../../examples/work-plugin-outlets/panels/component.json)只声明这一项动作，并设置了 `localOnly`。示例不含后台进程和原生资源，不申请浏览器、文件或会话读取权限。
 
-示例选用 81 个位置中的 21 个。下表「示例」列标出 12 种原生组件和 `Checklist` 快捷入口。另有三个 `inspector.tabs` 页签，分别显示静态的 **Review guide** 和两类回执。计数、图表和步骤均为固定样例，不反映真实用量、测试结果或通知历史。
+示例使用下表第 1–81 项中的 21 个位置。下表「示例」列标出 12 种原生组件和 `Checklist` 快捷入口。另有三个 `inspector.tabs` 页签，分别显示静态的 **Review guide** 和两类回执。计数、图表和步骤均为固定样例，不反映真实用量、测试结果或通知历史。
 
 1. 在工作台顶栏分别打开「插件窗口」「插件对话框」「插件抽屉」和「通知中心」。应依次看到柱状图、两个页签、Quick/Full 分段切换和三步时间轴。切换视图只改变当前说明文字。
 2. 在本机 Git 测试项目打开「变更」，找到评审摘要中的 **Practice only**。输入 `Example B`，选择 `Full` 并勾选复选框。需要时在组件内滚动。只编辑时右栏应保持原样。点「确认发送给插件」后，**Project receipt** 应显示 `Example B`、`Full` 和 `true`，不会发布评审。再打开源码文件的大纲，可试用单个输入框。
@@ -27,8 +29,8 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf example.outlets-1.0.0.tar \
 
 ## 清单和事件规则
 
-- 每项写入 `contributions`，填写 `type: "ui"`、唯一的 `id`、`slot`、`title` 和 `scope`。第 11–20 项只允许 `session`，第 55–69 项只允许 `project`。其余位置可用 `device`、`project`、`sessionMaybe` 或 `session`。满足作用域要求后，还需打开对应界面并满足行或菜单的显示条件。
-- 「动作」表示 `.menu` 或 `.actions` 必须声明 `action`。「标签」可以只展示，也可挂动作。「组件」表示还可声明原生 `component`，共 24 个新位置。原有六个位置继续支持组件，分别为 `conversation.subagent.tree`、`conversation.goal.status`、`editor.diagnostics`、`git.review.sections`、`workspace.tasks.items` 和 `plugin.detail.sections`。
+- 每项写入 `contributions`，填写 `type: "ui"`、唯一的 `id`、`slot`、`title` 和 `scope`。前 81 项中，第 11–20 项只允许 `session`，第 55–69 项只允许 `project`。前 81 项中的其余位置可用 `device`、`project`、`sessionMaybe` 或 `session`。满足作用域要求后，还需打开对应界面并满足行或菜单的显示条件。
+- 「动作」表示 `.menu` 或 `.actions` 必须声明 `action`。「标签」可以只展示，也可挂动作。「组件」表示还可声明原生 `component`，第 1–81 项中有 24 个，第 82–131 项中有 28 个。另有七个支持组件的槽位，分别为 `node.status.items`、 `conversation.subagent.tree`、`conversation.goal.status`、`editor.diagnostics`、`git.review.sections`、`workspace.tasks.items` 和 `plugin.detail.sections`。
 - 只需导航时，用 `{"type":"openPanel","target":"guide"}` 打开同插件、作用域允许的面板。浏览器以外的入口显式触发 `runAction` 时，可领取带 `kind: "outlet"` 的上下文。宿主可能提供 `instance`，仅将它当作实例标识使用，不赋予资源访问权限。独立工作区窗口只放静态展示内容。
 - `input`、`select`、`checkbox` 和 `form` 需静态声明 `runAction`，目标是同插件、同作用域的交互面板，示例使用 `inspector.tabs`。浏览器槽位和独立工作区窗口不能提交表单。每个表单最多六个字段，ID 不重复。单行输入最多 256 个 UTF-8 字节，禁止收集凭据。选择框提交选项字符串，复选框提交布尔值。
 - 确认后，[回执页](../../examples/work-plugin-outlets/panels/receipt.html)先声明协议版本 1，校验父窗口、初始化消息、协议版本和唯一传入的端口，然后通过端口调用一次 `take`。返回对象包含 `action`、`slot` 和 `context`。没有待领取项时返回 `null`。页面核对来源和字段后以纯文本显示。
@@ -164,3 +166,88 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf example.outlets-1.0.0.tar \
 | 79 | `workspace.search.result.actions` | 动作 | 工作台搜索的每条结果旁，查询词和结果文案留在宿主。 | — |
 | 80 | `workspace.activitybar.items` | 标签 | 工作台活动栏底部。 | — |
 | 81 | `workspace.notification.items` | 组件 | 点顶栏铃铛打开「通知中心」，内容显示在右侧原生面板内，不发送系统通知。 | `timeline` |
+
+## 输入区 · `project` 或 `session`
+
+第 82–131 项均支持按授权更新展示。`openPanel` 和 `openSettings` 用于导航。`runAction` 需目标面板获授 `desktop.takeUiAction`。`runWorker` 仅限本机项目后台的 `project` 和 `session` 入口。远端离线时，`device` 入口仍可用 `openPanel` 或 `openSettings` 做静态导航。点击不会附送草稿、工具参数、成员资料或文件正文。
+
+| # | 槽位 | 类型 | 实际挂载位置 | 示例 |
+| --- | --- | --- | --- | --- |
+| 82 | `composer.send.menu` | 动作 | 展开运行按钮旁的「发送选项」，再选择插件操作。不会代按发送。 | — |
+| 83 | `composer.preflight.sections` | 组件 | 输入框上方的「发送前检查」。草稿有内容且输入法已完成组词时显示。检查建议不阻止发送。 | — |
+| 84 | `composer.paste.actions` | 动作 | 输入框上方点「粘贴」组中的入口。插件收不到剪贴板或粘贴事件。 | — |
+| 85 | `composer.voice.actions` | 动作 | 输入框上方的「语音」组。点击不授予录音权限。 | — |
+| 86 | `composer.draft.actions` | 动作 | 草稿有内容且输入法已完成组词时，在输入框上方点「草稿」组中的入口。 | — |
+| 87 | `composer.context.providers` | 组件 | 在「上下文来源」打开插件。收到候选后选一项预览，再点「确认追加到草稿」。 | — |
+| 88 | `composer.token.budget` | 组件 | 输入框上方的「用量预算」组。查看插件估算值，不改变模型限额。 | — |
+| 89 | `composer.drop.handlers` | 标签 | 拖入外部文件后在「待添加文件」行选择操作或取消。仅点宿主的「添加为附件」才读取附件，插件收不到拖入路径。 | — |
+
+## 执行与回复 · 仅 `session`
+
+工具入口随具体调用显示。委派包括 `delegate_task`、`subagent`、`spawn_agent` 和 `action` 为 `run` 的 `agent_flow`。
+
+| # | 槽位 | 类型 | 实际挂载位置 | 示例 |
+| --- | --- | --- | --- | --- |
+| 90 | `conversation.agent.header` | 组件 | 委派工具卡的子智能体树之前。`agent_flow` 仅在 `run` 时显示。 | — |
+| 91 | `conversation.agent.actions` | 动作 | 在同一卡片的子智能体树之后点操作。计划预览不算委派。 | — |
+| 92 | `conversation.tool.arguments` | 组件 | 展开工具详情，切到「调用参数」页，在参数内容前查看说明。 | — |
+| 93 | `conversation.tool.error` | 组件 | 查看失败的工具调用下的入口，折叠活动时仍按调用区分。 | — |
+| 94 | `conversation.tool.running` | 组件 | 仅在当前在线执行中的工具调用下显示。历史预览和已结算回合不显示。 | — |
+| 95 | `conversation.turn.header` | 组件 | 在对话回合首行上方查看，排队中尚未进入对话的消息除外。 | — |
+| 96 | `conversation.turn.changes` | 组件 | 在回合的文件变更面板下方、回复操作之前查看。 | — |
+| 97 | `conversation.checkpoint.actions` | 动作 | 在成功完成的 `checkpoint` 或执行 `checkpoint` 的 `durable` 调用下点击。不会恢复检查点。 | — |
+| 98 | `conversation.handoff.actions` | 动作 | 在成功完成的委派、`handoff` 或 `transfer_to_agent` 调用下选择动作。 | — |
+| 99 | `conversation.question.actions` | 动作 | 在待回答的提问卡或对话框内点击。答案仍须通过宿主提交。 | — |
+| 100 | `conversation.btw.actions` | 动作 | 打开旁路提问面板后选择入口。问题内容不会传给插件。 | — |
+| 101 | `conversation.response.rating` | 标签 | 在回合结束处已保存的助手回复末段显示。流式输出期间不显示，评价由插件处理。 | — |
+
+## 文件树与源码 · 仅 `project`
+
+切到「源码」才有源码操作栏和状态栏。实例标识可含项目相对路径、`#L行号` 或行范围。入口只展示内容或触发已声明的动作，不会启动语言服务、读取缓冲区、改写文件或自动跳转。
+
+| # | 槽位 | 类型 | 实际挂载位置 | 示例 |
+| --- | --- | --- | --- | --- |
+| 102 | `file.tree.providers` | 组件 | 「文件」树顶部，位于文件操作表单之后、筛选栏之前。不会替换项目目录。 | — |
+| 103 | `file.tree.filters` | 组件 | 点「筛选文件路径」按路径片段或 `*.rs` 等后缀筛选已加载行。按 Esc 清除，查询词留在宿主。 | — |
+| 104 | `file.tree.drop.actions` | 动作 | 拖入外部文件后，在文件树顶部选择操作或关闭。宿主不保留或转发拖入路径，也不导入文件。 | — |
+| 105 | `file.preview.actions` | 动作 | 在「文件」或「变更」打开有效项目文本或已解码图片，在路径操作之后点击。 | — |
+| 106 | `file.create.providers` | 组件 | 在可写的已加载目录或项目根目录打开新建文件表单。插件可获目录标识，收不到拟用文件名，也不能代为提交。 | — |
+| 107 | `editor.statusbar` | 组件 | 在源码编辑器底部查看当前行或所选行范围旁的入口。 | — |
+| 108 | `editor.breadcrumb.actions` | 动作 | 已打开项目文本或图片时，在路径操作行的预览动作之前点击。 | — |
+| 109 | `editor.find.actions` | 动作 | 在源码操作栏选择插件或点宿主的「在文件中查找」。插件只能获得路径标识。 | — |
+| 110 | `editor.format.providers` | 组件 | 源码可写且未在保存时，可在操作栏查看针对当前行或所选行的建议。 | — |
+| 111 | `editor.completion.providers` | 组件 | 源码可写且未在保存时，可在操作栏查看光标行建议，不会自动插入。 | — |
+| 112 | `editor.definition.providers` | 组件 | 在源码操作栏点当前行或所选行对应的入口。宿主不解析符号。 | — |
+| 113 | `editor.references.providers` | 组件 | 在源码操作栏查看当前行或所选行对应的插件内容。宿主不建立引用索引。 | — |
+
+## 节点与协作 · 仅 `device`
+
+打开「设置 → 工作协同」，在主页、本机设置或远程设备页查看当前节点。在本机打开共享邀请列表查看协作项。编辑授权、显示邀请链接或列表刷新期间，协作项隐藏。实例标识不含地址、令牌或成员姓名。
+
+| # | 槽位 | 类型 | 实际挂载位置 | 示例 |
+| --- | --- | --- | --- | --- |
+| 114 | `node.connection.sections` | 组件 | 「节点插件」区连接状态下方。同步中仍可查看，断线时收起。 | — |
+| 115 | `node.health.sections` | 组件 | 在同一区域的连接详情后查看。同步中不代表访问权限已确认。 | — |
+| 116 | `node.monitor.items` | 组件 | 节点就绪且有当前会话或远端探测延迟时，在健康信息后查看。 | — |
+| 117 | `node.resource.actions` | 动作 | 仅节点就绪时可从「节点插件」选择操作。资源修改仍需独立权限。 | — |
+| 118 | `collaboration.member.actions` | 动作 | 在本机共享邀请列表下方的「协作插件」按设备序号选择有效授权。 | — |
+| 119 | `collaboration.activity.items` | 组件 | 当前共享会话已有活动记录时，在「当前共享会话」下查看。 | — |
+| 120 | `collaboration.session.actions` | 动作 | 当前会话已就绪且至少一份有效授权明确覆盖它时，在「当前共享会话」下点击。 | — |
+| 121 | `collaboration.presence.items` | 组件 | 仅远程工作台已就绪时，在「节点插件」区查看。表示当前连接，不代表已授权设备都在线。 | — |
+
+## 系统入口与工作区 · 仅 `device`
+
+系统菜单入口位于 macOS 菜单栏、Windows 托盘和兼容的 Linux 托盘。macOS 和 Windows 的通知点击回调可打开工作台通知面板。Linux 请用顶栏铃铛。系统入口不会直接执行插件动作，仍需在工作台点选。
+
+| # | 槽位 | 类型 | 实际挂载位置 | 示例 |
+| --- | --- | --- | --- | --- |
+| 122 | `tray.menu` | 动作 | 点顶栏插头或系统菜单的「插件操作与状态…」，再在工作台中选择动作。 | — |
+| 123 | `tray.status.items` | 标签 | 在同一面板「插件状态」下查看标签。不改系统托盘图标。 | — |
+| 124 | `notification.actions` | 动作 | 点顶栏铃铛，在通知中心选择动作。无遮挡时也可从会话结果提醒或工作台提示旁点击。 | — |
+| 125 | `workspace.startup.items` | 组件 | 顶栏下方的「启动提示」。关闭后在本工作台保持隐藏。 | — |
+| 126 | `workspace.shutdown.review` | 组件 | 点顶栏「退出前检查」查看建议。「退出 WorkrPi」走正常退出流程。直接退出无需经过此面板。 | — |
+| 127 | `workspace.recovery.actions` | 动作 | 在「最近使用与恢复」面板点击。本机节点不可用或远端离线时，顶栏下也显示入口。 | — |
+| 128 | `workspace.shortcut.groups` | 组件 | 在设置的快捷键页查看「插件快捷键」分组，位于工作台快捷键之前。此处不注册按键。 | — |
+| 129 | `workspace.recent.items` | 组件 | 点顶栏时钟打开「最近使用与恢复」，查看恢复操作上方的插件内容。 | — |
+| 130 | `workspace.global.status` | 组件 | 在工作台主体下方的「工作区状态」栏查看。 | — |
+| 131 | `settings.search.providers` | 组件 | 在设置中输入搜索词后，查看结果列表末尾的「插件搜索来源」。插件收不到查询词。 | — |

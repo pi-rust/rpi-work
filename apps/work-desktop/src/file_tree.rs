@@ -21,6 +21,9 @@ mod cache;
 #[path = "file_tree_operations.rs"]
 mod operations;
 
+#[path = "file_tree_providers.rs"]
+mod providers;
+
 #[derive(Default)]
 pub(super) struct Tree {
     view: std::cell::OnceCell<Entity<cache::View>>,
@@ -31,6 +34,8 @@ pub(super) struct Tree {
     reveal_error: bool,
     context_menu: Option<Subscription>,
     operations: operations::Operations,
+    filter: Option<providers::Filter>,
+    show_drop_actions: bool,
 }
 
 #[derive(Default)]
@@ -133,6 +138,7 @@ impl Shell {
         self.files.tree.reveal = None;
         self.files.tree.reveal_error = false;
         self.files.tree.context_menu = None;
+        self.files.tree.show_drop_actions = false;
         self.files.tree.directories.clear();
         self.files
             .tree
@@ -233,6 +239,9 @@ impl Shell {
     ) {
         if self.files.tree.project.as_deref() != Some(project) {
             return;
+        }
+        if !self.tree_filter_matches(path) {
+            self.files.tree.filter = None;
         }
         self.files.tree.reveal = Some(path.to_owned());
         self.files.tree.reveal_error = false;
@@ -658,7 +667,23 @@ impl Shell {
         if active.is_none() && (project.is_none() || self.node.is_none()) {
             return tree;
         }
-        tree.child(
+        let tree_scope = self.tree_scope();
+        let drop_actions = tree_scope
+            .as_ref()
+            .and_then(|_| self.project_outlet(UiSlot::FileTreeDropActions, None, cx));
+        tree.when_some(
+            tree_scope.filter(|_| keyboard && drop_actions.is_some()),
+            |tree, scope| {
+                tree.drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(palette.hover))
+                    .on_drop(
+                        cx.listener(move |shell, paths: &gpui::ExternalPaths, _, cx| {
+                            // A drop only reveals choices. Never resolve, retain or pass external paths.
+                            shell.offer_tree_drop(&scope, !paths.paths().is_empty(), cx);
+                        }),
+                    )
+            },
+        )
+        .child(
             div()
                 .id("project-file-tree-scroll")
                 .flex_auto()
@@ -667,7 +692,17 @@ impl Shell {
                 .track_scroll(&self.files.tree.scroll)
                 .px_2()
                 .pb_2()
+                .when(self.files.tree.show_drop_actions, |scroll| {
+                    scroll.when_some(drop_actions, |scroll, actions| {
+                        scroll.child(self.tree_drop_bar(actions, cx))
+                    })
+                })
                 .children(self.tree_operation_control(cx))
+                .when(self.tree_scope().is_some(), |scroll| {
+                    scroll
+                        .children(self.project_outlet(UiSlot::FileTreeProviders, None, cx))
+                        .children(self.tree_filter_bar(cx))
+                })
                 .when(self.files.tree.reveal_error, |tree| {
                     tree.child(self.project_note(
                         self.tr(
@@ -722,6 +757,7 @@ impl Shell {
                 listing
                     .into_iter()
                     .flat_map(|listing| &listing.entries)
+                    .filter(|entry| entry.kind == "directory" || self.tree_filter_matches(&entry.path))
                     .map(|entry| {
                         let entry_path = entry.path.clone();
                         let folder = entry.kind == "directory";

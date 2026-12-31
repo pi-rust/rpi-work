@@ -92,6 +92,7 @@ struct Mount {
 
 #[derive(PartialEq, Eq)]
 struct PanelTheme {
+    locale: &'static str,
     id: String,
     dark: bool,
     colors: [u32; 9],
@@ -101,6 +102,7 @@ impl PanelTheme {
     fn current(shell: &Shell) -> Self {
         let palette = shell.palette;
         Self {
+            locale: shell.tr("zh-CN", "en"),
             id: shell.preferences.theme_definition().id.clone(),
             dark: shell.dark,
             colors: [
@@ -126,7 +128,7 @@ impl PanelTheme {
         .zip(self.colors.map(|color| format!("#{color:08x}")))
         .map(|(key, color)| (key.into(), Value::String(color)))
         .collect::<serde_json::Map<String, Value>>();
-        json!({"id": self.id, "mode": if self.dark { "dark" } else { "light" }, "values": values})
+        json!({"id": self.id, "locale":self.locale, "mode": if self.dark { "dark" } else { "light" }, "values": values})
     }
 }
 
@@ -934,7 +936,7 @@ async fn invoke(
                             shell.take_slash_command(token).unwrap_or(Value::Null),
                         ))
                     }
-                    work_plugin_api::TAKE_SEARCH_RESULT => {
+                    work_plugin_api::TAKE_SEARCH_RESULT |work_plugin_api::LOCATE_SEARCH_RESULT=> {
                         #[derive(Deserialize)]
                         #[serde(deny_unknown_fields)]
                         struct Reference {
@@ -942,11 +944,24 @@ async fn invoke(
                         }
                         let arg = serde_json::from_value::<Reference>(arguments)
                             .map_err(|_| "Expected a search reference")?;
+                        if action.capability==work_plugin_api::LOCATE_SEARCH_RESULT {
+                            return shell.locate_search_result(token,&arg.reference,window,cx).map(Dispatch::Immediate);
+                        }
                         Ok(Dispatch::Immediate(
                             shell
                                 .take_search_result(token, &arg.reference, cx)
                                 .unwrap_or(Value::Null),
                         ))
+                    }
+                    work_plugin_api::GET_UI_REVISION=>{
+                        serde_json::from_value::<EmptyArguments>(arguments).map_err(|_|"Expected no arguments")?;
+                        shell.panel_ui_revision(token).map(Dispatch::Immediate)
+                    }
+                    work_plugin_api::OFFER_CONTEXT=>{
+                        let plugin=surface.key.plugin.clone();
+                        let declared=shell.desktop_plugins.entries(UiSlot::ComposerContextProviders).any(|entry|entry.plugin==plugin && matches!(entry.view,work_plugin_api::Contribution::Ui{scope,..} if shell.plugin_binding(*scope).as_ref()==Some(&surface.binding)) && shell.display_condition(entry.view,&surface.binding,None) && shell.live_presentation(&entry.key(), &surface.binding).is_none_or(|item|item.visible));
+                        if !declared {return Err("Context provider unavailable".into());}
+                        shell.offer_plugin_context(&plugin,arguments,cx).map(Dispatch::Immediate)
                     }
                     work_plugin_api::LIST_UI_GROUPS => {
                         serde_json::from_value::<EmptyArguments>(arguments)

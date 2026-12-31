@@ -2331,6 +2331,7 @@ impl Shell {
             .min_h_0()
             .min_w_0()
             .child(self.source_header(path, text, rendered, cx))
+            .children(self.file_path_actions(path, cx))
             .children(self.editor_plugin_actions(cx))
             .when_some(self.files.open_error.as_deref(), |panel, error| {
                 panel.child(self.project_note(error, true))

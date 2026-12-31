@@ -6,6 +6,10 @@ WorkrPi 插件使用自己的归档格式、面板协议和授权机制。我们
 
 `work.mjs` 实现桌面交互面板协议 1，`work.d.mts` 提供 TypeScript 类型。运行 `node --test crates/foundation/work-plugin-api/sdk/*.test.mjs` 可验证通信层。
 
+[脚手架、开发服务器和打包检查](DEVELOPMENT.zh-CN.md) · [客户端工具](CLIENT.zh-CN.md) · [桌面入口](../../../../docs/guides/work-plugin-outlets.zh-CN.md) · [移动端组件](../../../../docs/guides/mobile-plugins.zh-CN.md)
+
+`desktop.getUiRevision` 返回当前面板的 `{revision,count}`，项目后台需独立授权 `background.host.getUiRevision`。更新冲突时重新查询并核对差异。`desktop.locateSearchResult` 需要独立授权和用户确认，只定位仍有效的单次搜索目标。`desktop.offerContext` 仅提交候选文本，由用户预览和确认后追加到当前草稿，不会发送。详见[授权规范](../../../../docs/guides/work-plugin-spec.zh-CN.md)。
+
 ## 消息通道
 
 将 `work.mjs` 作为 `panels/client.json` 声明的入口模块，或与自己的入口一起打包为单个 ES 模块。使用 HTML 内联脚本监听 `work-ready`，也可以在入口模块同步注册监听器。模块会校验握手来源，绑定专用消息端口，在页面关闭时释放未完成的请求。
@@ -463,7 +467,7 @@ if (models.length) {
 
 ### 实例增量、搜索引用和执行关联
 
-184 个一级位置包含下列 13 个新入口。请使用包含这些能力的宿主和安装器 `>=0.1.94, <0.2.0`。`session.row.decorations` 也支持 `device`，跨行更新仍只作用于当前本机项目中的可见会话。节点和历史会话预览使用匿名键，保持只读。桌面动作不会隐式连接节点或切换会话。
+234 个一级位置中，下列 13 个入口支持实例展示。请使用包含这些能力的宿主和安装器 `>=0.1.94, <0.2.0`。`session.row.decorations` 也支持 `device`，跨行更新仍只作用于当前本机项目中的可见会话。节点和历史会话预览使用匿名键，保持只读。桌面动作不会隐式连接节点或切换会话。
 
 | 槽位 | 位置 | 作用域 |
 |---|---|---|
@@ -498,7 +502,7 @@ await work.call('remove', {expectedRevision:revision, items:[{id:'cost',instance
 
 [81 个新增槽位和试用步骤](../../../../docs/guides/work-plugin-outlets.zh-CN.md) · [示例插件](../../../../examples/work-plugin-outlets/plugin.json)
 
-本版共支持 184 个一级槽位和 19 类组件。31 个槽位可使用 `component`，可通过 `plugins.slots` 查看。插件使用新增字段时请声明 `engines.work` 为 `>=0.1.94, <0.2.0`，旧清单及其原有授权范围保持不变。
+本版共支持 234 个一级槽位和 19 类组件。59 个槽位可使用 `component`，可通过 `plugins.slots` 查看。插件使用新增字段时请声明 `engines.work` 为 `>=0.1.94, <0.2.0`，旧清单及其原有授权范围保持不变。
 
 - `showIf` 支持 `{"kind":"and","rules":[...]}`、`{"kind":"or","rules":[...]}` 和 `{"kind":"not","rule":...}`。每组 1 至 8 个子条件，根节点深度 0，最多深度 4、共 32 个节点。每个条件仍需适用于当前槽位。条件不授予数据权限。
 - `desktop.setUiItems` 的每项可带 `instance`，例如 `{"id":"cost","instance":"session-42","label":"120 tokens"}`。选用宿主提供的稳定标识，最长 1024 个 UTF-8 字节。按贡献 ID 和实例去重，精确匹配优先于默认值。相同优先级时面板优先。仅允许同一本机项目可见会话的跨行展示。未公开的自定义模型名不会作为标识传递。搜索候选支持 `category`（64 字节）和 `icon`，图标可用 `clock`、`workflow`、`chartColumn`。搜索词保留在宿主。

@@ -44,7 +44,10 @@ unsafe extern "C" {
         menu_bytes: *const u8,
         menu_length: usize,
         open_background_mode: extern "C" fn(),
+        open_plugin_actions: extern "C" fn(),
+        open_notification_actions: extern "C" fn(),
     ) -> bool;
+    fn work_mac_plugin_label(bytes: *const u8, length: usize);
     fn work_mac_show_workbench();
     fn work_mac_show_window(view: *mut c_void);
     fn work_mac_enter_background(view: *mut c_void) -> bool;
@@ -168,6 +171,8 @@ pub(crate) fn install(window: &Window) {
             MENU_ICON.as_ptr(),
             MENU_ICON.len(),
             open_background_mode,
+            open_plugin_actions,
+            open_notification_actions,
         )
     };
 }
@@ -181,6 +186,31 @@ pub(crate) fn hide_window(window: &Window) -> bool {
     };
     // SAFETY: The close callback runs on the AppKit thread with a live NSView.
     unsafe { work_mac_hide_window(host.ns_view.as_ptr()) }
+}
+
+pub(crate) fn set_plugin_label(label: Option<&'static str>) {
+    thread_local! { static LABEL: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) }; }
+    if LABEL.replace(label) != label {
+        let text = label.unwrap_or_default();
+        // SAFETY: AppKit copies the host label on the main thread during this call.
+        unsafe { work_mac_plugin_label(text.as_ptr(), text.len()) };
+    }
+}
+
+extern "C" fn open_plugin_actions() {
+    APP.with(|app| {
+        if let Some(app) = app.get() {
+            let _ = app.update(crate::Workbench::open_tray_actions);
+        }
+    });
+}
+
+extern "C" fn open_notification_actions() {
+    APP.with(|app| {
+        if let Some(app) = app.get() {
+            let _ = app.update(crate::Workbench::open_notification_actions);
+        }
+    });
 }
 
 extern "C" fn open_background_mode() {

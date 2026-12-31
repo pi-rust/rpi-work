@@ -1,7 +1,7 @@
 //! Local TAR reinstallation and optional cleanup are separate user decisions.
 use super::{
     Context, HOST_VERSION, InstallationStage, Manifest, Node, Preview, PromptButton, PromptLevel,
-    Record, Shell, Source, Store, Window, canonical_plugin_id,
+    Record, Registration, Shell, Source, Store, Window, canonical_plugin_id,
 };
 use work_host::plugins::Store as Registry;
 
@@ -116,8 +116,48 @@ impl Shell {
         };
         let manifest = preview.archive.manifest();
         let previous = self.registered_plugin(manifest).cloned();
+        if let Some(record) = &previous
+            && record.permits_rollback(&preview.archive)
+        {
+            let revision = self.desktop_plugins.archives.revision;
+            let warning=self.tr("旧版本可能有已修复的问题。将按本次预览重新授权，不迁移数据。全局资源仍须通过节点检查。","Earlier versions may contain fixed issues. This re-grants the reviewed permissions without migrating data. Node resource checks still apply.");
+            let detail = format!(
+                "{} v{} → v{}\n{warning}\nSHA-256 {}",
+                manifest.name,
+                record.manifest.version,
+                manifest.version,
+                preview.archive.sha256()
+            );
+            let answer = window.prompt(
+                PromptLevel::Warning,
+                self.tr(
+                    "回滚到已核验的历史版本？",
+                    "Restore this verified previous version?",
+                ),
+                Some(&detail),
+                &[
+                    PromptButton::ok(self.tr("授权并回滚", "Grant and roll back")),
+                    PromptButton::cancel(self.tr("取消", "Cancel")),
+                ],
+                cx,
+            );
+            cx.spawn(async move |this, cx| {
+                if answer.await == Ok(0) {
+                    let _ = this.update(cx, |shell, cx| {
+                        shell.install_plugin(
+                            preview,
+                            previous,
+                            Registration::Rollback(revision),
+                            cx,
+                        )
+                    });
+                }
+            })
+            .detach();
+            return;
+        }
         if !reinstall {
-            self.install_plugin(preview, previous, false, cx);
+            self.install_plugin(preview, previous, Registration::Standard, cx);
             return;
         }
         let warning=self.tr(
@@ -147,7 +187,7 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             if answer.await == Ok(0) {
                 let _ = this.update(cx, |shell, cx| {
-                    shell.install_plugin(preview, previous, true, cx)
+                    shell.install_plugin(preview, previous, Registration::Reinstall, cx)
                 });
             }
         })
@@ -267,7 +307,17 @@ fn local_extension_lifecycle() {
     let _owner = work_host::plugins::start_resource_owner().unwrap();
     let client = work_host::client().unwrap();
     let install = |preview: &Preview, prior: Option<&Record>, reinstall: bool| {
-        save_plugin_archive(preview, prior, Some(client.clone()), reinstall, || {})
+        save_plugin_archive(
+            preview,
+            prior,
+            Some(client.clone()),
+            if reinstall {
+                Registration::Reinstall
+            } else {
+                Registration::Standard
+            },
+            || {},
+        )
     };
     let original = load("old");
     let (store, first) = install(&original, None, false).unwrap();

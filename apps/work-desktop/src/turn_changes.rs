@@ -167,6 +167,7 @@ struct File {
 }
 
 pub(super) struct Summary {
+    pub(super) start: usize,
     key: String,
     files: BTreeMap<String, File>,
     pub(super) copy_reply_index: Option<usize>,
@@ -350,6 +351,7 @@ impl Cache {
                 result.rows.insert(
                     end - 1,
                     Summary {
+                        start,
                         key: format!("turn-changes/{}", first.key()),
                         files,
                         copy_reply_index,

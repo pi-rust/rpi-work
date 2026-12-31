@@ -10,6 +10,16 @@ static NSStatusItem *workbenchStatusItem;
 static NSApplicationActivationPolicy foregroundPolicy;
 static bool backgroundMode;
 static void (*openBackgroundMode)(void);
+static NSMenuItem *pluginActionsItem;
+static void (*openPluginActions)(void);
+static void (*openNotificationActions)(void);
+
+// Only the host supplies this localized label. Never install a plugin selector.
+void work_mac_plugin_label(const uint8_t *bytes, size_t length) {
+    NSString *label = [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
+    pluginActionsItem.hidden = !label.length;
+    if (label.length) pluginActionsItem.title = label;
+}
 
 // GPUI tracks focus within a single NSView. When a native child loses focus,
 // AppKit can leave the window itself as first responder even with a GPUI caret.
@@ -94,6 +104,7 @@ void work_mac_show_workbench(void);
     dispatch_async(dispatch_get_main_queue(), ^{
         if ([response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier]) {
             work_mac_show_workbench();
+            if (openNotificationActions) openNotificationActions();
         }
         completion();
     });
@@ -249,11 +260,18 @@ bool work_mac_hide_window(void *view) {
 @interface WorkStatusMenuTarget : NSObject
 - (void)showWorkbench:(id)sender;
 - (void)openBackgroundMode:(id)sender;
+- (void)openPluginActions:(id)sender;
 @end
 
 @implementation WorkStatusMenuTarget
 - (void)showWorkbench:(id)sender {
     work_mac_show_workbench();
+}
+
+- (void)openPluginActions:(id)sender {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (openPluginActions) openPluginActions();
+    });
 }
 
 - (void)openBackgroundMode:(id)sender {
@@ -277,13 +295,17 @@ bool work_mac_install_icons(
     size_t dock_length,
     const unsigned char *menu_bytes,
     size_t menu_length,
-    void (*open_background_mode)(void)
+    void (*open_background_mode)(void),
+    void (*open_plugin_actions)(void),
+    void (*open_notification_actions)(void)
 ) {
     NSWindow *window = ((__bridge NSView *)view).window;
     if (!window) return false;
     workbenchWindow = window;
     install_workbench_focus((__bridge NSView *)view);
     openBackgroundMode = open_background_mode;
+    openPluginActions = open_plugin_actions;
+    openNotificationActions = open_notification_actions;
     if (workbenchStatusItem) return true;
 
     NSImage *dockImage = work_mac_image_from_bytes(dock_bytes, dock_length, 128);
@@ -310,6 +332,9 @@ bool work_mac_install_icons(
     show.target = target;
     NSMenuItem *background = [menu addItemWithTitle:@"进入后台模式…" action:@selector(openBackgroundMode:) keyEquivalent:@""];
     background.target = target;
+    pluginActionsItem = [menu addItemWithTitle:@"" action:@selector(openPluginActions:) keyEquivalent:@""];
+    pluginActionsItem.target = target;
+    pluginActionsItem.hidden = YES;
     [menu addItem:NSMenuItem.separatorItem];
     NSMenuItem *quit = [menu addItemWithTitle:@"退出 WorkrPi" action:@selector(terminate:) keyEquivalent:@""];
     quit.target = NSApp;

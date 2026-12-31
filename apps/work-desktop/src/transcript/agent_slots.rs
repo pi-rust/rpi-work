@@ -203,6 +203,9 @@ fn conversation_keys_keep_row_identity_without_forwarding_paths_or_urls() {
         "user//private/example",
         "text/https://example.invalid",
         "failure/raw detail",
+        "tool/../local",
+        "question/https://example.invalid",
+        "tool/{\"command\":\"private\"}",
     ] {
         assert_eq!(conversation_row_key(key), None);
     }
@@ -323,6 +326,333 @@ fn conversation_slots_follow_search_and_real_run_state(cx: &mut gpui::TestAppCon
                     assert!(shell.conversation_row_outlets(row, cx).is_none());
                 }
             })
+        });
+    }
+}
+
+fn execution_window(
+    cx: &mut gpui::TestAppContext,
+    slots: impl IntoIterator<Item = (&'static str, UiSlot)>,
+    update: SessionFrame,
+    expanded: bool,
+    check: impl FnOnce(&mut gpui::VisualTestContext, gpui::Entity<Shell>),
+) {
+    let root = tempfile::tempdir().unwrap();
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| Shell::new(Snapshot::fixture(), None, window.appearance(), cx));
+        crate::prepare_node_view(&view, window, cx, false);
+        crate::Workbench::root(view, window, cx)
+    });
+    cx.simulate_resize(gpui::size(px(1200.), px(1500.)));
+    let view = cx.update(|window, cx| {
+        let view = crate::Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active();
+        view.update(cx, |shell, cx| {
+            shell.node = Some(crate::data::Node::share_test_node(root.path()));
+            shell.desktop_plugins.set_archives(slot_plugin(slots));
+            shell.preferences.compact = true;
+            shell.preferences.minimal_activity = false;
+            shell.preferences.expand_tool_activity = expanded;
+            shell.apply_frame(shell.session.unwrap(), update, cx);
+            cx.notify();
+        });
+        view
+    });
+    cx.run_until_parked();
+    check(cx, view);
+}
+
+fn open_execution_panel(
+    cx: &mut gpui::VisualTestContext,
+    view: &gpui::Entity<Shell>,
+    selector: &'static str,
+) {
+    let button = cx.debug_bounds(selector).expect(selector);
+    cx.simulate_click(button.center(), Default::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(
+            view.read(cx).desktop_plugin_panels()["panels"][0]["selected"],
+            true
+        );
+    });
+}
+
+#[gpui::test]
+fn execution_slots_follow_completed_calls_turns_and_canonical_replies(
+    cx: &mut gpui::TestAppContext,
+) {
+    use UiSlot::*;
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::updates::Updates::initialize(vec![], cx);
+    });
+    let slots = [
+        ("agent", ConversationAgentHeader),
+        ("manage", ConversationAgentActions),
+        ("error", ConversationToolError),
+        ("start", ConversationTurnHeader),
+        ("changes", ConversationTurnChanges),
+        ("save", ConversationCheckpointActions),
+        ("pass", ConversationHandoffActions),
+        ("rate", ConversationResponseRating),
+    ];
+    let mut update = frame();
+    let mut history = vec![json!({"role":"user","entryId":"first","content":"First"})];
+    for (id, name, action, failed) in [
+        ("worker", "functions.delegate_task", "run", false),
+        ("save", "functions.durable", "checkpoint", false),
+        ("peek", "durable", "status", false),
+        ("unsaved", "durable", "checkpoint", true),
+        ("preview", "agent_flow", "plan", false),
+        ("write", "edit", "edit", false),
+    ] {
+        history.extend([
+            json!({"role":"assistant", "entryId":format!("call-{id}"), "content":[
+                {"type":"toolCall", "id":id,"name":name,"arguments":{"action":action,"path":"file.rs"}}]}),
+            json!({"role":"toolResult","entryId":format!("result-{id}"),"toolCallId":id,"toolName":name,"isError":failed,"content":"ok"}),
+        ]);
+    }
+    history.extend([
+        json!({"role":"assistant","entryId":"reply","content":[{"type":"text","text":"One"},{"type":"text","text":"Two"}]}),
+        json!({"role":"user","entryId":"second","content":"Second"}),
+        json!({"role":"assistant","entryId":"bad-calls","content":[
+            {"type":"toolCall","id":"bad","name":"subagent","arguments":{}},
+            {"type":"toolCall","id":"failed-edit","name":"edit","arguments":{"path":"file.rs"}}]}),
+        json!({"role":"toolResult","entryId":"bad-result","toolCallId":"bad","toolName":"subagent","isError":true,"content":"private diagnostic"}),
+        json!({"role":"toolResult","entryId":"failed-result","toolCallId":"failed-edit","toolName":"edit","isError":true,"content":"error"}),
+    ]);
+    update.history = Arc::new(history);
+    execution_window(cx, slots, update, false, |cx, view| {
+        for selector in [
+            "plugin-conversation/conversation.agent.header/tool/worker",
+            "plugin-conversation/conversation.agent.actions/tool/worker",
+            "plugin-conversation/conversation.tool.error/tool/bad",
+            "plugin-conversation/conversation.turn.header/user/first",
+            "plugin-conversation/conversation.turn.header/user/second",
+            "plugin-conversation/conversation.turn.changes/user/first",
+            "plugin-conversation/conversation.checkpoint.actions/tool/save",
+            "plugin-conversation/conversation.handoff.actions/tool/worker",
+            "plugin-conversation/conversation.response.rating/text/reply-text-1",
+        ] {
+            assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+        }
+        for selector in [
+            "plugin-conversation/conversation.agent.header/tool/write",
+            "plugin-conversation/conversation.tool.error/tool/worker",
+            "plugin-conversation/conversation.turn.changes/user/second",
+            "plugin-conversation/conversation.checkpoint.actions/tool/peek",
+            "plugin-conversation/conversation.checkpoint.actions/tool/unsaved",
+            "plugin-conversation/conversation.agent.actions/tool/preview",
+            "plugin-conversation/conversation.handoff.actions/tool/preview",
+            "plugin-conversation/conversation.handoff.actions/tool/bad",
+            "plugin-conversation/conversation.response.rating/text/reply-text-0",
+        ] {
+            assert!(cx.debug_bounds(selector).is_none(), "{selector}");
+        }
+        open_execution_panel(
+            cx,
+            &view,
+            "plugin-action/conversation.checkpoint.actions/test.agent-slots/save",
+        );
+    });
+}
+
+#[gpui::test]
+fn execution_slots_follow_live_calls_and_the_arguments_tab(cx: &mut gpui::TestAppContext) {
+    use work_core::{MessageBlock, ToolStatus};
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::updates::Updates::initialize(vec![], cx);
+    });
+    let slots = [
+        ("args", UiSlot::ConversationToolArguments),
+        ("active", UiSlot::ConversationToolRunning),
+        ("error", UiSlot::ConversationToolError),
+        ("rate", UiSlot::ConversationResponseRating),
+    ];
+    for expanded in [false, true] {
+        let mut update = frame();
+        update.history = Arc::new(vec![
+            json!({"role":"user","entryId":"prompt","content":"Go"}),
+        ]);
+        update.event = "tool_execution_start".into();
+        update.projection.phase = RunPhase::Tool;
+        update.projection.blocks = vec![
+            MessageBlock::Text {
+                id: "partial".into(),
+                text: "Pending".into(),
+            },
+            MessageBlock::ToolCall {
+                id: "active".into(),
+                name: "bash".into(),
+                arguments: json!({"command":"private input"}).to_string(),
+                output: String::new(),
+                status: ToolStatus::Running,
+            },
+        ];
+        execution_window(cx, slots, update, expanded, |cx, view| {
+            let args = "plugin-conversation/conversation.tool.arguments/tool/active";
+            assert!(cx.debug_bounds(args).is_none());
+            assert!(
+                cx.debug_bounds("plugin-conversation/conversation.tool.running/tool/active")
+                    .is_some()
+            );
+            assert!(
+                cx.debug_bounds("plugin-action/conversation.response.rating/test.agent-slots/rate")
+                    .is_none()
+            );
+            assert!(
+                cx.debug_bounds("plugin-action/conversation.tool.error/test.agent-slots/error")
+                    .is_none()
+            );
+            if expanded {
+                let tabs = cx
+                    .debug_bounds("tool-tabs/expanded/tool/tool/active")
+                    .unwrap();
+                let tab = cx.debug_bounds("tool-tab/arguments").unwrap();
+                assert!(tabs.contains(&tab.center()));
+                cx.simulate_click(tab.center(), Default::default());
+                cx.run_until_parked();
+                assert!(cx.debug_bounds(args).is_some());
+                open_execution_panel(
+                    cx,
+                    &view,
+                    "plugin-action/conversation.tool.arguments/test.agent-slots/args",
+                );
+            } else {
+                // The initial fixture also has a tool card. GPUI retains bounds for
+                // retired rows, so check the tab bar of this live call specifically.
+                assert!(cx.debug_bounds("tool-tabs/tool/active").is_none());
+                assert!(
+                    cx.debug_bounds("tool-tabs/expanded/tool/tool/active")
+                        .is_none()
+                );
+                open_execution_panel(
+                    cx,
+                    &view,
+                    "plugin-action/conversation.tool.running/test.agent-slots/active",
+                );
+                cx.update(|_, cx| view.update(cx, check_settled_call));
+            }
+        });
+    }
+}
+
+// A persisted result supersedes the retained running projection. GPUI keeps
+// old bounds, so inspect the current model and the newly rendered outlets.
+fn check_settled_call(shell: &mut Shell, cx: &mut gpui::Context<Shell>) {
+    use work_viewmodel::conversation::transcript_view::ActivityItem;
+    let mut settled = frame();
+    let active = shell.runtime.frame.as_ref().unwrap();
+    settled.history = Arc::clone(&active.history);
+    settled.projection.blocks = active.projection.display_snapshot().blocks;
+    Arc::make_mut(&mut settled.history).extend([
+        json!({"role":"assistant","entryId":"call","content":[{"type":"toolCall","id":"active","name":"bash","arguments":{"command":"private input"}}]}),
+        json!({"role":"toolResult","entryId":"result","toolCallId":"active","toolName":"bash","isError":false,"content":"ok"}),
+    ]);
+    shell.apply_frame(shell.session.unwrap(), settled, cx);
+    let mut calls = shell
+        .transcript
+        .rows
+        .iter()
+        .flat_map(|row| match row {
+            crate::shell::Row::Activity { items, .. } => items.as_slice(),
+            _ => &[],
+        })
+        .filter_map(|item| match item {
+            ActivityItem::Tool { block, .. } => Some(block),
+            _ => None,
+        });
+    let call = calls.next().unwrap();
+    assert_eq!(call.id, "active");
+    assert_eq!(call.status, "completed");
+    assert!(calls.next().is_none());
+    assert!(
+        shell
+            .tool_call_outlets(call, &shell.transcript.history, cx)
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn execution_slots_follow_pending_questions_and_the_side_panel(cx: &mut gpui::TestAppContext) {
+    use work_core::{AgentDescriptor, CapabilitySet, TransportIdentity};
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::updates::Updates::initialize(vec![], cx);
+    });
+    let slots = [
+        ("ask", UiSlot::ConversationQuestionActions),
+        ("side", UiSlot::ConversationBtwActions),
+    ];
+    for modal in [false, true] {
+        let mut update = frame();
+        update.history = Arc::new(vec![
+            json!({"role":"user","entryId":"start","content":"Go"}),
+        ]);
+        update.projection.phase = RunPhase::AwaitingInput;
+        update.event = "dialog".into();
+        update.access = Some(work_client::SessionAccess {
+            descriptor: AgentDescriptor {
+                identity: TransportIdentity::new("rpi", None, "rpc"),
+                capabilities: CapabilitySet::http_default(),
+            },
+            supported_commands: vec![],
+            snapshot_limit: true,
+            dialog_reply: true,
+            prompt_content: None,
+        });
+        let ui = if modal {
+            json!({"kind":"input","question":"Private question"})
+        } else {
+            json!({"purpose":"question","kind":"selector","question":"Choose","options":[{"title":"A"},{"title":"B"}]})
+        };
+        update
+            .dialogs
+            .push(serde_json::from_value(json!({"requestId":"request-1", "ui":ui})).unwrap());
+        execution_window(cx, slots, update, false, |cx, view| {
+            assert!(
+                cx.debug_bounds(
+                    "plugin-conversation/conversation.question.actions/question/request-1"
+                )
+                .is_some()
+            );
+            let side = "plugin-conversation/conversation.btw.actions/btw";
+            assert!(cx.debug_bounds(side).is_none());
+            cx.update(|_, cx| {
+                let shell = view.read(cx);
+                assert_eq!(shell.question.is_some(), modal);
+                assert!(shell.uses_transcript_cache());
+            });
+            if modal {
+                open_execution_panel(
+                    cx,
+                    &view,
+                    "plugin-action/conversation.question.actions/test.agent-slots/ask",
+                );
+            } else {
+                // No execute_command capability. The local error panel is still a real side panel.
+                cx.update(|_, cx| {
+                    view.update(cx, |shell, cx| {
+                        shell.submit_btw_draft("private question".into(), cx)
+                    })
+                });
+                cx.run_until_parked();
+                assert!(cx.debug_bounds(side).is_some());
+                open_execution_panel(
+                    cx,
+                    &view,
+                    "plugin-action/conversation.btw.actions/test.agent-slots/side",
+                );
+            }
+            cx.update(|_, cx| {
+                let shell = view.read(cx);
+                assert_eq!(shell.runtime.frame.as_ref().unwrap().dialogs.len(), 1);
+                assert!(!shell.btw_command_pending());
+            });
         });
     }
 }

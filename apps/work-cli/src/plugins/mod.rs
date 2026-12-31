@@ -16,7 +16,10 @@ type PluginIndexes = HashMap<Option<Url>, Result<(Url, Catalog), String>>;
 
 const HOST_VERSION: &str = env!("RPI_WORK_DESKTOP_VERSION");
 
+mod mobile;
+
 pub(crate) enum Command {
+    Mobile(mobile::Operation),
     Install(String, Option<String>, BTreeSet<String>),
     Update(Option<String>, Option<String>, BTreeSet<String>),
     Remove(String),
@@ -32,6 +35,11 @@ impl Command {
         grants: BTreeSet<String>,
     ) -> Result<Self, String> {
         match (name, args) {
+            ("mobile-install" | "mobile-list" | "mobile-remove", _)
+                if source.is_none() && grants.is_empty() =>
+            {
+                mobile::Operation::parse(name, args).map(Self::Mobile)
+            }
             ("install", [input]) if !input.trim().is_empty() && !input.starts_with('-') => {
                 if source.is_some() && local_archive(input) {
                     return Err("--source applies to a plugin ID, not a local TAR".into());
@@ -79,6 +87,7 @@ async fn plugin_index(
 
 pub(crate) async fn run(command: Command) -> Result<(), String> {
     match command {
+        Command::Mobile(op) => op.run().await,
         Command::Install(input, _, grants) if local_archive(&input) => {
             let (archive, bytes) = Archive::read(Path::new(&input), HOST_VERSION)?;
             let mut installer = Installer {
@@ -217,7 +226,17 @@ async fn update(
         ..Installer::default()
     };
     let mut failures = 0;
+    let preferences = work_host::plugins::Preferences::load()?;
     for record in records {
+        use work_host::plugins::UpdatePolicy;
+        let policy = preferences.update_policy(&record.manifest.id);
+        if policy == UpdatePolicy::Pinned || (id.is_none() && policy == UpdatePolicy::CheckOnly) {
+            if id.is_some() {
+                return Err("Plugin version is pinned".into());
+            }
+            println!("Skipped {} (update policy)", record.manifest.id);
+            continue;
+        }
         if id.is_none() && selected.is_none() && record.source.is_none() {
             println!("Skipped {} (local TAR)", record.manifest.id);
             continue;

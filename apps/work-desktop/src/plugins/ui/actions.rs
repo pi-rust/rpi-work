@@ -1,4 +1,5 @@
 //! User-initiated actions. An invocation belongs to a single document and grant.
+mod locate;
 use super::{Contribution, Shell, Surface, UiAction, UiSlot};
 use crate::shell::project_files::plugin_relative_path;
 use gpui::{
@@ -291,7 +292,38 @@ pub(super) struct ContextAction {
     target: Rc<ActionTarget>,
 }
 
+impl super::workspace::PluginCommand {
+    pub(in crate::shell) fn is_search_provider(&self) -> bool {
+        self.slot == UiSlot::SearchProviders
+    }
+
+    pub(in crate::shell) fn same_search_result(&self, other: &Self) -> bool {
+        self.surface == other.surface
+            && self.slot == other.slot
+            && self.revision == other.revision
+            && self.title == other.title
+            && self.detail == other.detail
+            && self.category == other.category
+            && match (&self.publisher, &other.publisher) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.ptr_eq(b),
+                _ => false,
+            }
+            && match (
+                self.context.as_ref().map(|action| action.target.as_ref()),
+                other.context.as_ref().map(|action| action.target.as_ref()),
+            ) {
+                (None, None) => true,
+                (Some(ActionTarget::Search { id: a }), Some(ActionTarget::Search { id: b })) => {
+                    a == b
+                }
+                _ => false,
+            }
+    }
+}
+
 pub(super) struct Invocation {
+    locating: bool,
     action: ContextAction,
     expires: Instant,
     payload: Option<Vec<u8>>,
@@ -678,6 +710,9 @@ impl Shell {
         {
             return None;
         }
+        if !self.collaboration_outlet_current(action.slot, action.target.instance()) {
+            return None;
+        }
         if action.slot.browser_bound()
             && (action.browser.is_none() || self.browser_snapshot() != action.browser)
         {
@@ -857,6 +892,15 @@ impl Shell {
         if action.slot.is_outlet() {
             if matches!(
                 action.slot,
+                UiSlot::CollaborationMemberActions
+                    | UiSlot::CollaborationSessionActions
+                    | UiSlot::CollaborationActivityItems
+            ) && target.is_none()
+            {
+                self.close_node_share(window, cx);
+            }
+            if matches!(
+                action.slot,
                 UiSlot::SessionForkActions | UiSlot::SessionExportProviders
             ) {
                 self.dismiss_session_menu(window);
@@ -964,6 +1008,7 @@ impl Shell {
             })
             .detach();
             doc.invocation = Some(Invocation {
+                locating: false,
                 action,
                 expires: Instant::now() + ACTION_LIFETIME,
                 payload,
@@ -1012,7 +1057,8 @@ impl Shell {
         cx: &App,
     ) -> Option<Value> {
         let pending = self.plugin_ui.document_for(token)?.invocation.as_ref()?;
-        if pending.action.slot != UiSlot::WorkspaceSearchResultActions
+        if pending.locating
+            || pending.action.slot != UiSlot::WorkspaceSearchResultActions
             || pending.reference.as_deref() != Some(reference)
             || !self.context_granted(
                 &pending.action.source.key.plugin,
@@ -1045,6 +1091,9 @@ impl Shell {
             if self.context_granted(
                 &action.source.key.plugin,
                 work_plugin_api::TAKE_SEARCH_RESULT,
+            ) || self.context_granted(
+                &action.source.key.plugin,
+                work_plugin_api::LOCATE_SEARCH_RESULT,
             ) {
                 invocation.reference = Some(reference.to_string());
                 self.plugin_ui.document_for_mut(token)?.invocation = Some(invocation);
@@ -1191,7 +1240,7 @@ mod tests {
             view.update(cx, |shell, _| {
                 shell.desktop_plugins.set_archives(fixture(&[]));
                 let info = shell.desktop_plugin_slots(Some("action-kit")).unwrap();
-                assert_eq!(info["slots"].as_array().unwrap().len(), 184);
+                assert_eq!(info["slots"].as_array().unwrap().len(), 234);
                 assert_eq!(info["hostSlots"].as_array().unwrap().len(), 10);
                 assert_eq!(info["contributions"][1]["state"], "grantRequired");
                 assert_eq!(info["placements"][0]["state"], "replaced");

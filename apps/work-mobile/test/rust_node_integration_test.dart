@@ -71,6 +71,7 @@ void main() {
       addTearDown(restored.close);
       await restored.checkConnection();
       expect((await restored.catalog()).projects.single.id, ready['projectId']);
+      await checkMobileActions(restored);
       final defaultParent = await restored.projectFolders('');
       expect(defaultParent.canCreate, isTrue);
       final other = await dir.resolveSymbolicLinks();
@@ -160,6 +161,7 @@ void main() {
       );
       try {
         expect(node.nodeId, nodeId);
+        await checkMobileActions(node);
         var projectReads = 0;
         final catalog = await node.catalog(
           onProjectsLoaded: () => projectReads++,
@@ -361,4 +363,17 @@ void main() {
       }
     },
   );
+}
+
+Future<void> checkMobileActions(WorkNode node) async {
+  final generation = node.mobileComponentGeneration!;
+  final items = await node.mobileComponents(generation);
+  expect(items.map((item) => item.slot), unorderedEquals(MobileSlot.values));
+  for (final item in items) {
+    expect(item.plugin, 'example.mobile');
+    expect(
+      await node.invokeMobileComponent(generation, item),
+      'Preview ${item.slot.wire}',
+    );
+  }
 }

@@ -780,7 +780,7 @@ fn executable_slash_commands_require_scoped_local_targets_and_unique_names() {
 #[test]
 fn slot_catalog_matches_serde_and_keeps_legacy_aliases() {
     let mut names = std::collections::BTreeSet::new();
-    assert_eq!(UiSlot::ALL.len(), 184);
+    assert_eq!(UiSlot::ALL.len(), 234);
     for &slot in UiSlot::ALL {
         let name = slot.wire_name();
         assert!(names.insert(name));
@@ -791,7 +791,7 @@ fn slot_catalog_matches_serde_and_keeps_legacy_aliases() {
     assert_eq!(legacy.wire_name(), "browser.toolbar");
     assert_eq!(
         UiSlot::ALL.iter().filter(|s| s.is_contextual()).count(),
-        119
+        169
     );
     assert_eq!(UiSlot::ALL.iter().filter(|s| s.is_decoration()).count(), 3);
 }

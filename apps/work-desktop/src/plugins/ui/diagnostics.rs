@@ -41,11 +41,12 @@ impl Shell {
                 .slot_entries(record)
                 .map(|entry| {
                     json!({
-                        "id":entry.id,"slot":entry.slot,"scope":entry.scope,"state":entry.state
+                        "id":entry.id,"slot":entry.slot,"scope":entry.scope,"state":entry.state,"granted":entry.granted
                     })
                 })
                 .collect::<Vec<_>>();
             result["contributions"] = Value::Array(entries);
+            result["workerAction"] = json!({"state":self.worker_action_state(plugin),"lastReceipt":self.worker_action_receipt(plugin)});
             result["placements"] = Value::Array(
                 record
                     .manifest
@@ -93,7 +94,18 @@ impl Shell {
                     Some(UiAction::RunCommand { .. }) => Some(work_plugin_api::TAKE_SLASH_COMMAND),
                     _ => None,
                 };
-                let granted = grant.map(|name| record.inspector_grants.contains(name));
+                let worker = matches!(action, Some(UiAction::RunWorker {}));
+                let granted = if worker {
+                    Some(
+                        record.inspector_grants.contains("background.run")
+                            && work_plugin_api::host_permission(
+                                work_plugin_api::Background::RECEIVE_UI_ACTION,
+                            )
+                            .is_some_and(|name| record.inspector_grants.contains(&name)),
+                    )
+                } else {
+                    grant.map(|name| record.inspector_grants.contains(name))
+                };
                 let state = if !record.enabled {
                     "disabled"
                 } else if catalog.preferences.is_hidden(plugin, id)
@@ -113,6 +125,8 @@ impl Shell {
                     "closed"
                 } else if granted == Some(false) {
                     "grantRequired"
+                } else if worker {
+                    self.worker_action_state(plugin)
                 } else if let Some(
                     UiAction::RunAction { target }
                     | UiAction::OpenPanel { target }
@@ -181,6 +195,11 @@ impl Shell {
             "closed" => self.tr("已关闭", "Closed"),
             "grantRequired" => self.tr("需要授权", "Grant required"),
             "targetUnavailable" => self.tr("目标不可用", "Target unavailable"),
+            "workerStopped" => self.tr("项目后台未启动", "Project worker stopped"),
+            "workerInactive" => self.tr("后台绑定已失效", "Worker binding inactive"),
+            "workerNotSubscribed" => self.tr("后台未订阅操作", "Worker not subscribed"),
+            "workerBusy" => self.tr("正在处理点击", "Click pending"),
+            "workerQueueFull" => self.tr("后台队列已满", "Worker queue full"),
             "eligible" => self.tr("可用", "Eligible"),
             "unknownSlot" => self.tr("未知槽位", "Unknown slot"),
             "keyMismatch" => self.tr("槽位键不匹配", "Slot key mismatch"),

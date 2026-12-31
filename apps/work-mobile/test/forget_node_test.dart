@@ -26,6 +26,8 @@ class _Entry extends Fake implements RecentNode {
 class _Node extends Fake implements WorkNode {
   _Node(String id) : recentNode = _Entry(id);
   @override
+  Object? get mobileComponentGeneration => null;
+  @override
   final RecentNode recentNode;
   @override
   String get nodeId => recentNode.nodeId;

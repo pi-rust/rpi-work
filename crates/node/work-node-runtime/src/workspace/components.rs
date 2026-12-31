@@ -70,6 +70,25 @@ impl LocalWorkspace {
         &self.inner.components
     }
 
+    /// List explicitly authorized, declarative items for an authenticated owner.
+    pub fn mobile_catalog(&self) -> Result<work_component_api::mobile::Catalog, WorkspaceError> {
+        drop(self.lock()?);
+        self.inner
+            .components
+            .mobile_catalog()
+            .map_err(|e| LocalError::InvalidInput(e).into())
+    }
+    /// Revalidate one exact item inside the node registration lock. Never runs plugin code.
+    pub fn mobile_invoke(
+        &self,
+        item: work_component_api::mobile::Item,
+    ) -> Result<work_component_api::mobile::Reply, WorkspaceError> {
+        drop(self.lock()?);
+        self.inner
+            .components
+            .mobile_invoke(item)
+            .map_err(|e| LocalError::InvalidInput(e).into())
+    }
     pub fn component_catalog(&self) -> Result<Vec<Installed>, WorkspaceError> {
         drop(self.lock()?);
         self.inner
@@ -95,6 +114,16 @@ impl LocalWorkspace {
             .components
             .call(id, call, local)
             .map_err(|e| LocalError::InvalidInput(e).into())
+    }
+    /// Network clients cannot create their own mobile grants on this node.
+    pub fn component_install_remote(
+        &self,
+        request: InstallRequest,
+    ) -> Result<Installed, WorkspaceError> {
+        if request.bundle.requests_mobile() {
+            return Err(LocalError::InvalidInput("mobile_local_install_required".into()).into());
+        }
+        self.component_install(request)
     }
     pub fn component_install(&self, request: InstallRequest) -> Result<Installed, WorkspaceError> {
         drop(self.lock()?);

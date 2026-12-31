@@ -351,27 +351,37 @@ impl Shell {
             && self.plugin_surface(&doc.surface, doc.slot).is_some()
     }
 
-    pub(super) fn set_live_items(
-        &mut self,
+    fn panel_publisher(
+        &self,
         token: &Arc<()>,
-        value: Value,
-    ) -> Result<usize, String> {
+        capability: &str,
+    ) -> Result<(&super::InspectorDocument, &Node), String> {
         let doc = self.plugin_ui.document_for(token).ok_or("Panel inactive")?;
         let node = self.node.as_ref().ok_or("Panel inactive")?;
         if !self.panel_owner_current(doc)
-            || !self.context_granted(&doc.surface.key.plugin, SET_UI_ITEMS)
+            || !self.context_granted(&doc.surface.key.plugin, capability)
             || (!node.is_local() && !self.remote_online())
             || (doc.publication.connection.is_some() && !doc.publication.connected(node))
         {
             return Err("Panel inactive".into());
         }
+        Ok((doc, node))
+    }
+
+    pub(super) fn set_live_items(
+        &mut self,
+        token: &Arc<()>,
+        value: Value,
+    ) -> Result<usize, String> {
+        let (doc, node) = self.panel_publisher(token, SET_UI_ITEMS)?;
         let items =
             self.parse_presentation(&doc.surface.key.plugin, Some(&doc.surface.binding), value)?;
+        let node = node.clone();
         let document = self
             .plugin_ui
             .document_for_mut(token)
             .ok_or("Panel closed")?;
-        Ok(document.publication.replace(items, node.clone()))
+        Ok(document.publication.replace(items, node))
     }
 
     // Resolve declarations, never caller-supplied session IDs. Unknown or hidden rows
@@ -413,29 +423,42 @@ impl Shell {
         })
     }
 
+    // A project worker owns its publication independently of the requesting
+    // document. Its binding checks the local connection, project and grant generation.
+    fn worker_publisher(
+        &self,
+        plugin: &str,
+        capability: &str,
+    ) -> Result<(&Publication, &Node), String> {
+        let grant = work_plugin_api::host_permission(capability).ok_or("Unknown worker action")?;
+        let node = self
+            .node
+            .as_ref()
+            .filter(|node| node.is_local())
+            .ok_or("Local node required")?;
+        let run = self
+            .plugin_ui
+            .workers
+            .get(plugin)
+            .filter(|run| run.presentation_live(self) && self.context_granted(plugin, &grant))
+            .ok_or("Worker stopped")?;
+        Ok((&run.publication, node))
+    }
+
     pub(super) fn publish_worker_items(
         &mut self,
         plugin: &str,
         value: Value,
     ) -> Result<usize, String> {
-        let permission = work_plugin_api::host_permission(SET_UI_ITEMS).ok_or("Worker stopped")?;
-        if !self.context_granted(plugin, &permission)
-            || !self
-                .plugin_ui
-                .workers
-                .get(plugin)
-                .is_some_and(|worker| worker.presentation_live(self))
-        {
-            return Err("Worker stopped".into());
-        }
+        let (_, node) = self.worker_publisher(plugin, SET_UI_ITEMS)?;
+        let node = node.clone();
         let items = self.parse_presentation(plugin, None, value)?;
-        let node = self.node.as_ref().ok_or("Worker stopped")?;
         let worker = self
             .plugin_ui
             .workers
             .get_mut(plugin)
             .ok_or("Worker stopped")?;
-        Ok(worker.publication.replace(items, node.clone()))
+        Ok(worker.publication.replace(items, node))
     }
 
     fn live_binding_matches(
@@ -685,6 +708,8 @@ fn live_search_uses_selected_id_and_rejects_replaced_or_revoked_publishers(
             shell.set_live_items(&token,replacement).unwrap();
             assert!(!shell.search_plugin_available(&previous));
             let current=shell.plugin_search_entries().remove(0);
+            assert!(!current.same_search_result(&previous));
+            assert!(current.same_search_result(&current.clone()));
             shell.open_workbench_search(window,cx);
             shell.plugin_ui.document_for_mut(&token).unwrap().publication.suspend();
             assert!(shell.search_plugin_available(&current));

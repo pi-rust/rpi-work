@@ -8,6 +8,7 @@ use work_plugin_api::{Archive, MAX_ARCHIVE_BYTES, is_digest, is_plugin_id};
 
 #[path = "desktop_catalog.rs"]
 mod desktop;
+pub mod market;
 pub use desktop::{
     PortalPage, PortalPlugin, desktop_index, desktop_index_with_network, desktop_portal_archive,
     desktop_portal_archive_with_progress, desktop_portal_page, is_official_source,
@@ -15,6 +16,9 @@ pub use desktop::{
 
 const INDEX_URL: &str = "RPI_WORK_PLUGIN_INDEX_URL";
 const CDN_INDEX_URL: &str = "RPI_WORK_PLUGIN_CDN_INDEX_URL";
+const MAX_ENTRIES: usize = 512;
+const MAX_VERSION_BYTES: usize = 64;
+const MIN_ARCHIVE_BYTES: usize = 512;
 const MAX_INDEX_BYTES: usize = 256 * 1024;
 
 pub fn source(selected: Option<&str>, saved: Option<&str>) -> Result<Url, String> {
@@ -87,12 +91,7 @@ pub fn http() -> Result<Client, String> {
 }
 
 pub fn http_with_network(network: &NetworkSettings) -> Result<Client, String> {
-    network
-        .configure(Client::builder())?
-        .user_agent("rpi-work-plugin-catalog")
-        .connect_timeout(Duration::from_secs(10))
-        .read_timeout(Duration::from_secs(20))
-        .timeout(Duration::from_secs(90))
+    http_builder(network)?
         .redirect(Policy::custom(|attempt| {
             let url = attempt.url();
             let initial = &attempt.previous()[0];
@@ -108,6 +107,15 @@ pub fn http_with_network(network: &NetworkSettings) -> Result<Client, String> {
         }))
         .build()
         .map_err(|_| "Could not create the plugin download client".into())
+}
+
+fn http_builder(network: &NetworkSettings) -> Result<reqwest::ClientBuilder, String> {
+    Ok(network
+        .configure(Client::builder())?
+        .user_agent("rpi-work-plugin-catalog")
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(90)))
 }
 
 #[derive(Deserialize)]
@@ -144,11 +152,15 @@ pub enum ArchiveProgress {
 impl Catalog {
     pub async fn fetch(client: &Client, url: &Url) -> Result<Self, String> {
         let bytes = download(client, url.clone(), MAX_INDEX_BYTES, "plugin index").await?;
-        let catalog: Self = serde_json::from_slice(&bytes)
+        Self::parse_stable(&bytes)
+    }
+
+    fn parse_stable(bytes: &[u8]) -> Result<Self, String> {
+        let catalog: Self = serde_json::from_slice(bytes)
             .map_err(|error| format!("Invalid plugin index: {error}"))?;
         let mut ids = HashSet::new();
         if catalog.schema_version != 1
-            || catalog.plugins.len() > 512
+            || catalog.plugins.len() > MAX_ENTRIES
             || catalog.release_tag.as_deref().is_some_and(|tag| {
                 !stable_version(tag.strip_prefix('v').unwrap_or_default())
                     && !catalog.plugins.first().is_some_and(|entry| {
@@ -160,10 +172,10 @@ impl Catalog {
             || catalog.plugins.iter().any(|entry| {
                 !is_plugin_id(&entry.id)
                     || !ids.insert(&entry.id)
-                    || entry.version.len() > 64
-                    || Version::parse(&entry.version).is_err()
+                    || entry.version.len() > MAX_VERSION_BYTES
+                    || !stable_version(&entry.version)
                     || !is_digest(&entry.sha256)
-                    || !(512..=MAX_ARCHIVE_BYTES).contains(&entry.size)
+                    || !(MIN_ARCHIVE_BYTES..=MAX_ARCHIVE_BYTES).contains(&entry.size)
             })
         {
             return Err("Invalid or unsupported plugin index".into());

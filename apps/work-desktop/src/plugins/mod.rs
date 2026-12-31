@@ -54,6 +54,16 @@ pub(super) struct Catalog {
 
 // Direct and nested transcript outlets share the same cache boundary.
 const TRANSCRIPT_SLOTS: &[UiSlot] = &[
+    UiSlot::ConversationAgentHeader,
+    UiSlot::ConversationAgentActions,
+    UiSlot::ConversationToolArguments,
+    UiSlot::ConversationToolError,
+    UiSlot::ConversationToolRunning,
+    UiSlot::ConversationTurnHeader,
+    UiSlot::ConversationTurnChanges,
+    UiSlot::ConversationCheckpointActions,
+    UiSlot::ConversationHandoffActions,
+    UiSlot::ConversationResponseRating,
     UiSlot::MarkdownDiagramActions,
     UiSlot::ConversationToolFileActions,
     UiSlot::ConversationToolSnapshotActions,
@@ -168,7 +178,7 @@ impl Catalog {
     }
 
     pub(super) fn ui_hidden(&self, plugin: &str) -> bool {
-        self.preferences.is_hidden(plugin, PLUGIN_UI)
+        self.preferences.safe_mode() || self.preferences.is_hidden(plugin, PLUGIN_UI)
     }
 
     fn reindex(&mut self) {
@@ -176,7 +186,10 @@ impl Catalog {
         self.navigation_plugins.clear();
         let records = self.archives.records();
         for (record_index, record) in records.iter().enumerate() {
-            if !record.enabled || record.manifest.validate(HOST_VERSION).is_err() {
+            if self.preferences.safe_mode()
+                || !record.enabled
+                || record.manifest.validate(HOST_VERSION).is_err()
+            {
                 continue;
             }
             let hidden = self.ui_hidden(&record.manifest.id);
@@ -368,7 +381,10 @@ impl Catalog {
     }
 
     pub fn prompts(&self) -> impl Iterator<Item = &Prompt> {
-        self.legacy.prompts().chain(&self.archive_prompts)
+        self.legacy
+            .prompts()
+            .chain(&self.archive_prompts)
+            .filter(|_| !self.preferences.safe_mode())
     }
 }
 

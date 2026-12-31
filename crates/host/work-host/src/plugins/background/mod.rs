@@ -76,6 +76,7 @@ struct Manager {
     exe: PathBuf,
     version: String,
     revision: Option<u64>,
+    safe_epoch: u64,
     workers: BTreeMap<String, Worker>,
     stack: Vec<String>,
     events: VecDeque<(String, Value)>,
@@ -84,6 +85,21 @@ struct Manager {
 
 impl Manager {
     fn refresh(&mut self) -> Result<(), String> {
+        let preferences = crate::plugins::Preferences::load_at(&self.directory);
+        if preferences
+            .as_ref()
+            .ok()
+            .is_none_or(|prefs| prefs.safe_mode() || prefs.safe_epoch() != self.safe_epoch)
+        {
+            self.workers.clear();
+            self.events.clear();
+            self.revision = None;
+            let preferences = preferences?;
+            self.safe_epoch = preferences.safe_epoch();
+            if preferences.safe_mode() {
+                return Ok(());
+            }
+        }
         let store = Store::load_at(&self.directory);
         let revision = store.as_ref().ok().map(|s| s.revision);
         if revision.is_some() && self.revision == revision {

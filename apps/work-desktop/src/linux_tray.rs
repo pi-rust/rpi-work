@@ -5,23 +5,29 @@ use ksni::{MenuItem, TrayMethods, menu::StandardItem};
 use std::sync::LazyLock;
 use tokio::sync::{mpsc, watch};
 
-static LABELS: LazyLock<watch::Sender<Labels>> =
-    LazyLock::new(|| watch::Sender::new(Labels::DEFAULT));
+type MenuLabels = (Labels, Option<&'static str>);
+static LABELS: LazyLock<watch::Sender<MenuLabels>> =
+    LazyLock::new(|| watch::Sender::new((Labels::DEFAULT, None)));
+
+pub(crate) fn set_plugin_label(label: Option<&'static str>) {
+    LABELS.send_if_modified(|current| std::mem::replace(&mut current.1, label) != label);
+}
 
 pub(crate) fn set_menu_labels(labels: Labels) {
-    LABELS.send_if_modified(|current| std::mem::replace(current, labels) != labels);
+    LABELS.send_if_modified(|current| std::mem::replace(&mut current.0, labels) != labels);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
     Open,
     Background,
+    PluginActions,
     Quit,
 }
 
 struct Tray {
     actions: mpsc::Sender<Action>,
-    labels: Labels,
+    labels: MenuLabels,
 }
 
 impl ksni::Tray for Tray {
@@ -68,12 +74,17 @@ impl ksni::Tray for Tray {
             }
             .into()
         };
-        vec![
-            item(self.labels.open, Action::Open),
-            item(self.labels.enter, Action::Background),
-            MenuItem::Separator,
-            item(self.labels.quit, Action::Quit),
-        ]
+        let (labels, plugin_label) = self.labels;
+        let mut menu = vec![
+            item(labels.open, Action::Open),
+            item(labels.enter, Action::Background),
+        ];
+        if let Some(label) = plugin_label {
+            menu.push(item(label, Action::PluginActions));
+        }
+        menu.push(MenuItem::Separator);
+        menu.push(item(labels.quit, Action::Quit));
+        menu
     }
 }
 
@@ -111,6 +122,7 @@ pub(crate) fn initialize(cx: &App) {
                     }
                 }
                 Action::Background => crate::background::open_panel(cx),
+                Action::PluginActions => crate::Workbench::open_tray_actions(cx),
                 Action::Quit => crate::shell::exit_guard::quit(cx),
             });
         }
@@ -128,7 +140,7 @@ mod tests {
         let (actions, mut events) = mpsc::channel(8);
         let mut tray = Tray {
             actions,
-            labels: Labels::DEFAULT,
+            labels: (Labels::DEFAULT, None),
         };
         tray.activate(0, 0);
         assert_eq!(events.try_recv(), Ok(Action::Open));
@@ -140,6 +152,21 @@ mod tests {
         assert_eq!(events.try_recv(), Ok(Action::Open));
         assert_eq!(events.try_recv(), Ok(Action::Background));
         assert_eq!(events.try_recv(), Ok(Action::Quit));
+        tray.labels.1 = Some("Plugin actions");
+        for entry in tray.menu() {
+            if let MenuItem::Standard(item) = entry {
+                (item.activate)(&mut tray);
+            }
+        }
+        for expected in [
+            Action::Open,
+            Action::Background,
+            Action::PluginActions,
+            Action::Quit,
+        ] {
+            assert_eq!(events.try_recv(), Ok(expected));
+        }
+        assert!(events.try_recv().is_err());
         let icon = &tray.icon_pixmap()[0];
         assert_eq!(icon.data.len(), 32 * 32 * 4);
     }

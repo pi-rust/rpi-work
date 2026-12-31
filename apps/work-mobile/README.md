@@ -81,6 +81,17 @@ Startup reads cached projects and sessions and looks for nearby nodes. Switch fr
 
 Eligible Android ARM64 installations can check, download and install stable releases in App updates. After an interruption, tap **Resume download** to reuse the cached portion. If you restarted the app, tap **Check for updates** first. A different mirror can resume the same APK when its size and SHA-256 match and the mirror supports byte ranges. `com.pirust.rpiwork.mobile` can coexist with the earlier Android client.
 
+## Node plugins
+
+The node owner can use individually approved mobile plugin items while connected. Pull down on the conversation list to refresh after installation or permission changes. Older nodes, invited users, restricted shares and offline views have no plugin controls.
+
+- In the conversation list, open **Workspace plugins**, **Session badges** beside a conversation, or **Session plugins** in its actions menu.
+- On a completed message, open **Message plugins** in its actions menu or use **Message footer plugins** beside the shortcuts.
+- Open **Composer plugins** for composer actions, context items and the bottom sheet’s panel tools. When the toolbar is crowded, look in **Conversation notices and actions**.
+- In **Settings**, find notification items under **Alerts** and other entries under **Plugin settings**.
+
+Choose an item to preview its description, health information or context as plain text. The request sends only the item’s registration details. It includes no project, conversation, message, draft or attachment data. **Append to draft** checks the grant and preview again and adds text only to the same unchanged, editable draft. You decide when to send. Closing the panel, changing conversations or losing access cancels the pending insertion.
+
 ## Tablets and settings
 
 Use right-click, long press or row menus. Hover over messages or files to copy or reference them.

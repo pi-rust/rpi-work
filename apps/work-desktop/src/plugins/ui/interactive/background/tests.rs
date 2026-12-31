@@ -210,6 +210,16 @@ fn live_project_worker(cx: &mut gpui::TestAppContext) {
                         use super::super::super::ActionTarget;
                         let slot = UiSlot::WorkspaceTitlebarActions;
                         assert!(shell.worker_action_available(id));
+                        let diagnostics = shell.desktop_plugin_slots(Some(id)).unwrap();
+                        assert_eq!(diagnostics["workerAction"]["state"], "eligible");
+                        let action = diagnostics["contributions"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|row| row["id"] == "refresh")
+                            .unwrap();
+                        assert_eq!(action["granted"], true);
+                        assert_eq!(action["state"], "eligible");
                         assert!(!shell.worker_action_available("example.other"));
                         let node = shell.node.take();
                         assert!(!shell.worker_action_available(id));

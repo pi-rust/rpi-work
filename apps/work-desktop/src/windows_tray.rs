@@ -36,6 +36,7 @@ const TRAY_MESSAGE: u32 = WM_APP + 0x200;
 const OPEN: u32 = 1;
 const QUIT: u32 = 2;
 const BACKGROUND: u32 = 3;
+const PLUGIN_ACTIONS: u32 = 4;
 
 thread_local! {
     static TRAY: RefCell<Tray> = const { RefCell::new(Tray {
@@ -46,6 +47,7 @@ thread_local! {
         taskbar_created: 0,
         activation_message: 0,
         labels: Labels::DEFAULT,
+        plugin_label: None,
     }) };
 }
 
@@ -57,6 +59,11 @@ struct Tray {
     taskbar_created: u32,
     activation_message: u32,
     labels: Labels,
+    plugin_label: Option<&'static str>,
+}
+
+pub(crate) fn set_plugin_label(label: Option<&'static str>) {
+    TRAY.with_borrow_mut(|tray| tray.plugin_label = label);
 }
 
 pub(crate) fn initialize(activation_message: u32, cx: &App) {
@@ -300,7 +307,7 @@ pub(crate) fn restore_workbenches() {
 }
 
 fn show_menu(hwnd: HWND, coordinates: WPARAM) {
-    let labels = TRAY.with_borrow(|tray| tray.labels);
+    let (labels, plugin_label) = TRAY.with_borrow(|tray| (tray.labels, tray.plugin_label));
     let x = coordinates.0 as i16 as i32;
     let y = (coordinates.0 >> 16) as i16 as i32;
     // SAFETY: This runs on the owner window's thread. The Shell supplied menu
@@ -318,6 +325,15 @@ fn show_menu(hwnd: HWND, coordinates: WPARAM) {
                 &HSTRING::from(labels.enter),
             )
             .is_ok()
+            && plugin_label.is_none_or(|label| {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    PLUGIN_ACTIONS as usize,
+                    &HSTRING::from(label),
+                )
+                .is_ok()
+            })
             && AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()).is_ok()
             && AppendMenuW(menu, MF_STRING, QUIT as usize, &HSTRING::from(labels.quit)).is_ok()
         {
@@ -341,6 +357,11 @@ fn show_menu(hwnd: HWND, coordinates: WPARAM) {
     };
     match command {
         OPEN => restore_workbenches(),
+        PLUGIN_ACTIONS => {
+            if let Some(app) = TRAY.with_borrow(|tray| tray.app.clone()) {
+                let _ = app.update(crate::Workbench::open_tray_actions);
+            }
+        }
         BACKGROUND | QUIT => {
             let app = TRAY.with_borrow(|tray| tray.app.clone());
             if let Some(app) = app {
@@ -393,7 +414,13 @@ unsafe extern "system" fn window_proc(
             WM_SHOWWINDOW if wparam.0 != 0 => forget_hidden(hwnd),
             TRAY_MESSAGE => {
                 match lparam.0 as u16 as u32 {
-                    WM_LBUTTONUP | NIN_SELECT | NIN_KEYSELECT | NIN_BALLOONUSERCLICK => {
+                    NIN_BALLOONUSERCLICK => {
+                        restore_workbenches();
+                        if let Some(app) = TRAY.with_borrow(|tray| tray.app.clone()) {
+                            let _ = app.update(crate::Workbench::open_notification_actions);
+                        }
+                    }
+                    WM_LBUTTONUP | NIN_SELECT | NIN_KEYSELECT => {
                         restore_workbenches();
                     }
                     WM_CONTEXTMENU => show_menu(hwnd, wparam),

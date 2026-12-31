@@ -104,7 +104,7 @@ impl Shell {
                             pending.push(path);
                         }
                     }
-                    "file" if open && openable(path) => {
+                    "file" if open && openable(path) && self.tree_filter_matches(path) => {
                         let mut item = Control::file(
                             control_id("file", &project.id, path),
                             path,

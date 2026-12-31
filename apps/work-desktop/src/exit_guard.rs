@@ -29,6 +29,10 @@ struct Guard {
 }
 impl Global for Guard {}
 
+pub(super) fn pending(cx: &App) -> bool {
+    cx.try_global::<Guard>().is_some_and(|guard| guard.pending)
+}
+
 pub(crate) fn quit(cx: &mut App) {
     request(Action::Quit, cx);
 }
@@ -86,7 +90,7 @@ pub(super) fn close_with(
     hide: impl FnOnce(&Window, bool) -> bool,
     announce: impl FnOnce(Locale, &App),
 ) -> bool {
-    if cx.default_global::<Guard>().pending {
+    if pending(cx) {
         return false;
     }
     let Some(workbench) = Workbench::from_window(window, cx) else {

@@ -130,6 +130,7 @@ impl Supervisor {
             exe,
             version: version.into(),
             revision: None,
+            safe_epoch: 0,
             workers: std::collections::BTreeMap::new(),
             events: std::collections::VecDeque::new(),
             stack: Vec::new(),

@@ -9,9 +9,9 @@ use std::{
 };
 use work_plugin_api::{Contribution, UiScope, UiSlot};
 
-const MAX_ENTRIES: usize = 2048;
+pub(super) const MAX_ENTRIES: usize = 2048;
 // Reserved by the desktop catalog for whole-plugin visibility, never a UI contribution ID.
-const VISIBILITY: &str = "@ui";
+pub(super) const VISIBILITY: &str = "@ui";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "format", deny_unknown_fields)]
@@ -20,7 +20,7 @@ pub(super) enum Layout {
     Device { entries: Vec<Entry> },
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum Entry {
     Plugin {
@@ -41,7 +41,26 @@ pub(super) enum Entry {
 }
 
 impl Entry {
-    fn key(&self) -> (&str, &str) {
+    pub(super) fn target(&self) -> Option<(UiSlot, UiScope)> {
+        match self {
+            Self::Plugin { .. } => None,
+            Self::Ui { slot, scope, .. } => Some((*slot, *scope)),
+        }
+    }
+
+    pub(super) fn valid_order(&self) -> bool {
+        match self {
+            Self::Ui {
+                slot: UiSlot::NestedComponents,
+                pinned,
+                order,
+                ..
+            } => !pinned && order.is_none(),
+            _ => true,
+        }
+    }
+
+    pub(super) fn key(&self) -> (&str, &str) {
         match self {
             Self::Plugin { plugin, .. } => (plugin, VISIBILITY),
             Self::Ui { plugin, id, .. } => (plugin, id),
@@ -77,7 +96,7 @@ fn targets<'a>(store: &'a Store, host: &str) -> Targets<'a> {
 }
 
 impl Layout {
-    fn capture(prefs: &Preferences, store: &Store, host: &str) -> Self {
+    pub(super) fn capture(prefs: &Preferences, store: &Store, host: &str) -> Self {
         let entries = targets(store, host)
             .into_iter()
             .map(|((plugin, id), target)| {
@@ -131,17 +150,8 @@ impl Layout {
         let mut allowed = targets(store, host);
         for entry in &entries {
             let target = allowed.remove(&entry.key())?;
-            match entry {
-                Entry::Plugin { .. } if target.is_none() => {}
-                Entry::Ui {
-                    slot,
-                    scope,
-                    pinned,
-                    order,
-                    ..
-                } if target == Some((*slot, *scope))
-                    && (*slot != UiSlot::NestedComponents || (!pinned && order.is_none())) => {}
-                _ => return None,
+            if entry.target() != target || !entry.valid_order() {
+                return None;
             }
         }
         Some(entries)
@@ -267,6 +277,11 @@ impl Preferences {
         let Some(entries) = Layout::checked(bytes, store, host) else {
             return false;
         };
+        self.apply_entries(entries);
+        true
+    }
+
+    pub(super) fn apply_entries(&mut self, entries: Vec<Entry>) {
         for entry in entries {
             let (plugin, id) = entry.key();
             let item = self.contribution_mut(plugin, id);
@@ -284,10 +299,9 @@ impl Preferences {
                 }
             }
         }
-        true
     }
 
-    fn with_registry(
+    pub(super) fn with_registry(
         revision: u64,
         registration: u64,
         edit: impl FnOnce(&mut Self, &Store) -> bool,
@@ -300,7 +314,7 @@ impl Preferences {
         Self::edit_layout_at(&directory, revision, registration, &store, edit)
     }
 
-    fn edit_layout_at(
+    pub(super) fn edit_layout_at(
         directory: &Path,
         revision: u64,
         registration: u64,

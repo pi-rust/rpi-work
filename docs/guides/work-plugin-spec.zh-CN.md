@@ -160,6 +160,18 @@ v2 插件可以在 `plugin.json` 顶层声明 `"navigationIcons": { "project": "
 
 ## 桌面挂载点 v2
 
+[桌面挂载位置表](work-plugin-outlets.zh-CN.md)和下文表格合计覆盖 234 个一级槽位。原有 184 个，本次增加 50 个，详见挂载位置表第 82–131 项。用 `plugins.slots` 核对目标宿主并使用兼容的安装器。旧授权不会自动扩大。[移动端组件](mobile-plugins.zh-CN.md)另有清单，须逐项授权。声明桌面槽位不会生成移动入口。
+
+| 挂载位置表编号 | 允许的作用域 | 槽位数 | 支持 `component` 的数量 |
+| --- | --- | --- | --- |
+| 82–89 · 输入区 | `project` 或 `session` | 8 | 3 |
+| 90–101 · 执行与回复 | `session` | 12 | 6 |
+| 102–113 · 文件与源码 | `project` | 12 | 8 |
+| 114–121 · 节点与协作 | `device` | 8 | 5 |
+| 122–131 · 系统与工作区 | `device` | 10 | 6 |
+
+这 50 个入口中，`.menu` 和 `.actions` 必须声明动作，其余可只显示标签。全部支持授权后动态更新展示。8 个输入区入口的 `showIf` 可用 `hasDraft` 和 `hasSelection`，7 个 `editor.*` 入口可用 `fileExtension`。条件不提供正文。编辑器可提供路径和行标识，不会启动语言服务或应用编辑。托盘和通知入口打开宿主界面后还需再次点选。启动提示和退出检查不能启动进程或阻止退出。
+
 使用理解 `schemaVersion: 2` 的桌面与 CLI。v2 可混用原有 `promptTemplate`、`settingsPanel` 与新的 `ui` 贡献项，最多声明 32 项。归档、原生资源和版本约束沿用前面的规范。
 
 ```sh
@@ -274,7 +286,7 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 
 ### 实例增量、搜索引用和执行关联
 
-184 个一级位置包含下列 13 个新入口。请使用包含这些能力的宿主和安装器 `>=0.1.94, <0.2.0`。`session.row.decorations` 也支持 `device`，跨行更新仍只作用于当前本机项目中的可见会话。节点和历史会话预览使用匿名键，保持只读。桌面动作不会隐式连接节点或切换会话。
+下列 13 个入口包含项目分组、节点和预览操作。请使用包含这些能力的宿主和安装器 `>=0.1.94, <0.2.0`。`session.row.decorations` 也支持 `device`，跨行更新仍只作用于当前本机项目中的可见会话。节点和历史会话预览使用匿名键，保持只读。桌面动作不会隐式连接节点或切换会话。
 
 | 槽位 | 位置 | 作用域 |
 |---|---|---|
@@ -305,16 +317,30 @@ await work.call('remove', {expectedRevision:revision, items:[{id:'cost',instance
 
 **事件关联**。本机 `desktop.observeCorrelated` 和 `background.host.observeCorrelated` 独立授权。使用 `{subscribe:true}` 替换同一实例原有的生命周期订阅，`false` 取消。仅当宿主能确认来源时，事件携带随机 `turnId`、`toolId`、`subagentId`。本插件已授权的任务回执可产生 `job.status`、`jobId` 和 `status`。关联标识最多保留 5 分钟，不能作为资源访问凭据。旧订阅继续只返回类型和序号。项目脚本单独申请 `background.host.schedules.summary` 后调用 `ctx.call('desktop.schedules.summary',{})`，节点只返回当前项目计划总数、启用数、执行中数量、下次时间及最近结束状态。旧节点不支持时停止更新，不得推断成功。
 
+### 查询展示版本、定位结果与预览上下文
+
+在 `panels/component.json` 的 `actions` 中分别声明所需能力，调用 `work.call` 时传入已声明的动作 ID。各项均需用户授权。旧宿主缺少能力时禁用对应功能。
+
+- **展示版本**。将 `revision` 映射到 `desktop.getUiRevision`，调用 `await work.call('revision', {})`。本机项目后台另行申请 `background.host.getUiRevision` 后调用 `await ctx.call('desktop.getUiRevision', {})`。各自只返回本实例的 `{revision,count}`，计数为当前导航下有效的条目数，不含内容。整批替换或版本冲突后，先重查版本并核对拟更新内容，再传 `expectedRevision`。查询权限不含写入。
+- **搜索定位**。从 `workspace.search.result.actions` 通过 `desktop.takeUiAction` 领取点击后，在原有 30 秒有效期内对 `context.instance` 二选一。可用 `desktop.takeSearchResult` 读取类型，也可用单独授权的 `desktop.locateSearchResult` 传 `{reference:instance}` 请求宿主确认。后者返回 `{accepted:true}` 仅表示已弹出确认框，面板收不到用户选择。确认并重新核验通过后，宿主才可选中会话、打开项目欢迎页或聚焦命令和插件结果。聚焦不会执行动作。取消也用掉本次机会。过期、重新搜索、重挂载、连接变化或撤权后请求失效。
+- **上下文预览**。将 `offer` 映射到 `desktop.offerContext`。同插件须有与面板绑定一致且可见的 `composer.context.providers` 入口。当前会话须在线且有提示词权限，等输入法组词、附件加载和提交结束再调用。新列表覆盖前次候选。宿主返回 `{offered:n}`，不会把草稿交给插件。用户选中一项预览并确认后，宿主复核草稿、会话、连接、注册和授权，只追加纯文本，不自动发送。
+
+```js
+await work.call('offer', {items:[{id:'checks', title:'评审清单', text:'核对测试结果。'}]})
+```
+
+每次提供 1–16 项。唯一 `id` 含 1–64 个 ASCII 字母、数字或 `-_:.` 中的字符。单行 `title` 上限 160 个 UTF-8 字节，`text` 上限 8 KiB，均须含非空白文字。标识、标题和正文合计不超过 32 KiB，仍受桥接调用参数 16 KiB 限制。可选的 `tokens` 是 32 位无符号整数估算值。拒绝未知字段、双向控制字符和其他控制字符，正文允许制表符、回车和换行。
+
 ### 更多工作台入口、条件与实例
 
-[81 个新增槽位和试用步骤](work-plugin-outlets.zh-CN.md) · [示例插件](../../examples/work-plugin-outlets/plugin.json)
+[131 个槽位和试用步骤](work-plugin-outlets.zh-CN.md) · [示例插件](../../examples/work-plugin-outlets/plugin.json)
 
-本版共支持 184 个一级槽位和 19 类组件。31 个槽位可使用 `component`，可通过 `plugins.slots` 查看。插件使用新增字段时请声明 `engines.work` 为 `>=0.1.94, <0.2.0`，旧清单及其原有授权范围保持不变。
+本版共支持 234 个一级槽位和 19 类组件。59 个槽位可使用 `component`，可通过 `plugins.slots` 查看。插件使用新增字段时请声明 `engines.work` 为 `>=0.1.94, <0.2.0`，旧清单及其原有授权范围保持不变。
 
 - `showIf` 支持 `{"kind":"and","rules":[...]}`、`{"kind":"or","rules":[...]}` 和 `{"kind":"not","rule":...}`。每组 1 至 8 个子条件，根节点深度 0，最多深度 4、共 32 个节点。每个条件仍需适用于当前槽位。条件不授予数据权限。
 - `desktop.setUiItems` 的每项可带 `instance`，例如 `{"id":"cost","instance":"session-42","label":"120 tokens"}`。选用宿主提供的稳定标识，最长 1024 个 UTF-8 字节。按贡献 ID 和实例去重，精确匹配优先于默认值。相同优先级时面板优先。仅允许同一本机项目可见会话的跨行展示。未公开的自定义模型名不会作为标识传递。搜索候选支持 `category`（64 字节）和 `icon`，图标可用 `clock`、`workflow`、`chartColumn`。搜索词保留在宿主。
 - 新增 `metric`、`sparkline`、`chart`、`timeline`、`empty`、`alert` 允许动态更新。图表最多 96 个数值。`tabs`、`segmented`、`input`、`select`、`checkbox` 和 `form` 只能静态声明。仅确认后才会把输入字段交给同插件目标面板一次领取。不要输入密码、票据或密钥。
-- 本机项目后台分别申请 `background.host.observeLifecycle` 和 `background.host.receiveUiAction`。用户启动项目后台后，脚本可通过 `ctx.call('desktop.observeLifecycle',{subscribe:true})` 或 `ctx.call('desktop.receiveUiAction',{subscribe:true})` 订阅。`ctx.onEvent` 的字段为 `lifecycle` 或 `uiAction`。传 `false` 取消。`{"type":"runWorker"}` 仅用于新增的非浏览器 `project` 或 `session` 入口，传递 `{action,slot,instance}`，不会发送表单或正文。关闭面板不影响脚本。停止、撤权、切换项目、会话或节点后失效。每次只核验一次点击，冷却 100 毫秒。
+- 本机项目后台分别申请 `background.host.observeLifecycle` 和 `background.host.receiveUiAction`。用户启动项目后台后，脚本可通过 `ctx.call('desktop.observeLifecycle',{subscribe:true})` 或 `ctx.call('desktop.receiveUiAction',{subscribe:true})` 订阅。`ctx.onEvent` 的字段为 `lifecycle` 或 `uiAction`。传 `false` 取消。`{"type":"runWorker"}` 仅用于非浏览器 `project` 或 `session` 入口，且排除 `conversation.tool.snapshot.actions`，传递 `{action,slot,instance}`，不会发送表单或正文。关闭面板不影响脚本。停止、撤权、切换项目、会话或节点后失效。每次只核验一次点击，冷却 100 毫秒。
 - 浏览器入口使用 `openPanel` 打开右栏。若需要选区，单独声明 `desktop.browser.selection` 和 `localOnly:true`。从 `browser.selection.actions` 打开后 30 秒内，以空对象调用一次。只返回仍在当前标签同一来源页面中选中的可见文本。无选区、目标变化、权限不足或超时均拒绝。输入控件、编辑区域和隐藏内容不返回。普通网页读取授权不包含此能力。
 
 ### 工作台组件和事件
@@ -365,6 +391,16 @@ await work.call('publish', {items: [
 图片和附件内容另需 `desktop.readUiAttachment`。授权后可用返回的 `reference` 和从 0 开始的字节 `offset` 分块读取 `{base64,next,done}`，每块最多 24 KiB。图片查看器提供当前栅格的 BGRA 字节和宽高。消息附件仅提供不超过 10 MiB 的内联数据，不跟随网址或打开磁盘路径。上下文与引用最长有效 30 秒，切换绑定、撤权、关闭或替换实例后失效。不得保存或记录引用。
 
 桌面工具 `plugins.slots` 返回宿主版本、一级槽位、面板类型及宿主子槽的键类型。提供 `plugin` 查询指定插件的贡献和未生效原因，包括 `hidden`、`scopeUnavailable`、`grantRequired`、`unknownSlot`、`keyMismatch`、`replaced`。`eligible` 只表示符合登记和静态匹配条件，实际展示还取决于当前界面、键和可用数据。`plugins.panels` 的 `slot` 可区分面板位置。
+
+在「插件管理 → 插件调试」分别核对注册、动作授权和实际挂载。宿主检查已有根组件和面板文档，区分加载中、失败和已加载。非面板入口按需显示。检查子槽位时使用独立解析器，不会在当前界面创建挂载。
+
+本机项目后台需授权 `background.run` 和 `background.host.receiveUiAction`，启动后再订阅。给 `plugins.slots` 传 `plugin` 可查 `workerAction.state`，取值为 `workerStopped`、`workerInactive`、`workerNotSubscribed`、`workerBusy`、`workerQueueFull` 或 `eligible`。`workerAction.lastReceipt` 仅属于当前有效订阅，可为 `null`。点击提示只说明投递结果。`queued` 表示已入队，执行结果仍未知。`queueFull`、`busy`、`workerStopped`、`grantChanged` 和 `targetChanged` 均表示未送达。提前拒绝或订阅失效时可能没有新回执。再次点击前先核对后台和目标，禁止自动重发结果未知的写操作。
+
+### SDK 与离线开发
+
+[客户端 SDK](../../crates/foundation/work-plugin-api/sdk/CLIENT.zh-CN.md) 提供 `panel.i18n`、`panel.theme.subscribe`、`panel.metrics()` 和 `panel.exportDiagnostics()`。本地 schema 1 报告包含汇总耗时和最近最多 64 条调用结果分类，省略参数、动作名和返回正文，不读取宿主日志或上传。`migrateState` 需单独授权本机状态读取和事务写入。写后回读验证，仅在提交后的修订号仍匹配时尝试回滚。设备脚本用 `createServiceClient` 在双方互相授权连接并取得服务权限后，先核对精确版本再调用。
+
+[离线开发工具](../../crates/foundation/work-plugin-api/sdk/DEVELOPMENT.zh-CN.md) 提供 `init`、`report`、`check`、`serve`、`simulate`、`test` 和 `pack`。`--screenshots` 检查本地 PNG，不打入 TAR。浏览器预览可模拟 `desktop.notify`。模拟授权检查通过后，仍须在实际宿主上验证面板与权限。
 
 ### 左侧图标栏
 
@@ -561,7 +597,7 @@ port.postMessage({type: 'call', id: '1', action: 'update', arguments: {items: [
 
 | 能力 | `field` | 投影 |
 | --- | --- | --- |
-| `desktop.observeContext` | `context` 提供 `sessionId`、`local`、`tokens`、`window`、`percent`、`threshold`、`estimated`。未选会话时为 `null`，没有记录的数值为 `null`。 |
+| `desktop.observeContext` | `context` | 提供 `sessionId`、`local`、`tokens`、`window`、`percent`、`threshold`、`estimated`。未选会话时为 `null`，没有记录的数值为 `null`。 |
 | `desktop.observeSession` | `session` | 当前 `id`、`projectId`、标题、活动状态和归档状态。未选会话时为 `null`。 |
 | `desktop.observeWorkspace` | `workspace` | 当前窗口的连接状态、本机标记 `local`、当前节点 ID 和当前项目的 ID、名称。旧宿主可能省略 `local`。 |
 | `desktop.observeChat` | `chat` | 当前已加载会话最近最多 12 条用户或助手消息，包含 `id`、`role` 和截至 768 字节的 `text`。 |
@@ -657,3 +693,9 @@ xvfb-run -a cargo run --manifest-path "$scratch/Cargo.toml" --bin verify
 交互面板可在 `panels/component.json` 的 `actions` 中声明 `"publish":{"capability":"desktop.setUiControls"}` 并单独申请授权。`registerUiButtons` 替换当前面板的按钮列表，最多 32 个，ID 遵循插件 ID 规则，标签最长 120 个 UTF-8 字节。只有当前挂载的面板能收到用户逐次批准的 `uiControl` 事件。列表替换、面板关闭、会话切换、撤权或重新加载后，旧 ID 失效。该授权不会让插件操作宿主控件。旧版宿主不识别该权限。见 [SDK 用例](../../crates/foundation/work-plugin-api/sdk/README.md)。
 
 后台 `work.tools.register` 继续沿用 `background.tools.provide`。使用 `plugins.tools` 发现的 `action` 和 `registration`，向 `plugin/<插件 ID>/<工具名>` 传 `registration` 和 `input`。未返回 `action` 的旧宿主仍可用 `plugins.call_tool`。两种调用都核对前台会话、有效注册和单次批准。
+
+## 版本目录和迁移
+
+[版本市场与故障恢复](desktop-user-guide.zh-CN.md)保留默认稳定渠道。官方预览使用 `<id>-v<version>-preview` 标签，`plugin-index.json` 的 `releaseTag` 必须与标签一致，归档仍为 `<id>-<version>.tar`。本机目录和 HTTPS 来源可使用版本 2 索引，字段为 `schemaVersion` 和 `plugins`。每行必需 `id`、`version`、`size`（字节数）及 `sha256`，可列出 `author`、`tags`、`releaseNotes`、`permissions` 和 `dependencies`。同目录放对应 TAR。使用 SemVer 预发布版本标识预览。索引元数据不能替代归档校验或授权。旧的版本 1 目录继续可读。
+
+偏好迁移只交换非敏感信息，审核时固定设备偏好版本、注册版本和待导入的快照。切换来源或渠道会使原候选失效。批量更新跳过仅检查和固定版本的插件，回滚仅允许历史摘要一致的旧版并保留现有资源核验。

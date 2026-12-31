@@ -521,6 +521,38 @@ impl Shell {
         }
     }
 
+    // Locate commands without dispatching them or restoring the user's query.
+    fn focus_search_result(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_workbench_search(window, cx);
+        if !self.workbench_search.open {
+            return;
+        }
+        let panel = &mut self.workbench_search;
+        if let Target::Plugin(command) = &target
+            && command.is_search_provider()
+        {
+            // A frozen provider may be suspended or beyond the unfiltered limit.
+            panel
+                .plugin_results
+                .retain(|row| !row.same_search_result(command));
+            panel.plugin_results.insert(0, *command.clone());
+        }
+        let rows = self.workbench_search_results(window, cx);
+        let Some(index) = rows.iter().position(|row| match (&row.target, &target) {
+            (Target::Command(a), Target::Command(b)) => a.id == b.id,
+            (Target::Plugin(a), Target::Plugin(b)) => a.same_search_result(b),
+            _ => false,
+        }) else {
+            return;
+        };
+        let panel = &mut self.workbench_search;
+        panel
+            .result_focus
+            .resize_with(rows.len(), || cx.focus_handle());
+        panel.result_focus[index].focus(window);
+        panel.scroll.scroll_to_item(index);
+    }
+
     fn select_workbench_result(
         &mut self,
         target: Target,

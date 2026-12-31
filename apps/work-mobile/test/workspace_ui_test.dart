@@ -32,6 +32,7 @@ import 'package:work_mobile/src/work_preferences.dart';
 import 'package:work_mobile/src/workspace.dart';
 
 import 'support/empty_recent_nodes.dart';
+import 'support/mobile_components.dart';
 
 class _TabletStore extends WorkPreferenceStore {
   WorkPreferences prefs = const WorkPreferences();
@@ -45,6 +46,172 @@ class _TabletStore extends WorkPreferenceStore {
 
 void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+  Future<void> tap(WidgetTester t, Finder target) async {
+    await t.ensureVisible(target.first);
+    await t.pumpAndSettle();
+    await t.tap(target.hitTestable().first);
+    await t.pumpAndSettle();
+  }
+
+  Future<void> preview(
+    WidgetTester t,
+    MobileSlot slot, {
+    bool close = true,
+  }) async {
+    await tap(
+      t,
+      find.descendant(
+        of: find.byType(WorkPanel),
+        matching: find.text('Test ${slot.name}'),
+      ),
+    );
+    expect(find.text('Preview **${slot.name}**'), findsOneWidget);
+    if (close) await tap(t, find.byTooltip('关闭'));
+  }
+
+  testWidgets(
+    'mobile components reach all ten surfaces with one catalog read',
+    (t) async {
+      _setViewport(t, const Size(320, 680));
+      final node = _MobileNode();
+      await _show(t, node);
+      await tap(t, find.text('工作区插件'));
+      await preview(t, MobileSlot.workspaceCards);
+      await tap(t, find.byTooltip('会话标记'));
+      await preview(t, MobileSlot.sessionDecorations);
+      await _sessionAction(t, 'Alpha · Old conversation：会话操作', '会话插件');
+      await preview(t, MobileSlot.sessionActions);
+      await tap(t, find.text('设置'));
+      for (final slot in [MobileSlot.notifications, MobileSlot.settings]) {
+        await tap(t, find.text('Test ${slot.name}'));
+        await preview(t, slot);
+      }
+      await tap(t, find.byType(BackButton));
+      await tap(t, find.text('Old conversation'));
+      await tap(t, find.byTooltip('消息下方插件'));
+      await preview(t, MobileSlot.messageFooter);
+      await tap(t, find.byTooltip('消息操作'));
+      await tap(t, find.text('消息插件'));
+      await preview(t, MobileSlot.messageActions);
+      for (final slot in [
+        MobileSlot.composerActions,
+        MobileSlot.bottomSheet,
+        MobileSlot.composerContext,
+      ]) {
+        await tap(t, find.byTooltip('输入框插件'));
+        await preview(t, slot);
+      }
+      expect(node.calls, unorderedEquals(MobileSlot.values));
+      expect(node.reads, 1);
+      expect(node.prompts, isEmpty);
+    },
+  );
+  for (final mode in ['append', 'edit', 'deny', 'replace', 'revoke']) {
+    testWidgets('mobile components confirm context safely on $mode', (t) async {
+      final node = _MobileNode();
+      await _openWithAuthorization(t, node, authorizationLost: () {});
+      final editor = t
+          .widget<TextField>(find.byType(TextField).hitTestable().last)
+          .controller!;
+      editor.text = 'original';
+      await t.pumpAndSettle();
+      await tap(t, find.byTooltip('输入框插件'));
+      await preview(t, MobileSlot.composerContext, close: false);
+      expect(editor.text, 'original');
+      expect(node.calls, [MobileSlot.composerContext]);
+      if (mode == 'deny') node.deny = true;
+      if (mode == 'edit') {
+        editor.text = 'new';
+        editor.text = 'original';
+      }
+      if (mode == 'replace' || mode == 'revoke') node.pending = Completer();
+      await t.tap(find.text('追加到草稿'));
+      await t.pump();
+      if (mode == 'revoke') {
+        node.recovery.revokeAuthorization();
+        await t.pump();
+        node.pending!.complete('Preview **composerContext**');
+      }
+      if (mode == 'replace') node.pending!.complete('changed');
+      await t.pumpAndSettle();
+      expect(node.calls, [
+        MobileSlot.composerContext,
+        MobileSlot.composerContext,
+      ]);
+      expect(
+        editor.text,
+        mode == 'append' ? 'original\nPreview **composerContext**' : 'original',
+      );
+      expect(node.prompts, isEmpty);
+      expect(find.text('追加到草稿'), findsNothing);
+    });
+  }
+  for (final change in ['close', 'renew', 'dismiss']) {
+    testWidgets('mobile components discard a late confirmation on $change', (
+      t,
+    ) async {
+      final node = _MobileNode();
+      final auth = await _openWithAuthorization(t, node);
+      final conversation = t.widget<ConversationScreen>(
+        find.byType(ConversationScreen),
+      );
+      conversation.submission.changeDraft('keep');
+      await t.pumpAndSettle();
+      await tap(t, find.byTooltip('输入框插件'));
+      await preview(t, MobileSlot.composerContext, close: false);
+      node.pending = Completer();
+      await t.tap(find.text('追加到草稿'));
+      await t.pump();
+      switch (change) {
+        case 'close':
+          conversation.close();
+        case 'renew':
+          auth.value++;
+        case 'dismiss':
+          await t.tap(find.byTooltip('关闭'));
+      }
+      await t.pump();
+      node.pending!.complete('Preview **composerContext**');
+      await t.pumpAndSettle();
+      expect(conversation.submission.draft, 'keep');
+      expect(node.prompts, isEmpty);
+      expect(find.text('追加到草稿'), findsNothing);
+    });
+  }
+  testWidgets(
+    'mobile components keep readable items but exclude context in a read-only conversation',
+    (t) async {
+      final node = _MobileNode()..commands = {};
+      await _openWithAuthorization(t, node);
+      await tap(t, find.byTooltip('输入框插件'));
+      expect(find.text('Test composerContext'), findsNothing);
+      await preview(t, MobileSlot.composerActions);
+      expect(node.calls, [MobileSlot.composerActions]);
+    },
+  );
+  testWidgets('mobile components ignore stale lists after grant renewal', (
+    t,
+  ) async {
+    final node = _MobileNode()..listing = Completer();
+    final auth = await _openWithAuthorization(t, node);
+    final old = node.listing!;
+    node
+      ..generation = Object()
+      ..listing = Completer();
+    auth.value++;
+    await t.pumpAndSettle();
+    old.complete(MobileComponent.decodeList(componentList()));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('输入框插件'), findsNothing);
+    node.listing!.complete(MobileComponent.decodeList(componentList()));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('输入框插件'), findsOneWidget);
+    expect(node.reads, 2);
+    node.recovery.networkChanged('offline');
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.byTooltip('输入框插件'), findsNothing);
+  });
   testWidgets(
     'server rejection clears the mounted preview even after local expiry',
     (tester) async {
@@ -4541,6 +4708,9 @@ class _RecentTestNodes extends Fake implements RecentNodes {
 
 class _Node extends Fake implements WorkNode {
   @override
+  Object? get mobileComponentGeneration => null;
+
+  @override
   Future<List<AgentBackend>> agentBackends() async => const [
     AgentBackend.rpi,
     AgentBackend('pi', 'Pi', true),
@@ -4795,6 +4965,48 @@ class _Node extends Fake implements WorkNode {
   }) {
     if (onSubscribed != null) scheduleMicrotask(onSubscribed);
     return _stream.stream;
+  }
+}
+
+class _MobileNode extends _Node {
+  _MobileNode()
+    : super(
+        _catalog(
+          sessions: [
+            _session('a', 'Old conversation'),
+            _session('b', 'Second'),
+          ],
+        ),
+      ) {
+    commands = {'prompt'};
+    messages = [
+      {'role': 'user', 'content': 'Original question'},
+      {'role': 'assistant', 'content': 'Example reply'},
+    ];
+  }
+  final calls = <MobileSlot>[];
+  int reads = 0;
+  Object? generation = Object();
+  Completer<String>? pending;
+  Completer<List<MobileComponent>>? listing;
+  bool deny = false;
+  @override
+  Object? get mobileComponentGeneration => generation;
+  @override
+  Future<List<MobileComponent>> mobileComponents(Object generation) async {
+    reads++;
+    return listing?.future ?? MobileComponent.decodeList(componentList());
+  }
+
+  @override
+  Future<String> invokeMobileComponent(
+    Object generation,
+    MobileComponent item,
+  ) async {
+    expect(generation, same(this.generation));
+    calls.add(item.slot);
+    if (deny) throw const NodeException('Denied', status: 403);
+    return pending?.future ?? 'Preview **${item.id}**';
   }
 }
 

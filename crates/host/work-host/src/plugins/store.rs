@@ -59,6 +59,27 @@ pub struct Record {
 }
 
 impl Record {
+    /// Only exact, previously registered bytes of the same plugin may be restored.
+    /// The caller must still obtain a fresh user decision for the requested grants.
+    #[must_use]
+    pub fn permits_rollback(&self, archive: &Archive) -> bool {
+        self.matches_predecessor(archive.manifest(), archive.sha256())
+    }
+
+    fn matches_predecessor(&self, manifest: &Manifest, digest: &str) -> bool {
+        !self.development
+            && self.manifest.id == manifest.id
+            && self.sha256 != digest
+            && self
+                .data_predecessors
+                .iter()
+                .any(|(version, hash)| version == &manifest.version && hash == digest)
+            && semver::Version::parse(&manifest.version)
+                .ok()
+                .zip(semver::Version::parse(&self.manifest.version).ok())
+                .is_some_and(|(target, installed)| target.cmp_precedence(&installed).is_lt())
+    }
+
     fn inherit_history(&mut self, previous: &Self, changed: bool) {
         if self.development
             || self.manifest.id != previous.manifest.id
@@ -69,6 +90,8 @@ impl Record {
         self.data_predecessors
             .clone_from(&previous.data_predecessors);
         if changed {
+            self.data_predecessors
+                .retain(|(_, hash)| hash != &self.sha256 && hash != &previous.sha256);
             self.data_predecessors.insert(
                 0,
                 (previous.manifest.version.clone(), previous.sha256.clone()),
@@ -232,6 +255,39 @@ enum InstallMode {
     Standard,
     Development,
     LocalReinstall,
+    Rollback(u64),
+}
+
+impl InstallMode {
+    fn check_target(
+        self,
+        revision_now: u64,
+        installed: Option<&Record>,
+        previous: Option<&Record>,
+        incoming: &Record,
+    ) -> Result<(), String> {
+        check_previous(installed, previous)?;
+        if let InstallMode::Rollback(revision) = self
+            && (revision_now != revision
+                || previous.is_none()
+                || installed.is_none_or(|r| {
+                    r.source != incoming.source
+                        || !r.matches_predecessor(&incoming.manifest, &incoming.sha256)
+                }))
+        {
+            return Err("rollback_target_changed".into());
+        }
+        if self == InstallMode::LocalReinstall
+            && (installed.is_some() != previous.is_some()
+                || installed
+                    .as_ref()
+                    .is_some_and(|record| record.source.is_some())
+                || incoming.source.is_some())
+        {
+            return Err("Reinstall requires the reviewed local TAR registration".into());
+        }
+        Ok(())
+    }
 }
 
 impl Store {
@@ -345,6 +401,9 @@ impl Store {
         let file = open_lock(&directory.join("gpui-plugin-archives.lock"))?;
         FileExt::try_lock_shared(&file)
             .map_err(|error| format!("Plugin registry is busy or unavailable: {error}"))?;
+        if super::Preferences::load_at(directory)?.safe_mode() {
+            return Err("plugin_safe_mode".into());
+        }
         let store = Self::load_at(directory)?;
         if !store.records.iter().any(|record| {
             record.enabled
@@ -406,6 +465,25 @@ impl Store {
         grants: BTreeSet<String>,
     ) -> Result<Pending, String> {
         Self::install_archive_at(&settings_directory()?, current, source, previous, grants)
+    }
+
+    /// Prepare a confirmed rollback to a historical digest, preserving the registration source.
+    /// Revision, identity and history are checked again under the same lock as the write.
+    /// No new authority to replace shared or native resources is implied.
+    pub fn rollback_archive(
+        current: &Archive,
+        previous: &Record,
+        revision: u64,
+        grants: BTreeSet<String>,
+    ) -> Result<Pending, String> {
+        Self::install_archive_with_mode(
+            &settings_directory()?,
+            current,
+            previous.source.clone(),
+            Some(previous),
+            grants,
+            InstallMode::Rollback(revision),
+        )
     }
 
     /// Only for an explicitly confirmed local TAR. Published releases stay immutable.
@@ -639,16 +717,7 @@ impl Store {
             .records
             .iter_mut()
             .find(|record| canonical_plugin_id(&record.manifest.id) == id);
-        check_previous(installed.as_deref(), previous)?;
-        if mode == InstallMode::LocalReinstall
-            && (installed.is_some() != previous.is_some()
-                || installed
-                    .as_ref()
-                    .is_some_and(|record| record.source.is_some())
-                || incoming.source.is_some())
-        {
-            return Err("Reinstall requires the reviewed local TAR registration".into());
-        }
+        mode.check_target(store.revision, installed.as_deref(), previous, &incoming)?;
         let prior = installed.as_deref().cloned();
         if let Some(record) = installed.as_ref() {
             if incoming.development != record.development
@@ -676,7 +745,7 @@ impl Store {
             let installed_version = semver::Version::parse(&record.manifest.version)
                 .map_err(|error| error.to_string())?;
             match incoming_version.cmp_precedence(&installed_version) {
-                std::cmp::Ordering::Less => {
+                std::cmp::Ordering::Less if !matches!(mode, InstallMode::Rollback(_)) => {
                     return Err("Cannot downgrade the installed plugin".into());
                 }
                 std::cmp::Ordering::Equal if cleanup_new && mode == InstallMode::Standard => {
@@ -920,7 +989,7 @@ fn check_previous(installed: Option<&Record>, previous: Option<&Record>) -> Resu
     Ok(())
 }
 
-fn lock(directory: &Path) -> Result<File, String> {
+pub(super) fn lock(directory: &Path) -> Result<File, String> {
     let file = open_lock(&directory.join("gpui-plugin-archives.lock"))?;
     FileExt::try_lock_exclusive(&file)
         .map_err(|error| format!("Plugin registry is busy or unavailable: {error}"))?;

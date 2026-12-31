@@ -14,6 +14,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart'
     show MarkdownBody;
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
+import '../mobile_components.dart';
 import '../node/work_node.dart';
 import '../runtime_defaults.dart';
 import '../session_status.dart';
@@ -5455,8 +5456,14 @@ class _ConversationScreenState extends State<ConversationScreen>
       }
       final streaming = identical(message, streamingReply);
       Widget buildTile(BuildContext context, ChatMessage message) {
+        final generation = _generation;
         final tile = ChatMessageTile(
           message: message,
+          mobileCurrent: () =>
+              _current(generation) &&
+              _caughtUp &&
+              _canReadState &&
+              identical(transcript, _transcript),
           compact: tight,
           hideThinking: minimal && !processOpen,
           replyFooter: replyFooter?.call(context),
@@ -6129,6 +6136,61 @@ class _ConversationScreenState extends State<ConversationScreen>
     );
   }
 
+  _StatusAction? _pluginAction() {
+    final mobile = MobileScope.of(context);
+    if (mobile == null || !_caughtUp || !_canReadState) return null;
+    final generation = _generation;
+    final submission = _submission;
+    bool current() =>
+        _current(generation) &&
+        identical(submission, _submission) &&
+        _caughtUp &&
+        _canReadState;
+    bool editable() =>
+        current() &&
+        _canSend &&
+        !_composing &&
+        !submission._readingAttachments &&
+        !submission._draftInTimeline &&
+        _waitingFirstPrompt == null &&
+        _firstPromptRevision == null &&
+        _draft.text == submission.draft;
+    final entries = [
+      ...mobile.items(MobileSlot.composerActions),
+      for (final item in mobile.items(MobileSlot.composerContext))
+        if (item.operation != MobileOperation.context || editable()) item,
+      ...mobile.items(MobileSlot.bottomSheet),
+    ];
+    if (entries.isEmpty) return null;
+    return (
+      label: context.tr('输入框插件', 'Composer plugins'),
+      icon: LucideIcons300.layers,
+      run: () {
+        if (!current()) return;
+        final revision = submission.draftRevision;
+        final original = _draft.text;
+        mobile.action(
+          context,
+          entries,
+          current: current,
+          append: (text) {
+            if (!editable() ||
+                submission.draftRevision != revision ||
+                _draft.text != original) {
+              return false;
+            }
+            final next = original.isEmpty ? text : '$original\n$text';
+            _draft.value = TextEditingValue(
+              text: next,
+              selection: TextSelection.collapsed(offset: next.length),
+            );
+            return true;
+          },
+        )();
+      },
+    );
+  }
+
   Widget _composer(
     bool running,
     double availableHeight, {
@@ -6198,8 +6260,10 @@ class _ConversationScreenState extends State<ConversationScreen>
         hasRuntimeControls &&
         statusActions.isNotEmpty &&
         MediaQuery.sizeOf(context).width < 380;
+    final pluginAction = _pluginAction();
     final menuActions = [
       ...statusActions,
+      ?pluginAction,
       if (combineRuntime)
         (
           label: RuntimePicker.model.titleFor(context),
@@ -6312,7 +6376,10 @@ class _ConversationScreenState extends State<ConversationScreen>
               for (final action in menuActions)
                 PopupMenuItem(
                   value: action.run,
-                  enabled: statusActions.contains(action) || _canChooseRuntime,
+                  enabled:
+                      action == pluginAction ||
+                      statusActions.contains(action) ||
+                      _canChooseRuntime,
                   child: Text(action.label),
                 ),
             ],

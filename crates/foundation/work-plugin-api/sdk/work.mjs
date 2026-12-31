@@ -13,6 +13,70 @@ export function newRequestId() {
   return Array.from(bytes,(byte,i) => ([4,6,8,10].includes(i) ? '-' : '') + byte.toString(16).padStart(2,'0')).join('');
 }
 
+// Only desktop palette tokens may be applied to styles, including on older hosts.
+const THEME_COLORS = ['--bg','--card','--fg','--muted','--line','--accent','--red','--green','--gold'];
+function themeSnapshot(message) {
+  const values = {};
+  for (const token of THEME_COLORS) {
+    const color = message.values?.[token];
+    if (typeof color === 'string' && /^#(?:[\da-f]{6}|[\da-f]{8})$/i.test(color)) values[token] = color;
+  }
+  return Object.freeze({
+    id:typeof message.id === 'string' ? message.id : null,
+    mode:['dark','light'].includes(message.mode) ? message.mode : null,
+    locale:['en','zh-CN'].includes(message.locale) ? message.locale : null,
+    values:Object.freeze(values)
+  });
+}
+
+function translations(theme, catalog, fallback = 'en') {
+  if (!['en','zh-CN'].includes(fallback)) throw new TypeError('invalidLocale');
+  function lookup(locale,key) {
+    const table = catalog[locale];
+    if (table && Object.hasOwn(table,key) && typeof table[key] === 'string') return table[key];
+  }
+  const locale = () => theme.getSnapshot().locale ?? fallback;
+  return Object.freeze({
+    get locale() { return locale(); },
+    tr(key, args = {}) {
+      const text = lookup(locale(),key) ?? lookup(fallback,key) ?? key;
+      return text.replace(/\{(\w+)\}/g, (placeholder,name) =>
+        Object.hasOwn(args,name) ? String(args[name]) : placeholder);
+    }
+  });
+}
+
+// Only fixed outcomes and numeric timings cross the diagnostics boundary.
+const RECENT_CALLS = 64;
+function clientTimings(check) {
+  const now = () => globalThis.performance?.now() ?? Date.now();
+  const recent = [];
+  let calls = 0, errors = 0, totalMs = 0, peakMs = 0;
+  function start() {
+    const began = now();
+    let finished = false;
+    return outcome => {
+      if (finished) return;
+      finished = true;
+      const elapsedMs = Math.max(0, Math.round(now() - began));
+      calls++;
+      if (outcome !== 'success') errors++;
+      totalMs += elapsedMs;
+      peakMs = Math.max(peakMs,elapsedMs);
+      recent.push({sequence:calls,outcome,elapsedMs});
+      if (recent.length > RECENT_CALLS) recent.shift();
+    };
+  }
+  function metrics() {
+    check();
+    return {calls,errors,totalMs,peakMs};
+  }
+  function clear() {
+    recent.length = calls = errors = totalMs = peakMs = 0;
+  }
+  return {start,clear,metrics,exportDiagnostics:() => JSON.stringify({schema:1,...metrics(),recent})};
+}
+
 export function createClient(port) {
   const pending = new Map();
   const releases = [];
@@ -20,6 +84,21 @@ export function createClient(port) {
   const scopes = new Set();
   let sequence = 0;
   let closed = false;
+  function checkOpen() {
+    if (closed) throw new Error('Panel closed');
+  }
+  const timings = clientTimings(checkOpen);
+  let snapshot = themeSnapshot({});
+  const theme = Object.freeze({
+    getSnapshot() { checkOpen(); return snapshot; },
+    subscribe(listener) {
+      const stop = client.onEvent(event => {
+        if (event.type === 'theme') listener(snapshot);
+      });
+      try { listener(snapshot); } catch (error) { stop(); throw error; }
+      return stop;
+    }
+  });
   // Only cleanup for already granted subscriptions may wait for a free slot.
   // Ordinary calls still fail immediately at capacity.
   function flushReleases() {
@@ -34,12 +113,14 @@ export function createClient(port) {
     flushReleases();
   }
   port.onmessage = ({data}) => {
+    if (closed) return;
+    if (data?.type === 'theme') snapshot = themeSnapshot(data);
     if (data?.type === 'hostState' || data?.type === 'theme') {
       // A listener can replace its module while handling this very event.
       for (const entry of [...listeners]) {
         if (!listeners.has(entry)) continue;
         const {listener} = entry;
-        try { listener(data); } catch (error) { console.error(error); }
+        try { listener(data); } catch { console.error('panelEventFailed'); }
       }
       return;
     }
@@ -48,13 +129,19 @@ export function createClient(port) {
     if (!call) return;
     pending.delete(data.id);
     clearTimeout(call.timer);
+    call.finish(typeof data.error === 'string' ? 'rejected' : 'success');
     if (typeof data.error === 'string') call.reject(new Error(data.error));
     else call.resolve(data.value);
     flushReleases();
   };
   const client = Object.freeze({
+    theme,
+    i18n(catalog,fallback) { checkOpen(); return translations(theme,catalog,fallback); },
+    metrics:timings.metrics,
+    exportDiagnostics:timings.exportDiagnostics,
+    clearDiagnostics() { checkOpen(); timings.clear(); },
     scope() {
-      if (closed) throw new Error('Panel closed');
+      checkOpen();
       return panelScope(client, release, dispose => {
         scopes.add(dispose);
         return () => scopes.delete(dispose);
@@ -62,21 +149,26 @@ export function createClient(port) {
     },
     call(action, args = {}, timeout = REQUEST_TIMEOUT_MS) {
       return new Promise((resolve, reject) => {
-        if (closed) throw new Error('Panel closed');
-        if (pending.size >= MAX_PENDING_REQUESTS) throw new Error('Too many pending requests');
+        checkOpen();
+        const finish = timings.start();
+        if (pending.size >= MAX_PENDING_REQUESTS) {
+          finish('busy');
+          throw new Error('Too many pending requests');
+        }
         const id = String(++sequence);
         const timer = setTimeout(() => {
           pending.delete(id);
+          finish('timeout');
           reject(new Error('Request timed out. Check the result before retrying.'));
           flushReleases();
         }, timeout);
-        pending.set(id, {resolve, reject, timer});
+        pending.set(id, {resolve, reject, timer, finish});
         try { port.postMessage({type:'call', id, action, arguments:args}); }
-        catch (error) { clearTimeout(timer); pending.delete(id); reject(error); }
+        catch (error) { clearTimeout(timer); pending.delete(id); finish('transport'); reject(error); }
       });
     },
     onEvent(listener) {
-      if (closed) throw new Error('Panel closed');
+      checkOpen();
       const entry = {listener};
       listeners.add(entry);
       return () => listeners.delete(entry);
@@ -85,7 +177,7 @@ export function createClient(port) {
       if (closed) return;
       closed = true;
       for (const dispose of [...scopes]) {
-        try { dispose(); } catch (error) { console.error(error); }
+        try { dispose(); } catch { console.error('panelCleanupFailed'); }
       }
       for (const item of pending.values()) {
         clearTimeout(item.timer);
@@ -94,6 +186,8 @@ export function createClient(port) {
       pending.clear();
       releases.length = 0;
       listeners.clear();
+      timings.clear();
+      snapshot = null;
       port.close();
     }
   });
@@ -520,7 +614,7 @@ function resourceRegistry() {
     for (const notify of [...row.holds]) {
       if (row.snapshot !== snapshot) break;
       if (!row.holds.has(notify)) continue;
-      try { notify(snapshot); } catch (error) { console.error(error); }
+      try { notify(snapshot); } catch { console.error('resourceListenerFailed'); }
     }
   }
   async function read(row, provider, signal) {
@@ -701,4 +795,144 @@ export async function registerUiButtons(client, action, buttons) {
     await pending;
     if (uiSets.get(client) === entry) uiSets.delete(client);
   };
+}
+
+// Reject lossy JSON conversions before either a write or a service dispatch.
+// Sort object keys so host map ordering does not affect migration readback.
+const CLIENT_JSON_DEPTH = 64;
+function copyJson(value, depth = 0) {
+  if (Number.isInteger(value) && !Number.isSafeInteger(value)) throw new TypeError('invalidJson');
+  if (value === null || typeof value === 'boolean' || typeof value === 'string' || Number.isFinite(value)) return value;
+  if (typeof value !== 'object' || depth >= CLIENT_JSON_DEPTH) throw new TypeError('invalidJson');
+  if (Array.isArray(value)) {
+    if (Object.keys(value).length !== value.length) throw new TypeError('invalidJson');
+    return Array.from(value,item => copyJson(item,depth+1));
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto && Object.getPrototypeOf(proto)) throw new TypeError('invalidJson');
+  return Object.fromEntries(Object.keys(value).sort().map(key => [key,copyJson(value[key],depth+1)]));
+}
+
+// Limits shared with desktop.state.transaction. Reserve one item for the schema.
+const STATE_ITEMS = 32, STATE_BYTES = 16 * 1024, STATE_KEY_BYTES = 96;
+function utf8Length(value) { return encodeURIComponent(value).replace(/%../g,'x').length; }
+function migrationFailure(code) { return Object.assign(new Error(code),{code}); }
+
+// Work exclusively in the current grant's state namespace. An explicit import
+// by the host must precede migration when upgrading to a different archive.
+export async function migrateState(panel, {get,transaction}, {keys,versionKey,steps,verify}) {
+  if (!Array.isArray(keys)) throw migrationFailure('invalidPlan');
+  const names = [versionKey,...keys];
+  if (typeof get !== 'string' || typeof transaction !== 'string' || !get || !transaction || get === transaction ||
+      !keys.length || names.length > STATE_ITEMS ||
+      names.some(k => typeof k !== 'string' || !k || /[\u0000-\u001f\u007f-\u009f]/.test(k) || utf8Length(k)>STATE_KEY_BYTES) ||
+      new Set(names).size !== names.length || !Array.isArray(steps) || steps.some(fn=>typeof fn !== 'function') ||
+      (verify !== undefined && typeof verify !== 'function')) throw migrationFailure('invalidPlan');
+  const plan = [...steps];
+  async function read(revision) {
+    const values = Object.create(null);
+    for (const key of names) {
+      let row;
+      try { row = await panel.call(get,{key}); } catch { throw migrationFailure('readFailed'); }
+      if (!Number.isSafeInteger(row?.revision) || row.revision < 0 || typeof row.found !== 'boolean' ||
+          (!row.found && row.value !== null)) throw migrationFailure('invalidState');
+      revision ??= row.revision;
+      if (revision !== row.revision) throw migrationFailure('conflict');
+      if (row.found) values[key] = row.value;
+    }
+    try { return {revision,values:copyJson(values)}; } catch { throw migrationFailure('invalidState'); }
+  }
+  function request(revision,values) {
+    const remove = names.filter(key => !Object.hasOwn(values,key));
+    const args = {revision,values,remove};
+    if (!Number.isSafeInteger(revision+1) || utf8Length(JSON.stringify(args)) > STATE_BYTES) {
+      throw migrationFailure('transactionLimit');
+    }
+    return args;
+  }
+  async function commit(args, failure) {
+    // Never infer the outcome of a write from free-form host errors or retry it.
+    try {
+      const reply = await panel.call(transaction,args);
+      if (reply?.revision !== args.revision+1) throw migrationFailure(failure);
+      const current = await read(reply.revision);
+      if (JSON.stringify(current.values) !== JSON.stringify(args.values)) throw migrationFailure(failure);
+      return current;
+    } catch { throw migrationFailure(failure); }
+  }
+  const before = await read();
+  const draft = copyJson(before.values);
+  const from = Object.hasOwn(draft,versionKey) ? draft[versionKey] : 0;
+  delete draft[versionKey];
+  if (!Number.isSafeInteger(from) || from < 0) throw migrationFailure('invalidState');
+  if (!Object.keys(draft).length) throw migrationFailure('missingState');
+  if (from > plan.length) throw migrationFailure('downgrade');
+  if (from === plan.length) return {changed:false,version:from,revision:before.revision};
+  try {
+    for (const step of plan.slice(from)) {
+      if (await step(draft) !== undefined) throw migrationFailure('stepFailed');
+    }
+    if (!Object.keys(draft).length || Object.keys(draft).some(k => k === versionKey || !names.includes(k))) {
+      throw migrationFailure('stepFailed');
+    }
+  } catch { throw migrationFailure('stepFailed'); }
+  let next;
+  try { next = copyJson({...draft,[versionKey]:plan.length}); } catch { throw migrationFailure('stepFailed'); }
+  const rollback = request(before.revision+1,before.values);
+  const saved = await commit(request(before.revision,next),'commitUnconfirmed');
+  if (verify) {
+    delete saved.values[versionKey];
+    let accepted = false;
+    try { accepted = await verify(saved.values) === true; } catch { /* Explicit verification failed. */ }
+    if (!accepted) {
+      await commit(rollback,'rollbackUnconfirmed');
+      throw migrationFailure('rolledBack');
+    }
+  }
+  return {changed:true,version:plan.length,revision:saved.revision};
+}
+
+// Device worker only. The host rechecks both peer grants on each operation.
+const SERVICE_LIMIT = 32;
+function serviceId(value) {
+  return typeof value === 'string' && value.length <= 64 &&
+    value.split('.').every(part => /^[a-z][a-z0-9-]*$/.test(part) && !part.endsWith('-'));
+}
+function serviceVersion(value) {
+  if (typeof value !== 'string' || value.length > 64) return false;
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\w.-]+))?(?:\+([\w.-]+))?$/.exec(value);
+  if (!match) return false;
+  const valid = id => /^[a-zA-Z0-9-]+$/.test(id);
+  return (!match[4] || match[4].split('.').every(id=>valid(id) && !/^0\d+$/.test(id))) &&
+    (!match[5] || match[5].split('.').every(valid));
+}
+export function createServiceClient(worker) {
+  const failure = code => ({ok:false,code});
+  function discover(provider) {
+    if (!serviceId(provider)) return failure('invalidRequest');
+    if (typeof worker?.services?.discover !== 'function') return failure('unsupported');
+    let catalog;
+    try { catalog = worker.services.discover(provider); } catch { return failure('discoveryFailed'); }
+    if (!catalog || typeof catalog !== 'object' || Array.isArray(catalog)) return failure('invalidCatalog');
+    let entries;
+    try { entries = Object.entries(copyJson(catalog)); } catch { return failure('invalidCatalog'); }
+    if (entries.length > SERVICE_LIMIT || entries.some(([name,v])=>!serviceId(name) || !serviceVersion(v))) {
+      return failure('invalidCatalog');
+    }
+    return {ok:true,services:Object.freeze(Object.fromEntries(entries))};
+  }
+  function call(provider,name,version,input) {
+    if (!serviceId(name) || !serviceVersion(version)) return failure('invalidRequest');
+    if (typeof worker?.services?.call !== 'function') return failure('unsupported');
+    let args;
+    try { args = copyJson(input); } catch { return failure('invalidRequest'); }
+    const result = discover(provider);
+    if (!result.ok) return result;
+    if (!Object.hasOwn(result.services,name)) return failure('missingService');
+    const available = result.services[name];
+    if (available !== version) return {ok:false,code:'versionMismatch',available};
+    try { return {ok:true,value:copyJson(worker.services.call(provider,name,version,args))}; }
+    catch { return failure('callFailed'); }
+  }
+  return Object.freeze({discover,call});
 }

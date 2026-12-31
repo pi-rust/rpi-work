@@ -31,6 +31,8 @@ impl WebPermission {
     }
 }
 
+#[path = "node_connection/outlets.rs"]
+mod outlets;
 #[path = "collaboration_pages.rs"]
 mod pages;
 pub(super) use pages::Page;
@@ -44,6 +46,7 @@ pub(super) struct Panel {
     password_confirmation: Option<Entity<InputState>>,
     connections: Option<ConnectionList>,
     remote_health: RemoteHealth,
+    outlet_keys: std::hash::RandomState,
     health_requested: Arc<tokio::sync::Notify>,
     health_poll: Option<Task<()>>,
     discovery: Option<Task<()>>,
@@ -271,6 +274,7 @@ impl Shell {
         if self.node.as_ref().is_none_or(Node::is_local) {
             return;
         }
+        self.collaboration.outlet_keys = Default::default();
         self.collaboration.remote_health.probe = None;
         self.collaboration.remote_health.verify_recovery = false;
         self.collaboration.health_requested = Arc::default();
@@ -368,6 +372,7 @@ impl Shell {
             && self.collaboration.remote_health.observe(online, revision)
         {
             if !online {
+                self.collaboration.outlet_keys = Default::default();
                 // Pull a probe forward if the watcher was sleeping at its online interval.
                 self.request_remote_health();
             }
@@ -895,6 +900,7 @@ impl Shell {
                     body.child(self.copyable_node_address("copy-node", &url, cx))
                 })
             })
+            .children(self.node_detail_outlets(cx))
     }
 
     pub(super) fn refresh_relay_devices(&mut self, cx: &mut Context<Self>) {
@@ -2816,6 +2822,7 @@ impl Shell {
                     body.child(self.copyable_node_address("copy-current", &address, cx))
                 })
             })
+            .when(!local, |body| body.children(self.node_detail_outlets(cx)))
             .when(!nodes.is_empty() || !saved.is_empty(), |body| {
                 body.child(
                     div()

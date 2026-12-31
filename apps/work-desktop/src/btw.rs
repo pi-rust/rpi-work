@@ -361,6 +361,12 @@ impl Shell {
                             ),
                         ),
                 )
+                // One side conversation per session, including while a poll is pending.
+                .children(self.conversation_outlet(
+                    work_plugin_api::UiSlot::ConversationBtwActions,
+                    Some("btw"),
+                    cx,
+                ))
                 .when(panel.command.is_some(), |body| {
                     body.child(self.text(
                         self.tr("正在提交旁问命令…", "Submitting side question command…"),

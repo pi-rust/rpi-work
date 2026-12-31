@@ -22,6 +22,67 @@ use work_plugin_api::{
 const LIFECYCLE_INTERVAL: Duration = Duration::from_millis(250);
 const ACTION_INTERVAL: Duration = Duration::from_millis(100);
 const RECEIVE_UI_ACTION: &str = Background::RECEIVE_UI_ACTION;
+const ACTION_NOTICE: Duration = Duration::from_secs(4);
+/// Admission into the bounded IPC queue, never a claim about task completion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Receipt {
+    Queued,
+    Full,
+    Closed,
+    Revoked,
+    TargetChanged,
+    Busy,
+}
+impl Receipt {
+    fn enqueue(events: &mpsc::Sender<Value>, value: Value) -> Self {
+        use mpsc::error::TrySendError;
+        match events.try_send(json!({"type":"hostState","field":"uiAction","value":value})) {
+            Ok(()) => Self::Queued,
+            Err(TrySendError::Full(_)) => Self::Full,
+            Err(TrySendError::Closed(_)) => Self::Closed,
+        }
+    }
+    fn code(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Full => "queueFull",
+            Self::Closed => "workerStopped",
+            Self::Revoked => "grantChanged",
+            Self::TargetChanged => "targetChanged",
+            Self::Busy => "busy",
+        }
+    }
+    fn notify(self, plugin: &str, shell: &mut Shell, cx: &mut Context<Shell>) {
+        let (zh, en) = match self {
+            Self::Queued => ("操作已进入后台队列", "Action queued for the project worker"),
+            Self::Full => (
+                "后台队列已满，操作未送达，请稍后重试",
+                "Worker queue full. Action not delivered. Try again later.",
+            ),
+            Self::Closed => (
+                "项目后台未就绪，请检查启动和订阅状态",
+                "Project worker unavailable. Check startup and subscriptions.",
+            ),
+            Self::Revoked => (
+                "授权已变化，操作未送达",
+                "Permission changed. Action not delivered.",
+            ),
+            Self::TargetChanged => (
+                "操作目标已改变，请重新选择",
+                "Target changed. Select it again.",
+            ),
+            Self::Busy => (
+                "上一次点击仍在处理中，本次操作未送达",
+                "Previous click pending. This action was not delivered.",
+            ),
+        };
+        shell.show_workbench_notice(
+            format!("{plugin} · {}", shell.tr(zh, en)),
+            ACTION_NOTICE,
+            cx,
+        );
+    }
+}
 const STALE: &str = "项目后台任务的授权或工作区已变化。";
 #[derive(Clone)]
 pub(super) struct Binding {
@@ -39,6 +100,7 @@ pub(super) struct Binding {
 struct Actions {
     generation: Arc<()>,
     busy: bool,
+    last: Option<Receipt>,
 }
 pub(in crate::shell) struct Active {
     activity: Option<Task<()>>,
@@ -200,6 +262,17 @@ impl Binding {
                 })
                 .map_err(|_| STALE)?;
         }
+        if capability == work_plugin_api::GET_UI_REVISION {
+            if args != json!({}) {
+                return Err("Expected no arguments".into());
+            }
+            return shell
+                .update(cx, |shell, _| {
+                    check(shell)?;
+                    shell.worker_ui_revision(&self.owner.plugin)
+                })
+                .map_err(|_| STALE)?;
+        }
         if capability == work_plugin_api::SET_UI_ITEMS {
             return shell
                 .update(cx, |shell, cx| {
@@ -292,7 +365,8 @@ impl Binding {
 }
 
 fn current(shell: &Shell, owner: &ProjectPanel, node: &Node, navigation: u64) -> bool {
-    shell.navigation_revision == navigation
+    !shell.desktop_plugins.preferences.safe_mode()
+        && shell.navigation_revision == navigation
         && shell
             .node
             .as_ref()
@@ -458,12 +532,11 @@ async fn start(
                     result=run(worker,&shell,cx,&target,context,output)=>result,
                 };
                 let _ = shell.update(cx, |shell, cx| {
-                    shell
-                        .plugin_ui
-                        .workers
-                        .retain(|_, run| !Arc::ptr_eq(&run.token, &target));
-                    if let Err(error) = result {
-                        shell.show_workbench_notice(error, std::time::Duration::from_secs(5), cx);
+                    let Some(id)=shell.plugin_ui.workers.iter().find_map(|(id,run)|Arc::ptr_eq(&run.token,&target).then(||id.clone())) else {return;};
+                    let run=shell.plugin_ui.workers.remove(&id).expect("matched worker");
+                    if result.is_err() && current(shell,&run.binding.owner,&run.binding.node,run.binding.navigation) && shell.desktop_plugins.archives.records().iter().any(|record| record.manifest.id==id && run.authorized(record)) {
+                        let message=shell.tr("项目后台已退出。请在已安装插件中重新启动，未完成的点击不会重发。","Project worker exited. Restart it in Installed plugins. Pending clicks will not be replayed.");
+                        shell.show_workbench_notice(format!("{id} · {message}"),ACTION_NOTICE,cx);
                     }
                     cx.notify();
                 });
@@ -604,11 +677,43 @@ impl Shell {
         }
     }
 
+    pub(in crate::shell::desktop_plugins::ui) fn worker_action_state(
+        &self,
+        plugin: &str,
+    ) -> &'static str {
+        let Some(run) = self.plugin_ui.workers.get(plugin) else {
+            return "workerStopped";
+        };
+        if !run.binding.live(self, &run.token) {
+            return "workerInactive";
+        }
+        let Some(actions) = run.actions.as_ref() else {
+            return "workerNotSubscribed";
+        };
+        if actions.busy {
+            "workerBusy"
+        } else if run.binding.events.capacity() == 0 {
+            "workerQueueFull"
+        } else {
+            "eligible"
+        }
+    }
+    pub(in crate::shell::desktop_plugins::ui) fn worker_action_receipt(
+        &self,
+        plugin: &str,
+    ) -> Option<&'static str> {
+        let run = self.plugin_ui.workers.get(plugin)?;
+        if !run.binding.live(self, &run.token) {
+            return None;
+        }
+        run.actions.as_ref()?.last.map(Receipt::code)
+    }
     pub(in crate::shell) fn worker_action_available(&self, plugin: &str) -> bool {
-        self.plugin_ui.workers.get(plugin).is_some_and(|run| {
-            run.actions.as_ref().is_some_and(|actions| !actions.busy)
-                && run.binding.live(self, &run.token)
-        })
+        // A saturated queue must still be able to report rejection to the caller.
+        matches!(
+            self.worker_action_state(plugin),
+            "eligible" | "workerQueueFull"
+        )
     }
 
     fn worker_action_target(
@@ -651,6 +756,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if !self.worker_action_available(plugin) {
+            let receipt = if self.worker_action_state(plugin) == "workerBusy" {
+                Receipt::Busy
+            } else {
+                Receipt::Closed
+            };
+            receipt.notify(plugin, self, cx);
             return;
         }
         let key = super::super::Key {
@@ -658,6 +769,7 @@ impl Shell {
             contribution: contribution.into(),
         };
         let Some(target) = self.worker_action_target(&key, slot, instance) else {
+            Receipt::TargetChanged.notify(plugin, self, cx);
             return;
         };
         let Some(run) = self.plugin_ui.workers.get_mut(plugin) else {
@@ -691,19 +803,30 @@ impl Shell {
                 if !current(shell) {
                     return;
                 }
-                if grant.is_err() {
+                let receipt = if grant.is_err() {
                     shell.plugin_ui.workers.remove(&key.plugin);
-                    cx.notify();
+                    Receipt::Revoked
                 } else if shell
                     .worker_action_target(&key, slot, instance.as_deref())
                     .as_ref()
-                    == Some(&target)
+                    != Some(&target)
                 {
-                    binding.emit(
-                        "uiAction",
-                        json!({"action":key.contribution, "slot":slot, "instance":instance}),
-                    );
+                    Receipt::TargetChanged
+                } else {
+                    Receipt::enqueue(
+                        &binding.events,
+                        json!({"action":key.contribution,"slot":slot,"instance":instance}),
+                    )
+                };
+                if let Some(actions) = shell
+                    .plugin_ui
+                    .workers
+                    .get_mut(&key.plugin)
+                    .and_then(|r| r.actions.as_mut())
+                {
+                    actions.last = Some(receipt);
                 }
+                receipt.notify(&key.plugin, shell, cx);
             });
             drop(grant);
             executor.timer(ACTION_INTERVAL).await;
@@ -733,7 +856,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if stop {
+        if stop || self.desktop_plugins.preferences.safe_mode() {
             self.plugin_ui.workers.remove(id);
             cx.notify();
             return;
@@ -766,9 +889,25 @@ impl Shell {
         };
         let navigation = self.navigation_revision;
         cx.spawn_in(window, async move |shell, cx| {
-            if let Err(error) = start(&shell, cx, owner, node, navigation, None).await {
+            if start(&shell, cx, owner.clone(), node.clone(), navigation, None)
+                .await
+                .is_err()
+            {
                 let _ = shell.update(cx, |shell, cx| {
-                    shell.show_workbench_notice(error, std::time::Duration::from_secs(5), cx)
+                    if current(shell, &owner, &node, navigation)
+                        && shell.desktop_plugins.archives.revision == owner.revision
+                        && !shell.project_worker_active(&owner.plugin)
+                    {
+                        let message = shell.tr(
+                            "项目后台未启动。请检查授权后重试。",
+                            "Project worker did not start. Check grants and retry.",
+                        );
+                        shell.show_workbench_notice(
+                            format!("{} · {message}", owner.plugin),
+                            ACTION_NOTICE,
+                            cx,
+                        );
+                    }
                 });
             }
         })
@@ -778,3 +917,21 @@ impl Shell {
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests;
+
+#[cfg(all(test, feature = "ui-tests"))]
+mod publication_tests;
+
+#[cfg(test)]
+#[test]
+fn action_receipt_is_an_admission_and_full_or_closed_never_replays() {
+    let (tx, mut rx) = mpsc::channel(1);
+    assert_eq!(Receipt::enqueue(&tx, json!({"id":1})), Receipt::Queued);
+    assert_eq!(Receipt::enqueue(&tx, json!({"id":2})), Receipt::Full);
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        json!({"type":"hostState","field":"uiAction","value":{"id":1}})
+    );
+    assert!(rx.try_recv().is_err());
+    drop(rx);
+    assert_eq!(Receipt::enqueue(&tx, json!({"id":3})), Receipt::Closed);
+}

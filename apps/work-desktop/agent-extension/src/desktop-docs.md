@@ -33,7 +33,8 @@ Use paths relative to the project and tab IDs from `browser.list`. Resource kind
 - `files.read` reads saved text. `git.diff` requires `staged` to select the index (`true`) or working tree (`false`). Both require a project-relative `path` and return `content`, full `sha256` and `nextOffset`. Continue with the byte `offset` until `nextOffset` is null. Restart if the digest changes.
 - `git.status` lists the branch and changes with a file-based `offset`. Use `git.history` for a file’s commit history or `files.open_history` to display it in the inspector. Both take `path`. Set `compare` to `true` on `files.open_history` to compare against HEAD.
 - `sessions.info` returns current session metadata. `sessions.resources` requests the resource configuration screen without changing selections.
-- `plugins.slots` lists host slots and panel types. Pass `plugin` to inspect scope, grant and replacement states. `eligible` describes registration only.
+- `plugins.slots` returns the host version, 234 top-level slots and flags such as `component`, `liveItems` and `runAction`. Pass `plugin` to inspect scope, grant and replacement states and `workerAction`. `eligible` describes registration only. Use **Debug plugin** to check actual mounts. `workerAction.state` distinguishes stopped, inactive, unsubscribed, busy and full queues. `lastReceipt` may be `null`. `queued` confirms queue admission only.
+- An authorized panel can read its own publication revision and count with `desktop.getUiRevision`. A local project worker needs `background.host.getUiRevision` separately. `desktop.locateSearchResult` requests a user prompt. `desktop.offerContext` presents choices for preview. Each needs a separate grant. Neither receipt establishes user confirmation or message delivery.
 - Local plugins can add actions to session rows, tab menus, context details and the composer. Right-click a draft selection to share just that selection with an approved plugin. Workbench search matches plugin results locally. Press Esc or click the close button to dismiss a floating panel.
 - In Settings → Integrations → Plugin Management, choose Arrange entries by slot. Drag entries within a slot and pin group, pin, hide or reset them. Debug plugin shows registration, grants, mounts and available device worker metrics. Find workspace tasks in Resource Catalog → Downloads. Attachment and queue actions require a click and never send messages automatically. Local event subscriptions last only while the authorized panel stays mounted.
 - Plugin Management supports 16 named layouts. Review and confirm before importing. Exports contain only entry identifiers, visibility, pinning and order. The debugger shows project worker metrics and the last 12 event types. Background subscriptions need separate grants and can continue after the panel closes. Confirm forms explicitly. Reading a webpage selection requires a separate grant and one click per request.
@@ -271,7 +272,7 @@ In **Settings → Integrations → Plugin Management**, select a plugin’s sett
 
 ### Native dependencies
 
-Desktop and `rpi-work` check external dependencies in the running local node's global catalog before bundled resources. Resolve missing versions or digest mismatches there and retry. A failed dependency check preserves the registered version. Read-only panels render natively. Interactive panels on macOS use approved capabilities. Reimport the archive to authorize again.
+Desktop and `rpi-work` check external dependencies in the running local node's global catalog before bundled resources. Resolve missing versions or digest mismatches there and retry. A failed dependency check preserves the registered version. Read-only panels render natively. Interactive panels use approved capabilities. Reimport the archive to authorize again.
 
 In `plugin.json` schema 2, declare exact names and SemVer ranges in `dependencies`.
 
@@ -286,6 +287,22 @@ In `plugin.json` schema 2, declare exact names and SemVer ranges in `dependencie
 ```
 
 Match bundled `resources` by kind, name and version or reuse a global resource. Pin `observed.sha256` with `sha256`. Legacy installer resources need readable versions and pinned hashes. A pinned dependency also listed in resources must use the global source and the same hash.
+
+### Use plugin entries
+
+The desktop has 234 top-level slots, including 50 new ones. Enabled plugins appear according to the current project, conversation and view. For missing entries, open **Settings → Integrations → Plugin Management → Debug plugin**. Check registration, action grants and panel loading separately. For **Rendered on demand**, open the corresponding menu, tool details or file.
+
+- **Composer** — Expand **Send options** or check **Draft** and **Preflight checks** above the input. Paste and voice entries grant no clipboard or microphone access. If **Dropped files** appears, cancel or choose **Add as attachments** to let the host read the files.
+- **Context** — Open a plugin under **Context sources**. Select one item to preview its plain text. Review it before choosing **Confirm and append to draft**. Token counts are plugin estimates. Send the message yourself. Request fresh choices after editing the draft, switching conversations, reconnecting or revoking access.
+- **Search** — Press `⌘K` or `Ctrl+K` on Windows or Linux. Choose a plugin action beside a result. If **Locate the selected search result?** appears, check the plugin, node and target before selecting **Locate**. Projects and conversations open. Commands and plugin results receive focus only. After cancellation or expiry, select the result again.
+- **Conversations and files** — Look on delegation cards, the **Arguments** tab, failed or running calls, turn changes, questions and completed replies. Filter loaded paths in the file tree. Dropping files on the tree reveals choices without importing files. Source suggestions can follow the current line or selection. Formatting and completion entries appear only for writable files outside a save. They never edit automatically.
+- **Nodes and workspace** — Check node status in **Settings → Collaboration**. The local sharing invitation list shows plugin actions for valid grants. Use the header clock for **Recent items and recovery** or open **Review before quitting** voluntarily. Search Settings to find **Plugin search sources**. The host keeps the query private.
+- **Tray and notifications** — Use the header plug or **Plugin actions and status…** in the macOS menu bar, Windows tray or a compatible Linux tray. Then select an action in the workbench. Use the header bell for notification actions. On macOS and Windows, clicking a system notification can also open that panel.
+- **Worker actions** — **Action queued for the project worker** confirms admission only. Check the plugin for the outcome before repeating the action. For failed delivery, check the target and ensure the local project worker has permission, is running and has subscribed. Hiding an entry preserves its permissions.
+
+Interactive panels use WKWebView on macOS, WebView2 Runtime on Windows and WebKitGTK on Linux X11. The text fallback cannot call panel actions when an isolated view is unavailable.
+
+[Desktop outlet reference](../../../../docs/guides/work-plugin-outlets.md) · [Plugin specification and SDK](../../../../docs/guides/work-plugin-spec.md) · [Mobile components](../../../../docs/guides/mobile-plugins.md)
 
 ## Connect a computer or phone
 
@@ -317,3 +334,17 @@ Open **Settings → General → Background Mode** in the local workbench on macO
 ## Formatting replies
 
 Use Markdown headings, lists, tables and fenced code with language names. Give verified file paths with optional line numbers for the Files pane. HTTP(S) links open in the browser, project-relative file links open in the Files pane, and supported images can preview inline. Click an image or its filename to enlarge it. Press Esc to return to the same reading position. Relative paths start at the session project root. Link other Git worktrees by verified absolute path, e.g. `[source](</work/branch A/src/main.rs#L42>)`. Unregistered external paths, traversal and restricted directories are denied. Supply alt text and describe essential results. Fenced `mermaid` blocks in chat messages render offline. Click a diagram to enlarge it, select Source to view its code, or copy the original text. Unsupported or oversized diagrams show their source. Check node and model capabilities before assuming attachments reached the model.
+
+## Browse releases and sources
+
+Open Settings → Integrations → Resource Catalog → Installed → Plugins → Browse releases and sources. Choose the official repository, a local directory or a public HTTPS index, then select Load releases. Review a pasted address before saving it. Keep credentials out of links. Custom sources reject redirects. Select a new source if the directory is unavailable. Search filters the local snapshot and combines tags, favorites and update policies. The official listing covers recent releases only.
+
+The default channel shows stable builds. Select Include previews and reload. Check the channel, version, publisher and release notes before selecting Download and review. Both channels can contain the same version. The official badge only verifies the publishing account and archive digest supplied by the designated repository. Treat custom authors, permissions and dependencies as unverified claims. WorkrPi checks the downloaded archive’s ID, version, size, digest and host compatibility. Incompatible packages cannot be installed.
+
+Review permission changes and dependencies before confirming. Definite version, digest and command conflicts block installation. The node still verifies installed resources, shared dependencies and permission to replace native extensions. Each plugin defaults to Manual updates. Check only and Pin installed exclude it from batch updates. Unpin a version before replacing it. Updates never install automatically.
+
+To roll back, select a previous release or import the original TAR. The installed record must contain the same plugin, source lineage, version and digest in its history of up to 16 previous entries. Keep original archives. The host does not retain every old package. Review grants and confirm the rollback separately. No data is migrated automatically. Native resources or shared dependencies can still block the change.
+
+Check installed plugins verifies compatibility, archive digests, panels and grants locally. Export a list to transfer favorites, policies and layout. Preview the differences before importing. Only exact installed versions and digests can restore layout. Missing plugins are listed without installation. Lists exclude secrets, grants, sources, sessions, plugin storage and safe mode. Choose a new file for each export.
+
+Use Safe mode when troubleshooting startup. It pauses workbench commands, panels and project and device workers. Native extensions remain installed on the node. Authorized startup workers can resume when you exit safe mode. Restart project workers manually and confirm the binding. In Plugin management, refresh device worker status, stop or restart from the debugger. Wait for cooldown before refreshing after a failure. A queued click confirms admission only. Do not infer completion or replay it automatically.

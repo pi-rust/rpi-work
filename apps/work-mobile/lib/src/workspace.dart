@@ -18,6 +18,7 @@ import 'conversation/question_history.dart' show QuestionHistoryForkCancelled;
 import 'conversation/runtime_panel.dart' show RuntimePicker, RuntimeUsage;
 import 'conversation/transcript.dart' show ChatMessage, Transcript;
 import 'conversation/first_prompt.dart';
+import 'mobile_components.dart';
 import 'node/work_node.dart';
 import 'node_invitations.dart';
 import 'node_diagnostics.dart';
@@ -359,7 +360,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   int _foregroundRevision = 0;
   String? _lastSessionId;
   WorkspaceCatalog? _catalog;
-  SessionSummary? _selected;
+  late final _mobile = MobileCatalog(() => mounted && _foreground && _online);
+  SessionSummary? _selection;
+  SessionSummary? get _selected => _selection;
+  set _selected(SessionSummary? next) {
+    if (next != _selection) _mobile.sessionChanged();
+    _selection = next;
+  }
+
   (String?, String)? _pendingSelection;
   String? _liveSessionStatus;
   String? _projectId;
@@ -433,6 +441,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   }
 
   void _clearAuthorizedContent() {
+    _mobile.clear();
     for (final submission in _submissions.values) {
       submission.invalidateAuthorization();
     }
@@ -519,7 +528,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   }
 
   void _linkChanged(LinkEvent event) {
-    if (!mounted || event == LinkEvent.verified) return;
+    if (!mounted) return;
+    if (event == LinkEvent.verified) {
+      if (_online && _foreground) unawaited(_mobile.load(widget.node!));
+      return;
+    }
+    _mobile.clear();
     _invalidateCatalog();
     if (event == LinkEvent.retry) {
       if (!_foreground) return;
@@ -591,6 +605,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     } else {
       _flushDrafts();
       _foregroundRevision++;
+      _mobile.clear();
       _taskAlerts.paused();
       _refreshTimer?.cancel();
       if (state == AppLifecycleState.hidden ||
@@ -616,6 +631,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     _drawerSearch.dispose();
     _aggregateTools.dispose();
     widget.node?.recovery.remove(_linkChanged);
+    _mobile.dispose();
     _connectionStatus.dispose();
     _refreshTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
@@ -735,6 +751,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         }
       }
       node.recovery.verified();
+      if (_foreground) unawaited(_mobile.load(node));
       _bindWelcome();
       if (node.keepsHistory && !node.recovery.recovering) {
         unawaited(node.cacheRecentSessions(catalog));
@@ -768,6 +785,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         _idleRefreshes = 0;
         return;
       }
+      _mobile.clear();
       if (error.authorizationLost ||
           error is NodeCertificateException ||
           error is TransportFailure ||
@@ -1530,6 +1548,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
   Future<void> _showSettings() => showWorkSettings(
     context,
+    mobile: _mobile,
     node: widget.node,
     recentStore: widget.recentStore,
     nodeDetails: widget.node == null ? _showConnections : _nodeDetails,
@@ -2213,7 +2232,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         },
       },
     },
-    child: Focus(autofocus: true, skipTraversal: true, child: _workspace()),
+    child: MobileScope(
+      notifier: _mobile,
+      child: ListenableBuilder(
+        listenable: _mobile,
+        builder: (context, _) =>
+            Focus(autofocus: true, skipTraversal: true, child: _workspace()),
+      ),
+    ),
   );
 
   Widget _workspace() {
@@ -2463,7 +2489,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       _showFilters(projects);
     }
 
-    Future<void> refresh() => _refresh(manual: true);
+    Future<void> refresh() {
+      _mobile.clear();
+      return _refresh(manual: true);
+    }
+
     return RefreshIndicator(
       onRefresh: refresh,
       child: ListView(
@@ -2527,6 +2557,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 ),
             ],
           ),
+          ?mobileButton(context, _mobile, MobileSlot.workspaceCards),
           const SizedBox(height: 8),
           Row(
             children: [
@@ -3106,6 +3137,19 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     ),
                   ),
                 ),
+              ),
+              ?mobileButton(
+                context,
+                _mobile,
+                MobileSlot.sessionDecorations,
+                compact: true,
+                current: () =>
+                    _catalog?.sessions.any(
+                      (s) =>
+                          s.id == session.id &&
+                          s.projectId == session.projectId,
+                    ) ==
+                    true,
               ),
             ],
           ),

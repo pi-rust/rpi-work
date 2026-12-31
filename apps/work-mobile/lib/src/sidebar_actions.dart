@@ -119,7 +119,16 @@ extension _SidebarActions on _WorkspaceScreenState {
             );
           }
         });
+    final plugins = _mobile.items(MobileSlot.sessionActions);
     await _runSidebarMenu(session.title, position, [
+      if (plugins.isNotEmpty)
+        _item(
+          '会话插件',
+          'Session plugins',
+          LucideIcons300.layers,
+          _mobile.action(context, plugins, current: current),
+          remote: true,
+        ),
       _item(
         '重命名',
         'Rename',

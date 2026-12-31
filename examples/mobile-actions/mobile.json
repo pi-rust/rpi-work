@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "id": "composer.actions",
+      "slot": "mobile.composer.actions",
+      "title": "composer.actions",
+      "operation": "show",
+      "text": "Preview mobile.composer.actions"
+    },
+    {
+      "id": "composer.context.items",
+      "slot": "mobile.composer.context.items",
+      "title": "composer.context.items",
+      "operation": "context",
+      "text": "Preview mobile.composer.context.items"
+    },
+    {
+      "id": "message.actions",
+      "slot": "mobile.message.actions",
+      "title": "message.actions",
+      "operation": "show",
+      "text": "Preview mobile.message.actions"
+    },
+    {
+      "id": "message.footer",
+      "slot": "mobile.message.footer",
+      "title": "message.footer",
+      "operation": "show",
+      "text": "Preview mobile.message.footer"
+    },
+    {
+      "id": "session.actions",
+      "slot": "mobile.session.actions",
+      "title": "session.actions",
+      "operation": "show",
+      "text": "Preview mobile.session.actions"
+    },
+    {
+      "id": "session.decorations",
+      "slot": "mobile.session.decorations",
+      "title": "session.decorations",
+      "operation": "show",
+      "text": "Preview mobile.session.decorations"
+    },
+    {
+      "id": "workspace.cards",
+      "slot": "mobile.workspace.cards",
+      "title": "workspace.cards",
+      "operation": "show",
+      "text": "Preview mobile.workspace.cards"
+    },
+    {
+      "id": "notification.items",
+      "slot": "mobile.notification.items",
+      "title": "notification.items",
+      "operation": "show",
+      "text": "Preview mobile.notification.items"
+    },
+    {
+      "id": "settings.sections",
+      "slot": "mobile.settings.sections",
+      "title": "settings.sections",
+      "operation": "show",
+      "text": "Preview mobile.settings.sections"
+    },
+    {
+      "id": "bottom.sheet",
+      "slot": "mobile.bottom.sheet",
+      "title": "bottom.sheet",
+      "operation": "show",
+      "text": "Preview mobile.bottom.sheet"
+    }
+  ]
+}

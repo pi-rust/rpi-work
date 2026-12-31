@@ -53,6 +53,8 @@ mod desktop_workspace;
 mod extensions;
 mod langfuse;
 pub use components::download_component;
+/// Typed, data-only node component declarations and owner selections.
+pub use work_component_api::mobile;
 mod message_page;
 mod message_queries;
 mod node_api;

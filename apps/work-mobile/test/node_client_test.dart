@@ -9,6 +9,7 @@ import 'package:rpi_node/rpi_node.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 import 'package:work_mobile/src/project_browser.dart';
 
+import 'support/mobile_components.dart';
 import 'support/node_network.dart';
 import 'support/node_tls.dart';
 
@@ -99,6 +100,100 @@ class _CannotSave extends Fake implements FlutterSecureStorage {
 
 void main() {
   setUpAll(loadNodeNetwork);
+  const mobile = '/api/v1/components/mobile';
+  const invoke = '$mobile/invoke';
+  test('mobile components use the authenticated transport and send only the pinned item', () async {
+    final fixture = await _Fixture.start(
+      reply: (uri, body) => switch (uri.path) {
+        mobile => componentList(),
+        invoke => {'item': jsonDecode(body), 'text': 'test\n\t😀'},
+        _ => null,
+      },
+    );
+    final node = await fixture.connect();
+    final generation = node.mobileComponentGeneration!;
+    final items = await node.mobileComponents(generation);
+    expect(items, hasLength(10));
+    final get = fixture.requests.last;
+    expect(
+      (get.method, get.path, get.query, get.body),
+      ('GET', mobile, '', ''),
+    );
+    expect(get.cookie, _cookie);
+    for (final item in items) {
+      expect(await node.invokeMobileComponent(generation, item), 'test\n\t😀');
+      final request = fixture.requests.last;
+      expect(
+        (request.method, request.path, request.marker, request.query),
+        ('POST', invoke, '1', ''),
+      );
+      expect(request.cookie, _cookie);
+      expect(jsonDecode(request.body), componentItem(item.slot));
+    }
+    final count = fixture.requests.length;
+    node.recovery.revokeAuthorization();
+    expect(node.mobileComponentGeneration, isNull);
+    await expectLater(
+      node.invokeMobileComponent(generation, items.first),
+      throwsA(isA<NodeException>()),
+    );
+    expect(fixture.requests, hasLength(count));
+  });
+  test('mobile components reject old nodes, restricted grants and substituted previews', () async {
+    Json? reply;
+    final fixture = await _Fixture.start(reply: (_, _) => reply);
+    final node = await fixture.connect();
+    final generation = node.mobileComponentGeneration!;
+    final invalid = throwsA(isA<NodeException>());
+    await expectLater(node.mobileComponents(generation), invalid);
+    fixture
+      ..unauthorizedPath = mobile
+      ..rejectionStatus = HttpStatus.forbidden;
+    await expectLater(node.mobileComponents(generation), invalid);
+    expect(node.needsAuthorization, isFalse);
+    fixture.unauthorizedPath = null;
+    fixture.rawReply = r'{"schemaVersion":2,"schema\u0056ersion":1,"items":[]}';
+    reply = {};
+    await expectLater(node.mobileComponents(generation), invalid);
+    fixture.rawReply = null;
+    reply = componentList();
+    final item = (await node.mobileComponents(generation)).first;
+    final echo = componentItem(item.slot);
+    Future<String> call() => node.invokeMobileComponent(generation, item);
+    reply = {'item': echo, 'text': '😀' * 1024};
+    expect(await call(), '😀' * 1024);
+    for (final bad in [
+      {'item': echo, 'text': 'ok', 'extra': true},
+      {
+        'item': {...echo, 'title': 'changed'},
+        'text': 'ok',
+      },
+      {
+        'item': {...echo, 'generation': 'b' * 64},
+        'text': 'ok',
+      },
+      {
+        'item': {...echo, 'sha256': 'b' * 64},
+        'text': 'ok',
+      },
+      {
+        'item': {...echo, 'operation': 'health'},
+        'text': 'ok',
+      },
+      for (final text in ['', 'a\r', 'a\u202c', '界' * 1366, 'a' * 150000])
+        {'item': echo, 'text': text},
+    ]) {
+      reply = bad;
+      await expectLater(call(), invalid);
+    }
+    fixture
+      ..unauthorizedPath = invoke
+      ..rejectionStatus = HttpStatus.unauthorized;
+    final before = fixture.requests.length;
+    await expectLater(call(), invalid);
+    expect(fixture.requests, hasLength(before + 1));
+    expect(node.mobileComponentGeneration, isNull);
+  });
   test(
     'reads model window and pages timings for the requested reply only',
     () async {
@@ -1921,6 +2016,8 @@ void _sendEvents(WebSocket socket, Json request, List<Json> events) {
 class _Fixture {
   bool authenticated = true;
   String? unauthorizedPath;
+  int rejectionStatus = HttpStatus.unauthorized;
+  String? rawReply;
   Json? bindingRoutes;
   String? checkedBinding;
 
@@ -2018,7 +2115,7 @@ class _Fixture {
     ));
     final response = request.response;
     if (path == unauthorizedPath) {
-      response.statusCode = HttpStatus.unauthorized;
+      response.statusCode = rejectionStatus;
       await response.close();
       return;
     }
@@ -2127,7 +2224,7 @@ class _Fixture {
     };
     if (payload == null) response.statusCode = HttpStatus.notFound;
     response.headers.contentType = ContentType.json;
-    response.write(jsonEncode(payload));
+    response.write(rawReply ?? jsonEncode(payload));
     await response.close();
   }
 }

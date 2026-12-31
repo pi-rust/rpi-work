@@ -1,0 +1,316 @@
+//! Explicit, read-only discovery. A row belongs to one immutable source snapshot.
+use super::*;
+use catalog::market::{Channel, Error, Listing, Metadata, Publisher, Source as CatalogSource};
+use gpui::SharedString;
+use work_host::plugins::{MarketChange, MarketSource, UpdatePolicy};
+
+#[path = "market/browser.rs"]
+mod browser;
+#[cfg(test)]
+#[path = "market/tests.rs"]
+mod tests;
+
+#[derive(Default)]
+pub(super) struct State {
+    pub(super) open: bool,
+    snapshot: Option<Snapshot>,
+    picker: Option<Task<()>>,
+    candidate: Option<String>,
+    invalid_source: bool,
+    write_revision: Option<u64>,
+    installed: bool,
+    favorites: bool,
+    policy: Option<UpdatePolicy>,
+    tag: Option<String>,
+    notes: Option<usize>,
+    page: usize,
+    _observer: Option<gpui::Subscription>,
+}
+
+struct Snapshot {
+    request: uuid::Uuid,
+    source: MarketSource,
+    channel: Channel,
+    read: Option<Task<()>>,
+    result: Option<Result<Listing, Error>>,
+    selected: Option<usize>,
+}
+
+impl Snapshot {
+    fn new(prefs: &Preferences) -> Self {
+        Self {
+            request: uuid::Uuid::new_v4(),
+            source: prefs.market_source().clone(),
+            channel: if prefs.preview() {
+                Channel::IncludePreview
+            } else {
+                Channel::Stable
+            },
+            read: None,
+            result: None,
+            selected: None,
+        }
+    }
+
+    fn current(&self, prefs: &Preferences) -> bool {
+        &self.source == prefs.market_source()
+            && (self.channel == Channel::IncludePreview) == prefs.preview()
+    }
+
+    fn listing(&self) -> Option<&Listing> {
+        self.result.as_ref()?.as_ref().ok()
+    }
+
+    fn key(&self, position: usize) -> String {
+        format!("market:{}/{position}", self.request)
+    }
+}
+
+impl State {
+    fn source_confirmed(&self) -> bool {
+        !self.invalid_source && self.candidate.is_none()
+    }
+
+    fn finish(&mut self, request: uuid::Uuid, prefs: &Preferences, result: Result<Listing, Error>) {
+        if let Some(snapshot) = &mut self.snapshot
+            && snapshot.request == request
+            && snapshot.current(prefs)
+            && snapshot.result.is_none()
+        {
+            snapshot.read = None;
+            snapshot.result = Some(result);
+        }
+    }
+
+    fn reset_results(&mut self) {
+        self.snapshot = None;
+        self.notes = None;
+        self.tag = None;
+        self.page = 0;
+    }
+}
+
+// Only retain the validated, canonical public index URL, never clipboard contents.
+fn public_index(value: &str) -> Option<String> {
+    let source = CatalogSource::https(value.trim()).ok()?;
+    let url = source.identity();
+    CatalogSource::https(url).ok().map(|_| url.to_owned())
+}
+
+impl Shell {
+    fn market_ready(&self) -> bool {
+        let page = &self.resource_settings.plugins;
+        !self.plugin_ui.saving
+            && page.pending.is_none()
+            && page.download.is_none()
+            && page.market.picker.is_none()
+            && page.preview.is_none()
+    }
+
+    fn toggle_market(&mut self, cx: &mut Context<Self>) {
+        if !self.market_ready() {
+            return;
+        }
+        // Local market queries must never be reused by portal requests.
+        self.resource_search.clear();
+        let state = &mut self.resource_settings.plugins.market;
+        if state.open {
+            *state = State::default();
+        } else {
+            state.open = true;
+            // Other windows can change the device preferences during a transfer.
+            state._observer = Some(cx.observe_global::<DevicePreferences>(|shell, cx| {
+                let prefs = &cx.global::<DevicePreferences>().0;
+                let page = &mut shell.resource_settings.plugins;
+                if let Some(snapshot) = &page.market.snapshot
+                    && !snapshot.current(prefs)
+                {
+                    if let Some(position) = snapshot.selected {
+                        if let Some(job) = &page.download
+                            && job.matches(&snapshot.key(position))
+                        {
+                            job.cancel.send_replace(true);
+                        }
+                        if let Some(release) =
+                            snapshot.listing().and_then(|l| l.releases.get(position))
+                            && page.preview.as_ref().is_some_and(|review| {
+                                let m = review.archive.manifest();
+                                review.source.as_deref() == Some(release.source().identity())
+                                    && m.id == release.metadata().id
+                                    && m.version == release.metadata().version.to_string()
+                            })
+                        {
+                            page.preview = None;
+                        }
+                    }
+                    page.market.reset_results();
+                    cx.notify();
+                }
+            }));
+        }
+        cx.notify();
+    }
+
+    fn change_market(&mut self, revision: u64, change: MarketChange, cx: &mut Context<Self>) {
+        if !self.market_ready()
+            || !self.resource_settings.plugins.market.open
+            || revision != self.desktop_plugins.preferences.revision()
+        {
+            return;
+        }
+        let failure = self.tr(
+            "无法保存市场偏好，请检查来源并刷新后重试。",
+            "Could not save market preferences. Check the source and refresh.",
+        );
+        if matches!(change, MarketChange::Preview(_) | MarketChange::Source(_)) {
+            let state = &mut self.resource_settings.plugins.market;
+            state.reset_results();
+            state.invalid_source = false;
+            state.candidate = None;
+        }
+        self.resource_settings.plugins.market.write_revision = Some(revision);
+        self.save_plugin_preference(
+            move || {
+                Preferences::set_market(revision, change)
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| failure.to_owned())
+            },
+            cx,
+        );
+    }
+
+    fn pick_market_directory(&mut self, cx: &mut Context<Self>) {
+        if !self.market_ready() {
+            return;
+        }
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(self.tr("选择插件目录", "Choose plugin directory").into()),
+        });
+        let revision = self.desktop_plugins.preferences.revision();
+        let state = &mut self.resource_settings.plugins.market;
+        state.candidate = None;
+        state.invalid_source = false;
+        state.picker = Some(cx.spawn(async move |this, cx| {
+            let result = picker.await;
+            let _ = this.update(cx, |shell, cx| {
+                let state = &mut shell.resource_settings.plugins.market;
+                state.picker = None;
+                match result {
+                    Ok(Ok(None)) => (),
+                    Ok(Ok(Some(mut paths))) if paths.len() == 1 => shell.change_market(
+                        revision,
+                        MarketChange::Source(MarketSource::Local(paths.remove(0))),
+                        cx,
+                    ),
+                    _ => state.invalid_source = true,
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn load_market(
+        &mut self,
+        source: &MarketSource,
+        preview: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let state = &self.resource_settings.plugins.market;
+        let prefs = &self.desktop_plugins.preferences;
+        if !self.market_ready()
+            || !state.open
+            || !state.source_confirmed()
+            || source != prefs.market_source()
+            || preview != prefs.preview()
+        {
+            return;
+        }
+        let mut snapshot = Snapshot::new(&self.desktop_plugins.preferences);
+        let source = snapshot.source.clone();
+        let request = snapshot.request;
+        let channel = snapshot.channel;
+        let network = self.download_network().clone();
+        let worker = cx.background_executor().spawn(async move {
+            let source = source.resolve()?;
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|_| Error::Unavailable)?
+                .block_on(source.discover(channel, &network))
+        });
+        snapshot.read = Some(cx.spawn(async move |this, cx| {
+            let result = worker.await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.resource_settings.plugins.market.finish(
+                    request,
+                    &shell.desktop_plugins.preferences,
+                    result,
+                );
+                cx.notify();
+            });
+        }));
+        let state = &mut self.resource_settings.plugins.market;
+        state.reset_results();
+        state.installed = false;
+        state.snapshot = Some(snapshot);
+        cx.notify();
+    }
+
+    fn preview_market_release(
+        &mut self,
+        request: uuid::Uuid,
+        position: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.market_ready() {
+            return;
+        }
+        let state = &mut self.resource_settings.plugins.market;
+        if !state.open || !state.source_confirmed() || state.installed {
+            return;
+        }
+        let Some(snapshot) = &mut state.snapshot else {
+            return;
+        };
+        if snapshot.request != request || !snapshot.current(&self.desktop_plugins.preferences) {
+            return;
+        }
+        let Some(release) = snapshot
+            .listing()
+            .and_then(|l| l.releases.get(position))
+            .cloned()
+        else {
+            return;
+        };
+        snapshot.selected = Some(position);
+        let key = snapshot.key(position);
+        let label = format!("{} v{}", release.metadata().id, release.metadata().version);
+        let error = self.tr(
+            "无法获取或验证所选版本，请检查来源并重新加载。",
+            "Could not retrieve or verify this release. Check the source and reload.",
+        );
+        self.download_plugin_preview(
+            key,
+            label,
+            move |network, progress| async move {
+                let (archive, bytes) = release
+                    .archive_with_progress(&network, HOST_VERSION, &|event| {
+                        progress.send_replace(event);
+                    })
+                    .await
+                    .map_err(|_| error.to_owned())?;
+                Ok(Arc::new(Preview {
+                    archive,
+                    bytes,
+                    source: Some(release.source().identity().to_owned()),
+                }))
+            },
+            cx,
+        );
+    }
+}

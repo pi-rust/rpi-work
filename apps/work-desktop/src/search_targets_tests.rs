@@ -169,3 +169,119 @@ fn remote_result_is_bound_to_its_original_owner_and_record(cx: &mut gpui::TestAp
         remote.update(cx, |shell, _| shell.node = None);
     });
 }
+
+#[gpui::test]
+fn locating_commands_and_plugins_only_focuses_the_exact_row(cx: &mut gpui::TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (view, cx) = fixture(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |shell, _| {
+            shell.node = Some(Node::share_test_node(root.path()));
+        });
+        for command in [true, false] {
+            let location = view.update(cx, |shell, cx| {
+                open(shell, window, cx);
+                let reference = key(shell, |item| {
+                    if command {
+                        matches!(item, Item::Command("workbench.settings.open"))
+                    } else {
+                        matches!(item, Item::Plugin(_))
+                    }
+                });
+                assert!(shell.search_location(&reference, window, cx).is_none());
+                assert!(shell.retain_plugin_search_target(&reference, cx));
+                shell.close_workbench_search(window, cx);
+                shell.search_location(&reference, window, cx).unwrap()
+            });
+            location.show(window, cx);
+            view.update(cx, |shell, cx| {
+                assert!(shell.workbench_search.open);
+                assert!(shell.search.buffer.text.is_empty());
+                assert!(!shell.settings.open);
+                assert!(!shell.plugin_ui.dock_open(UiSlot::FloatingPanel));
+                let rows = shell.workbench_search_results(window, cx);
+                let index = rows.iter().position(|row| {
+                    if command {
+                        matches!(row.target, Target::Command(cmd) if cmd.id == "workbench.settings.open")
+                    } else {
+                        matches!(row.target, Target::Plugin(_))
+                    }
+                }).unwrap();
+                assert!(shell.workbench_search.result_focus[index].is_focused(window));
+                shell.close_workbench_search(window, cx);
+            });
+        }
+    });
+}
+
+#[gpui::test]
+fn location_rejects_missing_remote_identity_offline_and_replaced_owner(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let (view, cx) = fixture(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |shell, _| {
+            shell.node = Some(Node::share_test_node(root.path()))
+        });
+        let remote = cx.new(|cx| {
+            Shell::new(
+                crate::data::Snapshot::fixture(),
+                None,
+                window.appearance(),
+                cx,
+            )
+        });
+        Workbench::from_window(window, cx)
+            .unwrap()
+            .update(cx, |bench, cx| bench.add(remote.clone(), cx));
+        remote.update(cx, |shell, cx| {
+            shell.node = Some(Node::column_test_node());
+            shell.observe_remote_health(true, shell.remote_health_revision(), cx);
+        });
+        let retain = |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+            open(shell, window, cx);
+            let reference = key(
+                shell,
+                |item| matches!(item,Item::Project(owner,0,..) if *owner==remote.entity_id()),
+            );
+            assert!(shell.retain_plugin_search_target(&reference, cx));
+            shell.close_workbench_search(window, cx);
+            reference
+        };
+        let reference = view.update(cx, |shell, cx| retain(shell, window, cx));
+        assert!(
+            view.read(cx)
+                .search_location(&reference, window, cx)
+                .is_none()
+        );
+        remote.update(cx, |shell, _| {
+            shell.snapshot.node_id = Some("remote-owner".into())
+        });
+        let reference = view.update(cx, |shell, cx| retain(shell, window, cx));
+        let location = view
+            .read(cx)
+            .search_location(&reference, window, cx)
+            .unwrap();
+        assert_eq!(location.remotes.len(), 1);
+        assert_eq!(location.remotes[0].1, "remote-owner");
+        remote.update(cx, |shell, cx| {
+            shell.observe_remote_health(false, shell.remote_health_revision(), cx)
+        });
+        assert!(
+            view.read(cx)
+                .search_location(&reference, window, cx)
+                .is_none()
+        );
+        remote.update(cx, |shell, cx| {
+            shell.observe_remote_health(true, shell.remote_health_revision(), cx);
+            shell.node = Some(Node::column_test_node());
+        });
+        assert!(
+            view.read(cx)
+                .search_location(&reference, window, cx)
+                .is_none()
+        );
+        remote.update(cx, |shell, _| shell.node = None);
+    });
+}

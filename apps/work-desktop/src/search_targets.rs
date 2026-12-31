@@ -1,6 +1,7 @@
 //! Host-only lookup for workbench search actions. The panel invocation owns the
 //! plugin, document, grant and single-use receipt. Row keys never select a result.
 use super::{App, Context, EntityId, ResultRow, Shell, Target, UiSlot};
+use super::{Window, Workbench};
 use crate::data::Node;
 use serde_json::{Value, json};
 use std::{
@@ -71,7 +72,7 @@ impl Scope {
 
 enum Item {
     Session(EntityId, usize, String, String, String),
-    Project(EntityId, usize, String, String),
+    Project(EntityId, usize, String, String, String),
     Command(&'static str),
     Plugin(Box<crate::shell::desktop_plugins::PluginCommand>),
 }
@@ -91,7 +92,7 @@ impl Item {
             }
             Target::Project(owner, i) => {
                 let p = workspace.snapshot.projects.get(*i)?;
-                Self::Project(*owner, *i, p.id.clone(), p.name.clone())
+                Self::Project(*owner, *i, p.id.clone(), p.name.clone(), p.path.clone())
             }
             Target::Command(command) => Self::Command(command.id),
             Target::Plugin(command) => Self::Plugin(command.clone()),
@@ -112,9 +113,10 @@ impl Item {
                 (s.visible() && s.id == *id && s.project_id == *project && s.title == *title)
                     .then_some("session")
             }
-            Self::Project(_, i, id, name) => {
+            Self::Project(_, i, id, name, path) => {
                 let p = workspace.snapshot.projects.get(*i)?;
-                (!p.removed && p.id == *id && p.name == *name).then_some("project")
+                (!p.removed && p.id == *id && p.name == *name && p.path == *path)
+                    .then_some("project")
             }
             Self::Command(_) => Some("command"),
             Self::Plugin(command) => workspace
@@ -130,9 +132,7 @@ impl Item {
             (Self::Session(a, i, ..), Target::Session(b, j))
             | (Self::Project(a, i, ..), Target::Project(b, j)) => a == b && i == j,
             (Self::Command(id), Target::Command(command)) => *id == command.id,
-            (Self::Plugin(old), Target::Plugin(new)) => {
-                old.title == new.title && old.detail == new.detail && old.category == new.category
-            }
+            (Self::Plugin(old), Target::Plugin(new)) => old.same_search_result(new),
             _ => false,
         }
     }
@@ -284,6 +284,92 @@ impl Shell {
         Some(json!({"kind": item.current_kind(workspace)?}))
     }
 
+    // Only retained rows may be located. The caller repeats this lookup after
+    // native consent and async authorization, in the same UI turn as navigation.
+    pub(in crate::shell) fn search_location(
+        &self,
+        reference: &str,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Location> {
+        let snapshot = self.workbench_search.targets.as_ref()?;
+        let [(key, item)] = snapshot.rows.as_slice() else {
+            return None;
+        };
+        if key != reference
+            || !matches!(snapshot.phase, Phase::Closed(_))
+            || !Workbench::shows(snapshot.origin, window, cx)
+            || !snapshot.current(self, cx)
+            || !self.navigation_keyboard_enabled()
+            || self.composer_is_marked()
+        {
+            return None;
+        }
+        let owner = item.owner(snapshot.origin);
+        let workspace = self.search_owner(snapshot.origin, owner, cx)?;
+        item.current_kind(workspace)?;
+        if !workspace.navigation_keyboard_enabled() || workspace.composer_is_marked() {
+            return None;
+        }
+        let mut remotes = Vec::new();
+        for (id, scope) in &snapshot.scopes {
+            let node = scope.connection.as_ref()?;
+            if !node.is_local() {
+                if !self.search_owner(snapshot.origin, *id, cx)?.remote_online() {
+                    return None;
+                }
+                remotes.push((
+                    node.clone(),
+                    scope.node.clone().filter(|id| !id.is_empty())?,
+                ));
+            }
+        }
+        let (target, kind, title) = match item {
+            Item::Session(_, index, _, project, title) => {
+                if !workspace
+                    .snapshot
+                    .projects
+                    .iter()
+                    .any(|p| !p.removed && p.id == *project)
+                {
+                    return None;
+                }
+                (
+                    Target::Session(owner, *index),
+                    self.tr("会话", "Conversation"),
+                    title.as_str(),
+                )
+            }
+            Item::Project(_, index, _, name, _) => (
+                Target::Project(owner, *index),
+                self.tr("项目", "Project"),
+                name.as_str(),
+            ),
+            Item::Command(id) => {
+                let command = super::COMMANDS
+                    .iter()
+                    .find(|command| command.id == *id && command.available(self, window))?;
+                (
+                    Target::Command(command),
+                    self.tr("仅聚焦命令", "Focus command only"),
+                    self.tr(command.label.0, command.label.1),
+                )
+            }
+            Item::Plugin(command) => (
+                Target::Plugin(command.clone()),
+                self.tr("仅聚焦插件结果", "Focus plugin result only"),
+                command.title.as_str(),
+            ),
+        };
+        let node = self.navigation_label_for(workspace);
+        Some(Location {
+            owner,
+            target,
+            remotes,
+            detail: format!("{kind} · {} · {}", prompt_label(&node), prompt_label(title)),
+        })
+    }
+
     /// Called only after validating the plugin action, immediately before close.
     pub(in crate::shell) fn retain_plugin_search_target(
         &mut self,
@@ -328,6 +414,70 @@ impl Shell {
             });
         })
         .detach();
+    }
+}
+
+fn prompt_label(text: &str) -> String {
+    const MAX_PROMPT_CHARS: usize = 120;
+    text.chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(*c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .take(MAX_PROMPT_CHARS)
+        .collect()
+}
+
+pub(in crate::shell) struct Location {
+    owner: EntityId,
+    target: Target,
+    remotes: Vec<(Node, String)>,
+    pub(in crate::shell) detail: String,
+}
+
+impl Location {
+    pub(in crate::shell) async fn authenticated(&self) -> bool {
+        for (node, id) in &self.remotes {
+            if !matches!(node.check_remote_login(id.clone()).await, Ok(Ok(true))) {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(in crate::shell) fn show(self, window: &mut Window, cx: &mut App) {
+        let Some(bench) = Workbench::from_window(window, cx) else {
+            return;
+        };
+        let active = bench.read(cx).active();
+        let view = if active.entity_id() == self.owner {
+            active
+        } else {
+            let Some(owner) = bench
+                .read(cx)
+                .nodes()
+                .iter()
+                .find(|view| view.entity_id() == self.owner)
+                .cloned()
+            else {
+                return;
+            };
+            owner
+        };
+        if !Workbench::activate(&view, window, cx) {
+            return;
+        }
+        view.update(cx, |shell, cx| match self.target {
+            Target::Session(_, index) => {
+                shell.dismiss_drawer(window);
+                shell.select_session(index, cx);
+                shell.focus_composer(window);
+            }
+            Target::Project(_, index) => {
+                shell.dismiss_drawer(window);
+                shell.open_project_welcome(index, window, cx);
+            }
+            target => shell.focus_search_result(target, window, cx),
+        });
     }
 }
 

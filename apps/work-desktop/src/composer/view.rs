@@ -12,6 +12,9 @@ use work_plugin_api::UiSlot;
 use work_viewmodel::observability::metrics::{grouped, percent, tokens};
 use work_viewmodel::session_controls::{SessionControls, UNSETTLED_REASON};
 
+#[path = "extensions.rs"]
+mod extensions;
+
 pub(super) const FOOTER_ITEM_HEIGHT: f32 = 24.0;
 const METRIC_TEXT_SIZE: f32 = 12.;
 const METRIC_GAP: f32 = 12.;
@@ -98,6 +101,7 @@ impl Render for TurnClock {
 }
 
 pub(super) struct State {
+    extensions: extensions::Extensions,
     pub(super) turn_clock: Entity<TurnClock>,
     pub(super) config: super::composer_config::Panel,
     pub(super) commands: super::composer_commands::Menu,
@@ -113,6 +117,7 @@ impl State {
     pub(super) fn new(cx: &mut Context<Shell>) -> Self {
         let shell = cx.weak_entity();
         Self {
+            extensions: Default::default(),
             turn_clock: cx.new(|_| TurnClock { shell, tick: None }),
             config: Default::default(),
             commands: Default::default(),
@@ -126,6 +131,7 @@ impl State {
     }
 
     pub(super) fn reset_session(&mut self) {
+        self.extensions = Default::default();
         self.slash_catalog = Default::default();
         self.btw = Default::default();
         self.goal.reset();
@@ -792,11 +798,14 @@ impl Shell {
                         spread_radius: px(1.),
                     }])
             })
-            .when(self.supports_attachments(), |composer| {
-                composer.drag_over::<gpui::ExternalPaths>(move |style, _, _, _| {
-                    style.border_color(palette.info)
-                })
-            })
+            .when(
+                self.supports_attachments() || self.has_plugin_slot(UiSlot::ComposerDropHandlers),
+                |composer| {
+                    composer.drag_over::<gpui::ExternalPaths>(move |style, _, _, _| {
+                        style.border_color(palette.info)
+                    })
+                },
+            )
             .on_drop(cx.listener(Self::drop_attachments))
             .px(px(10.0))
             .pt(px(12.0))
@@ -810,6 +819,9 @@ impl Shell {
             .when(input_visible, |composer| {
                 composer
                     .children(self.composer_context_items(cx))
+                    .children(self.composer_extensions(toolbar.has_content, cx))
+                    .children(self.context_preview(cx))
+                    .children(self.drop_suggestions(cx))
                     .child(self.input_element(cx))
                     .children(draft.and_then(|draft| self.draft_text_attachment_prompt(draft, cx)))
             })
@@ -953,6 +965,10 @@ impl Shell {
             .child(
                 div()
                     .ml_auto()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .children(self.send_menu(cx))
                     .child(self.run_button(has_content, can_send, controls, cx)),
             )
     }

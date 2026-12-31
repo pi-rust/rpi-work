@@ -831,8 +831,15 @@ impl Shell {
             && self.layout.overlay.is_none()
             && self.startup.is_none()
         {
-            self.queue_attachments(AttachmentSource::Paths(paths.paths().to_vec()), cx);
+            if self.suggest_drop_handlers(paths.paths(), cx) {
+                return;
+            }
+            self.add_dropped_paths(paths.paths().to_vec(), cx);
         }
+    }
+
+    pub(super) fn add_dropped_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.queue_attachments(AttachmentSource::Paths(paths), cx);
     }
 
     fn queue_attachments(&mut self, source: AttachmentSource, cx: &mut Context<Self>) {

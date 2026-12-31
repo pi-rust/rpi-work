@@ -9,6 +9,11 @@ use super::Shell;
 mod columns;
 #[path = "workspace_native.rs"]
 mod native;
+#[path = "workspace_system.rs"]
+mod system;
+#[cfg(all(test, feature = "ui-tests"))]
+#[path = "workspace_system_tests.rs"]
+mod system_tests;
 pub(super) use native::NativePanel;
 
 pub(crate) struct Workbench {
@@ -16,6 +21,7 @@ pub(crate) struct Workbench {
     active: Entity<Shell>,
     nodes: Vec<Entity<Shell>>,
     columns: columns::Columns,
+    startup_dismissed: bool,
 }
 
 impl Workbench {
@@ -26,6 +32,7 @@ impl Workbench {
                 active: view.clone(),
                 nodes: Vec::new(),
                 columns: Default::default(),
+                startup_dismissed: false,
             };
             workbench.add(view, cx);
             workbench

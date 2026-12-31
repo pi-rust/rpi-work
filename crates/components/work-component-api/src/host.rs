@@ -1,10 +1,12 @@
 //! Node-owned package persistence and capability dispatch. No additional owner,
 //! HTTP listener, session database or native plugin ABI is introduced.
+use crate::mobile::{self, Catalog, Declaration, Item, Reply};
 use crate::{valid_id, Bundle, Call, InstallRequest, Installed, MAX_BUNDLE};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    hash::{BuildHasher, RandomState},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -18,10 +20,61 @@ struct Capability {
 struct Record {
     bundle: Bundle,
     grants: BTreeSet<String>,
+    #[serde(skip)]
+    mobile: Vec<Declaration>,
+}
+impl Record {
+    fn validate(&mut self) -> Result<(), String> {
+        self.mobile = self.bundle.validate_settings()?;
+        validate_grants(self)
+    }
+
+    fn granted_items(&self) -> impl Iterator<Item = &Declaration> {
+        self.mobile.iter().filter(|entry| {
+            self.bundle
+                .manifest
+                .actions
+                .get(&entry.id)
+                .is_some_and(|action| self.grants.contains(&action.capability))
+        })
+    }
+}
+
+struct Registry {
+    records: BTreeMap<String, Record>,
+    generation: String,
+}
+
+impl Registry {
+    fn check_capacity(&self, additional: usize) -> Result<(), String> {
+        let total = self
+            .records
+            .values()
+            .flat_map(Record::granted_items)
+            .count();
+        if total + additional > mobile::MAX_ITEMS {
+            return Err("mobile_catalog_full".into());
+        }
+        Ok(())
+    }
+
+    fn refresh(&mut self) {
+        // A per-registry freshness marker only. Never used for authentication.
+        use std::fmt::Write;
+        self.generation.clear();
+        for part in 0..4 {
+            write!(
+                self.generation,
+                "{:016x}",
+                RandomState::new().hash_one(part)
+            )
+            .expect("writing to a String cannot fail");
+        }
+    }
 }
 pub struct Host {
     root: PathBuf,
-    records: Mutex<BTreeMap<String, Record>>,
+    registry: Mutex<Registry>,
     builtins: Mutex<BTreeSet<String>>,
     handlers: Mutex<BTreeMap<String, Capability>>,
 }
@@ -40,19 +93,24 @@ impl Host {
             {
                 return Err("Invalid installed component file".into());
             }
-            let r: Record =
+            let mut r: Record =
                 serde_json::from_slice(&std::fs::read(e.path()).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;
-            r.bundle.validate()?;
-            validate_grants(&r)?;
+            r.validate()?;
             if e.file_name().to_str() != Some(&format!("{}.json", r.bundle.manifest.id)) {
                 return Err("Component filename mismatch".into());
             }
             records.insert(r.bundle.manifest.id.clone(), r);
         }
+        let mut registry = Registry {
+            records,
+            generation: String::new(),
+        };
+        registry.check_capacity(0)?;
+        registry.refresh();
         Ok(Self {
             root,
-            records: Mutex::new(records),
+            registry: Mutex::new(registry),
             builtins: Mutex::new(BTreeSet::new()),
             handlers: Mutex::new(BTreeMap::new()),
         })
@@ -63,7 +121,7 @@ impl Host {
         local_only: bool,
         handler: Handler,
     ) -> Result<(), String> {
-        if !valid_id(name) {
+        if !valid_id(name) || mobile::reserved(name) {
             return Err("Invalid capability".into());
         }
         let mut h = self
@@ -83,7 +141,9 @@ impl Host {
         Ok(())
     }
     pub fn register_builtin(&self, bundle: Bundle) -> Result<(), String> {
-        bundle.validate()?;
+        if !bundle.validate_settings()?.is_empty() {
+            return Err("mobile_explicit_grants_required".into());
+        }
         let id = bundle.manifest.id.clone();
         let grants = bundle
             .manifest
@@ -96,22 +156,31 @@ impl Host {
             .lock()
             .map_err(|_| "Component host unavailable")?;
         let mut r = self
-            .records
+            .registry
             .lock()
             .map_err(|_| "Component host unavailable")?;
-        if r.contains_key(&id) {
+        if r.records.contains_key(&id) {
             return Err("Component identity already installed".into());
         }
-        r.insert(id.clone(), Record { bundle, grants });
+        r.records.insert(
+            id.clone(),
+            Record {
+                bundle,
+                grants,
+                mobile: Vec::new(),
+            },
+        );
+        r.refresh();
         b.insert(id);
         Ok(())
     }
     pub fn rpidive_providers(&self) -> Result<Vec<crate::RpiDiveProvider>, String> {
         let r = self
-            .records
+            .registry
             .lock()
             .map_err(|_| "Component host unavailable")?;
-        Ok(r.values()
+        Ok(r.records
+            .values()
             .flat_map(|record| record.bundle.manifest.rpidive_providers.clone())
             .collect())
     }
@@ -122,10 +191,11 @@ impl Host {
             .lock()
             .map_err(|_| "Component host unavailable")?;
         let r = self
-            .records
+            .registry
             .lock()
             .map_err(|_| "Component host unavailable")?;
-        Ok(r.values()
+        Ok(r.records
+            .values()
             .map(|r| Installed {
                 manifest: r.bundle.manifest.clone(),
                 sha256: r.bundle.sha256.clone(),
@@ -141,24 +211,25 @@ impl Host {
             .collect())
     }
     pub fn install(&self, request: InstallRequest) -> Result<Installed, String> {
-        request.bundle.validate()?;
         let id = request.bundle.manifest.id.clone();
-        let record = Record {
+        let mut record = Record {
             bundle: request.bundle,
             grants: request.grants,
+            mobile: Vec::new(),
         };
-        validate_grants(&record)?;
+        record.validate()?;
         let b = self
             .builtins
             .lock()
             .map_err(|_| "Component host unavailable")?;
         let mut r = self
-            .records
+            .registry
             .lock()
             .map_err(|_| "Component host unavailable")?;
-        if b.contains(&id) || r.contains_key(&id) {
+        if b.contains(&id) || r.records.contains_key(&id) {
             return Err("Component already installed; remove before changing versions".into());
         }
+        r.check_capacity(record.granted_items().count())?;
         let mut file = tempfile::NamedTempFile::new_in(&self.root).map_err(|e| e.to_string())?;
         use std::io::Write;
         file.write_all(&serde_json::to_vec(&record).map_err(|e| e.to_string())?)
@@ -173,7 +244,8 @@ impl Host {
             enabled: true,
             grants: record.grants.clone(),
         };
-        r.insert(id, record);
+        r.records.insert(id, record);
+        r.refresh();
         Ok(installed)
     }
     pub fn remove(&self, id: &str) -> Result<(), String> {
@@ -185,25 +257,70 @@ impl Host {
             .lock()
             .map_err(|_| "Component host unavailable")?;
         let mut r = self
-            .records
+            .registry
             .lock()
             .map_err(|_| "Component host unavailable")?;
         if b.contains(id) {
             return Err("Bundled component cannot be removed".into());
         }
-        if !r.contains_key(id) {
+        if !r.records.contains_key(id) {
             return Err("Component not installed".into());
         }
         std::fs::remove_file(self.root.join(format!("{id}.json"))).map_err(|e| e.to_string())?;
-        r.remove(id);
+        r.records.remove(id);
+        r.refresh();
         Ok(())
     }
+    /// Snapshot the currently granted mobile contributions for a verified node owner.
+    /// Callers must check owner access on every request.
+    pub fn mobile_catalog(&self) -> Result<Catalog, String> {
+        let registry = self
+            .registry
+            .lock()
+            .map_err(|_| "mobile_host_unavailable")?;
+        let mut items = Vec::new();
+        for record in registry.records.values() {
+            items.extend(
+                record
+                    .granted_items()
+                    .map(|entry| entry.item(&record.bundle, &registry.generation)),
+            );
+        }
+        Ok(Catalog {
+            schema_version: mobile::SCHEMA_VERSION,
+            items,
+        })
+    }
+
+    /// Resolve an owner-authorized click under the same lock as install and removal.
+    /// No handler, panel, or client-supplied arguments participate in execution.
+    pub fn mobile_invoke(&self, item: Item) -> Result<Reply, String> {
+        let registry = self
+            .registry
+            .lock()
+            .map_err(|_| "mobile_host_unavailable")?;
+        let record = registry
+            .records
+            .get(&item.plugin)
+            .ok_or("mobile_item_unavailable")?;
+        let entry = record
+            .granted_items()
+            .find(|entry| entry.id == item.id)
+            .filter(|entry| entry.item(&record.bundle, &registry.generation) == item)
+            .ok_or("mobile_item_unavailable")?;
+        entry.reply(
+            item,
+            &record.bundle.manifest.version,
+            record.granted_items().count(),
+        )
+    }
+
     pub fn panel(&self, id: &str, panel: &str) -> Result<String, String> {
         let r = self
-            .records
+            .registry
             .lock()
             .map_err(|_| "Component host unavailable")?;
-        let r = r.get(id).ok_or("Component unavailable")?;
+        let r = r.records.get(id).ok_or("Component unavailable")?;
         let p = r
             .bundle
             .manifest
@@ -220,10 +337,10 @@ impl Host {
     pub fn call(&self, id: &str, call: Call, local: bool) -> Result<Value, String> {
         let cap = {
             let r = self
-                .records
+                .registry
                 .lock()
                 .map_err(|_| "Component host unavailable")?;
-            let r = r.get(id).ok_or("Component unavailable")?;
+            let r = r.records.get(id).ok_or("Component unavailable")?;
             if call
                 .expected_sha256
                 .as_ref()
@@ -237,6 +354,9 @@ impl Host {
                 .actions
                 .get(&call.action)
                 .ok_or("Action not declared")?;
+            if mobile::reserved(&a.capability) {
+                return Err("mobile_invocation_required".into());
+            }
             if a.local_only && !local {
                 return Err("Action requires the local owner".into());
             }

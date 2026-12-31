@@ -594,7 +594,20 @@ impl Shell {
         &mut self.drafts.edit(key).input
     }
 
-    fn draft_context_available(&self) -> bool {
+    pub(super) fn append_context_text(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = &mut self.drafts.edit(self.draft_key()).input;
+        input.append_paragraphs(text);
+        input.select(input.text.len(), false);
+        self.focus_composer(window);
+        self.repaint_input(InputField::Composer, cx);
+    }
+
+    pub(super) fn draft_context_available(&self) -> bool {
         self.navigation_keyboard_enabled()
             && self.layout.overlay.is_none()
             && self.startup.is_none()
@@ -2028,6 +2041,20 @@ fn text_height(lines: &[WrappedLine], line_height: Pixels) -> Pixels {
             .sum::<usize>()
 }
 
+#[cfg(all(test, feature = "ui-tests"))]
+pub(super) fn test_prompt_content() -> serde_json::Value {
+    serde_json::json!({
+        "contentBlocksVersion": 1, "image": true,
+        "imageMimeTypes": ["image/png", "image/jpeg"],
+        "maxImages": 4, "maxImageBytes": 1048576,
+        "maxTotalImageBytes": 2097152, "maxImageBase64Bytes": 1398104,
+        "maxPromptBytes": 3145728, "maxTextBytes": rpi_extcore::prompt::MAX_TEXT_BYTES,
+        "maxContentBlocks": 64, "maxImageSide": 2000,
+        "maxImagePixels": 4000000, "imageDecodeAllocBudgetBytes": 67108864,
+        "frameBytes": 3145728,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2182,16 +2209,7 @@ mod tests {
                         supported_commands: vec!["prompt".into()],
                         snapshot_limit: true,
                         dialog_reply: false,
-                        prompt_content: Some(serde_json::json!({
-                            "contentBlocksVersion": 1, "image": true,
-                            "imageMimeTypes": ["image/png", "image/jpeg"],
-                            "maxImages": 4, "maxImageBytes": 1048576,
-                            "maxTotalImageBytes": 2097152, "maxImageBase64Bytes": 1398104,
-                            "maxPromptBytes": 3145728, "maxTextBytes": MAX_TEXT_BYTES,
-                            "maxContentBlocks": 64, "maxImageSide": 2000,
-                            "maxImagePixels": 4000000, "imageDecodeAllocBudgetBytes": 67108864,
-                            "frameBytes": 3145728,
-                        })),
+                        prompt_content: Some(test_prompt_content()),
                     }),
                     dialogs: vec![],
                     pending_resume: false,

@@ -12,7 +12,8 @@ const PROJECT_ENTRY: &str = "background/project.js";
 pub fn host_permission(capability: &str) -> Option<String> {
     if !(matches!(
         capability,
-        crate::SET_UI_ITEMS
+        crate::GET_UI_REVISION
+            | crate::SET_UI_ITEMS
             | crate::PATCH_UI_ITEMS
             | crate::REMOVE_UI_ITEMS
             | crate::CLEAR_UI_ITEMS

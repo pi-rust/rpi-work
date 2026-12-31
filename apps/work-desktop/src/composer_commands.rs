@@ -429,6 +429,7 @@ impl Shell {
     }
 
     pub(super) fn sync_composer_commands(&mut self, window: &Window) {
+        self.expire_composer_extensions();
         let draft = self
             .composer
             .inputs
@@ -450,7 +451,7 @@ impl Shell {
         }
     }
 
-    fn composer_revision(&self) -> (DraftKey, u64) {
+    pub(super) fn composer_revision(&self) -> (DraftKey, u64) {
         let key = self.draft_key();
         (
             key,

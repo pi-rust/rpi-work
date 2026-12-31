@@ -37,6 +37,7 @@ async fn main() {
             )
             .unwrap(),
         );
+        if mobile_tls { install_mobile_fixture(&owner); }
         let project=owner.create_project("Desktop owner fixture",None,false).await.unwrap();
         // Seed an explicit legacy fixture, as the protocol-only child does not
         // advertise the native CLI resource capability needed for new sessions.
@@ -156,4 +157,24 @@ fn start_mobile(
     ready["tlsTicket"] = json!(authorization.ticket);
     ready["tlsExpiresAt"] = json!(authorization.expires_at);
     (tls, link)
+}
+
+// The fixture installs plain data only. A real owner selects grants via the CLI.
+fn install_mobile_fixture(owner: &LocalWorkspace) {
+    let document = include_str!("../../../../examples/mobile-actions/mobile.json");
+    let parsed: Value = serde_json::from_str(document).unwrap();
+    let grants = parsed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap().to_owned())
+        .collect();
+    let package = work_component_api::mobile::install_request(
+        "example.mobile",
+        "1.0.0",
+        document.into(),
+        &grants,
+    )
+    .unwrap();
+    owner.component_install(package).unwrap();
 }

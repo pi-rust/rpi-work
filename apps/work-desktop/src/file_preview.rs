@@ -296,6 +296,55 @@ impl Shell {
         );
     }
 
+    // Only expose the path of a successfully displayed source or decoded image.
+    // Alternate providers for unreadable files remain in EditorPreviewProviders.
+    pub(super) fn displayed_plugin_file(&self) -> Option<&str> {
+        let Some(Route::Source(path)) = &self.files.route else {
+            return None;
+        };
+        self.file_plugin_scope()?;
+        if !plugin_relative_path(path)
+            || !matches!(self.files.tab, super::Tab::Files | super::Tab::Changes)
+        {
+            return None;
+        }
+        match &self.files.result {
+            Some(Ok(Contents::Source(file))) if &file.path == path => Some(path),
+            Some(Ok(Contents::Image(image)))
+                if image_format(path).is_some() && image.raster.is_some() =>
+            {
+                Some(path)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn file_path_actions(&self, path: &str, cx: &Context<Self>) -> Option<AnyElement> {
+        if !(self.has_plugin_slot(UiSlot::FilePreviewActions)
+            || self.has_plugin_slot(UiSlot::EditorBreadcrumbActions))
+            || self.displayed_plugin_file() != Some(path)
+        {
+            return None;
+        }
+        let path_actions = self.project_outlet(UiSlot::EditorBreadcrumbActions, Some(path), cx);
+        let preview = self.project_outlet(UiSlot::FilePreviewActions, Some(path), cx);
+        if path_actions.is_none() && preview.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .children(path_actions)
+                .children(preview)
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn preview_switch(&self, path: &str, cx: &Context<Self>) -> Option<AnyElement> {
         let format = TextPreview::for_path(path)?;
         let id = self.active_document_id()?;

@@ -21,6 +21,9 @@ Remote nodes require HTTPS. HTTP is limited to loopback.
 Local plugin commands:
   rpi-work install ID|FILE.tar [--source github|cdn|URL] [--grant-panel CAPABILITY]
   rpi-work update [ID|--all] [--source github|cdn|URL] [--grant-panel CAPABILITY]
+  rpi-work mobile-install ID VERSION FILE.json --allow ITEM [--allow ITEM ...]
+  rpi-work mobile-list
+  rpi-work mobile-remove ID SHA256
   rpi-work remove ID
   rpi-work list
   rpi-work search [TERM] [--source github|cdn|URL]
@@ -230,7 +233,17 @@ pub(crate) fn parse_environment(
     if name == "help" && positional.len() <= 1 {
         return Ok(Cli::local(Action::Help));
     }
-    if matches!(name, "install" | "remove" | "update" | "list" | "search") {
+    if matches!(
+        name,
+        "install"
+            | "remove"
+            | "update"
+            | "list"
+            | "search"
+            | "mobile-install"
+            | "mobile-list"
+            | "mobile-remove"
+    ) {
         if target.is_some() || password_stdin || shutdown_stdin {
             return Err("Plugin commands operate on this device and accept no node or authentication options".into());
         }
@@ -397,6 +410,41 @@ mod tests {
             transport,
             None,
         )
+    }
+    #[test]
+    fn mobile_packages_are_local_and_grants_are_individual() {
+        assert!(
+            parsed(
+                &[
+                    "mobile-install",
+                    "demo",
+                    "1.0.0",
+                    "mobile.json",
+                    "--allow",
+                    "hello"
+                ],
+                None
+            )
+            .is_ok()
+        );
+        for invalid in [
+            &["mobile-install", "demo", "1.0.0", "mobile.json"][..],
+            &[
+                "mobile-install",
+                "demo",
+                "1.0.0",
+                "mobile.json",
+                "--allow",
+                "hello",
+                "--allow",
+                "hello",
+            ],
+            &["mobile-remove", "demo"],
+            &["mobile-list", "--url", "https://example.org"],
+            &["mobile-list", "--source", "github"],
+        ] {
+            assert!(parsed(invalid, None).is_err());
+        }
     }
     #[test]
     fn default_never_spawns() {

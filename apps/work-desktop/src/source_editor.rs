@@ -23,6 +23,9 @@ use crate::shell::desktop_plugins::MAX_SELECTION_BYTES as PLUGIN_SELECTION_MAX_B
 #[path = "source_symbols.rs"]
 mod symbols;
 
+#[path = "source_editor_providers.rs"]
+mod providers;
+
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(in crate::shell) struct DocumentId {
     pub project: String,
@@ -286,7 +289,8 @@ impl Shell {
             document.cursor_row = row;
             document.selection = selection;
             if (changed && shell.has_plugin_slot(UiSlot::EditorSelectionActions))
-                || ((moved || changed) && shell.has_editor_line_plugins())
+                || ((moved || changed)
+                    && (shell.has_editor_line_plugins() || shell.has_source_providers()))
             {
                 cx.notify();
             }
@@ -1099,6 +1103,7 @@ impl Shell {
                         .map(|outline| self.source_outline(document, &id, outline, cx)),
                 )
                 .children(self.editor_line_plugins(cx))
+                .children(self.source_providers(cx))
                 .child(
                     div()
                         .flex_1()
@@ -1168,6 +1173,7 @@ impl Shell {
                         ))
                         .child(input),
                 )
+                .children(self.source_statusbar(cx))
                 .children(document.menu.as_ref().map(|menu| {
                     deferred(
                         anchored()

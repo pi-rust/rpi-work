@@ -3,7 +3,7 @@ use super::{Items, MAX_ITEMS, MAX_RESULTS, Node, Publication, Shell, valid_insta
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::Arc};
-use work_plugin_api::{CLEAR_UI_ITEMS, PATCH_UI_ITEMS, REMOVE_UI_ITEMS};
+use work_plugin_api::{CLEAR_UI_ITEMS, GET_UI_REVISION, PATCH_UI_ITEMS, REMOVE_UI_ITEMS};
 
 const MAX_PUBLISHED_ITEMS: usize = 256;
 // Each bridge envelope is limited to 16 KiB. Bound the accumulated data as well.
@@ -69,6 +69,17 @@ impl Edit {
     }
 }
 impl Publication {
+    // Count the publisher's stored entries, including hidden instances. Never
+    // reveal how many host rows match, or read another publisher's fallback.
+    fn status(&self, navigation: u64) -> Value {
+        let count = self
+            .items
+            .as_ref()
+            .filter(|items| items.navigation == navigation)
+            .map_or(0, |items| items.items.len());
+        json!({"revision": self.revision, "count": count})
+    }
+
     fn apply(&mut self, edit: Edit, navigation: u64, node: Node) -> Result<Value, String> {
         let mut next = self
             .items
@@ -125,22 +136,31 @@ impl Publication {
     }
 }
 impl Shell {
+    pub(in crate::shell::desktop_plugins::ui) fn panel_ui_revision(
+        &self,
+        token: &Arc<()>,
+    ) -> Result<Value, String> {
+        let (doc, _) = self.panel_publisher(token, GET_UI_REVISION)?;
+        Ok(doc.publication.status(self.navigation_revision))
+    }
+
+    pub(in crate::shell::desktop_plugins::ui) fn worker_ui_revision(
+        &self,
+        plugin: &str,
+    ) -> Result<Value, String> {
+        let (publication, _) = self.worker_publisher(plugin, GET_UI_REVISION)?;
+        Ok(publication.status(self.navigation_revision))
+    }
+
     pub(in crate::shell::desktop_plugins::ui) fn change_panel_items(
         &mut self,
         token: &Arc<()>,
         cap: &str,
         args: Value,
     ) -> Result<Value, String> {
-        let doc = self.plugin_ui.document_for(token).ok_or("Panel inactive")?;
-        let node = self.node.as_ref().ok_or("Node unavailable")?;
+        let (doc, node) = self.panel_publisher(token, cap)?;
+        let node = node.clone();
         let plugin = &doc.surface.key.plugin;
-        if !self.panel_owner_current(doc)
-            || !self.context_granted(plugin, cap)
-            || (!node.is_local() && !self.remote_online())
-            || (doc.publication.connection.is_some() && !doc.publication.connected(node))
-        {
-            return Err("Panel inactive".into());
-        }
         let edit = Edit::parse(cap, args, doc.publication.revision, |value| {
             self.parse_presentation(plugin, Some(&doc.surface.binding), value)
         })?;
@@ -148,7 +168,7 @@ impl Shell {
             .document_for_mut(token)
             .ok_or("Panel closed")?
             .publication
-            .apply(edit, self.navigation_revision, node.clone())
+            .apply(edit, self.navigation_revision, node)
     }
     pub(in crate::shell::desktop_plugins::ui) fn change_worker_items(
         &mut self,
@@ -156,19 +176,9 @@ impl Shell {
         cap: &str,
         args: Value,
     ) -> Result<Value, String> {
-        let node = self
-            .node
-            .as_ref()
-            .filter(|n| n.is_local())
-            .ok_or("Local node required")?;
-        let grant = work_plugin_api::host_permission(cap).ok_or("Unknown worker action")?;
-        let run = self
-            .plugin_ui
-            .workers
-            .get(plugin)
-            .filter(|run| run.presentation_live(self) && self.context_granted(plugin, &grant))
-            .ok_or("Worker stopped")?;
-        let edit = Edit::parse(cap, args, run.publication.revision, |value| {
+        let (publication, node) = self.worker_publisher(plugin, cap)?;
+        let node = node.clone();
+        let edit = Edit::parse(cap, args, publication.revision, |value| {
             self.parse_presentation(plugin, None, value)
         })?;
         self.plugin_ui
@@ -176,7 +186,7 @@ impl Shell {
             .get_mut(plugin)
             .ok_or("Worker stopped")?
             .publication
-            .apply(edit, self.navigation_revision, node.clone())
+            .apply(edit, self.navigation_revision, node)
     }
     pub(in crate::shell::desktop_plugins::ui) fn local_group_targets(
         &self,
@@ -257,11 +267,14 @@ fn panel_deltas_preserve_siblings_and_reject_stale_revisions(cx: &mut gpui::Test
             shell.show_plugin_panel(panel,window,cx);
             shell.sync_plugin_panel(UiSlot::InspectorTabs,true,true,cx);
             let token=shell.plugin_ui.document(UiSlot::InspectorTabs).unwrap().request.clone();
+            assert!(shell.panel_ui_revision(&token).is_err());
             let clear=json!({"expectedRevision":0});
             assert!(shell.change_panel_items(&token,CLEAR_UI_ITEMS,clear.clone()).is_err());
             assert!(shell.local_group_targets(&token).is_err());
             assert!(shell.set_live_items(&token,json!({"items":[]})).is_err());
-            shell.desktop_plugins.set_archives(registry(&[PATCH_UI_ITEMS,CLEAR_UI_ITEMS,REMOVE_UI_ITEMS,work_plugin_api::LIST_UI_GROUPS]));
+            shell.desktop_plugins.set_archives(registry(&[PATCH_UI_ITEMS,CLEAR_UI_ITEMS,REMOVE_UI_ITEMS,GET_UI_REVISION,work_plugin_api::LIST_UI_GROUPS]));
+            assert!(shell.panel_ui_revision(&Arc::new(())).is_err());
+            assert_eq!(shell.panel_ui_revision(&token).unwrap(),json!({"revision":0,"count":0}));
             let groups=shell.local_group_targets(&token).unwrap();
             assert_eq!(groups["nodeId"],"rpi-work://local");
             assert!(!groups.to_string().contains("title"));
@@ -275,12 +288,26 @@ fn panel_deltas_preserve_siblings_and_reject_stale_revisions(cx: &mut gpui::Test
             }
             for invalid in [json!({"expectedRevision":8,"items":[{"id":"rows","instance":"overflow"}]}),json!({"expectedRevision":8,"items":[{"id":"rows","instance":id,"label":"modified"},{"id":"other"}]})]{assert!(shell.change_panel_items(&token,PATCH_UI_ITEMS,invalid).is_err());}
             assert_eq!(shell.live_item_for(&key,&binding,Some(id)).unwrap().label.as_deref(),Some("row0"));
+            assert_eq!(shell.panel_ui_revision(&token).unwrap(),json!({"revision":8,"count":256}));
             let remove=json!({"expectedRevision":8,"items":[{"id":"rows","instance":id}]});
             assert_eq!(shell.change_panel_items(&token,REMOVE_UI_ITEMS,remove).unwrap()["count"],1);
             assert!(shell.live_item_for(&key,&binding,Some(id)).is_none());
             assert_eq!(shell.change_panel_items(&token,CLEAR_UI_ITEMS,json!({"expectedRevision":9})).unwrap(),json!({"count":255,"revision":10}));
-            shell.node=Some(Node::share_test_node(root.path()));
+            assert_eq!(shell.panel_ui_revision(&token).unwrap(),json!({"revision":10,"count":0}));
+            let original = shell.node.replace(Node::share_test_node(root.path()));
+            assert!(shell.panel_ui_revision(&token).is_err());
             assert!(shell.change_panel_items(&token,CLEAR_UI_ITEMS,json!({"expectedRevision":10})).is_err());
+            shell.node = original;
+            shell.desktop_plugins.set_archives(registry(&[work_plugin_api::SET_UI_ITEMS,GET_UI_REVISION,PATCH_UI_ITEMS]));
+            assert_eq!(shell.set_live_items(&token,json!({"items":[{"id":"rows","label":"legacy"}]})).unwrap(),1);
+            let mut recovery=json!({"expectedRevision":10,"items":[{"id":"rows","label":"updated"}]});
+            assert!(shell.change_panel_items(&token,PATCH_UI_ITEMS,recovery.clone()).is_err());
+            let status=shell.panel_ui_revision(&token).unwrap();
+            assert_eq!(status,json!({"revision":11,"count":1}));
+            recovery["expectedRevision"]=status["revision"].clone();
+            assert_eq!(shell.change_panel_items(&token,PATCH_UI_ITEMS,recovery).unwrap(),json!({"revision":12,"count":1}));
+            shell.desktop_plugins.set_archives(registry(&[PATCH_UI_ITEMS]));
+            assert!(shell.panel_ui_revision(&token).is_err());
             shell.desktop_plugins.set_archives(registry(&[]));
             assert!(shell.local_group_targets(&token).is_err());
         });

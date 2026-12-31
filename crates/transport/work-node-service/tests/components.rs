@@ -670,3 +670,128 @@ async fn jobs_do_not_register_or_remove_user_projects_or_sessions() {
     }
     owner.shutdown().await;
 }
+
+fn declarative_package() -> InstallRequest {
+    let items = serde_json::json!({"schemaVersion":1,"items":[
+        {"id":"welcome","title":"Welcome","slot":"mobile.workspace.cards","operation":"show","text":"Hello"},
+        {"id":"context","title":"Context","slot":"mobile.composer.context.items","operation":"context","text":"Optional text"}
+    ]});
+    let manifest = Manifest {
+        schema_version: 1,
+        id: "mobile-example".into(),
+        version: "1.0.0".into(),
+        title: "Demo".into(),
+        description: String::new(),
+        runtime: None,
+        rpidive_providers: vec![],
+        panels: vec![Panel {
+            id: "settings".into(),
+            slot: "settings".into(),
+            title: "Demo".into(),
+            entry: "index.html".into(),
+            protocol: 1,
+        }],
+        actions: ["welcome", "context"]
+            .into_iter()
+            .map(|id| {
+                (
+                    id.into(),
+                    Action {
+                        capability: format!("node.mobile.{id}"),
+                        local_only: false,
+                    },
+                )
+            })
+            .collect(),
+    };
+    let bundle = Bundle::new(
+        manifest,
+        BTreeMap::from([
+            ("index.html".into(), "<p>Demo</p>".into()),
+            ("mobile.json".into(), items.to_string()),
+        ]),
+    )
+    .unwrap();
+    InstallRequest {
+        bundle,
+        grants: BTreeSet::from(["node.mobile.welcome".into()]),
+    }
+}
+
+#[tokio::test]
+async fn mobile_components_bind_node_owner_grant_and_installation() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let root = tempfile::tempdir().unwrap();
+            let owner = Arc::new(
+                LocalWorkspace::new(root.path().join("must-not-run"), root.path().join("data"))
+                    .unwrap(),
+            );
+            let local = WorkspaceClient::Local(Arc::new(
+                work_client::LocalWorkspace::from_node_owner(owner.clone()),
+            ));
+            let mut server = HttpServer::start(
+                owner.clone(),
+                ServerConfig {
+                    bind: "127.0.0.1:0".parse().unwrap(),
+                    password: "fixture-only".into(),
+                    allowed_hosts: vec![],
+                    node_id: "mobile-fixture".into(),
+                    assets: None,
+                    web_proxy: false,
+                    allow_sharing: true,
+                },
+            )
+            .unwrap();
+            let client = WorkClient::new(&format!("http://{}/", server.address())).unwrap();
+            let remote = WorkspaceClient::Remote(client.clone());
+            assert!(remote.mobile_catalog().await.is_err());
+            client.login("fixture-only").await.unwrap();
+            assert!(
+                remote
+                    .component_install(declarative_package())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(remote.mobile_catalog().await.unwrap().items, Vec::new());
+            local
+                .component_install(declarative_package())
+                .await
+                .unwrap();
+            let catalog = remote.mobile_catalog().await.unwrap();
+            assert_eq!(catalog, local.mobile_catalog().await.unwrap());
+            let [item] = catalog.items.as_slice() else {
+                panic!("expected exactly one granted entry")
+            };
+            let reply = remote.mobile_invoke(item.clone()).await.unwrap();
+            assert_eq!(reply.text, "Hello");
+            assert_eq!(reply, local.mobile_invoke(item.clone()).await.unwrap());
+            let mut forged = item.clone();
+            forged.id = "context".into();
+            assert!(remote.mobile_invoke(forged).await.is_err());
+            local.component_remove(&item.plugin).await.unwrap();
+            assert!(remote.mobile_invoke(item.clone()).await.is_err());
+            local
+                .component_install(declarative_package())
+                .await
+                .unwrap();
+            assert!(remote.mobile_invoke(item.clone()).await.is_err());
+            let fresh = remote.mobile_catalog().await.unwrap().items.remove(0);
+            assert_ne!(fresh.generation, item.generation);
+            server
+                .sharing_control()
+                .set_scope(work_node_service::CollaborationScope {
+                    read_only: true,
+                    ..Default::default()
+                })
+                .unwrap();
+            assert!(remote.mobile_invoke(fresh.clone()).await.is_err());
+            client.login("fixture-only").await.unwrap();
+            assert!(remote.mobile_catalog().await.is_err());
+            assert!(remote.mobile_invoke(fresh.clone()).await.is_err());
+            assert_eq!(local.mobile_invoke(fresh).await.unwrap().text, "Hello");
+            server.drain().await.unwrap();
+            owner.shutdown().await;
+        })
+        .await;
+}

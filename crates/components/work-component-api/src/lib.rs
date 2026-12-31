@@ -107,6 +107,12 @@ pub const TAKE_SLASH_COMMAND: &str = "desktop.takeSlashCommand";
 pub const TAKE_UI_ACTION: &str = "desktop.takeUiAction";
 /// Read only a bounded chunk of the image or attachment the user chose.
 pub const READ_UI_ATTACHMENT: &str = "desktop.readUiAttachment";
+/// Read this caller's current live publication revision and item count only.
+pub const GET_UI_REVISION: &str = "desktop.getUiRevision";
+/// Ask for a single user-confirmed navigation to the original selected search result.
+pub const LOCATE_SEARCH_RESULT: &str = "desktop.locateSearchResult";
+/// Offer plain text for host preview and explicit user selection without reading a draft.
+pub const OFFER_CONTEXT: &str = "desktop.offerContext";
 /// Publish display state and local search candidates for declared plugin entries.
 pub const SET_UI_ITEMS: &str = "desktop.setUiItems";
 /// Apply one revision-checked batch of UI updates.
@@ -135,6 +141,9 @@ pub const INSPECTOR_OPERATIONS: &[&str] = &[
     TAKE_SLASH_COMMAND,
     TAKE_UI_ACTION,
     READ_UI_ATTACHMENT,
+    GET_UI_REVISION,
+    LOCATE_SEARCH_RESULT,
+    OFFER_CONTEXT,
     SET_UI_ITEMS,
     PATCH_UI_ITEMS,
     REMOVE_UI_ITEMS,
@@ -194,6 +203,7 @@ fn supports_desktop_action(name: &str) -> bool {
 }
 
 pub mod jobs;
+pub mod mobile;
 mod project;
 pub use project::{ProjectCapability, ProjectQuery, PROJECT_OPERATIONS};
 
@@ -336,7 +346,7 @@ impl Bundle {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        self.validate_for_slot("settings")
+        self.validate_settings().map(|_| ())
     }
 
     pub fn validate_desktop_inspector(&self) -> Result<(), String> {
@@ -382,13 +392,14 @@ impl Bundle {
             "workspace.bottom.panels",
             "workspace.floating.panel",
         ])
+        .map(|_| ())
     }
 
-    fn validate_for_slot(&self, slot: &str) -> Result<(), String> {
-        self.validate_for_slots(&[slot])
+    fn validate_settings(&self) -> Result<Vec<mobile::Declaration>, String> {
+        self.validate_for_slots(&["settings"])
     }
 
-    fn validate_for_slots(&self, slots: &[&str]) -> Result<(), String> {
+    fn validate_for_slots(&self, slots: &[&str]) -> Result<Vec<mobile::Declaration>, String> {
         let m = &self.manifest;
         if let Some(runtime) = &m.runtime {
             runtime.validate()?;
@@ -413,7 +424,10 @@ impl Bundle {
             return Err("Invalid component identity/schema/size".into());
         }
         if self.files.keys().any(|p| {
-            p.len() > 160 || !p.ends_with(".html") || p.split('/').any(|part| !valid_id(part))
+            p != mobile::FILE
+                && (p.len() > 160
+                    || !p.ends_with(".html")
+                    || p.split('/').any(|part| !valid_id(part)))
         }) {
             return Err("UI entries must be portable relative HTML paths".into());
         }
@@ -425,15 +439,15 @@ impl Bundle {
                 || p.title.len() > 160
                 || !slots.contains(&p.slot.as_str())
                 || p.protocol != UI_PROTOCOL
+                || p.entry == mobile::FILE
                 || !self.files.contains_key(&p.entry)
             {
                 return Err("Unsupported component panel".into());
             }
         }
-        if m.actions
-            .iter()
-            .any(|(id, a)| !valid_id(id) || !valid_id(&a.capability))
-        {
+        if m.actions.iter().any(|(id, a)| {
+            !valid_id(id) || (!mobile::reserved(&a.capability) && !valid_id(&a.capability))
+        }) {
             return Err("Invalid component action".into());
         }
         if m.rpidive_providers.len() > 16
@@ -460,7 +474,7 @@ impl Bundle {
         if self.sha256 != digest(m, &self.files)? {
             return Err("Component digest mismatch".into());
         }
-        Ok(())
+        mobile::declarations(self, slots == ["settings"])
     }
 }
 

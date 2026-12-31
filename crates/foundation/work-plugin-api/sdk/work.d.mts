@@ -1,7 +1,39 @@
 export function newRequestId():string;
-export type HostEvent = {type:'theme', id:string, mode:'dark'|'light', values:Record<string,string>} |
+/** Desktop locales. Older protocol 1 hosts can omit locale. */
+export type PanelLocale = 'en'|'zh-CN';
+/** The safe subset of the desktop palette delivered to panels. */
+export type ThemeColor = '--bg'|'--card'|'--fg'|'--muted'|'--line'|'--accent'|'--red'|'--green'|'--gold';
+/** Missing metadata is null, including before the first theme message. */
+export type ThemeSnapshot = Readonly<{id:string|null,mode:'dark'|'light'|null,locale:PanelLocale|null,
+  values:Readonly<Partial<Record<ThemeColor,string>>>}>;
+/** Snapshots are immutable. Subscribe delivers the current snapshot immediately. */
+export interface PanelTheme {
+  getSnapshot():ThemeSnapshot;
+  subscribe(listener:(snapshot:ThemeSnapshot)=>void):()=>void;
+}
+/** Use tr results as plain text, never markup. */
+export interface PanelTranslations {
+  readonly locale:PanelLocale;
+  tr(key:string,args?:Record<string,string|number>):string;
+}
+/** Timings are measured locally, from submission to settlement. */
+export type ClientMetrics = {calls:number,errors:number,totalMs:number,peakMs:number};
+/** Versioned, content-free JSON returned by exportDiagnostics. */
+export type ClientDiagnostics = ClientMetrics & {schema:1,recent:Array<{sequence:number,elapsedMs:number,
+  outcome:'success'|'rejected'|'timeout'|'busy'|'transport'}>};
+export type HostEvent = {type:'theme', id:string, mode:'dark'|'light', locale?:PanelLocale, values:Record<string,string>} |
   {type:'hostState', field:string, value:unknown};
 export interface PanelClient {
+  /** Live palette and locale, scoped to this port. */
+  readonly theme:PanelTheme;
+  /** Look up the current locale, fallback (default en), then the key. */
+  i18n(catalog:Partial<Record<PanelLocale,Record<string,string>>>,fallback?:PanelLocale):PanelTranslations;
+  /** Settlement totals since opening or clearing the panel. */
+  metrics():ClientMetrics;
+  /** Serialize ClientDiagnostics locally. Does not read host logs, upload or write files. */
+  exportDiagnostics():string;
+  /** Forget this panel's timings and bounded history. */
+  clearDiagnostics():void;
   call<T=unknown>(action:string, args?:object, timeoutMs?:number):Promise<T>;
   onEvent(listener:(event:HostEvent)=>void):()=>void;
   scope():PanelScope;
@@ -168,6 +200,12 @@ export type ProjectOperations = {
   'desktop.removeUiItems': [{expectedRevision:number,items:Array<{id:string,instance?:string}>},UiChangeReceipt];
   'desktop.clearUiItems': [{expectedRevision:number},UiChangeReceipt];
   'desktop.listUiGroups': [NoArgs,{nodeId:string,groups:Array<{id:string,sessionIds:string[]}>,sessionIds:string[],truncated:boolean}];
+  /** Only the caller's own publication, with no item contents. */
+  'desktop.getUiRevision': [NoArgs,UiChangeReceipt];
+  /** Acknowledges presentation of a native prompt. No execution or navigation guarantee. */
+  'desktop.locateSearchResult': [{reference:string},{accepted:true}];
+  /** The host appends only after an explicit user preview and confirmation. */
+  'desktop.offerContext': [{items:Array<{id:string,title:string,text:string,tokens?:number}>},{offered:number}];
   'desktop.takeSearchResult': [{reference:string},{kind:'session'|'project'|'command'|'plugin'}|null];
   'desktop.observeCorrelated': [{subscribe:boolean},{subscribed:boolean}];
   /** A separate grant. The reference expires with the invocation or when the panel closes. */
@@ -307,8 +345,11 @@ export type ProjectOperations = {
   'desktop.notify': [{text:string},{shown:boolean}];
   'desktop.observeTools': [{subscribe:boolean},{field:'tools',subscribed:boolean,value:null|{tools:{name:string,id:string,status:string}[]}}];
 };
+// Retain the capability map for helpers without adding a runtime property.
+declare const projectActions:unique symbol;
 /** Supply the action IDs and capability names declared in your component.json. */
 export type ProjectClient<A extends Record<string,keyof ProjectOperations>> = Omit<PanelClient,'call'> & {
+  readonly [projectActions]?:A;
   call<K extends keyof A & string>(action:K,args:ProjectOperations[A[K]][0],timeoutMs?:number):Promise<ProjectOperations[A[K]][1]>;
 };
 export function streamText(panel:PanelClient,actions:{stream:string,read:string,cancel:string},input:ProjectOperations['desktop.models.stream'][0],signal?:AbortSignal):AsyncGenerator<ProjectOperations['desktop.models.read'][1],void,void>;
@@ -316,3 +357,31 @@ export function streamText(panel:PanelClient,actions:{stream:string,read:string,
 /** Replace this mounted panel's desktop automation buttons. The returned function withdraws only this registration. */
 export function registerUiButtons(client:Pick<PanelClient,'call'|'onEvent'>, action:string,
   buttons:ReadonlyArray<{id:string,label:string,onClick:()=>void}>): Promise<()=>Promise<void>>;
+
+/** Plain JSON shared by migration state and device service payloads. */
+export type ClientJson = null|boolean|number|string|ClientJson[]|{[key:string]:ClientJson};
+/** Each step mutates only the listed keys, advancing from its zero-based index. */
+export type StateMigration = {
+  keys:readonly string[],versionKey:string,
+  steps:ReadonlyArray<(draft:Record<string,ClientJson>)=>void|Promise<void>>,
+  verify?:(saved:Readonly<Record<string,ClientJson>>)=>boolean|Promise<boolean>
+};
+/** Migrate only imported data in the current namespace. Check failures before retrying. */
+export function migrateState<G extends string,T extends string>(panel:NoInfer<{
+  readonly [projectActions]?:Record<G,'desktop.state.get'> & Record<T,'desktop.state.transaction'>;
+  call(action:G,args:ProjectOperations['desktop.state.get'][0]):Promise<StateValue>;
+  call(action:T,args:ProjectOperations['desktop.state.transaction'][0]):Promise<{revision:number}>;
+}>, actions:{get:G,transaction:T}, migration:StateMigration):Promise<{changed:boolean,version:number,revision:number}>;
+/** Host errors are intentionally opaque. Neither failure nor mismatch is retried. */
+export type DiscoveryFailure = {ok:false,code:'unsupported'|'invalidRequest'|'discoveryFailed'|'invalidCatalog'};
+/** Device-worker helpers always rediscover before calling an exact version. */
+export interface ServiceClient {
+  discover(provider:string):DiscoveryFailure|{ok:true,services:Readonly<Record<string,string>>};
+  call(provider:string,name:string,version:string,input:ClientJson):DiscoveryFailure|
+    {ok:false,code:'versionMismatch',available:string}|{ok:false,code:'missingService'|'callFailed'}|{ok:true,value:ClientJson};
+}
+/** Supply the device worker's work object. No panel or project capability is added. */
+export function createServiceClient(worker:{readonly services?:{
+  discover(provider:string):Record<string,string>;
+  call(provider:string,name:string,version:string,input:ClientJson):ClientJson;
+}}):ServiceClient;

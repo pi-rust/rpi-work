@@ -179,6 +179,22 @@ Type `/` at the start of a draft to see plugin commands. Tab completes, Enter or
 
 In **Settings → Integrations → Plugin Management**, select a plugin’s settings page to configure it. Expand **Entry settings** to show, hide or reorder individual entries. Turning off **Show plugin** hides its interface on this device and preserves its settings, entry preferences and prompt templates. **Go to uninstall** opens **Resource Catalog → Installed → Plugins** with the plugin ID filled in. Check the name, then click **Uninstall** and confirm.
 
+### Use plugin entries
+
+The desktop has 234 top-level slots, including 50 new ones. Enabled plugins appear according to the current project, conversation and view. For missing entries, open **Settings → Integrations → Plugin Management → Debug plugin**. Check registration, action grants and panel loading separately. For **Rendered on demand**, open the corresponding menu, tool details or file.
+
+- **Composer** — Expand **Send options** or check **Draft** and **Preflight checks** above the input. Paste and voice entries grant no clipboard or microphone access. If **Dropped files** appears, cancel or choose **Add as attachments** to let the host read the files.
+- **Context** — Open a plugin under **Context sources**. Select one item to preview its plain text. Review it before choosing **Confirm and append to draft**. Token counts are plugin estimates. Send the message yourself. Request fresh choices after editing the draft, switching conversations, reconnecting or revoking access.
+- **Search** — Press `⌘K` or `Ctrl+K` on Windows or Linux. Choose a plugin action beside a result. If **Locate the selected search result?** appears, check the plugin, node and target before selecting **Locate**. Projects and conversations open. Commands and plugin results receive focus only. After cancellation or expiry, select the result again.
+- **Conversations and files** — Look on delegation cards, the **Arguments** tab, failed or running calls, turn changes, questions and completed replies. Filter loaded paths in the file tree. Dropping files on the tree reveals choices without importing files. Source suggestions can follow the current line or selection. Formatting and completion entries appear only for writable files outside a save. They never edit automatically.
+- **Nodes and workspace** — Check node status in **Settings → Collaboration**. The local sharing invitation list shows plugin actions for valid grants. Use the header clock for **Recent items and recovery** or open **Review before quitting** voluntarily. Search Settings to find **Plugin search sources**. The host keeps the query private.
+- **Tray and notifications** — Use the header plug or **Plugin actions and status…** in the macOS menu bar, Windows tray or a compatible Linux tray. Then select an action in the workbench. Use the header bell for notification actions. On macOS and Windows, clicking a system notification can also open that panel.
+- **Worker actions** — **Action queued for the project worker** confirms admission only. Check the plugin for the outcome before repeating the action. For failed delivery, check the target and ensure the local project worker has permission, is running and has subscribed. Hiding an entry preserves its permissions.
+
+Interactive panels use WKWebView on macOS, WebView2 Runtime on Windows and WebKitGTK on Linux X11. The text fallback cannot call panel actions when an isolated view is unavailable.
+
+[Desktop outlet reference](work-plugin-outlets.md) · [Plugin specification and SDK](work-plugin-spec.md) · [Mobile components](mobile-plugins.md)
+
 ## Connect a computer or phone
 
 On the host, open **Settings → Collaboration**, enable local collaboration, prepare `rpi-node` and restart as prompted. Turn on **Allow WorkrPi Connections**. Check the address and certificate fingerprint on the host.
@@ -214,3 +230,17 @@ Open **Settings → General → Background Mode** in the local workbench on macO
 | Missing Chinese glyphs on Linux | Install a CJK font such as `fonts-noto-cjk` on Debian or Ubuntu and restart. |
 
 [Agent setup](acp-backends.md) · [Providers](provider-management.md) · [Project and session icons](work-plugin-spec.md#project-and-session-icons) · [Usage dashboard](../../examples/work-plugin-token-usage/README.md) · [Pairing and revocation](node-connection.md) · [Signed updates](automatic-updates.md) · [Platform requirements](../../apps/work-desktop/README.md#build-and-platforms)
+
+## Browse releases and sources
+
+Open Settings → Integrations → Resource Catalog → Installed → Plugins → Browse releases and sources. Choose the official repository, a local directory or a public HTTPS index, then select Load releases. Review a pasted address before saving it. Keep credentials out of links. Custom sources reject redirects. Select a new source if the directory is unavailable. Search filters the local snapshot and combines tags, favorites and update policies. The official listing covers recent releases only.
+
+The default channel shows stable builds. Select Include previews and reload. Check the channel, version, publisher and release notes before selecting Download and review. Both channels can contain the same version. The official badge only verifies the publishing account and archive digest supplied by the designated repository. Treat custom authors, permissions and dependencies as unverified claims. WorkrPi checks the downloaded archive’s ID, version, size, digest and host compatibility. Incompatible packages cannot be installed.
+
+Review permission changes and dependencies before confirming. Definite version, digest and command conflicts block installation. The node still verifies installed resources, shared dependencies and permission to replace native extensions. Each plugin defaults to Manual updates. Check only and Pin installed exclude it from batch updates. Unpin a version before replacing it. Updates never install automatically.
+
+To roll back, select a previous release or import the original TAR. The installed record must contain the same plugin, source lineage, version and digest in its history of up to 16 previous entries. Keep original archives. The host does not retain every old package. Review grants and confirm the rollback separately. No data is migrated automatically. Native resources or shared dependencies can still block the change.
+
+Check installed plugins verifies compatibility, archive digests, panels and grants locally. Export a list to transfer favorites, policies and layout. Preview the differences before importing. Only exact installed versions and digests can restore layout. Missing plugins are listed without installation. Lists exclude secrets, grants, sources, sessions, plugin storage and safe mode. Choose a new file for each export.
+
+Use Safe mode when troubleshooting startup. It pauses workbench commands, panels and project and device workers. Native extensions remain installed on the node. Authorized startup workers can resume when you exit safe mode. Restart project workers manually and confirm the binding. In Plugin management, refresh device worker status, stop or restart from the debugger. Wait for cooldown before refreshing after a failure. A queued click confirms admission only. Do not infer completion or replay it automatically.

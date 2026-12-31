@@ -1,6 +1,8 @@
-# WorkrPi desktop plugin reference for 81 UI slots
+# WorkrPi desktop plugin reference for 131 UI slots
 
 **English** · [简体中文](work-plugin-outlets.zh-CN.md) · [Plugin specification](work-plugin-spec.md)
+
+The desktop catalog grew from 184 to 234 top-level slots. Of these, 59 accept native components. This page covers 131 positions, including the 50 additions in rows 82–131. See the [plugin specification](work-plugin-spec.md) for the others. [Mobile components](mobile-plugins.md) have their own catalog and grants.
 
 To add a checklist to the browser, use `browser.selection.actions` with `openPanel`. To collect a practice review, use `review.summary.sections` with a native `form`. The tables below identify where each contribution appears, which ones need an action and which ones accept a `component`.
 
@@ -17,7 +19,7 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf example.outlets-1.0.0.tar \
 
 On a local test node, open **Settings → Integrations → Resource Catalog → Installed → Plugins → Import plugin TAR**. Check the ID `example.outlets`, version, digest and permission before **Trust and Install**. Enable the plugin. To try the forms, grant `desktop.takeUiAction`. The [component manifest](../../examples/work-plugin-outlets/panels/component.json) marks this single action `localOnly`. The example ships no worker or native resource and requests no browser, file or conversation access.
 
-The example uses 21 of the 81 positions. The **Example** column names each of its 12 native component types or the `Checklist` shortcut. Three additional `inspector.tabs` contributions provide the static **Review guide** and two receipts. Sample counts, charts and steps are fixed. They tell you nothing about actual usage, test results or notification history.
+The example uses 21 positions from rows 1–81. The **Example** column names each of its 12 native component types or the `Checklist` shortcut. Three additional `inspector.tabs` contributions provide the static **Review guide** and two receipts. Sample counts, charts and steps are fixed. They tell you nothing about actual usage, test results or notification history.
 
 1. Use the workbench header to open **Plugin window**, **Plugin dialog**, **Plugin drawer** and **Notifications**. Look for a bar chart, two tabs, a Quick/Full switch and a three-step timeline. Switching views changes only the displayed instructions.
 2. In a local test Git project, open **Changes** and find **Practice only** in the review summary. Enter `Example B`, choose `Full` and check the box. Scroll within the component if needed. Editing alone should leave the inspector unchanged. Choose **Confirm and send to plugin**. **Project receipt** should show `Example B`, `Full` and `true`. No review is posted. Open a source file and its outline to try a single input.
@@ -27,8 +29,8 @@ The example uses 21 of the 81 positions. The **Example** column names each of it
 
 ## Manifest and event rules
 
-- Add each entry to `contributions` with `type: "ui"`, a unique `id`, `slot`, `title` and `scope`. Use `session` for 11–20 and `project` for 55–69. The remaining positions accept `device`, `project`, `sessionMaybe` or `session`. A matching scope alone cannot create an absent row or open a closed menu.
-- **Action** means `.menu` or `.actions` requires `action`. **Label** allows display alone or an optional action. **Component** also allows a native `component` on 24 positions. The six earlier component slots remain available — `conversation.subagent.tree`, `conversation.goal.status`, `editor.diagnostics`, `git.review.sections`, `workspace.tasks.items` and `plugin.detail.sections`.
+- Add each entry to `contributions` with `type: "ui"`, a unique `id`, `slot`, `title` and `scope`. Within rows 1–81, use `session` for 11–20 and `project` for 55–69. Other positions in that range accept `device`, `project`, `sessionMaybe` or `session`. A matching scope alone cannot create an absent row or open a closed menu.
+- **Action** means `.menu` or `.actions` requires `action`. **Label** allows display alone or an optional action. **Component** also allows a native `component` at 24 positions in rows 1–81 and 28 in rows 82–131. Seven other slots support components — `node.status.items`, `conversation.subagent.tree`, `conversation.goal.status`, `editor.diagnostics`, `git.review.sections`, `workspace.tasks.items` and `plugin.detail.sections`.
 - For navigation, `{"type":"openPanel","target":"guide"}` resolves a panel ID in the same plugin within the allowed scope. Outside the browser, an explicit `runAction` can deliver an outlet context with `kind: "outlet"` and an optional host-selected `instance`. Treat the identifier as opaque. It grants no access to the target. Use static display in the separate workspace window.
 - Declare `input`, `select`, `checkbox` and `form` in the manifest with `runAction`. Use an interactive panel in the same plugin and scope. The sample targets `inspector.tabs`. Browser slots and the separate workspace window cannot submit forms. Use up to six unique fields per form. Text inputs accept one line up to 256 UTF-8 bytes. Never ask for credentials. Selects send option strings and checkboxes send booleans.
 - After confirmation the [receipt page](../../examples/work-plugin-outlets/panels/receipt.html) announces protocol 1, checks the parent, initialization message, protocol and single transferred port, then calls `take` once on that port. The result contains `action`, `slot` and `context`. With no pending submission the result is `null`. The page validates the expected source and fields, then renders plain text.
@@ -164,3 +166,88 @@ The header exposes launch buttons when contributions are available. The window, 
 | 79 | `workspace.search.result.actions` | Action | Beside each workbench search result. The query and labels stay in the host. | — |
 | 80 | `workspace.activitybar.items` | Label | At the bottom of the workbench activity rail. | — |
 | 81 | `workspace.notification.items` | Component | Open **Notifications** from the bell for a right-side native panel. This does not send system notifications. | `timeline` |
+
+## Composer · `project` or `session`
+
+Rows 82–131 accept authorized presentation updates. Use `openPanel` or `openSettings` for navigation. `runAction` requires `desktop.takeUiAction` on the receiving panel. Only local project workers can handle `runWorker` on `project` and `session` entries. With a remote node offline, `device` entries can still use `openPanel` or `openSettings` for static navigation. Clicks omit drafts, tool arguments, member details and file contents.
+
+| # | Slot | Type | Where it appears | Example |
+| --- | --- | --- | --- | --- |
+| 82 | `composer.send.menu` | Action | Expand **Send options** beside the run button and choose an action. Sending stays manual. | — |
+| 83 | `composer.preflight.sections` | Component | **Preflight checks** above a nonempty composer after IME composition ends. Suggestions cannot block sending. | — |
+| 84 | `composer.paste.actions` | Action | Choose an entry under **Paste** above the composer. Clipboard contents and paste events stay private. | — |
+| 85 | `composer.voice.actions` | Action | Choose a **Voice** entry above the composer. It grants no microphone access. | — |
+| 86 | `composer.draft.actions` | Action | Choose a **Draft** action above a nonempty composer once IME composition ends. | — |
+| 87 | `composer.context.providers` | Component | Open the plugin under **Context sources**. Select an offered item to preview it, then choose **Confirm and append to draft**. | — |
+| 88 | `composer.token.budget` | Component | Read plugin estimates under **Token budget** above the composer. Model limits stay unchanged. | — |
+| 89 | `composer.drop.handlers` | Label | Drop files onto the composer to reveal choices beside **Dropped files**. Cancel or use **Add as attachments** to let the host read them. Paths stay private. | — |
+
+## Execution and replies · `session` only
+
+Tool entries follow individual calls. Delegation covers `delegate_task`, `subagent`, `spawn_agent` and `agent_flow` with action `run`.
+
+| # | Slot | Type | Where it appears | Example |
+| --- | --- | --- | --- | --- |
+| 90 | `conversation.agent.header` | Component | Before the subagent tree on a delegation card. For `agent_flow` this requires `run`. | — |
+| 91 | `conversation.agent.actions` | Action | Choose an action after the same subagent tree. A plan preview does not qualify. | — |
+| 92 | `conversation.tool.arguments` | Component | Expand tool details and select **Arguments** to see the entry above the arguments. | — |
+| 93 | `conversation.tool.error` | Component | Inspect a failed tool call. Entries remain per call even in folded activity. | — |
+| 94 | `conversation.tool.running` | Component | Under a running tool during active online execution. Hidden in history previews and settled turns. | — |
+| 95 | `conversation.turn.header` | Component | Above the first transcript row of a turn. Pending queue bubbles are excluded. | — |
+| 96 | `conversation.turn.changes` | Component | Below a turn’s file changes panel, before reply actions. | — |
+| 97 | `conversation.checkpoint.actions` | Action | Choose an action under a completed `checkpoint` or `durable` checkpoint call. No checkpoint is restored. | — |
+| 98 | `conversation.handoff.actions` | Action | Choose an action under a completed delegation, `handoff` or `transfer_to_agent` call. | — |
+| 99 | `conversation.question.actions` | Action | Choose an entry on a pending question card or dialog. Submit the answer through the host. | — |
+| 100 | `conversation.btw.actions` | Action | Open the side question panel to use the entry. The question stays private. | — |
+| 101 | `conversation.response.rating` | Label | At the last part of a saved assistant reply at turn end, after streaming. The plugin handles any rating. | — |
+
+## File tree and source · `project` only
+
+Switch to source mode for the source toolbar and status bar. Instance keys can include a project-relative path and a `#L` line or range. Entries display content or invoke declared actions. They do not start a language server, read the buffer, edit files or jump automatically.
+
+| # | Slot | Type | Where it appears | Example |
+| --- | --- | --- | --- | --- |
+| 102 | `file.tree.providers` | Component | At the top of **Files**, after the operation form and before filters. The project tree stays in place. | — |
+| 103 | `file.tree.filters` | Component | Use **Filter file paths** for a path fragment or suffix such as `*.rs`. Esc clears it. Filtering uses loaded rows locally. | — |
+| 104 | `file.tree.drop.actions` | Action | Drop external files on the tree to reveal or dismiss actions at the top. The host discards the paths without forwarding them or importing files. | — |
+| 105 | `file.preview.actions` | Action | Open loaded project text or a decoded image in **Files** or **Changes**. Choose an action after the breadcrumb entries. | — |
+| 106 | `file.create.providers` | Component | Open **New File** in a loaded writable directory or project root. A directory key may be supplied. The filename and submission stay with the host. | — |
+| 107 | `editor.statusbar` | Component | At the bottom of the source editor beside the current line or selected line range. | — |
+| 108 | `editor.breadcrumb.actions` | Action | With project text or an image open, choose an entry before the file preview actions on the path row. | — |
+| 109 | `editor.find.actions` | Action | Use a plugin in the source toolbar or choose the native **Find in File**. The plugin gets only a path key. | — |
+| 110 | `editor.format.providers` | Component | Inspect suggestions for the current line or range in the source toolbar when writable and no save is in progress. | — |
+| 111 | `editor.completion.providers` | Component | Under the same write conditions, inspect cursor-line suggestions in the source toolbar. The host does not insert suggestions. | — |
+| 112 | `editor.definition.providers` | Component | Choose an entry for the current line or range in the source toolbar. The host does not resolve symbols. | — |
+| 113 | `editor.references.providers` | Component | View plugin content for the current line or range in the source toolbar. The host builds no reference index. | — |
+
+## Nodes and collaboration · `device` only
+
+Open **Settings → Collaboration** and check the current node on the overview, Local Settings or the remote devices page. Open the local sharing invitation list for collaboration entries. These disappear while editing grants, displaying an invitation link or refreshing the list. Keys omit addresses, tokens and member names.
+
+| # | Slot | Type | Where it appears | Example |
+| --- | --- | --- | --- | --- |
+| 114 | `node.connection.sections` | Component | Below connection status in **Node plugins**. Available during synchronization, hidden offline. | — |
+| 115 | `node.health.sections` | Component | After connection details in the same section. Access may still be syncing. | — |
+| 116 | `node.monitor.items` | Component | After health details on a ready node with a current conversation or remote probe latency. | — |
+| 117 | `node.resource.actions` | Action | Choose an action under **Node plugins** only when ready. Resource changes require separate access. | — |
+| 118 | `collaboration.member.actions` | Action | In **Collaboration plugins** below the local sharing invitation list, choose a device number with a valid grant. | — |
+| 119 | `collaboration.activity.items` | Component | Under **Current shared conversation** only when that conversation has recorded activity. | — |
+| 120 | `collaboration.session.actions` | Action | Choose an action under **Current shared conversation** when ready and covered by a verified sharing grant. | — |
+| 121 | `collaboration.presence.items` | Component | In **Node plugins** on a ready remote workbench. Only the current connection is verified. | — |
+
+## System entry points and workspace · `device` only
+
+The system entry uses the macOS menu bar, Windows tray or a compatible Linux tray. Notification clicks can open the workbench notification panel on macOS and Windows. On Linux use the header bell. Choose the actual plugin action inside the workbench after opening the panel.
+
+| # | Slot | Type | Where it appears | Example |
+| --- | --- | --- | --- | --- |
+| 122 | `tray.menu` | Action | Use the header plug or **Plugin actions and status…** in the system menu, then choose an action in the workbench. | — |
+| 123 | `tray.status.items` | Label | Read labels under **Plugin status** in the same panel. The system tray icon is unchanged. | — |
+| 124 | `notification.actions` | Action | Use the header bell for Notification Center. Actions also appear beside unobscured conversation result alerts and workbench notices. | — |
+| 125 | `workspace.startup.items` | Component | Read **Startup notices** below the header. Dismiss them for this workbench. | — |
+| 126 | `workspace.shutdown.review` | Component | Open **Review before quitting** from the header. **Quit WorkrPi** follows normal exit checks. The review is optional. | — |
+| 127 | `workspace.recovery.actions` | Action | Use **Recent items and recovery**. A strip also appears below the header when the local node is unavailable or the remote node is offline. | — |
+| 128 | `workspace.shortcut.groups` | Component | In shortcut settings, read **Plugin shortcuts** above workbench shortcuts. This group registers no keys. | — |
+| 129 | `workspace.recent.items` | Component | Use the header clock for **Recent items and recovery**. Plugin items appear above recovery actions. | — |
+| 130 | `workspace.global.status` | Component | Read **Workspace status** below the main workbench area. | — |
+| 131 | `settings.search.providers` | Component | Search Settings and check **Plugin search sources** at the end of the results. The query stays in Settings. | — |

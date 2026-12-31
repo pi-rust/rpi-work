@@ -1,0 +1,46 @@
+# 离线开发插件
+
+[English](DEVELOPMENT.md) · [SDK](README.md)
+
+在 WorkrPi 仓库根目录运行。准备 Node 22.13+ 和根工作区锁定依赖的 Cargo 离线缓存。命令行只用 Node 内置模块。浏览器测试另用 `tools` 已有的 Playwright 和已安装的 Chromium。无需安装插件或修改桌面配置。
+
+```sh
+sdk=crates/foundation/work-plugin-api/sdk
+scratch=$(mktemp -d "${TMPDIR%/}/work-sdk.XXXXXX")
+node "$sdk/dev.mjs" init "$scratch/panel" --id example.hello
+node "$sdk/dev.mjs" report "$scratch/panel"
+node "$sdk/dev.mjs" simulate "$scratch/panel" --grant desktop.notify
+node "$sdk/dev.mjs" simulate "$scratch/panel" --remote
+node "$sdk/dev.mjs" test "$scratch/panel" --browser
+node "$sdk/dev.mjs" pack "$scratch/panel" --out "$scratch/panel.tar"
+node "$sdk/dev.mjs" check "$scratch/panel.tar"
+node "$sdk/dev.mjs" serve "$scratch/panel"
+```
+
+`init` 在新目录创建项目检查器面板、通知动作和一份 `work.mjs`。预览时编辑 `panels/index.html`，把测试、截图和输出留在输入目录外。所有命令都可用 `--host 1.2.3` 指定目标版本，默认读取 `apps/work-desktop/Cargo.toml`。模板把该稳定版本设为最低宿主版本。
+
+## 报告与打包
+
+`check` 和 `report` 都接受插件目录或未压缩 tar。成功时向标准输出写 JSON，失败时向标准错误写 JSON 诊断并以非零状态退出。报告包括目标版本、宿主要求、归档 SHA-256、清单版本、界面与嵌套槽位、动作权限、后台权限、依赖和各面板编译后的字节数。`external` 列出安装时还需解析的外部依赖。指定版本用于核对 `engines.work`，槽位和能力按当前源码及本机编译平台检查，无法还原旧版实现或确认本机资源是否已安装。
+
+`pack` 将通过验证的确定性 POSIX ustar 字节写入新文件。输入目录仅保留声明的内容。读取时拒绝隐藏路径、大小写冲突、链接、特殊文件和空目录。检查器在当前仓库运行 `cargo run --offline --locked -q -p work-plugin-api --example dev_inspect -- VERSION`，通过标准输入传入归档。`Archive::parse` 校验文件归属、路径、权限、依赖、槽位和作用域并编译面板。每项 HTML 源文件和编译结果均不得超过 64 KiB。归档上限为 32 MiB、512 项。Node 不执行插件脚本。
+
+给 `check`、`report`、`test` 或 `pack` 添加 `--screenshots DIR` 可启用本地截图检查。单独目录放 1 到 8 张小写文件名的 PNG，例如 `panel-1.png`。本地检查限制每张 8 MiB，每边最多 4096 像素。使用非交错的 8 位 RGB 或 RGBA，去除文本和 EXIF 块。工具检查 PNG 签名、分块校验和、解压上限和行过滤器。截图不进入归档。发布前仍需人工检查隐私内容和发布渠道要求。
+
+## 预览与权限模拟
+
+在本机浏览器打开终端打印的随机链接并妥善保管。服务器只监听 `127.0.0.1`，默认临时端口，可用 `--port` 指定。固定路由、精确匹配 Host、校验请求中出现的 Origin、沙箱 `srcdoc`、受限 CSP 和每个面板独立的消息端口共同隔离预览。按 Ctrl+C 停止。插件数据只向浏览器提供已验证的编译面板及动作元数据。
+
+模拟授权默认全部关闭。勾选 `desktop.notify` 可试用示例。切换面板、本地或远程模式、增减授权时会替换 iframe，关闭旧端口和模拟客户端。轮询发现内容变化后重载并清除模拟授权。校验失败时移除旧预览，修正源文件后恢复。不传真实授权、凭据或项目文件，不启动后台脚本。浏览器只为 `desktop.notify` 提供模拟响应，其他动作拒绝执行。可信测试可用 [devtools.mjs](devtools.mjs) 显式提供模拟处理函数。
+
+`simulate` 可重复传入 `--grant 能力名`，添加 `--remote` 模拟远程。`probes` 数组逐面板、逐动作以空参数检查声明、作用域、检查器限制、`localOnly`、清单限额及模拟授权。通过只表示模拟器准入。真实调用还需要合法参数、有效注册和相应的原生确认。
+
+## 验证
+
+```sh
+node --test "$sdk"/*.test.mjs
+node --test "$sdk/dev.browser.mjs"
+node --test "$sdk/dev.contract.mjs"
+```
+
+前两条可离线运行，无需编译 Rust。浏览器夹具使用真实 SDK 端口握手和脚手架。第三条通过 CLI 调用 Rust，覆盖打包成功和拒绝场景。`test SOURCE` 统一运行 SDK 和 Rust 检查，并对传入插件验证默认拒绝。添加 `--browser` 会用 Rust 编译的 HTML 在 Chromium 中运行同一交互场景。测试日志写入标准错误。工具不会加载插件提供的 Node 测试或后台脚本。

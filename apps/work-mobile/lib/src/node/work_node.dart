@@ -26,6 +26,7 @@ part 'device_pairing.dart';
 part 'history_cache.dart';
 part 'history_reads.dart';
 part 'invitations.dart';
+part 'mobile_components.dart';
 part 'node_models.dart';
 part 'node_management.dart';
 part 'resource_selection.dart';
@@ -861,6 +862,56 @@ class WorkNode {
         WorkProject._fromJson(_object(_object(value)['project'])),
   );
 
+  /// Identity of the live grant and transport. A delegated device cannot
+  /// discover components. The node checks ownership for every request.
+  Object? get mobileComponentGeneration {
+    if (_closed ||
+        !_confirmed ||
+        needsAuthorization ||
+        _cookie == null ||
+        _cookieExpiresAt?.isAfter(DateTime.now()) == false ||
+        _device?.delegated == true ||
+        _history?.revoked == true ||
+        !recovery.available ||
+        recovery.blocked != null ||
+        recovery.recovering) {
+      return null;
+    }
+    return (_grant, _transport, recovery.revision);
+  }
+
+  /// Fetch the authorized catalog for a single connection, without caching it.
+  Future<List<MobileComponent>> mobileComponents(Object generation) =>
+      _mobileRequest(generation, MobileComponent.decodeList);
+
+  /// Invoke exactly one pinned entry. Never replay a POST after reconnection.
+  Future<String> invokeMobileComponent(
+    Object generation,
+    MobileComponent item,
+  ) => _mobileRequest(generation, item._decodeReply, item: item);
+
+  Future<T> _mobileRequest<T>(
+    Object generation,
+    T Function(Object?) decode, {
+    MobileComponent? item,
+  }) async {
+    bool current() => generation == mobileComponentGeneration;
+    const stale = NodeException(_invalidResponse);
+    if (!current()) throw stale;
+    final result = await _request(
+      item == null ? 'GET' : 'POST',
+      ['components', 'mobile', if (item != null) 'invoke'],
+      body: item?._body,
+      mutation: item != null,
+      markForbiddenAsAuthorizationLost: false,
+      isCurrent: current,
+      responseLimit: MobileComponent._bodyBytes,
+      decode: decode,
+    );
+    if (!current()) throw stale;
+    return result;
+  }
+
   Future<Set<String>> sessionManagementCapabilities() => _request(
     'GET',
     ['capabilities'],
@@ -1691,6 +1742,7 @@ class WorkNode {
     bool verifyConnection = true,
     bool recoverCookie = true,
     bool markForbiddenAsAuthorizationLost = true,
+    int? responseLimit,
     bool Function()? isCurrent,
     void Function()? onConnectionOpened,
     Duration timeout = _timeout,
@@ -1789,6 +1841,7 @@ class WorkNode {
             isCurrent: isCurrent,
             recoverCookie: false,
             markForbiddenAsAuthorizationLost: markForbiddenAsAuthorizationLost,
+            responseLimit: responseLimit,
           );
         }
         // Device renewal handles its own denial. A paused challenge (403)
@@ -1804,11 +1857,13 @@ class WorkNode {
         }
         throw _httpError(status, mutation: mutation);
       }
-      final data = jsonDecode(
-        folderListing
-            ? utf8.decode(await _readProjectBody(response, 4 * 1024 * 1024))
-            : await utf8.decoder.bind(response).join().timeout(timeout),
-      );
+      final limit = folderListing ? 4 * 1024 * 1024 : responseLimit;
+      final source = limit != null
+          ? utf8.decode(await _readProjectBody(response, limit))
+          : await utf8.decoder.bind(response).join().timeout(timeout);
+      final data = responseLimit == null
+          ? jsonDecode(source)
+          : _strictJson(source);
       _requireTransport(transport, unknown: mutation, revision: revision);
       if (checkingLogin && data is Json && data['authenticated'] == false) {
         await _rejectLogin();
@@ -1913,6 +1968,22 @@ List<String> _session(String id, [String? action]) {
 
 void _checkSessionMutation(Object? value, String id) {
   if (_object(value)['sessionId'] != id) throw const FormatException();
+}
+
+// The decoder visits each wire property before constructing its map. Count
+// properties and subtract map sizes to detect even escaped duplicate keys.
+Object? _strictJson(String source) {
+  var excess = 0;
+  final decoded = jsonDecode(
+    source,
+    reviver: (key, value) {
+      if (key is String) excess++;
+      if (value is Json) excess -= value.length;
+      return value;
+    },
+  );
+  if (excess != 0) throw const FormatException();
+  return decoded;
 }
 
 NodeException _httpError(int status, {bool mutation = false}) {

@@ -10,6 +10,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 import 'package:markdown/markdown.dart' as md;
 
+import '../mobile_components.dart';
 import '../node/work_node.dart';
 import '../work_controls.dart';
 import '../work_code_view.dart';
@@ -1412,6 +1413,7 @@ class ChatMessageTile extends StatelessWidget {
     this.durationLabel,
     this.compactDurationLabel,
     this.replyFooter,
+    this.mobileCurrent,
     this.hideThinking = false,
     this.expandActivity = false,
     this.collapseActivity = false,
@@ -1443,6 +1445,9 @@ class ChatMessageTile extends StatelessWidget {
   final String? durationLabel;
   final String? compactDurationLabel;
   final Widget? replyFooter;
+
+  /// Only the active, synchronized timeline may expose node contributions.
+  final bool Function()? mobileCurrent;
   final bool hideThinking;
   final bool expandActivity;
   final bool collapseActivity;
@@ -1588,6 +1593,10 @@ class ChatMessageTile extends StatelessWidget {
         copyReply,
       ],
     ];
+    final mobile = message._complete && mobileCurrent?.call() == true
+        ? MobileScope.of(context)
+        : null;
+    final plugins = mobile?.items(MobileSlot.messageActions);
     final actions = WorkContentActions(
       user
           ? context.tr('消息操作', 'Message actions')
@@ -1614,6 +1623,12 @@ class ChatMessageTile extends StatelessWidget {
             icon: LucideIcons300.fileText,
           ),
         ?quote,
+        if (mobile != null && plugins != null && plugins.isNotEmpty)
+          WorkMenuItem(
+            label: context.tr('消息插件', 'Message plugins'),
+            icon: LucideIcons300.layers,
+            value: mobile.action(context, plugins, current: mobileCurrent),
+          ),
       ],
     );
     final reading = theme.textTheme.bodyLarge!;
@@ -1655,6 +1670,14 @@ class ChatMessageTile extends StatelessWidget {
             onPressed: item.enabled ? item.value : null,
             icon: Icon(item.icon, size: 16),
           ),
+        if (plugins != null && plugins.isNotEmpty) actions.button(),
+        ?mobileButton(
+          context,
+          mobile,
+          MobileSlot.messageFooter,
+          compact: true,
+          current: mobileCurrent,
+        ),
         if (!user && message._complete && synthesizeReply != null)
           ReplyReadAloud(
             text: text,

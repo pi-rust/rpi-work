@@ -6,6 +6,7 @@ import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
 import 'conversation/read_aloud.dart';
 import 'conversation/runtime_panel.dart';
+import 'mobile_components.dart';
 import 'node/work_node.dart';
 import 'runtime_defaults.dart';
 import 'offline_storage.dart';
@@ -21,6 +22,7 @@ import 'work_theme.dart';
 Future<void> showWorkSettings(
   BuildContext context, {
   WorkNode? node,
+  MobileCatalog? mobile,
   RecentNodes? recentStore,
   VoidCallback? nodeDetails,
   VoidCallback? showUpdates,
@@ -28,13 +30,16 @@ Future<void> showWorkSettings(
   ValueChanged<bool>? setAggregateTools,
 }) => Navigator.of(context).push<void>(
   MaterialPageRoute<void>(
-    builder: (_) => _SettingsPage(
-      node: node,
-      recentStore: recentStore,
-      nodeDetails: nodeDetails,
-      showUpdates: showUpdates,
-      aggregateTools: aggregateTools,
-      setAggregateTools: setAggregateTools,
+    builder: (_) => MobileScope(
+      notifier: mobile,
+      child: _SettingsPage(
+        node: node,
+        recentStore: recentStore,
+        nodeDetails: nodeDetails,
+        showUpdates: showUpdates,
+        aggregateTools: aggregateTools,
+        setAggregateTools: setAggregateTools,
+      ),
     ),
   ),
 );
@@ -426,9 +431,24 @@ class _SettingsPageState extends State<_SettingsPage> {
         }, (p, v) => p.copyWith(messageWidth: v)),
       ],
     );
+    final mobile = MobileScope.of(context);
+    List<_Setting> pluginLinks(MobileSlot slot) => [
+      for (final item in mobile?.items(slot) ?? const <MobileComponent>[])
+        _link(
+          icon: LucideIcons300.layers,
+          title: item.title,
+          subtitle: item.plugin,
+          onTap: mobile!.action(context, [item]),
+        ),
+    ];
+    final plugins = group(
+      title: tr('插件设置', 'Plugin settings'),
+      children: pluginLinks(MobileSlot.settings),
+    );
     final alerts = group(
       title: tr('提醒', 'Alerts'),
       children: [
+        ...pluginLinks(MobileSlot.notifications),
         toggle(
           tr('任务与审批提醒', 'Task and approval alerts'),
           values.taskAlerts,
@@ -559,7 +579,7 @@ class _SettingsPageState extends State<_SettingsPage> {
         ),
       ],
     );
-    final left = <Widget>[?general, ?conversation, ?alerts];
+    final left = <Widget>[?general, ?conversation, ?alerts, ?plugins];
     final right = <Widget>[?appearance, ?keyboard, ?projects, ?about];
     return Scaffold(
       appBar: AppBar(title: Text(tr('设置', 'Settings'))),
@@ -624,6 +644,7 @@ class _SettingsPageState extends State<_SettingsPage> {
                                   ?conversation,
                                   ?appearance,
                                   ?alerts,
+                                  ?plugins,
                                   ?keyboard,
                                   ?projects,
                                   ?about,

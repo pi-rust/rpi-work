@@ -42,6 +42,7 @@ use gpui_component::{
 };
 use serde_json::{Value, json};
 use work_core::api::{AgentBackendOption, NativeKind};
+use work_plugin_api::UiSlot;
 use work_update::native::gpui::NetworkSettings;
 use work_viewmodel::theme::theme_contract::Theme;
 
@@ -2553,7 +2554,12 @@ impl Shell {
             }
         } else {
             list = list.track_scroll(&self.settings.search_scroll);
-            if self.settings.search_results.is_empty() && plugin_links.is_empty() {
+            // Providers are explicit destinations. Never bind the settings query to a plugin.
+            let providers = self.plugin_outlet(UiSlot::SettingsSearchProviders, None, cx);
+            if self.settings.search_results.is_empty()
+                && plugin_links.is_empty()
+                && providers.is_none()
+            {
                 list = list.child(
                     self.text(
                         self.tr(
@@ -2598,6 +2604,24 @@ impl Shell {
                             }))
                     }),
             );
+            if let Some(providers) = providers {
+                list = list.children(plugin_links.drain(..)).child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .gap_1()
+                        .px_2()
+                        .py_2()
+                        .child(self.text(
+                            self.tr("插件搜索来源", "Plugin search sources"),
+                            12.,
+                            palette.muted,
+                        ))
+                        .child(providers),
+                );
+            }
         }
         div()
             .id("settings-navigation")
@@ -3056,7 +3080,7 @@ impl Shell {
                 Section::General => self.general_settings(cx),
                 Section::Appearance => self.appearance_settings(cx),
                 Section::Notifications => self.notification_settings(cx),
-                Section::Shortcuts => self.shortcut_settings(),
+                Section::Shortcuts => self.shortcut_settings(cx),
                 Section::Configuration => vec![SettingsRow(
                     None,
                     self.provider_settings(cx).into_any_element(),
@@ -4966,7 +4990,7 @@ impl Shell {
         )
     }
 
-    fn shortcut_settings(&self) -> Vec<SettingsRow> {
+    fn shortcut_settings(&self, cx: &Context<Self>) -> Vec<SettingsRow> {
         let palette = self.palette;
         let shortcuts: [(&str, &[&str]); 9] = [
             (
@@ -5006,45 +5030,48 @@ impl Shell {
                 &["↑", "↓"],
             ),
         ];
-        super::workbench_search::COMMANDS
-            .iter()
-            .filter_map(|command| command.shortcut.map(|binding| (command.label, binding)))
-            .map(|((chinese, english), (key, shift))| {
-                let keys = [
-                    super::PRIMARY_MODIFIER_LABEL,
-                    if shift { "Shift" } else { "" },
-                    key,
-                ];
-                (
-                    self.tr(chinese, english),
-                    keys.into_iter()
-                        .filter(|key| !key.is_empty())
-                        .collect::<Vec<_>>(),
+        let mut rows = Vec::new();
+        if let Some(groups) = self.plugin_outlet(UiSlot::WorkspaceShortcutGroups, None, cx) {
+            rows.push(self.settings_heading(self.tr("插件快捷键", "Plugin shortcuts"), false));
+            rows.push(SettingsRow(None, groups));
+            rows.push(self.settings_heading(self.tr("工作台快捷键", "Workbench shortcuts"), true));
+        }
+        rows.extend(
+            super::workbench_search::COMMANDS
+                .iter()
+                .filter_map(|command| command.shortcut.map(|binding| (command.label, binding)))
+                .map(|((chinese, english), (key, shift))| {
+                    let keys = [
+                        super::PRIMARY_MODIFIER_LABEL,
+                        if shift { "Shift" } else { "" },
+                        key,
+                    ];
+                    (
+                        self.tr(chinese, english),
+                        keys.into_iter()
+                            .filter(|key| !key.is_empty())
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .chain(
+                    shortcuts
+                        .into_iter()
+                        .map(|(label, keys)| (label, keys.to_vec())),
                 )
-            })
-            .chain(
-                shortcuts
-                    .into_iter()
-                    .map(|(label, keys)| (label, keys.to_vec())),
-            )
-            .map(|(label, keys)| {
-                SettingsRow(
-                    None,
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .min_h(px(46.0))
-                        .border_t_1()
-                        .border_color(palette.line)
-                        .child(self.text(label, 13.0, palette.text))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .gap_1()
-                                .children(keys.iter().map(|key| {
+                .map(|(label, keys)| {
+                    SettingsRow(
+                        None,
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .min_h(px(46.0))
+                            .border_t_1()
+                            .border_color(palette.line)
+                            .child(self.text(label, 13.0, palette.text))
+                            .child(div().flex().flex_none().gap_1().children(keys.iter().map(
+                                |key| {
                                     self.text(*key, 12.0, palette.text)
                                         .min_w(px(23.0))
                                         .px_1()
@@ -5053,12 +5080,13 @@ impl Shell {
                                         .bg(palette.subtle)
                                         .border_1()
                                         .border_color(palette.line)
-                                })),
-                        )
-                        .into_any_element(),
-                )
-            })
-            .collect()
+                                },
+                            )))
+                            .into_any_element(),
+                    )
+                }),
+        );
+        rows
     }
 
     fn check_notification(&mut self, delivery: Task<Delivery>, cx: &mut Context<Self>) {

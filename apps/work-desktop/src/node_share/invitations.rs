@@ -13,6 +13,9 @@ use super::{LOGIN_QR_SIDE, Qr, Shell, scope::Editor, unix_seconds};
 use crate::data::sharing_invitations::{CreatedInvitation, InvitationList, Request, Response};
 use work_core::api::InvitationScope;
 
+#[path = "outlets.rs"]
+mod outlets;
+
 pub(super) struct Invitations {
     pub(super) visible: bool,
     pub(super) editor: Editor,
@@ -20,6 +23,7 @@ pub(super) struct Invitations {
     invite: DurationField,
     access: DurationField,
     list: Option<InvitationList>,
+    list_owner: Option<crate::data::Node>,
     created: Option<DisplayedInvitation>,
     pending: Option<Task<()>>,
     expiry: Option<Task<()>>,
@@ -89,6 +93,7 @@ impl Shell {
                     invite: DurationField::new("120", window, cx),
                     access: DurationField::new("86400", window, cx),
                     list: None,
+                    list_owner: None,
                     created: None,
                     pending: None,
                     expiry: None,
@@ -158,6 +163,7 @@ impl Shell {
         if invitations.pending.is_some() {
             return;
         }
+        invitations.list_owner = None;
         let Some(node) = self.node.clone() else {
             return;
         };
@@ -231,6 +237,7 @@ impl Shell {
                 {
                     invitations.editor = Editor::default();
                 }
+                invitations.list_owner = self.node.clone();
                 invitations.list = Some(list);
             }
             Ok(Some(Response::Created(invitation))) => {
@@ -406,6 +413,7 @@ impl Shell {
             })
             .when_some(invitations.list.as_ref(), |body, list| {
                 body.child(self.invitation_list_body(list, busy, cx))
+                    .children(self.share_outlets(invitations, cx))
             })
     }
 
@@ -623,6 +631,7 @@ impl Shell {
                     busy,
                     cx,
                 )
+                .debug_selector(move || format!("issued-device-{index}"))
                 .when_some(
                     revision.filter(|_| device.expires_at.is_none_or(|at| at > now)),
                     |row, revision| {

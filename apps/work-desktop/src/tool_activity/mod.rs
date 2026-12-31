@@ -363,6 +363,23 @@ fn agent_card_slot(name: &str) -> Option<UiSlot> {
     }
 }
 
+// Only inspect the action discriminator. Neither arguments nor results become
+// an instance key, and an unrecognized payload cannot imply a completed action.
+fn call_action_is(block: &ToolView, history: &[serde_json::Value], expected: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Call<'a> {
+        action: &'a str,
+    }
+    if let Some(args) = block
+        .historical_arguments(history)
+        .filter(|args| args.is_object())
+    {
+        return args["action"] == expected;
+    }
+    serde_json::from_str::<Call<'_>>(&block.display_arguments(history))
+        .is_ok_and(|call| call.action == expected)
+}
+
 pub(super) fn tool_action_target(block: &ToolView) -> ActionTarget {
     ActionTarget::Tool {
         call_id: block.id.clone(),
@@ -403,12 +420,69 @@ impl Shell {
         )
     }
 
-    pub(super) fn agent_card_group(
+    // Called either under the folded activity summary or on its individual
+    // cards. Never use the disclosure key, which changes with the view mode.
+    pub(super) fn tool_call_outlets(
         &self,
         block: &ToolView,
+        history: &[serde_json::Value],
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        self.agent_tool_group(agent_card_slot(&block.name)?, block, cx)
+        if !self.desktop_plugins.has_transcript_outlets() {
+            return None;
+        }
+        let agent_slot = agent_card_slot(&block.name);
+        let name = block.name.strip_prefix("functions.").unwrap_or(&block.name);
+        // An Agent Flow plan is a preview. It has not started any workers.
+        let agent = agent_slot == Some(UiSlot::ConversationSubagentTree)
+            && (name != "agent_flow" || call_action_is(block, history, "run"));
+        let completed = block.status == "completed";
+        let checkpoint = completed
+            && (name == "checkpoint"
+                || name == "durable"
+                    && self.has_plugin_slot(UiSlot::ConversationCheckpointActions)
+                    && call_action_is(block, history, "checkpoint"));
+        let handoff = completed && (agent || matches!(name, "handoff" | "transfer_to_agent"));
+        let running = block.status == "running"
+            && self.transcript.user_history.context.is_none()
+            && self.runtime.frame.as_ref().is_some_and(|frame| {
+                frame.projection.connection == work_core::ConnectionState::Online
+                    && !matches!(
+                        frame.projection.phase,
+                        work_core::RunPhase::Ready | work_core::RunPhase::Settled(_)
+                    )
+            });
+        let outlet = |slot| {
+            self.conversation_target_outlet(slot, &block.id, cx)
+                .map(IntoElement::into_any_element)
+        };
+        let mut items = agent
+            .then(|| outlet(UiSlot::ConversationAgentHeader))
+            .flatten()
+            .into_iter()
+            .chain(agent_slot.and_then(|slot| self.agent_tool_group(slot, block, cx)))
+            .chain(
+                [
+                    (agent, UiSlot::ConversationAgentActions),
+                    (running, UiSlot::ConversationToolRunning),
+                    (block.status == "failed", UiSlot::ConversationToolError),
+                    (checkpoint, UiSlot::ConversationCheckpointActions),
+                    (handoff, UiSlot::ConversationHandoffActions),
+                ]
+                .into_iter()
+                .filter(|(enabled, _)| *enabled)
+                .filter_map(|(_, slot)| outlet(slot)),
+            );
+        let first = items.next()?;
+        Some(
+            div()
+                .id(SharedString::from(format!("call-outlets/{}", block.id)))
+                .min_w_0()
+                .w_full()
+                .child(first)
+                .children(items)
+                .into_any_element(),
+        )
     }
 
     pub(super) fn activity_group(
@@ -688,7 +762,9 @@ impl Shell {
                 !open && self.desktop_plugins.has_transcript_outlets(),
                 |group| {
                     group.children(items.iter().filter_map(|item| match item {
-                        ActivityItem::Tool { block, .. } => self.agent_card_group(block, cx),
+                        ActivityItem::Tool { block, .. } => {
+                            self.tool_call_outlets(block, history, cx)
+                        }
                         ActivityItem::Note { .. } => None,
                     }))
                 },

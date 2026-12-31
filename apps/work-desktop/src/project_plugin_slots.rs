@@ -4,7 +4,7 @@ use gpui::{AnyElement, Context, div, prelude::*, px};
 
 use super::{ActionTarget, Contents, Shell, Tab, UiSlot, plugin_relative_path};
 
-const SECTION_MAX_HEIGHT: f32 = 112.;
+pub(super) const SECTION_MAX_HEIGHT: f32 = 112.;
 
 // Both history endpoints use git log %H (full SHA-1 or SHA-256 object ID).
 pub(in crate::shell) fn plugin_commit_id(id: &str) -> Option<&str> {
@@ -187,7 +187,7 @@ fn history_keys_require_full_git_object_ids() {
 }
 
 #[cfg(all(test, feature = "ui-tests"))]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{
         Workbench,
@@ -209,7 +209,10 @@ mod tests {
         catalog_with_outlets(grants, &[])
     }
 
-    fn catalog_with_outlets(grants: &[&str], slots: &[UiSlot]) -> Store {
+    pub(in crate::shell::project_files) fn catalog_with_outlets(
+        grants: &[&str],
+        slots: &[UiSlot],
+    ) -> Store {
         let mut contributions = vec![json!({"type":"ui", "id":"panel", "scope":"project",
             "slot":UiSlot::BottomPanels, "title":"Tools"})];
         for (slot, id) in EDITOR
@@ -233,7 +236,7 @@ mod tests {
         }]})).unwrap())
     }
 
-    fn fixture<'a>(
+    pub(in crate::shell::project_files) fn fixture<'a>(
         cx: &'a mut gpui::TestAppContext,
         root: &std::path::Path,
     ) -> (gpui::Entity<Shell>, &'a mut gpui::VisualTestContext) {
