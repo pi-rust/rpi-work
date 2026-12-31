@@ -19,6 +19,14 @@ pub(crate) enum Status {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct Waiting {
+    #[serde(default)]
+    pub reason: String,
+    pub deadline_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Goal {
     pub id: String,
     pub title: String,
@@ -28,6 +36,12 @@ pub(crate) struct Goal {
     pub active_ms: Option<u64>,
     pub active_since: Option<u64>,
     pub token_budget: Option<u64>,
+    pub tokens_used: Option<u64>,
+    #[serde(default)]
+    pub usage_unavailable: bool,
+    pub automatic_turns: Option<u32>,
+    pub waiting: Option<Waiting>,
+    pub safety_pause_cause: Option<String>,
     pub max_turns: Option<u32>,
     pub turns_used: Option<u32>,
     pub deadline_ms: Option<u64>,
@@ -41,8 +55,8 @@ pub(crate) enum Action {
     Turns(Option<u32>),
 }
 
-// rpi-goal starts work immediately and only accepts `turns N` as a separate
-// command. Never apply a delayed limit to the previous or an unrelated goal.
+// Older extensions only accept `turns N` after start. Verify the checkpoint
+// before deciding whether a separate command is needed.
 #[derive(Clone)]
 pub(crate) struct StartLimit {
     pub previous_id: Option<String>,
@@ -59,8 +73,8 @@ impl StartLimit {
             && goal.notes == self.notes
             && goal.token_budget == self.tokens
             && goal.deadline_ms.is_none()
-            && goal.max_turns.is_none()
-            && goal.status == Status::Active
+            && (goal.max_turns == Some(self.turns)
+                || (goal.max_turns.is_none() && goal.status == Status::Active))
     }
 }
 
@@ -193,6 +207,9 @@ impl StartLimit {
             .await?
             .filter(|g| self.matches(g))
             .ok_or(())?;
+        if current.max_turns == Some(self.turns) {
+            return Ok(());
+        }
         if set_turns(client, session, &current, Some(self.turns))
             .await
             .is_err()
@@ -285,6 +302,11 @@ mod tests {
         let mut state = json!({"id":"new","title":"review","notes":"read only","tokenBudget":8000,"status":"active","turnsUsed":0});
         let goal: Goal = serde_json::from_value(state.clone()).unwrap();
         assert!(limit.matches(&goal));
+        let mut stopped = goal.clone();
+        stopped.status = Status::BudgetLimited;
+        stopped.max_turns = Some(limit.turns);
+        stopped.turns_used = Some(limit.turns);
+        assert!(limit.matches(&stopped));
         state["turnsUsed"] = json!(1);
         let advanced: Goal = serde_json::from_value(state.clone()).unwrap();
         assert_eq!(advanced.turns_used, Some(1));

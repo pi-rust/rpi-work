@@ -1,4 +1,5 @@
-"""Run on macOS or Linux with the ui-tests binary, rpi executable and rpi-goal dynamic library, in that order."""
+"""Run on macOS or Linux with the ui-tests binary, rpi executable and rpi-goal dynamic library, in that order.
+Add --start-turns for an extension advertising the atomic start option."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -28,7 +29,7 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(b'data: [DONE]\n\n')
 
 
-def verify(test, runtime, extension, limit):
+def verify(test, runtime, extension, limit, atomic):
     with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Fixture) as server:
         root = Path(tmp).resolve()
         agent = root / 'agent'
@@ -56,6 +57,8 @@ exec "$FIXTURE_RPI" "$@"
                    RPI_WORK_CONFIG_DIR=str(root / 'config'), RPI_CODING_AGENT_DIR=str(agent),
                    PROJECT_FIXTURE_RPI=str(launcher), FIXTURE_RPI=str(runtime), FIXTURE_GOAL=str(extension),
                    FIXTURE_TURNS=str(limit))
+        if atomic:
+            env['FIXTURE_START_TURNS'] = '1'
         name = 'shell::goal::dialog::tests::live_goal_turn_limit'
         result = subprocess.run([test, name, '--ignored', '--exact'], cwd=root, env=env, timeout=65,
                                 stdout=subprocess.PIPE, text=True)
@@ -63,9 +66,19 @@ exec "$FIXTURE_RPI" "$@"
         result.check_returncode()
         server.shutdown()
         assert '1 passed' in result.stdout and server.calls == limit, server.calls
+        if atomic:
+            # Only inspect this fixture's isolated branch. A later correction
+            # would leave an initial unbounded checkpoint in the journal.
+            entries = (json.loads(line) for path in root.rglob('*.jsonl')
+                       if not path.name.endswith('.progress.jsonl')
+                       for line in path.read_text().splitlines() if line.strip())
+            first = next(entry['data']['active'] for entry in entries
+                         if entry.get('customType') == 'goal-state' and entry['data'].get('active'))
+            assert first['maxTurns'] == limit and first['turnsUsed'] == 0
 
 
 if __name__ == '__main__':
-    paths = [Path(arg).resolve(strict=True) for arg in sys.argv[1:]]
+    atomic = sys.argv[-1] == '--start-turns'
+    paths = [Path(arg).resolve(strict=True) for arg in (sys.argv[1:-1] if atomic else sys.argv[1:])]
     for limit in (1, 2):
-        verify(*paths, limit)
+        verify(*paths, limit, atomic)
