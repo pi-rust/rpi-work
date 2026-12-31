@@ -21,6 +21,8 @@ pub(crate) enum Status {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Waiting {
     #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
     pub reason: String,
     pub deadline_ms: Option<u64>,
 }
@@ -79,8 +81,18 @@ impl StartLimit {
 }
 
 impl Goal {
+    // The extension keeps a waiting goal active so it can wake later. A
+    // non-null wait takes precedence for presentation and manual resume only.
+    pub fn display_status(&self) -> Status {
+        if self.status == Status::Active && self.waiting.is_some() {
+            Status::Waiting
+        } else {
+            self.status
+        }
+    }
+
     pub fn toggle(&self) -> Action {
-        if self.status == Status::Active {
+        if self.display_status() == Status::Active {
             Action::Pause
         } else {
             Action::Resume
@@ -88,7 +100,9 @@ impl Goal {
     }
 
     pub fn elapsed(&self, now: u64) -> Option<u64> {
-        let running = self.active_since.filter(|_| self.status == Status::Active);
+        let running = self
+            .active_since
+            .filter(|_| self.display_status() == Status::Active);
         if self.active_ms.is_none() && running.is_none() {
             return None;
         }
@@ -105,6 +119,7 @@ impl Goal {
     pub fn matches(&self, other: &Self) -> bool {
         self.id == other.id
             && self.status == other.status
+            && self.waiting == other.waiting
             && self.title == other.title
             && self.notes == other.notes
             && self.token_budget == other.token_budget
@@ -264,7 +279,7 @@ impl Node {
                     Ok(())
                 }
                 (Action::Resume, Some(g))
-                    if g.status == Status::Active && g.title == current.title =>
+                    if g.display_status() == Status::Active && g.title == current.title =>
                 {
                     Ok(())
                 }
@@ -326,6 +341,28 @@ mod tests {
             assert!(!limit.matches(&changed), "{key}");
             assert!(!goal.matches(&changed), "{key}");
         }
+    }
+
+    #[test]
+    fn nested_wait_stops_the_clock_and_invalidates_actions_before_resume() {
+        let mut state = json!({"sessionId":"s","filtered":true,"entries":[{
+            "customType":"goal-state","data":{"active":{
+                "id":"g","status":"active","title":"Check layout","activeMs":5000,
+                "activeSince":1000000,"waiting":{"kind":"provider","reason":"temporary failure"}
+            }}
+        }]});
+        let waiting = checkpoint("s", &state).unwrap().unwrap();
+        assert_eq!(waiting.display_status(), Status::Waiting);
+        assert_eq!(waiting.toggle(), Action::Resume);
+        assert_eq!(waiting.elapsed(1034000), Some(5));
+        state["entries"][0]["data"]["active"]["waiting"] = Value::Null;
+        let recovered = checkpoint("s", &state).unwrap().unwrap();
+        assert_eq!(recovered.display_status(), Status::Active);
+        assert_eq!(recovered.toggle(), Action::Pause);
+        assert!(!waiting.matches(&recovered));
+        let mut paused = waiting;
+        paused.status = Status::Paused;
+        assert_eq!(paused.display_status(), Status::Paused);
     }
 
     #[test]

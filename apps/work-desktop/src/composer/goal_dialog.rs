@@ -942,7 +942,7 @@ mod tests {
                 goal.usage_unavailable = true;
                 assert!(s.goal_status_detail(&goal).is_none());
                 let waiting: Goal = serde_json::from_value(json!({
-                    "id":"goal", "title":"check", "status":"waiting",
+                    "id":"goal", "title":"check", "status":"active",
                     "waiting":{"reason":"Build pending", "deadlineMs":1_800_000_000_000_u64}
                 }))
                 .unwrap();
@@ -1058,7 +1058,15 @@ mod tests {
                             g.current,
                             g.notice.as_ref().map(|n| &n.0)
                         );
-                        if g.read.is_none() && g.dialog.is_none() {
+                        // This fixture binds a real node to a test frame without
+                        // a live event stream. Read the same checkpoint the
+                        // agent_settled event refreshes, including in details.
+                        if g.read.is_none()
+                            && (g.dialog.is_none()
+                                || g.current
+                                    .as_ref()
+                                    .is_some_and(|goal| goal.display_status() == Status::Active))
+                        {
                             s.refresh_goal(cx);
                         }
                     })
@@ -1090,6 +1098,44 @@ mod tests {
         let start = cx.debug_bounds("goal-start").unwrap().center();
         cx.simulate_click(start, Default::default());
         wait(cx, |s| !s.goal_dialog_open());
+        let provider_wait = std::env::var_os("FIXTURE_PROVIDER_WAIT").is_some();
+        if provider_wait {
+            wait(cx, |s| {
+                s.composer
+                    .goal
+                    .current
+                    .as_ref()
+                    .is_some_and(|g| g.display_status() == Status::Waiting)
+            });
+            let summary = cx.debug_bounds("goal-summary").unwrap().center();
+            cx.simulate_click(summary, Default::default());
+            wait(cx, |s| {
+                s.goal_dialog_open() && s.composer.goal.read.is_none()
+            });
+            cx.update(|_, cx| {
+                let s = shell.read(cx);
+                let goal = s.composer.goal.current.as_ref().unwrap();
+                assert_eq!(goal.toggle(), Action::Resume);
+                assert_eq!(goal.waiting.as_ref().unwrap().kind, "provider");
+                assert!(
+                    !s.goal_status_detail(goal)
+                        .unwrap()
+                        .contains("fixture error")
+                );
+            });
+            assert!(cx.debug_bounds("goal-status-detail").is_some());
+            let resume = cx.debug_bounds("goal-dialog-toggle").unwrap().center();
+            cx.simulate_click(resume, Default::default());
+            wait(cx, |s| {
+                s.goal_dialog_open()
+                    && s.composer.goal.write.is_none()
+                    && s.composer
+                        .goal
+                        .current
+                        .as_ref()
+                        .is_some_and(|g| g.waiting.is_none())
+            });
+        }
         // Leave the UI unpolled while the fast provider answers. The limit
         // must be set by the node task without another UI frame.
         std::thread::sleep(Duration::from_millis(200));
@@ -1100,8 +1146,10 @@ mod tests {
                 .as_ref()
                 .is_some_and(|g| g.status == Status::BudgetLimited)
         });
-        let summary = cx.debug_bounds("goal-summary").unwrap().center();
-        cx.simulate_click(summary, Default::default());
+        if !provider_wait {
+            let summary = cx.debug_bounds("goal-summary").unwrap().center();
+            cx.simulate_click(summary, Default::default());
+        }
         wait(cx, |s| {
             s.goal_dialog_open() && s.composer.goal.read.is_none()
         });
@@ -1125,7 +1173,7 @@ mod tests {
             shell.update(cx, |s, cx| {
                 let form = s.composer.goal.dialog.as_ref().unwrap();
                 assert_eq!(form.turns.read(cx).value().as_str(), turns.to_string());
-                form.turns.update(cx, |i, cx| i.set_value("3", w, cx));
+                form.turns.update(cx, |i, cx| i.set_value("6", w, cx));
             })
         });
         cx.run_until_parked();
@@ -1136,7 +1184,7 @@ mod tests {
                 .goal
                 .current
                 .as_ref()
-                .is_some_and(|g| g.max_turns == Some(3))
+                .is_some_and(|g| g.max_turns == Some(6))
         });
         cx.update(|_, cx| {
             let goal = shell.read(cx).composer.goal.current.as_ref().unwrap();

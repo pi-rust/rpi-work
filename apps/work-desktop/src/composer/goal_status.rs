@@ -20,9 +20,26 @@ fn budget(used: Option<impl ToString>, limit: Option<impl ToString>, unlimited: 
 
 impl Shell {
     pub(super) fn goal_status_detail(&self, goal: &Goal) -> Option<String> {
-        let detail = match goal.status {
+        let detail = match goal.display_status() {
             Status::Waiting | Status::UsageLimited => {
-                let reason = goal.waiting.as_ref()?.reason.trim();
+                let wait = goal.waiting.as_ref()?;
+                // Provider failures may contain raw response bodies or secrets.
+                if wait.kind == "provider" {
+                    return Some(self.tr(
+                        "模型请求失败，自动续跑已暂停。服务恢复后可点击「继续目标」。",
+                        "The model request failed. Choose Resume goal when the provider is available.",
+                    ).to_owned());
+                }
+                if wait.kind == "usage" {
+                    return Some(
+                        self.tr(
+                            "模型用量受限，请检查可用额度。",
+                            "Check the provider's available quota.",
+                        )
+                        .to_owned(),
+                    );
+                }
+                let reason = wait.reason.trim();
                 return (!reason.is_empty()).then(|| reason.to_owned());
             }
             Status::Paused => match goal.safety_pause_cause.as_deref()? {
@@ -63,7 +80,7 @@ impl Shell {
 
     pub(super) fn goal_status_card(&self, goal: &Goal, clock: &Entity<Clock>) -> Div {
         let p = self.palette;
-        let color = match goal.status {
+        let color = match goal.display_status() {
             Status::Active | Status::Complete => p.success,
             Status::Waiting => p.info,
             Status::Paused => p.muted,
@@ -83,7 +100,12 @@ impl Shell {
         let wake = goal
             .waiting
             .as_ref()
-            .filter(|_| matches!(goal.status, Status::Waiting | Status::UsageLimited))
+            .filter(|_| {
+                matches!(
+                    goal.display_status(),
+                    Status::Waiting | Status::UsageLimited
+                )
+            })
             .and_then(|wait| wait.deadline_ms);
         div()
             .debug_selector(|| "goal-status-card".into())
@@ -96,7 +118,7 @@ impl Shell {
             .child(
                 row(self.tr("目标状态", "Goal status")).child(
                     self.text(
-                        self.goal_status_label(goal.status, true)
+                        self.goal_status_label(goal.display_status(), true)
                             .unwrap_or_default(),
                         14.,
                         color,
