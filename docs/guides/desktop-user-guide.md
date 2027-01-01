@@ -181,6 +181,11 @@ In **Settings → Integrations → Plugin Management**, select a plugin’s sett
 
 ### Use plugin entries
 
+- When a terminal, debug or test entry is enabled for your project, choose **Developer tools → Plugin authoring** in the header. Search by area or slot ID, select a slot, edit the plugin name and check the read-only preview. Copy `plugin.json` after validation. Simulated queries grant no access. Closing the drawer discards edits you have not copied.
+- Plugins with native cards can show their titles beside saved messages. Click to expand or close. Sort a table by a column, or switch the pivot grouping and select a group for details. Data comes from the manifest. Card clicks cannot send messages or approve tool calls.
+
+See the [manifest builder](plugin-authoring-desktop.md), [message cards](plugin-message-cards.md) and [offline plugin examples](plugin-apps.md).
+
 The desktop has 277 top-level slots, including 43 new ones. Enabled plugins appear according to the current project, conversation and view. For missing entries, open **Settings → Integrations → Plugin Management → Debug plugin**. Check registration, action grants and panel loading separately. For **Rendered on demand**, open the corresponding menu, tool details or file.
 
 Plugins can appear in the model picker, provider and agent settings, session tool list, composer context, release browser and workspace commands. With relevant plugins enabled in the current project, choose Developer tools in the workbench header to inspect recorded terminal, debug and test calls. Select output by line and extend with Shift. These views do not launch commands or attach debuggers. Plugins supply coverage information. Select the target again after switching nodes or sessions.
