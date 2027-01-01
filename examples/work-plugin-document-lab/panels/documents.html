@@ -9,7 +9,7 @@ p,h1,h2,h3,h4,h5,h6,ul,ol,blockquote{margin:8px 0}
 label:not([hidden]){display:block;font-weight:600;flex:1 1 150px}
 button,input,select,textarea{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:6px 9px;max-width:100%}
 button{cursor:pointer;font-weight:550}button:disabled{opacity:.55;cursor:default}
-button:hover:enabled,.primary{background:var(--tint);border-color:var(--accent);color:var(--accent)}
+button:hover:enabled,button[aria-pressed=true],.primary{background:var(--tint);border-color:var(--accent);color:var(--accent)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 input,textarea,label select{display:block;width:100%;font-weight:400;margin:5px 0 9px}
 textarea,pre,code{font:13px/1.6 ui-monospace,monospace;tab-size:4}
@@ -35,6 +35,7 @@ svg{display:block;margin:auto;color:var(--accent)}svg text{fill:var(--ink);font:
       <label><span data-t="source"></span><textarea id="source" spellcheck="false" autocomplete="off"></textarea></label>
       <div class="bar">
         <button id="preview" class="primary" data-t="preview"></button>
+        <button id="live" hidden aria-pressed="false" data-t="live"></button>
         <button id="take" data-t="take" disabled></button>
         <button id="clear" data-t="clear"></button>
       </div>
@@ -63,13 +64,16 @@ svg{display:block;margin:auto;color:var(--accent)}svg text{fill:var(--ink);font:
 // Keep parser work, generated nodes and incoming selections independently bounded.
 const MAX = Object.freeze({input:65536, name:255, selection:16384, binary:16384, row:16,
   lines:1024, inline:1024, diagrams:4, nodes:24, edges:32, label:20, id:16,
-  cells:64, timeout:10000});
+  jsonDepth:32, prettyBytes:131072, refreshMs:200, cells:64, timeout:10000});
 const words = {
   title:['Document Lab','文档实验室'], lang:['中文','English'],
   intro:['Type or paste text, or import a selection after choosing Preview selection. Nothing is saved or run.',
     '输入或粘贴文本，也可点击「预览选区」后导入选区。内容不保存、不执行。'],
   name:['File name hint (optional)','文件名提示（可选）'], format:['Format','格式'], source:['Source · up to 64 KiB','原文 · 最多 64 KiB'],
   auto:['By extension','按扩展名'], text:['Plain text','纯文本'], markdown:['Markdown','Markdown'], mermaid:['Mermaid flowchart','Mermaid 流程图'],
+  jsonText:['JSON','JSON'],live:['Live preview','实时预览'],
+  jsonTextHint:['Format locally, keeping number literals and duplicate keys. Source stays editable.','仅在预览中格式化，保留数字原文和重复键。原文仍可编辑。'],
+  jsonError:['Invalid JSON, more than 32 levels or preview over 128 KiB.','JSON 无效、深度超过 32 层或预览超过 128 KiB。'],
   hex:['Hex bytes','十六进制字节'], base64:['Base64','Base64'], notebook:['Notebook JSON','笔记本 JSON'],
   preview:['Preview / edit','预览 / 编辑'], take:['Import selection','导入选区'], clear:['Clear','清空'],
   ready:['Ready for manual input. Import needs a fresh local selection and permission.','可手动输入。导入需本机授权和新的选区操作。'],
@@ -105,10 +109,10 @@ const validText = (text, max) => typeof text === 'string' && text.length <= max 
   !/[\uD800-\uDFFF]/u.test(text) && bytes(text) <= max;
 let zh = navigator.language.startsWith('zh');
 const tr = key => words[key][Number(zh)];
-const formats = ['auto','text','markdown','mermaid','hex','base64','notebook'];
+const formats = ['auto','text','markdown','jsonText','mermaid','hex','base64','notebook'];
 const extensions = new Map([
   ['md','markdown'],['markdown','markdown'],['mdown','markdown'],['mmd','mermaid'],['mermaid','mermaid'],
-  ['hex','hex'],['bin','hex'],['b64','base64'],['base64','base64'],['ipynb','notebook']
+  ['json','jsonText'],['hex','hex'],['bin','hex'],['b64','base64'],['base64','base64'],['ipynb','notebook']
 ]);
 function mode() {
   if ($('format').value !== 'auto') return $('format').value;
@@ -116,6 +120,8 @@ function mode() {
   const suffix = /\.([a-z0-9]+)$/i.exec($('name').value.trim());
   return (suffix && extensions.get(suffix[1].toLowerCase())) || 'text';
 }
+let refresh, composing=false;
+const supportsLive = () => ['markdown','jsonText'].includes(mode());
 let status = 'manual', failure = false, cells = null, port = null, pending = null, claimed = false;
 function update(key, failed = false) {
   status = key;
@@ -127,6 +133,8 @@ function update(key, failed = false) {
   for (const id of ['name','source','format','preview','clear']) $(id).disabled = !!cells;
   $('take').disabled = !port || claimed || !!cells || !!$('source').value || !!$('name').value;
   $('book').hidden = !cells;
+  $('live').hidden = !supportsLive();
+  if (!supportsLive()) $('live').setAttribute('aria-pressed','false');
 }
 function localize(chinese) {
   zh = chinese;
@@ -391,7 +399,39 @@ function cancelPending() {
   clearTimeout(pending?.timer);
   pending = null;
 }
+// Validate syntax once. Format the original tokens to avoid rounding integers,
+// changing escapes, reordering keys or losing duplicate members.
+function prettyJSON(input) {
+  try { JSON.parse(input); } catch { throw 'jsonError'; }
+  let depth=0, quoted=false, escaped=false, last='', result='';
+  const line=()=> '\n'+'  '.repeat(depth);
+  for (const c of input) {
+    if (quoted) {
+      result+=c;
+      if (escaped) escaped=false;
+      else if (c==='\\') escaped=true;
+      else if (c==='"') {quoted=false;last=c;}
+      continue;
+    }
+    if (/\s/.test(c)) continue;
+    const opening=last==='['||last==='{';
+    if (c===']'||c==='}') {
+      depth--;
+      if (!opening) result+=line();
+    } else {
+      if (opening||last===',') result+=line();
+      if ((c==='['||c==='{') && ++depth>MAX.jsonDepth) throw 'jsonError';
+      if (c==='"') quoted=true;
+    }
+    result+=c===':'?': ':c;
+    if (result.length>MAX.prettyBytes) throw 'jsonError';
+    last=c;
+  }
+  if(bytes(result)>MAX.prettyBytes)throw 'jsonError';
+  return node('pre',result);
+}
 function resetPreview() {
+  clearTimeout(refresh);
   cancelPending();
   hideExport();
   cells = null;
@@ -400,20 +440,38 @@ function resetPreview() {
   update(port ? 'ready' : 'manual');
 }
 function clear() {
+  composing=false;
+  $('live').setAttribute('aria-pressed','false');
   $('source').value = $('name').value = '';
   $('format').value = 'auto';
   resetPreview();
 }
 $('clear').onclick = clear;
 $('discard').onclick = resetPreview;
-for (const id of ['source','name','format']) $(id).oninput = resetPreview;
-$('preview').onclick = () => {
+function edited(event) {
+  resetPreview();
+  if (!event?.isComposing && !composing && supportsLive() && $('live').getAttribute('aria-pressed')==='true') {
+    refresh=setTimeout(preview,MAX.refreshMs);
+  }
+}
+$('source').addEventListener('compositionstart',()=>{composing=true;clearTimeout(refresh);});
+$('source').addEventListener('compositionend',()=>{composing=false;edited();});
+for (const id of ['source','name','format']) $(id).oninput = edited;
+$('live').onclick=()=>{
+  const enabled=$('live').getAttribute('aria-pressed')!=='true';
+  $('live').setAttribute('aria-pressed',String(enabled));
+  clearTimeout(refresh);
+  if (enabled && !composing) preview();
+};
+$('preview').onclick = preview;
+function preview() {
   resetPreview();
   const input = $('source').value, type = mode();
   if (!validText(input,MAX.input) || !validText($('name').value,MAX.name)) return update('size',true);
   if (!input.trim() && type !== 'notebook') return update('empty',true);
   try {
     switch (type) {
+      case 'jsonText': $('view').append(prettyJSON(input)); break;
       case 'notebook': cells = notebook(input); renderCells(); break;
       case 'markdown': $('view').append(markdown(input)); break;
       case 'mermaid': $('view').append(flowchart(input)); break;

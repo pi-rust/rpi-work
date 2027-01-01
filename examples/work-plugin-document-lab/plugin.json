@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "id": "example.document-lab",
   "name": "Document Lab · 文档实验室",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "engines": {"work": ">=0.1.94, <0.2.0"},
   "contributions": [
     {"type":"ui","slot":"workspace.bottom.panels","scope":"project","id":"documents","title":"Document Lab · 文档实验室"},

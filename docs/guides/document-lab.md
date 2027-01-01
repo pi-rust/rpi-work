@@ -4,7 +4,7 @@
 
 ## Open the panel
 
-Use a local desktop with interactive panels and the editor contributions enabled, targeting `>=0.1.94, <0.2.0` and panel protocol 1. Import the example TAR under **Settings → Integrations → Resource Catalog → Installed → Plugins → Import plugin TAR**. Check `example.document-lab`, version `1.0.0` and the archive digest before trusting and enabling it.
+Use a local desktop with interactive panels and the editor contributions enabled, targeting `>=0.1.94, <0.2.0` and panel protocol 1. Import the example TAR under **Settings → Integrations → Resource Catalog → Installed → Plugins → Import plugin TAR**. Check `example.document-lab`, version `1.1.0` and the archive digest before trusting and enabling it.
 
 - Open **Document Lab** in the project bottom panel or choose **Custom Preview → Preview pasted text** in the editor. This `editor.preview.providers` action uses `openPanel`. It supplies no contents. Enter an optional file name and type or paste the source. Manual input needs no selection grant.
 - To use a selection, grant only the local `desktop.takeUiAction` permission. Select text in the source editor, choose **Preview selection**, then **Import selection** in the empty panel. This consumes the `editor.selection.actions` click once. Selected text can include unsaved edits. The panel checks the action, relative path and UTF-8 byte range, then fills the source and keeps just the base name as a format hint.
@@ -18,12 +18,15 @@ The panel makes no automatic requests. The only host call is `take` with `{}` on
 
 | Extension | Preview |
 | --- | --- |
+| `.json` | Check syntax and indent the preview, preserving key order, duplicate keys, numeric literals and escapes. Up to 32 levels and 128 KiB of formatted text. |
 | `.md`, `.markdown`, `.mdown` | Headings, simple lists, quotes, bold, inline code and fenced code blocks. HTML, links and images stay literal. Fences marked `mermaid` use the flowchart rules below. Up to 1,024 lines, 1,024 inline spans and four charts. |
 | `.mmd`, `.mermaid` | Offline SVG flowchart with arrows and text labels. |
 | `.hex`, `.bin` | Enter hex pairs such as `41 00 FF`. The `.bin` hint expects encoded text. |
 | `.b64`, `.base64` | Enter canonical Base64 such as `QQD/`, with padding where needed. Both byte views ignore ASCII spaces, tabs and line breaks. They show up to 16 KiB decoded, 16 bytes per row, with offsets, hex and printable ASCII. |
 | `.ipynb` | Edit notebook cell sources. |
 | Other or missing | Plain text, including HTML. |
+
+Markdown and JSON start in manual mode. Enable **Live preview** to update the right pane 200 ms after typing stops. Updates pause during input composition. On narrow screens the preview sits below the input. Toggle it again to stop, clear the panel or switch to an unsupported format. Previewing uses the panel text only and leaves the caret, editor document and disk untouched.
 
 Try this Mermaid subset with one edge per line.
 
