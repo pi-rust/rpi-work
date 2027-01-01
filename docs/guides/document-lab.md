@@ -4,7 +4,7 @@
 
 ## Open the panel
 
-Use a local desktop with interactive panels and the editor contributions enabled, targeting `>=0.1.94, <0.2.0` and panel protocol 1. Import the example TAR under **Settings → Integrations → Resource Catalog → Installed → Plugins → Import plugin TAR**. Check `example.document-lab`, version `1.1.0` and the archive digest before trusting and enabling it.
+Use a local desktop with interactive panels and the editor contributions enabled, targeting `>=0.1.94, <0.2.0` and panel protocol 1. Import the example TAR under **Settings → Integrations → Resource Catalog → Installed → Plugins → Import plugin TAR**. Check `example.document-lab`, version `1.2.0` and the archive digest before trusting and enabling it.
 
 - Open **Document Lab** in the project bottom panel or choose **Custom Preview → Preview pasted text** in the editor. This `editor.preview.providers` action uses `openPanel`. It supplies no contents. Enter an optional file name and type or paste the source. Manual input needs no selection grant.
 - To use a selection, grant only the local `desktop.takeUiAction` permission. Select text in the source editor, choose **Preview selection**, then **Import selection** in the empty panel. This consumes the `editor.selection.actions` click once. Selected text can include unsaved edits. The panel checks the action, relative path and UTF-8 byte range, then fills the source and keeps just the base name as a format hint.
@@ -52,3 +52,7 @@ Click **Preview / edit**. Add, edit, reorder or delete up to 64 Markdown, code a
 ## Offline verification
 
 With the repository's Playwright and Chromium available, run `node tests/e2e/document-lab.cjs` from the root. The test uses the production desktop bridge and a simulated native message handler. It checks both languages, narrow and wide layouts, hostile and oversized inputs, notebook editing, selection validation, denial, timeout, disconnection, old replies across remounts and zero page requests. This does not verify native installation or the OS webview.
+
+## Style a Markdown cell in 1.2.0
+
+Choose **Notebook JSON**, leave the source empty, click **Preview / edit** and add a Markdown cell. Select a word and choose **Bold** or **Inline code**. To create a heading or quote, start the selection at the beginning of the line. Review the proposed source and formatted result before choosing **Apply to cell**. Changing the selection or starting input composition invalidates the preview. Each cell keeps one style change for undo and redo until you type, change cell type or rebuild the cell list. Only the in-memory notebook changes. The text area uses LF for edited lines. The original input and disk are untouched. No HTML is interpreted.

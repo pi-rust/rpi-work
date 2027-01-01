@@ -174,6 +174,27 @@ async function run(browser) {
   assert.ok(await $('source').isDisabled());
   assert.equal(await rows.first().locator('textarea').inputValue(),'# heading\ntext');
   assert.equal(await $('cells').locator('script,img,iframe').count(),0);
+  const cellText=rows.first().locator('textarea');
+  const selectText=(start,end)=>cellText.evaluate((el,[a,b])=>{el.focus();el.setSelectionRange(a,b);},[start,end]);
+  const style=k=>rows.first().locator(`[data-style=${k}]`);
+  assert(await rows.last().locator('[data-style=bold]').isHidden());
+  await selectText(2,9);await style('bold').click();
+  assert.equal(await rows.first().locator('.style-preview strong').textContent(),'heading');
+  assert.equal(await cellText.inputValue(),'# heading\ntext');
+  await selectText(2,4);await style('apply').click();assert.equal(await cellText.inputValue(),'# heading\ntext');
+  await selectText(2,9);await style('bold').click();await style('apply').click();
+  assert.equal(await cellText.inputValue(),'# **heading**\ntext');await style('undo').click();
+  assert.equal(await cellText.inputValue(),'# heading\ntext');await style('redo').click();
+  assert.equal(await cellText.inputValue(),'# **heading**\ntext');await style('undo').click();
+  for(const [kind,tag] of [['quote','blockquote'],['heading','h1'],['inlineCode','code']]){
+    await selectText(10,14);await style(kind).click();
+    assert.equal(await rows.first().locator(`.style-preview ${tag}`).last().textContent(),'text');
+    await style('apply').click();await style('undo').click();assert.equal(await cellText.inputValue(),'# heading\ntext');
+  }
+  await selectText(0,12);await style('quote').click();assert(await style('apply').isHidden());
+  await selectText(10,14);await style('inlineCode').click();await cellText.dispatchEvent('compositionstart');
+  assert(await style('apply').isHidden());await cellText.dispatchEvent('compositionend');
+  await layout();
   assert.ok(await rows.first().locator('[data-action=up]').isDisabled());
   assert.ok(await rows.last().locator('[data-action=down]').isDisabled());
   await rows.first().locator('[data-action=down]').click();

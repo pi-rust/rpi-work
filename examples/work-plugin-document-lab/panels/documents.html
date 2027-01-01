@@ -4,7 +4,7 @@
 body{margin:0;background:var(--paper);color:var(--ink);overflow-wrap:anywhere}
 main{max-width:1280px;margin:auto;padding:14px}
 .bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-header{justify-content:space-between}header strong{font-size:17px}
+header{justify-content:space-between}.bar[hidden]{display:none}header strong{font-size:17px}
 p,h1,h2,h3,h4,h5,h6,ul,ol,blockquote{margin:8px 0}
 label:not([hidden]){display:block;font-weight:600;flex:1 1 150px}
 button,input,select,textarea{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:6px 9px;max-width:100%}
@@ -76,6 +76,10 @@ const words = {
   jsonError:['Invalid JSON, more than 32 levels or preview over 128 KiB.','JSON 无效、深度超过 32 层或预览超过 128 KiB。'],
   hex:['Hex bytes','十六进制字节'], base64:['Base64','Base64'], notebook:['Notebook JSON','笔记本 JSON'],
   preview:['Preview / edit','预览 / 编辑'], take:['Import selection','导入选区'], clear:['Clear','清空'],
+  bold:['Bold','粗体'],inlineCode:['Inline code','行内代码'],heading:['Heading','标题'],quote:['Quote','引用'],
+  styleHelp:['Select one line or part of it, preview a style and confirm.','选择单行文字，预览格式后确认。'],
+  applyStyle:['Apply to cell','应用到单元'],undoStyle:['Undo style','撤销格式'],redoStyle:['Redo style','重做格式'],
+  changed:['Selection changed. Preview again.','选区已改变，请重新预览。'],
   ready:['Ready for manual input. Import needs a fresh local selection and permission.','可手动输入。导入需本机授权和新的选区操作。'],
   manual:['Selection bridge unavailable. Type or paste text.','选区桥不可用，请输入或粘贴文本。'],
   waiting:['Waiting for the selection…','正在等候选区…'], denied:['No valid selection. Check permission and choose Preview selection again.','无有效选区。请检查授权后重新点击「预览选区」。'],
@@ -343,6 +347,64 @@ function change(next, focus) {
   }
   return true;
 }
+// Markdown cells own one reversible formatting change. Edits and IME composition
+// invalidate the preview. Never create editable HTML or pass changes to the host.
+function formatTools(row,field,index,edit) {
+  const tools=node('div'),preview=node('div'),actions=node('div');
+  tools.className=actions.className='bar';
+  let pending,last,composing=false;
+  const apply=node('button',tr('applyStyle')),undo=node('button',tr('undoStyle')),redo=node('button',tr('redoStyle'));
+  const active=()=>field.isConnected && !composing && cells?.[index]?.kind==='markdown';
+  const capture=()=>({value:field.value,from:field.selectionStart,to:field.selectionEnd});
+  function refresh() {
+    pending=undefined;preview.replaceChildren();apply.hidden=true;
+    undo.disabled=!last||last.undone;redo.disabled=!last?.undone;
+    tools.hidden=actions.hidden=cells?.[index]?.kind!=='markdown';
+  }
+  function invalidate(){last=undefined;refresh();}
+  field.addEventListener('compositionstart',()=>{composing=true;invalidate();});
+  field.addEventListener('compositionend',()=>{composing=false;});
+  field.addEventListener('input',invalidate);
+  function replace(target) {
+    if(!active()||!validText(target.value,MAX.input)||!edit({text:target.value}))return false;
+    field.value=target.value;field.focus();field.setSelectionRange(target.from,target.to);return true;
+  }
+  for(const [key,left,right] of [['bold','**','**'],['inlineCode','`','`'],['heading','# ',''],['quote','> ','']]){
+    const button=node('button',tr(key));button.dataset.style=key;
+    button.onclick=event=>{
+      if(!event.isTrusted||!active())return;
+      refresh();
+      const before=capture(),{value,from,to}=before,selection=value.slice(from,to);
+      if(!selection.trim()||selection.includes('\n')||(!right&&from&&value[from-1]!=='\n')||
+         (right&&selection.includes(right))){preview.textContent=tr('styleHelp');return;}
+      const after={value:value.slice(0,from)+left+selection+right+value.slice(to),from:from+left.length,to:to+left.length};
+      if(!validText(after.value,MAX.input)){preview.textContent=tr('capacity');return;}
+      try {preview.append(node('pre',after.value),markdown(after.value));}
+      catch {preview.textContent=tr('markdownError');return;}
+      pending={before,after,owner:cells[index]};apply.hidden=false;
+    };
+    tools.append(button);
+  }
+  apply.onclick=event=>{
+    if(!event.isTrusted||!pending||!active())return;
+    const {before,after,owner}=pending,now=capture();
+    if(cells[index]!==owner||now.value!==before.value||now.from!==before.from||now.to!==before.to){
+      refresh();preview.textContent=tr('changed');return;
+    }
+    if(replace(after))last={before,after,undone:false};
+    refresh();
+  };
+  for(const [btn,back] of [[undo,true],[redo,false]])btn.onclick=event=>{
+    if(!event.isTrusted||!last||last.undone===back||!active())return;
+    if(field.value!==(back?last.after:last.before).value)return invalidate();
+    if(replace(back?last.before:last.after))last.undone=back;
+    refresh();
+  };
+  apply.dataset.style='apply';undo.dataset.style='undo';redo.dataset.style='redo';
+  preview.className='style-preview';preview.setAttribute('aria-live','polite');
+  actions.append(apply,undo,redo);row.append(tools,preview,actions);refresh();
+  return invalidate;
+}
 function renderCells() {
   $('cells').replaceChildren();
   cells.forEach(({kind,text}, index) => {
@@ -371,6 +433,7 @@ function renderCells() {
     };
     select.onchange = () => {
       if (!kinds.includes(select.value) || !edit({kind:select.value})) select.value = cells[index].kind;
+      invalidate();
     };
     for (const [key,delta] of [['up',-1],['down',1],['remove',0]]) {
       const button = node('button',tr(key)), target = index+delta;
@@ -385,6 +448,7 @@ function renderCells() {
       bar.append(button);
     }
     row.append(bar,field);
+    const invalidate=formatTools(row,field,index,edit);
     $('cells').append(row);
   });
 }
