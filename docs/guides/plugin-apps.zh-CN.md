@@ -14,10 +14,11 @@
 | [离线评审组](../../examples/work-plugin-review-team/README.zh-CN.md) | 项目菜单 → 离线评审组 | 十项本地规则，不执行 SQL 或代码。 |
 | [任务日程](../../examples/work-plugin-schedule/README.zh-CN.md) | 编辑器页签 → 任务日程 | 内存排期、依赖检查和甘特图，不连接真实日历。 |
 | [协作交接草稿](../../examples/work-plugin-brief/README.zh-CN.md) | 编辑器页签 → 协作交接草稿 | 选择字段、预览并确认，手动复制，不发送。 |
+| [图片标注](../../examples/work-plugin-image-notes/README.zh-CN.md) | 图片查看器 → 标注 | 单独核对查看器点击与像素读取。只用合成素材试用，临时标注不保存。 |
 | [向量检索](../../examples/work-plugin-vector-lab/README.zh-CN.md) | 编辑器页签 → 向量检索 | 手动提供向量和引用预算，不连接向量生成服务。 |
 | [会话复盘](../../examples/work-plugin-retrospective/README.zh-CN.md) | 编辑器页签 → 会话复盘 | 仅处理内存中的虚构会话和用量，不读取真实历史。 |
 
-在仓库根目录按需准备归档。表中的 board、automation、signals、agent-queue 和 review-team 用各自的 `pack.py` 嵌入 SDK 模块。schedule、brief、vector-lab 和 retrospective 打包 `plugin.json` 和 `panels`。消息卡片只打包 `plugin.json`。
+在仓库根目录按需准备归档。表中的 board、automation、signals、agent-queue、image-notes 和 review-team 用各自的 `pack.py` 嵌入 SDK 模块。schedule、brief、vector-lab 和 retrospective 打包 `plugin.json` 和 `panels`。消息卡片只打包 `plugin.json`。
 
 ```sh
 out=$(mktemp -d "${TMPDIR%/}/plugin-examples.XXXXXX")

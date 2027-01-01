@@ -1,0 +1,8 @@
+{
+  "schemaVersion":2,"id":"example.image-notes","version":"1.0.0","name":"Image notes · 图片标注",
+  "engines":{"work":">=0.1.94, <0.2.0"},
+  "contributions":[
+    {"type":"ui","id":"notes","slot":"workspace.bottom.panels","title":"Image notes · 图片标注","scope":"project"},
+    {"type":"ui","id":"annotate","slot":"image.viewer.actions","scope":"project","title":"Annotate · 标注","action":{"type":"runAction","target":"notes"}}
+  ]
+}

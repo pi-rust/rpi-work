@@ -1,0 +1,6 @@
+{
+  "schemaVersion":1,"id":"example.image-notes","version":"1.0.0","title":"Image notes · 图片标注",
+  "description":"Temporary local annotations · 临时本机图片标注",
+  "panels":[{"id":"notes","slot":"workspace.bottom.panels","entry":"notes.html","title":"Image notes · 图片标注","protocol":1}],
+  "actions":{"claim":{"capability":"desktop.takeUiAction","localOnly":true},"pixels":{"capability":"desktop.readUiAttachment","localOnly":true}}
+}

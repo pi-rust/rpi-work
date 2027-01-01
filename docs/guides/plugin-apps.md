@@ -14,10 +14,11 @@ Each row links to an independent sample. Use one compatible local installer and 
 | [Review team](../../examples/work-plugin-review-team/README.md) | Project menu → Review Team | Ten local rules. No SQL or code execution. |
 | [Schedule](../../examples/work-plugin-schedule/README.md) | Editor tab → Schedule | In-memory scheduling, dependency checks and a Gantt chart. No calendar connection. |
 | [Brief](../../examples/work-plugin-brief/README.md) | Editor tab → Handoff drafts | Select fields, preview and confirm before manual copying. No sending. |
+| [Image notes](../../examples/work-plugin-image-notes/README.md) | Image viewer → Annotate | Separate selection and pixel permissions. Use a synthetic image. Notes are temporary. |
 | [Vector Lab](../../examples/work-plugin-vector-lab/README.md) | Editor tab → Vector Lab | Manual vectors and citation budget. No embedding service. |
 | [Retrospective](../../examples/work-plugin-retrospective/README.md) | Editor tab → Retrospective | In-memory synthetic sessions and costs. No real history access. |
 
-From the repository root, prepare just the desired archive. Choose a trusted example ID from the table. Use `pack.py` for board, automation, signals, agent-queue and review-team, as the script embeds their SDK modules. For schedule, brief, vector-lab and retrospective package `plugin.json` and `panels`. The message card package needs only `plugin.json`.
+From the repository root, prepare just the desired archive. Choose a trusted example ID from the table. Use `pack.py` for board, automation, signals, agent-queue, image-notes and review-team, as the script embeds their SDK modules. For schedule, brief, vector-lab and retrospective package `plugin.json` and `panels`. The message card package needs only `plugin.json`.
 
 ```sh
 out=$(mktemp -d "${TMPDIR%/}/plugin-examples.XXXXXX")
