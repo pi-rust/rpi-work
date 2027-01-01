@@ -841,3 +841,35 @@ fn outlets_example_round_trips_all_new_native_component_kinds() {
     assert!(panel.is_interactive("project-receipt"));
     assert_eq!(panel.actions().len(), 1);
 }
+
+#[test]
+fn checkpoint_actions_are_local_only_and_project_scoped() {
+    use serde_json::{Value, json};
+    let validate = |scope: &str, local: bool, host: &str| {
+        let mut plugin: Value = serde_json::from_str(include_str!(
+            "../../../../examples/work-plugin-checkpoints/plugin.json"
+        ))
+        .unwrap();
+        let mut component: Value = serde_json::from_str(include_str!(
+            "../../../../examples/work-plugin-checkpoints/panels/component.json"
+        ))
+        .unwrap();
+        plugin["contributions"][0]["scope"] = json!(scope);
+        component["actions"]["confirm"]["localOnly"] = json!(local);
+        let mut archive = tar::Builder::new(Vec::new());
+        add(&mut archive, "plugin.json", plugin.to_string().as_bytes());
+        add(
+            &mut archive,
+            "panels/component.json",
+            component.to_string().as_bytes(),
+        );
+        add(&mut archive, "panels/flow.html", b"<p>fixture</p>");
+        Archive::parse(&archive.into_inner().unwrap(), host).is_ok()
+    };
+    assert!(validate("project", true, "0.1.94"));
+    assert!(!validate("project", false, "0.1.94"));
+    assert!(!validate("project", true, "0.1.93"));
+    for scope in ["session", "device"] {
+        assert!(!validate(scope, true, "0.1.94"));
+    }
+}

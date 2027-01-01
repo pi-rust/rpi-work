@@ -2370,6 +2370,30 @@ impl Shell {
             }
             "desktop.checkpoints.save" => ("保存本项目的插件检查点", "Save project checkpoints"),
             "desktop.checkpoints.restore" => ("读取本项目的插件检查点", "Read project checkpoints"),
+            work_core::components::workflow::LIST => (
+                "查看本插件的本机工作流及检查点",
+                "Read this plugin’s local workflow checkpoints",
+            ),
+            work_core::components::workflow::CREATE => (
+                "确认后保存数字工作流",
+                "Save numeric workflows after confirmation",
+            ),
+            work_core::components::workflow::ADVANCE => (
+                "确认后执行本机计算步骤",
+                "Advance local calculations after confirmation",
+            ),
+            work_core::components::workflow::CONFIRM => (
+                "请求复核指定工作流数值",
+                "Request review of a workflow value",
+            ),
+            work_core::components::workflow::CANCEL => (
+                "确认后取消本机工作流",
+                "Cancel local workflows after confirmation",
+            ),
+            work_core::components::workflow::REMOVE => (
+                "确认后删除终态工作流记录",
+                "Remove terminal workflow records after confirmation",
+            ),
             "desktop.jobs.retry" => (
                 "确认后从头重新执行任务",
                 "Retry a job from the beginning with confirmation",

@@ -108,6 +108,83 @@ fn batch(version: u64, changes: Value) -> Value {
     body
 }
 
+#[tokio::test]
+async fn workflow_reopens_on_its_node_and_rechecks_the_admission() {
+    use work_client::WorkspaceClient;
+    use work_component_api::workflow as wf;
+    let mut device = Device::new();
+    assert!(device.admit(ID, wf::LIST).is_err());
+    device.install(ID, "1.1.0", wf::OPERATIONS);
+    let data = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let open = || {
+        WorkspaceClient::local_rpc(data.path().join("not-executed"), data.path().join("node"))
+            .unwrap()
+    };
+    let client = open();
+    let id = client
+        .create_project("numbers", project.path().to_str(), false)
+        .await
+        .unwrap()
+        .id;
+    let plan = json!({"run":"f".repeat(32),"version":1,"steps":[{"op":"value","value":5},{"op":"review","source":0}]});
+    let create = wf::Request::parse(wf::CREATE, plan).unwrap();
+    let admit = |action| device.admit(ID, action).unwrap();
+    assert!(admit(wf::LIST).workflow(&client, &id, &create).is_err());
+    assert!(
+        admit(wf::CREATE)
+            .workflow(&client, "wrong", &create)
+            .is_err()
+    );
+    let remote = WorkspaceClient::new("http://127.0.0.1:1").unwrap();
+    assert_eq!(
+        admit(wf::LIST)
+            .workflow(&remote, &id, &wf::Request::List)
+            .unwrap_err(),
+        "workflow_unsupported"
+    );
+    let started = admit(wf::CREATE).workflow(&client, &id, &create).unwrap();
+    let mut step = json!({"run":started["plan"]["run"],"revision":1,"instance":started["instance"],"single":true});
+    let advance = wf::Request::parse(wf::ADVANCE, step.clone()).unwrap();
+    let pending = admit(wf::ADVANCE).workflow(&client, &id, &advance).unwrap();
+    assert_eq!(pending["status"], "review");
+    drop(client);
+    let reopened = open();
+    assert_eq!(
+        admit(wf::LIST)
+            .workflow(&reopened, &id, &wf::Request::List)
+            .unwrap()["runs"][0],
+        pending
+    );
+    assert!(
+        admit(wf::ADVANCE)
+            .workflow(&reopened, &id, &advance)
+            .is_err()
+    );
+    step.as_object_mut().unwrap().remove("single");
+    step["revision"] = json!(2);
+    let decision = wf::Request::parse(wf::CONFIRM, json!({"expected":step,"value":5})).unwrap();
+    assert_eq!(
+        admit(wf::CONFIRM)
+            .workflow(&reopened, &id, &decision)
+            .unwrap()["status"],
+        "completed"
+    );
+    let old = device.store.revision;
+    let digest = device.store.records()[0].sha256.clone();
+    device.install(ID, "1.2.0", &[wf::LIST]);
+    assert!(Store::admit_inspector_call_at(device.path(), old, ID, &digest, wf::CONFIRM).is_err());
+    assert!(device.admit(ID, wf::CONFIRM).is_err());
+    assert_eq!(
+        device
+            .admit(ID, wf::LIST)
+            .unwrap()
+            .workflow(&reopened, &id, &wf::Request::List)
+            .unwrap(),
+        json!({"runs":[]})
+    );
+}
+
 #[test]
 fn versions_paginate_and_delete_without_crossing_scopes() {
     let mut device = Device::new();

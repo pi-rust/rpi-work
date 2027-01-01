@@ -1,0 +1,12 @@
+{
+  "schemaVersion":1,"id":"example.checkpoints","version":"1.0.0","title":"Checkpoints · 检查点","description":"Local numeric workflows · 本机数字工作流",
+  "panels":[{"id":"flow","slot":"inspector.tabs","title":"Checkpoints · 检查点","entry":"flow.html","protocol":1}],
+  "actions":{
+    "list":{"capability":"desktop.workflow.list","localOnly":true},
+    "create":{"capability":"desktop.workflow.create","localOnly":true},
+    "advance":{"capability":"desktop.workflow.advance","localOnly":true},
+    "confirm":{"capability":"desktop.workflow.confirm","localOnly":true},
+    "cancel":{"capability":"desktop.workflow.cancel","localOnly":true},
+    "remove":{"capability":"desktop.workflow.remove","localOnly":true}
+  }
+}

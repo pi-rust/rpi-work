@@ -1,5 +1,7 @@
 # WorkrPi 面板离线工作流
 
+[本机节点检查点与六项独立授权](../../../../examples/work-plugin-checkpoints/README.zh-CN.md)
+
 [English](WORKFLOW.md) · [类型定义](workflow.d.mts) · [工作流示例](../../../../examples/work-plugin-automation/README.zh-CN.md) · [Agent Graph](../../../../examples/work-plugin-agent-graph/README.zh-CN.md)
 
 `workflow.mjs` 是供可信插件代码使用的独立 ES 模块。可像示例一样在打包时嵌入。无新增宿主命令、存储、第三方依赖或授权。现有 `work.mjs` 客户端和 Agent Graph 保持兼容。给 Agent Graph 的**计划**加上 `trigger:'manual'` 即可复用离线任务、角色与执行器。本模块的交接消息为空，检查点、交接和历史回放仍由 Agent Graph 管理。

@@ -28,7 +28,8 @@ fn inspect(host: &str, bytes: &[u8]) -> Result<Value, String> {
     if let Some(bundle) = bundle {
         for (id, spec) in bundle.actions() {
             let name = spec.capability.as_str();
-            let project = PROJECT_OPERATIONS.contains(&name)
+            let project = work_component_api::workflow::OPERATIONS.contains(&name)
+                || PROJECT_OPERATIONS.contains(&name)
                 || SESSION_OPERATIONS.contains(&name)
                 || PROJECT_WORKER_CONTROLS.contains(&name);
             // Mirror desktop action_in_slot for the empty-argument admission probe.

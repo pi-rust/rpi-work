@@ -1137,3 +1137,35 @@ fn check_commands(store: &Store, manifest: &Manifest, directory: &Path) -> Resul
 #[cfg(test)]
 #[path = "store_tests.rs"]
 mod tests;
+
+impl InspectorAdmission {
+    /// Use a fresh grant for exactly one typed operation on the bound in-process node.
+    /// Hold the registry lock through checkpoint persistence. Remote transports have no
+    /// workflow endpoint and must not silently switch to the local workspace.
+    pub fn workflow(
+        self,
+        client: &work_client::WorkspaceClient,
+        project: &str,
+        request: &work_plugin_api::workflow::Request,
+    ) -> Result<serde_json::Value, String> {
+        const DENIED: &str = "workflow_denied";
+        if self.capability != request.capability() {
+            return Err(DENIED.into());
+        }
+        let work_client::WorkspaceClient::Local(node) = client else {
+            return Err("workflow_unsupported".into());
+        };
+        let store = Store::admitted_snapshot(&self.directory).map_err(|_| DENIED)?;
+        let record = store
+            .records()
+            .iter()
+            .find(|r| {
+                r.enabled
+                    && r.manifest.id == self.plugin
+                    && r.inspector_grants.contains(&self.capability)
+            })
+            .ok_or(DENIED)?;
+        node.node_owner()
+            .plugin_workflow(project, &self.plugin, &record.sha256, request)
+    }
+}

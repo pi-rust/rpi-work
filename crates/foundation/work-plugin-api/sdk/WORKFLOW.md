@@ -1,5 +1,7 @@
 # Offline workflows for WorkrPi panels
 
+[Local node checkpoints and six independent grants](../../../../examples/work-plugin-checkpoints/README.md)
+
 [简体中文](WORKFLOW.zh-CN.md) · [Types](workflow.d.mts) · [Automation panel](../../../../examples/work-plugin-automation/README.md) · [Agent Graph](../../../../examples/work-plugin-agent-graph/README.md)
 
 `workflow.mjs` is an optional ES module for trusted plugin code. It adds no host command, storage, dependencies or grants. A panel can embed the module at build time as the example does. Existing `work.mjs` clients and Agent Graph plans stay compatible. Add `trigger: 'manual'` to an Agent Graph **plan** to run its offline tasks here. The assignment message is empty. Roles and executors retain their text semantics. Checkpoints, handoffs and event logs remain specific to Agent Graph.

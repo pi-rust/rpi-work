@@ -217,6 +217,7 @@ fn supports_desktop_action(name: &str) -> bool {
         || BROWSER_OPERATIONS.contains(&name)
         || PROJECT_OPERATIONS.contains(&name)
         || SESSION_OPERATIONS.contains(&name)
+        || workflow::OPERATIONS.contains(&name)
         || SCOPED_DATA_OPERATIONS.contains(&name)
 }
 
@@ -225,6 +226,8 @@ pub mod jobs;
 pub mod mobile;
 mod project;
 pub use project::{ProjectCapability, ProjectQuery, PROJECT_OPERATIONS};
+
+pub mod workflow;
 
 pub const UI_BRIDGE: &str = include_str!("../ui-host/bridge.js");
 pub fn valid_id(s: &str) -> bool {
@@ -388,6 +391,7 @@ impl Bundle {
                     || matches!(a.capability.as_str(), LIST_UI_GROUPS | OBSERVE_CORRELATED)
                     || a.capability == "desktop.readToolDefinitionUsage"
                     || a.capability.starts_with("desktop.runtime.")
+                    || workflow::OPERATIONS.contains(&a.capability.as_str())
                     || SCOPED_DATA_OPERATIONS.contains(&a.capability.as_str())
                     || a.capability == OFFER_EDITOR_SERVICES
                     || matches!(

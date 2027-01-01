@@ -156,6 +156,16 @@ export type UiVisibility =
   {kind:'sessionRunning'|'sessionPinned'|'hasDraft'|'hasSelection'|'toolFailed'} |
   {kind:'model',id:string} | {kind:'fileExtension',extension:string} |
   {kind:'and'|'or',rules:UiVisibility[]} | {kind:'not',rule:UiVisibility};
+/** In-process workflow, protocol 1. References are zero-based earlier step indices. */
+export type NumericStep = {op:'value',value:number}|{op:'review',source:number}|
+  {op:'add'|'multiply'|'greater',left:number,right:number}|{op:'choose',condition:number,yes:number,no:number};
+/** Non-secret plan with a fresh 32-digit lowercase hexadecimal run key. */
+export type NumericPlan = {run:string,version:number,steps:NumericStep[]};
+/** Use the exact instance and revision from the latest accepted receipt. */
+export type WorkflowExpected = {run:string,instance:string,revision:number};
+/** A checkpoint contains only committed results. A review never executes a tool. */
+export type WorkflowReceipt = {plan:NumericPlan,instance:string,revision:number,status:'paused'|'review'|'completed'|'cancelled',results:number[]};
+
 export type UiControl = {kind:'input',id:string,label:string,placeholder?:string} |
   {kind:'checkbox',id:string,label:string} | {kind:'select',id:string,label:string,options:string[]};
 export type LiveComponent =
@@ -317,6 +327,13 @@ export type ProjectOperations = import('./scoped-data.mjs').ScopedDataOperations
   'desktop.jobs.delete': [{id:string},{deleted:true}];
   'desktop.jobs.prune': [{keep:number},{removed:number}];
   'desktop.jobs.subscribe': [{id:string},{subscription:string}];
+  /** Separate local project grants. Every mutation also requires native confirmation. */
+  'desktop.workflow.list': [NoArgs,{runs:WorkflowReceipt[]}];
+  'desktop.workflow.create': [NumericPlan,WorkflowReceipt];
+  'desktop.workflow.advance': [WorkflowExpected & {single:boolean},WorkflowReceipt];
+  'desktop.workflow.confirm': [{expected:WorkflowExpected,value:number},WorkflowReceipt];
+  'desktop.workflow.cancel': [WorkflowExpected,WorkflowReceipt];
+  'desktop.workflow.remove': [WorkflowExpected,{removed:true}];
   'desktop.jobs.create': [{requestId:string,task:JobTask},JobReceipt];
   'desktop.jobs.get': [{id:string},JobReceipt & {task:JobTask,checkpoint:unknown,result:unknown}];
   'desktop.jobs.list': [NoArgs,{jobs:JobReceipt[]}];

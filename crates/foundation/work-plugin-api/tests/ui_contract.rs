@@ -645,6 +645,7 @@ fn sdk_covers_every_stable_desktop_operation_and_no_preview_grants() {
         BROWSER_OPERATIONS,
         INSPECTOR_OPERATIONS,
         PROJECT_OPERATIONS,
+        work_component_api::workflow::OPERATIONS,
         SESSION_OPERATIONS,
     ]
     .into_iter()

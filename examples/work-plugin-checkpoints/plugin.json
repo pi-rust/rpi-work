@@ -1,0 +1,5 @@
+{
+  "schemaVersion":2,"id":"example.checkpoints","version":"1.0.0","name":"Checkpoints · 工作流检查点",
+  "engines":{"work":">=0.1.94, <0.2.0"},
+  "contributions":[{"type":"ui","slot":"inspector.tabs","scope":"project","id":"flow","title":"Checkpoints · 检查点","text":"Requires local workflow support · 需要本机节点工作流支持"}]
+}

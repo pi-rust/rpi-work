@@ -54,6 +54,7 @@ mod project_file_save;
 mod project_git;
 mod project_search;
 pub(crate) mod providers;
+mod workflows;
 pub use providers::native_credential_reader;
 mod resources;
 mod rpidive;
@@ -245,6 +246,7 @@ struct Inner {
     model_streams: providers::probe::generation::Streams,
     components: work_component_api::host::Host,
     jobs: Arc<jobs::JobService>,
+    workflow_lock: Mutex<()>,
     rpidive: Arc<rpidive::RpiDiveService>,
 }
 
@@ -463,6 +465,7 @@ impl LocalWorkspace {
                 inner: Arc::new(Inner {
                     components,
                     jobs: Arc::clone(&jobs),
+                    workflow_lock: Mutex::new(()),
                     rpidive: Arc::clone(&rpidive),
                     agents: Arc::new(agents::Manager::new(&data)?),
                     authoring: tokio::sync::Mutex::new(()),

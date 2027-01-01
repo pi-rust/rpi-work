@@ -127,7 +127,18 @@ pub(super) async fn invoke(
         cap,
         "desktop.vault.get" | "desktop.vault.set" | "desktop.vault.clear"
     );
-    let prompt = if encrypted {
+    use work_core::components::workflow;
+    let command = workflow::OPERATIONS
+        .contains(&cap)
+        .then(|| workflow::Request::parse(cap, args.clone()))
+        .transpose()?;
+    let prompt = if command.is_some() {
+        // Only a validated numeric program and opaque IDs may reach the prompt.
+        if args.to_string().len() > MAX_REVIEW_BYTES {
+            return Err(workflow::INVALID.into());
+        }
+        (cap != workflow::LIST).then(|| args.to_string())
+    } else if encrypted {
         Some(vault_review(cap, &args)?)
     } else {
         confirmation(cap, &args)?
@@ -136,8 +147,31 @@ pub(super) async fn invoke(
         .update(|window, cx| {
             shell.update(cx, |shell, cx| {
                 let binding = owner(shell, token, navigation, window)?;
+                if command.is_some() && !matches!(binding.scope, DataScope::Project(_)) {
+                    return None;
+                }
                 let answer = prompt.map(|detail| {
-                    let title = if cap == "desktop.vault.get" {
+                    let title = if command.is_some() {
+                        match cap {
+                            workflow::CREATE => shell
+                                .tr("保存本机数字工作流？", "Save this local numeric workflow?"),
+                            workflow::ADVANCE => shell.tr(
+                                "继续本机计算并保存检查点？",
+                                "Continue local calculations and save checkpoints?",
+                            ),
+                            workflow::CONFIRM => {
+                                shell.tr("确认此工作流的数值？", "Confirm this workflow value?")
+                            }
+                            workflow::CANCEL => {
+                                shell.tr("取消本机工作流？", "Cancel this local workflow?")
+                            }
+                            workflow::REMOVE => shell.tr(
+                                "永久删除此工作流记录？",
+                                "Permanently remove this workflow record?",
+                            ),
+                            _ => unreachable!(),
+                        }
+                    } else if cap == "desktop.vault.get" {
                         shell.tr(
                             "允许插件读取本机加密文档？",
                             "Allow this plugin to read its encrypted document?",
@@ -223,9 +257,15 @@ pub(super) async fn invoke(
         return Err(STALE.into());
     }
     let scope = binding.scope.clone();
+    let client = command.as_ref().map(|_| binding.node.resource_client());
     let result = cx
         .background_spawn(async move {
-            if encrypted {
+            if let Some(request) = command {
+                let DataScope::Project(project) = scope else {
+                    return Err(STALE.to_owned());
+                };
+                guard.workflow(&client.ok_or(STALE)?, &project, &request)
+            } else if encrypted {
                 guard.vault_data(scope, args, &vault::DesktopCipher)
             } else {
                 guard.scoped_data(scope, args)

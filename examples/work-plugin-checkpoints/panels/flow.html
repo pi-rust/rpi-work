@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box;min-width:0}body{margin:14px auto;padding:0 12px;max-width:780px;color:var(--fg,CanvasText);background:var(--bg,Canvas);font:14px/1.55 system-ui;overflow-wrap:anywhere}header,nav{display:flex;flex-wrap:wrap;align-items:center;gap:6px}header{justify-content:space-between}button,textarea,select{font:inherit;padding:6px;max-width:100%;color:inherit;background:var(--card,Canvas);border:1px solid var(--line,GrayText);border-radius:6px}button:enabled{cursor:pointer;border-color:var(--accent,Highlight)}button:disabled{opacity:.55}textarea,pre{font:13px/1.4 monospace;white-space:pre-wrap}textarea,select{display:block;width:100%;margin:8px 0}output{display:block;margin:12px 0;color:var(--accent,Highlight)}li{padding:5px}li[data-active=true]{background:var(--card,Canvas);border-left:4px solid var(--accent,Highlight)}
+</style>
+<header><strong data-t="title"></strong><button id="language" data-t="language"></button></header>
+<p data-t="notice"></p><nav><button id="list" data-t="list" disabled></button><button id="sample" data-t="sample"></button></nav>
+<label><span data-t="recipe"></span><textarea id="plan" rows="6" spellcheck="false" autocomplete="off" maxlength="3072"></textarea></label>
+<button id="create" data-t="create" disabled></button><output id="status" role="status"></output>
+<section id="details" hidden><label><span data-t="runs"></span><select id="runs"></select></label><ol id="steps"></ol><nav id="actions"></nav></section>

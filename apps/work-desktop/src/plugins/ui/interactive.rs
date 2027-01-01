@@ -488,7 +488,7 @@ impl Shell {
                         Ok(_) if trace_read && !valid_trace_cursor(&request.arguments, trace_cursor.as_ref()) => {
                             Err("The session trace cursor expired. Refresh the trace.".into())
                         }
-                        Ok(admission) if work_core::components::SCOPED_DATA_OPERATIONS.contains(&action.capability.as_str())=>{
+                        Ok(admission) if work_core::components::SCOPED_DATA_OPERATIONS.contains(&action.capability.as_str()) || work_core::components::workflow::OPERATIONS.contains(&action.capability.as_str())=>{
                             drop(admission);
                             scoped_data::invoke(&this,cx,&token_for_calls,&action.capability,request.arguments,navigation).await
                         }

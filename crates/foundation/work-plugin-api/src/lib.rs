@@ -40,8 +40,12 @@ pub const PROJECT_WORKER_CONTROLS: &[&str] = &[
     "desktop.runtime.unbindProject",
     "desktop.runtime.projectStatus",
 ];
+/// Typed project workflow contracts shared with the in-process node.
+pub use work_component_api::workflow;
+
 fn is_project_operation(name: &str) -> bool {
     name == OFFER_EDITOR_SERVICES
+        || work_component_api::workflow::OPERATIONS.contains(&name)
         || PROJECT_OPERATIONS.contains(&name)
         || SESSION_OPERATIONS.contains(&name)
         || PROJECT_WORKER_CONTROLS.contains(&name)
