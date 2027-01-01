@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "id": "example.message-cards",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "name": "发布复核 · Release review",
   "engines": {"work": ">=0.1.94, <0.2.0"},
   "contributions": [
@@ -24,6 +24,13 @@
         {"depth": 1, "label": "检查失败用例 · Inspect failures"},
         {"depth": 1, "label": "确认回退步骤 · Verify rollback steps"}
       ]}
+    },
+    {
+      "type": "ui", "slot": "conversation.message.renderer", "scope": "session",
+      "id": "summary", "title": "分组 · Groups", "tool": "user", "order": 2,
+      "component": {"kind": "pivotTable", "columns": ["平台 · Platform", "检查 · Check", "结果 · Result"],
+        "rows": [["Desktop", "Input", "OK"], ["Desktop", "Focus", "OK"], ["Desktop", "IME", "OK"],
+                 ["Desktop", "Search", "OK"], ["Desktop", "History", "Review"], ["Mobile", "Sync", "OK"]]}
     }
   ]
 }

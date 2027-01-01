@@ -221,6 +221,7 @@ impl Shell {
             UiComponent::List { items } => row.children(items.iter().map(label)),
             UiComponent::Tree { .. }
             | UiComponent::Table { .. }
+            | UiComponent::PivotTable { .. }
             | UiComponent::TablePreview { .. } => {
                 let source = Surface {
                     key: key.clone(),

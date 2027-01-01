@@ -719,7 +719,13 @@ fn message_cards_mount_sort_fold_and_release_with_the_session(cx: &mut gpui::Tes
             "message-card/example.message-cards/tasks/text/reply-text-0"
         ));
         assert!(!painted(cx, "plugin-grid-row-0"));
+        click(cx, "message-card/example.message-cards/summary/user/first");
+        assert!(painted(cx, "pivot-count-0-5"));
+        click(cx, "pivot-group-0");
+        click(cx, "pivot-next");
+        assert!(painted(cx, "pivot-row-4"));
         click(cx, CHECKS);
+        assert!(!painted(cx, "pivot-row-4"));
         assert!(painted(cx, "plugin-grid-row-0"));
         let top = |cx: &mut gpui::VisualTestContext, id: &'static str| {
             crate::frame_probe::bounds(cx, id).expect(id).top()

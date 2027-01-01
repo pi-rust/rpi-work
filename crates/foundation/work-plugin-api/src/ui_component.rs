@@ -191,6 +191,11 @@ pub enum UiComponent {
         columns: Vec<String>,
         rows: Vec<Vec<String>>,
     },
+    /// Manifest-only count groups and local drill-down. No selection leaves the host.
+    PivotTable {
+        columns: Vec<String>,
+        rows: Vec<Vec<String>>,
+    },
     /// A host-only scratch preview. No field IDs, change events or submission target.
     TablePreview {
         columns: Vec<String>,
@@ -253,6 +258,7 @@ impl UiComponent {
             && !matches!(
                 self,
                 Self::Table { .. }
+                    | Self::PivotTable { .. }
                     | Self::Tree { .. }
                     | Self::List { .. }
                     | Self::Chart { .. }
@@ -331,10 +337,25 @@ impl UiComponent {
                     columns,
                     rows: values,
                 }
+                | Self::PivotTable {
+                    columns,
+                    rows: values,
+                }
                 | Self::TablePreview {
                     columns,
                     rows: values,
                 } => {
+                    if matches!(self, Self::PivotTable { .. })
+                        && (!matches!(
+                            slot,
+                            UiSlot::WorkspaceTasksItems
+                                | UiSlot::PluginDetailSections
+                                | UiSlot::MessageRenderer
+                        ) || columns.len() < 2
+                            || columns.iter().collect::<BTreeSet<_>>().len() != columns.len())
+                    {
+                        return false;
+                    }
                     let preview = matches!(self, Self::TablePreview { .. });
                     let allowed = |value: &String| cell(value) && (!preview || plain_prompt(value));
                     (!preview
@@ -369,6 +390,40 @@ mod tests {
 
     fn valid(value: Value) -> bool {
         serde_json::from_value::<UiComponent>(value).is_ok_and(|c| c.valid_for(SLOT))
+    }
+
+    #[test]
+    fn pivot_requires_distinct_columns_and_stays_local() {
+        let data = json!({"kind":"pivotTable","columns":["team","status"],"rows":[["A","ok"]]});
+        let pivot: UiComponent = serde_json::from_value(data.clone()).unwrap();
+        assert!(!pivot.allows_live() && !pivot.requires_submit());
+        for &slot in UiSlot::ALL {
+            assert_eq!(
+                pivot.valid_for(slot),
+                matches!(
+                    slot,
+                    UiSlot::MessageRenderer
+                        | UiSlot::WorkspaceTasksItems
+                        | UiSlot::PluginDetailSections
+                )
+            );
+        }
+        for patch in [
+            json!({"columns":["x"],"rows":[["y"]]}),
+            json!({"columns":["x","x"]}),
+            json!({"rows":[]}),
+            json!({"rows":[["bad"]]}),
+            json!({"rows":vec![["A","x"];25]}),
+            json!({"rows":[["A","界".repeat(54)]]}),
+            json!({"onClick":"publish"}),
+        ] {
+            let mut attempt = data.clone();
+            attempt
+                .as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            assert!(!valid(attempt));
+        }
     }
 
     #[test]

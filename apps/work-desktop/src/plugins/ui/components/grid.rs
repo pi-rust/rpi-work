@@ -17,6 +17,9 @@ use std::{
     sync::Weak,
 };
 
+#[path = "pivot.rs"]
+mod pivot;
+
 const INDENT: f32 = 14.;
 const ROW_HEIGHT: f32 = 24.;
 const FONT_SIZE: f32 = 12.;
@@ -26,6 +29,10 @@ type Cell = (usize, usize);
 #[derive(PartialEq)]
 enum Rows {
     Tree(Vec<(u8, String)>),
+    Pivot {
+        columns: Vec<String>,
+        rows: Vec<Vec<String>>,
+    },
     Table {
         columns: Vec<String>,
         rows: Vec<Vec<String>>,
@@ -66,6 +73,10 @@ impl Mount {
             UiComponent::Tree { items } => {
                 Rows::Tree(items.iter().map(|i| (i.depth, i.label.clone())).collect())
             }
+            UiComponent::PivotTable { columns, rows } => Rows::Pivot {
+                columns: columns.clone(),
+                rows: rows.clone(),
+            },
             UiComponent::Table { columns, rows } | UiComponent::TablePreview { columns, rows } => {
                 Rows::Table {
                     columns: columns.clone(),
@@ -588,6 +599,7 @@ impl RenderOnce for Grid {
         }
         match &self.mount.data {
             Rows::Tree(items) => self.tree(items, &state, cx),
+            Rows::Pivot { columns, rows } => self.pivot(columns, rows, window, cx),
             Rows::Table {
                 columns,
                 rows,

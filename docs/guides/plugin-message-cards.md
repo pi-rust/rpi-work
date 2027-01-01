@@ -9,12 +9,12 @@ The example adds a release checklist to saved user messages and a results table 
 Use a desktop and installer with message card support. The example targets `>=0.1.94, <0.2.0`. From the repository root, build the archive with just its manifest.
 
 ```sh
-COPYFILE_DISABLE=1 tar --format=ustar -cf example.message-cards-1.0.0.tar \
+COPYFILE_DISABLE=1 tar --format=ustar -cf example.message-cards-1.0.1.tar \
   -C examples/work-plugin-message-cards plugin.json
 ```
 
 1. Import the archive in desktop plugin management and enable it. Open an existing session with saved user and assistant messages. No new model request is needed.
-2. Open **Tasks** beside a user message and click **Review** to fold its children. On an assistant reply, open **Checks** and click a column heading three times to cycle through ascending text order, descending text order and original order.
+2. Open **Tasks** beside a user message and click **Review** to fold its children. Select **Groups**, open Desktop and page forward to History. Return to **Groups** and click the column name to regroup. On an assistant reply, open **Checks** and click a column heading three times to cycle through ascending text order, descending text order and original order.
 3. Open **Trend** to replace the table. Click the selected header again to close it. Only one card opens at a time. Closing a card discards local control state. Switching sessions, disabling the plugin or replacing its archive invalidates the selection.
 
 ## Declare a card
@@ -27,6 +27,7 @@ Use schema 2 and `conversation.message.renderer`. Set `scope` to `session` and `
 
 | Component | Limits |
 | --- | --- |
+| `pivotTable` | [Native pivot](plugin-tables.md) counts groups by column and pages through the filtered rows. |
 | `table` | 1–5 columns and 1–24 rows of equal width. Cells are plain strings. |
 | `list`, `tree`, `timeline` | 1–24 entries. Trees start at depth 0, descend one level at a time and stop at depth 4. |
 | `chart` | 1–96 finite values for `bar` or 2–96 for `line`, with absolute value at most 10¹². |

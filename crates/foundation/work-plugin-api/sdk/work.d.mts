@@ -168,7 +168,9 @@ export type LiveComponent =
   /** Local scratch cells in workspace.tasks.items or plugin.detail.sections. No submission. */
   {kind:'tablePreview',columns:string[],rows:string[][]} |
   {kind:'table',columns:string[],rows:string[][]} | {kind:'disclosure',summary:string,body:string};
-export type UiComponent = LiveComponent | UiControl | {kind:'form',fields:UiControl[]} |
+export type UiComponent = LiveComponent |
+  /** Static count groups with local filtering and paging. */
+  {kind:'pivotTable',columns:string[],rows:string[][]} | UiControl | {kind:'form',fields:UiControl[]} |
   {kind:'tabs'|'segmented',items:{label:string,body:string}[]} | {kind:'buttons',items:{label:string,target:string}[]};
 export type LifecycleKind = 'session.opened'|'session.closed'|'session.archived'|'session.modelChanged'|
   'project.opened'|'turn.started'|'turn.completed'|'turn.failed'|'turn.stopped'|'tool.started'|

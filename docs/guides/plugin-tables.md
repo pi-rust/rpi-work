@@ -28,3 +28,13 @@ The editor has no submit action. It never writes back to the source or passes ch
 ## Show the actual data state
 
 An authorized publisher can replace the same contribution using the existing `desktop.setUiItems` or `desktop.patchUiItems` protocol. Use `empty` for a confirmed empty result, `alert` with `level` set to `info` during an actual load, and `alert` with `level` set to `error` for a reported failure. Publish the table again after recovery. The host does not infer progress or retry a request. A rejected update leaves the last accepted publication intact. Revoking publication access removes the override and restores the visible manifest component if present. Static previews require no new grant.
+
+## Group and inspect rows
+
+`pivotTable` is an optional static component for `workspace.tasks.items`, `plugin.detail.sections` and [message cards](plugin-message-cards.md). Declare `engines.work` as `>=0.1.94, <0.2.0`. Older hosts reject this kind. Use `table` for an older target. Rust consumers matching every `UiComponent` variant need a `PivotTable` arm.
+
+```json
+{"kind":"pivotTable","columns":["Team","Status"],"rows":[["API","Open"],["API","Done"],["UI","Done"]]}
+```
+
+Supply 2–5 distinct column names and 1–24 rows of matching width. Each heading and value must be a nonempty single line of at most 160 UTF-8 bytes. The first column groups equal text. Group names are sorted case-sensitively. Bars show the fraction of all rows in each group. Select a name to view matching records in source order. Groups and records use four rows per page. Return to the group page or click the column name to cycle through axes. Selection stays local to this mounted view. Live replacement and submission are unsupported. The [sample](../../examples/work-plugin-message-cards/plugin.json) needs no additional permission.

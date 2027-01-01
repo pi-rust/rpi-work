@@ -1197,7 +1197,7 @@ fn message_cards_are_static_role_scoped_and_keep_legacy_templates() {
         .unwrap();
     let bytes = builder.into_inner().unwrap();
     let archive = work_plugin_api::Archive::parse(&bytes, "0.1.94").unwrap();
-    assert_eq!(archive.manifest().contributions.len(), 3);
+    assert_eq!(archive.manifest().contributions.len(), 4);
     assert!(work_plugin_api::Archive::parse(&bytes, "0.1.93").is_err());
     assert!(!UiSlot::MessageRenderer.supports_live_items());
     let valid = |details: Value| {

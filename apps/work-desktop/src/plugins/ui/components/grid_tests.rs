@@ -397,3 +397,41 @@ fn marked_text_and_stale_callbacks_never_change_another_editor(cx: &mut TestAppC
         assert!(preview.state.read(cx).edits.is_empty());
     });
 }
+
+#[gpui::test]
+fn pivot_groups_filter_page_and_expire_on_replacement(cx: &mut TestAppContext) {
+    use crate::frame_probe::{bounds, painted};
+    let mut data = table("pivotTable", 9);
+    for i in 0..5 {
+        data["rows"][i][0] = json!("A");
+    }
+    let (cx, view) = fixture(cx, catalog(data.clone(), "Pivot", "a", true, &[]));
+    let press = |cx: &mut VisualTestContext, id: &'static str| {
+        let at = bounds(cx, id).expect(id).center();
+        cx.simulate_click(at, Default::default());
+        cx.run_until_parked();
+    };
+    assert!(painted(cx, "pivot-count-0-5"));
+    press(cx, "pivot-group-0");
+    assert!(painted(cx, "pivot-row-3"));
+    assert!(!painted(cx, "pivot-row-4"));
+    press(cx, "pivot-next");
+    assert!(painted(cx, "pivot-row-4"));
+    assert!(!painted(cx, "pivot-row-5"));
+    press(cx, "pivot-prev");
+    press(cx, "pivot-back");
+    press(cx, "pivot-next");
+    press(cx, "pivot-group-4");
+    assert!(painted(cx, "pivot-row-8"));
+    press(cx, "pivot-back");
+    assert!(painted(cx, "pivot-group-4"));
+    press(cx, "pivot-axis");
+    assert!(painted(cx, "pivot-count-0-1"));
+    press(cx, "pivot-group-0");
+    install(cx, &view, catalog(data, "Pivot", "b", true, &[]));
+    assert!(!painted(cx, "pivot-row-0"));
+    assert!(painted(cx, "pivot-count-0-5"));
+    assert!(!painted(cx, "plugin-form-submit"));
+    install(cx, &view, Store::default());
+    assert!(!painted(cx, "pivot-axis"));
+}
