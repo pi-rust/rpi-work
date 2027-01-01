@@ -576,12 +576,12 @@ pub struct Node {
 }
 
 impl Node {
-    #[cfg(all(test, feature = "ui-tests"))]
+    #[cfg(all(test, any(feature = "ui-tests", target_os = "macos")))]
     pub(super) fn column_test_node() -> Self {
         Self::remote_test_node("http://127.0.0.1:0")
     }
 
-    #[cfg(all(test, feature = "ui-tests"))]
+    #[cfg(all(test, any(feature = "ui-tests", target_os = "macos")))]
     pub(super) fn remote_test_node(origin: &str) -> Self {
         Self {
             client: WorkspaceClient::new(origin).unwrap(),

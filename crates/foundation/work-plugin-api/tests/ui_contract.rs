@@ -652,8 +652,36 @@ fn sdk_covers_every_stable_desktop_operation_and_no_preview_grants() {
     .flatten()
     .copied()
     .collect();
-    let sdk: BTreeSet<_> = include_str!("../sdk/work.d.mts")
+    let declarations = include_str!("../sdk/work.d.mts");
+    let (before, rest) = declarations
+        .split_once("export type NativeWorkspaceGrants = {")
+        .unwrap();
+    let (native, after) = rest.split_once("\n};").unwrap();
+    let grants: BTreeSet<_> = native
         .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            line.strip_prefix('\'')
+                .and_then(|line| line.strip_suffix("': never;"))
+                .expect("native grants must not have callable SDK signatures")
+        })
+        .collect();
+    assert_eq!(
+        grants,
+        BTreeSet::from([
+            work_component_api::LAUNCH_WORKSPACE,
+            work_component_api::WORKSPACE_TERMINAL,
+            work_component_api::WORKSPACE_FOLLOW,
+            work_component_api::WORKSPACE_REVIEW,
+            work_component_api::WORKSPACE_CONTEXT,
+            work_component_api::WORKSPACE_RECOVERY,
+        ])
+    );
+    assert!(grants.is_disjoint(&supported));
+    let sdk: BTreeSet<_> = before
+        .lines()
+        .chain(after.lines())
         .filter_map(|line| {
             let (name, _) = line.trim_start().strip_prefix('\'')?.split_once("':")?;
             name.starts_with("desktop.").then_some(name)

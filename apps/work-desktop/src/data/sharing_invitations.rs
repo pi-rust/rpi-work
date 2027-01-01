@@ -103,7 +103,7 @@ impl Request {
 }
 
 impl Node {
-    #[cfg(all(test, feature = "ui-tests"))]
+    #[cfg(all(test, any(feature = "ui-tests", target_os = "macos")))]
     pub(crate) fn share_test_node(root: &std::path::Path) -> Self {
         let mut node = Self::column_test_node();
         node.client = work_client::WorkspaceClient::local_rpc(
