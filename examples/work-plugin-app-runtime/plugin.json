@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "id": "example.cloud-atlas",
   "name": "Cloud atlas · 云图鉴",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "engines": {"work": ">=0.1.94, <0.2.0"},
   "contributions": [
     {"type":"ui","slot":"workspace.center.tabs","scope":"project","id":"atlas","title":"Cloud atlas · 云图鉴","text":"Open a local project and check grants. / 请打开本机项目并检查授权。"},

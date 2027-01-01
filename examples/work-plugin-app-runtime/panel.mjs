@@ -1,6 +1,10 @@
 // Only bundled field notes and declared identifiers appear in the guide.
 window.addEventListener('work-ready',({detail:client}) => {
   const words = {
+    handoff:['Transfer tabs and study marks by hand. Only use public layouts.','手动交接标签与学习标记，仅使用公开布局。'],
+    share:['Show layout code','显示布局码'],inspect:['Review layout code','检查布局码'],apply:['Replace in memory','替换内存布局'],
+    incoming:['Replace the tabs and study marks on this desk? Local pins and history stay here.','确认替换当前图桌的标签与学习标记？保留本机固定项和历史。'],
+    received:['Layout applied in memory. No record saved.','已应用内存布局，未写入记录。'],
     title:['Cloud atlas','云图鉴'],focus:['Focus · Alt+F','专注 · Alt+F'],exit:['Exit focus · Esc','退出专注 · Esc'],
     lang:['中文','English'],desk:['Desk','图桌'],home:['Index','首页'],new:['Open tab','新建标签'],
     cumulus:['Cumulus','积云'],cirrus:['Cirrus','卷云'],stratus:['Stratus','层云'],
@@ -31,7 +35,7 @@ window.addEventListener('work-ready',({detail:client}) => {
     pages.set(page.group,page);
     return () => pages.delete(page.group);
   }
-  const app = createAppRuntime(root,{start:home,routes:{
+  const app = createAppRuntime(root,{portable:'cloud-atlas-v1',start:home,routes:{
     '/home':{mount},'/cloud':{mount,params:{kind:topics},fields:{studied:['yes']}}
   },read:args=>root.call('restore',args),write:args=>root.call('save',args)});
   app.activate('A');
@@ -54,7 +58,7 @@ window.addEventListener('work-ready',({detail:client}) => {
   }
   function move(...args) {app.move(...args);notice='ready';}
   function activate(id) {
-    generation++;review=undefined;notice='ready';el('link').value='';app.activate(id);
+    generation++;review=undefined;el('code').value='';notice='ready';el('link').value='';app.activate(id);
   }
   async function transfer(save,slot) {
     const ticket = ++generation, expected = review?.snapshot;
@@ -94,12 +98,19 @@ window.addEventListener('work-ready',({detail:client}) => {
       button('backupRead',t('backupRead'),()=>transfer(false,'backup'),locked),
       button('backupSave',t('backupSave'),()=>preview('backup'),locked||!canSave),node('small',label));
     el('status').textContent=t(notice);el('status').className=['failed','invalid'].includes(notice)?'error':'';
+    el('manual').textContent=t('handoff');el('code').disabled=locked;
+    el('handoff').replaceChildren(
+      button('share',t('share'),()=>{el('code').value=app.exportLayout();notice='ready';},locked),
+      button('inspect',t('inspect'),()=>{review={incoming:app.reviewLayout(el('code').value)};notice='ready';},locked));
     const box = el('review');box.hidden=!review;box.replaceChildren();
     if (review) {
-      box.append(node('strong',t(review.slot)+' · '+t('review')),node('p',label+' · '+t(v.layout)));
-      v.groups.forEach((g,i)=>box.append(node('p',`${t('group')} ${i+1} · `+g.tabs.map((tab,j)=>
+      const candidate=review.incoming?.value??v;
+      box.append(node('strong',review.incoming?t('incoming'):t(review.slot)+' · '+t('review')),node('p',label+' · '+t(candidate.layout)));
+      candidate.groups.forEach((g,i)=>box.append(node('p',`${i===candidate.active?'→ ':''}${t('group')} ${i+1} · `+g.tabs.map((tab,j)=>
         `${j===g.active?'• ':''}${title(tab.link)}${tab.state.studied?' ✓':''}`).join(' / '))));
-      box.append(button('confirm',t('confirm'),()=>transfer(true,review.slot)),button('cancel',t('cancel'),()=>{review=undefined;}));
+      box.append(review.incoming?button('apply',t('apply'),()=>{
+        const incoming=review.incoming;review=undefined;app.applyLayout(incoming);el('code').value='';notice='received';
+      }):button('confirm',t('confirm'),()=>transfer(true,review.slot)),button('cancel',t('cancel'),()=>{review=undefined;}));
     }
     const panes = el('panes');panes.replaceChildren();panes.className=v.layout;
     if (busy) return;
@@ -125,6 +136,7 @@ window.addEventListener('work-ready',({detail:client}) => {
       panes.append(box);
     });
   }
+  el('code').maxLength=workspaceLimits.bytes;
   el('link').maxLength=workspaceLimits.path;
   el('go').onclick=()=>{
     try {move('open',el('link').value);el('link').value='';} catch {notice='invalid';}
@@ -133,7 +145,7 @@ window.addEventListener('work-ready',({detail:client}) => {
   el('lang').onclick=()=>{manual=true;zh=!zh;render();};
   el('focus').onclick=()=>{focus=!focus;render();};
   function shortcut(e) {
-    if (!e.isTrusted || e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.target===el('link')) return;
+    if (!e.isTrusted || e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.target===el('link') || e.target===el('code')) return;
     if ((e.altKey && e.code==='KeyF') || (focus && e.key==='Escape')) {
       e.preventDefault();focus=!focus;render();
     }

@@ -62,13 +62,14 @@ function declarePages(routes) {
 }
 
 /** Create a local panel runtime. Only restore and save invoke the supplied versioned adapters. */
-export function createAppRuntime(parent, {routes,start,read,write}) {
+export function createAppRuntime(parent, {routes,start,read,write,portable}) {
+  if (portable !== undefined) nameOf(portable);
   const parse = declarePages(routes);
   const home = parse(start).link;
   checkApp(typeof read === 'function' && typeof write === 'function');
   const owner = parent.child({isolated:true}), instances = new Map();
-  let current, floor = 0, changing = false;
-  owner.effect(() => () => { current = undefined; instances.clear(); });
+  let current, pendingLayout, floor = 0, changing = false;
+  owner.effect(() => () => { current = pendingLayout = undefined; instances.clear(); });
 
   function tab(link, state = {}) {
     const page = parse(link);
@@ -124,6 +125,7 @@ export function createAppRuntime(parent, {routes,start,read,write}) {
   }
   function unmount(app) {
     if (!app) return;
+    pendingLayout = undefined;
     app.snapshot = undefined;
     if (app.pending) {
       app.pending = undefined;
@@ -260,7 +262,36 @@ export function createAppRuntime(parent, {routes,start,read,write}) {
     }
     return snapshot();
   }
-  return freeze({activate,close,snapshot,move,
+  // Public, manually transferred views only. The receiver owns its local
+  // instance, history, pins, storage key and version. No implicit storage I/O.
+  function encode({layout,active,groups}) {
+    checkApp(portable !== undefined,'disabled');
+    const text = JSON.stringify({format:FORMAT,profile:portable,layout,active,groups});
+    checkApp(text.length <= limits.bytes,'limit'); // All accepted fields are ASCII.
+    return text;
+  }
+  function reviewLayout(text) {
+    pendingLayout = undefined;
+    const app = idle();
+    checkApp(portable !== undefined && typeof text === 'string' && text.length <= limits.bytes);
+    const input = JSON.parse(text);
+    shape(input,['format','profile','layout','active','groups']);
+    const {layout,active,groups} = input;
+    const value = decode({...app.value,layout,active,groups},app.id);
+    checkApp(encode(value) === text); // Reject duplicate keys, alternate spellings and foreign profiles.
+    const review = freeze({target:snapshot(),value});
+    pendingLayout = review;
+    return review;
+  }
+  function applyLayout(review) {
+    const app = idle();
+    checkApp(review && pendingLayout === review && review.target === snapshot(),'stale');
+    pendingLayout = undefined;
+    app.value = review.value;
+    display(app);
+    return snapshot();
+  }
+  return freeze({activate,close,snapshot,move,exportLayout:()=>encode(idle().value),reviewLayout,applyLayout,
     restore:(slot='main') => transfer(false,undefined,slot),
     save:(reviewed,slot='main') => transfer(true,reviewed,slot),
     dispose:owner.dispose});

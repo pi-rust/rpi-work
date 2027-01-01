@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "example.cloud-atlas",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "title": "Cloud atlas · 云图鉴",
   "description": "Offline field guide and local layouts · 离线云图与本地布局",
   "panels": [{"id":"atlas","slot":"workspace.center.tabs","entry":"atlas.html","title":"Cloud atlas · 云图鉴","protocol":1}],

@@ -23,3 +23,7 @@ Import the TAR in desktop plugin management. Review the local `desktop.data.get`
 4. **Alt+F** toggles panel focus and **Esc** exits it. This leaves native windows unchanged. The language switch overrides the desktop locale until the panel closes.
 
 On denial, invalid data, conflict or uncertain completion, the affected desk returns to the index. Switching while a request is pending also clears that view. Restore explicitly and check the result before another save. No automatic read, write or retry occurs.
+
+## Move tabs between devices
+
+Expand **Transfer tabs and study marks by hand** and choose **Show layout code**. Review the public layout and transfer the exact string to another device with the same sample. Paste into the destination desk, choose **Review layout code**, verify the groups, active arrow and study marks, then choose **Replace in memory**. This replaces unsaved tabs. Cancel to keep them. The plain text excludes pins, recent links, projects, identity and grants. There is no automatic sync. To save, restore the destination desk before importing, then review and confirm a separate save afterward.

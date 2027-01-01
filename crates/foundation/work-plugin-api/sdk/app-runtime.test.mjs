@@ -155,3 +155,28 @@ test('oversized values, exhausted versions and invalid setup fail closed',async(
   assert.throws(()=>broken.app.activate('one'),/setup/);assert.throws(()=>broken.app.snapshot(),/closed/);
   assert(!broken.root.signal.aborted);
 });
+
+test('portable layouts are explicit, local, previewed and bound to the target snapshot',async()=>{
+  const legacy=setup();legacy.app.activate('one');assert.throws(()=>legacy.app.exportLayout(),/disabled/);
+  const portable='guide-v1', source=setup({portable}), target=setup({portable});
+  source.app.activate('source',link);source.pages.get(0).update({done:'yes'});source.app.move('pin');source.app.move('split');
+  const code=source.app.exportLayout();
+  assert.deepEqual(Object.keys(JSON.parse(code)),['format','profile','layout','active','groups']);
+  assert(!code.includes('source'));
+  const {app,pages,calls}=target;app.activate('receiver');app.move('pin');await app.restore();calls.length=0;
+  const before=app.snapshot(),page=pages.get(0),preview=app.reviewLayout(code);
+  assert.equal(app.snapshot(),before);assert.equal(pages.get(0),page);
+  assert.throws(()=>app.applyLayout({...preview}),/stale/);
+  const after=app.applyLayout(preview);
+  assert.equal(after.value.instance,'receiver');assert.equal(after.version,before.version);
+  assert.deepEqual(after.value.pinned,before.value.pinned);assert.deepEqual(after.value.recent,before.value.recent);
+  assert.deepEqual(after.value.groups,source.app.snapshot().value.groups);assert(page.scope.signal.aborted);
+  assert.throws(()=>app.applyLayout(preview),/stale/);
+  const old=app.reviewLayout(code);pages.get(0).update({});assert.throws(()=>app.applyLayout(old),/stale/);
+  const switched=app.reviewLayout(code);app.activate('other');app.activate('receiver');assert.throws(()=>app.applyLayout(switched),/stale/);
+  for(const bad of [code.replace('guide-v1','other'),code.replace('"format":1','"format":2,"format":1'),code.replace('/book','https://host'),code.replace('yes','script'),code.replace('"active":1','"active":9')+' ',code.slice(0,-1)+',"version":8}',code.repeat(100)]){
+    const previous=app.reviewLayout(code);assert.throws(()=>app.reviewLayout(bad));assert.throws(()=>app.applyLayout(previous),/stale/);
+  }
+  assert.deepEqual(calls,[]);assert.deepEqual(source.calls,[]);
+  const ticket=app.reviewLayout(code);target.root.dispose();assert.throws(()=>app.applyLayout(ticket),/closed/);
+});

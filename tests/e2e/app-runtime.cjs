@@ -95,8 +95,22 @@ async function cold(browser,value) {
   await click('restore');await next(6);await reply(6,null,'revoked');await wait('status','未确认');
   assert(await $('save').isDisabled());assert.equal((await calls()).length,7);await close();
 }
+async function exchange(browser) {
+  const sender=await mount(browser,320);
+  for(const id of ['topic2','study0','split','manual','share'])await sender.click(id);
+  const code=await sender.$('code').inputValue();assert.equal(JSON.parse(code).groups.length,2);
+  assert.deepEqual(await sender.calls(),['ready']);await sender.close();
+  const {$,click,wait,fit,calls,close}=await mount(browser,320);
+  await click('deskB');await click('manual');await $('code').fill(code.replace('cloud-atlas-v1','wrong'));
+  await click('inspect');await wait('status','请检查');assert(await $('review').isHidden());
+  await $('code').fill(code);await click('inspect');await wait('review','卷云');assert.equal(await $('pane1').count(),0);
+  await click('cancel');assert.equal(await $('pane1').count(),0);
+  await click('inspect');await $('apply').evaluate(b=>b.click());assert.equal(await $('pane1').count(),0);
+  await click('apply');await wait('status','未写入');await wait('pane1','卷云');await wait('storage','图桌 B');
+  assert(await $('save').isDisabled());assert.deepEqual(await calls(),['ready']);await fit();await close();
+}
 (async()=>{
   const browser = await chromium.launch({headless:true});
-  try {await cold(browser,await first(browser));console.log('Cloud atlas · offline production bridge, gestures, split restore, isolation and rejection passed');}
+  try {await exchange(browser);await cold(browser,await first(browser));console.log('Cloud atlas · offline production bridge, gestures, split restore, isolation and rejection passed');}
   finally {await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

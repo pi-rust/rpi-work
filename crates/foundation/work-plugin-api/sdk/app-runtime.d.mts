@@ -50,12 +50,22 @@ export interface AppRuntime {
   restore(slot?:'main'|'backup'): Promise<AppSnapshot>;
   /** Commit once from a user gesture with the exact reviewed snapshot. */
   save(reviewed:AppSnapshot,slot?:'main'|'backup'): Promise<AppSnapshot>;
+  /** Canonical public ASCII JSON. Requires an explicit portable profile. */
+  exportLayout(): string;
+  /** Validate without mounting. Show the proposed groups before accepting. */
+  reviewLayout(text:string): AppLayoutReview;
+  /** Consume the reviewed object once and update this instance in memory. */
+  applyLayout(review:AppLayoutReview): AppSnapshot;
   /** End every instance and expire pending callbacks. */
   dispose(): void;
 }
+/** Proposed in-memory replacement bound to one snapshot and runtime. */
+export type AppLayoutReview = Readonly<{target:AppSnapshot,value:AppLayout}>;
 /** Supply fixed local desktop.data.get and desktop.data.commit adapters for this panel. */
 export declare function createAppRuntime(parent:PanelScope,options:{
   routes:Record<string,AppRoute>,start:string,
+  /** Opt in only for public routes and fields with side-effect-free mounts. */
+  portable?:string,
   read:(args:{key:string})=>Promise<unknown>,
   write:(args:DataCommit<AppLayout>)=>Promise<unknown>
 }):AppRuntime;
