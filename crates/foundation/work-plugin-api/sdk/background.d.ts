@@ -3,6 +3,26 @@ type WorkerJson = null | boolean | number | string | WorkerJson[] | {[key:string
 type WorkerReply<T> = T | Promise<T>;
 type WorkerKind = 'json' | 'null' | 'number' | 'boolean' | 'string' | 'array' | 'object';
 type WorkerSignature = {output?:WorkerKind} & ({input?:WorkerKind,fields?:never}|{input:'object',fields:Record<string,WorkerKind>});
+/** Resolve a version range against one explicitly connected provider. */
+type WorkerDependency = {
+  provider: string; name: string; versions: string; optional?: boolean;
+  signature: WorkerSignature & {input:WorkerKind; output:WorkerKind};
+};
+type WorkerValues = {
+  json:WorkerJson; null:null; number:number; boolean:boolean; string:string;
+  array:WorkerJson[]; object:Record<string,WorkerJson>;
+};
+type WorkerRequest<S extends WorkerDependency['signature']> =
+  S extends {fields:infer F extends Record<string,WorkerKind>}
+    ? {-readonly [K in keyof F]: WorkerValues[F[K]]} : WorkerValues[S['input']];
+/** Process-local, exact registration. A revoked binding cannot be rebound implicitly. */
+type WorkerBinding<S extends WorkerDependency['signature']> = {
+  readonly version:string;
+  call(input:WorkerRequest<S>):WorkerValues[S['output']];
+};
+type WorkerBindings<D extends readonly WorkerDependency[]> = {
+  readonly [K in keyof D]: WorkerBinding<D[K]['signature']> | ('optional' extends keyof D[K] ? true extends D[K]['optional'] ? null : never : never)
+};
 type WorkerHook = 'session.created'|'session.changed'|'agent.beforeStart'|'agent.error'|
   'model.beforeRequest'|'model.afterResponse'|'tool.beforeExecute'|'tool.afterExecute'|
   'tool.result'|'turn.beforeFinish'|'context.beforeCompact'|'context.afterCompact';
@@ -23,6 +43,8 @@ interface WorkBackground {
   };
   readonly services: {
     register(name:string, version:string, handler:(input:WorkerJson, caller:string)=>WorkerReply<WorkerJson>, signature?:WorkerSignature): ()=>void;
+    /** Resolve 1–16 unique provider/name pairs before executing any service call. */
+    resolve<const D extends readonly WorkerDependency[]>(dependencies:D):WorkerBindings<D>;
     discover(provider:string): Record<string,string>;
     call(provider:string, name:string, version:string, input:WorkerJson): WorkerJson;
   };

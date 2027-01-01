@@ -65,6 +65,13 @@
         }
       },
       discover(provider) { return send('discover', {provider}) },
+      resolve(dependencies) {
+        const bindings = send('resolve', {dependencies})
+        return Object.freeze(bindings.map(binding => binding === null ? null : Object.freeze({
+          version: binding.version,
+          call(input) { return send('invoke', {binding:binding.id, input}) }
+        })))
+      },
       call(provider, name, version, input) { return send('call', {provider, name, version, input}) }
     }),
     events: Object.freeze({

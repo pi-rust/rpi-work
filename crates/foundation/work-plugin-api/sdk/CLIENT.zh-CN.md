@@ -68,3 +68,37 @@ if (catalog.ok && catalog.services.count === '1.0.0') {
 双方设备脚本均需 `background.run` 和互相授权 `background.connect.<对方插件ID>`，调用方还需 `background.services.call`，提供方还需 `background.services.provide`。发现操作可能启动指定提供方。调用前每次重新发现，精确匹配包含构建元数据的 SemVer 字符串，最多发送一次调用。使用结果前按业务契约校验 JSON。
 
 分别处理 `unsupported`、`invalidRequest`、`invalidCatalog`、`discoveryFailed`、`missingService`、`versionMismatch`（含 `available`）和 `callFailed`。现有桥接协议没有稳定错误码来区分撤权、提供方异常和超时。SDK 不解析或记录原始报错。写操作失败后禁止自动重发。面板和项目脚本不能直接访问设备服务。
+
+## 按版本和类型绑定设备服务
+
+`work.services.resolve` 仅供 `background/main.js` 使用。两个插件都要声明 `background.run` 并逐项授权。下例的 `dashboard` 还需要 `background.connect.reports`、`background.services.call` 和 `background.services.resolve`。`reports` 需要 `background.connect.dashboard`、`background.services.provide` 和 `background.services.bind`。旧授权不会自动扩大。旧宿主拒绝未知权限，原 `discover` 和精确版本 `call` 接口保持原行为。
+
+下例在收到消息时绑定两个服务，计算两件商品的总价。提供方只注册 `total`，因此调用方使用本地数字格式返回字符串 `6`。
+
+```js
+// reports / background/main.js
+work.on('activate', () => {
+  work.services.register('total', '1.4.2', ({count, price}) => count * price,
+    {input: 'object', fields: {count: 'number', price: 'number'}, output: 'number'})
+})
+```
+
+```js
+// dashboard / background/main.js
+work.on('message', () => {
+  const [total, label] = work.services.resolve([
+    {provider: 'reports', name: 'total', versions: '>=1.2, <2',
+     signature: {input: 'object', fields: {count: 'number', price: 'number'}, output: 'number'}},
+    {provider: 'reports', name: 'label', versions: '^1', optional: true,
+     signature: {input: 'number', output: 'string'}}
+  ])
+  const value = total.call({count: 2, price: 3})
+  return label === null ? String(value) : label.call(value)
+})
+```
+
+每批按数组顺序解析 1 至 16 个不同的提供方和名称组合。调用会唤醒指定的已授权提供方，不会下载或安装依赖。`versions` 使用 Rust `semver::VersionReq` 语法，最长 128 字节。每个名称对应一个当前注册版本。`signature` 必须指定 `input`、`output`，可为对象入参指定最多 32 个 `fields`。字段集合和类型须与服务注册完全相符。类型见[后台声明](background.d.ts)。
+
+必选项不匹配时整批不返回句柄，已经唤醒的进程沿用原休眠策略。只有已授权提供方缺少指定服务或其版本、类型不符时，`optional: true` 才返回 `null`。越权、停用、递归、超出四层和执行失败都会报错。每个依赖占用一次后台操作预算。每个调用进程最多保留 64 个有效绑定，重复解析同一注册会复用绑定。
+
+调用时只传业务参数。服务注销、同名重新注册、进程回收或撤权使旧句柄失效。服务执行期间被替换时宿主拒绝迟到结果。写操作结果不明时先由用户核对，禁止自动重发。

@@ -193,3 +193,23 @@ export async function localRecords(panel: ProjectClient<{
   // @ts-expect-error A restore requires a reviewed target version.
   await panel.call('restore', {keys:['mode'],backup});
 }
+
+export function negotiatedRpc(worker: WorkBackground) {
+  const [sum, optional] = worker.services.resolve([
+    {provider:'reports', name:'sum', versions:'^1.2',
+     signature:{input:'object', fields:{count:'number', unit:'string'}, output:'number'}},
+    {provider:'reports', name:'label', versions:'^1', optional:true,
+     signature:{input:'number',output:'string'}}
+  ]);
+  const total:number = sum.call({count:3,unit:'ms'});
+  const label:string | undefined = optional?.call(total);
+  // @ts-expect-error The negotiated input requires a numeric count.
+  sum.call({count:'3',unit:'ms'});
+  // @ts-expect-error Missing required input field.
+  sum.call({count:3});
+  // @ts-expect-error A service with no matching optional contract yields null.
+  optional.call(total);
+  // @ts-expect-error The response type follows the declared signature.
+  const invalid:string = sum.call({count:1,unit:'ms'});
+  return label;
+}

@@ -68,3 +68,37 @@ if (catalog.ok && catalog.services.count === '1.0.0') {
 Both plugins’ device scripts need `background.run` and mutual `background.connect.<peer>` grants. The caller also needs `background.services.call`, the provider `background.services.provide`. Discovery can activate the named provider. A call always rediscovers, requires an exact SemVer match including build metadata and sends at most one invocation. Validate the returned JSON against your business contract.
 
 Handle `unsupported`, `invalidRequest`, `invalidCatalog`, `discoveryFailed`, `missingService`, `versionMismatch` (with `available`) and `callFailed`. The bridge has no stable code distinguishing revocation, provider failure and timeout. The helper does not parse or log error text. Never replay a failed write automatically. Panels and project workers have no direct device service access.
+
+## Bind device services by version and type
+
+Use `work.services.resolve` only in `background/main.js`. Both plugins need `background.run` and explicit grants. In this example `dashboard` also needs `background.connect.reports`, `background.services.call` and `background.services.resolve`. Grant `reports` the permissions `background.connect.dashboard`, `background.services.provide` and `background.services.bind`. Existing grants stay unchanged. Older hosts reject unknown grants. The existing `discover` and exact-version `call` APIs retain their behavior.
+
+The client binds two services when a message arrives and calculates a total price. The provider registers only `total`, so the client formats the number locally and returns the string `6`.
+
+```js
+// reports / background/main.js
+work.on('activate', () => {
+  work.services.register('total', '1.4.2', ({count, price}) => count * price,
+    {input: 'object', fields: {count: 'number', price: 'number'}, output: 'number'})
+})
+```
+
+```js
+// dashboard / background/main.js
+work.on('message', () => {
+  const [total, label] = work.services.resolve([
+    {provider: 'reports', name: 'total', versions: '>=1.2, <2',
+     signature: {input: 'object', fields: {count: 'number', price: 'number'}, output: 'number'}},
+    {provider: 'reports', name: 'label', versions: '^1', optional: true,
+     signature: {input: 'number', output: 'string'}}
+  ])
+  const value = total.call({count: 2, price: 3})
+  return label === null ? String(value) : label.call(value)
+})
+```
+
+Pass 1–16 distinct provider and name pairs. The host resolves them in order and can wake explicitly authorized providers. It never downloads or installs dependencies. `versions` uses Rust `semver::VersionReq` syntax up to 128 bytes. Each service name has one active version. Specify `input` and `output` in `signature`. Object inputs support up to 32 named `fields`. Types and fields must match the registration exactly. See the [worker declarations](background.d.ts).
+
+A required mismatch returns no handles for the batch. Providers already awake follow their existing idle policy. `optional: true` returns `null` only when an authorized provider lacks the requested service or its version or signature differs. Denials, disabled plugins, cycles, calls beyond four levels and execution failures raise errors. Each dependency consumes one worker operation. One calling process can retain 64 active bindings. Resolving the same registration reuses its binding.
+
+Pass only business inputs when calling a handle. Unregistering a service, registering it again under the same name, retiring a process or revoking grants invalidates old handles. A replacement during execution invalidates the late reply. If a write outcome is uncertain, have the user check it before proceeding. Never resend automatically.

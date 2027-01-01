@@ -1,4 +1,6 @@
 //! Exercises the same executable re-entry and JSON pipes used by the desktop.
+#[path = "plugin_workers/services.rs"]
+mod services;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use work_host::plugins::{
@@ -42,6 +44,10 @@ work.on('message', async input => {
     if (input === 'hang') { while(true) {} }
     if (input === 'state') return {answer, tick, globals:[typeof process,typeof fetch,typeof require]}
     try {
+        if (input === 'legacy-resolve') {
+            try {work.services.resolve([{provider:'provider',name:'wrong',versions:'^1',signature:{input:'json',output:'number'}}]);return true}
+            catch {return false}
+        }
         if (input === 'ungranted') return work.events.publish('answer',1)
         if (input === 'forbidden') return work.services.discover('other')
         if (input === 'slow') return work.services.call('provider','sum','1.0.0',{a:42,b:1})
@@ -263,6 +269,7 @@ impl Fixture {
         assert_eq!(run(Hook::SessionCreated, 2).await.unwrap()["value"], 2);
         assert_eq!(run(Hook::AgentBeforeStart, 1).await.unwrap()["value"], 1);
         assert!(self.control(hook(Hook::SessionCreated, 1)).await.is_err());
+        assert_eq!(self.message("legacy-resolve").await.unwrap(), false);
         assert_eq!(
             self.control(Command::Status).await.unwrap()["running"],
             false
@@ -524,6 +531,7 @@ async fn check() {
     // The next supervisor uses the same temporary registry. Retire the startup
     // consumer so its timer cannot race an unrelated lifecycle write.
     Store::change("consumer", Some(false), VERSION).unwrap();
+    services::negotiated_services().await;
     device_runtime().await;
     offline_mailbox().await;
     tokio::time::timeout(std::time::Duration::from_secs(12), project_scope())

@@ -2012,6 +2012,14 @@ impl Shell {
                 "向本机智能体公布工具，逐次确认后执行并返回结果",
                 "Expose tools to local agents and run them after individual confirmation",
             ),
+            work_plugin_api::Background::RESOLVE_SERVICES => (
+                "按版本和参数类型绑定获准的后台服务，可能唤醒提供方",
+                "Bind approved background services by version and type. This may wake their providers.",
+            ),
+            work_plugin_api::Background::BIND_SERVICES => (
+                "允许获准的插件按版本和参数类型绑定当前后台服务",
+                "Let approved plugins bind current services by version and type",
+            ),
             "background.services.call" => (
                 "发现和调用获准的后台服务",
                 "Discover and call permitted background services",

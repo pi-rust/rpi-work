@@ -12,7 +12,7 @@ pub(super) fn field<'a>(request: &'a Value, key: &str) -> Result<&'a str, String
 }
 
 impl Manager {
-    fn connected(&self, id: &str, peer: &str) -> bool {
+    pub(super) fn connected(&self, id: &str, peer: &str) -> bool {
         id != peer
             && self.permits(id, &format!("background.connect.{peer}"))
             && self.permits(peer, &format!("background.connect.{id}"))
@@ -42,6 +42,12 @@ impl Manager {
 
     pub(super) async fn route(&mut self, id: &str, request: &Value) -> Result<Value, String> {
         let op = field(request, "op")?;
+        if op == "resolve" {
+            return self.resolve_services(id, request).await;
+        }
+        if op == "invoke" {
+            return self.invoke_binding(id, request).await;
+        }
         if matches!(op, "enqueue" | "receive" | "ack") {
             return self.mailbox(id, op, request);
         }

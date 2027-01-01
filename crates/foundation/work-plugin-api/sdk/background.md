@@ -33,6 +33,7 @@
 | `work.log(text)` | 单条最多 1024 字节，保留最近 64 条。避免写入敏感数据 |
 | `work.after(ms, fn)`、`work.cancel(id)` | 一次性计时器，100 毫秒至 24 小时，最多 64 个，不跨重启 |
 | `work.services.register(name, version, fn)` | 使用 `background.services.provide`，返回注销函数。回调收到输入和真实调用者 ID |
+| `work.services.resolve(dependencies)` | 按[版本和类型绑定服务](CLIENT.zh-CN.md#按版本和类型绑定设备服务)，双方分别授权 `background.services.resolve` 和 `background.services.bind` |
 | `work.services.discover(provider)` | 使用 `background.services.call`，返回服务名到版本的映射 |
 | `work.services.call(provider, name, version, input)` | 使用 `background.services.call`，精确匹配 SemVer 字符串。拒绝循环和超过四层的调用 |
 | `work.events.subscribe(provider, name, fn)` | 使用 `background.events.subscribe`，返回退订函数。回调收到事件和发布者 ID |

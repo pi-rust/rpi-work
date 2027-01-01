@@ -1,4 +1,5 @@
 //! One desktop-local supervisor. No worker receives a raw host handle or filesystem path.
+mod bindings;
 pub mod hooks;
 mod mailbox;
 mod metrics;
@@ -30,6 +31,7 @@ struct Worker {
     record: Record,
     process: Option<Process>,
     services: BTreeMap<String, service::Service>,
+    bindings: bindings::Bindings,
     tools: BTreeMap<String, tools::Tool>,
     subscriptions: BTreeSet<(String, String)>,
     metrics: metrics::Metrics,
@@ -52,6 +54,7 @@ impl Worker {
             record,
             process: None,
             services: BTreeMap::new(),
+            bindings: bindings::Bindings::default(),
             tools: BTreeMap::new(),
             subscriptions: BTreeSet::new(),
             metrics: metrics::Metrics::default(),
@@ -73,6 +76,7 @@ impl Worker {
     fn clear(&mut self) {
         self.process = None;
         self.services.clear();
+        self.bindings.clear();
         self.tools.clear();
         self.subscriptions.clear();
     }

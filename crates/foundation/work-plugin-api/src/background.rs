@@ -57,6 +57,10 @@ pub enum Activation {
 }
 
 impl Background {
+    /// Negotiate typed services with explicitly connected device plugins.
+    pub const RESOLVE_SERVICES: &'static str = "background.services.resolve";
+    /// Allow explicitly connected clients to bind this worker's service registrations.
+    pub const BIND_SERVICES: &'static str = "background.services.bind";
     /// Allow native registration notifications and worker start/stop events on this device.
     pub const LIFECYCLE: &'static str = "background.lifecycle.observe";
     /// Allow an explicit, payload-free native signal to wake an on-demand device worker.
@@ -112,6 +116,10 @@ impl Background {
             return Err("Declare limits.domains for worker credentials".into());
         }
         if (permissions.contains(Self::SIGNAL) && self.activation != Activation::OnDemand)
+            || (permissions.contains(Self::RESOLVE_SERVICES)
+                && !permissions.contains("background.services.call"))
+            || (permissions.contains(Self::BIND_SERVICES)
+                && !permissions.contains("background.services.provide"))
             || !permissions.contains("background.run")
             || ((permissions.contains("background.hooks.intercept")
                 || permissions.contains("background.hooks.transform"))
@@ -122,6 +130,8 @@ impl Background {
                 !matches!(
                     *name,
                     "background.run"
+                        | Self::RESOLVE_SERVICES
+                        | Self::BIND_SERVICES
                         | Self::LIFECYCLE
                         | Self::SIGNAL
                         | Self::BOUNDED_RECOVERY
@@ -209,6 +219,24 @@ impl Archive {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn negotiation_requires_existing_direction_and_device_scope() {
+        for (grant, required) in [
+            (Background::RESOLVE_SERVICES, "background.services.call"),
+            (Background::BIND_SERVICES, "background.services.provide"),
+        ] {
+            let mut worker = Background {
+                activation: Activation::OnDemand,
+                permissions: vec!["background.run".into(), grant.into()],
+            };
+            assert!(worker.validate("client", None).is_err());
+            worker.permissions.push(required.into());
+            worker.validate("client", None).unwrap();
+            worker.activation = Activation::Project;
+            assert!(worker.validate("client", None).is_err());
+        }
+    }
 
     #[test]
     fn device_runtime_grants_are_independent_and_closed_to_project_workers() {
