@@ -111,16 +111,19 @@ impl LocalWorkspace {
         drop(self.lock()?);
         let host = &self.inner.components;
         let mut selected = item;
-        if selected.operation == "show" && selected.id.starts_with("audit.") {
-            let mut audit = selected.clone();
-            audit.operation = "audit".into();
+        // Legacy clients see a read-only marker. An explicit `board` invocation
+        // below must instead match the original typed grant under the host lock.
+        let board = selected.id == work_component_api::mobile::TASK_BOARD;
+        if selected.operation == "show" && (board || selected.id.starts_with("audit.")) {
+            let mut original = selected.clone();
+            original.operation = if board { "board" } else { "audit" }.into();
             if host
                 .mobile_catalog()
                 .map_err(LocalError::InvalidInput)?
                 .items
-                .contains(&audit)
+                .contains(&original)
             {
-                selected = audit;
+                selected = original;
             }
         } else if selected.operation == "audit" {
             return Err(LocalError::InvalidInput("mobile_item_invalid".into()).into());

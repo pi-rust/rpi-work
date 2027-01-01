@@ -163,6 +163,76 @@ void main() {
         throwsA(isA<NodeException>()),
       );
       await change('mobile-remove');
+      await change('mobile-board');
+      final board = cards().single;
+      final display = await restored.invokeMobileComponent(generation, board);
+      expect(board.offersTaskBoard(MobileView.decode(board, display)!), isTrue);
+      await restored.verifyMobileTaskBoard(
+        generation,
+        board,
+        isCurrent: () => cards().contains(board),
+      );
+      // Start on the desktop side. The mobile grant opens only a board and
+      // cannot approve the pending request. Rejoin through native session APIs.
+      server.stdin.writeln(jsonEncode({'op': 'mobile-board-start'}));
+      expect(
+        await replies.moveNext().timeout(const Duration(seconds: 10)),
+        isTrue,
+      );
+      expect(jsonDecode(replies.current)['result'], isTrue);
+      final originalSession = ready['sessionId'] as String;
+      final activeRow = (await restored.catalog()).sessions.singleWhere(
+        (s) => s.id == originalSession,
+      );
+      expect(activeRow.projectId, ready['projectId']);
+      await restored.verifyMobileTaskBoard(
+        generation,
+        board,
+        isCurrent: () => cards().contains(board),
+      );
+      await restored.openSession(originalSession);
+      expect((await restored.access(originalSession)).dialogReply, isTrue);
+      final resume = await restored.snapshot(originalSession);
+      final continued = Transcript.fromSnapshot(resume);
+      final question = continued.dialogs.single;
+      expect(question.method, 'confirm');
+      expect(question.id, 'board-1');
+      final events = StreamIterator(
+        restored.events(originalSession, afterSeq: resume.lastSeq),
+      );
+      try {
+        expect(await events.moveNext(), isTrue);
+        expect(events.current.type, 'ready');
+        await restored.respondToDialog(
+          originalSession,
+          question.id,
+          value: true,
+        );
+        while (await events.moveNext().timeout(const Duration(seconds: 10))) {
+          continued.apply(events.current);
+          if (events.current.type == 'agent_settled') break;
+        }
+        expect(continued.dialogs, isEmpty);
+        expect(
+          continued.messages.map((m) => m.text),
+          contains('approved fixture reply'),
+        );
+        expect(continued.settlementCount, 1);
+        expect(continued.running, isFalse);
+      } finally {
+        await events.cancel();
+      }
+      await change('mobile-remove');
+      await change('mobile-board');
+      await expectLater(
+        restored.verifyMobileTaskBoard(
+          generation,
+          board,
+          isCurrent: () => true,
+        ),
+        throwsA(isA<NodeException>()),
+      );
+      await change('mobile-remove');
       await change('mobile-tasks');
       final tasks = catalog.items(MobileSlot.settings);
       final status = tasks.singleWhere((entry) => entry.id == 'audit.status');

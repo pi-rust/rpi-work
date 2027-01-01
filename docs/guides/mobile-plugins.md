@@ -53,6 +53,7 @@ For example, `InstallRequest.grants` set to `["node.mobile.hello","node.mobile.i
 - `show` previews the declared `text` as plain text by default. A version marker can enable the native views described below.
 - `context` is allowed only in `mobile.composer.context.items`. Preview the declared `text` first. Append it only after explicit confirmation while the session and draft are unchanged. Never send it automatically.
 - `health` omits `text`. The node supplies the installed version and the number of granted mobile items for that component.
+- `board` permits only `tasks.board` in `mobile.workspace.cards` and omits `text`. Grant `node.mobile.tasks.board` separately. See the [task board](mobile-tasks.md).
 
 Supported slots are `mobile.composer.actions`, `mobile.composer.context.items`, `mobile.message.actions`, `mobile.message.footer`, `mobile.session.actions`, `mobile.session.decorations`, `mobile.workspace.cards`, `mobile.notification.items`, `mobile.settings.sections` and `mobile.bottom.sheet`.
 

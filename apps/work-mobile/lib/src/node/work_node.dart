@@ -918,6 +918,28 @@ class WorkNode {
     isCurrent: isCurrent,
   );
 
+  /// Recheck the exact native task board grant. No project or session data
+  /// enters the request, including when reopening a conversation.
+  Future<void> verifyMobileTaskBoard(
+    Object generation,
+    MobileComponent item, {
+    required bool Function() isCurrent,
+  }) async {
+    if (!item._boardCandidate) throw const NodeException(_invalidResponse);
+    await _mobileRequest<void>(
+      generation,
+      (raw) {
+        final view = MobileView.decode(item, item._decodeReply(raw));
+        if (view == null || !item.offersTaskBoard(view)) {
+          throw const FormatException();
+        }
+      },
+      item: item,
+      verifyBoard: true,
+      isCurrent: isCurrent,
+    );
+  }
+
   /// Queue a request for the local owner. A POST is never replayed.
   Future<MobileReviewReceipt> requestMobileReview(
     Object generation,
@@ -951,6 +973,7 @@ class WorkNode {
     Object generation,
     T Function(Object?) decode, {
     MobileComponent? item,
+    bool verifyBoard = false,
     MobileReviewRequest? review,
     MobileReviewReceipt? receipt,
     MobileCatalogRead? read,
@@ -963,6 +986,10 @@ class WorkNode {
     const stale = NodeException(_invalidResponse);
     if (!current()) throw stale;
     final body = item?._body ?? review?._body;
+    if (verifyBoard) {
+      if (item == null || !item._boardCandidate || body == null) throw stale;
+      body['operation'] = 'board';
+    }
     final reviewing = review != null || receipt != null;
     final result = await _request(
       body == null ? 'GET' : 'POST',

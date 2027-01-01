@@ -417,3 +417,22 @@ extension MobileTasks on WorkNode {
     }
   }
 }
+
+/// A declarative shortcut to the owner's native project task view. A matching
+/// display marker is only a hint. The node must verify the typed declaration.
+extension MobileTaskBoardAccess on MobileComponent {
+  static const _boardId = 'tasks.board';
+  bool get _boardCandidate =>
+      slot == MobileSlot.workspaceCards &&
+      id == _boardId &&
+      operation == MobileOperation.show;
+
+  /// Match the projected v1 details view for this exact installation.
+  bool offersTaskBoard(MobileView view) {
+    if (!_boardCandidate || view.blocks.length != 1) return false;
+    final marker = view.blocks.single;
+    return marker is MobileDetails &&
+        marker.label == id &&
+        marker.body == generation;
+  }
+}

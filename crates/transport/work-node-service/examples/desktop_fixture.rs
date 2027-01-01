@@ -89,15 +89,11 @@ async fn main() {
             let result=match command["op"].as_str().unwrap_or(""){
                 "sharing"=>{sharing.set_enabled(command["enabled"].as_bool().unwrap());json!({"enabled":sharing.enabled()})},
                 "revoke"=>devices.as_ref().unwrap().devices(command["deviceId"].as_str()).unwrap(),
+                "mobile-board-start" if mobile_tls => start_board_task(&owner,&session).await,
+                "mobile-board" if mobile_tls => {install_mobile_document(&owner, include_str!("../../../../examples/mobile-actions/board.json"));json!(true)},
                 "mobile-tasks" if mobile_tls => {install_mobile_tasks(&owner);json!(true)},
                 "mobile-native" if mobile_tls => {install_mobile_document(&owner, include_str!("../../../../examples/mobile-actions/native.json")); json!(true)},
-                "mobile-reject" if mobile_tls => {
-                    let host=owner.component_host();
-                    let mut pending=host.pending_reviews().unwrap();
-                    assert_eq!(pending.len(),1);
-                    host.reject_review(&pending.remove(0)).unwrap();
-                    json!(true)
-                },
+                "mobile-reject" if mobile_tls => reject_mobile_review(&owner),
                 "mobile-remove" if mobile_tls => {owner.component_remove("example.mobile").unwrap(); json!(true)},
                 "mobile-install" if mobile_tls => {install_mobile_fixture(&owner); json!(true)},
                 "catalog"=>json!({"sessions":owner.sessions().await.unwrap()}),
@@ -203,4 +199,33 @@ fn install_mobile_tasks(owner: &LocalWorkspace) {
         {"id":"audit.cancel","title":"Cancel","slot":"mobile.settings.sections","operation":"audit"}
     ]});
     install_mobile_document(owner, &document.to_string());
+}
+
+async fn start_board_task(owner: &LocalWorkspace, session: &str) -> Value {
+    owner.open_session(session).await.unwrap();
+    owner
+        .prompt(session, "fixture:mobile-board-approval")
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while owner
+            .snapshot(session)
+            .await
+            .unwrap()
+            .pending_dialogs
+            .is_empty()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    json!(true)
+}
+fn reject_mobile_review(owner: &LocalWorkspace) -> Value {
+    let host = owner.component_host();
+    let mut pending = host.pending_reviews().unwrap();
+    assert_eq!(pending.len(), 1);
+    host.reject_review(&pending.remove(0)).unwrap();
+    json!(true)
 }

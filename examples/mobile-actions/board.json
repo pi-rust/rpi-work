@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {"id":"tasks.board","slot":"mobile.workspace.cards","title":"Project tasks · 项目任务","operation":"board"}
+  ]
+}

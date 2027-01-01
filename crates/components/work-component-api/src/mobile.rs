@@ -16,6 +16,9 @@ pub const AUDIT_STATUS: &str = "audit.status";
 pub const AUDIT_START: &str = "audit.start";
 /// Permission to stop an audit owned by this login.
 pub const AUDIT_CANCEL: &str = "audit.cancel";
+/// Grant for a native project activity view. No project data goes to a component.
+pub const TASK_BOARD: &str = "tasks.board";
+const BOARD_SLOT: &str = "mobile.workspace.cards";
 const AUDIT_SLOT: &str = "mobile.settings.sections";
 const CONTEXT_SLOT: &str = "mobile.composer.context.items";
 const SLOTS: &[&str] = &[
@@ -25,7 +28,7 @@ const SLOTS: &[&str] = &[
     "mobile.message.footer",
     "mobile.session.actions",
     "mobile.session.decorations",
-    "mobile.workspace.cards",
+    BOARD_SLOT,
     "mobile.notification.items",
     AUDIT_SLOT,
     "mobile.bottom.sheet",
@@ -150,6 +153,7 @@ pub(crate) fn declarations(bundle: &Bundle, settings: bool) -> Result<Vec<Declar
             !action.local_only && action.capability.strip_prefix(PREFIX) == Some(entry.id.as_str())
         });
         let valid_operation = match entry.operation.as_str() {
+            "board" => entry.id == TASK_BOARD && entry.slot == BOARD_SLOT && entry.text.is_empty(),
             "audit" => audit_slot(&entry.id, &entry.slot) && entry.text.is_empty(),
             "show" => plain(&entry.text, true),
             "context" => entry.slot == CONTEXT_SLOT && plain(&entry.text, true),
@@ -178,7 +182,7 @@ pub(crate) fn declarations(bundle: &Bundle, settings: bool) -> Result<Vec<Declar
 impl Item {
     /// Preserve v1 catalogs. Only the node's internal catalog can authorize an audit.
     pub fn project_v1(&mut self) {
-        if self.operation == "audit" {
+        if matches!(self.operation.as_str(), "audit" | "board") {
             self.operation = "show".into();
         }
     }
@@ -197,6 +201,7 @@ impl Item {
             && digest(&self.sha256)
             && digest(&self.generation)
             && match self.operation.as_str() {
+                "board" => self.id == TASK_BOARD && self.slot == BOARD_SLOT,
                 "audit" => audit_slot(&self.id, &self.slot),
                 "show" | "health" => true,
                 "context" => self.slot == CONTEXT_SLOT,
@@ -261,7 +266,7 @@ impl Declaration {
             "health" => health_text(version, granted),
             // Older phones display a read-only details view. The current revision
             // distinguishes this marker from static views with similar labels.
-            "audit" => format!(
+            "audit" | "board" => format!(
                 "workrpi-view/1\n[[\"details\",\"{}\",\"{}\"]]",
                 item.id, item.generation
             ),

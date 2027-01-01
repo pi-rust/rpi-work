@@ -120,6 +120,16 @@ class _NativeViewState extends State<_NativeView> {
     final catalog = widget.catalog;
     final node = catalog._node;
     final generation = catalog._generation;
+    if (catalog.readBoard != null &&
+        catalog._tracked &&
+        widget.item.offersTaskBoard(widget.view)) {
+      return _ProjectBoard(
+        key: ObjectKey(widget.item),
+        item: widget.item,
+        catalog: catalog,
+        current: widget.current,
+      );
+    }
     final audit = MobileTaskAccess.resolve(
       widget.item,
       widget.view,

@@ -53,6 +53,7 @@ rpi-work mobile-list
 - `show` 默认以纯文本预览条目声明的 `text`。下文的版本标记可启用原生视图。
 - `context` 仅可用于 `mobile.composer.context.items`。先预览静态 `text`，用户再次确认且会话和草稿均未变化时才可追加，禁止自动发送。
 - `health` 省略 `text`，由节点返回组件当前版本和该组件已获授权的移动条目数。
+- `board` 仅允许 `mobile.workspace.cards` 的 `tasks.board`，省略 `text`。需另行授权 `node.mobile.tasks.board`。见[任务看板](mobile-tasks.zh-CN.md)。
 
 可用槽位为 `mobile.composer.actions`、`mobile.composer.context.items`、`mobile.message.actions`、`mobile.message.footer`、`mobile.session.actions`、`mobile.session.decorations`、`mobile.workspace.cards`、`mobile.notification.items`、`mobile.settings.sections` 和 `mobile.bottom.sheet`。
 

@@ -12,15 +12,30 @@ import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
 import 'node/work_node.dart';
 import 'work_controls.dart';
+import 'session_status.dart';
 import 'work_language.dart';
 
 part 'mobile_view.dart';
+part 'mobile_board.dart';
 part 'mobile_management.dart';
 part 'mobile_links.dart';
 
 /// One in-memory catalog per workspace. Rows never initiate network reads.
 class MobileCatalog extends ChangeNotifier {
-  MobileCatalog(this.online);
+  MobileCatalog(this.online, {this.readBoard});
+
+  /// Local task view, supplied only by an authorized workspace.
+  final MobileTaskBoard? Function()? readBoard;
+  late final _boards = <VoidCallback>{};
+
+  /// Rebuild mounted task boards without invalidating cached message rows.
+  void tasksChanged() {
+    if (_items.isEmpty || _boards.isEmpty) return;
+    for (final refresh in _boards.toList()) {
+      refresh();
+    }
+  }
+
   final bool Function() online;
   WorkNode? _node;
   Object? _generation;

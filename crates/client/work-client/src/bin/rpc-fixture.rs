@@ -10,6 +10,7 @@ fn main() {
     let stdin = io::stdin();
     let mut stdout = io::BufWriter::new(io::stdout());
     let mut hanging = false;
+    let mut awaiting_board = false;
     writeln!(
         stdout,
         "{}",
@@ -32,6 +33,9 @@ fn main() {
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        if handle_board(&mut stdout, kind, &request, &id, &mut awaiting_board) {
+            continue;
+        }
         match kind {
             "fixture_pause" => {
                 emit(
@@ -138,4 +142,43 @@ fn emit_branch(stdout: &mut impl Write, request: &Value) {
 fn emit(stdout: &mut impl Write, value: Value) {
     writeln!(stdout, "{value}").unwrap();
     stdout.flush().unwrap();
+}
+
+fn handle_board(
+    stdout: &mut impl Write,
+    kind: &str,
+    request: &Value,
+    id: &Value,
+    awaiting: &mut bool,
+) -> bool {
+    match kind {
+        "prompt" if request["message"] == "fixture:mobile-board-approval" => {
+            assert!(!*awaiting);
+            *awaiting = true;
+            for event in [
+                json!({"type":"response","id":id,"command":"prompt","success":true,"data":{"accepted":true}}),
+                json!({"type":"agent_start","eventId":"board-start"}),
+                json!({"type":"ui_dialog_request","requestId":"board-1","ui":{"method":"confirm","title":"Review fixture","message":"Continue fixture?"}}),
+            ] {
+                emit(stdout, event);
+            }
+        }
+        "ui_dialog_response" if *awaiting => {
+            assert_eq!(request["requestId"], "board-1");
+            assert_eq!(request["answer"], true);
+            *awaiting = false;
+            for event in [
+                json!({"type":"response","id":id,"command":kind,"success":true,"data":{"accepted":true}}),
+                json!({"type":"ui_dialog_closed","requestId":"board-1"}),
+                json!({"type":"message_update","eventType":"text_delta","delta":"approved fixture reply","message":{"role":"assistant","entryId":"board-answer"}}),
+                json!({"type":"agent_end","eventId":"board-end"}),
+                json!({"type":"agent_settled","eventId":"board-settled","outcome":"completed"}),
+            ] {
+                emit(stdout, event);
+            }
+        }
+
+        _ => return false,
+    }
+    true
 }

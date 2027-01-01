@@ -415,7 +415,39 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   int _foregroundRevision = 0;
   String? _lastSessionId;
   WorkspaceCatalog? _catalog;
-  late final _mobile = MobileCatalog(() => mounted && _foreground && _online);
+  late final _mobile = MobileCatalog(
+    () => mounted && _foreground && _online,
+    readBoard: _taskBoard,
+  );
+  MobileTaskBoard? _taskBoard() {
+    final catalog = _catalog;
+    if (!mounted || !_online || !_foreground || catalog == null || _busy) {
+      return null;
+    }
+    final id = _projectId ?? _selected?.projectId ?? _welcomeProject?.id;
+    final project = catalog.projects
+        .where((p) => p.id == id && !_sidebar.has('archive:${p.id}'))
+        .singleOrNull;
+    if (project == null) return null;
+    return (
+      project: project,
+      sessions: catalog.sessions,
+      open: (session) {
+        if (!mounted ||
+            !_foreground ||
+            !_online ||
+            _busy ||
+            session.archived ||
+            session.projectId != id ||
+            !identical(_catalog, catalog)) {
+          return;
+        }
+        _narrowDrawer.currentState?.closeDrawer();
+        _openConversation(session);
+      },
+    );
+  }
+
   SessionSummary? _selection;
   SessionSummary? get _selected => _selection;
   set _selected(SessionSummary? next) {
@@ -824,6 +856,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           }
         });
       }
+      if (!identical(previous, _catalog)) _mobile.tasksChanged();
       if (_pendingSelection case (final project, final id)) {
         _pendingSelection = null;
         final session = _catalogSession(id);

@@ -213,3 +213,5 @@ flutter test
 ## Plugin management and offline directory
 
 Open Settings → Node connection to manage authorized entries, submit change requests or open a plugin link. Phones submit requests and check receipts. Only the local node owner can approve installation, reduced grants or removal. Visibility sync is manual. The temporary offline directory holds only entry IDs and placements. Actions are unavailable offline. See the [mobile component guide](../../docs/guides/mobile-plugins.md).
+
+In the session sidebar choose **Workspace plugins**, select the authorized board and tap **View project tasks**. Filter by approvals and questions, active tasks, tasks to resume or results. Tap a row to open the original conversation. The plugin receives no session content or permission to approve actions.

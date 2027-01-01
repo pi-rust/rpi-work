@@ -894,6 +894,7 @@ async fn check_mobile_tasks(server: &HttpServer, owner: &LocalWorkspace) {
     use std::time::Duration;
     let base = format!("http://{}/api/v1", server.address());
     let (http, other) = task_clients(&base).await;
+    check_mobile_board(server, owner, &http).await;
     let post = |client: &reqwest::Client, action: &str, body: &Value| {
         client
             .post(format!("{base}/components/mobile/tasks/{action}"))
@@ -1376,4 +1377,73 @@ async fn check_bad_visibility(client: &reqwest::Client, url: &str, draft: &serde
             .status(),
         400
     );
+}
+
+async fn check_mobile_board(server: &HttpServer, owner: &LocalWorkspace, http: &reqwest::Client) {
+    use serde_json::{Value, json};
+    let base = format!("http://{}/api/v1", server.address());
+    let invoke = |body: &Value| {
+        http.post(format!("{base}/components/mobile/invoke"))
+            .header("x-rpi-web", "1")
+            .json(body)
+            .send()
+    };
+    let install = |op: &str| {
+        let mut doc: Value = serde_json::from_str(include_str!(
+            "../../../../examples/mobile-actions/board.json"
+        ))
+        .unwrap();
+        if op == "show" {
+            doc["items"][0]["operation"] = json!(op);
+            doc["items"][0]["text"] = json!("ordinary");
+        }
+        let grants = [work_component_api::mobile::TASK_BOARD.to_owned()]
+            .into_iter()
+            .collect();
+        owner
+            .component_install(
+                work_component_api::mobile::install_request(
+                    "board-test",
+                    "1.0.0",
+                    doc.to_string(),
+                    &grants,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let item = owner
+            .mobile_catalog()
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|i| i.plugin == "board-test")
+            .unwrap();
+        assert_eq!(item.operation, "show");
+        json!(item)
+    };
+    let item = install("board");
+    let legacy = invoke(&item).await.unwrap().json::<Value>().await.unwrap();
+    assert_eq!(legacy["item"], item);
+    let mut typed = item.clone();
+    typed["operation"] = json!("board");
+    let reply = invoke(&typed).await.unwrap();
+    assert_eq!(reply.headers()["cache-control"], "no-store");
+    assert_eq!(reply.json::<Value>().await.unwrap(), legacy);
+    let mut forged = typed.clone();
+    forged["sessionId"] = json!("other");
+    assert_eq!(invoke(&forged).await.unwrap().status(), 400);
+    owner.component_remove("board-test").unwrap();
+    assert_eq!(invoke(&typed).await.unwrap().status(), 400);
+    let replacement = install("board");
+    assert_ne!(item["generation"], replacement["generation"]);
+    assert_eq!(invoke(&typed).await.unwrap().status(), 400);
+    owner.component_remove("board-test").unwrap();
+    let mut plain = install("show");
+    assert_eq!(
+        invoke(&plain).await.unwrap().json::<Value>().await.unwrap()["text"],
+        "ordinary"
+    );
+    plain["operation"] = json!("board");
+    assert_eq!(invoke(&plain).await.unwrap().status(), 400);
+    owner.component_remove("board-test").unwrap();
 }

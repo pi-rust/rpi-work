@@ -1,4 +1,4 @@
-# 移动端插件安装审计
+# 移动端安装审计与任务接续
 
 [English](mobile-tasks.md)
 
@@ -32,3 +32,19 @@ rpi-work mobile-install demo.audit 1.0.0 mobile.json --allow audit.status --allo
 旧版 v1 客户端看到只读 `show` 条目，其原生详情块包含条目 ID 和目录代次。旧节点拒绝新增的 `audit` 声明。路由缺失或回包不合法时禁用任务操作，不回退到通用组件执行接口。
 
 三个请求均使用 `POST /api/v1/components/mobile/tasks/` 加操作名。`item` 为目录中完整的 `audit.status` 投影。`start` 直接发送该条目。`status` 首次发送 `{"item":…, "taskId":"", "after":0}` 读取当前状态，随后携带返回的任务 ID 和已完成数，最多等待 12 秒。确认后调用 `cancel`，仅发送 `item` 和当前 `taskId`。响应仅含 `plugin`、`generation`、`taskId`、`state`、`completed` 和 `total`。状态为 `idle`、`running`、`completed`、`cancelled` 或 `failed`。节点每个审计每秒最多核对一项，不返回操作载荷。
+
+## 从手机接续桌面任务
+
+在本机按[移动组件安装流程](mobile-plugins.zh-CN.md)复核[看板示例](../../examples/mobile-actions/board.json)，停止持有数据目录的节点后，仅允许看板操作。
+
+```sh
+rpi-work mobile-install demo.board 1.0.0 examples/mobile-actions/board.json --allow tasks.board
+```
+
+重启节点，用所有者登录连接。在会话侧栏点「工作区插件」，选择已授权的看板，再点「查看项目任务」。按审批与提问、执行中、待接续或查看结果筛选。点会话行进入原会话处理。插件没有审批权限，也不会获得会话内容。
+
+看板采用工作区项目筛选，其次使用已打开会话的项目，最后采用欢迎页的项目。只显示该项目未归档的会话，每页 6 项。状态沿用工作区目录刷新，任务继续在原节点运行。审批时确认原始问题与请求，由原会话的实时连接和权限决定是否可回复。任务提醒仍由已有提醒设置控制。
+
+目录 v1 将看板投影为 `show`，旧手机只显示只读详情。新版手机仅在跟踪授权变化的目录上提供入口。查看任务和打开会话前分别通过 `POST /api/v1/components/mobile/invoke` 发送原条目并指定 `operation=board`。节点在登记锁内校验原始声明、授权、安装摘要及代次。普通 `show` 无法取得看板授权。请求不带项目、会话、输入或输出。隐藏、重装、重连、撤权和切换会话使旧入口失效。确认期间选中行的事件序号、更新时间或分组变化时需重新打开。
+
+看板支持同一节点上的会话任务。桌面面板私有的模型流、离线 Agent Graph 和本机持久作业仍限原有环境，手机无法接管。

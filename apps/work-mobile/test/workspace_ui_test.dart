@@ -70,6 +70,144 @@ void main() {
     if (close) await tap(t, find.byTooltip('关闭'));
   }
 
+  Future<void> showBoard(WidgetTester t, _BoardNode node) async {
+    _setViewport(t, const Size(360, 780));
+    await _show(t, node);
+    expect(node.calls, isEmpty);
+    await tap(t, find.text('工作区插件'));
+    await tap(
+      t,
+      find.descendant(of: find.byType(WorkPanel), matching: find.text('Board')),
+    );
+    expect(node.checks, 0);
+    expect(find.text('查看项目任务'), findsOneWidget);
+    await tap(t, find.text('查看项目任务'));
+    expect(node.checks, 1);
+  }
+
+  testWidgets(
+    'mobile task board verifies both clicks and delegates approval to the native session',
+    (t) async {
+      final node = _BoardNode()
+        ..dialogs = [
+          {
+            'requestId': 'approve-1',
+            'ui': {'method': 'confirm', 'title': '请核对当前任务'},
+          },
+        ];
+      await showBoard(t, node);
+      Finder inBoard(String title) => find.descendant(
+        of: find.byType(WorkPanel),
+        matching: find.text(title),
+      );
+      expect(inBoard('审批与提问 · 1'), findsOneWidget);
+      expect(inBoard('执行中 · 1'), findsOneWidget);
+      expect(inBoard('待接续 · 1'), findsOneWidget);
+      expect(inBoard('查看结果 · 4'), findsOneWidget);
+      expect(inBoard('Another project'), findsNothing);
+      expect(inBoard('Archived'), findsNothing);
+      await tap(t, inBoard('审批与提问 · 1'));
+      expect(inBoard('Running task'), findsNothing);
+      await tap(t, inBoard('Needs approval'));
+      expect(node.checks, 2);
+      expect(node.replies, isEmpty);
+      expect(node.prompts, isEmpty);
+      expect(find.text('请核对当前任务'), findsOneWidget);
+      await tap(t, find.widgetWithText(OutlinedButton, '确认'));
+      expect(node.replies, [('a', 'approve-1', true, false)]);
+      expect(node.prompts, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'mobile task board pages results and reopens the original conversation',
+    (t) async {
+      final node = _BoardNode();
+      await showBoard(t, node);
+      await tap(t, find.byTooltip('下一页'));
+      await tap(
+        t,
+        find.descendant(
+          of: find.byType(WorkPanel),
+          matching: find.text('Result 3'),
+        ),
+      );
+      expect(node.checks, 2);
+      expect(find.text('Example reply'), findsOneWidget);
+      expect(node.prompts, isEmpty);
+      expect(node.replies, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'mobile task board uses workspace refresh and invalidates a changed row during verification',
+    (t) async {
+      final node = _BoardNode();
+      await showBoard(t, node);
+      final calls = node.calls.length;
+      node.data = _catalog(
+        sessions: [
+          _session('b', 'Active second task', status: 'running', seq: 5),
+        ],
+      );
+      await t.pump(const Duration(seconds: 5));
+      await t.pumpAndSettle();
+      final row = find.descendant(
+        of: find.byType(WorkPanel),
+        matching: find.text('Active second task'),
+      );
+      expect(row, findsOneWidget);
+      expect(node.calls, hasLength(calls));
+      expect(node.checks, 1);
+      node.gate = Completer<void>();
+      await t.ensureVisible(row);
+      await t.pumpAndSettle();
+      await t.tap(row);
+      await t.pump();
+      expect(node.checks, 2);
+      node.data = _catalog(
+        sessions: [
+          _session('b', 'Active second task', status: 'running', seq: 6),
+        ],
+      );
+      await t.pump(const Duration(seconds: 5));
+      await t.pump();
+      node.gate!.complete();
+      await t.pumpAndSettle();
+      expect(row, findsNothing);
+      expect(find.text('Example reply'), findsNothing);
+      expect(node.replies, isEmpty);
+      expect(node.prompts, isEmpty);
+    },
+  );
+
+  testWidgets('mobile task board rejects revoked and late session access', (
+    t,
+  ) async {
+    final node = _BoardNode();
+    await showBoard(t, node);
+    node.gate = Completer<void>();
+    final row = find.descendant(
+      of: find.byType(WorkPanel),
+      matching: find.text('Needs approval'),
+    );
+    await t.ensureVisible(row);
+    await t.pumpAndSettle();
+    await t.tap(row);
+    await t.pump();
+    expect(node.checks, 2);
+    final scope = t
+        .widget<MobileScope>(find.byType(MobileScope).first)
+        .notifier!;
+    scope.sessionChanged();
+    node.gate!.complete();
+    await t.pumpAndSettle();
+    expect(row, findsNothing);
+    expect(find.text('Example reply'), findsNothing);
+    expect(node.replies, isEmpty);
+    expect(node.prompts, isEmpty);
+  });
+
   testWidgets(
     'mobile components render overview and read notices in the tablet sidebar',
     (t) async {
@@ -5696,6 +5834,68 @@ class _MobileNode extends _Node {
     calls.add(item.slot);
     if (deny) throw const NodeException('Denied', status: 403);
     return pending?.future ?? views[item.id] ?? 'Preview **${item.id}**';
+  }
+}
+
+class _BoardNode extends _MobileNode {
+  _BoardNode() {
+    data = _catalog(
+      sessions: [
+        _session('a', 'Needs approval', activity: 'awaitingApproval'),
+        _session('b', 'Running task', status: 'running'),
+        _session('c', 'Interrupted', pendingResume: true),
+        _session('d', 'Another project', project: 'beta'),
+        _session('e', 'Archived', archived: true),
+        for (int i = 0; i < 4; i++) _session('done$i', 'Result $i'),
+      ],
+    );
+    final rev = '1' * 64;
+    views['tasks.board'] = 'workrpi-view/1\n[["details","tasks.board","$rev"]]';
+    final entries = MobileComponent.decodeList({
+      'schemaVersion': 1,
+      'items': [
+        {
+          ...componentItem(MobileSlot.workspaceCards),
+          'id': 'tasks.board',
+          'title': 'Board',
+        },
+      ],
+    });
+    watch = (read) async => read.after == null
+        ? (revision: rev, items: entries)
+        : Completer<MobileSnapshot>().future;
+  }
+  final replies = <(String, String, Object?, bool)>[];
+  int checks = 0;
+  Completer<void>? gate;
+  @override
+  Future<void> verifyMobileTaskBoard(
+    Object generation,
+    MobileComponent item, {
+    required bool Function() isCurrent,
+  }) async {
+    expect(item.id, 'tasks.board');
+    expect(generation, same(this.generation));
+    expect(isCurrent(), isTrue);
+    checks++;
+    await gate?.future;
+  }
+
+  @override
+  Future<SessionAccess> access(String id) async => SessionAccess(
+    commands: commands,
+    snapshotLimit: false,
+    dialogReply: true,
+  );
+  @override
+  Future<void> respondToDialog(
+    String id,
+    String requestId, {
+    Object? value,
+    bool cancelled = false,
+  }) async {
+    replies.add((id, requestId, value, cancelled));
+    dialogs = [];
   }
 }
 
