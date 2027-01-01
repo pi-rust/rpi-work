@@ -1,6 +1,6 @@
 # Panel and device SDK helpers
 
-[简体中文](CLIENT.zh-CN.md) · [Types](work.d.mts) · [Panel protocol](README.md) · [Background grants](background.md)
+[简体中文](CLIENT.zh-CN.md) · [Types](work.d.mts) · [Panel protocol](README.md) · [Background grants](background.md) · [Workspace and collections](../../../../examples/work-plugin-board/README.md)
 
 Keep [work.mjs](work.mjs) and your panel entry in one ES module. The existing `work-ready` event supplies `event.detail` as `panel`. A protocol 1 panel can keep using `call`, `onEvent` and scopes unchanged. Bundle device code separately into `background/main.js`. None of these helpers adds a capability.
 

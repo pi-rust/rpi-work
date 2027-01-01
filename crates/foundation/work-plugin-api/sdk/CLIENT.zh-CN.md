@@ -1,6 +1,6 @@
 # 面板与设备脚本 SDK
 
-[English](CLIENT.md) · [类型声明](work.d.mts) · [面板协议](README.md) · [后台授权](background.md)
+[English](CLIENT.md) · [类型声明](work.d.mts) · [面板协议](README.md) · [后台授权](background.md) · [多页面工作空间与集合](../../../../examples/work-plugin-board/README.zh-CN.md)
 
 将 [work.mjs](work.mjs) 与面板入口打包成一个 ES 模块。下文 `panel` 来自 `work-ready` 事件的 `event.detail`。旧版协议 1 面板可继续使用原来的 `call`、`onEvent` 和作用域。设备脚本单独打包至 `background/main.js`。这些接口不增加权限。
 

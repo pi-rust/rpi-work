@@ -1,0 +1,9 @@
+{
+  "schemaVersion":1,"id":"example.board","version":"1.0.0","title":"Project board · 项目看板",
+  "description":"Local project tasks · 本机项目任务",
+  "panels":[{"id":"board","slot":"workspace.center.tabs","title":"Board · 看板","entry":"board.html","protocol":1}],
+  "actions":{
+    "load":{"capability":"desktop.data.get","localOnly":true},
+    "save":{"capability":"desktop.data.commit","localOnly":true}
+  }
+}

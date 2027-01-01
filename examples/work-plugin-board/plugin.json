@@ -1,0 +1,8 @@
+{
+  "schemaVersion":2,"id":"example.board","name":"Project board · 项目看板","version":"1.0.0",
+  "engines":{"work":">=0.1.94, <0.2.0"},
+  "contributions":[
+    {"type":"ui","slot":"workspace.center.tabs","scope":"project","id":"board","title":"Board · 看板","text":"Open a local project and check grants. / 请打开本机项目并检查授权。"},
+    {"type":"ui","slot":"command.palette","scope":"project","id":"show","title":"Project board · 项目看板","action":{"type":"openPanel","target":"board"}}
+  ]
+}

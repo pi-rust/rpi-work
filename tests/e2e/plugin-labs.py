@@ -3,6 +3,7 @@
 Pass a CLI built for the target desktop version and a folder containing the five
 SDK archives named after their example directories without the work-plugin- prefix.
 Add --round8 to include vault-notes, agent-graph, agent-team, debug-lab, document-lab, symbol-lab and local-index from the same folder.
+Add --round9 for the board, message-cards, automation and agent-queue archives.
 No panels, agents, native resources or background workers are started.
 """
 import argparse
@@ -35,6 +36,14 @@ ROUND8 = {
     'agent-team': ['desktop.models.capabilities', 'desktop.models.stream', 'desktop.models.read', 'desktop.models.cancel'],
     'agent-graph': ['desktop.vault.get', 'desktop.vault.set'],
     'local-index': ['desktop.vault.get', 'desktop.vault.set', 'desktop.vault.clear', 'desktop.offerContext'],
+}
+
+
+ROUND9 = {
+    'board': ['desktop.data.get', 'desktop.data.commit'],
+    'message-cards': [],
+    'automation': ['desktop.events.files', 'desktop.events.unsubscribe', 'desktop.notify'],
+    'agent-queue': [],
 }
 
 
@@ -96,7 +105,8 @@ if __name__ == '__main__':
     parser.add_argument('cli', type=Path)
     parser.add_argument('archives', type=Path)
     parser.add_argument('--round8', action='store_true')
+    parser.add_argument('--round9', action='store_true')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
         check(args.cli.resolve(), args.archives.resolve(), Path(folder).resolve(),
-              {**CAPABILITIES, **(ROUND8 if args.round8 else {})})
+              {**CAPABILITIES, **(ROUND8 if args.round8 else {}), **(ROUND9 if args.round9 else {})})
