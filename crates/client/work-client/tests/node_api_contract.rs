@@ -53,6 +53,14 @@ async fn node_port_delegates_to_the_same_workspace_without_a_second_owner() {
                 api.capabilities().await.unwrap(),
                 workspace.capabilities().await.unwrap()
             );
+            let actions = api.capabilities().await.unwrap().supported_actions;
+            assert_eq!(
+                actions
+                    .iter()
+                    .filter(|action| action.as_str() == work_core::api::HANDOFF_PRESENCE_ACTION)
+                    .count(),
+                1
+            );
             assert_eq!(
                 api.projects().await.unwrap(),
                 [] as [work_client::Project; 0]

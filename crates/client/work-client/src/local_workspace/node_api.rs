@@ -157,7 +157,13 @@ impl work_core::api::NodeApi for LocalWorkspace {
     }
 
     fn capabilities(&self) -> work_core::api::NodeFuture<'_, work_core::api::Capabilities> {
-        work_core::api::NodeApi::capabilities(self.owner.as_ref())
+        // The local desktop facade also provides the owner-only presence
+        // snapshot. Preserve the same projection through a trait object.
+        Box::pin(async move {
+            LocalWorkspace::capabilities(self)
+                .await
+                .map_err(crate::node_api::node_error)
+        })
     }
 
     fn projects(&self) -> work_core::api::NodeFuture<'_, Vec<work_core::api::Project>> {
