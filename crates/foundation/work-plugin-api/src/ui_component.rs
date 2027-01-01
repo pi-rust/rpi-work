@@ -247,6 +247,22 @@ impl UiComponent {
     pub fn valid_for(&self, slot: UiSlot) -> bool {
         let cell = |s: &String| Self::valid_preview_cell(s);
         let rows = |n| (1..=MAX_ROWS).contains(&n);
+        // Inline message cards only support local viewing and navigation. New
+        // control kinds must opt in here even if they allow live publication.
+        if slot == UiSlot::MessageRenderer
+            && !matches!(
+                self,
+                Self::Table { .. }
+                    | Self::Tree { .. }
+                    | Self::List { .. }
+                    | Self::Chart { .. }
+                    | Self::Timeline { .. }
+                    | Self::Tabs { .. }
+                    | Self::Segmented { .. }
+            )
+        {
+            return false;
+        }
         slot.supports_component()
             && match self {
                 Self::Metric { label, value } => cell(label) && cell(value),

@@ -1,4 +1,5 @@
-//! A project-only, read-only view of calls already observed by the desktop.
+//! Project developer tools. The optional authoring view only uses the host registry.
+mod authoring;
 mod calls;
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests;
@@ -81,6 +82,7 @@ fn scope(shell: &Shell) -> Option<(&Node, &str, Option<&str>)> {
 pub(super) struct Panel {
     owner: Rc<Owner>,
     section: Section,
+    authoring: Option<Box<authoring::Studio>>,
     call: Option<String>,
     variable: Option<usize>,
     selection: Option<(usize, usize)>,
@@ -121,6 +123,7 @@ impl Panel {
                 session: session.map(str::to_owned),
             }),
             section,
+            authoring: None,
             call: None,
             variable: None,
             selection: None,
@@ -214,7 +217,8 @@ impl Shell {
     ) -> bool {
         !Self::developer_slot(slot)
             || self.active_developer_panel().is_some_and(|panel| {
-                instance == Some(panel.instance.as_str())
+                panel.authoring.is_none()
+                    && instance == Some(panel.instance.as_str())
                     && self.has_plugin_slot(slot)
                     && panel.applies(slot, &Calls::new(self, panel))
             })

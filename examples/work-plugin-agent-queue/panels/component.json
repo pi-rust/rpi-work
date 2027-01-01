@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "example.agent-queue",
+  "version": "1.0.0",
+  "title": "Agent Queue · 角色队列",
+  "description": "Offline text processing with manual review · 离线文本处理与人工审核",
+  "panels": [{"id":"queue","slot":"inspector.tabs","entry":"queue.html","title":"Agent Queue · 角色队列","protocol":1}],
+  "actions": {}
+}

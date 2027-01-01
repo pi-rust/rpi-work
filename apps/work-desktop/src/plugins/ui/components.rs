@@ -2,6 +2,7 @@
 mod chart;
 mod controls;
 mod grid;
+pub(super) mod message_cards;
 use super::{ActionTarget, Binding, Contribution, Key, Shell, Surface, UiSlot};
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px, relative};
 use work_plugin_api::UiComponent;
@@ -110,7 +111,9 @@ impl Shell {
             return None;
         };
         let instance = context.and_then(ActionTarget::instance);
-        let live = self.live_item_for(key, binding, instance);
+        let live = (slot != UiSlot::MessageRenderer)
+            .then(|| self.live_item_for(key, binding, instance))
+            .flatten();
         let published = live.and_then(|item| item.component.as_ref());
         if let Some(update) = published
             && (!update.allows_live() || component.as_deref().is_some_and(|c| !c.allows_live()))

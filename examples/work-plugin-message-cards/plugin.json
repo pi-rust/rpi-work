@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 2,
+  "id": "example.message-cards",
+  "version": "1.0.0",
+  "name": "发布复核 · Release review",
+  "engines": {"work": ">=0.1.94, <0.2.0"},
+  "contributions": [
+    {
+      "type": "ui", "slot": "conversation.message.renderer", "scope": "session",
+      "id": "checks", "title": "检查项 · Checks", "tool": "assistant", "order": 1,
+      "component": {"kind": "table", "columns": ["检查 · Check", "结果 · Result"],
+        "rows": [["API", "18/18"], ["Desktop", "12/14"], ["Mobile", "9/9"]]}
+    },
+    {
+      "type": "ui", "slot": "conversation.message.renderer", "scope": "session",
+      "id": "trend", "title": "趋势 · Trend", "tool": "assistant", "order": 2,
+      "component": {"kind": "chart", "label": "通过率 · Pass rate (%)", "style": "line", "values": [82, 91, 89, 95]}
+    },
+    {
+      "type": "ui", "slot": "conversation.message.renderer", "scope": "session",
+      "id": "tasks", "title": "任务 · Tasks", "tool": "user",
+      "component": {"kind": "tree", "items": [
+        {"depth": 0, "label": "复核 · Review"},
+        {"depth": 1, "label": "检查失败用例 · Inspect failures"},
+        {"depth": 1, "label": "确认回退步骤 · Verify rollback steps"}
+      ]}
+    }
+  ]
+}

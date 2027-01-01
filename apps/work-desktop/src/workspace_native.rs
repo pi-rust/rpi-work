@@ -367,6 +367,10 @@ impl Shell {
             self.close_workbench_search(window, cx);
             return None;
         };
+        let authoring_focus = panel
+            .tools
+            .as_ref()
+            .and_then(|tools| tools.authoring_focus(cx));
         let modal = panel.slot == UiSlot::WorkspaceModal;
         let close = self.navigation_tooltip(
             self.icon_button("workspace-native-close", "x", BUTTON_WIDTH)
@@ -399,7 +403,24 @@ impl Shell {
                         }
                     }),
                 )
-                .on_key_down(|_, _, cx| cx.stop_propagation())
+                // GPUI delivers text to the input handler only after key propagation.
+                // Keep commands and keys outside the focused field inside the drawer.
+                .on_key_down(move |event, window, cx| {
+                    let key = &event.keystroke;
+                    if key.modifiers.platform
+                        || key.modifiers.control
+                        || key.modifiers.function
+                        || key
+                            .key_char
+                            .as_deref()
+                            .is_none_or(|s| s.is_empty() || s.chars().any(char::is_control))
+                        || !authoring_focus
+                            .as_ref()
+                            .is_some_and(|focus| focus.is_focused(window))
+                    {
+                        cx.stop_propagation();
+                    }
+                })
                 .child(
                     div()
                         .id("workspace-native-panel")

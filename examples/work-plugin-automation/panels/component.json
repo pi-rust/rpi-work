@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "example.automation",
+  "version": "1.0.0",
+  "title": "Automation · 工作流",
+  "description": "Offline event workflows · 离线事件工作流",
+  "panels": [{"id":"automation","slot":"inspector.tabs","title":"Automation · 工作流","entry":"automation.html","protocol":1}],
+  "actions": {
+    "docs": {"capability":"desktop.events.files","localOnly":true},
+    "release": {"capability":"desktop.events.unsubscribe","localOnly":true},
+    "notice": {"capability":"desktop.notify","localOnly":true}
+  }
+}

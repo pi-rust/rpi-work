@@ -1,5 +1,7 @@
 # WorkrPi 插件归档规范
 
+[消息卡片](plugin-message-cards.zh-CN.md) · [桌面清单生成器](plugin-authoring-desktop.zh-CN.md) · [工作流](../../crates/foundation/work-plugin-api/sdk/WORKFLOW.zh-CN.md) · [Agent 队列](../../crates/foundation/work-plugin-api/sdk/AGENTS-SDK.zh-CN.md)
+
 [English](work-plugin-spec.md) · **简体中文**
 
 WorkrPi 插件是可在桌面安装的 TAR 归档。一份归档可组合工作台界面、原生 Package、独立 Skills 和预构建 rpi 扩展。每项资源可随包携带，也可精确引用本机 rpi 全局目录中已有的版本。只提供界面的归档可以独立安装。
@@ -339,7 +341,7 @@ await work.call('offer', {items:[{id:'checks', title:'评审清单', text:'核�
 
 [174 个槽位和试用步骤](work-plugin-outlets.zh-CN.md) · [示例插件](../../examples/work-plugin-outlets/plugin.json)
 
-本版共支持 277 个一级槽位和 19 类组件。82 个槽位可使用 `component`，可通过 `plugins.slots` 查看。插件使用新增字段时请声明 `engines.work` 为 `>=0.1.94, <0.2.0`，旧清单及其原有授权范围保持不变。
+本版共支持 277 个一级槽位和 20 类组件。83 个槽位可使用 `component`，可通过 `plugins.slots` 查看。插件使用新增字段时请声明 `engines.work` 为 `>=0.1.94, <0.2.0`，旧清单及其原有授权范围保持不变。
 
 - `showIf` 支持 `{"kind":"and","rules":[...]}`、`{"kind":"or","rules":[...]}` 和 `{"kind":"not","rule":...}`。每组 1 至 8 个子条件，根节点深度 0，最多深度 4、共 32 个节点。每个条件仍需适用于当前槽位。条件不授予数据权限。
 - `desktop.setUiItems` 的每项可带 `instance`，例如 `{"id":"cost","instance":"session-42","label":"120 tokens"}`。选用宿主提供的稳定标识，最长 1024 个 UTF-8 字节。按贡献 ID 和实例去重，精确匹配优先于默认值。相同优先级时面板优先。仅允许同一本机项目可见会话的跨行展示。未公开的自定义模型名不会作为标识传递。搜索候选支持 `category`（64 字节）和 `icon`，图标可用 `clock`、`workflow`、`chartColumn`。搜索词保留在宿主。

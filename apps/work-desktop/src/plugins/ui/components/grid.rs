@@ -163,6 +163,7 @@ struct Editor {
 struct State {
     mount: Rc<Mount>,
     collapsed: BTreeSet<usize>,
+    sort: Option<(usize, bool)>,
     edits: BTreeMap<Cell, String>,
     editor: Option<Editor>,
 }
@@ -171,6 +172,7 @@ impl State {
         Self {
             mount,
             collapsed: BTreeSet::new(),
+            sort: None,
             edits: BTreeMap::new(),
             editor: None,
         }
@@ -462,14 +464,61 @@ impl Grid {
         if editable {
             body = body.child(self.toolbar(&preview, columns, cx));
         }
-        body.child(
-            line().bg(p.subtle).children(
-                columns
-                    .iter()
-                    .map(|name| div().flex_1().min_w_0().truncate().child(name.clone())),
-            ),
-        )
-        .child(
+        // A message table sorts only an index vector. Its manifest and the
+        // coordinates used by editable previews on other surfaces stay intact.
+        let sort = preview.state.read(cx).sort;
+        let order = sort.and_then(|(column, descending)| {
+            let Rows::Table { rows, .. } = &preview.mount.data else {
+                return None;
+            };
+            let mut indices: Vec<_> = (0..count).collect();
+            indices.sort_by(|&a, &b| {
+                let ordering = rows[a][column].cmp(&rows[b][column]);
+                if descending {
+                    ordering.reverse()
+                } else {
+                    ordering
+                }
+            });
+            Some(indices)
+        });
+        let header =
+            line()
+                .bg(p.subtle)
+                .children(columns.iter().enumerate().map(|(column, name)| {
+                    let label = div().flex_1().min_w_0().truncate();
+                    if self.mount.slot != UiSlot::MessageRenderer {
+                        return label.child(name.clone()).into_any_element();
+                    }
+                    let state = preview.state.clone();
+                    let mount = preview.mount.clone();
+                    let (arrow, next) = match sort {
+                        Some((c, false)) if c == column => (" ↑", Some((column, true))),
+                        Some((c, true)) if c == column => (" ↓", None),
+                        _ => ("", Some((column, false))),
+                    };
+                    label
+                        .id(("sort", column))
+                        .debug_selector(|| {
+                            crate::frame_probe::selector(format!("message-sort-{column}"))
+                        })
+                        .tab_index(0)
+                        .cursor_pointer()
+                        .hover(move |v| v.bg(p.hover))
+                        .focus(move |v| v.bg(p.selected_bg))
+                        .child(format!("{name}{arrow}"))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            state.update(cx, |s, cx| {
+                                if Rc::ptr_eq(&s.mount, &mount) && s.sort == sort {
+                                    s.sort = next;
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .into_any_element()
+                }));
+        body.child(header).child(
             uniform_list(
                 "plugin-grid-body",
                 count,
@@ -480,6 +529,7 @@ impl Grid {
                     let local = preview.state.read(cx);
                     range
                         .map(|r| {
+                            let r = order.as_ref().map_or(r, |order| order[r]);
                             line()
                                 .debug_selector(|| {
                                     crate::frame_probe::selector(format!("plugin-grid-row-{r}"))

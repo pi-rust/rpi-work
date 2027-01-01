@@ -233,6 +233,8 @@ pub(in crate::shell) struct State {
     pub settings: Option<Surface>,
     menu: Option<(Binding, String)>,
     disclosure: Option<(u64, u64, Key)>,
+    message_card: Option<components::message_cards::Selection>,
+    card_roles: Cell<(bool, bool)>,
     floating_focus: OnceCell<FocusHandle>,
     floating_return: Option<gpui::WeakFocusHandle>,
     view_trigger: OnceCell<FocusHandle>,
@@ -357,6 +359,7 @@ impl State {
 
     pub(in crate::shell) fn suspend_scoped_inspector(&mut self, project_changed: bool) {
         self.session_change = None;
+        self.message_card = None;
         self.workers.clear();
         self.documents.clear();
         self.docks.retain(|_, surface| {
@@ -680,6 +683,11 @@ impl Shell {
             else {
                 return None;
             };
+            // Native cards are mounted separately after clipping, even when a
+            // legacy template is installed alongside them.
+            if slot == UiSlot::MessageRenderer && text.is_none() {
+                return None;
+            }
             let binding = if slot == UiSlot::SessionRowMenu {
                 self.session_row_plugin_binding(*scope, input.instance?)?
             } else {
@@ -713,7 +721,8 @@ impl Shell {
                         .min_w_0()
                         .child(card)
                         .child(
-                            self.button(id, self.tr("打开面板", "Open panel"))
+                            self.button(id.clone(), self.tr("打开面板", "Open panel"))
+                                .debug_selector(move || crate::frame_probe::selector(id.to_string()))
                                 .tab_index(0)
                                 .on_click(cx.listener(move |shell, _, window, cx| {
                                     shell.invoke_plugin(
@@ -2154,6 +2163,14 @@ impl Shell {
 
     pub(in crate::shell) fn reconcile_plugin_surfaces(&mut self) {
         self.plugin_ui.usage.take();
+        if self
+            .plugin_ui
+            .message_card
+            .as_ref()
+            .is_some_and(|card| !card.current(self))
+        {
+            self.plugin_ui.message_card = None;
+        }
         if self.desktop_plugins.preferences.safe_mode() {
             self.plugin_ui.editor_offer = None;
         }

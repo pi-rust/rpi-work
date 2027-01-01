@@ -17,6 +17,14 @@ pub(crate) fn selector(name: String) -> String {
 
 #[cfg(all(test, feature = "ui-tests"))]
 pub(crate) fn painted(cx: &mut gpui::VisualTestContext, name: &'static str) -> bool {
+    bounds(cx, name).is_some()
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+pub(crate) fn bounds(
+    cx: &mut gpui::VisualTestContext,
+    name: &'static str,
+) -> Option<gpui::Bounds<gpui::Pixels>> {
     // The test context requires a static key. Only allocate one per assertion.
     let key: &'static str = format!("{name}/{}", uuid::Uuid::new_v4()).leak();
     PROBE.set(Some((name, key)));
@@ -25,5 +33,5 @@ pub(crate) fn painted(cx: &mut gpui::VisualTestContext, name: &'static str) -> b
         window.draw(cx).clear();
     });
     PROBE.set(None);
-    cx.debug_bounds(key).is_some()
+    cx.debug_bounds(key)
 }

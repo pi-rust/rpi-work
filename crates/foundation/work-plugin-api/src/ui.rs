@@ -778,7 +778,8 @@ impl UiSlot {
     pub fn supports_component(self) -> bool {
         matches!(
             self,
-            Self::ModelPickerHeader
+            Self::MessageRenderer
+                | Self::ModelPickerHeader
                 | Self::ModelPickerFooter
                 | Self::ModelParametersSections
                 | Self::ModelCostItems
@@ -1343,7 +1344,13 @@ pub(super) fn valid_contribution(contribution: &Contribution) -> bool {
     {
         return false;
     }
-    if matches!(slot, UiSlot::MessageRenderer | UiSlot::ToolRenderer)
+    // A role-scoped native card receives no template input or action target.
+    // Preserve the original text renderer contract for existing manifests.
+    if *slot == UiSlot::MessageRenderer && component.is_some() {
+        if tool.is_none() || body.is_some() || action.is_some() || metric.is_some() {
+            return false;
+        }
+    } else if matches!(slot, UiSlot::MessageRenderer | UiSlot::ToolRenderer)
         && (body.is_none()
             || !matches!(action, None | Some(UiAction::OpenPanel { .. }))
             || metric.is_some())

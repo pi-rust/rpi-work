@@ -87,6 +87,9 @@ impl Panel {
         if !self.current(shell) || !self.section.available(shell, cx) {
             return None;
         }
+        if let Some(studio) = &self.authoring {
+            return Some(studio.render(self, shell, cx));
+        }
         let calls = Calls::new(shell, self);
         let palette = shell.palette;
         let outlet = |slot| {
@@ -102,24 +105,29 @@ impl Panel {
             .min_w_0()
             .gap_2()
             .child(
-                div().flex().flex_wrap().gap_1().children(
-                    Section::ALL
-                        .into_iter()
-                        .filter(|s| s.available(shell, cx))
-                        .map(|section| {
-                            self.choice(
-                                shell,
-                                cx,
-                                Choose::Section(section),
-                                self.section == section,
-                            )
-                            .child(shell.text(
-                                section.title(shell),
-                                13.,
-                                palette.text,
-                            ))
-                        }),
-                ),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .children(
+                        Section::ALL
+                            .into_iter()
+                            .filter(|s| s.available(shell, cx))
+                            .map(|section| {
+                                self.choice(
+                                    shell,
+                                    cx,
+                                    Choose::Section(section),
+                                    self.section == section,
+                                )
+                                .child(shell.text(
+                                    section.title(shell),
+                                    13.,
+                                    palette.text,
+                                ))
+                            }),
+                    )
+                    .child(self.authoring_button(shell, cx)),
             )
             .child(shell.text(
                 shell.tr(

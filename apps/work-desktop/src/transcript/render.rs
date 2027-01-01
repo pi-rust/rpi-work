@@ -635,9 +635,25 @@ impl Shell {
         if messages.folds.get(index).is_some_and(|fold| fold.hidden) {
             return outer;
         }
+        let cards = match row {
+            Row::User {
+                durable_key: true, ..
+            } if messages.renderers.user => Some("user"),
+            Row::Assistant {
+                durable_key: true,
+                streaming: false,
+                ..
+            } if messages.renderers.assistant => Some("assistant"),
+            _ => None,
+        }
+        .filter(|_| index < rows.len())
+        .and_then(|role| {
+            self.message_card_strip(index, conversation_row_key(row.key())?, role, cx)
+        });
         outer
+            .children(cards)
             .children(match row {
-                Row::User { text, .. } => self.plugin_items(
+                Row::User { text, .. } if messages.renderers.templates => self.plugin_items(
                     UiSlot::MessageRenderer,
                     PluginInput {
                         instance: Some(row.key()),
@@ -646,7 +662,7 @@ impl Shell {
                     },
                     cx,
                 ),
-                Row::Assistant { source, .. } => self.plugin_items(
+                Row::Assistant { source, .. } if messages.renderers.templates => self.plugin_items(
                     UiSlot::MessageRenderer,
                     PluginInput {
                         instance: Some(row.key()),

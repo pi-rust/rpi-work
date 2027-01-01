@@ -1,0 +1,235 @@
+<style>
+:root {color-scheme:light dark;font:14px/1.5 system-ui,sans-serif;--ink:light-dark(#20504c,#9adcc8);--line:light-dark(#cddbd8,#465653);--tint:light-dark(#edf6f4,#1f3130)}
+body {margin:14px;overflow-wrap:anywhere}
+header,.row {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+header {justify-content:space-between}
+h1 {font-size:19px;margin:0;color:var(--ink)}
+p,pre,details {margin:8px 0}
+label {display:block;flex:1;min-width:90px}
+textarea,input,select,button {box-sizing:border-box;font:inherit;padding:6px;border:1px solid var(--line);border-radius:6px;background:Canvas;color:CanvasText}
+textarea,input,select {width:100%;margin:4px 0 8px;resize:vertical}
+button,summary {cursor:pointer}
+button:hover,summary {color:var(--ink)}
+button:disabled {opacity:.6;cursor:default}
+.primary {background:var(--ink);color:Canvas;padding-inline:13px}
+.primary:hover {color:Canvas;filter:brightness(1.15)}
+#meter,pre {background:var(--tint);border-radius:6px;padding:8px;white-space:pre-wrap}
+article {border-top:1px solid var(--line);margin-top:14px;padding-top:10px}
+strong {font-size:15px;color:var(--ink)}
+#notice {color:light-dark(#952817,#ffaf94)}
+</style>
+<header><h1 id="title"></h1><button id="language"></button></header>
+<p id="intro"></p>
+<details><summary id="catalogTitle"></summary><div id="catalog"></div></details>
+<label><span id="sourceLabel"></span><textarea id="source" rows="3" autocomplete="off"></textarea></label>
+<label><span id="versionLabel"></span><select id="version"></select></label>
+<div class="row">
+  <label><span id="priorityLabel"></span><input type="number" id="priority"></label>
+  <label><span id="budgetLabel"></span><input type="number" id="budget"></label>
+</div>
+<div class="row"><button id="enqueue" class="primary"></button><button id="toggle"></button></div>
+<p id="notice" role="alert"></p>
+<p id="meter" role="status"></p><p id="hint"></p>
+<section id="jobs"></section>
+<script type="module">
+// @include agents.mjs
+
+const $ = id => document.getElementById(id);
+const config = Object.freeze({budget:60, priority:50, editor:1, reviewer:2, maxInput:2048, maxLines:100});
+const shape = Object.freeze({text:'string'});
+const tasks = new Map();
+let zh = navigator.language.startsWith('zh'), active = true, port, message;
+const tr = (en,cn) => zh ? cn : en;
+const strings = {
+  title:['Agent Queue','角色队列'], language:['中文','English'],
+  intro:['Trim lines, then review a numbered list. Only pasted text is used. Closing the panel clears this queue.',
+    '先整理文本行，再审核编号清单。仅使用粘贴的文本，关闭面板后清空队列。'],
+  catalogTitle:['Registered agents','已注册能力'], sourceLabel:['Text to process','待处理文本'],
+  versionLabel:['Editor version','整理角色版本'], priorityLabel:['Priority','优先级'], budgetLabel:['Job budget','任务预算'],
+  enqueue:['Enqueue','加入队列'], resume:['Resume','继续调度'], pause:['Pause','暂停调度'],
+  hint:['Higher priority runs first. Pause before approval to take over the review step.',
+    '优先级高的任务先执行。要接管审核步骤，请先暂停调度再通过审批。'],
+  editor:['Editor','整理'], reviewer:['Reviewer','审核'],
+  approval:['Awaiting approval','等待审批'], queued:['Queued','排队中'], running:['Running','执行中'],
+  passed:['Handed off','已交接'], manual:['Manual input','人工输入'], completed:['Completed','已完成'],
+  failed:['Failed','失败'], cancelled:['Cancelled','已取消'], revoked:['Expired','已失效'],
+  approve:['Approve input','批准此输入'], takeOver:['Take over','人工接管'], supply:['Submit replacement','提交替代结果'],
+  cancel:['Cancel','取消'], release:['Remove','移除'], rate:['Rate','评分'], events:['Step history','步骤记录'],
+  invalid:[`Enter non-empty text up to ${config.maxInput} characters and ${config.maxLines} lines. Check the numeric limits.`,
+    `请填写非空文本，最多 ${config.maxInput} 字符、${config.maxLines} 行，并检查数字范围。`],
+  scoreError:[`Enter an integer from 0 to ${agentLimits.score}.`,`请输入 0 到 ${agentLimits.score} 之间的整数。`],
+  budgetError:['Insufficient job or queue budget.','任务或队列预算不足。'],
+  limit:['Remove a finished job to free a slot.','请移除已结束的任务以腾出位置。'],
+  error:['Action unavailable. Check the current step and input.','操作不可用，请核对当前步骤与输入。']
+};
+const label = key => tr(...strings[key]);
+const versions = [
+  ['1.0.0','Trim and remove blank lines','修剪并删除空行'],
+  ['2.0.0','Trim, remove blank lines and deduplicate','修剪、删除空行并去重']
+];
+// This realm has no host resource handles. A new mount owns a fresh queue.
+const instance = crypto.getRandomValues(new Uint32Array(4)).join('-');
+const queue = createAgentQueue({
+  binding:{node:'offline',project:'panel',session:'scratch',plugin:'example.agent-queue',instance,
+    connection:instance,grant:instance},
+  parallel:2, roles:{team:2,editor:{parent:'team',limit:1},reviewer:{parent:'team',limit:1}}, budget:config.budget,
+  isCurrent:b => active && b.instance === instance,
+  allow:(_,d,action) => active && (d.id === 'normalize' || d.id === 'number') &&
+    ['discover','execute','approve','takeOver','rate'].includes(action),
+  changed:render
+});
+const clean = text => text.split('\n').map(line => line.trim()).filter(Boolean);
+for (const [version,en,cn] of versions) {
+  queue.register({protocol:1,id:'normalize',version,role:'editor',description:`${en} · ${cn}`,
+    units:config.editor,approval:false,input:shape,output:shape}, ({text}) => {
+    const lines = clean(text);
+    return {text:(version === '1.0.0' ? lines : [...new Set(lines)]).join('\n')};
+  });
+}
+const review = queue.register({protocol:1,id:'number',version:'1.0.0',role:'reviewer',
+  description:'Number lines · 为文本行编号',units:config.reviewer,approval:true,input:shape,output:shape},
+  ({text}) => ({text:text.split('\n').map((line,i) => `${i+1}. ${line}`).join('\n')}));
+queue.pause();
+
+function element(tag, value) {
+  const node = document.createElement(tag);
+  node.textContent = value;
+  return node;
+}
+function inform(key) {
+  message = key;
+  $('notice').textContent = key ? label(key) : '';
+}
+function perform(action) {
+  if (!active) return;
+  inform();
+  try { action(); }
+  catch (err) {
+    inform(err.message === 'budget' ? 'budgetError' : err.message === 'limit' ? 'limit' :
+      err.message === 'score' ? 'scoreError' : ['invalid','input','output'].includes(err.message) ? 'invalid' : 'error');
+  }
+}
+function control(row,key,action) {
+  const button = element('button',label(key));
+  button.dataset.action = key;
+  button.onclick = () => perform(action);
+  row.append(button);
+}
+function configureNumbers(input,min,max,value) {
+  input.type = 'number';
+  input.min = min;
+  input.max = max;
+  input.value = value;
+}
+function checkText(value) {
+  if (!value.trim() || value.length > config.maxInput || value.split('\n').length > config.maxLines) throw Error('invalid');
+  return {text:value};
+}
+function drawJob(job,card) {
+  const snapshot = job.read();
+  const {id,agent,state,step,priority,spent,reserved,input,result,events,score} = snapshot;
+  const key = `${zh}-${events.length}-${score}`;
+  if (card.dataset.key === key) return;
+  const draft = card.querySelector('textarea')?.value;
+  card.dataset.key = key;
+  card.dataset.state = state;
+  card.replaceChildren(element('strong',`#${id} · ${label(agent.role)} ${agent.version} · ${label(state)}`),
+    element('p',`${label('priorityLabel')} ${priority} · ${tr('Spent','已用')} ${spent} · ${tr('Held','预留')} ${reserved}`));
+  if (input || result) card.append(element('pre',(input ?? result).text));
+  const row = element('div','');
+  row.className = 'row';
+  if (state === 'approval') control(row,'approve',() => job.approve(step));
+  if (['queued','running'].includes(state)) control(row,'takeOver',() => job.takeOver(step));
+  if (state === 'manual') {
+    const field = element('textarea','');
+    field.setAttribute('aria-label',label('manual'));
+    field.maxLength = config.maxInput;
+    field.value = draft ?? input.text;
+    card.append(field);
+    control(row,'supply',() => job.supply(step,checkText(field.value)));
+  }
+  if (state === 'completed') {
+    if (score === undefined) {
+      const rating = element('input','');
+      configureNumbers(rating,0,agentLimits.score,agentLimits.score);
+      const caption = element('label',`${label('rate')} (0–${agentLimits.score})`);
+      caption.append(rating);
+      row.append(caption);
+      control(row,'rate',() => job.rate(rating.valueAsNumber));
+    } else card.append(element('p',`${label('rate')} ${score}/${agentLimits.score}`));
+  }
+  if (['completed','failed','cancelled','revoked'].includes(state)) {
+    control(row,'release',() => { job.release(); tasks.delete(job); card.remove(); });
+  } else control(row,'cancel',() => job.cancel());
+  const history = element('details','');
+  history.append(element('summary',label('events')),
+    element('p',events.map(e => `${e.step+1} · ${label(e.role)} ${e.version} · ${label(e.state)} (+${e.charged})`).join(' → ')));
+  card.append(row,history);
+}
+function render() {
+  if (!active) return;
+  const {paused,running,spent,reserved} = queue.status();
+  $('toggle').textContent = label(paused ? 'resume' : 'pause');
+  $('meter').textContent = tr(`${paused?'Paused':'Active'} · ${running} running · ${spent}/${config.budget} units used · ${reserved} reserved`,
+    `${paused?'已暂停':'调度中'} · 运行 ${running} · 已用 ${spent}/${config.budget} 单位 · 预留 ${reserved}`);
+  for (const [job,card] of tasks) drawJob(job,card);
+}
+function language(chinese) {
+  zh = chinese;
+  document.documentElement.lang = tr('en','zh-CN');
+  for (const id of Object.keys(strings)) if ($(id)) $(id).textContent = label(id);
+  const previous = $('version').value;
+  $('version').replaceChildren(...versions.map(([v,en,cn]) => new Option(`${v} · ${tr(en,cn)}`,v)));
+  if (previous) $('version').value = previous;
+  $('catalog').replaceChildren(...queue.discover().map(d => element('p',
+    `${d.id}@${d.version} · ${label(d.role)} · ${d.description} · ${d.units} ${tr('units','单位')}${d.approval ? ' · '+label('approval') : ''}`)));
+  inform(message);
+  render();
+}
+$('enqueue').onclick = () => perform(() => {
+  if (!$('priority').validity.valid || !$('budget').validity.valid) throw Error('invalid');
+  const agent = queue.lookup('normalize',$('version').value,shape,shape);
+  const job = queue.plan(agent).pipe(review).enqueue(checkText($('source').value),
+    {priority:$('priority').valueAsNumber,budget:$('budget').valueAsNumber});
+  const card = element('article','');
+  card.dataset.job = job.read().id;
+  tasks.set(job,card);
+  $('jobs').append(card);
+  $('source').value = '';
+});
+$('toggle').onclick = () => perform(() => queue.status().paused ? queue.resume() : queue.pause());
+$('language').onclick = () => { if (active) language(!zh); };
+$('source').maxLength = config.maxInput;
+configureNumbers($('priority'),0,agentLimits.priority,config.priority);
+configureNumbers($('budget'),0,config.budget,config.editor+config.reviewer);
+language(zh);
+function leave() {
+  if (!active) return;
+  active = false;
+  window.removeEventListener('message',connect);
+  port?.close();
+  queue.close();
+  tasks.clear();
+  $('source').value = '';
+  $('jobs').replaceChildren();
+  $('catalog').replaceChildren();
+  $('meter').textContent = label('revoked');
+  for (const node of document.querySelectorAll('button,input,select,textarea')) node.disabled = true;
+}
+function connect(event) {
+  if (parent === window || event.source !== parent || event.data?.type !== 'rpi-component-init' ||
+      event.data.protocol !== 1 || event.ports.length !== 1) return;
+  window.removeEventListener('message',connect);
+  port = event.ports[0];
+  port.onmessage = ({data}) => {
+    if (!active || data?.type !== 'theme') return;
+    if (['light','dark'].includes(data.mode)) document.documentElement.style.colorScheme = data.mode;
+    if (['en','zh-CN'].includes(data.locale)) language(data.locale === 'zh-CN');
+  };
+  port.onmessageerror = leave;
+  port.addEventListener('close', leave);
+}
+window.addEventListener('pagehide',leave);
+window.addEventListener('message',connect);
+parent.postMessage({type:'rpi-component-ready',protocol:1},'*');
+</script>

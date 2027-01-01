@@ -2,7 +2,7 @@
 
 [English](work-plugin-outlets.md) · **简体中文** · [插件规范](work-plugin-spec.zh-CN.md)
 
-桌面端的一级槽位从 184 个增至 234 个，其中 59 个支持原生组件。本页详列 174 个位置，新增的 43 个在第 132–174 项。其余入口见[插件规范](work-plugin-spec.zh-CN.md)。[移动端组件](mobile-plugins.zh-CN.md)另有清单和逐项授权。
+桌面端有 277 个一级槽位，其中 83 个支持原生组件。本页详列 174 个位置，新增的 43 个在第 132–174 项。其余入口见[插件规范](work-plugin-spec.zh-CN.md)。[移动端组件](mobile-plugins.zh-CN.md)另有清单和逐项授权。
 
 给浏览器加一个检查清单入口，可用 `browser.selection.actions` 搭配 `openPanel`。想收集一次练习评审，可在 `review.summary.sections` 放一个原生 `form`。下表列出每个入口的实际位置、是否必须声明动作，以及能否使用 `component`。
 
@@ -30,7 +30,7 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf example.outlets-1.0.0.tar \
 ## 清单和事件规则
 
 - 每项写入 `contributions`，填写 `type: "ui"`、唯一的 `id`、`slot`、`title` 和 `scope`。前 81 项中，第 11–20 项只允许 `session`，第 55–69 项只允许 `project`。前 81 项中的其余位置可用 `device`、`project`、`sessionMaybe` 或 `session`。满足作用域要求后，还需打开对应界面并满足行或菜单的显示条件。
-- 「动作」表示 `.menu` 或 `.actions` 必须声明 `action`。「标签」可以只展示，也可挂动作。「组件」表示还可声明原生 `component`，第 1–81 项中有 24 个，第 82–131 项中有 28 个。另有七个支持组件的槽位，分别为 `node.status.items`、 `conversation.subagent.tree`、`conversation.goal.status`、`editor.diagnostics`、`git.review.sections`、`workspace.tasks.items` 和 `plugin.detail.sections`。
+- 「动作」表示 `.menu` 或 `.actions` 必须声明 `action`。「标签」可以只展示，也可挂动作。「组件」表示还可声明原生 `component`，第 1–81 项中有 24 个，第 82–131 项中有 28 个。另有八个支持组件的槽位，分别为 `conversation.message.renderer`、 `node.status.items`、 `conversation.subagent.tree`、`conversation.goal.status`、`editor.diagnostics`、`git.review.sections`、`workspace.tasks.items` 和 `plugin.detail.sections`。
 - 只需导航时，用 `{"type":"openPanel","target":"guide"}` 打开同插件、作用域允许的面板。浏览器以外的入口显式触发 `runAction` 时，可领取带 `kind: "outlet"` 的上下文。宿主可能提供 `instance`，仅将它当作实例标识使用，不赋予资源访问权限。独立工作区窗口只放静态展示内容。
 - `input`、`select`、`checkbox` 和 `form` 需静态声明 `runAction`，目标是同插件、同作用域的交互面板，示例使用 `inspector.tabs`。浏览器槽位和独立工作区窗口不能提交表单。每个表单最多六个字段，ID 不重复。单行输入最多 256 个 UTF-8 字节，禁止收集凭据。选择框提交选项字符串，复选框提交布尔值。
 - 确认后，[回执页](../../examples/work-plugin-outlets/panels/receipt.html)先声明协议版本 1，校验父窗口、初始化消息、协议版本和唯一传入的端口，然后通过端口调用一次 `take`。返回对象包含 `action`、`slot` 和 `context`。没有待领取项时返回 `null`。页面核对来源和字段后以纯文本显示。

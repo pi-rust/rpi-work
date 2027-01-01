@@ -1184,3 +1184,68 @@ fn service_outlets_are_scoped_and_keep_existing_canonical_names() {
         }
     }
 }
+
+#[test]
+fn message_cards_are_static_role_scoped_and_keep_legacy_templates() {
+    let example = include_bytes!("../../../../examples/work-plugin-message-cards/plugin.json");
+    let mut builder = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_ustar();
+    header.set_size(example.len() as u64);
+    header.set_mode(0o644);
+    builder
+        .append_data(&mut header, "plugin.json", &example[..])
+        .unwrap();
+    let bytes = builder.into_inner().unwrap();
+    let archive = work_plugin_api::Archive::parse(&bytes, "0.1.94").unwrap();
+    assert_eq!(archive.manifest().contributions.len(), 3);
+    assert!(work_plugin_api::Archive::parse(&bytes, "0.1.93").is_err());
+    assert!(!UiSlot::MessageRenderer.supports_live_items());
+    let valid = |details: Value| {
+        manifest(
+            2,
+            vec![
+                ui("card", "conversation.message.renderer", details),
+                ui("panel", "inspector.tabs", json!({"scope":"session"})),
+            ],
+        )
+        .validate(HOST)
+        .is_ok()
+    };
+    let panel = json!({"type":"openPanel","target":"panel"});
+    assert!(valid(
+        json!({"scope":"session","text":"{{text}}","action":panel})
+    ));
+    let card =
+        json!({"scope":"session","tool":"user","component":{"kind":"list","items":["{{text}}"]}});
+    assert!(valid(card.clone()));
+    for field in [
+        json!({"tool":null}),
+        json!({"tool":"system"}),
+        json!({"scope":"project"}),
+        json!({"text":"{{json.secret}}"}),
+        json!({"metric":"inputTokens"}),
+        json!({"action":panel}),
+        json!({"action":{"type":"insertDraft","text":"do it"}}),
+        json!({"action":{"type":"runAction","target":"panel"}}),
+        json!({"component":{"kind":"tablePreview","columns":["A"],"rows":[["x"]]}}),
+        json!({"component":{"kind":"buttons","items":[{"label":"Approve","target":"panel"}]}}),
+        json!({"component":{"kind":"checkbox","id":"approve","label":"Approve"}}),
+        json!({"component":{"kind":"list","items":vec!["x";25]}}),
+        json!({"component":{"kind":"chart","label":"X","style":"bar","values":[1e13]}}),
+        json!({"component":{"kind":"table","columns":["A"],"rows":[["x","y"]]}}),
+    ] {
+        let mut attempt = card.clone();
+        attempt
+            .as_object_mut()
+            .unwrap()
+            .extend(field.as_object().unwrap().clone());
+        assert!(!valid(attempt), "{field}");
+    }
+    for injected in [
+        json!({"kind":"list","items":["a"],"onClick":"send"}),
+        json!({"kind":"tree","items":[{"depth":0,"label":"x","action":"approve"}]}),
+        json!({"kind":"table","columns":["a"],"rows":[["x"]],"html":true}),
+    ] {
+        assert!(serde_json::from_value::<work_plugin_api::UiComponent>(injected).is_err());
+    }
+}

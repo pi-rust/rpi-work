@@ -132,7 +132,19 @@ impl TurnActions {
     }
 }
 
+// These flags are resolved once per page. Only the two role strips change
+// collapsed row height. Expanded rows are never reused as placeholders.
+#[derive(Default)]
+pub(super) struct MessageRenderers {
+    pub(super) user: bool,
+    pub(super) assistant: bool,
+    pub(super) templates: bool,
+    pub(super) reusable: bool,
+    pub(super) changed: bool,
+}
+
 struct Messages<'a> {
+    renderers: MessageRenderers,
     page: Page<'a>,
     folds: Vec<minimal::Fold>,
     actions: TurnActions,
@@ -273,6 +285,7 @@ impl Shell {
             (!browsing).then(|| self.reply_progress()).flatten()
         };
         let messages = Messages {
+            renderers: self.message_renderers(show_live && !browsing),
             folds: self.process_folds(&page),
             page,
             actions: TurnActions {
@@ -355,9 +368,12 @@ impl Shell {
         if first > 0 {
             window.request_animation_frame();
         }
-        let mut heights = measurement.as_ref().map_or_else(Vec::new, |input| {
-            reading.reusable_row_heights(scroll, input, &row_keys)
-        });
+        let mut heights = measurement
+            .as_ref()
+            .filter(|_| !messages.renderers.changed)
+            .map_or_else(Vec::new, |input| {
+                reading.reusable_row_heights(scroll, input, &row_keys)
+            });
         if let Some(height) = selected_row.and_then(|index| heights.get_mut(index)) {
             *height = None;
         }
@@ -505,7 +521,7 @@ impl Shell {
         (rows.len() >= 32
             && show_live
             && keyboard
-            && !self.desktop_plugins.has_transcript_outlets()
+            && messages.renderers.reusable
             && matches!(
                 phase,
                 RunPhase::Text | RunPhase::Tool | RunPhase::Ready | RunPhase::Settled(_)
@@ -521,6 +537,7 @@ impl Shell {
                     {
                         None
                     }
+                    _ if self.message_card_expanded(index) => None,
                     // Search previews add height and only exist on the active hit.
                     _ if self.transcript.search.active_row() == Some(index) => None,
                     Row::User {

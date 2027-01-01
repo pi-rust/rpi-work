@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 2,
+  "id": "example.agent-queue",
+  "name": "Agent Queue · 角色队列",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.94, <0.2.0"},
+  "contributions": [
+    {"type":"ui","slot":"inspector.tabs","scope":"project","id":"queue","title":"Agent Queue · 角色队列","text":"Open a local project to use the queue. / 请打开本机项目使用队列。"},
+    {"type":"ui","slot":"project.row.menu","scope":"project","id":"open-queue","title":"Agent Queue · 角色队列","action":{"type":"openPanel","target":"queue"}}
+  ]
+}

@@ -346,3 +346,155 @@ fn debug_lab_from_toolbar_and_variable_never_receives_the_observed_call(
         }
     }
 }
+
+#[gpui::test]
+fn authoring_clicks_filter_preview_revalidate_and_copy_only_the_manifest(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::frame_probe::painted;
+    use work_plugin_api::{Contribution, Manifest};
+    let root = tempfile::tempdir().unwrap();
+    let (cx, view) = fixture(cx, root.path());
+    let clipboard = |cx: &mut gpui::App| cx.read_from_clipboard().and_then(|item| item.text());
+    cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into())));
+    click(cx, LAUNCH);
+    assert!(!painted(cx, "author-query"));
+    let (old, panels_before) = cx.update(|_, cx| {
+        let shell = view.read(cx);
+        (instance(shell), shell.desktop_plugin_panels())
+    });
+    click(cx, "developer-authoring");
+    cx.update(|_, cx| {
+        let shell = view.read(cx);
+        assert!(!shell.developer_outlet_current(TerminalToolbarActions, Some(&old)));
+        assert!(!shell.developer_outlet_current(TerminalToolbarActions, Some(&instance(shell))));
+    });
+    click(cx, "author-area-browser");
+    assert!(painted(cx, "author-slot-browser.tab.menu"));
+    click(cx, "author-next");
+    click(cx, "author-query");
+    cx.simulate_input("TOOLBAR");
+    cx.run_until_parked();
+    assert!(!painted(cx, "author-next"));
+    assert!(!painted(cx, "author-slot-browser.tab.menu"));
+    assert!(!painted(cx, "author-slot-editor.toolbar"));
+    click(cx, "author-slot-browser.toolbar");
+    assert!(!painted(cx, "author-response"));
+    click(cx, "author-probe");
+    assert!(painted(cx, "author-response"));
+    click(cx, "author-probe");
+    assert!(!painted(cx, "author-response"));
+    click(cx, "author-name");
+    cx.simulate_keystrokes("secondary-a backspace");
+    cx.run_until_parked();
+    assert!(!painted(cx, "author-copy"));
+    assert!(painted(cx, "author-name"));
+    cx.simulate_input("离线示例");
+    assert!(painted(cx, "author-name"));
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(clipboard(cx).as_deref(), Some("unchanged")));
+    let copy = crate::frame_probe::bounds(cx, "author-copy").expect("valid draft must expose copy");
+    cx.simulate_click(copy.center(), Default::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let text = clipboard(cx).unwrap();
+        let manifest: Manifest = serde_json::from_str(&text).unwrap();
+        manifest.validate(HOST_VERSION).unwrap();
+        assert_eq!(manifest.name, "离线示例");
+        assert!(matches!(
+            manifest.contributions[0],
+            Contribution::Ui {
+                slot: BrowserToolbar,
+                ..
+            }
+        ));
+        assert!(manifest.background.is_none());
+        for private in [
+            "private",
+            "devtools",
+            "TOOLBAR",
+            root.path().to_str().unwrap(),
+        ] {
+            assert!(!text.contains(private));
+        }
+        let shell = view.read(cx);
+        assert_eq!(shell.desktop_plugins.archives.revision, 1);
+        assert!(
+            shell.desktop_plugins.archives.records()[0]
+                .inspector_grants
+                .is_empty()
+        );
+        assert_eq!(shell.desktop_plugin_panels(), panels_before);
+    });
+    click(cx, "author-back");
+    assert!(painted(cx, "author-slot-browser.toolbar"));
+    click(cx, "author-exit");
+    assert!(!painted(cx, "author-query"));
+    cx.update(|_, cx| {
+        let shell = view.read(cx);
+        assert!(shell.active_developer_panel().unwrap().authoring.is_none());
+        assert!(shell.developer_outlet_current(TerminalToolbarActions, Some(&instance(shell))));
+        assert!(!shell.developer_outlet_current(TerminalToolbarActions, Some(&old)));
+    });
+}
+
+#[gpui::test]
+fn authoring_expires_on_escape_disable_and_empty_registry(cx: &mut gpui::TestAppContext) {
+    use crate::frame_probe::painted;
+    let root = tempfile::tempdir().unwrap();
+    let (cx, view) = fixture(cx, root.path());
+    click(cx, LAUNCH);
+    click(cx, "developer-authoring");
+    click(cx, "author-slot-model.picker.header");
+    click(cx, "author-name");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(view.read(cx).workbench_search.native.is_none()));
+    cx.update(|_, cx| {
+        view.update(cx, |shell, cx| {
+            shell.preferences.locale = crate::shell::settings::Locale::EnUs;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    click(cx, LAUNCH);
+    assert!(!painted(cx, "author-copy"));
+    click(cx, "developer-authoring");
+    click(cx, "author-slot-model.picker.header");
+    click(cx, "author-copy");
+    cx.update(|_, cx| {
+        let text = cx.read_from_clipboard().unwrap().text().unwrap();
+        let manifest: work_plugin_api::Manifest = serde_json::from_str(&text).unwrap();
+        assert_eq!(manifest.name, "My plugin");
+        manifest.validate(HOST_VERSION).unwrap();
+    });
+    let stale = cx.debug_bounds("author-copy").unwrap().center();
+    cx.update(|_, cx| {
+        view.update(cx, |shell, cx| {
+            shell.desktop_plugins.set_archives(archive(2, false));
+            assert!(shell.active_developer_panel().is_none());
+            assert!(Panel::open(shell, cx).is_none());
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()));
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(!painted(cx, "author-copy"));
+    cx.simulate_click(stale, Default::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        view.update(cx, |shell, cx| {
+            assert!(shell.workbench_search.native.is_none());
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some("unchanged")
+            );
+            shell.desktop_plugins.set_archives(Store::default());
+            assert!(!Panel::available(shell, cx));
+            assert!(Panel::open(shell, cx).is_none());
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(!painted(cx, "developer-authoring"));
+}

@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 2,
+  "id": "example.automation",
+  "name": "Automation · 工作流",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.94, <0.2.0"},
+  "limits": {"readRoots": ["docs"]},
+  "contributions": [
+    {"type":"ui","scope":"project","id":"automation","slot":"inspector.tabs","title":"Automation · 工作流","text":"Check local access and grants · 请检查本机权限与授权"},
+    {"type":"ui","scope":"project","id":"open","slot":"project.row.menu","title":"Automation · 工作流","action":{"type":"openPanel","target":"automation"}}
+  ]
+}

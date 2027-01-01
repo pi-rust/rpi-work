@@ -656,3 +656,176 @@ fn execution_slots_follow_pending_questions_and_the_side_panel(cx: &mut gpui::Te
         });
     }
 }
+
+fn message_cards(revision: u64, digest: &str) -> Store {
+    let mut manifest: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../examples/work-plugin-message-cards/plugin.json"
+    ))
+    .unwrap();
+    manifest["engines"]["work"] = json!(crate::shell::desktop_plugins::HOST_VERSION);
+    Store(
+        serde_json::from_value(json!({"revision":revision,"records":[{
+            "enabled":true,"sha256":digest.repeat(64),"manifest":manifest
+        }]}))
+        .unwrap(),
+    )
+}
+
+fn install_cards(cx: &mut gpui::VisualTestContext, view: &gpui::Entity<Shell>, store: Store) {
+    cx.update(|_, cx| {
+        view.update(cx, |shell, cx| {
+            shell.desktop_plugins.set_archives(store);
+            shell.repaint_transcript(cx);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn message_cards_mount_sort_fold_and_release_with_the_session(cx: &mut gpui::TestAppContext) {
+    use crate::frame_probe::painted;
+    const TASKS: &str = "message-card/example.message-cards/tasks/user/first";
+    const CHECKS: &str = "message-card/example.message-cards/checks/text/reply-text-0";
+    const TREND: &str = "message-card/example.message-cards/trend/text/reply-text-0";
+    fn click(cx: &mut gpui::VisualTestContext, id: &'static str) {
+        let bounds = crate::frame_probe::bounds(cx, id).expect(id);
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+    }
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::updates::Updates::initialize(vec![], cx);
+    });
+    let mut update = frame();
+    update.history = Arc::new(vec![
+        json!({"role":"user","entryId":"first","content":"Test"}),
+        json!({"role":"assistant","entryId":"reply","content":[{"type":"text","text":"Plain response"}]}),
+    ]);
+    execution_window(cx, [], update, false, |cx, view| {
+        assert!(!painted(cx, TASKS));
+        let draft = |shell: &Shell| {
+            shell
+                .drafts
+                .get(&shell.draft_key())
+                .map(|d| (d.input.text.clone(), d.input.revision))
+        };
+        let before = cx.update(|_, cx| draft(view.read(cx)));
+        install_cards(cx, &view, message_cards(2, "a"));
+        assert!(painted(cx, TASKS));
+        assert!(painted(cx, CHECKS));
+        assert!(!painted(
+            cx,
+            "message-card/example.message-cards/tasks/text/reply-text-0"
+        ));
+        assert!(!painted(cx, "plugin-grid-row-0"));
+        click(cx, CHECKS);
+        assert!(painted(cx, "plugin-grid-row-0"));
+        let top = |cx: &mut gpui::VisualTestContext, id: &'static str| {
+            crate::frame_probe::bounds(cx, id).expect(id).top()
+        };
+        assert!(top(cx, "plugin-grid-row-0") < top(cx, "plugin-grid-row-2"));
+        click(cx, "message-sort-0");
+        click(cx, "message-sort-0");
+        assert!(top(cx, "plugin-grid-row-2") < top(cx, "plugin-grid-row-0"));
+        click(cx, "message-sort-0");
+        assert!(top(cx, "plugin-grid-row-0") < top(cx, "plugin-grid-row-2"));
+        click(cx, TREND);
+        assert!(!painted(cx, "plugin-grid-row-0"));
+        assert!(
+            cx.debug_bounds("plugin-component/example.message-cards/trend")
+                .is_some()
+        );
+        click(cx, TASKS);
+        assert!(painted(cx, "plugin-tree-1"));
+        click(cx, "plugin-tree-0");
+        assert!(!painted(cx, "plugin-tree-1"));
+        click(cx, TASKS);
+        assert!(!painted(cx, "plugin-tree-0"));
+        click(cx, TASKS);
+        assert!(painted(cx, "plugin-tree-1"));
+        // A replacement can have the same registry revision in a refreshed snapshot.
+        install_cards(cx, &view, message_cards(2, "b"));
+        assert!(!painted(cx, "plugin-tree-0"));
+        click(cx, TASKS);
+        install_cards(cx, &view, message_cards(3, "b"));
+        assert!(!painted(cx, "plugin-tree-0"));
+        let old = crate::frame_probe::bounds(cx, TASKS).unwrap().center();
+        install_cards(cx, &view, Store::default());
+        assert!(!painted(cx, TASKS));
+        cx.simulate_click(old, Default::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let shell = view.read(cx);
+            assert!(shell.uses_transcript_cache());
+            assert!(!shell.message_card_expanded(0));
+            assert_eq!(before, draft(shell));
+            assert_eq!(shell.transcript.rows.len(), 2);
+        });
+        install_cards(cx, &view, message_cards(4, "c"));
+        click(cx, TASKS);
+        assert!(painted(cx, "plugin-tree-0"));
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell.change_session(None, cx);
+                assert!(!shell.message_card_expanded(0));
+            })
+        });
+        cx.run_until_parked();
+        assert!(!painted(cx, TASKS));
+    });
+}
+
+#[gpui::test]
+fn message_cards_only_mount_visible_rows_and_preserve_legacy_templates(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::frame_probe::painted;
+    const FIRST: &str = "message-card/example.message-cards/tasks/user/u0";
+    const LAST: &str = "message-card/example.message-cards/tasks/user/u99";
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::updates::Updates::initialize(vec![], cx);
+    });
+    let mut update = frame();
+    update.history = Arc::new((0..100).map(|i| json!({"role":"user","entryId":format!("u{i}"),"content":format!("Message {i}")})).collect());
+    execution_window(cx, [], update, false, |cx, view| {
+        install_cards(cx, &view, message_cards(2, "a"));
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell.show_latest_messages();
+                shell.repaint_transcript(cx);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert!(!painted(cx, FIRST));
+        assert!(painted(cx, LAST));
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                let t = &shell.transcript;
+                t.reading.jump_to_row(&t.scroll, t.rows[0].key().to_owned());
+                shell.repaint_transcript(cx);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert!(painted(cx, FIRST));
+        assert!(!painted(cx, LAST));
+    });
+    let mut old = frame();
+    old.history = Arc::new(vec![
+        json!({"role":"user","entryId":"one","content":"Legacy"}),
+    ]);
+    execution_window(cx, [], old, false, |cx, view| {
+        let store = Store(serde_json::from_value(json!({"revision":2,"records":[{
+            "enabled":true,"sha256":"a".repeat(64),"manifest":{
+                "schemaVersion":2,"id":"test.template","name":"Template","version":"1.0.0","engines":{"work":"*"},"contributions":[
+                    {"type":"ui","id":"panel","slot":"workspace.floating.panel","scope":"session","title":"Detail"},
+                    {"type":"ui","id":"legacy","slot":"conversation.message.renderer","scope":"session","tool":"user","title":"Legacy","text":"{{text}}","action":{"type":"openPanel","target":"panel"}}
+                ]}
+        }]})).unwrap());
+        install_cards(cx, &view, store);
+        open_execution_panel(cx, &view, "card/test.template/legacy/user/one");
+    });
+}

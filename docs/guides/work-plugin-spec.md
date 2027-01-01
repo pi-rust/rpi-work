@@ -1,5 +1,7 @@
 # WorkrPi plugin archive specification
 
+[Message cards](plugin-message-cards.md) · [Desktop manifest builder](plugin-authoring-desktop.md) · [Workflows](../../crates/foundation/work-plugin-api/sdk/WORKFLOW.md) · [Agent queue](../../crates/foundation/work-plugin-api/sdk/AGENTS-SDK.md)
+
 **English** · [简体中文](work-plugin-spec.zh-CN.md)
 
 A desktop TAR can combine UI contributions, native packages, standalone skills and prebuilt rpi extensions. Bundle the resources or reference exact global installations. UI-only archives can stand alone.
@@ -326,7 +328,7 @@ Send 1–16 items. Each unique `id` uses 1–64 ASCII letters, digits or `-_:.`.
 
 [131 outlets and walkthrough](work-plugin-outlets.md) · [Example plugin](../../examples/work-plugin-outlets/plugin.json)
 
-The desktop supports 277 top-level slots and 19 component kinds. Check `plugins.slots` for the 82 slots accepting `component`. Set `engines.work` to `>=0.1.94, <0.2.0` for these additions. Existing manifests and grants retain their previous scope.
+The desktop supports 277 top-level slots and 20 component kinds. Check `plugins.slots` for the 83 slots accepting `component`. Set `engines.work` to `>=0.1.94, <0.2.0` for these additions. Existing manifests and grants retain their previous scope.
 
 - Combine `showIf` rules with `{"kind":"and","rules":[...]}`, `{"kind":"or","rules":[...]}` and `{"kind":"not","rule":...}`. Each group accepts 1–8 rules. The root has depth 0, maximum depth is 4 and the tree is limited to 32 nodes. All predicates must apply to the slot. Visibility never grants access.
 - Each `desktop.setUiItems` item accepts an optional `instance`, for example `{"id":"cost","instance":"session-42","label":"120 tokens"}`. Use a host target identifier of at most 1024 UTF-8 bytes. ID and instance must be unique together. Exact matches precede defaults. Panels take precedence at the same specificity. Cross-row updates apply only to visible sessions in the same local project. Private model names are omitted. Search candidates accept `category` (64 bytes) and `icon` (`clock`, `workflow`, `chartColumn`). Search queries stay local.
