@@ -11,7 +11,7 @@ code { font-weight:bold }
 <body>
 <p id="status" role="status"></p>
 <section><button id="inspect" disabled></button><button id="format" disabled></button>
-<button id="fix" disabled></button><button id="complete" disabled></button></section>
+<button id="lsp" disabled></button><button id="fix" disabled></button><button id="complete" disabled></button></section>
 <section><label for="name" id="label"></label><code id="target" dir="auto"></code>
 <input id="name" disabled maxlength="128" autocomplete="off" spellcheck="false"><button id="rename" disabled></button></section>
 <script>
@@ -57,6 +57,154 @@ window.addEventListener('message', connect);
 parent.postMessage({type:'rpi-component-ready',protocol:1}, '*');
 </script>
 <script>
+// One LSP 3.17 session per explicit request. The server receives only a
+// virtual document, never the project path, host bridge or editor reference.
+async function selectionLsp(port, selection, languageId, labels) {
+  const uri = 'untitled:selection';
+  const textDocument = {uri};
+  const encoder = new TextEncoder();
+  const bytes = text => encoder.encode(text).length;
+  const timeoutMs = 5000, maxResults = 32, maxResponseBytes = 64 * 1024;
+  const {text} = selection;
+  const rows = text.split('\n');
+  const origins = [0];
+  for (const row of rows) origins.push(origins.at(-1) + row.length + 1);
+  const check = ok => { if (!ok) throw new Error('invalidLspResponse'); };
+  function index({line,character}) {
+    check(Number.isInteger(line) && line >= 0 && line < rows.length);
+    const row = rows[line].replace(/\r$/, '');
+    check(Number.isInteger(character) && character >= 0 && character <= row.length);
+    check(!/[\uDC00-\uDFFF]/.test(row[character] ?? ''));
+    return origins[line] + character;
+  }
+  function interval(range) {
+    const a = index(range.start), b = index(range.end);
+    check(a <= b);
+    const start = selection.start + bytes(text.slice(0,a));
+    const expected = text.slice(a,b);
+    return {range:{start,end:start + bytes(expected)},expected};
+  }
+  function edit(change) {
+    check(typeof change.newText === 'string' && Object.keys(change).every(k=>['range','newText'].includes(k)));
+    return {...interval(change.range),text:change.newText};
+  }
+  let sequence = 0, pending;
+  const notify = (method,params) => port.postMessage({jsonrpc:'2.0',method,...(params && {params})});
+  const request = (method,params) => new Promise((resolve,reject) => {
+    const id = ++sequence;
+    pending = {id,resolve,reject};
+    port.postMessage({jsonrpc:'2.0',id,method,...(params && {params})});
+  });
+  const abort = () => pending?.reject(new Error('lspSessionClosed'));
+  const deadline = setTimeout(abort,timeoutMs);
+  window.addEventListener('pagehide',abort,{once:true});
+  port.onmessageerror = abort;
+  port.onmessage = ({data}) => {
+    try {
+      check(data?.jsonrpc === '2.0' && JSON.stringify(data).length <= maxResponseBytes && bytes(JSON.stringify(data)) <= maxResponseBytes);
+      if (data.method === '$/logTrace' && !('id' in data)) return;
+      check(pending && data.id === pending.id && 'result' in data && !('method' in data || 'error' in data));
+      pending.resolve(data.result);
+      pending = undefined;
+    } catch { abort(); }
+  };
+  try {
+    const {capabilities} = await request('initialize',{processId:null,rootUri:null,capabilities:{
+      general:{positionEncodings:['utf-16']},textDocument:{diagnostic:{},formatting:{},codeAction:{codeActionLiteralSupport:{codeActionKind:{valueSet:['quickfix']}}}}
+    }});
+    check(!capabilities.positionEncoding || capabilities.positionEncoding === 'utf-16');
+    check(capabilities.textDocumentSync === 1 || capabilities.textDocumentSync === 2 || capabilities.textDocumentSync?.openClose === true);
+    notify('initialized',{});
+    notify('textDocument/didOpen',{textDocument:{uri,languageId,version:1,text}});
+    const items = [];
+    if (capabilities.diagnosticProvider) {
+      const report = await request('textDocument/diagnostic',{textDocument});
+      check(report.kind === 'full' && !report.relatedDocuments && Array.isArray(report.items) && report.items.length <= maxResults);
+      for (const diagnostic of report.items) {
+        check(typeof diagnostic.message === 'string' && diagnostic.message.trim() && bytes(diagnostic.message)<=2048);
+        items.push({kind:'diagnostic',title:labels.issue,detail:diagnostic.message,range:interval(diagnostic.range).range,
+          style:diagnostic.severity===1?'error':diagnostic.severity===2?'warning':'info'});
+      }
+    }
+    if (capabilities.documentFormattingProvider) {
+      const changes = await request('textDocument/formatting',{textDocument,options:{tabSize:4,insertSpaces:true,trimTrailingWhitespace:true}});
+      if (changes !== null) {
+        check(Array.isArray(changes) && changes.length <= maxResults);
+        if (changes.length) items.push({kind:'formatting',title:labels.format,edits:changes.map(edit)});
+      }
+    }
+    if (capabilities.codeActionProvider) {
+      const range = {start:{line:0,character:0},end:{line:rows.length-1,character:rows.at(-1).replace(/\r$/, '').length}};
+      const fixes = await request('textDocument/codeAction',{textDocument,range,context:{diagnostics:[],only:['quickfix']}});
+      if (fixes !== null) {
+        check(Array.isArray(fixes) && fixes.length <= maxResults);
+        for (const fix of fixes) {
+          const changes = fix.edit?.changes;
+          check(fix.kind==='quickfix' && !('command' in fix || 'disabled' in fix) && typeof fix.title==='string');
+          check(changes && Object.keys(fix.edit).length===1 && Object.keys(changes).length===1 && Array.isArray(changes[uri]));
+          check(changes[uri].length > 0 && changes[uri].length <= maxResults);
+          items.push({kind:'quickFix',title:fix.title,edits:changes[uri].map(edit)});
+        }
+      }
+    }
+    check(items.length <= maxResults);
+    notify('textDocument/didClose',{textDocument});
+    check(await request('shutdown') === null);
+    notify('exit');
+    return items;
+  } finally {
+    clearTimeout(deadline);
+    window.removeEventListener('pagehide',abort);
+    port.close();
+  }
+}
+
+// A bundled, offline language server. No dynamic commands or file access.
+function selectionServer(port,labels) {
+  let doc, phase = 'start';
+  port.onmessage = ({data:{method,params,id}}) => {
+    const reply = result => port.postMessage({jsonrpc:'2.0',id,result});
+    if (phase==='start' && method==='initialize') {
+      phase='initialized';
+      return reply({capabilities:{positionEncoding:'utf-16',textDocumentSync:{openClose:true,change:0},
+        diagnosticProvider:{interFileDependencies:false,workspaceDiagnostics:false},documentFormattingProvider:true,codeActionProvider:true}});
+    }
+    if (phase==='initialized' && method==='initialized') {phase='ready';return;}
+    if (phase==='ready' && method==='textDocument/didOpen') {doc=params.textDocument;phase='open';return;}
+    if (phase==='ready' && method==='shutdown') {phase='exit';return reply(null);}
+    if (phase==='exit' && method==='exit') {port.close();return;}
+    if (phase!=='open' || params?.textDocument?.uri!==doc.uri) return port.close();
+    if (method==='textDocument/didClose') {doc=undefined;phase='ready';return;}
+    const changes=[];
+    doc.text.split('\n').forEach((row,line)=>{
+      const match=/[ \t]+\r?$/.exec(row);
+      if (!match) return;
+      const range={start:{line,character:match.index},end:{line,character:row.replace(/\r$/,'').length}};
+      changes.push({range,newText:''});
+    });
+    if (method==='textDocument/diagnostic') return reply({kind:'full',items:changes.map(({range})=>({range,severity:2,message:labels.space}))});
+    if (method==='textDocument/formatting') return reply(changes);
+    if (method==='textDocument/codeAction') {
+      const pos={line:0,character:0};
+      const fix = (title,range,newText) => ({kind:'quickfix',title,edit:{changes:{[doc.uri]:[{range,newText}]}}});
+      const fixes=[];
+      if (doc.text && !/^\s*(#!|#.*coding|from __future__)/.test(doc.text)) {
+        const imports = doc.languageId==='python' ? [['Path','from pathlib import Path'],['Counter','from collections import Counter']]
+          : doc.languageId==='rust' ? [['HashMap','use std::collections::HashMap;'],['HashSet','use std::collections::HashSet;']] : [];
+        for (const [name,statement] of imports) {
+          if (new RegExp(`\\b${name}\\b`).test(doc.text) && !doc.text.includes(statement))
+            fixes.push(fix(`${labels.import} ${name}`,{start:pos,end:pos},statement+'\n'));
+        }
+      }
+      const templates = {python:['def','def example():\n    pass'],rust:['fn','fn example() {\n    todo!()\n}'],javascript:['function','function example() {\n}']};
+      const template = Object.hasOwn(templates,doc.languageId) && templates[doc.languageId];
+      if (template && doc.text===template[0]) fixes.push(fix(labels.snippet,params.range,template[1]));
+      return reply(fixes);
+    }
+    port.postMessage({jsonrpc:'2.0',id,error:{code:-32601,message:'Method not found'}});
+  };
+}
+
 window.addEventListener('work-ready', async ({detail:ctx}) => {
   const ui = id => document.getElementById(id);
   const labels = {
@@ -67,6 +215,9 @@ window.addEventListener('work-ready', async ({detail:ctx}) => {
     pending:['Sending suggestions…','正在提交建议…'],
     failed:['Could not confirm delivery. Check the editor and grants before starting again.','无法确认提交结果。请先检查编辑器和授权，再重新选择。'],
     smaller:['Select a smaller fragment and try again.','请缩小选区后重试。'],
+    lsp:['Local LSP','本机 LSP'], issue:['Selection issue','选区诊断'],
+    import:['Import at selection start','在选区开头导入'], snippet:['Expand function template','展开函数模板'],
+    empty:['No language suggestions for this selection.','本次选区没有语言建议。'],
     inspect:['Inspect selection','查看选区分析'], format:['Trim line ends','清理行尾空白'],
     fix:['Fix first trailing space run','修复首处行尾空白'], complete:['Complete last word','补全末尾单词'],
     label:['Rename matches of','重命名选区内的同名单词'], rename:['Suggest rename','建议重命名'],
@@ -90,9 +241,10 @@ window.addEventListener('work-ready', async ({detail:ctx}) => {
     const ready = status === 'ready';
     document.documentElement.lang = locale ? 'zh-CN' : 'en';
     ui('status').textContent = tr(status);
-    for (const id of ['inspect','format','fix','complete','label','rename']) ui(id).textContent = tr(id);
+    for (const id of ['inspect','lsp','format','fix','complete','label','rename']) ui(id).textContent = tr(id);
     ui('target').textContent = model?.name ?? '';
     ui('inspect').disabled = !ready;
+    ui('lsp').disabled = !ready || !model.language;
     ui('format').disabled = ui('fix').disabled = !ready || !model.space;
     ui('complete').disabled = !ready || !model.completion;
     ui('name').disabled = !ready || !model.name;
@@ -187,7 +339,15 @@ window.addEventListener('work-ready', async ({detail:ctx}) => {
         status = 'smaller';
         return;
       }
-      const items = suggestions(id);
+      let items;
+      if (id==='lsp') {
+        const {port1,port2}=new MessageChannel();
+        const labels={issue:tr('issue'),space:tr('problem'),format:tr('format'),import:tr('import'),snippet:tr('snippet')};
+        selectionServer(port2,labels);
+        try {items=await selectionLsp(port1,selection,model.language,labels);}
+        finally {port2.close();}
+        if (!items.length) {status='empty';return;}
+      } else items = suggestions(id);
       const request = {reference,items};
       if (bytes(JSON.stringify(request)) > maxArgumentBytes) status = 'smaller';
       else {
@@ -201,7 +361,7 @@ window.addEventListener('work-ready', async ({detail:ctx}) => {
       render();
     }
   }
-  for (const id of ['inspect','format','fix','complete','rename']) ui(id).onclick = () => submit(id);
+  for (const id of ['inspect','lsp','format','fix','complete','rename']) ui(id).onclick = () => submit(id);
   ui('name').oninput = render;
   render();
   try {

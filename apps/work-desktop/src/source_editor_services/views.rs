@@ -235,6 +235,30 @@ impl Shell {
                                 .min_w_0()
                                 .truncate(),
                         )
+                        .when(self.can_mark(doc, items, cx), |heading| {
+                            let snapshot = offer.clone();
+                            let marked = self.files.service_marks.is_some();
+                            let label = if marked {
+                                self.tr("隐藏标记", "Hide marks")
+                            } else {
+                                self.tr("标记诊断", "Mark issues")
+                            };
+                            heading.child(
+                                self.selectable_button("editor-service-mark", marked)
+                                    .debug_selector(|| "editor-service-mark".into())
+                                    .tab_index(0)
+                                    .tab_stop(keyboard)
+                                    .child(self.text(label, 12., p.info))
+                                    .on_click(cx.listener(move |shell, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if marked == shell.files.service_marks.is_some()
+                                            && snapshot.current(shell, cx)
+                                        {
+                                            shell.toggle_marks(cx);
+                                        }
+                                    })),
+                            )
+                        })
                         .child(
                             self.selectable_button("editor-service-close", false)
                                 .debug_selector(|| "editor-service-close".into())

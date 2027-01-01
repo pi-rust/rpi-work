@@ -368,6 +368,8 @@ The Plugin management debugger shows progress for authorized project workers. Ch
 
 Select source in a local project and use an authorized selection action. Inspect suggestions above the editor and expand details. Choose Review, check the affected files and changes on each page, then choose Apply to Buffers. Saving remains manual. Request fresh suggestions after changing the panel, document or selection.
 
+For single-line diagnostics, choose **Mark issues** to underline the affected source. Choose **Hide marks** or dismiss the suggestions to remove them. Multiline, empty and overlapping alternatives remain in the list. Marking leaves the buffer unchanged.
+
 ### Release review and worker limits
 
 The release browser offers publisher pages, collections, a compatibility matrix, risk labels and source advisories. A withdrawn release cannot be downloaded or installed from that market. Select a new destination to export a verified stable archive with its index. Imports still require grant review. Feedback copies a template by default.

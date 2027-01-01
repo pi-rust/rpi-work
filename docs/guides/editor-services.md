@@ -19,7 +19,15 @@ printf '%s\n' "$out/editor.tar"
 2. In a local project's source editor, select `fn demo() { demo(); }` and choose **Analyze selection**. In the bottom panel, choose **Inspect selection** to see the declaration, another occurrence and a plain-text preview. Opening the panel directly has no selection to consume.
 3. Invoke the action again for each experiment. Enter `sample` and choose **Suggest rename** to review both matches. For **Trim line ends** and **Fix first trailing space run**, include spaces before a newline in the selection. For **Complete last word**, select `example ex` and compare word replacement with suffix insertion. Applying a suggestion requires host review and confirmation. Save the buffer separately.
 
-The example scans selected words, recognizes `fn`, `def` and `function` declarations, and uses file extensions as hints. It has no language server or workspace index. Rename can include matches in comments or strings. Review the proposed changes. The panel makes no project file, storage or network calls.
+The example scans selected words, recognizes `fn`, `def` and `function` declarations, and uses file extensions as hints. It does not index the workspace. Rename can include matches in comments or strings. Review the proposed changes. The panel makes no project file, storage or network calls.
+
+## Try Local LSP
+
+Select text with trailing whitespace, choose **Analyze selection** again and click **Local LSP**. Review the diagnostics and formatting proposal. Select just `def` in Python, `fn` in Rust or `function` in JavaScript to expand a function template. Python `Path` and `Counter` and Rust `HashMap` and `HashSet` can trigger import suggestions. Imports are inserted at the start of the selection. Select from the first line and check file headers, duplicate imports and name collisions before accepting. Matching is lexical and can include comments or strings.
+
+For single-line diagnostics, choose **Mark issues** to underline the affected source. Choose **Hide marks** or dismiss the suggestions to remove them. Multiline, empty and overlapping alternatives remain in the list. Marking leaves the buffer unchanged.
+
+The panel uses a private `MessageChannel` to connect to a bundled LSP 3.17 server. Each click creates one `untitled:selection` document containing just the selected text and its language ID. The client converts UTF-16 positions to absolute UTF-8 byte offsets. It supports `textDocument/diagnostic`, `textDocument/formatting` and `textDocument/codeAction` quick fixes limited to text edits in that document. Each session initializes with `initialize` and `initialized`, opens and closes the document, then sends `shutdown` and `exit`. Waiting stops after five seconds or on leaving the panel. Commands, other documents, out-of-range positions, split surrogate pairs and mismatched response IDs invalidate the offer. The example starts no external process and needs no network permission. Older panels keep using the existing offer protocol.
 
 ## Panel contract
 

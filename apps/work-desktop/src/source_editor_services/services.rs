@@ -274,7 +274,7 @@ fn live_editor_service_review(cx: &mut gpui::TestAppContext) {
         cx.simulate_click(bounds.center(), Default::default());
         cx.run_until_parked();
     };
-    for outcome in ["cancel", "apply", "revoke"] {
+    for outcome in ["dismiss", "cancel", "apply", "revoke"] {
         cx.update(|window, cx| {
             view.update(cx, |shell, cx| {
                 let (doc, _) = shell.plugin_editor().unwrap();
@@ -291,15 +291,37 @@ fn live_editor_service_review(cx: &mut gpui::TestAppContext) {
             let (token,invocation)=shell.editor_test_take(cx).unwrap_or_else(||panic!("missing {outcome} gesture"));
             assert_eq!(invocation["context"]["text"],content);
             let reference=invocation["editorReference"].as_str().unwrap();
-            let request=json!({"reference":reference,"items":[{"kind":"quickFix","title":"Edit","edits":[{"range":{"start":0,"end":3},"expected":"old","text":"new"}]}]});
+            let request=json!({"reference":reference,"items":[{"kind":"quickFix","title":"Edit","edits":[{"range":{"start":0,"end":3},"expected":"old","text":"new"}]},
+                {"kind":"diagnostic","title":"Spelling","style":"warning","range":{"start":0,"end":3}},
+                {"kind":"diagnostic","title":"Overlap","range":{"start":1,"end":2}},
+                {"kind":"diagnostic","title":"Across lines","range":{"start":0,"end":4}}]});
             assert!(shell.editor_test_take(cx).is_none());
             assert!(shell.editor_test_offer(&std::sync::Arc::new(()),request.clone(),cx).is_err());
-            assert_eq!(shell.editor_test_offer(&token,request.clone(),cx).unwrap(),json!({"offered":1}));
+            assert_eq!(shell.editor_test_offer(&token,request.clone(),cx).unwrap(),json!({"offered":4}));
             assert!(shell.editor_test_offer(&token,request,cx).is_err());
             assert!(shell.current_editor_offer(cx).is_some());
             if outcome=="cancel" {shell.tr("取消","Cancel")}else{shell.tr("应用到缓冲区","Apply to Buffers")}
         }));
         cx.run_until_parked();
+        let count = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let (doc, _) = view.read(cx).plugin_editor().unwrap();
+                assert_eq!(doc.value.as_ref(), content);
+                doc.input.read(cx).diagnostics().unwrap().len()
+            })
+        };
+        assert_eq!(count(cx), 0);
+        click(cx, "editor-service-mark");
+        assert_eq!(count(cx), 1);
+        click(cx, "editor-service-mark");
+        assert_eq!(count(cx), 0);
+        click(cx, "editor-service-mark");
+        assert_eq!(count(cx), 1);
+        if outcome == "dismiss" {
+            click(cx, "editor-service-close");
+            assert_eq!(count(cx), 0);
+            continue;
+        }
         click(cx, "editor-service-action-0");
         assert!(cx.has_pending_prompt());
         if outcome == "revoke" {
@@ -307,6 +329,17 @@ fn live_editor_service_review(cx: &mut gpui::TestAppContext) {
         }
         cx.simulate_prompt_answer(answer);
         cx.run_until_parked();
+        if outcome == "revoke" {
+            let removed = Store(work_host::plugins::Store::load().unwrap());
+            cx.update(|_, cx| {
+                view.update(cx, |shell, cx| {
+                    shell.desktop_plugins.set_archives(removed);
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            assert_eq!(count(cx), 0);
+        }
         cx.update(|window, cx| {
             view.update(cx, |shell, cx| {
                 let (doc, _) = shell.plugin_editor().unwrap();
@@ -316,6 +349,10 @@ fn live_editor_service_review(cx: &mut gpui::TestAppContext) {
                     "{outcome}"
                 );
                 assert_eq!(doc.saved.as_ref(), content);
+                if outcome != "cancel" {
+                    assert!(shell.current_editor_offer(cx).is_none());
+                    assert!(doc.input.read(cx).diagnostics().unwrap().is_empty());
+                }
                 assert!(doc.saving.is_none());
                 doc.input.focus_handle(cx).focus(window);
             })

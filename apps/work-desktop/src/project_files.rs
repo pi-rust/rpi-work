@@ -343,6 +343,7 @@ pub(super) struct Panel {
     file_write_capabilities_read: Option<Task<()>>,
     source_tabs: HashMap<String, SourceTabs>,
     documents: source_editor::Documents,
+    service_marks: Option<source_editor::diagnostics::Marks>,
     show_source: HashSet<DocumentId>,
     preview: Option<file_preview::Preview>,
     open_error: Option<String>,

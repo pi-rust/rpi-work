@@ -23,6 +23,8 @@ use crate::shell::desktop_plugins::MAX_SELECTION_BYTES as PLUGIN_SELECTION_MAX_B
 #[path = "source_symbols.rs"]
 mod symbols;
 
+#[path = "source_editor_services/diagnostics.rs"]
+pub(super) mod diagnostics;
 #[path = "source_editor_services/edits.rs"]
 mod edits;
 #[path = "source_editor_providers.rs"]

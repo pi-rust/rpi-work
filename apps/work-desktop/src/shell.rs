@@ -761,6 +761,7 @@ impl Render for Shell {
         // Register input-only redraws without invalidating the transcript view.
         self.composer.inputs.repaint.read(cx);
         self.reconcile_plugin_surfaces();
+        self.sync_editor_marks(cx);
         self.desktop_plugins.begin_frame();
         self.apply_appearance(window.appearance(), false);
         use gpui_component::{Theme, ThemeMode};

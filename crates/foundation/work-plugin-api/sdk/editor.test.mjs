@@ -30,7 +30,7 @@ function mount(standalone = false) {
   };
   const messages = [];
   const parent = {postMessage:data=>messages.push(structuredClone(data))};
-  const globals = {document,window,parent,TextEncoder,setTimeout,clearTimeout,CustomEvent};
+  const globals = {document,window,parent,TextEncoder,MessageChannel,setTimeout,clearTimeout,CustomEvent};
   if (standalone) runInNewContext(bootstrap,globals);
   runInNewContext(controller,globals);
   return {elements,handlers,parent,messages};
@@ -199,4 +199,89 @@ test('panel teardown drops a late selection and cannot re-enable a retired panel
   await elements.inspect.onclick();
   assert.equal(elements.inspect.disabled,true);
   assert.deepEqual(calls,['take']);
+});
+
+function languageAction(text,path='sample.rs') {
+  return {...invocation,context:{...context,path,text,end:start+Buffer.byteLength(text)}};
+}
+
+test('explicit local LSP diagnostics convert UTF-16 through CRLF to absolute UTF-8 edits',async t=>{
+  const source = '🌻 中文  \r\nHashMap::new()\t';
+  const {ui,calls,requests}=await open(t,{action:languageAction(source)});
+  assert.deepEqual(calls,['take']);
+  await ui.lsp.onclick();
+  assert.deepEqual(calls,['take','offer']);
+  assert.equal(requests.length,1);
+  const {items,reference}=requests[0];
+  assert.equal(reference,invocation.editorReference);
+  const spans=['🌻 中文','🌻 中文  \r\nHashMap::new()'].map((prefix,i)=>{
+    const pos = start+Buffer.byteLength(prefix);
+    return {start:pos,end:pos+(i?1:2)};
+  });
+  assert.deepEqual(items.map(i=>i.kind),['diagnostic','diagnostic','formatting','quickFix']);
+  assert.deepEqual(items.slice(0,2).map(i=>i.range),spans);
+  assert.deepEqual(items[2].edits.map(i=>i.range),spans);
+  assert.deepEqual(items[2].edits.map(i=>i.expected),['  ','\t']);
+  assert.deepEqual(items[3].edits,[{range:{start,end:start},text:'use std::collections::HashMap;\n',expected:''}]);
+  await ui.lsp.onclick();
+  assert.equal(requests.length,1);
+});
+
+test('local language actions are file-specific, inert and absent for unsupported suffixes',async t=>{
+  for (const [file,selection,expected] of [['main.rs','fn','fn example()'],['src.py','def','def example():'],['a.js','function','function example()'],['a.py','Path("a")','from pathlib import Path']]) {
+    const {ui,requests}=await open(t,{action:languageAction(selection,file)});
+    await ui.lsp.onclick();
+    const [item]=requests[0].items;
+    assert.equal(item.kind,'quickFix');
+    assert.equal(item.edits[0].text.startsWith(expected),true);
+  }
+  for (const [file,selection,disabled] of [['a.txt','fn',false],['a.unknown','fn',true],['a.py','from pathlib import Path\nPath("x")',false],['a.rs','a  \n'.repeat(33),false]]) {
+    const {ui,requests}=await open(t,{action:languageAction(selection,file)});
+    assert.equal(ui.lsp.disabled,disabled);
+    await ui.lsp.onclick();
+    assert.equal(requests.length,0);
+  }
+});
+
+test('LSP client rejects unsolicited server requests, bad positions, stale IDs, commands and edits outside the virtual selection',async()=>{
+  const listeners=new Map();
+  const window={addEventListener:(name,f)=>listeners.set(name,f),removeEventListener:name=>listeners.delete(name)};
+  const client=runInNewContext(controller+'\nselectionLsp',{window,TextEncoder,setTimeout,clearTimeout});
+  const source=languageAction('🌱').context;
+  const pos=character=>({line:0,character});
+  const edit={range:{start:pos(0),end:pos(2)},newText:'x'};
+  for (const reason of ['closed','stale','encoding','request','surrogate','past','remote','command','mixed','size','valid']) {
+    const {port1,port2}=new MessageChannel();
+    const methods=[];
+    port2.onmessage=({data:{method,params,id}})=>{
+      methods.push(method);
+      if (method==='textDocument/didOpen') {
+        assert.deepEqual(params.textDocument,{uri:'untitled:selection',languageId:'rust',text:source.text,version:1});
+      }
+      if (id===undefined) return;
+      if (reason==='closed') return listeners.get('pagehide')();
+      const reply=result=>port2.postMessage({jsonrpc:'2.0',id:reason==='stale'?id+1:id,result});
+      if (reason==='request') return port2.postMessage({jsonrpc:'2.0',id,method:'workspace/applyEdit',params:{}});
+      if (method==='initialize') return reply({capabilities:{positionEncoding:reason==='encoding'?'utf-8':'utf-16',textDocumentSync:1,codeActionProvider:true}});
+      if (method==='shutdown') return reply(null);
+      const uri=reason==='remote'?'file:///outside':'untitled:selection';
+      const change=structuredClone(edit);
+      if (reason==='surrogate') change.range.start=pos(1);
+      if (reason==='past') change.range.end=pos(3);
+      if (reason==='size') change.newText='x'.repeat(65536);
+      const fix={kind:'quickfix',title:'fix',edit:{changes:{[uri]:[change]}}};
+      if (reason==='command') fix.command={command:'notAllowed'};
+      if (reason==='mixed') fix.edit.documentChanges=[];
+      reply([fix]);
+    };
+    try {
+      const attempt=client(port1,source,'rust',{});
+      if (reason!=='valid') await assert.rejects(attempt,/invalidLspResponse|lspSessionClosed/);
+      else {
+        assert.equal((await attempt)[0].edits[0].expected,source.text);
+        assert.deepEqual(methods,['initialize','initialized','textDocument/didOpen','textDocument/codeAction','textDocument/didClose','shutdown']);
+      }
+      assert.equal(listeners.has('pagehide'),false);
+    } finally {port2.close();}
+  }
 });
