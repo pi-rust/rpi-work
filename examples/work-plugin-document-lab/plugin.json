@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 2,
+  "id": "example.document-lab",
+  "name": "Document Lab · 文档实验室",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.94, <0.2.0"},
+  "contributions": [
+    {"type":"ui","slot":"workspace.bottom.panels","scope":"project","id":"documents","title":"Document Lab · 文档实验室"},
+    {"type":"ui","slot":"editor.preview.providers","scope":"project","id":"preview","title":"Preview pasted text · 预览粘贴内容","action":{"type":"openPanel","target":"documents"}},
+    {"type":"ui","slot":"editor.selection.actions","scope":"project","id":"selection","title":"Preview selection · 预览选区","action":{"type":"runAction","target":"documents"}}
+  ]
+}

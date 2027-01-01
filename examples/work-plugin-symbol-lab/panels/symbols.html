@@ -1,0 +1,440 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Symbol Lab · 符号关系</title>
+<style>
+  body { color-scheme:light dark; margin:12px; font:13px/1.5 system-ui; overflow-wrap:anywhere }
+  section, details { margin:8px 0; border-top:1px solid color-mix(in srgb,CanvasText 20%,transparent); padding-top:8px }
+  .row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin:4px 0 }
+  button, input, textarea { color:inherit; font:inherit; max-width:100%; box-sizing:border-box; padding:4px 8px; border:1px solid GrayText; border-radius:6px }
+  summary, button:enabled, label:has(input:enabled) { cursor:pointer }
+  button:disabled { opacity:.55 }
+  button.primary:enabled { color:HighlightText; background:Highlight; border-color:Highlight }
+  ul { list-style:none; margin:4px 0; padding:0 }
+  textarea, code, bdi { font:12px/1.6 ui-monospace,monospace }
+  textarea { width:100%; resize:vertical }
+  bdi { font-weight:600 }
+  h2, p { font-size:inherit; margin:4px 0 }
+  small { font-size:12px; opacity:.85 }
+  label { min-width:0 }
+  #matches li { border-bottom:1px solid color-mix(in srgb,CanvasText 12%,transparent) }
+</style>
+<body>
+<div class="row"><strong data-label="title"></strong><button id="clear" data-label="clear" disabled></button></div>
+<p id="status" role="status"></p>
+<div class="row"><button class="primary" id="take" data-label="take" disabled></button>
+<code id="selection"></code><button id="add" class="primary" data-label="add" hidden></button></div>
+<main hidden>
+  <details id="transfer">
+    <summary data-label="transfer"></summary>
+    <p data-label="manual"></p>
+    <label><span data-label="paste"></span><textarea id="input" autocomplete="off" spellcheck="false" rows="2"></textarea></label>
+    <div class="row"><button id="preview" data-label="preview"></button><button id="merge" data-label="merge" hidden></button></div>
+    <ul id="incoming"></ul>
+    <button id="select" data-label="select"></button>
+    <textarea readonly id="output" spellcheck="false" rows="2" aria-labelledby="select"></textarea>
+  </details>
+  <section><h2 id="count"></h2><ul id="files"></ul></section>
+  <div class="row"><label for="query" data-label="query"></label><input id="query" autocomplete="off" spellcheck="false">
+  <button id="all" data-label="all"></button></div>
+  <small data-label="warning"></small>
+  <details open><summary data-label="graph"></summary><ul id="edges"></ul></details>
+  <section>
+    <div class="row"><label for="replacement" data-label="replacement"></label>
+      <input id="replacement" autocomplete="off" spellcheck="false"><button class="primary" id="rename" disabled></button></div>
+    <p data-label="review"></p>
+    <ul id="matches"></ul>
+  </section>
+</main>
+<script>
+'use strict';
+// Host limits for selections, protocol 1 arguments, u32 ranges and gesture lifetime.
+const HOST = {bytes:16*1024, end:0xffffffff, gestureMs:30000};
+const LIMIT = {files:8, rows:128, path:256, name:64, identity:256, snapshot:64*1024, edits:24, ageMs:600000};
+const labels = {
+  title:['Symbol Lab · Python','符号关系 · Python'], clear:['Clear panel','清空面板'],
+  take:['Receive selection','领取选区'], add:['Confirm and index','确认加入索引'],
+  start:['Select complete lines in a local .py file and choose Inspect Python selection.','在本机 .py 文件中选择完整行，点击「查看 Python 选区」。'],
+  waiting:['Waiting for the desktop…','等待桌面端回复…'], confirm:['Check the path and UTF-8 byte range before adding this selection.','请核对路径和 UTF-8 字节范围后再加入。'],
+  ready:['Search this selection or merge a previous index.','可查找本次选区或合并上次索引。'],
+  invalid:['Unavailable or unsupported. Check the local project, grants, selection and Python subset. Start again from the editor.','不可用或不支持。请核对本机项目、授权、选区和 Python 子集，再从编辑器重新开始。'],
+  failed:['Delivery unconfirmed. Check the editor and grants before starting again.','提交结果未确认。请先检查编辑器和授权，再重新开始。'],
+  expired:['Offer expired. Choose a fresh selection to send suggestions.','建议已过期。请重新选择源码后再提交。'],
+  submitted:['Sent for review. Continue in the editor.','已提交审核，请在编辑器中继续。'],
+  transfer:['Combine files · manual transfer','合并文件 · 手动传递'],
+  manual:['Each selection opens a new panel. Copy the index yourself before switching. It includes private IDs, paths and names. Only paste your own recent index from this project. The new selection replaces its file.','每次选择都会重建面板。切换前请自行复制索引，其中包含私有标识、路径和名称。仅粘贴自己在本项目刚生成的索引。新选区会替换同文件旧记录。'],
+  paste:['Previous index','上次索引'], preview:['Check files','核对文件'], merge:['Confirm merge','确认合并'],
+  select:['Select current index for copying','选中当前索引以便复制'],
+  rejected:['Cannot merge. Check project, age, duplicate paths, size and data format.','无法合并。请核对项目、时效、重复路径、大小和格式。'],
+  check:['Verify each previous file before confirming.','确认前请逐一核对历史文件。'],
+  count:['Indexed files','索引文件'], current:['Current selection','本次选区'], previous:['Earlier · verify','历史 · 待核实'], remove:['Remove','移除'],
+  query:['Exact name','精确名称'], all:['Show all','全部'], graph:['Calls and inheritance · candidate edges','调用与继承 · 候选关系'],
+  warning:['Equal names may be unrelated. Earlier locations can be stale. Verify paths and byte ranges.','同名可能无关，历史位置可能过期。请核对路径和字节范围。'],
+  review:[`Check at least two equal names in open files. One offer per selection within ${HOST.gestureMs/1000}s of the editor action. Review and confirm edits in the editor.`,`请在已打开的文件中勾选至少两处同名位置。请在点击编辑器操作后 ${HOST.gestureMs/1000} 秒内提交一次。请在编辑器里审核并确认修改。`],
+  replacement:['New name','新名称'], rename:['Suggest rename','建议重命名'], jump:['Suggest jump','建议跳转'],
+  fn:['Function','函数'], cls:['Class','类'], call:['Calls','调用'], base:['Extends','继承'], ref:['Reference','引用'],
+  module:['Module','模块'], external:['No indexed declaration','无索引声明'], ambiguous:['Multiple candidates','多个候选'], none:['No matches','无匹配'],
+  large:['Too large. Choose fewer positions.','数据过大，请减少勾选位置。']
+};
+let locale = 0;
+const tr = key => labels[key][locale];
+const ui = id => document.getElementById(id);
+const encoder = new TextEncoder();
+const bytes = text => encoder.encode(text).length;
+const check = ok => { if (!ok) throw new Error('invalidData'); };
+const keyword = new Set('False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield'.split(' '));
+const identifier = name => typeof name === 'string' && name.length <= LIMIT.name &&
+  /^[_\p{ID_Start}]\p{ID_Continue}*$/u.test(name) && !keyword.has(name) && name.normalize('NFKC') === name;
+const safe = (s,max) => typeof s === 'string' && s.length > 0 && s.length <= max && bytes(s) <= max &&
+  !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(s);
+const pathOK = s => safe(s,LIMIT.path) && s.endsWith('.py') && !s.startsWith('~') && !/[:\\]/.test(s) &&
+  s.split('/').every(part => part && part.trim() === part && part !== '.' && part !== '..');
+const spanOK = (start,end) => Number.isSafeInteger(start) && Number.isSafeInteger(end) &&
+  start >= 0 && end <= HOST.end && end > start && end-start <= HOST.bytes;
+function selectionOf(action) {
+  check(action?.slot === 'editor.selection.actions' && action.action === 'index' && action.context?.kind === 'editorSelection');
+  check(safe(action.editorReference,LIMIT.identity) && !/\s/u.test(action.editorReference));
+  const {path,text,start,end} = action.context;
+  check(pathOK(path) && spanOK(start,end) && typeof text === 'string' && text.length <= HOST.bytes &&
+    bytes(text) === end-start && !/[\p{Cf}\p{Cs}\p{Zl}\p{Zp}\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]|\r(?!\n)/u.test(text));
+  return {path,start,end,text};
+}
+// Tokenize line by line. Every intervening UTF-8 segment is measured only once.
+// The parent index always points backward to an earlier declaration in this file.
+function analyze({path,text,start,end}) {
+  const rows = [], scopes = [];
+  let origin = start;
+  for (const line of text.split('\n')) {
+    const parts = [];
+    const lex = /\s+|#.*|'''|"""|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[_\p{ID_Start}]\p{ID_Continue}*|[0-9][\p{ID_Continue}.]*|./gu;
+    for (const match of line.matchAll(lex)) {
+      const word = match[0];
+      if (word.startsWith('#')) break;
+      if (!word.trim()) continue;
+      check(!["'",'"',"'''",'"""','\\'].includes(word));
+      parts.push({word,index:match.index});
+    }
+    if (parts.length) {
+      const indent = parts[0].index;
+      check(/^ *$/.test(line.slice(0,indent)));
+      while (scopes.length && scopes.at(-1).indent >= indent) scopes.pop();
+      const owner = scopes.at(-1)?.row ?? -1;
+      const first = parts[0].word;
+      const decl = first === 'class' ? 'cls' : first === 'def' ? 'fn' : null;
+      if (decl) check(identifier(parts[1]?.word) && parts.at(-1).word === ':' && (decl === 'cls' || parts[2]?.word === '('));
+      let cursor = 0, offset = origin;
+      for (let i=0; i<parts.length; i++) {
+        const {word,index} = parts[i];
+        if (!/^[_\p{ID_Start}]/u.test(word) || keyword.has(word)) continue;
+        check(identifier(word) && rows.length < LIMIT.rows);
+        offset += bytes(line.slice(cursor,index));
+        cursor = index;
+        let kind = 'ref', parent = owner;
+        if (decl && i === 1) {
+          kind = decl;
+          scopes.push({indent,row:rows.length});
+        } else if (decl === 'cls' && parts[2]?.word === '(' && ['(',','].includes(parts[i-1]?.word) && [',',')'].includes(parts[i+1]?.word)) {
+          kind = 'base';
+          parent = scopes.at(-1).row;
+        } else if (!decl && parts[i+1]?.word === '(' && parts[i-1]?.word !== '.') kind = 'call';
+        rows.push({name:word,kind,start:offset,parent});
+      }
+    }
+    origin += bytes(line)+1;
+  }
+  check(rows.length);
+  return {path,start,end,at:Date.now(),rows};
+}
+// Manual, bounded handoff across runAction remounts. Never serialize the selection,
+// editor reference, checked positions or replacement. Treat all pasted rows as untrusted.
+function encodeIndex(scope,files) {
+  const data = files.map(({path,start,end,at,rows}) => [path,start,end,at,
+    rows.map(r => [r.name,r.kind,r.start,r.parent])]);
+  const json = JSON.stringify([1,...scope,data]);
+  check(bytes(json) <= LIMIT.snapshot);
+  return json;
+}
+function fresh(file) {
+  const age = Date.now()-file.at;
+  return Number.isSafeInteger(file.at) && age >= 0 && age < LIMIT.ageMs;
+}
+function decodeIndex(json,scope) {
+  check(json.length <= LIMIT.snapshot && bytes(json) <= LIMIT.snapshot);
+  const tuple = (a,n) => { check(Array.isArray(a) && a.length === n); return a; };
+  const [version,node,project,data] = tuple(JSON.parse(json),4);
+  check(version === 1 && node === scope[0] && project === scope[1] && Array.isArray(data) && data.length && data.length <= LIMIT.files);
+  const seen = new Set();
+  return data.map(entry => {
+    const [path,start,end,at,items] = tuple(entry,5);
+    check(pathOK(path) && !seen.has(path) && spanOK(start,end) && fresh({at}));
+    seen.add(path);
+    check(Array.isArray(items) && items.length && items.length <= LIMIT.rows);
+    let cursor = start;
+    const rows = [];
+    for (const item of items) {
+      const [name,kind,pos,parent] = tuple(item,4);
+      check(identifier(name) && ['fn','cls','call','base','ref'].includes(kind));
+      check(Number.isSafeInteger(pos) && pos >= cursor && pos+bytes(name) <= end);
+      check(parent === -1 || (Number.isInteger(parent) && parent >= 0 && ['fn','cls'].includes(rows[parent]?.kind)));
+      if (kind === 'base') check(rows[parent]?.kind === 'cls');
+      rows.push({name,kind,start:pos,parent});
+      cursor = pos+bytes(name);
+    }
+    return {path,start,end,at,rows};
+  });
+}
+function binding(value) {
+  check(value?.connected === true && value.local === true && safe(value.nodeId,LIMIT.identity) && safe(value.project?.id,LIMIT.identity));
+  return [value.nodeId,value.project.id];
+}
+function range(row) { return {start:row.start,end:row.start+bytes(row.name)}; }
+function locationOf(file,row) { return `${file.path} [${row.start}, ${range(row).end})`; }
+function node(tag,...children) {
+  const element = document.createElement(tag);
+  element.append(...children);
+  return element;
+}
+function button(label,click) {
+  const b = node('button',label);
+  b.onclick = click;
+  return b;
+}
+function line(...children) {
+  const li = node('li',...children);
+  li.className = 'row';
+  return li;
+}
+let port, pending, sequence = 0, status = 'start', closed = false;
+let scope, selection, reference, deadline, expiryTimer;
+let files = [], incoming = [], checked = new Map();
+const alive = () => !closed && files.length > 0 && files.every(fresh);
+const available = () => alive() && !!reference && !pending && Date.now() < deadline;
+const setStatus = key => { status = key; ui('status').textContent = tr(key); };
+function reset(reason) {
+  closed = true;
+  clearTimeout(pending?.timer);
+  clearTimeout(expiryTimer);
+  port?.close();
+  pending = scope = selection = reference = undefined;
+  files = []; incoming = []; checked.clear();
+  for (const id of ['input','output','query','replacement']) ui(id).value = '';
+  setStatus(reason);
+  render();
+}
+function refreshDeadline() {
+  clearTimeout(expiryTimer);
+  if (!files.every(fresh)) return reset('expired');
+  const times = files.map(f => f.at + LIMIT.ageMs);
+  if (reference) {
+    if (Date.now() >= deadline) {
+      reference = selection = undefined;
+      setStatus('expired');
+      render();
+    } else times.push(deadline);
+  }
+  if (times.length) expiryTimer = setTimeout(refreshDeadline,Math.max(0,Math.min(...times)-Date.now()));
+}
+function call(action,args,accept) {
+  if (closed || pending || !port) return;
+  const id = String(++sequence);
+  const fail = action === 'offer' ? 'failed' : 'invalid';
+  pending = {id,accept,fail,timer:setTimeout(() => reset(fail),HOST.gestureMs)};
+  setStatus('waiting');
+  render();
+  try { port.postMessage({type:'call',id,action,arguments:args}); }
+  catch { reset(fail); }
+}
+function receive({data}) {
+  if (closed) return;
+  if (data?.type === 'theme') {
+    locale = Number(data.locale === 'zh-CN');
+    document.documentElement.style.colorScheme = data.mode === 'dark' ? 'dark' : 'light';
+    render();
+  } else if (data?.type === 'hostState' && data.field === 'workspace') {
+    try {
+      const [node,project] = binding(data.value);
+      check(scope && scope[0] === node && scope[1] === project);
+    } catch { reset('invalid'); }
+  } else if (data?.type === 'result' && pending && pending.id === data.id) {
+    const {timer,accept,fail} = pending;
+    clearTimeout(timer);
+    pending = undefined;
+    try { check(!('error' in data)); accept(data.value); }
+    catch { reset(fail); }
+  }
+}
+function connect(event) {
+  if (closed || event.source !== parent || event.data?.type !== 'rpi-component-init' ||
+      event.data.protocol !== 1 || event.ports.length !== 1) return;
+  removeEventListener('message',connect);
+  port = event.ports[0];
+  port.onmessage = receive;
+  port.onmessageerror = () => reset('invalid');
+  render();
+}
+ui('take').onclick = () => {
+  if (closed || pending || scope) return;
+  deadline = Date.now()+HOST.gestureMs;
+  call('workspace',{subscribe:true},response => {
+    check(response?.field === 'workspace' && response.subscribed === true);
+    scope = binding(response.value);
+    call('take',{},action => {
+      selection = selectionOf(action);
+      reference = action.editorReference;
+      setStatus('confirm');
+      refreshDeadline(); render();
+    });
+  });
+};
+ui('add').onclick = () => {
+  if (!selection || closed || pending || !reference || Date.now() >= deadline) return;
+  try {
+    const file = analyze(selection);
+    selection = undefined;
+    updateFiles([file]);
+  } catch { reset('invalid'); }
+};
+ui('clear').onclick = () => reset('start');
+function updateFiles(next) {
+  check(next.length && next.length <= LIMIT.files && next.every(fresh));
+  const output = encodeIndex(scope,next);
+  files = next;
+  incoming = [];
+  checked.clear();
+  ui('replacement').value = ui('query').value = ui('input').value = '';
+  ui('output').value = output;
+  setStatus(reference ? 'ready' : status);
+  refreshDeadline(); render();
+}
+ui('input').oninput = () => {
+  incoming = [];
+  ui('incoming').replaceChildren();
+  ui('merge').hidden = true;
+};
+ui('preview').onclick = () => {
+  if (!alive() || pending) return;
+  incoming = [];
+  try {
+    const prior = decodeIndex(ui('input').value,scope).filter(f => f.path !== files[0].path);
+    check(prior.length && files.length+prior.length <= LIMIT.files);
+    check(prior.every(f => !files.some(old => old.path === f.path)));
+    encodeIndex(scope,[...files,...prior]);
+    incoming = prior;
+    setStatus('check');
+  } catch { setStatus('rejected'); }
+  render();
+};
+ui('merge').onclick = () => {
+  if (!alive() || !incoming.length || pending) return;
+  try { updateFiles([...files,...incoming]); }
+  catch { incoming = []; setStatus('rejected'); render(); }
+};
+ui('select').onclick = () => { if (alive()) ui('output').select(); };
+function showName(name) {
+  ui('query').value = name;
+  checked.clear();
+  ui('replacement').value = '';
+  renderResults();
+}
+ui('query').oninput = () => showName(ui('query').value);
+ui('all').onclick = () => showName('');
+ui('replacement').oninput = editState;
+function editState() {
+  const name = checked.keys().next().value?.name;
+  const text = ui('replacement').value;
+  ui('rename').textContent = `${tr('rename')} (${checked.size})`;
+  ui('rename').disabled = !available() || checked.size < 2 || checked.size > LIMIT.edits || !identifier(text) || name === text;
+  for (const box of ui('matches').querySelectorAll('input')) {
+    box.disabled = !available() || (!box.checked && (checked.size >= LIMIT.edits || (name && name !== box.value)));
+  }
+}
+function offer(item) {
+  if (!available()) return;
+  const args = {reference,items:[item]};
+  if (bytes(JSON.stringify(args)) > HOST.bytes) return setStatus('large');
+  reference = undefined;
+  checked.clear();
+  ui('replacement').value = '';
+  call('offer',args,receipt => {
+    check(receipt?.offered === 1);
+    setStatus('submitted'); render();
+  });
+}
+ui('rename').onclick = () => {
+  editState();
+  if (ui('rename').disabled) return;
+  const first = checked.keys().next().value;
+  for (const [row,file] of checked) {
+    if (!files.includes(file) || !file.rows.includes(row) || row.name !== first.name) return;
+  }
+  const text = ui('replacement').value;
+  const edits = Array.from(checked,([row,file]) => ({path:file.path,range:range(row),expected:row.name,text}));
+  offer({kind:'rename',title:tr('rename'),edits});
+};
+function renderResults() {
+  const matches = ui('matches'), edges = ui('edges');
+  matches.replaceChildren(); edges.replaceChildren();
+  const query = ui('query').value;
+  const declarations = new Map(), classes = new Map();
+  for (const file of files) for (const row of file.rows) {
+    if (row.kind !== 'cls' && row.kind !== 'fn') continue;
+    for (const table of row.kind === 'cls' ? [declarations,classes] : [declarations]) {
+      if (!table.has(row.name)) table.set(row.name,[]);
+      table.get(row.name).push({file,row});
+    }
+  }
+  const byName = name => button(name,() => showName(name));
+  for (const file of files) for (const row of file.rows) {
+    const {name,kind,parent} = row;
+    const owner = file.rows[parent];
+    const here = locationOf(file,row);
+    if ((kind === 'call' || kind === 'base') && (!query || query === name || owner?.name === query)) {
+      const candidates = (kind === 'base' ? classes : declarations).get(name) ?? [];
+      const target = candidates.length === 1 ? locationOf(candidates[0].file,candidates[0].row)
+        : candidates.length ? `${tr('ambiguous')} (${candidates.length})` : tr('external');
+      edges.append(line(node('code',here),owner ? byName(owner.name) : tr('module'),tr(kind),' → ',byName(name),node('code',target)));
+    }
+    if (query && query !== name) continue;
+    const box = node('input');
+    box.type = 'checkbox'; box.value = name; box.checked = checked.has(row);
+    box.onchange = () => {
+      if (box.checked) checked.set(row,file); else checked.delete(row);
+      editState();
+    };
+    const jump = button(tr('jump'),() => offer({kind:kind === 'fn' || kind === 'cls' ? 'definition' : 'references',
+      path:file.path,range:range(row),title:tr('jump'),detail:`${name} · ${here}`}));
+    jump.disabled = !available();
+    matches.append(line(node('label',box,node('bdi',name),` · ${tr(kind)} · `,node('code',here)),jump));
+  }
+  for (const list of [matches,edges]) if (!list.childElementCount) list.append(line(tr('none')));
+  editState();
+}
+function render() {
+  document.documentElement.lang = locale ? 'zh-CN' : 'en';
+  for (const el of document.querySelectorAll('[data-label]')) el.textContent = tr(el.dataset.label);
+  setStatus(status);
+  ui('clear').disabled = closed || !port;
+  ui('take').disabled = closed || !port || !!pending || !!scope;
+  ui('selection').textContent = selection ? `${selection.path} [${selection.start}, ${selection.end})` : '';
+  ui('add').hidden = !selection;
+  document.querySelector('main').hidden = !files.length;
+  ui('count').textContent = `${tr('count')} · ${files.length}/${LIMIT.files}`;
+  ui('merge').hidden = !incoming.length;
+  ui('preview').disabled = ui('merge').disabled = !!pending;
+  const describe = f => node('code',`${f.path} [${f.start}, ${f.end}) · ${f.rows.length}`);
+  ui('incoming').replaceChildren(...incoming.map(f => line(describe(f))));
+  ui('files').replaceChildren(...files.map((f,i) => {
+    const li = line(tr(i ? 'previous' : 'current'),describe(f));
+    if (i) li.append(button(tr('remove'),() => {
+      if (!pending && alive()) updateFiles(files.filter(item => item !== f));
+    }));
+    return li;
+  }));
+  renderResults();
+}
+ui('query').maxLength = ui('replacement').maxLength = LIMIT.name;
+ui('input').maxLength = LIMIT.snapshot;
+render();
+addEventListener('message',connect);
+addEventListener('pagehide',() => reset('start'),{once:true});
+parent.postMessage({type:'rpi-component-ready',protocol:1},'*');
+</script></body>

@@ -9,6 +9,8 @@ enum _ReviewError { unsupported, denied, unknown, failed, changed }
 // Allocated only on user entry. No disk storage, polling or optimistic grants.
 class _Management {
   final hidden = <_Identity>{};
+  List<MobileComponent>? order;
+  bool twoColumns = false;
   final reviews =
       <String, ({MobileReviewRequest request, MobileReviewReceipt receipt})>{};
   // Keep the last result per plugin without silently discarding pending IDs.
@@ -17,6 +19,8 @@ class _Management {
   _ReviewError? error;
 
   void update(List<MobileComponent> items) {
+    order = null;
+    twoColumns = false;
     hidden.retainAll(items.map(_identity));
   }
 
@@ -137,6 +141,22 @@ class _ManagementPageState extends State<_ManagementPage> {
     _scroll.dispose();
     _plugin.dispose();
     super.dispose();
+  }
+
+  void _preferences() {
+    final items = catalog._items;
+    bool current() =>
+        mounted &&
+        widget.current() &&
+        catalog._tracked &&
+        items == catalog._items &&
+        items.isNotEmpty;
+    if (!current()) return;
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => _PreferencesPage(catalog: catalog, current: current),
+      ),
+    );
   }
 
   Future<void> _sync() async {
@@ -275,10 +295,9 @@ class _ManagementPageState extends State<_ManagementPage> {
           isCurrent: live,
         );
         if (!live()) return;
-        for (final item in selected) {
-          if (!mounted || !widget.current() || items != catalog._items) return;
-          catalog._setVisible(item, snapshot.values[item]!);
-        }
+        catalog._applyDisplay({
+          for (final item in selected) item: snapshot.values[item]!,
+        });
         _syncResult = _SyncResult.applied;
       }
     } on NodeException catch (error) {
@@ -401,7 +420,7 @@ class _ManagementPageState extends State<_ManagementPage> {
             );
           }
           final groups = <String, List<MobileComponent>>{};
-          for (final item in catalog._items) {
+          for (final item in catalog._ordered) {
             (groups[item.plugin] ??= []).add(item);
           }
           _revoke.retainAll(catalog._items);
@@ -425,6 +444,13 @@ class _ManagementPageState extends State<_ManagementPage> {
                     onPressed: _syncing || management.busy ? null : _sync,
                     child: Text(tr('读取节点可见性', 'Read node visibility')),
                   ),
+                  if (catalog._tracked)
+                    OutlinedButton(
+                      onPressed: _syncing || management.busy
+                          ? null
+                          : _preferences,
+                      child: Text(_preferencesTitle(context)),
+                    ),
                   if (_syncItems == catalog._items && _syncResult != null)
                     Text(_syncMessage(context, _syncResult!)),
                 ],

@@ -20,6 +20,7 @@ import 'work_language.dart';
 part 'mobile_view.dart';
 part 'mobile_board.dart';
 part 'mobile_management.dart';
+part 'mobile_preferences.dart';
 part 'mobile_links.dart';
 part 'mobile_scan.dart';
 
@@ -190,9 +191,11 @@ class MobileCatalog extends ChangeNotifier {
     super.dispose();
   }
 
+  List<MobileComponent> get _ordered => _management?.order ?? _items;
+
   /// Return a live snapshot for the specified surface.
   List<MobileComponent> items(MobileSlot slot) => _live && _items.isNotEmpty
-      ? _items
+      ? _ordered
             .where((item) => item.slot == slot && _visible(item))
             .toList(growable: false)
       : const [];
@@ -204,14 +207,40 @@ class MobileCatalog extends ChangeNotifier {
     if (source == _management) notifyListeners();
   }
 
-  void _setVisible(MobileComponent item, bool visible) {
-    if (!_live || !_items.contains(item) || _management == null) return;
-    if (visible) {
-      _management!.hidden.remove(_identity(item));
-    } else {
-      _management!.hidden.add(_identity(item));
-      _settings?.remove(item);
-      _readNotifications?.remove(item);
+  void _setVisible(MobileComponent item, bool visible) =>
+      _applyDisplay({item: visible});
+
+  // Commit a reviewed selection once so listeners never see partial changes.
+  void _applyDisplay(
+    Map<MobileComponent, bool> visibility, {
+    List<MobileComponent>? order,
+    bool? twoColumns,
+  }) {
+    final management = _management;
+    if (!_live ||
+        management == null ||
+        !visibility.keys.every(_items.contains)) {
+      return;
+    }
+    if (order != null) {
+      if (order.length != _items.length || !order.toSet().containsAll(_items)) {
+        return;
+      }
+      management.order = List.unmodifiable(order);
+    }
+    if (twoColumns != null) management.twoColumns = twoColumns;
+    for (final MapEntry(key: item, value: visible) in visibility.entries) {
+      if (visible) {
+        management.hidden.remove(_identity(item));
+      } else {
+        management.hidden.add(_identity(item));
+        _settings?.remove(item);
+        _readNotifications?.remove(item);
+      }
+    }
+    if (visibility.isEmpty) {
+      notifyListeners();
+      return;
     }
     _links = null;
     _request = Object(); // Retire open menus and outstanding content reads.
@@ -550,9 +579,8 @@ class _MobilePanelState extends State<_MobilePanel> {
           ],
         );
       }
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      return _DisplayGrid(
+        twoColumns: widget.catalog._management?.twoColumns == true,
         children: [
           for (final item in widget.entries)
             WorkPanelAction(

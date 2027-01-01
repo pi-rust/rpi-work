@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "example.document-lab",
+  "version": "1.0.0",
+  "title": "Document Lab · 文档实验室",
+  "description": "Offline previews and notebook source editing · 离线预览与笔记本源码编辑",
+  "panels": [
+    {"id":"documents","title":"Document Lab · 文档实验室","slot":"workspace.bottom.panels","entry":"documents.html","protocol":1}
+  ],
+  "actions": {"take":{"capability":"desktop.takeUiAction","localOnly":true}}
+}

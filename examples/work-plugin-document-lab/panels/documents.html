@@ -1,0 +1,487 @@
+<style>
+:root{color-scheme:light dark;font:14px/1.5 system-ui,sans-serif;--ink:light-dark(#192b34,#e8f2f5);--paper:light-dark(#fff,#182128);--line:light-dark(#c5d2d8,#455760);--accent:light-dark(#096756,#79e3c5);--tint:light-dark(#eff6f5,#203438)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--paper);color:var(--ink);overflow-wrap:anywhere}
+main{max-width:1280px;margin:auto;padding:14px}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+header{justify-content:space-between}header strong{font-size:17px}
+p,h1,h2,h3,h4,h5,h6,ul,ol,blockquote{margin:8px 0}
+label:not([hidden]){display:block;font-weight:600;flex:1 1 150px}
+button,input,select,textarea{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:6px 9px;max-width:100%}
+button{cursor:pointer;font-weight:550}button:disabled{opacity:.55;cursor:default}
+button:hover:enabled,.primary{background:var(--tint);border-color:var(--accent);color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+input,textarea,label select{display:block;width:100%;font-weight:400;margin:5px 0 9px}
+textarea,pre,code{font:13px/1.6 ui-monospace,monospace;tab-size:4}
+textarea{resize:vertical;min-height:6em}#source{height:clamp(130px,30vh,360px)}
+small,#status{color:var(--accent)}#status[data-error]{color:light-dark(#a52a17,#ffad9a)}
+#view,.cell{border:1px solid var(--line);border-radius:9px;padding:12px;margin-top:10px}
+#view:empty{display:none}.cell textarea{margin-bottom:0}
+pre,code,blockquote{background:var(--tint);border-radius:4px;padding:2px 4px;white-space:pre-wrap;overflow-wrap:anywhere}
+pre,blockquote{padding:10px}blockquote{border-inline-start:3px solid var(--accent)}
+pre.dump, .diagram{white-space:pre;overflow:auto;max-height:63vh;overflow-wrap:normal}
+svg{display:block;margin:auto;color:var(--accent)}svg text{fill:var(--ink);font:13px system-ui,sans-serif}
+@media(min-width:850px){.split{display:grid;grid-template-columns:minmax(300px,2fr) minmax(0,3fr);gap:20px}#source{height:48vh}}
+</style>
+<main>
+  <header class="bar"><strong data-t="title"></strong><button id="lang" data-t="lang"></button></header>
+  <p data-t="intro"></p>
+  <div class="split">
+    <div>
+      <div class="bar">
+        <label><span data-t="name"></span><input id="name" autocomplete="off" spellcheck="false" placeholder="notes.md"></label>
+        <label><span data-t="format"></span><select id="format"></select></label>
+      </div>
+      <label><span data-t="source"></span><textarea id="source" spellcheck="false" autocomplete="off"></textarea></label>
+      <div class="bar">
+        <button id="preview" class="primary" data-t="preview"></button>
+        <button id="take" data-t="take" disabled></button>
+        <button id="clear" data-t="clear"></button>
+      </div>
+      <p id="status" role="status"></p>
+      <small id="hint"></small>
+    </div>
+    <section>
+      <div id="view"></div>
+      <div id="book" hidden>
+        <p data-t="bookHelp"></p>
+        <div class="bar">
+          <button id="add" data-t="add"></button>
+          <button id="json" data-t="json"></button>
+          <button id="plain" data-t="plain"></button>
+          <button id="discard" data-t="discard"></button>
+        </div>
+        <label id="exportBox" hidden><span data-t="export"></span><textarea rows="7" id="output" spellcheck="false" readonly></textarea></label>
+        <div id="cells"></div>
+      </div>
+    </section>
+  </div>
+</main>
+<script>
+(() => {
+'use strict';
+// Keep parser work, generated nodes and incoming selections independently bounded.
+const MAX = Object.freeze({input:65536, name:255, selection:16384, binary:16384, row:16,
+  lines:1024, inline:1024, diagrams:4, nodes:24, edges:32, label:20, id:16,
+  cells:64, timeout:10000});
+const words = {
+  title:['Document Lab','文档实验室'], lang:['中文','English'],
+  intro:['Type or paste text, or import a selection after choosing Preview selection. Nothing is saved or run.',
+    '输入或粘贴文本，也可点击「预览选区」后导入选区。内容不保存、不执行。'],
+  name:['File name hint (optional)','文件名提示（可选）'], format:['Format','格式'], source:['Source · up to 64 KiB','原文 · 最多 64 KiB'],
+  auto:['By extension','按扩展名'], text:['Plain text','纯文本'], markdown:['Markdown','Markdown'], mermaid:['Mermaid flowchart','Mermaid 流程图'],
+  hex:['Hex bytes','十六进制字节'], base64:['Base64','Base64'], notebook:['Notebook JSON','笔记本 JSON'],
+  preview:['Preview / edit','预览 / 编辑'], take:['Import selection','导入选区'], clear:['Clear','清空'],
+  ready:['Ready for manual input. Import needs a fresh local selection and permission.','可手动输入。导入需本机授权和新的选区操作。'],
+  manual:['Selection bridge unavailable. Type or paste text.','选区桥不可用，请输入或粘贴文本。'],
+  waiting:['Waiting for the selection…','正在等候选区…'], denied:['No valid selection. Check permission and choose Preview selection again.','无有效选区。请检查授权后重新点击「预览选区」。'],
+  received:['Selection imported. Check the format before previewing.','已导入选区。请核对格式再预览。'],
+  size:['Check the name and source size. Use valid Unicode.','请检查文件名、原文大小和 Unicode 编码。'],
+  empty:['Enter source text first.','请先输入原文。'], shown:['Preview','预览'],
+  markdownError:['Markdown exceeds the line, formatting or chart limit.','Markdown 超出行数、格式或图表数量限制。'],
+  graphError:['Unsupported or oversized flowchart. Use one simple arrow per line.','流程图语法不支持或超限。每行只写一条简单箭头。'],
+  binaryError:['Invalid encoding or more than 16 KiB of decoded bytes.','编码无效或解码后超过 16 KiB。'], bytes:['bytes','字节'],
+  bookError:['Expected a v4 notebook with up to 64 Markdown, raw or code cells.','请输入 v4 笔记本，最多 64 个 Markdown、原始文本或代码单元。'],
+  bookHelp:['Source only. Metadata, outputs and attachments are omitted. Copy the export before discarding edits.',
+    '只编辑源码，导出忽略元数据、输出和附件。放弃编辑前请先复制导出内容。'],
+  add:['Add cell','添加单元'], json:['Export JSON','导出 JSON'], plain:['Export text','导出文本'], discard:['Discard edits','放弃编辑'],
+  export:['Select and copy manually','请手动选择并复制'], cell:['Cell','单元'], raw:['Raw','原始文本'], code:['Code','代码'],
+  up:['Move up','上移'], down:['Move down','下移'], remove:['Delete','删除'], kind:['Cell type','单元类型'],
+  capacity:['Edit rejected. Limit of 64 cells or 64 KiB of normalized JSON reached.','未应用编辑。已到 64 个单元或 64 KiB 规范化 JSON 上限。'],
+  textHint:['Unknown extensions and HTML are shown as plain text.','未知扩展名及 HTML 均按纯文本显示。'],
+  markdownHint:['Headings, lists, quotes, bold, inline code and fenced blocks. Links stay literal.','支持标题、列表、引用、粗体、行内代码和围栏代码块。链接保留原文。'],
+  mermaidHint:['Start with flowchart TD or graph LR, then A[Start] --> B[End] on a new line.','首行写 flowchart TD 或 graph LR，下一行写 A[开始] --> B[结束]。'],
+  binaryHint:['Use byte pairs or padded Base64. The dump shows offsets, hex and printable ASCII.','输入成对十六进制数字或补齐的 Base64。结果显示偏移、十六进制和可打印 ASCII。'],
+  notebookHint:['Paste an .ipynb (v4) or leave the source empty to start a notebook.','粘贴 .ipynb（v4），或留空新建笔记本。']
+};
+const $ = id => document.getElementById(id);
+const node = (tag, text) => {
+  const element = document.createElement(tag);
+  if (text !== undefined) element.textContent = text;
+  return element;
+};
+const bytes = text => new TextEncoder().encode(text).length;
+const validText = (text, max) => typeof text === 'string' && text.length <= max &&
+  !/[\uD800-\uDFFF]/u.test(text) && bytes(text) <= max;
+let zh = navigator.language.startsWith('zh');
+const tr = key => words[key][Number(zh)];
+const formats = ['auto','text','markdown','mermaid','hex','base64','notebook'];
+const extensions = new Map([
+  ['md','markdown'],['markdown','markdown'],['mdown','markdown'],['mmd','mermaid'],['mermaid','mermaid'],
+  ['hex','hex'],['bin','hex'],['b64','base64'],['base64','base64'],['ipynb','notebook']
+]);
+function mode() {
+  if ($('format').value !== 'auto') return $('format').value;
+  if ($('name').value.length > MAX.name) return 'text';
+  const suffix = /\.([a-z0-9]+)$/i.exec($('name').value.trim());
+  return (suffix && extensions.get(suffix[1].toLowerCase())) || 'text';
+}
+let status = 'manual', failure = false, cells = null, port = null, pending = null, claimed = false;
+function update(key, failed = false) {
+  status = key;
+  failure = failed;
+  const type = mode();
+  $('status').textContent = key === 'shown' ? `${tr(key)} · ${tr(type)}` : tr(key);
+  $('status').toggleAttribute('data-error', failed);
+  $('hint').textContent = tr((['hex','base64'].includes(type) ? 'binary' : type) + 'Hint');
+  for (const id of ['name','source','format','preview','clear']) $(id).disabled = !!cells;
+  $('take').disabled = !port || claimed || !!cells || !!$('source').value || !!$('name').value;
+  $('book').hidden = !cells;
+}
+function localize(chinese) {
+  zh = chinese;
+  document.documentElement.lang = zh ? 'zh-CN' : 'en';
+  for (const el of document.querySelectorAll('[data-t]')) el.textContent = tr(el.dataset.t);
+  for (const option of $('format').options) option.textContent = tr(option.value);
+  if (cells) renderCells();
+  if ($('count')) $('count').textContent = tr('bytes');
+  update(status,failure);
+}
+for (const value of formats) $('format').add(new Option(tr(value),value));
+$('lang').onclick = () => localize(!zh);
+// A small grammar, not an interpreter. Only parsed labels can reach SVG text nodes.
+function flowchart(input) {
+  const reject = () => { throw 'graphError'; };
+  const lines = input.trim().split(/\r?\n/);
+  const header = /^(?:graph|flowchart) +(TD|TB|LR)$/.exec(lines.shift());
+  if (!header || !lines.length || lines.length > MAX.edges) reject();
+  const points = new Map(), edges = [];
+  function point(token) {
+    const part = /^([A-Za-z][A-Za-z0-9_]*)(?:\[([\p{L}\p{N} _-]+)\])?$/u.exec(token);
+    if (!part) reject();
+    const [,id,label] = part;
+    if (id.length > MAX.id || (label && (!label.trim() || [...label].length > MAX.label)) ||
+        /\b(?:click|link|href|script|javascript|callback|style|classDef|subgraph|https?)\b/i.test(token)) reject();
+    if (!points.has(id)) points.set(id, {index:points.size});
+    const entry = points.get(id);
+    if (points.size > MAX.nodes || (label && entry.label && entry.label !== label)) reject();
+    if (label) entry.label = label;
+    return entry.index;
+  }
+  for (const line of lines) {
+    const parts = line.trim().split('-->');
+    if (parts.length !== 2) reject();
+    const [from,to] = parts.map(part => point(part.trim()));
+    if (from === to || edges.some(edge => edge.from === from && edge.to === to)) reject();
+    edges.push({from,to});
+  }
+  // Place nodes in encounter order. Give each non-adjacent or reverse edge a separate lane.
+  const horizontal = header[1] === 'LR';
+  const width = 158, height = 54, gap = 38, margin = 10, lane = 14;
+  const step = (horizontal ? width : height) + gap;
+  const long = step * points.size - gap + margin * 2;
+  const cross = (horizontal ? height : width) + margin * 2 +
+    edges.filter(({from,to}) => to !== from + 1).length * lane;
+  const box = node('div');
+  box.className = 'diagram';
+  box.tabIndex = 0;
+  function shape(tag, attributes) {
+    const el = document.createElementNS('http://www.w3.org/2000/svg',tag);
+    for (const [name,value] of Object.entries(attributes)) el.setAttribute(name,value);
+    return el;
+  }
+  const svg = shape('svg',{width:horizontal ? long : cross,height:horizontal ? cross : long,role:'img'});
+  svg.append(shape('title',{}));
+  svg.firstChild.textContent = [...points].map(([id,p]) => p.label || id).join(' · ');
+  const x = n => margin + (horizontal ? n * step : 0);
+  const y = n => margin + (horizontal ? 0 : n * step);
+  let track = 0;
+  for (const {from,to} of edges) {
+    let line;
+    if (to === from + 1) {
+      line = horizontal ? [[x(from)+width,y(from)+height/2],[x(to),y(to)+height/2]]
+                        : [[x(from)+width/2,y(from)+height],[x(to)+width/2,y(to)]];
+    } else {
+      const bend = margin + (horizontal ? height : width) + lane * ++track;
+      const a = horizontal ? x(from)+width*0.65 : y(from)+height*0.65;
+      const b = horizontal ? x(to)+width*0.35 : y(to)+height*0.35;
+      line = horizontal ? [[a,y(from)+height],[a,bend],[b,bend],[b,y(to)+height]]
+                        : [[x(from)+width,a],[bend,a],[bend,b],[x(to)+width,b]];
+    }
+    const [tx,ty] = line.at(-1), [px,py] = line.at(-2);
+    const dx = Math.sign(tx-px), dy = Math.sign(ty-py);
+    svg.append(shape('polyline',{points:line.join(' '),fill:'none',stroke:'currentColor','stroke-width':1.6}),
+      shape('polygon',{points:[[tx,ty],[tx-9*dx-4*dy,ty-9*dy+4*dx],[tx-9*dx+4*dy,ty-9*dy-4*dx]].join(' '),fill:'currentColor'}));
+  }
+  for (const [id,{index,label}] of points) {
+    svg.append(shape('rect',{x:x(index),y:y(index),width,height,rx:8,stroke:'currentColor',fill:'none'}));
+    const chars = [...(label || id)], half = MAX.label / 2;
+    const rows = chars.length <= half ? [chars] : [chars.slice(0,half),chars.slice(half)];
+    rows.forEach((row,i) => {
+      const el = shape('text',{x:x(index)+width/2,y:y(index)+height/2+5+(i-(rows.length-1)/2)*19,'text-anchor':'middle'});
+      el.textContent = row.join('');
+      svg.append(el);
+    });
+  }
+  box.append(svg);
+  return box;
+}
+function markdown(source) {
+  const lines = source.split(/\r?\n/);
+  if (lines.length > MAX.lines) throw 'markdownError';
+  const fragment = document.createDocumentFragment();
+  let inline = 0, diagrams = 0, list;
+  for (let i=0; i<lines.length; ++i) {
+    let line = lines[i];
+    const item = /^([-*]|\d+\.) +/.exec(line);
+    if (!item) list = null;
+    if (!line.trim()) continue;
+    if (line.startsWith('```')) {
+      const begin = ++i;
+      while (i < lines.length && lines[i].trim() !== '```') ++i;
+      const block = lines.slice(begin,i).join('\n');
+      if (line.trim() === '```mermaid' && i < lines.length) {
+        if (++diagrams > MAX.diagrams) throw 'markdownError';
+        fragment.append(flowchart(block));
+      } else fragment.append(node('pre',block));
+      continue;
+    }
+    let parent = fragment, tag = 'p';
+    const heading = /^(#{1,6}) +/.exec(line);
+    if (item) {
+      const type = item[1].endsWith('.') ? 'ol' : 'ul';
+      if (list?.localName !== type) {
+        list = node(type);
+        fragment.append(list);
+      }
+      parent = list;
+      tag = 'li';
+      line = line.slice(item[0].length);
+    } else if (heading) {
+      tag = 'h' + heading[1].length;
+      line = line.slice(heading[0].length);
+    } else if (line.startsWith('> ')) {
+      tag = 'blockquote';
+      line = line.slice(2);
+    }
+    const row = node(tag);
+    let start = 0;
+    for (const match of line.matchAll(/`([^`]+)`|\*\*([^*]+)\*\*/g)) {
+      if (++inline > MAX.inline) throw 'markdownError';
+      row.append(line.slice(start,match.index),node(match[1] ? 'code' : 'strong',match[1] || match[2]));
+      start = match.index + match[0].length;
+    }
+    row.append(line.slice(start));
+    parent.append(row);
+  }
+  return fragment;
+}
+function binary(source, type) {
+  const compact = source.replace(/[ \t\r\n]/g,'');
+  let data;
+  if (type === 'hex') {
+    if (!compact || compact.length % 2 || compact.length > MAX.binary*2 || /[^0-9a-f]/i.test(compact)) throw 'binaryError';
+    data = compact.match(/../g).map(pair => parseInt(pair,16));
+  } else {
+    if (!compact || compact.length % 4 || /[^a-z0-9+/=]/i.test(compact)) throw 'binaryError';
+    let raw;
+    try { raw = atob(compact); } catch { throw 'binaryError'; }
+    if (raw.length > MAX.binary || btoa(raw) !== compact) throw 'binaryError';
+    data = Array.from(raw,c => c.charCodeAt(0));
+  }
+  const hex = (n,size) => n.toString(16).toUpperCase().padStart(size,'0');
+  const lines = [];
+  for (let i=0; i<data.length; i+=MAX.row) {
+    const chunk = data.slice(i,i+MAX.row);
+    const values = chunk.map(n => hex(n,2)).join(' ').padEnd(MAX.row*3);
+    const ascii = chunk.map(n => n>=32 && n<=126 ? String.fromCharCode(n) : '.').join('');
+    lines.push(`${hex(i,8)}  ${values} |${ascii}|`);
+  }
+  const result = node('div',data.length + ' '), count = node('span',tr('bytes'));
+  count.id = 'count';
+  const dump = node('pre',lines.join('\n'));
+  dump.className = 'dump';
+  dump.tabIndex = 0;
+  result.append(count,dump);
+  return result;
+}
+// Project only the source fields. Never render rich notebook output or carry it into exports.
+const kinds = ['markdown','code','raw'];
+function notebook(input) {
+  if (!input.trim()) return [];
+  let doc;
+  try { doc = JSON.parse(input); } catch { throw 'bookError'; }
+  if (doc?.nbformat !== 4 || !Array.isArray(doc.cells) || doc.cells.length > MAX.cells) throw 'bookError';
+  const rows = doc.cells.map(cell => {
+    if (!kinds.includes(cell?.cell_type)) throw 'bookError';
+    let text = cell.source;
+    if (Array.isArray(text) && text.every(part => typeof part === 'string')) text = text.join('');
+    if (!validText(text, MAX.input)) throw 'bookError';
+    return {kind:cell.cell_type,text};
+  });
+  if (bytes(serialize(rows)) > MAX.input) throw 'capacity';
+  return rows;
+}
+function serialize(rows) {
+  return JSON.stringify({nbformat:4,nbformat_minor:4,metadata:{},cells:rows.map(({kind,text}) => ({
+    cell_type:kind,metadata:{},source:text,...(kind === 'code' ? {execution_count:null,outputs:[]} : {})
+  }))});
+}
+function hideExport() {
+  $('exportBox').hidden = true;
+  $('output').value = '';
+}
+function change(next, focus) {
+  if (next.length > MAX.cells || bytes(serialize(next)) > MAX.input) {
+    update('capacity',true);
+    return false;
+  }
+  hideExport();
+  cells = next;
+  update('shown');
+  if (focus !== undefined) {
+    renderCells();
+    ($('cells').querySelectorAll('textarea')[focus] || $('add')).focus();
+  }
+  return true;
+}
+function renderCells() {
+  $('cells').replaceChildren();
+  cells.forEach(({kind,text}, index) => {
+    const row = node('article'), bar = node('div'), field = node('textarea'), select = node('select');
+    row.className = 'cell';
+    bar.className = 'bar';
+    const title = `${tr('cell')} ${index+1}`;
+    field.setAttribute('aria-label',title);
+    field.spellcheck = false;
+    field.rows = 4;
+    field.value = text;
+    select.setAttribute('aria-label',`${title} · ${tr('kind')}`);
+    for (const type of kinds) select.add(new Option(tr(type),type));
+    select.value = kind;
+    bar.append(node('strong',title),select);
+    const edit = patch => {
+      const next = cells.slice();
+      next[index] = {...next[index],...patch};
+      return change(next);
+    };
+    field.oninput = () => {
+      if (!validText(field.value, MAX.input) || !edit({text:field.value})) {
+        field.value = cells[index].text;
+        update('capacity',true);
+      }
+    };
+    select.onchange = () => {
+      if (!kinds.includes(select.value) || !edit({kind:select.value})) select.value = cells[index].kind;
+    };
+    for (const [key,delta] of [['up',-1],['down',1],['remove',0]]) {
+      const button = node('button',tr(key)), target = index+delta;
+      button.dataset.action = key;
+      button.disabled = target < 0 || target >= cells.length;
+      button.onclick = () => {
+        const next = cells.slice();
+        const [moving] = next.splice(index,1);
+        if (delta) next.splice(target,0,moving);
+        change(next,Math.min(target,next.length-1));
+      };
+      bar.append(button);
+    }
+    row.append(bar,field);
+    $('cells').append(row);
+  });
+}
+$('add').onclick = () => change([...cells,{kind:'markdown',text:''}],cells.length);
+for (const id of ['plain','json']) $(id).onclick = () => {
+  $('output').value = id === 'json' ? serialize(cells) : cells.map(cell => cell.text).join('\n\n');
+  $('exportBox').hidden = false;
+  $('output').focus();
+  $('output').select();
+};
+function cancelPending() {
+  clearTimeout(pending?.timer);
+  pending = null;
+}
+function resetPreview() {
+  cancelPending();
+  hideExport();
+  cells = null;
+  $('cells').replaceChildren();
+  $('view').replaceChildren();
+  update(port ? 'ready' : 'manual');
+}
+function clear() {
+  $('source').value = $('name').value = '';
+  $('format').value = 'auto';
+  resetPreview();
+}
+$('clear').onclick = clear;
+$('discard').onclick = resetPreview;
+for (const id of ['source','name','format']) $(id).oninput = resetPreview;
+$('preview').onclick = () => {
+  resetPreview();
+  const input = $('source').value, type = mode();
+  if (!validText(input,MAX.input) || !validText($('name').value,MAX.name)) return update('size',true);
+  if (!input.trim() && type !== 'notebook') return update('empty',true);
+  try {
+    switch (type) {
+      case 'notebook': cells = notebook(input); renderCells(); break;
+      case 'markdown': $('view').append(markdown(input)); break;
+      case 'mermaid': $('view').append(flowchart(input)); break;
+      case 'hex': case 'base64': $('view').append(binary(input,type)); break;
+      default: $('view').append(node('pre',input));
+    }
+    update('shown');
+  } catch (error) {
+    resetPreview();
+    update(typeof error === 'string' && Object.hasOwn(words,error) ? error : 'size',true);
+  }
+};
+// Only one explicit take per mount. No editorReference, replay, path read or write action.
+function selection(value) {
+  const c = value?.context;
+  if (value?.action !== 'selection' || value.slot !== 'editor.selection.actions' ||
+      c?.kind !== 'editorSelection' || !validText(c.path,MAX.input) ||
+      /[\x00-\x1f\x7f:\\]/.test(c.path) || c.path.split('/').some(part => !part || part === '.' || part === '..') ||
+      !validText(c.text,MAX.selection) || !c.text || !Number.isSafeInteger(c.start) || c.start < 0 ||
+      !Number.isSafeInteger(c.end) || c.end-c.start !== bytes(c.text)) return null;
+  const name = c.path.split('/').at(-1);
+  return validText(name,MAX.name) ? {name,text:c.text} : null;
+}
+function receive(data) {
+  if (data?.type === 'theme') {
+    if (['light','dark'].includes(data.mode)) document.documentElement.style.colorScheme = data.mode;
+    if (typeof data.locale === 'string') localize(data.locale.startsWith('zh'));
+    return;
+  }
+  if (data?.type !== 'result' || !pending || pending.id !== data.id) return;
+  const valid = performance.now() < pending.until && !Object.hasOwn(data,'error') && selection(data.value);
+  cancelPending();
+  if (!valid) return update('denied',true);
+  $('name').value = valid.name;
+  $('source').value = valid.text;
+  update('received');
+}
+function connect(event) {
+  if (parent === window || event.source !== parent || event.data?.type !== 'rpi-component-init' ||
+      event.data.protocol !== 1 || event.ports.length !== 1) return;
+  window.removeEventListener('message',connect);
+  const channel = port = event.ports[0];
+  channel.onmessage = ({data}) => { if (port === channel) receive(data); };
+  channel.onmessageerror = leave;
+  channel.addEventListener('close',leave);
+  update(status === 'manual' ? 'ready' : status,failure);
+}
+function leave() {
+  window.removeEventListener('message',connect);
+  port?.close();
+  port = null;
+  clear();
+}
+$('take').onclick = event => {
+  if (!event.isTrusted || $('take').disabled || !port || claimed) return;
+  claimed = true;
+  const id = 'selection';
+  pending = {id, until:performance.now()+MAX.timeout, timer:setTimeout(() => {
+    cancelPending();
+    update('denied',true);
+  },MAX.timeout)};
+  update('waiting');
+  try { port.postMessage({type:'call',id,action:'take',arguments:{}}); }
+  catch { cancelPending(); update('denied',true); }
+};
+localize(zh);
+window.addEventListener('message',connect);
+window.addEventListener('pagehide',leave);
+parent.postMessage({type:'rpi-component-ready',protocol:1},'*');
+})();
+</script>

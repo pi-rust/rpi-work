@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "example.symbol-lab",
+  "version": "1.0.0",
+  "title": "Symbol Lab · 符号关系",
+  "description": "Trace names across selected Python fragments. 分析显式选中的 Python 片段。",
+  "panels": [{"id":"symbols","title":"Symbol Lab · 符号关系","slot":"workspace.bottom.panels","entry":"symbols.html","protocol":1}],
+  "actions": {
+    "take": {"capability":"desktop.takeUiAction","localOnly":true},
+    "workspace": {"capability":"desktop.observeWorkspace","localOnly":true},
+    "offer": {"capability":"desktop.offerEditorServices","localOnly":true}
+  }
+}

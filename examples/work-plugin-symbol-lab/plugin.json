@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 2,
+  "id": "example.symbol-lab",
+  "name": "Symbol Lab · 符号关系",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.94, <0.2.0"},
+  "contributions": [
+    {"type":"ui","slot":"workspace.bottom.panels","scope":"project","id":"symbols","title":"Symbol Lab · 符号关系"},
+    {"type":"ui","slot":"editor.selection.actions","scope":"project","id":"index","title":"Inspect Python selection · 查看 Python 选区","action":{"type":"runAction","target":"symbols"}}
+  ]
+}
