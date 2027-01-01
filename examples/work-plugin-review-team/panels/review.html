@@ -1,0 +1,266 @@
+<style>
+:root {font:14px/1.5 system-ui,sans-serif;color-scheme:light dark;--accent:light-dark(#144a78,#9fcfff);--line:light-dark(#c5d4df,#465765);--wash:light-dark(#eef5fa,#1b2d3d)}
+body {margin:14px;overflow-wrap:anywhere;color:CanvasText;background:Canvas}
+header,.bar {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header {justify-content:space-between}
+h1,h2 {margin:0;color:var(--accent);font-size:19px}
+h2 {font-size:16px}
+p,pre {margin:9px 0}
+select,textarea,button {font:inherit;color:inherit;background:Canvas;border:1px solid var(--line);border-radius:7px;padding:7px;box-sizing:border-box}
+select,textarea {width:100%;margin:5px 0;resize:vertical}
+textarea,pre {font:13px/1.55 ui-monospace,monospace}
+textarea {min-height:6em}
+pre {background:var(--wash);padding:10px;white-space:pre-wrap;border-radius:7px}
+button {cursor:pointer;padding-inline:10px}
+button:hover {border-color:var(--accent)}
+button:disabled {opacity:.65;cursor:default}
+.primary {background:var(--accent);color:Canvas;font-weight:600}
+.bar {margin:10px 0}
+#hint,#trace,#limits {font-size:13px}
+#notice {color:light-dark(#9a2b18,#ffa891)}
+#notice:empty {margin:0}
+section {border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+[hidden] {display:none!important}
+</style>
+<header><h1 id="title"></h1><button id="language"></button></header>
+<p id="intro"></p>
+<section id="editor">
+  <label><strong id="roleLabel"></strong><select id="role"></select></label>
+  <p id="hint"></p>
+  <label><strong id="sourceLabel"></strong><textarea id="source" rows="5" autocomplete="off" spellcheck="false" aria-describedby="hint limits"></textarea></label>
+  <label><input type="checkbox" id="confirmed"><span id="confirmLabel"></span></label>
+  <div class="bar"><button class="primary" id="enqueue"></button><button id="example"></button></div>
+</section>
+<section id="job" hidden>
+  <h2 id="status" tabindex="-1" role="status"></h2>
+  <pre id="report" hidden></pre>
+  <div id="preview"><strong id="inputLabel"></strong><pre id="input"></pre></div>
+  <div id="manual" hidden>
+    <label><strong id="manualLabel"></strong><textarea id="replacement" rows="4" autocomplete="off" spellcheck="false" aria-describedby="limits"></textarea></label>
+    <label><input type="checkbox" id="manualCheck"><span id="manualConfirm"></span></label>
+  </div>
+  <div class="bar"><button class="primary" id="approve"></button><button id="takeOver"></button><button class="primary" id="supply"></button><button id="cancel"></button><button id="release"></button></div>
+  <details><summary id="history"></summary><p id="trace"></p></details>
+</section>
+<p id="notice" role="alert"></p>
+<p id="limits"></p>
+<script type="module">
+// @include agents.mjs
+// @include rules.mjs
+
+const $ = id => document.getElementById(id);
+const labels = {
+  title:['Review Team','离线评审组'],language:['中文','English'],
+  intro:['Local rules only. Use synthetic, redacted text. No model, network or project access. Closing clears the panel.',
+    '仅用本地规则。只填脱敏的模拟文本。不使用模型、网络或项目数据。关闭即清空。'],
+  roleLabel:['Reviewer','分工'],sourceLabel:['Sample','样本'],
+  confirmLabel:['I checked this sample contains no private data.','我已确认样本不含私有数据。'],
+  enqueue:['Queue for approval','提交待审批'],example:['Use example','填入示例'],
+  inputLabel:['Check the step input','核对本步输入'],times:['Y08 input · durations in ms','Y08 输入 · 耗时（毫秒）'],
+  approve:['Approve and run','批准并计算'],takeOver:['Approve and take over','批准并人工接管'],
+  manualLabel:['Your replacement result','人工替代结果'],manualConfirm:['I checked this result contains no private data.','我已确认结果不含私有数据。'],
+  supply:['Submit result','提交结果'],cancel:['Cancel','取消'],release:['Clear and start again','清空并重新开始'],
+  history:['Step history','步骤记录'],approval:['Awaiting approval','待审批'],queued:['Queued','已入队'],running:['Running','计算中'],
+  passed:['Handed off','已交接'],completed:['Completed','已完成'],manualState:['Manual review','人工评审'],
+  manualResult:['Manual result','人工结果'],cancelled:['Cancelled','已取消'],failed:['Failed','失败'],revoked:['Expired','已失效'],
+  limits:[`Up to ${bounds.size} characters, ${bounds.rows} lines and ${bounds.width} characters per line. Common sensitive patterns are blocked. Check redaction yourself.`,
+    `最多 ${bounds.size} 字符、${bounds.rows} 行，每行 ${bounds.width} 字符。拦截部分常见敏感格式，请自行核对脱敏。`],
+  consent:['Check the redaction box after your last edit.','请在最后一次编辑后勾选脱敏确认。'],
+  sensitive:['Remove links, identifiers, credential markers and hidden characters.','请移除链接、身份标识、凭据标记及隐藏字符。'],
+  size:['Enter non-empty text within the limits below.','请填写非空文本并遵守下方长度限制。'],
+  format:['Check the format above and compare with the example.','请核对上方格式和示例。'],
+  line:['Check each row, including blank lines. Use short aliases starting with an ASCII letter.','请逐行检查，包括空行。使用英文字母开头的简短别名。'],
+  duplicate:['Use a unique name on each line.','每行须使用不同名称。'],
+  dependency:[`Use 1–${bounds.days} days and an earlier task or -.`,`天数为 1–${bounds.days}，依赖请填前序任务名或 -。`],
+  skipped:['Include a PASS or FAIL and use zero time for SKIP.','请包含 PASS 或 FAIL，SKIP 耗时须为零。'],
+  unavailable:['Step unavailable. Check the panel and input.','步骤不可用，请核对面板状态与输入。']
+};
+let zh = navigator.language.startsWith('zh'), active = true, port, job, message;
+const tr = pair => pair[zh ? 1 : 0];
+const label = key => tr(labels[key]);
+const roleName = id => {
+  const index = reviewers.findIndex(r => r.id === id);
+  return `Y${String(index+1).padStart(2,'0')} · ${tr(reviewers[index].title)}`;
+};
+const selected = () => reviewers.find(r => r.id === $('role').value);
+const version = '1.0.0';
+const plain = {text:'string'}, summary = {en:'string',cn:'string'}, timings = {...plain,...summary};
+const registrations = new Map();
+// Synthetic binding for this sandbox only. No node, project or session handle is acquired.
+const instance = crypto.getRandomValues(new Uint32Array(4)).join('-');
+const owner = Object.freeze({node:'offline',project:'panel',session:'scratch',plugin:'example.review-team',
+  instance,connection:instance,grant:instance});
+const isCurrent = b => active && Object.keys(owner).every(k => owner[k] === b[k]);
+const queue = createAgentQueue({binding:owner,isCurrent,parallel:1,budget:agentLimits.units,
+  roles:Object.fromEntries(reviewers.map(r => [r.id,1])),changed:render,
+  allow:(b,d,action) => isCurrent(b) && registrations.get(d.id) === d &&
+    (['discover','execute','approve'].includes(action) || (action === 'takeOver' && d.id !== 'tests'))
+});
+function parseSample(reviewer,raw) {
+  return reviewer.parse(sampleLines(raw));
+}
+function appendStats(input, result) {
+  if (!input.en) return result;
+  return {en:`${input.en}\n\nY08 · ms\n${result.en}`,cn:`${input.cn}\n\nY08 · 毫秒\n${result.cn}`};
+}
+for (const reviewer of reviewers) {
+  const {id,title} = reviewer;
+  const descriptor = queue.register({protocol:1,id,role:id,version,description:title.join(' · '),
+    units:1,approval:true,input:id === 'stats' ? timings : plain,output:id === 'tests' ? timings : summary}, input => {
+      const result = reviewer.analyze(parseSample(reviewer,input.text));
+      return id === 'stats' ? appendStats(input,result) : result;
+    });
+  registrations.set(id,descriptor);
+}
+function resolve(id) {
+  const descriptor = registrations.get(id);
+  return queue.lookup(id,version,descriptor.input,descriptor.output);
+}
+function notify(key) {
+  message = key;
+  $('notice').textContent = key ? label(key) : '';
+}
+function perform(action) {
+  if (!active) return;
+  notify();
+  try { action(); }
+  catch (e) { notify(Object.hasOwn(labels,e.message) ? e.message : 'unavailable'); }
+}
+function refreshEditor() {
+  const reviewer = selected();
+  $('hint').textContent = tr(reviewer.hint);
+  $('source').placeholder = reviewer.example;
+  $('example').disabled = !!$('source').value;
+}
+function clearManual() {
+  $('replacement').value = '';
+  $('manualCheck').checked = false;
+}
+function render() {
+  if (!active) return;
+  $('editor').hidden = !!job;
+  $('job').hidden = !job;
+  if (!job) return;
+  const {state,agent,step,input,result,events} = job.read();
+  const changed = $('job').dataset.state !== state || $('job').dataset.role !== agent.id;
+  $('job').dataset.state = state;
+  $('job').dataset.role = agent.id;
+  const terminal = ['completed','failed','cancelled','revoked'].includes(state);
+  const stateLabel = s => label(s === 'manual' ? 'manualState' : s);
+  $('status').textContent = `${roleName(agent.id)} · ${stateLabel(state)}`;
+  $('trace').textContent = events.map(e => `${roleName(e.agentId)} v${e.version} · ${stateLabel(e.state)}`).join(' → ');
+  $('inputLabel').textContent = label(step ? 'times' : 'inputLabel');
+  $('preview').hidden = !input;
+  $('input').textContent = input?.text ?? '';
+  $('report').textContent = (result ?? input)?.[zh?'cn':'en'] ?? '';
+  $('report').hidden = !$('report').textContent;
+  $('approve').hidden = state !== 'approval';
+  $('takeOver').hidden = state !== 'approval' || agent.id === 'tests';
+  $('manual').hidden = $('supply').hidden = state !== 'manual';
+  $('cancel').hidden = terminal;
+  $('release').hidden = !terminal;
+  if (state !== 'manual') clearManual();
+  const handle = job;
+  $('approve').onclick = () => perform(() => handle.approve(step));
+  $('takeOver').onclick = () => perform(() => {
+    if (agent.id === 'tests') throw Error('unavailable');
+    handle.approve(step);
+    handle.takeOver(step);
+  });
+  $('supply').onclick = () => perform(() => {
+    requireSample($('manualCheck').checked,'consent');
+    const raw = $('replacement').value;
+    sampleLines(raw);
+    const replacement = {en:`${labels.manualResult[0]}\n${raw}`,cn:`${labels.manualResult[1]}\n${raw}`};
+    handle.supply(step,step ? appendStats(input,replacement) : replacement);
+  });
+  if (changed) (state === 'manual' ? $('replacement') : $('status')).focus();
+}
+function resetView() {
+  job = undefined;
+  clearManual();
+  for (const id of ['input','report','trace','status']) $(id).textContent = '';
+  for (const id of ['approve','takeOver','supply']) $(id).onclick = null;
+  $('job').dataset.state = '';
+  $('job').dataset.role = '';
+  $('job').hidden = true;
+}
+function language(chinese) {
+  zh = chinese;
+  document.documentElement.lang = zh ? 'zh-CN' : 'en';
+  for (const id of Object.keys(labels)) if ($(id)) $(id).textContent = label(id);
+  const previous = $('role').value;
+  $('role').replaceChildren(...queue.discover().map(d => new Option(roleName(d.id),d.id)));
+  if (previous) $('role').value = previous;
+  refreshEditor();
+  notify(message);
+  render();
+}
+$('enqueue').onclick = () => perform(() => {
+  requireSample(!job && $('confirmed').checked,'consent');
+  const reviewer = selected();
+  const raw = $('source').value;
+  parseSample(reviewer,raw);
+  const first = resolve(reviewer.id);
+  let plan = queue.plan(first);
+  let budget = first.units;
+  if (reviewer.id === 'tests') {
+    const next = resolve('stats');
+    plan = plan.pipe(next);
+    budget += next.units;
+  }
+  job = plan.enqueue(reviewer.id === 'stats' ? {text:raw,en:'',cn:''} : {text:raw},{priority:0,budget});
+  $('source').value = '';
+  $('confirmed').checked = false;
+  refreshEditor();
+});
+$('cancel').onclick = () => perform(() => job.cancel());
+$('release').onclick = () => perform(() => {
+  job.release();
+  resetView();
+  render();
+  $('role').focus();
+});
+$('role').onchange = $('source').oninput = () => {
+  $('confirmed').checked = false;
+  notify();
+  refreshEditor();
+};
+$('example').onclick = () => {
+  if (!active || $('source').value) return;
+  $('source').value = selected().example;
+  $('source').oninput();
+};
+$('replacement').oninput = () => { $('manualCheck').checked = false; notify(); };
+$('language').onclick = () => { if (active) language(!zh); };
+language(zh);
+function leave() {
+  if (!active) return;
+  active = false;
+  window.removeEventListener('message',connect);
+  port?.close();
+  queue.close();
+  registrations.clear();
+  resetView();
+  $('source').value = '';
+  $('confirmed').checked = false;
+  notify('revoked');
+  for (const node of document.querySelectorAll('button,input,select,textarea')) node.disabled = true;
+}
+function connect(event) {
+  if (parent === window || event.source !== parent || event.data?.type !== 'rpi-component-init' ||
+      event.data.protocol !== 1 || event.ports.length !== 1) return;
+  window.removeEventListener('message',connect);
+  port = event.ports[0];
+  port.onmessage = ({data}) => {
+    if (!active || data?.type !== 'theme') return;
+    if (['light','dark'].includes(data.mode)) document.documentElement.style.colorScheme = data.mode;
+    if (['en','zh-CN'].includes(data.locale)) language(data.locale === 'zh-CN');
+  };
+  port.onmessageerror = leave;
+  port.addEventListener('close',leave);
+}
+window.addEventListener('pagehide',leave);
+window.addEventListener('message',connect);
+parent.postMessage({type:'rpi-component-ready',protocol:1},'*');
+</script>

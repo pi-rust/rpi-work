@@ -1,0 +1,43 @@
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light dark;font:14px/1.5 system-ui,sans-serif;--accent:light-dark(#006954,#77e5c2);--wash:color-mix(in srgb,var(--accent) 10%,Canvas);--line:color-mix(in srgb,CanvasText 19%,Canvas);--muted:color-mix(in srgb,CanvasText 72%,Canvas)}
+*{box-sizing:border-box;min-width:0}body{max-width:1100px;margin:auto;padding:16px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}h1,h2,h3,p{margin:0}h1{font-size:21px;letter-spacing:-.02em}h2{font-size:16px}h3{font-size:14px}small,summary,p{color:var(--muted)}small{font-size:12px}
+header,.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header,.between{justify-content:space-between}.stack{display:grid;gap:12px;align-content:start}.card{border:1px solid var(--line);border-radius:12px;padding:14px}
+fieldset{border:0;margin:0;padding:0}button,input,select,textarea{max-width:100%;font:inherit;color:inherit;border:1px solid var(--line);background:Canvas;border-radius:7px;padding:6px 10px;accent-color:var(--accent)}button{cursor:pointer;overflow-wrap:anywhere}button:disabled{opacity:.5;cursor:default}button:enabled:hover,button[aria-pressed=true]{color:var(--accent);background:var(--wash);border-color:var(--accent)}button.primary{background:var(--accent);color:Canvas;border-color:var(--accent);font-weight:600}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#status{color:var(--accent);font-size:13px}#status[role=alert]{color:light-dark(#9d2626,#ffabab);font-weight:600}#board{display:grid;grid-template-columns:2fr 1fr;gap:12px;align-items:start}
+#week{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}#week button{display:grid;justify-items:center;padding:5px 0;font-size:15px;font-weight:600}#week span{font-size:11px;font-weight:400;color:var(--muted)}#week b{font-size:11px;border-radius:10px;min-width:1.6em;color:var(--accent);background:var(--wash)}#week b:empty{height:1.5em;background:none}
+#days{flex:1 1 12em}.axis{display:flex;justify-content:space-between;margin:0 10px}#gantt{display:grid;gap:6px}#gantt button,.link{display:grid;gap:6px;width:100%;text-align:start}.track{height:10px;border-radius:4px;background:var(--line);overflow:hidden}.bar{display:block;height:100%;border-radius:4px;background:var(--accent);min-width:2px}#gantt button[aria-pressed=true] .bar{background:light-dark(#a75808,#ffcb82)}
+#fields{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}label{display:grid;gap:4px}label input{width:100%}label input[type=checkbox]{width:auto;flex:none}.full{grid-column:1/-1}.choices{max-height:14em;overflow:auto}.choices label{padding:4px}.choices label:has(:checked){background:var(--wash)}
+textarea{display:block;width:100%;resize:vertical;font:13px/1.5 ui-monospace,monospace}#preview article{border-top:1px solid var(--line);padding:8px 0}#preview{max-height:50vh;overflow:auto}[hidden]{display:none!important}
+@media(max-width:720px){#board{grid-template-columns:1fr}body{padding:10px}.card{padding:10px}}
+@media(max-width:380px){#fields{grid-template-columns:1fr}#week{gap:2px}button,input,select{padding:6px}}
+</style>
+<fieldset id="controls" disabled class="stack">
+ <header><h1 data-t="schedule"></h1><button id="lang" data-t="lang"></button></header>
+ <p data-t="notice"></p>
+ <div id="status" role="status" tabindex="-1"></div>
+ <main id="home" class="stack">
+  <nav class="row"><button class="primary" id="add" data-t="add"></button><button id="import" data-t="import"></button><button id="clear" data-t="clear"></button><small id="count"></small></nav>
+  <div id="board">
+   <section class="card stack">
+    <div class="row between"><h2 data-t="calendar"></h2><input id="day" type="date" autocomplete="off"></div>
+    <div class="row"><button id="prev">‹</button><select id="days"></select><button id="next">›</button></div>
+    <div id="week"></div>
+    <div class="row between"><h2 data-t="gantt"></h2><small id="duration"></small></div>
+    <div class="axis" id="axis"></div><div id="gantt"></div>
+   </section>
+   <aside class="card stack" id="details"></aside>
+  </div>
+ </main>
+ <section id="wizard" hidden class="card stack">
+  <h2 id="step" tabindex="-1"></h2>
+  <div id="source" hidden class="stack">
+   <label><span data-t="json"></span><textarea id="input" rows="9" autocomplete="off" spellcheck="false"></textarea></label>
+   <button id="sample" data-t="sample"></button>
+  </div>
+  <div id="fields"></div>
+  <p id="hint"></p>
+  <div id="preview" hidden></div>
+  <div class="row"><button id="cancel" data-t="cancel"></button><button id="back" data-t="back"></button><button id="review" class="primary" data-t="review"></button><button id="confirm" class="primary" data-t="confirm"></button></div>
+ </section>
+</fieldset>

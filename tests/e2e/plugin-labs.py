@@ -3,7 +3,7 @@
 Pass a CLI built for the target desktop version and a folder containing the five
 SDK archives named after their example directories without the work-plugin- prefix.
 Add --round8 to include vault-notes, agent-graph, agent-team, debug-lab, document-lab, symbol-lab and local-index from the same folder.
-Add --round9 for the board, message-cards, automation and agent-queue archives.
+Add --round9 for board, message-cards, automation, agent-queue, schedule and review-team.
 No panels, agents, native resources or background workers are started.
 """
 import argparse
@@ -44,6 +44,8 @@ ROUND9 = {
     'message-cards': [],
     'automation': ['desktop.events.files', 'desktop.events.unsubscribe', 'desktop.notify'],
     'agent-queue': [],
+    'schedule': [],
+    'review-team': [],
 }
 
 

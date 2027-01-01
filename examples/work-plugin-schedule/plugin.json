@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 2,
+  "id": "example.schedule",
+  "name": "Schedule · 任务日程",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.94, <0.2.0"},
+  "contributions": [
+    {"type":"ui","slot":"workspace.editor.tabs","scope":"project","id":"schedule","title":"Schedule · 任务日程","text":"Panel protocol 1 required · 需要面板协议 1"}
+  ]
+}

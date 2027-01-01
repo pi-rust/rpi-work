@@ -1,0 +1,6 @@
+[
+  {"id":"A","title":"Scope · 范围","date":"2026-06-15","start":"09:00","end":"10:00","dependsOn":[]},
+  {"id":"B","title":"Prototype · 原型","date":"2026-06-15","start":"10:00","end":"12:00","dependsOn":["A"]},
+  {"id":"C","title":"Review · 评审","date":"2026-06-15","start":"14:00","end":"15:00","dependsOn":["A","B"]},
+  {"id":"D","title":"Handoff · 交接","date":"2026-06-16","start":"09:00","end":"09:30","dependsOn":["C"]}
+]

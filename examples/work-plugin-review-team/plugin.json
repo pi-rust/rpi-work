@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 2,
+  "id": "example.review-team",
+  "name": "Review Team · 离线评审组",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.94, <0.2.0"},
+  "contributions": [
+    {"type":"ui","slot":"inspector.tabs","scope":"project","id":"review","title":"Review Team · 离线评审组","text":"Open a local project for offline review. / 请打开本机项目使用离线评审。"},
+    {"type":"ui","slot":"project.row.menu","scope":"project","id":"open-review","title":"Review Team · 离线评审组","action":{"type":"openPanel","target":"review"}}
+  ]
+}

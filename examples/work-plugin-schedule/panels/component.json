@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "example.schedule",
+  "version": "1.0.0",
+  "title": "Schedule · 任务日程",
+  "description": "Plan a project in memory · 在内存中预览项目计划",
+  "panels": [
+    {"id":"schedule","title":"Schedule · 任务日程","slot":"workspace.editor.tabs","entry":"schedule.html","protocol":1}
+  ],
+  "actions": {}
+}

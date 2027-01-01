@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "example.review-team",
+  "version": "1.0.0",
+  "title": "Review Team · 离线评审组",
+  "description": "Local rules for synthetic samples · 用本地规则评审模拟样本",
+  "panels": [{"id":"review","slot":"inspector.tabs","entry":"review.html","title":"Review Team · 离线评审组","protocol":1}],
+  "actions": {}
+}
