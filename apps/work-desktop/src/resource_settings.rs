@@ -563,7 +563,7 @@ impl Shell {
         let content = self.plugin_outlet(slot, key, cx)?;
         Some(
             div()
-                .debug_selector(move || slot.wire_name().to_owned())
+                .debug_selector(move || crate::frame_probe::selector(slot.wire_name().to_owned()))
                 .min_w_0()
                 .max_w_full()
                 .child(content),

@@ -1,0 +1,106 @@
+<header><h1 id="title"></h1><button id="language"></button></header>
+<p id="intro"></p>
+<style>
+#diff { white-space:pre-wrap; font:13px/1.55 ui-monospace,monospace }
+#diff div { display:grid; grid-template-columns:7ch minmax(0,1fr); padding:4px; border-top:1px solid var(--line) }
+#diff .added { color:var(--ink) }
+#diff .removed { color:var(--warn) }
+</style>
+<label for="a" id="left"></label><textarea id="a" rows="5" spellcheck="false" autocomplete="off"></textarea>
+<label for="b" id="right"></label><textarea id="b" rows="5" spellcheck="false" autocomplete="off"></textarea>
+<div class="row"><button class="primary" id="compare"></button><button id="swap"></button><button id="clear"></button></div>
+<p role="status" id="status"></p>
+<button hidden id="filter"></button>
+<div id="diff"></div>
+<script>
+'use strict';
+function workflow($, tr) {
+  const MAX_LINES = 300, MAX_CHARS = 16000;
+  let rows = null, changesOnly = false, invalid = false;
+  function render() {
+    $('title').textContent = tr('Compare summaries','会话摘要比较');
+    $('intro').textContent = tr(`Paste two redacted summaries. Exact line comparison, up to ${MAX_LINES} lines and ${MAX_CHARS} characters each. No session access.`,
+      `请分别粘贴两份脱敏摘要，逐行精确比较。每份最多 ${MAX_LINES} 行、${MAX_CHARS} 字符。面板不读取会话。`);
+    $('left').textContent = tr('A · Baseline','A · 基准摘要');
+    $('right').textContent = tr('B · Revision','B · 对照摘要');
+    $('compare').textContent = tr('Compare','比较');
+    $('swap').textContent = tr('Swap A / B','交换 A / B');
+    $('filter').textContent = changesOnly ? tr('Show all lines','显示全部行') : tr('Changes only','仅看变化');
+    $('filter').hidden = !rows;
+    $('diff').replaceChildren();
+    $('status').classList.toggle('error',invalid);
+    $('status').textContent = invalid ? tr('Enter both summaries within the limits. Remove control and bidi formatting characters.', '请填写两份符合限制的摘要，移除控制字符和双向格式字符。') : '';
+    if (!rows) return;
+    const counts = {same:0,removed:0,added:0};
+    for (const {kind, a, b, text} of rows) {
+      counts[kind]++;
+      if (kind === 'same' && changesOnly) continue;
+      const line = document.createElement('div');
+      line.className = kind;
+      const marker = document.createElement('span');
+      marker.textContent = kind === 'same' ? `${a}/${b}` : a ? `− A${a}` : `+ B${b}`;
+      const content = document.createElement('span');
+      content.textContent = text;
+      line.append(marker, content);
+      $('diff').append(line);
+    }
+    $('status').textContent = tr(`${counts.same} unchanged · ${counts.removed} removed · ${counts.added} added`,
+      `相同 ${counts.same} 行 · 删除 ${counts.removed} 行 · 新增 ${counts.added} 行`);
+  }
+  function lines(text) {
+    if (text.length > MAX_CHARS || !text.trim() || /[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(text)) return null;
+    const list = text.split('\n');
+    return list.length <= MAX_LINES ? list : null;
+  }
+  // A bounded longest common subsequence preserves repeated lines and their positions.
+  function diff(a,b) {
+    const lengths = Array.from({length:a.length+1}, () => new Uint16Array(b.length+1));
+    for (let i=a.length-1; i>=0; i--) {
+      for (let j=b.length-1; j>=0; j--) {
+        lengths[i][j] = a[i] === b[j] ? 1 + lengths[i+1][j+1] : Math.max(lengths[i+1][j],lengths[i][j+1]);
+      }
+    }
+    const result = [];
+    let i=0, j=0;
+    while (i<a.length || j<b.length) {
+      if (a[i] === b[j]) {
+        result.push({kind:'same',a:i+1,b:j+1,text:a[i]});
+        i++;
+        j++;
+      } else if (j === b.length || (i<a.length && lengths[i+1][j] >= lengths[i][j+1])) {
+        result.push({kind:'removed',a:i+1,text:a[i]});
+        i++;
+      } else {
+        result.push({kind:'added',b:j+1,text:b[j]});
+        j++;
+      }
+    }
+    return result;
+  }
+  function invalidate() {
+    rows = null;
+    changesOnly = invalid = false;
+    render();
+  }
+  function reset() {
+    $('a').value = $('b').value = '';
+    invalidate();
+  }
+  function setup() {
+    $('a').oninput = $('b').oninput = invalidate;
+    $('swap').onclick = () => {
+      [$('a').value,$('b').value] = [$('b').value,$('a').value];
+      invalidate();
+    };
+    $('filter').onclick = () => { changesOnly = !changesOnly; render(); };
+    $('compare').onclick = () => {
+      const a = lines($('a').value), b = lines($('b').value);
+      invalid = !(a && b);
+      rows = invalid ? null : diff(a,b);
+      changesOnly = false;
+      render();
+    };
+  }
+  return {setup,reset,render};
+}
+</script>

@@ -1,4 +1,7 @@
 //! Local rpi MCP configuration shared by settings and desktop tools.
+#[path = "mcp_config/review.rs"]
+pub(super) mod review;
+
 use super::session_storage;
 use rpi_extcore::external_tools::{HttpToolServer, ToolServer};
 use serde_json::{Map, Value, json};

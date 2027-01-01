@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 2,
+  "id": "example.review-lab",
+  "name": "Review Lab · 离线评审",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.93, <0.2.0"},
+  "contributions": [
+    {"type":"ui","slot":"workspace.editor.tabs","scope":"project","id":"lab","title":"Review Lab · 离线评审","text":"Interactive panel unavailable · 交互面板不可用"},
+    {"type":"ui","slot":"file.preview.actions","scope":"project","id":"files","title":"File samples · 文件样本","action":{"type":"openPanel","target":"lab"}},
+    {"type":"ui","slot":"git.branch.actions","scope":"project","id":"graph","title":"Graph sample · 分支图样本","action":{"type":"openPanel","target":"lab"}},
+    {"type":"ui","slot":"review.summary.sections","scope":"project","id":"review","title":"Offline PR · 离线 PR","action":{"type":"openPanel","target":"lab"}}
+  ]
+}

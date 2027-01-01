@@ -808,4 +808,185 @@ pub(super) mod tests {
             })
         });
     }
+
+    #[gpui::test]
+    fn native_file_tabs_switch_and_close_without_plugins(cx: &mut gpui::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let (view, cx) = fixture(cx, root.path());
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell.desktop_plugins.set_archives(Store::default());
+                shell.files.tab = Tab::Files;
+                shell.layout.inspector_width = Some(850.);
+                shell.preferences.follow_source_in_tree = false;
+                let project = shell.snapshot.projects[0].id.clone();
+                let tabs = shell.files.source_tabs.entry(project).or_default();
+                tabs.paths = vec!["one.rs".into(), "two.rs".into()];
+                tabs.active = Some("two.rs".into());
+                shell.files.route = Some(Route::Source("two.rs".into()));
+                shell.files.result = Some(Ok(Contents::Source(FileContent {
+                    path: "two.rs".into(),
+                    content: "// two".into(),
+                })));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("workspace-editor-tabs").is_none());
+        for (button, expected) in [("source-tab-0", "one.rs"), ("source-tab-close-0", "two.rs")] {
+            let point = cx.debug_bounds(button).unwrap().center();
+            cx.simulate_click(point, Default::default());
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let shell = view.read(cx);
+                let tabs = &shell.files.source_tabs[&shell.snapshot.projects[0].id];
+                assert_eq!(tabs.active.as_deref(), Some(expected));
+                assert!(
+                    matches!(&shell.files.route, Some(Route::Source(path)) if path == expected)
+                );
+                if expected == "two.rs" {
+                    assert_eq!(tabs.paths, ["two.rs"]);
+                    assert_eq!(tabs.closed.last().unwrap().0, "one.rs");
+                }
+            });
+        }
+    }
+
+    fn review_lab_store(revision: u64) -> Store {
+        use crate::shell::desktop_plugins::HOST_VERSION;
+        // Exercise the real installer parser, including the permission-free client module.
+        let mut tar = Vec::new();
+        for path in [
+            "plugin.json",
+            "panels/component.json",
+            "panels/client.json",
+            "panels/review.html",
+            "panels/client/review.mjs",
+            "panels/client/sample.json",
+        ] {
+            let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/work-plugin-review-lab")
+                .join(path);
+            let contents = std::fs::read(file).unwrap();
+            let mut header = [0u8; 512];
+            header[..path.len()].copy_from_slice(path.as_bytes());
+            header[124..136].copy_from_slice(format!("{:011o}\0", contents.len()).as_bytes());
+            header[148..156].fill(b' ');
+            header[156] = b'0';
+            header[257..265].copy_from_slice(b"ustar\x0000");
+            let sum: u32 = header.iter().map(|n| u32::from(*n)).sum();
+            header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+            tar.extend(header);
+            tar.extend(contents);
+            tar.resize(tar.len().next_multiple_of(512), 0);
+        }
+        tar.resize(tar.len() + 1024, 0);
+        let archive = work_plugin_api::Archive::parse(&tar, HOST_VERSION).unwrap();
+        let bundle = archive.inspector_bundle().unwrap();
+        assert!(bundle.is_interactive("lab"));
+        assert!(bundle.actions().is_empty());
+        Store(
+            serde_json::from_value(json!({"revision":revision,"records":[{
+                "manifest":archive.manifest(),"enabled":true,"sha256":archive.sha256()
+            }]}))
+            .unwrap(),
+        )
+    }
+
+    #[gpui::test]
+    fn review_lab_file_and_git_clicks_open_only_the_project_editor(cx: &mut gpui::TestAppContext) {
+        use work_core::api::ProjectGit;
+        let root = tempfile::tempdir().unwrap();
+        let (view, cx) = fixture(cx, root.path());
+        let entries = [
+            (Tab::Files, "plugin/example.review-lab/lab/"),
+            (
+                Tab::Files,
+                "plugin-action/file.preview.actions/example.review-lab/files",
+            ),
+            (
+                Tab::Git,
+                "plugin-action/git.branch.actions/example.review-lab/graph",
+            ),
+            (
+                Tab::Changes,
+                "plugin-action/review.summary.sections/example.review-lab/review",
+            ),
+        ];
+        for (revision, (tab, button)) in (2..).zip(entries) {
+            cx.update(|_, cx| {
+                view.update(cx, |shell, cx| {
+                    shell
+                        .desktop_plugins
+                        .set_archives(review_lab_store(revision));
+                    shell.layout.inspector_width = Some(850.);
+                    shell.files.pending = None;
+                    shell.files.sequence += 1;
+                    shell.files.plugin_scope = shell.project_lookup_scope();
+                    shell.files.tab = Tab::Files;
+                    shell.update_git_plugin(cx);
+                    shell.files.tab = tab;
+                    match tab {
+                        Tab::Files => {
+                            shell.files.route = Some(Route::Source("src/main.rs".into()));
+                            shell.files.result = Some(Ok(Contents::Source(FileContent {
+                                path: "src/main.rs".into(),
+                                content: "// local only".into(),
+                            })));
+                        }
+                        Tab::Git => shell.observe_git_state(
+                            ProjectGit {
+                                branch: Some("topic/limit".into()),
+                                ..Default::default()
+                            },
+                            cx,
+                        ),
+                        Tab::Changes => {
+                            shell.files.route = Some(Route::Changes);
+                            shell.files.changes = Some(GitStatus {
+                                is_repository: true,
+                                branch: Some("main".into()),
+                                repository_root: None,
+                                worktree_path: None,
+                                files: vec![],
+                            });
+                        }
+                        _ => unreachable!(),
+                    }
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+            let point = cx
+                .debug_bounds(button)
+                .unwrap_or_else(|| panic!("missing {button}"))
+                .center();
+            cx.simulate_click(point, Default::default());
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                view.update(cx, |shell, cx| {
+                    assert_eq!(shell.files.tab, Tab::Files);
+                    assert!(shell.plugin_ui.dock_open(UiSlot::EditorTabs), "{button}");
+                    assert!(!shell.plugin_ui.dock_open(UiSlot::BottomPanels));
+                    let panels = shell.desktop_plugin_panels();
+                    assert!(panels["panels"].as_array().unwrap().iter().any(|item| {
+                        item["plugin"] == "example.review-lab"
+                            && item["panel"] == "lab"
+                            && item["selected"] == true
+                    }));
+                    shell.desktop_plugins.set_archives(Store::default());
+                    shell.reconcile_plugin_surfaces();
+                    assert!(!shell.plugin_ui.dock_open(UiSlot::EditorTabs));
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+            if button.starts_with("plugin-action/file.preview.") {
+                // Replay the removed button only within the same file view.
+                cx.simulate_click(point, Default::default());
+                cx.run_until_parked();
+                cx.update(|_, cx| assert!(!view.read(cx).plugin_ui.dock_open(UiSlot::EditorTabs)));
+            }
+        }
+    }
 }

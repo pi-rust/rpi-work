@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "example.review-lab",
+  "version": "1.0.0",
+  "title": "Review Lab · 离线评审",
+  "description": "Review sanitized samples in memory · 在内存中评审脱敏样本",
+  "panels": [
+    {"id":"lab","title":"Review Lab · 离线评审","slot":"workspace.editor.tabs","entry":"review.html","protocol":1}
+  ],
+  "actions": {}
+}

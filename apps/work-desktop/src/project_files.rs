@@ -1194,6 +1194,7 @@ impl Shell {
                                     SharedString::from(format!("open-source:{path}")),
                                     selected,
                                 )
+                                .debug_selector(move || format!("source-tab-{index}"))
                                 .h(px(28.0))
                                 .px_2()
                                 .gap(px(5.0))
@@ -1234,6 +1235,7 @@ impl Shell {
                             )
                             .child(
                                 self.button(SharedString::from(format!("close-source:{path}")), "")
+                                    .debug_selector(move || format!("source-tab-close-{index}"))
                                     .w(px(24.0))
                                     .h(px(24.0))
                                     .px_0()

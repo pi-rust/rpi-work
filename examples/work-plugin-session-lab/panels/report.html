@@ -1,0 +1,166 @@
+<header><h1 id="title"></h1><button id="language"></button></header>
+<p id="intro"></p>
+<style>
+article { padding:9px 0; border-top:1px solid var(--line) }
+article strong { display:block; color:var(--warn) }
+pre { margin:5px 0; max-height:14em; overflow:auto }
+</style>
+<label id="sourceLabel" for="source"></label>
+<textarea id="source" spellcheck="false" autocomplete="off" rows="7"></textarea>
+<div class="row"><button class="primary" id="parse"></button><button id="clear"></button></div>
+<p role="status" id="status"></p>
+<section id="results" hidden>
+<label id="searchLabel" for="search"></label><input id="search" type="search" autocomplete="off" spellcheck="false">
+<p id="matches" aria-live="polite"></p>
+<div id="failures"></div>
+</section>
+<script>
+'use strict';
+function workflow($, tr) {
+  const MAX_CHARS = 256 * 1024, MAX_CASES = 1000, MAX_DEPTH = 12, MAX_DETAIL = 4000;
+  // Suite paths are repeated once for each failed case.
+  const MAX_LABEL = 512;
+  const counts = () => ({tests:0,failures:0,errors:0,skipped:0});
+  let report = null, problem = '';
+  function check(condition, code = 'invalid') {
+    if (!condition) throw new Error(code);
+  }
+  function checkContainer(node) {
+    for (const child of node.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE || child.nodeType === Node.CDATA_SECTION_NODE) {
+        check(!child.textContent.trim());
+      }
+    }
+  }
+  function checkStatus(el,kind) {
+    // Some producers use status/result attributes without standard outcome nodes.
+    // Ambiguous or contradictory results cannot safely count as passes.
+    for (const key of ['status','result']) {
+      const value = el.getAttribute(key)?.trim().toLowerCase();
+      if (!value || ['run','completed'].includes(value)) continue;
+      if (!kind) check(['pass','passed','success'].includes(value));
+      else if (kind === 'skipped') check(['skipped','notrun','disabled','suppressed'].includes(value));
+      else check(['failed','failure','error'].includes(value));
+    }
+  }
+  function parseReport(raw) {
+    check(raw.length <= MAX_CHARS,'size');
+    // Permit the initial XML declaration only. Reject DTDs, entities and stylesheets before parsing.
+    const body = raw.replace(/^\uFEFF?<\?xml\s+[^?]*\?>/,'');
+    check(!/<!(?:DOCTYPE|ENTITY)|<\?|[\u202a-\u202e\u2066-\u2069]/iu.test(body));
+    const doc = new DOMParser().parseFromString(raw,'application/xml');
+    const root = doc.documentElement;
+    check(!doc.doctype && !doc.querySelector('parsererror') && ['testsuite','testsuites'].includes(root.tagName));
+    let seen = 0;
+    const failures = [];
+    function visit(suite, parent, depth) {
+      check(depth <= MAX_DEPTH,'size');
+      const name = [parent,suite.getAttribute('name')].filter(Boolean).join(' / ');
+      checkContainer(suite);
+      check(name.length <= MAX_LABEL,'size');
+      const total = counts();
+      for (const el of suite.children) {
+        if (['properties','system-out','system-err'].includes(el.tagName)) continue;
+        if (el.tagName === 'testsuite') {
+          const child = visit(el,name,depth+1);
+          for (const key of Object.keys(total)) total[key] += child[key];
+          continue;
+        }
+        check(el.tagName === 'testcase' && el.getAttribute('name')?.trim());
+        check(++seen <= MAX_CASES,'size');
+        checkContainer(el);
+        total.tests++;
+        const outcomes = [...el.children].filter(item => !['properties','system-out','system-err'].includes(item.tagName));
+        check(outcomes.every(item => ['failure','error','skipped'].includes(item.tagName)));
+        const kind = outcomes[0]?.tagName;
+        check(outcomes.every(item => item.tagName === kind));
+        checkStatus(el,kind);
+        if (!kind) continue;
+        if (kind === 'skipped') { total.skipped++; continue; }
+        total[kind === 'failure' ? 'failures' : 'errors']++;
+        const id = [name,el.getAttribute('classname'),el.getAttribute('name')].filter(Boolean).join(' › ');
+        const file = el.getAttribute('file') || suite.getAttribute('file');
+        check(!file || file.length <= MAX_LABEL,'size');
+        const line = el.getAttribute('line');
+        const location = file ? file + (/^\d+$/.test(line) ? `:${line}` : '') : '';
+        const detail = outcomes.flatMap(item => [item.getAttribute('type'),item.getAttribute('message'),item.textContent.trim()]).filter(Boolean).join('\n');
+        check(!/[\u202a-\u202e\u2066-\u2069]/u.test(id+location+detail));
+        failures.push({index:seen,kind,id,location,detail:detail.length > MAX_DETAIL ? detail.slice(0,MAX_DETAIL)+'…' : detail});
+      }
+      for (const [key,value] of Object.entries(total)) {
+        const stated = suite.getAttribute(key);
+        check(stated === null || (/^\d+$/.test(stated) && Number(stated) === value),'mismatch');
+      }
+      return total;
+    }
+    const total = visit(root,'',1);
+    check(total.tests > 0);
+    return {total,failures};
+  }
+  function showFailures() {
+    $('failures').replaceChildren();
+    $('matches').textContent = '';
+    if (!report) return;
+    const query = $('search').value.toLowerCase().trim();
+    let found = 0;
+    for (const item of report.failures) {
+      if (![item.id,item.location,item.detail].some(text => text.toLowerCase().includes(query))) continue;
+      found++;
+      const row = document.createElement('article');
+      const title = document.createElement('strong');
+      const kind = item.kind === 'failure' ? tr('Failed','失败') : tr('Error','错误');
+      title.textContent = `#${item.index} · ${kind} · ${item.id}`;
+      const where = document.createElement('code');
+      where.textContent = item.location || tr('No file provided','未提供文件');
+      const detail = document.createElement('pre');
+      detail.textContent = item.detail;
+      row.append(title, where, detail);
+      $('failures').append(row);
+    }
+    $('matches').textContent = tr(`Showing ${found} of ${report.failures.length} problems`,`显示 ${found} / ${report.failures.length} 个问题`);
+  }
+  function render() {
+    $('title').textContent = tr('Test report','测试报告');
+    $('intro').textContent = tr(`Paste redacted JUnit XML. Up to ${MAX_CHARS} characters and ${MAX_CASES} cases. This panel never runs tests or opens paths.`,
+      `粘贴脱敏 JUnit XML，最多 ${MAX_CHARS} 字符、${MAX_CASES} 条用例。面板不会执行测试或打开路径。`);
+    $('sourceLabel').textContent = tr('JUnit XML · testsuite or testsuites','JUnit XML · testsuite 或 testsuites');
+    $('parse').textContent = tr('Summarize','汇总');
+    $('searchLabel').textContent = tr('Find by suite, case, location or detail','按套件、用例、位置或详情筛选');
+    $('results').hidden = !report?.failures.length;
+    $('status').classList.toggle('error',!!problem);
+    const errors = {
+      invalid:tr('Expected JUnit XML with named cases. Check outcome tags, status and XML declarations.', '需要包含具名用例的 JUnit XML。请检查结果标签、状态和 XML 声明。'),
+      size:tr(`Check size, case count, suite path and file length (${MAX_LABEL} each), and nesting (${MAX_DEPTH} levels).`,`请检查报告大小、用例数、套件路径与文件名（各最多 ${MAX_LABEL} 字符）及嵌套层级（最多 ${MAX_DEPTH} 层）。`),
+      mismatch:tr('Suite counts disagree with the case details. Check for a partial report.', '套件计数与用例明细不符。请检查报告是否完整。')
+    };
+    $('status').textContent = errors[problem] || '';
+    if (report) {
+      const {tests,failures,errors,skipped} = report.total;
+      const passed = tests - failures - errors - skipped;
+      $('status').textContent = tr(`Total ${tests} · Passed ${passed} · Failed ${failures} · Errors ${errors} · Skipped ${skipped}`,
+        `共 ${tests} 条 · 通过 ${passed} · 失败 ${failures} · 错误 ${errors} · 跳过 ${skipped}`);
+    }
+    showFailures();
+  }
+  function invalidate() {
+    report = null;
+    problem = $('search').value = '';
+    render();
+  }
+  function reset() {
+    $('source').value = '';
+    invalidate();
+  }
+  function setup() {
+    $('source').oninput = invalidate;
+    $('search').oninput = showFailures;
+    $('parse').onclick = () => {
+      invalidate();
+      try { report = parseReport($('source').value); }
+      catch (error) { problem = ['size','mismatch'].includes(error.message) ? error.message : 'invalid'; }
+      render();
+    };
+  }
+  return {setup,reset,render};
+}
+</script>

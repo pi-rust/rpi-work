@@ -1,0 +1,20 @@
+:root { color-scheme:light dark; --ink:light-dark(#00655b,#6cdbc8); --line:light-dark(#c2cfcd,#50625f); --warn:light-dark(#992d1d,#ffac99) }
+* { box-sizing:border-box }
+body { margin:14px; font:13px/1.5 system-ui,sans-serif; overflow-wrap:anywhere }
+header,.row { display:flex; align-items:center; gap:7px; flex-wrap:wrap }
+header { justify-content:space-between }
+h1 { margin:0; font-size:17px }
+p { margin:7px 0 }
+label { display:block; margin:10px 0 4px; font-weight:600 }
+input,textarea,select,button { font:inherit; color:inherit; background:transparent; border:1px solid var(--line); border-radius:6px; padding:6px 8px; max-width:100% }
+input,textarea,select { width:100% }
+textarea,pre { font:13px/1.45 ui-monospace,monospace; white-space:pre-wrap }
+textarea { resize:vertical; display:block }
+.row { margin:10px 0 }
+button { cursor:pointer }
+button:disabled { opacity:.5; cursor:default }
+button:hover:enabled,.primary { color:var(--ink); border-color:currentColor }
+.primary { font-weight:650 }
+:focus-visible { outline:2px solid var(--ink); outline-offset:2px }
+#status { font-weight:600; color:var(--ink) }
+#status.error { color:var(--warn) }

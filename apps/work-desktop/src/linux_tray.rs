@@ -1,13 +1,30 @@
 //! Optional StatusNotifierItem. Background mode also works without a session bus.
-use crate::background::Labels;
+use crate::{
+    background::Labels,
+    window_menu::{self, Target, WindowMenu},
+};
 use gpui::App;
-use ksni::{MenuItem, TrayMethods, menu::StandardItem};
+use ksni::{
+    MenuItem, TrayMethods,
+    menu::{StandardItem, SubMenu},
+};
 use std::sync::LazyLock;
 use tokio::sync::{mpsc, watch};
+use work_plugin_api::UiSlot;
 
-type MenuLabels = (Labels, Option<&'static str>);
+type MenuLabels = (Labels, Option<&'static str>, Option<(WindowMenu, Target)>);
 static LABELS: LazyLock<watch::Sender<MenuLabels>> =
-    LazyLock::new(|| watch::Sender::new((Labels::DEFAULT, None)));
+    LazyLock::new(|| watch::Sender::new((Labels::DEFAULT, None, None)));
+
+pub(crate) fn set_window_menu(menu: Option<(WindowMenu, Target)>) {
+    LABELS.send_if_modified(|current| {
+        if current.2 == menu {
+            return false;
+        }
+        current.2 = menu;
+        true
+    });
+}
 
 pub(crate) fn set_plugin_label(label: Option<&'static str>) {
     LABELS.send_if_modified(|current| std::mem::replace(&mut current.1, label) != label);
@@ -22,6 +39,7 @@ enum Action {
     Open,
     Background,
     PluginActions,
+    Panel(Target, UiSlot),
     Quit,
 }
 
@@ -74,13 +92,38 @@ impl ksni::Tray for Tray {
             }
             .into()
         };
-        let (labels, plugin_label) = self.labels;
+        let (labels, plugin_label, windows) = &self.labels;
         let mut menu = vec![
             item(labels.open, Action::Open),
             item(labels.enter, Action::Background),
         ];
         if let Some(label) = plugin_label {
             menu.push(item(label, Action::PluginActions));
+        }
+        if let Some((windows, target)) = windows {
+            menu.push(
+                SubMenu {
+                    label: windows.title.into(),
+                    submenu: windows
+                        .groups
+                        .iter()
+                        .map(|group| {
+                            SubMenu {
+                                label: group.label.into(),
+                                submenu: group
+                                    .items
+                                    .iter()
+                                    .map(|&(label, slot)| item(label, Action::Panel(*target, slot)))
+                                    .collect(),
+                                ..Default::default()
+                            }
+                            .into()
+                        })
+                        .collect(),
+                    ..Default::default()
+                }
+                .into(),
+            );
         }
         menu.push(MenuItem::Separator);
         menu.push(item(labels.quit, Action::Quit));
@@ -93,7 +136,7 @@ pub(crate) fn initialize(cx: &App) {
     let mut labels = LABELS.subscribe();
     let tray = Tray {
         actions,
-        labels: *labels.borrow_and_update(),
+        labels: labels.borrow_and_update().clone(),
     };
     cx.spawn(async move |cx| {
         // Watch for a panel that starts after WorkrPi or restarts mid-session.
@@ -105,7 +148,7 @@ pub(crate) fn initialize(cx: &App) {
             cx.on_app_quit(move |_| shutdown.shutdown()).detach();
         });
         while labels.changed().await.is_ok() {
-            let next = *labels.borrow_and_update();
+            let next = labels.borrow_and_update().clone();
             if handle.update(|tray| tray.labels = next).await.is_none() {
                 break;
             }
@@ -123,6 +166,7 @@ pub(crate) fn initialize(cx: &App) {
                 }
                 Action::Background => crate::background::open_panel(cx),
                 Action::PluginActions => crate::Workbench::open_tray_actions(cx),
+                Action::Panel(target, slot) => window_menu::dispatch(target, slot, cx),
                 Action::Quit => crate::shell::exit_guard::quit(cx),
             });
         }
@@ -140,7 +184,7 @@ mod tests {
         let (actions, mut events) = mpsc::channel(8);
         let mut tray = Tray {
             actions,
-            labels: (Labels::DEFAULT, None),
+            labels: (Labels::DEFAULT, None, None),
         };
         tray.activate(0, 0);
         assert_eq!(events.try_recv(), Ok(Action::Open));
@@ -167,6 +211,37 @@ mod tests {
             assert_eq!(events.try_recv(), Ok(expected));
         }
         assert!(events.try_recv().is_err());
+        let target = Target {
+            window: 1_u64.into(),
+            owner: 2_u64.into(),
+            archives: 3,
+            navigation: 4,
+        };
+        tray.labels.2 = Some((
+            WindowMenu {
+                title: "Window",
+                groups: vec![window_menu::Group {
+                    label: "Views",
+                    items: vec![("Dialog", UiSlot::WorkspaceModal)],
+                }],
+            },
+            target,
+        ));
+        let entries = tray.menu();
+        let MenuItem::SubMenu(root) = &entries[3] else {
+            panic!("missing Window submenu")
+        };
+        let MenuItem::SubMenu(group) = &root.submenu[0] else {
+            panic!("missing group")
+        };
+        let MenuItem::Standard(command) = &group.submenu[0] else {
+            panic!("missing command")
+        };
+        (command.activate)(&mut tray);
+        assert_eq!(
+            events.try_recv(),
+            Ok(Action::Panel(target, UiSlot::WorkspaceModal))
+        );
         let icon = &tray.icon_pixmap()[0];
         assert_eq!(icon.data.len(), 32 * 32 * 4);
     }

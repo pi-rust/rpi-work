@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "example.session-lab",
+  "version": "1.0.0",
+  "title": "Session Lab · 会话实验室",
+  "description": "Manual summary diffs, parameter presets and JUnit review · 手动比较摘要、编辑参数预设和查看 JUnit 报告",
+  "panels": [
+    {"id":"compare","slot":"inspector.tabs","title":"Compare · 会话比较","entry":"compare.html","protocol":1},
+    {"id":"presets","slot":"inspector.tabs","title":"Presets · 参数预设","entry":"presets.html","protocol":1},
+    {"id":"report","slot":"inspector.tabs","title":"JUnit · 测试报告","entry":"report.html","protocol":1}
+  ],
+  "actions": {}
+}

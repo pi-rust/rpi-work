@@ -1,5 +1,6 @@
 //! Native workspace contributions. Only the owning workbench mounts panel webviews.
-use super::{Shell, tools};
+use super::{Shell, Workbench, tools};
+use crate::window_menu::{self, Group, Target, WindowMenu};
 use gpui::{
     AnyElement, App, Bounds, Context, FocusHandle, Render, TitlebarOptions, WeakEntity, Window,
     WindowBounds, WindowOptions, div, prelude::*, px, size,
@@ -60,6 +61,100 @@ impl NativePanel {
     }
 }
 
+impl Target {
+    fn new(shell: &Shell, window: gpui::AnyWindowHandle, cx: &Context<Shell>) -> Self {
+        Self {
+            window: window.window_id(),
+            owner: cx.entity_id(),
+            archives: shell.desktop_plugins.archives.revision,
+            navigation: shell.navigation_revision,
+        }
+    }
+
+    // Always deliver to the original workbench, even when the gesture came
+    // from a separate GPUI window. A retired binding cannot restore a window.
+    fn with_owner(
+        self,
+        cx: &mut App,
+        run: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>),
+    ) {
+        if crate::shell::exit_guard::pending(cx) {
+            return;
+        }
+        let Some(handle) = cx
+            .windows()
+            .into_iter()
+            .find(|w| w.window_id() == self.window)
+        else {
+            return;
+        };
+        let _ = handle.update(cx, |_, window, cx| {
+            let Some(workbench) = Workbench::from_window(window, cx) else {
+                return;
+            };
+            let view = workbench.read(cx).active();
+            if view.entity_id() != self.owner {
+                return;
+            }
+            view.update(cx, |shell, cx| {
+                if self == Self::new(shell, handle, cx) {
+                    run(shell, window, cx);
+                }
+            });
+        });
+    }
+
+    // Returning to the workbench must still work while a dialog needs attention.
+    // Only commands that would act behind that dialog are blocked.
+    pub(in crate::shell) fn with_unobscured_owner(
+        self,
+        cx: &mut App,
+        run: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>),
+    ) {
+        self.with_owner(cx, |shell, window, cx| {
+            if shell.native_surface_unobscured()
+                && !shell.focused_input_is_marked(window)
+                && !shell.composer_is_marked()
+            {
+                run(shell, window, cx);
+            }
+        });
+    }
+
+    pub(in crate::shell) fn restore(window: &Window) {
+        #[cfg(all(not(test), target_os = "macos"))]
+        crate::macos::show_window(window);
+        #[cfg(all(not(test), target_os = "windows"))]
+        crate::windows_tray::restore_workbenches();
+        #[cfg(any(test, not(target_os = "macos")))]
+        window.activate_window();
+    }
+}
+
+impl Workbench {
+    pub(crate) fn open_window_menu_panel(target: Target, slot: UiSlot, cx: &mut App) {
+        if let Some(active) = cx.active_window()
+            && active.window_id() != target.window
+            && !active.downcast::<NativeWindow>().is_some_and(|handle| {
+                handle.read(cx).is_ok_and(|child| {
+                    child
+                        .owner
+                        .upgrade()
+                        .is_some_and(|owner| owner.entity_id() == target.owner)
+                })
+            })
+        {
+            return;
+        }
+        target.with_unobscured_owner(cx, |shell, window, cx| {
+            if shell.system_panel_content(slot, cx).is_some() {
+                Target::restore(window);
+                shell.open_native_panel(slot, window, cx);
+            }
+        });
+    }
+}
+
 impl Shell {
     pub(super) fn open_native_panel(
         &mut self,
@@ -100,14 +195,33 @@ impl Shell {
         inspector: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let handle = window.window_handle();
+        let active = match cx.active_window() {
+            Some(w) if w == handle => true,
+            Some(w) => w.downcast::<NativeWindow>().is_some_and(|child| {
+                child
+                    .read(cx)
+                    .is_ok_and(|child| child.owner == cx.weak_entity())
+            }),
+            None => window.is_window_active() || window_menu::owns_menu(handle.window_id(), cx),
+        };
         if !self.desktop_plugins.has_indexed_outlets() {
-            if window.is_window_active() {
+            if active {
+                window_menu::sync(None, None, cx);
                 self.sync_tray_actions(false);
             }
             return self.header(window, width, inspector, cx).into_any_element();
         }
         let actions = self.plugin_outlet(UiSlot::WorkspaceTitlebarActions, None, cx);
         let mut buttons = Vec::new();
+        let mut surfaces = Group {
+            label: self.tr("插件视图", "Plugin views"),
+            items: Vec::new(),
+        };
+        let mut activity = Group {
+            label: self.tr("工作区活动", "Workspace activity"),
+            items: Vec::new(),
+        };
         for (slot, icon) in [
             (tools::LAUNCHER, "terminal-square"),
             (UiSlot::WorkspaceWindow, "arrow-up-right"),
@@ -134,6 +248,21 @@ impl Shell {
                 continue;
             }
             let title = panel.title(self);
+            if active {
+                match slot {
+                    UiSlot::WorkspaceWindow | UiSlot::WorkspaceModal | UiSlot::WorkspaceDrawer => {
+                        surfaces.items.push((title, slot))
+                    }
+                    UiSlot::WorkspaceNotificationItems
+                    | UiSlot::WorkspaceRecentItems
+                    | UiSlot::WorkspaceShutdownReview => activity.items.push((title, slot)),
+                    // Other platforms already expose this entry in the same tray menu.
+                    UiSlot::TrayMenu if cfg!(target_os = "macos") => {
+                        activity.items.push((title, slot))
+                    }
+                    _ => {}
+                }
+            }
             buttons.push(
                 self.navigation_tooltip(
                     self.navigation_control(self.icon_button(id, icon, BUTTON_WIDTH), true)
@@ -146,6 +275,18 @@ impl Shell {
                     title,
                 ),
             );
+        }
+        if active {
+            let groups: Vec<_> = [surfaces, activity]
+                .into_iter()
+                .filter(|g| !g.items.is_empty())
+                .collect();
+            let menu = (!groups.is_empty()).then(|| WindowMenu {
+                title: self.tr("窗口", "Window"),
+                groups,
+            });
+            let target = menu.as_ref().map(|_| Target::new(self, handle, cx));
+            window_menu::sync(menu, target, cx);
         }
         if buttons.is_empty() && actions.is_none() {
             return self.header(window, width, inspector, cx).into_any_element();
@@ -439,7 +580,56 @@ impl Render for NativeWindow {
                 if workbench.read(cx).active().entity_id() != cx.entity_id() {
                     return None;
                 }
-                let content = self.panel.content(shell, cx)?;
+                if !self.panel.current(shell) {
+                    return None;
+                }
+                let target = Target::new(shell, workbench.read(cx).window, cx);
+                let (actions, content) = shell.plugin_window_contents(target, cx)?;
+                let toolbar = div()
+                    .id("workspace-window-toolbar")
+                    .debug_selector(|| "workspace-window-toolbar".into())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .p_1()
+                    .bg(shell.palette.titlebar)
+                    .border_b_1()
+                    .border_color(shell.palette.line)
+                    .child(
+                        shell
+                            .button(
+                                "workspace-window-owner",
+                                shell.tr("回到工作台", "Workbench"),
+                            )
+                            .debug_selector(|| "workspace-window-owner".into())
+                            .flex_none()
+                            .tab_index(0)
+                            .on_click(move |_, _, cx| {
+                                target.with_owner(cx, |_, window, _| Target::restore(window))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("workspace-window-actions")
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .overflow_x_scroll()
+                            .children(actions),
+                    )
+                    .child(
+                        shell.navigation_tooltip(
+                            shell
+                                .icon_button("workspace-window-close", "x", BUTTON_WIDTH)
+                                .debug_selector(|| "workspace-window-close".into())
+                                .flex_none()
+                                .tab_index(0)
+                                .on_click(|_, window, _| window.remove_window()),
+                            shell.tr("关闭", "Close"),
+                        ),
+                    );
                 Some(
                     div()
                         .id("workspace-native-window")
@@ -449,17 +639,39 @@ impl Render for NativeWindow {
                         .bg(shell.palette.bg)
                         .text_color(shell.palette.text)
                         .font(shell.preferences.body_font())
-                        .p_3()
-                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .tab_group()
                         .capture_key_down(|event, window, cx| {
-                            if event.keystroke.key == "escape"
-                                && !event.keystroke.modifiers.modified()
-                            {
-                                window.remove_window();
-                                cx.stop_propagation();
+                            let modifiers = event.keystroke.modifiers;
+                            match event.keystroke.key.as_str() {
+                                "escape" if !modifiers.modified() => window.remove_window(),
+                                "tab"
+                                    if !modifiers.control
+                                        && !modifiers.platform
+                                        && !modifiers.alt =>
+                                {
+                                    if modifiers.shift {
+                                        window.focus_prev();
+                                    } else {
+                                        window.focus_next();
+                                    }
+                                }
+                                _ => return,
                             }
+                            window.prevent_default();
+                            cx.stop_propagation();
                         })
-                        .child(content)
+                        .child(toolbar)
+                        .child(
+                            div()
+                                .id("workspace-window-body")
+                                .flex_1()
+                                .min_h_0()
+                                .p_3()
+                                .overflow_y_scroll()
+                                .children(content),
+                        )
                         .into_any_element(),
                 )
             })

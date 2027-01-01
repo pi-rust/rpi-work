@@ -23,10 +23,26 @@ pub(crate) fn install_app_menu(cx: &mut App) {
     }
     cx.on_action(|_: &Quit, cx| crate::shell::exit_guard::quit(cx));
     cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-    cx.set_menus(vec![Menu {
+    crate::window_menu::install(cx);
+    cx.set_menus(vec![app_menu()]);
+}
+
+fn app_menu() -> Menu {
+    Menu {
         name: crate::PRODUCT_NAME.into(),
         items: vec![MenuItem::action("退出 WorkrPi", Quit)],
-    }]);
+    }
+}
+
+pub(crate) fn set_window_menu(menu: Option<&crate::window_menu::WindowMenu>, cx: &App) {
+    let mut menus = vec![app_menu()];
+    let mut dock = Vec::new();
+    if let Some(menu) = menu {
+        menus.push(menu.native());
+        dock.push(MenuItem::submenu(menu.native()));
+    }
+    cx.set_menus(menus);
+    cx.set_dock_menu(dock);
 }
 
 thread_local! {

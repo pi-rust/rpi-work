@@ -2,7 +2,11 @@
 
 use std::{cell::RefCell, future, mem::size_of};
 
-use crate::{background::Labels, windows_instance};
+use crate::{
+    background::Labels,
+    window_menu::{self, Target, WindowMenu},
+    windows_instance,
+};
 use gpui::{App, AsyncApp, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::{
@@ -18,8 +22,8 @@ use windows::{
             },
             WindowsAndMessaging::{
                 AppendMenuW, CreatePopupMenu, DestroyMenu, GCLP_HICON, GetClassLongPtrW,
-                GetForegroundWindow, GetMessagePos, GetMessageTime, HICON, IDI_APPLICATION,
-                IsIconic, LoadIconW, MF_SEPARATOR, MF_STRING, MSG, PostMessageW,
+                GetForegroundWindow, GetMessagePos, GetMessageTime, HICON, HMENU, IDI_APPLICATION,
+                IsIconic, LoadIconW, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, PostMessageW,
                 RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow,
                 ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
                 TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_KEYDOWN, WM_LBUTTONUP, WM_NCDESTROY,
@@ -37,6 +41,8 @@ const OPEN: u32 = 1;
 const QUIT: u32 = 2;
 const BACKGROUND: u32 = 3;
 const PLUGIN_ACTIONS: u32 = 4;
+// TrackPopupMenu returns the selected command ID. Reserve the range after the fixed commands.
+const FIRST_PANEL: u32 = PLUGIN_ACTIONS + 1;
 
 thread_local! {
     static TRAY: RefCell<Tray> = const { RefCell::new(Tray {
@@ -48,6 +54,7 @@ thread_local! {
         activation_message: 0,
         labels: Labels::DEFAULT,
         plugin_label: None,
+        window_menu: None,
     }) };
 }
 
@@ -60,6 +67,11 @@ struct Tray {
     activation_message: u32,
     labels: Labels,
     plugin_label: Option<&'static str>,
+    window_menu: Option<(WindowMenu, Target)>,
+}
+
+pub(crate) fn set_window_menu(menu: Option<(WindowMenu, Target)>) {
+    TRAY.with_borrow_mut(|tray| tray.window_menu = menu);
 }
 
 pub(crate) fn set_plugin_label(label: Option<&'static str>) {
@@ -306,8 +318,37 @@ pub(crate) fn restore_workbenches() {
     }
 }
 
+fn append_submenu(parent: HMENU, label: &str) -> windows::core::Result<HMENU> {
+    // SAFETY: Workbench thread only. The parent owns each successfully attached
+    // popup and destroys it recursively. Release an unattached handle on failure.
+    unsafe {
+        let popup = CreatePopupMenu()?;
+        if let Err(error) = AppendMenuW(parent, MF_POPUP, popup.0 as usize, &HSTRING::from(label)) {
+            let _ = DestroyMenu(popup);
+            return Err(error);
+        }
+        Ok(popup)
+    }
+}
+
+fn append_window_menu(parent: HMENU, menu: &WindowMenu) -> windows::core::Result<()> {
+    let root = append_submenu(parent, menu.title)?;
+    let mut command = FIRST_PANEL;
+    for group in &menu.groups {
+        let popup = append_submenu(root, group.label)?;
+        for &(label, _) in &group.items {
+            // SAFETY: The root owns this live popup. Only fixed host labels are passed to Win32.
+            unsafe { AppendMenuW(popup, MF_STRING, command as usize, &HSTRING::from(label))? };
+            command += 1;
+        }
+    }
+    Ok(())
+}
+
 fn show_menu(hwnd: HWND, coordinates: WPARAM) {
-    let (labels, plugin_label) = TRAY.with_borrow(|tray| (tray.labels, tray.plugin_label));
+    // TrackPopupMenu can pump messages. Resolve IDs against this exact snapshot.
+    let (labels, plugin_label, windows) =
+        TRAY.with_borrow(|tray| (tray.labels, tray.plugin_label, tray.window_menu.clone()));
     let x = coordinates.0 as i16 as i32;
     let y = (coordinates.0 >> 16) as i16 as i32;
     // SAFETY: This runs on the owner window's thread. The Shell supplied menu
@@ -334,6 +375,9 @@ fn show_menu(hwnd: HWND, coordinates: WPARAM) {
                 )
                 .is_ok()
             })
+            && windows
+                .as_ref()
+                .is_none_or(|(items, _)| append_window_menu(menu, items).is_ok())
             && AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()).is_ok()
             && AppendMenuW(menu, MF_STRING, QUIT as usize, &HSTRING::from(labels.quit)).is_ok()
         {
@@ -360,6 +404,18 @@ fn show_menu(hwnd: HWND, coordinates: WPARAM) {
         PLUGIN_ACTIONS => {
             if let Some(app) = TRAY.with_borrow(|tray| tray.app.clone()) {
                 let _ = app.update(crate::Workbench::open_tray_actions);
+            }
+        }
+        id if id >= FIRST_PANEL => {
+            if let Some((menu, target)) = windows
+                && let Some(&(_, slot)) = menu
+                    .groups
+                    .iter()
+                    .flat_map(|g| &g.items)
+                    .nth((id - FIRST_PANEL) as usize)
+                && let Some(app) = TRAY.with_borrow(|tray| tray.app.clone())
+            {
+                let _ = app.update(|cx| window_menu::dispatch(target, slot, cx));
             }
         }
         BACKGROUND | QUIT => {

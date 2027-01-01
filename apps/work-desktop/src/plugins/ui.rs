@@ -443,6 +443,54 @@ impl Entry<'_> {
 }
 
 impl Shell {
+    // Keep the child window free of workbench focus handles and panel webviews.
+    // Reuse the exact outlet action (including its original connection and scope).
+    pub(in crate::shell) fn plugin_window_contents(
+        &self,
+        owner: crate::window_menu::Target,
+        cx: &Context<Self>,
+    ) -> Option<(Vec<AnyElement>, Vec<AnyElement>)> {
+        let slot = UiSlot::WorkspaceWindow;
+        let target = ActionTarget::Outlet { instance: None };
+        let mut toolbar = Vec::new();
+        let mut body = Vec::new();
+        for (label, action, clickable) in self.context_actions(slot, target.clone()) {
+            let source = &action.source;
+            let key = &source.key;
+            let title = format!("{} · {label}", key.plugin);
+            let component = self.plugin_component(key, &source.binding, slot, Some(&target), cx);
+            if clickable {
+                let id = SharedString::from(format!(
+                    "plugin-action/{}/{}/{}",
+                    slot.wire_name(),
+                    key.plugin,
+                    key.contribution
+                ));
+                let item = self
+                    .button(id.clone(), "")
+                    .tab_index(0)
+                    .debug_selector(move || id.to_string())
+                    .child(self.text(label, 12., self.palette.text).truncate())
+                    .on_click(move |_, _, cx| {
+                        let action = action.clone();
+                        owner.with_unobscured_owner(cx, |shell, window, cx| {
+                            crate::window_menu::Target::restore(window);
+                            shell.run_context_action(action, window, cx);
+                        });
+                    });
+                toolbar.push(self.navigation_tooltip(item, title).into_any_element());
+            } else {
+                body.push(
+                    self.text(title, 12., self.palette.muted)
+                        .truncate()
+                        .into_any_element(),
+                );
+            }
+            body.extend(component);
+        }
+        (!toolbar.is_empty() || !body.is_empty()).then_some((toolbar, body))
+    }
+
     fn plugin_binding(&self, scope: UiScope) -> Option<Binding> {
         self.plugin_binding_for(scope, self.project, self.session)
     }

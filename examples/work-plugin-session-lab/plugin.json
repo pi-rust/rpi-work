@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 2,
+  "id": "example.session-lab",
+  "version": "1.0.0",
+  "name": "Session Lab · 会话实验室",
+  "engines": {"work":">=0.1.94, <0.2.0"},
+  "contributions": [
+    {"type":"ui","scope":"project","id":"compare","slot":"inspector.tabs","title":"Compare · 会话比较","text":"Interactive panel unavailable · 交互面板不可用"},
+    {"type":"ui","scope":"project","id":"preview","slot":"session.preview.actions","title":"Compare summaries · 比较摘要","action":{"type":"openPanel","target":"compare"}},
+    {"type":"ui","scope":"project","id":"saved","slot":"session.saved.row.actions","title":"Compare summaries · 比较摘要","action":{"type":"openPanel","target":"compare"}},
+    {"type":"ui","scope":"device","id":"presets","slot":"inspector.tabs","title":"Presets · 参数预设","text":"Interactive panel unavailable · 交互面板不可用"},
+    {"type":"ui","scope":"device","id":"parameters","slot":"model.parameters.sections","title":"Edit presets · 编辑预设","action":{"type":"openPanel","target":"presets"}},
+    {"type":"ui","scope":"project","id":"report","slot":"inspector.tabs","title":"JUnit · 测试报告","text":"Interactive panel unavailable · 交互面板不可用"},
+    {"type":"ui","scope":"project","id":"explorer","slot":"test.explorer.providers","title":"Review JUnit · 查看测试报告","action":{"type":"openPanel","target":"report"}},
+    {"type":"ui","scope":"project","id":"result","slot":"test.result.actions","title":"Review JUnit · 查看测试报告","action":{"type":"openPanel","target":"report"}}
+  ]
+}

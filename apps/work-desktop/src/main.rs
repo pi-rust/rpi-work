@@ -23,6 +23,7 @@ mod prompt;
 mod shell;
 mod theme;
 mod updates;
+mod window_menu;
 #[cfg(target_os = "windows")]
 mod windows_instance;
 #[cfg(target_os = "windows")]

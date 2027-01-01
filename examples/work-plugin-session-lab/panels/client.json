@@ -1,0 +1,5 @@
+{
+  "compare.html": {"module":"client/panel.mjs","assets":{"style":"client/panel.css"}},
+  "presets.html": {"module":"client/panel.mjs","assets":{"style":"client/panel.css"}},
+  "report.html": {"module":"client/panel.mjs","assets":{"style":"client/panel.css"}}
+}

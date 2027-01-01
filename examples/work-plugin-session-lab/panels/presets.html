@@ -1,0 +1,136 @@
+<header><h1 id="title"></h1><button id="language"></button></header>
+<p id="intro"></p>
+<style>
+.fields { display:grid; gap:0 8px; grid-template-columns:repeat(auto-fit,minmax(min(100%,135px),1fr)) }
+</style>
+<label id="library" for="list"></label><select id="list"></select>
+<div class="row"><button id="load"></button><button id="remove"></button></div>
+<label id="nameLabel" for="name"></label><input id="name" autocomplete="off" spellcheck="false">
+<div class="fields">
+<div><label id="tempLabel" for="temperature"></label><input id="temperature" inputmode="decimal" autocomplete="off"></div>
+<div><label id="pLabel" for="topP"></label><input id="topP" inputmode="decimal" autocomplete="off"></div>
+</div>
+<label id="limitLabel" for="maxOutputTokens"></label><input id="maxOutputTokens" inputmode="numeric" autocomplete="off">
+<div class="row"><button class="primary" id="export"></button><button id="save"></button></div>
+<p role="status" id="status"></p>
+<label id="outputLabel" for="output"></label><textarea id="output" readonly rows="6" spellcheck="false"></textarea>
+<label id="inputLabel" for="input"></label><textarea id="input" rows="3" autocomplete="off" spellcheck="false"></textarea>
+<div class="row"><button id="import"></button><button id="clear"></button></div>
+<script>
+'use strict';
+function workflow($, tr) {
+  const MAX_NAME = 48, MAX_TOKENS = 1000000, MAX_JSON = 2048, MAX_SAVED = 16;
+  const examples = [
+    {name:'Precise',temperature:0,topP:1,maxOutputTokens:1024},
+    {name:'Balanced',temperature:0.7,topP:1,maxOutputTokens:4096},
+    {name:'Creative',temperature:1.2,topP:0.95,maxOutputTokens:2048}
+  ];
+  const fields = Object.keys(examples[0]);
+  let saved = [], status = '';
+  function render() {
+    $('title').textContent = tr('Parameter presets','模型参数预设');
+    $('intro').textContent = tr('Drafts only. Nothing changes in WorkrPi. Check provider limits. Saved drafts disappear on close. Copy the JSON yourself to keep it.',
+      '仅编辑草稿，不会更改 WorkrPi 设置。请核对服务商限制。暂存内容随面板关闭而丢失，请手动复制 JSON 留存。');
+    $('library').textContent = tr('Examples and saved drafts','示例与暂存草稿');
+    const labels = [tr('Precise','精确'),tr('Balanced','均衡'),tr('Creative','创意')];
+    labels.forEach((label,i) => { $('list').options[i].text = label; });
+    $('load').textContent = tr('Load into editor','载入编辑器');
+    $('remove').textContent = tr('Remove draft','删除暂存');
+    $('remove').disabled = $('list').selectedIndex < examples.length;
+    $('nameLabel').textContent = tr(`Name (up to ${MAX_NAME} characters)`,`名称（最多 ${MAX_NAME} 字符）`);
+    $('tempLabel').textContent = tr('Temperature (0–2)','温度 (0–2)');
+    $('pLabel').textContent = tr('Top P (0–1)','Top P (0–1)');
+    $('limitLabel').textContent = tr(`Output tokens (1–${MAX_TOKENS})`,`输出令牌上限 (1–${MAX_TOKENS})`);
+    $('save').textContent = tr('Save new draft','暂存为新草稿');
+    $('export').textContent = tr('Generate JSON','生成 JSON');
+    $('outputLabel').textContent = tr('Export · select and copy manually','导出 · 请选中后手动复制');
+    $('inputLabel').textContent = tr('Paste a previously exported preset','粘贴之前导出的预设');
+    $('import').textContent = tr('Import into editor','导入编辑器');
+    const messages = {
+      invalid:tr('Check the name and ranges. Use plain numbers and a whole token limit.', '请检查名称和范围。使用十进制数字，令牌上限必须为整数。'),
+      schema:tr('Expected a valid Session Lab v1 preset. Editor unchanged.', '需要有效的会话实验室 v1 预设。编辑内容未更改。'),
+      duplicate:tr('Choose a new name.','请使用新名称。'),
+      full:tr(`Remove a draft first (limit ${MAX_SAVED}).`,`最多暂存 ${MAX_SAVED} 份，请先删除一份。`),
+      saved:tr('Saved in this panel only.','仅暂存在此面板。'),
+      loaded:tr('Loaded into editor only.','仅载入编辑器。'),
+      exported:tr('Ready to copy. No model settings changed.','可手动复制。模型设置未改变。')
+    };
+    $('status').textContent = messages[status] || '';
+    $('status').classList.toggle('error',['invalid','schema','duplicate','full'].includes(status));
+  }
+  function valid(p) {
+    return p && typeof p.name === 'string' && p.name.length <= MAX_NAME && p.name.trim() === p.name &&
+      /^[\p{L}\p{N}][\p{L}\p{N}\p{M} ._-]*$/u.test(p.name) &&
+      Number.isFinite(p.temperature) && p.temperature >= 0 && p.temperature <= 2 &&
+      Number.isFinite(p.topP) && p.topP >= 0 && p.topP <= 1 &&
+      Number.isInteger(p.maxOutputTokens) && p.maxOutputTokens >= 1 && p.maxOutputTokens <= MAX_TOKENS;
+  }
+  function readEditor() {
+    const p = {name:$('name').value};
+    for (const key of fields.slice(1)) {
+      const raw = $(key).value;
+      if (!/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw)) return null;
+      p[key] = Number(raw);
+    }
+    return valid(p) ? p : null;
+  }
+  function refreshList(index) {
+    $('list').replaceChildren(...[...examples,...saved].map(p => new Option(p.name)));
+    $('list').selectedIndex = index;
+  }
+  function update(message) {
+    status = message;
+    if (status !== 'exported') $('output').value = '';
+    render();
+  }
+  function load(p) {
+    for (const key of fields) $(key).value = p[key];
+    update('loaded');
+  }
+  function reset() {
+    saved = [];
+    refreshList(0);
+    $('input').value = '';
+    for (const key of fields) $(key).value = examples[0][key];
+    update('');
+  }
+  function setup() {
+    for (const key of [...fields,'input']) $(key).oninput = () => update('');
+    $('list').onchange = () => update('');
+    $('load').onclick = () => load([...examples,...saved][$('list').selectedIndex]);
+    $('remove').onclick = () => {
+      const index = $('list').selectedIndex - examples.length;
+      if (index < 0) return;
+      saved.splice(index,1);
+      refreshList(0);
+      update('');
+    };
+    $('save').onclick = () => {
+      const preset = readEditor();
+      if (!preset) return update('invalid');
+      if ([...examples,...saved].some(p => p.name === preset.name)) return update('duplicate');
+      if (saved.length >= MAX_SAVED) return update('full');
+      saved.push(preset);
+      refreshList(examples.length + saved.length - 1);
+      update('saved');
+    };
+    $('export').onclick = () => {
+      const preset = readEditor();
+      if (!preset) return update('invalid');
+      $('output').value = JSON.stringify({version:1,...preset},null,2);
+      update('exported');
+      $('output').select();
+    };
+    $('import').onclick = () => {
+      const raw = $('input').value;
+      if (raw.length > MAX_JSON) return update('schema');
+      let p;
+      try { p = JSON.parse(raw); } catch { return update('schema'); }
+      if (p?.version !== 1 || !valid(p) || Object.keys(p).length !== fields.length + 1) return update('schema');
+      load(p);
+      $('input').value = '';
+    };
+  }
+  return {setup,reset,render};
+}
+</script>

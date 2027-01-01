@@ -1,5 +1,10 @@
 //! Local HTTP server configuration for the rpi-mcp-adapter extension.
 
+#[path = "mcp_settings/probe.rs"]
+mod probe;
+#[path = "mcp_settings/review.rs"]
+mod review;
+
 #[cfg(test)]
 use super::{mcp_config::save, session_storage};
 #[cfg(test)]
@@ -25,6 +30,7 @@ use super::{
 pub(super) struct Panel {
     config: Option<(PathBuf, Value)>,
     editor: Option<Editor>,
+    review: Option<review::Review>,
     notice: Option<(String, bool)>,
 }
 
@@ -58,6 +64,7 @@ impl Panel {
     }
 
     pub(super) fn leave(&mut self, cx: &gpui::App) {
+        self.review = None;
         self.config = None;
         self.notice = None;
         self.editor.take_if(|editor| {
@@ -200,6 +207,7 @@ impl Shell {
             self.mcp_settings = Panel::default();
             return;
         }
+        self.mcp_settings.review = None;
         match config_path().and_then(|path| load(&path).map(|config| (path, config))) {
             Ok(config) => {
                 self.mcp_settings.config = Some(config);
@@ -265,6 +273,7 @@ impl Shell {
         } else {
             name.update(cx, |input, cx| input.focus(window, cx));
         }
+        self.mcp_settings.review = None;
         self.mcp_settings.editor = Some(Editor {
             path: path.clone(),
             discovery: Discovery::read(original.as_ref().map(|(_, s)| s)),
@@ -399,12 +408,15 @@ impl Shell {
                     // The local configuration lists servers, not discovered tools. Scope the
                     // plugin's tool entry to this server without exposing its settings.
                     let key = super::resource_settings::outlet_key(("mcp", name));
+                    let tools = self.resource_outlet(UiSlot::McpToolActions, Some(&key), cx);
+                    let review = tools.as_ref().map(|_| self.mcp_review(name, server, cx));
                     let name = name.clone();
                     let args = path.to_str().map(|path| json!({"configPath": path, "server": name}));
                     let copy_id = gpui::SharedString::from(format!("mcp-copy-{name}"));
                     div().id(gpui::SharedString::from(format!("mcp-server-{key}"))).flex().flex_col().gap_1().pt_2().border_t_1().border_color(palette.line)
                         .child(self.text(name.clone(), 13.0, palette.text).truncate())
                         .child(self.text(label, 12.0, palette.muted).truncate())
+                        .children(review)
                         .children(self.resource_outlet(UiSlot::McpServerStatus, Some(&key), cx))
                         .child(div().flex().flex_wrap().gap_2().when(endpoint.is_some(), |row| row.child(
                             self.setting_choice(gpui::SharedString::from(format!("mcp-edit-{name}")), self.tr("编辑服务器", "Edit Server"), false)
@@ -417,7 +429,7 @@ impl Shell {
                                 }))
                         ))
                         .children(self.resource_outlet(UiSlot::McpServerActions, Some(&key), cx))
-                        .children(self.resource_outlet(UiSlot::McpToolActions, Some(&key), cx)))
+                        .children(tools))
                 }))
             })
             .when_some(panel.editor.as_ref(), |card, editor| card.child(div().flex().flex_col().gap_2()
@@ -632,7 +644,7 @@ mod tests {
                 shell.mcp_settings.config = Some((
                     root.path().join("fixture.json"),
                     json!({
-                        "mcpServers": {"example": {"command":"fixture", "args":["example"]}}
+                        "mcpServers": {"example": {"command":"fixture", "args":["example"], "toolPolicy":{"allow":["read"]}}}
                     }),
                 ));
                 cx.notify();
@@ -644,6 +656,33 @@ mod tests {
                 .debug_bounds(slot.wire_name())
                 .unwrap_or_else(|| panic!("missing {slot:?}"));
             assert!(bounds.size.width > gpui::px(0.) && bounds.size.height > gpui::px(0.));
+        }
+        let review = cx.debug_bounds("mcp-review-example").unwrap();
+        cx.simulate_click(review.center(), Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("mcp-policy-unknown").is_some());
+        assert!(cx.debug_bounds("mcp-check-unsupported").is_some());
+        assert!(cx.debug_bounds("mcp-check").is_none());
+        for installed in [false, true] {
+            cx.update(|_, cx| {
+                view.update(cx, |shell, cx| {
+                    shell.desktop_plugins.set_archives(if installed {
+                        plugin(&slots)
+                    } else {
+                        Default::default()
+                    });
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            for slot in slots {
+                assert_eq!(crate::frame_probe::painted(cx, slot.wire_name()), installed);
+            }
+            assert_eq!(
+                crate::frame_probe::painted(cx, "mcp-review-example"),
+                installed
+            );
+            assert!(!crate::frame_probe::painted(cx, "mcp-check"));
         }
     }
 

@@ -1,0 +1,14 @@
+{
+  "files": [
+    {"path":"src/limit.js","before":"const limit = 5;\nreturn size < limit;\n","after":"const limit = 8;\nreturn size <= limit;\n"},
+    {"path":"docs/limit.md","before":"# Limits\nUp to 4 items.\n","after":"# Limits\nUp to 8 items.\n"},
+    {"path":"tests/limit.js","before":"","after":"check(8, true);\ncheck(9, false);\n"}
+  ],
+  "commits": [
+    {"id":"abcdef1","parents":["abcdef2","abcdef3"],"refs":["main"],"subject":"Merge limits"},
+    {"id":"abcdef2","parents":["abcdef4"],"refs":[],"subject":"Clarify notes"},
+    {"id":"abcdef3","parents":["abcdef4"],"refs":["topic/limits"],"subject":"Include upper bound"},
+    {"id":"abcdef4","parents":[],"refs":[],"subject":"Initial limit"}
+  ],
+  "pr":{"title":"Include the upper bound","base":"abcdef4","head":"abcdef3"}
+}

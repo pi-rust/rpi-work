@@ -1,0 +1,43 @@
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{color-scheme:light dark;font:13px/1.5 system-ui,sans-serif;--line:color-mix(in srgb,currentColor 22%,transparent);--accent:light-dark(#235e96,#9bcaff)}
+*{box-sizing:border-box;min-width:0}body{margin:10px;overflow-wrap:anywhere}h1,h2,p{margin:.45em 0}h1{font-size:17px}h2{font-size:14px}
+header,.row,nav,label{display:flex;align-items:center;gap:6px;flex-wrap:wrap}header{justify-content:space-between}
+button,textarea,select{font:inherit;color:inherit;background:Canvas;border:1px solid var(--line);max-width:100%;border-radius:6px;padding:4px 8px;overflow-wrap:anywhere}
+textarea,pre,code{font:12px/1.6 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:2}
+textarea{display:block;width:100%;resize:vertical;margin:5px 0}button{cursor:pointer}button:disabled{opacity:.5;cursor:default}button:not(:disabled):hover,button[aria-pressed=true],.primary{border-color:var(--accent);color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,Canvas)}
+fieldset{border:0;padding:0;margin:0}summary{cursor:pointer}details,section{border-block-start:1px solid var(--line);padding-block:8px}nav{margin:8px 0}#status{color:var(--accent)}#status[role=alert]{color:light-dark(#9a2626,#ffaaaa)}
+pre,.box{background:color-mix(in srgb,currentColor 5%,Canvas);padding:8px;border-radius:6px;margin:6px 0}.diff{display:grid;grid-template-columns:5em 1fr;gap:5px;align-items:start}.diff button{padding:0 4px;font-variant-numeric:tabular-nums}.add{background:#22b57329}.del{background:#e05d5129}
+#tree{overflow:auto}svg{display:block}svg text{fill:currentColor;font:12px ui-monospace,monospace}label select{flex:1}input{accent-color:var(--accent)}
+</style>
+<header><h1 data-t="title"></h1><button id="lang" data-t="lang"></button></header>
+<p data-t="notice"></p>
+<fieldset id="controls" disabled>
+ <details id="entry" open><summary id="inputTitle" data-t="entry"></summary>
+ <textarea id="input" rows="6" spellcheck="false" autocomplete="off" aria-labelledby="inputTitle"></textarea>
+ <div class="row"><button id="sample" data-t="sample"></button><button id="load" class="primary" data-t="load"></button></div>
+ </details>
+ <div class="row"><button id="clear" data-t="clear"></button><span id="status" role="status"></span></div>
+ <main id="work" hidden>
+  <nav id="modes"></nav>
+  <section id="files">
+   <nav id="tabs"></nav><h2 id="path"></h2><div class="box" id="props"></div><pre id="preview"></pre>
+   <label><span data-t="against"></span><select id="against"></select></label>
+   <div id="comparison"></div>
+  </section>
+  <section id="batch" hidden>
+   <div class="row"><button id="all" data-t="all"></button><button id="none" data-t="none"></button></div>
+   <div id="list" class="box"></div>
+   <div class="row"><button id="mark" data-t="mark"></button><button id="undo" data-t="undo"></button></div>
+   <pre id="totals"></pre>
+  </section>
+  <section id="graph" hidden><p data-t="edges"></p><div id="tree"></div></section>
+  <section id="review" hidden>
+   <h2 id="pr"></h2><nav id="changed"></nav><p data-t="choose"></p><div id="patch"></div>
+   <label for="note" id="anchor"></label><textarea id="note" rows="3" autocomplete="off" spellcheck="false"></textarea>
+   <button id="add" data-t="save"></button><div id="notes"></div>
+   <label><span data-t="verdict"></span><select id="decision"></select></label>
+   <h2 data-t="draft"></h2><pre id="report"></pre>
+  </section>
+ </main>
+</fieldset>
