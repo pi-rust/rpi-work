@@ -247,6 +247,7 @@ impl Shell {
                 geometry.sidebar_panel > 0. || self.layout.overlay == Some(Overlay::PluginSidebar),
             ),
         ] {
+            let visible = visible && self.plugin_ui.dock_displayed(slot);
             self.sync_plugin_panel(slot, visible, self.plugin_panel_visible(slot, window), cx);
         }
         self.sync_changes_watch(inspector_visible && self.plugin_ui.inspector.is_none(), cx);
@@ -497,9 +498,16 @@ impl Shell {
                 body.child(self.plugin_sidebar_pane(sidebar_panel, window, cx))
             })
             .when(!inspector_fullscreen, |body| {
-                body.child(self.workspace_main(window, cx, |shell, window, cx| {
-                    shell.conversation_columns(geometry, welcome, window, cx)
-                }))
+                let dock_width = width
+                    - rail
+                    - navigation
+                    - sidebar_panel
+                    - if docked { inspector_width } else { 0. };
+                body.child(
+                    self.workspace_main(dock_width, window, cx, |shell, window, cx| {
+                        shell.conversation_columns(geometry, welcome, window, cx)
+                    }),
+                )
             })
             .when(docked || inspector_fullscreen, |body| {
                 body.child(

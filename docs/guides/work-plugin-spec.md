@@ -263,6 +263,8 @@ Install with `rpi-work install ./review-workbench-ui.tar` or import in the deskt
 | `markdown.code.after` | Content below a code block. Use `tool` to match its language. |
 | `nested.components` | Reusable child components |
 
+When the center and bottom panels are both open, users can stack them, split them side by side or merge their tabs. Placement does not change declared slots, bindings or grants. Only the visible document survives a merge. Returning to a hidden tab creates a new instance. Discard replies to the old port and never resubmit unconfirmed operations automatically.
+
 Use `browser.toolbar` and `browser.menu` to open a panel bound to the visible page. See the [browser capability reference](browser-automation.md) and [read-only example](../../examples/work-plugin-browser-reader/plugin.json).
 
 Each UI item needs `id`, `slot` and `title`. Scope defaults to `device` and supports `project`, `session` or `sessionMaybe`. The last allows empty binding and keeps its first session instance. Later binding changes remount the panel. Lower `order` sorts first (default 0). Hide or reorder items in plugin settings.

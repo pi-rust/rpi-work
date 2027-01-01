@@ -247,7 +247,9 @@ impl Shell {
                     })
             }
             UiSlot::CenterTabs | UiSlot::BottomPanels => {
-                !self.layout.inspector_fullscreen && self.layout.overlay.is_none()
+                self.plugin_ui.dock_displayed(slot)
+                    && !self.layout.inspector_fullscreen
+                    && self.layout.overlay.is_none()
             }
             _ => false,
         };

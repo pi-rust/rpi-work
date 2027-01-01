@@ -218,6 +218,7 @@ pub(in crate::shell) struct State {
     sidebar: Option<Surface>,
     sidebar_document: Option<InspectorDocument>,
     docks: HashMap<UiSlot, Surface>,
+    dock_layout: workspace::DockLayout,
     documents: HashMap<UiSlot, Option<InspectorDocument>>,
     browser_target: Option<BrowserTarget>,
     // A reopened panel has a new request, even for the same project and contribution.
@@ -855,7 +856,12 @@ impl Shell {
                 } else if matches!(slot, UiSlot::InspectorMenu | UiSlot::BrowserMenu) {
                     self.inspector_menu_item(id, "blocks", label)
                 } else {
-                    self.button_frame(id)
+                    #[cfg(all(test, feature = "ui-tests"))]
+                    let selector = id.clone();
+                    let button = self.button_frame(id);
+                    #[cfg(all(test, feature = "ui-tests"))]
+                    let button = button.debug_selector(move || selector.to_string());
+                    button
                         .justify_start()
                         .min_w_0()
                         .tab_index(0)
@@ -2054,6 +2060,7 @@ impl Shell {
                 self.plugin_ui.documents.remove(&slot);
             }
             self.plugin_ui.docks.insert(slot, surface);
+            self.plugin_ui.select_dock(slot);
             cx.notify();
             return;
         }
@@ -2758,6 +2765,7 @@ fn plugin_tabs_fixture(
             {"type":"ui","slot":"workspace.center.tabs","id":"center","title":"Overview"},
             {"type":"ui","slot":"workspace.editor.tabs","id":"editor","title":"Editor"},
             {"type":"ui","slot":"workspace.bottom.panels","id":"bottom","title":"Output"},
+            {"type":"ui","slot":"statusbar.items","id":"dock-status","title":"Show output","action":{"type":"openPanel","target":"bottom"}},
             {"type":"ui","slot":"command.palette","id":"show","title":"Launch overview","action":{"type":"openPanel","target":"center"}},
             {"type":"ui","slot":"command.shortcuts","id":"short","title":"mod-shift-j","action":{"type":"openPanel","target":"bottom"}}
         ]);
