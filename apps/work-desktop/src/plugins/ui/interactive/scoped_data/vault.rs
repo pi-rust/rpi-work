@@ -91,7 +91,7 @@ impl NativeVault {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "ui-tests", target_os = "macos")))]
 pub(in crate::shell::desktop_plugins::ui) fn mock_cipher() -> impl VaultCipher {
     struct Local(NativeVault);
     impl VaultCipher for Local {

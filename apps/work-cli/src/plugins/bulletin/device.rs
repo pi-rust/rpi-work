@@ -131,7 +131,7 @@ fn read(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
         use std::os::unix::fs::OpenOptionsExt;
         // As in kit/input.rs, platform fcntl O_NOFOLLOW | O_NONBLOCK | O_NOCTTY.
         #[cfg(target_os = "linux")]
-        options.custom_flags(0o400000 | 0o4000 | 0o400);
+        options.custom_flags(0o400_000 | 0o4000 | 0o400);
         #[cfg(target_os = "macos")]
         options.custom_flags(0x100 | 0x4 | 0x20000);
     }

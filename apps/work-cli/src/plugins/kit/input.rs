@@ -193,10 +193,10 @@ fn open(path: &Path) -> io::Result<File> {
 fn open(path: &Path) -> io::Result<File> {
     use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
     // Linux fcntl.h. Keep the parent open while selecting each single component.
-    const NOFOLLOW: i32 = 0o400000;
+    const NOFOLLOW: i32 = 0o400_000;
     const NONBLOCK: i32 = 0o4000;
     const NOCTTY: i32 = 0o400;
-    const DIRECTORY: i32 = 0o200000;
+    const DIRECTORY: i32 = 0o200_000;
     let mut parent = File::open("/")?;
     let mut parts = path.components().skip(1).peekable();
     while let Some(part) = parts.next() {

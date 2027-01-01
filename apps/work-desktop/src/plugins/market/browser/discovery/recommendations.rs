@@ -432,7 +432,17 @@ mod tests {
         fs::write(&file, r#"{"schemaVersion":1,"plugins":[]}"#).unwrap();
         assert!(read(&root).unwrap().is_empty());
         assert!(read(Path::new(".")).is_none());
-        assert!(read(&root.join("child/..")).is_none());
+        // Windows canonicalize returns a verbatim path. PathBuf::join on
+        // that prefix would resolve the parent before read could validate it.
+        let mut traversal = root.as_os_str().to_owned();
+        traversal.push(std::path::MAIN_SEPARATOR_STR);
+        traversal.push("child");
+        traversal.push(std::path::MAIN_SEPARATOR_STR);
+        traversal.push("..");
+        let traversal = Path::new(&traversal);
+        assert!(traversal.components().any(|c| c == Component::ParentDir));
+        assert!(!valid_root(traversal));
+        assert!(read(traversal).is_none());
         fs::write(&file, vec![b' '; MAX_BYTES as usize + 1]).unwrap();
         assert!(read(&root).is_none());
     }
