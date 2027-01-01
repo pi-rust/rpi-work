@@ -70,22 +70,24 @@ fn read_bounded(path: &Path, limit: u64) -> Option<Vec<u8>> {
 }
 
 fn export_list(path: &Path, prefs: &Preferences, store: &Store) -> Output {
-    let write = || -> io::Result<()> {
-        let bytes = prefs
-            .export_migration(store, HOST_VERSION)
-            .ok_or(io::ErrorKind::InvalidData)?;
-        let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        let mut stage = tempfile::NamedTempFile::new_in(parent)?;
-        stage.write_all(&bytes)?;
-        stage.as_file().sync_all()?;
-        stage.persist_noclobber(path).map_err(|error| error.error)?;
-        Ok(())
+    let Some(bytes) = prefs.export_migration(store, HOST_VERSION) else {
+        return Output::ExportFailed;
     };
-    match write() {
+    match save_new_json(path, &bytes) {
         Ok(()) => Output::Exported,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Output::Exists,
         Err(_) => Output::ExportFailed,
     }
+}
+
+/// Publish a user-selected export atomically. A pre-existing file or symlink wins.
+pub(super) fn save_new_json(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut stage = tempfile::NamedTempFile::new_in(parent)?;
+    stage.write_all(bytes)?;
+    stage.as_file().sync_all()?;
+    stage.persist_noclobber(path).map_err(|error| error.error)?;
+    Ok(())
 }
 
 fn preview_list(path: &Path, prefs: &Preferences, store: &Store) -> Output {

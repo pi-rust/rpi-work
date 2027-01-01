@@ -219,6 +219,9 @@ impl Shell {
     }
 }
 
+#[path = "report.rs"]
+mod report;
+
 #[cfg(all(test, feature = "ui-tests"))]
 #[gpui::test]
 fn local_activity_is_opt_in_bounded_and_rejects_late_results(cx: &mut gpui::TestAppContext) {
@@ -284,6 +287,17 @@ fn local_activity_is_opt_in_bounded_and_rejects_late_results(cx: &mut gpui::Test
     click(cx, "permission-trace");
     let stale = cx.update(|_, cx| {
         view.update(cx, |shell, cx| {
+            shell.record_plugin_event(crate::shell::desktop_plugins::Lifecycle::FileSaved);
+            shell.record_plugin_debug_event("unregistered payload");
+            let recent = &shell
+                .resource_settings
+                .plugins
+                .debugger
+                .as_ref()
+                .unwrap()
+                .events;
+            assert_eq!(recent.count, 1);
+            assert_eq!(recent.recent.len(), 1);
             assert!(shell.begin_permission_trace("other", cap).is_none());
             assert!(
                 shell
@@ -311,6 +325,28 @@ fn local_activity_is_opt_in_bounded_and_rejects_late_results(cx: &mut gpui::Test
         })
     });
     cx.run_until_parked();
+    let report = root.path().join("report.json");
+    let save = |cx: &mut gpui::VisualTestContext| {
+        click(cx, "export-debug-counts");
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| Some(report.clone()));
+        cx.run_until_parked();
+    };
+    save(cx);
+    let bytes = std::fs::read_to_string(&report).unwrap();
+    let data: serde_json::Value = serde_json::from_str(&bytes).unwrap();
+    assert_eq!(data["panel"]["calls"], ROW_LIMIT);
+    assert_eq!(data["panel"]["errors"], 1);
+    assert_eq!(data["eventCount"], 1);
+    assert!(
+        !bytes.contains(cap)
+            && !bytes.contains(plugin)
+            && !bytes.contains("unregistered")
+            && !bytes.contains("file.saved")
+    );
+    std::fs::write(&report, b"existing").unwrap();
+    save(cx);
+    assert_eq!(std::fs::read(&report).unwrap(), b"existing");
     click(cx, "permission-trace");
     cx.update(|_, cx| {
         assert!(
@@ -322,6 +358,7 @@ fn local_activity_is_opt_in_bounded_and_rejects_late_results(cx: &mut gpui::Test
         )
     });
     click(cx, "permission-trace");
+    click(cx, "export-debug-counts");
     cx.update(|_, cx| {
         view.update(cx, |shell, cx| {
             shell.finish_permission_trace(stale, true, cx);
@@ -342,4 +379,8 @@ fn local_activity_is_opt_in_bounded_and_rejects_late_results(cx: &mut gpui::Test
             assert!(shell.begin_permission_trace(plugin, cap).is_none());
         })
     });
+    let late = root.path().join("late.json");
+    cx.simulate_new_path_selection(|_| Some(late.clone()));
+    cx.run_until_parked();
+    assert!(!late.exists());
 }

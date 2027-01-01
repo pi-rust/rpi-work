@@ -35,6 +35,28 @@ All mock grants start disabled. Toggle `desktop.notify` to try the sample. Chang
 
 `simulate` accepts repeated `--grant CAPABILITY` flags and optionally `--remote`. The `probes` array tests each panel/action pair with empty arguments against declaration, scope, inspector restrictions, `localOnly`, limits and mock grants. An allowed probe only describes admission to the mock. Real calls also need valid arguments, live registrations and any native approvals.
 
+## Profile an isolated Node test
+
+Use a dedicated Node process and a trusted offline fixture. Set `PROFILE_DIR` to a new temporary directory and run the example from the repository root with `node --input-type=module`. The profiler connects to V8 on the current thread without opening a debugger port. The callback runs once and must terminate on its own. Never load untrusted plugin code into this process.
+
+```js
+import {profileFixture} from './crates/foundation/work-plugin-api/sdk/local-profile.mjs'
+import {writeFile} from 'node:fs/promises'
+import {join} from 'node:path'
+
+const result = await profileFixture(function calculate() {
+  const end = performance.now() + 100
+  let sum = 0
+  while (performance.now() < end) sum += Math.sqrt(sum + 1)
+  return sum
+}, {labels: ['calculate']})
+const {before, after, samples, truncated, svg} = result
+console.log({before, after, samples, truncated})
+await writeFile(join(process.env.PROFILE_DIR, 'samples.svg'), svg, {flag:'wx'})
+```
+
+Width represents CPU sample count. Child calls appear above callers. Frames use numeric IDs by default. `labels` accepts up to 128 public ASCII identifiers of at most 64 characters each. V8 can inline functions. The graph stops at 64 levels or 2,048 boxes and sets `truncated` when it omits frames. Short runs can produce no samples. Call `memorySnapshot()` separately for V8 heap spaces and Node counters in bytes without dumping heap objects. RSS covers the entire test process. Other runtime activity can affect the numbers. Measure desktop and QuickJS processes separately.
+
 ## Verification
 
 ```sh

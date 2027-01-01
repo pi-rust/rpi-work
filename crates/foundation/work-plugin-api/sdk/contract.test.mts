@@ -227,3 +227,10 @@ export async function encryptedNotes(client:ProjectClient<{
   // @ts-expect-error Only an object can be saved.
   await client.call('save', {expectedVersion:data.version, value:null});
 }
+
+import {profileFixture,memorySnapshot,type MemorySnapshot} from './local-profile.mjs';
+export async function measureLocalFixture(run:()=>Promise<void>) {
+  const initial:MemorySnapshot=memorySnapshot();
+  const {svg,samples,after}=await profileFixture(run,{labels:['fixtureCall']});
+  return {svg,samples,delta:after.heapUsed-initial.heapUsed};
+}

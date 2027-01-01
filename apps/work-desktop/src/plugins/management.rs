@@ -703,6 +703,7 @@ impl Shell {
             )
             .when(local, |body| {
                 body.children(self.worker_controls(debugger, cx))
+                    .child(self.diagnostic_export_button(debugger, cx))
                     .child(self.permission_activity(record, cx))
             })
             .when(project, |body| {

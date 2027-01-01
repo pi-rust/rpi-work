@@ -219,6 +219,16 @@ impl Shell {
         }
     }
 
+    // Resolve the scope once per results page. Never query the plugin registry
+    // separately for each hit when the outlet is absent or the route is stale.
+    pub(super) fn search_action_scope(&self, query: &ProjectSearchQuery) -> Option<&Search> {
+        let search = self.files.search.as_ref()?;
+        (self.has_plugin_slot(UiSlot::FileSearchResultActions)
+            && self.file_plugin_scope() == Some(&search.scope)
+            && matches!(&self.files.route, Some(Route::Search(current)) if current == query))
+        .then_some(search)
+    }
+
     pub(super) fn project_search_view(&self, cx: &Context<Self>) -> AnyElement {
         let Some(search) = self.files.search.as_ref() else {
             return div().into_any_element();
@@ -270,9 +280,7 @@ impl Shell {
             (_, Some(Err(error))) => results = results.child(self.project_note(error, true)),
             (Some(query), Some(Ok(Contents::Search(found)))) => {
                 let slot = UiSlot::FileSearchResultActions;
-                let show_actions = self.has_plugin_slot(slot)
-                    && self.file_plugin_scope() == Some(&search.scope)
-                    && matches!(&self.files.route, Some(Route::Search(current)) if *current == query);
+                let actions_for = self.search_action_scope(&query);
                 if found.hits.is_empty() {
                     results = results
                         .child(self.project_note(self.tr("没有匹配结果。", "No matches."), false));
@@ -321,8 +329,8 @@ impl Shell {
                     );
                     // Keep each action outside the open-file button and scope its GPUI
                     // identity to the hit, including repeated lines from one file.
-                    if show_actions
-                        && search_result_path(&search.directory, &hit.path)
+                    if let Some(active) = actions_for
+                        && search_result_path(&active.directory, &hit.path)
                         && let Some(actions) = self.plugin_outlet(slot, Some(&hit.path), cx)
                     {
                         results = results.child(

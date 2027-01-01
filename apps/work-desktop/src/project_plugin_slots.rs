@@ -462,7 +462,6 @@ pub(super) mod tests {
         use work_core::api::{
             ProjectSearchHit, ProjectSearchMode, ProjectSearchQuery, ProjectSearchResults,
         };
-        let executor = cx.executor();
         let root = tempfile::tempdir().unwrap();
         let (view, cx) = fixture(cx, root.path());
         let slots = [
@@ -482,21 +481,24 @@ pub(super) mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("file.search.actions").is_some());
         assert!(cx.debug_bounds("file.search.result.actions").is_none());
+        let expected = ProjectSearchQuery {
+            mode: ProjectSearchMode::Text,
+            directory: "src".into(),
+            query: "needle".into(),
+        };
         cx.simulate_input("needle");
         cx.run_until_parked();
-        // Drain the debounced request before replacing its response. Otherwise
-        // the delayed query can restore the route we invalidate below.
-        executor.advance_clock(std::time::Duration::from_secs(1));
+        // Enter cancels the debounce through the real input handler. Check the
+        // route it selected before supplying a controlled search response.
+        cx.dispatch_action(gpui_component::input::Enter { secondary: false });
         cx.run_until_parked();
         cx.update(|_, cx| {
             view.update(cx, |shell, cx| {
                 shell.files.pending = None;
                 shell.files.sequence += 1;
-                shell.files.route = Some(Route::Search(ProjectSearchQuery {
-                    mode: ProjectSearchMode::Text,
-                    directory: "src".into(),
-                    query: "needle".into(),
-                }));
+                assert!(
+                    matches!(&shell.files.route,Some(Route::Search(current)) if current==&expected)
+                );
                 shell.files.result = Some(Ok(Contents::Search(ProjectSearchResults {
                     hits: vec![ProjectSearchHit {
                         path: "src/main.rs".into(),
@@ -515,12 +517,20 @@ pub(super) mod tests {
         assert!(cx.debug_bounds("file.search.result.actions").is_some());
         cx.update(|_, cx| {
             view.update(cx, |shell, cx| {
+                assert!(shell.search_action_scope(&expected).is_some());
                 shell.files.route = None;
                 cx.notify();
             });
         });
         cx.run_until_parked();
-        assert!(cx.debug_bounds("file.search.result.actions").is_none());
+        // GPUI 0.2 retains debug bounds in both reusable frames. Verify the
+        // actual outlet scope and replay the original hit target after removal.
+        cx.update(|_,cx|{
+            let shell=view.read(cx);
+            assert!(shell.files.route.is_none());
+            assert!(shell.search_action_scope(&expected).is_none());
+            assert!(matches!(&shell.files.result,Some(Ok(Contents::Search(results))) if results.hits.len()==1));
+        });
         assert!(cx.debug_bounds("file.search.actions").is_some());
         cx.simulate_click(button.center(), Default::default());
         cx.run_until_parked();

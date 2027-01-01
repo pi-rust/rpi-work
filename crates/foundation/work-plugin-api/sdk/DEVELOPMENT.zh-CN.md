@@ -35,6 +35,28 @@ node "$sdk/dev.mjs" serve "$scratch/panel"
 
 `simulate` 可重复传入 `--grant 能力名`，添加 `--remote` 模拟远程。`probes` 数组逐面板、逐动作以空参数检查声明、作用域、检查器限制、`localOnly`、清单限额及模拟授权。通过只表示模拟器准入。真实调用还需要合法参数、有效注册和相应的原生确认。
 
+## 分析独立的 Node 测试
+
+仅在独立 Node 进程中分析自己信任的离线夹具。先准备一个临时目录并将 `PROFILE_DIR` 指向它，再从仓库根目录用 `node --input-type=module` 运行示例。分析器在当前线程连接 V8，不打开调试端口。回调只运行一次，需自行确保结束。不要载入来源不明的插件代码。
+
+```js
+import {profileFixture} from './crates/foundation/work-plugin-api/sdk/local-profile.mjs'
+import {writeFile} from 'node:fs/promises'
+import {join} from 'node:path'
+
+const result = await profileFixture(function calculate() {
+  const end = performance.now() + 100
+  let sum = 0
+  while (performance.now() < end) sum += Math.sqrt(sum + 1)
+  return sum
+}, {labels: ['calculate']})
+const {before, after, samples, truncated, svg} = result
+console.log({before, after, samples, truncated})
+await writeFile(join(process.env.PROFILE_DIR, 'samples.svg'), svg, {flag:'wx'})
+```
+
+宽度表示 CPU 样本数，子调用位于父调用上方。默认用编号代替函数名。`labels` 最多允许 128 个长度不超过 64 的 ASCII 标识符，仅允许公开的名字。V8 的内联优化可能合并函数。图形最多 64 层、2048 个方块，省略部分时 `truncated` 为真。短任务可能没有样本。`memorySnapshot()` 也可单独调用，返回以字节计的 V8 堆分区和 Node 内存统计，不转储堆对象。RSS 包含整个测试进程，其他运行时活动也会影响结果。此处数据仅代表开发测试环境，无法代替桌面或 QuickJS 进程实测。
+
 ## 验证
 
 ```sh
