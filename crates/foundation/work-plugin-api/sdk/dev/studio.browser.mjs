@@ -4,7 +4,7 @@ import {createRequire} from 'node:module';
 import {mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {inspect, prepareInspector, source} from './archive.mjs';
+import {digest, inspect, prepareInspector, source} from './archive.mjs';
 import {scaffold} from './scaffold.mjs';
 import {serve} from './server.mjs';
 import {studioOptions} from './studio-server.mjs';
@@ -199,4 +199,173 @@ test('Studio inserts real action calls, downloads types, injects faults and edit
   });
   assert.deepEqual(await ids(),['hello']);
   assert.deepEqual(errors,[]);
+});
+
+// Read only our own generated ustar downloads. Never extract or execute source files.
+function entries(bytes) {
+  const files = new Map();
+  let pos = 0;
+  while (bytes[pos]) {
+    const path = bytes.toString('ascii',pos,bytes.indexOf(0,pos));
+    const size = Number.parseInt(bytes.toString('ascii',pos+124,pos+135),8);
+    assert.equal(bytes.toString('ascii',pos+257,pos+262),'ustar');
+    assert.equal(files.has(path),false);
+    files.set(path,bytes.toString('utf8',pos+512,pos+512+size));
+    pos += 512 + Math.ceil(size/512)*512;
+  }
+  assert.deepEqual(bytes.subarray(pos),Buffer.alloc(1024));
+  return files;
+}
+function generatedFixture(bytes,version) {
+  if (!bytes.toString('ascii',0,12).startsWith('plugin.json\0')) return fixture(bytes,version);
+  const files = entries(bytes);
+  assert.equal(files.size,1);
+  const manifest = JSON.parse(files.get('plugin.json'));
+  return {...fixture(bytes,version),plugin:manifest.id,version:manifest.version,sha256:digest(bytes),
+    actions:{},panels:[],slots:manifest.contributions.map(({id,slot,scope}) => ({id,slot,scope}))};
+}
+
+test('Visual workbench edits, binds, drags, validates and exports an isolated project', async t => {
+  const base = mkdtempSync(join(tmpdir(),'workbench-')), dir = join(base,'panel');
+  t.after(() => rmSync(base,{recursive:true,force:true}));
+  scaffold(dir,plugin,host);
+  const load = source(dir), original = load();
+  const parser = process.env.WORK_SDK_CONTRACT === '1' ? inspect : generatedFixture;
+  const server = await serve(load,bytes => parser(bytes,host),0,studioOptions([host,'0.9.0'],parser));
+  t.after(server.close);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext({locale:'en-US'}), page = await context.newPage();
+  context.setDefaultTimeout(6500);
+  const errors = [], downloads = [];
+  page.on('pageerror',e => errors.push(e.message));
+  page.on('download',d => downloads.push(d.suggestedFilename()));
+  await context.route('**/*',route => {
+    if (route.request().url().startsWith(server.url)) return route.continue();
+    errors.push('external request');
+    return route.abort();
+  });
+  const button = name => page.getByRole('button',{name,exact:true});
+  const field = name => page.getByLabel(name,{exact:true});
+  const read = async name => {
+    const pending = page.waitForEvent('download');
+    await button(name).click();
+    return readFileSync(await (await pending).path());
+  };
+  await page.goto(server.url);
+  await button('Visual workbench').click();
+  const build = 'Check & download source';
+  assert.equal(await button(build).isDisabled(),true);
+  const search = page.getByRole('searchbox');
+  await search.fill('provider.details.sections');
+  assert.equal(await page.locator('.map button').count(),1);
+  await button('Provider details').click();
+  await search.fill('browser.toolbar');
+  assert.equal(await page.locator('.map button').count(),0);
+  await search.clear();
+  await field('Plugin ID').fill('example.visual');
+  await field('Card title').fill('<img src=x onerror=alert(0)>');
+  await field('Percent (0–100)').fill('101');
+  assert.equal(await button(build).isDisabled(),true);
+  await field('Percent (0–100)').fill('37');
+  await field('Bind sample field').selectOption('build.percent');
+  await field('Build stage').selectOption('2');
+  await page.getByText('100%',{exact:true}).waitFor();
+  await button('+ Badge').dragTo(button('Goal status'));
+  await field('Bind sample field').selectOption('build.state');
+  await page.getByText('Passed',{exact:true}).last().waitFor();
+  await page.locator('article').last().dragTo(page.locator('article').first());
+  // Start moving before scrolling the destination into view, as in a cross-screen drag.
+  const card = page.locator('article').last();
+  await card.scrollIntoViewIfNeeded();
+  const {x,y} = await card.boundingBox();
+  await page.mouse.move(x+8,y+8);
+  await page.mouse.down();
+  await page.mouse.move(x+20,y+20,{steps:3});
+  await button('Tasks').scrollIntoViewIfNeeded();
+  const dest = await button('Tasks').boundingBox();
+  await page.mouse.move(dest.x+10,dest.y+10,{steps:8});
+  await page.mouse.move(dest.x+12,dest.y+12);
+  await page.mouse.up();
+  await button('Down').first().press('Enter');
+  await button('Append stage').click();
+  await field('Build stage').selectOption('3');
+  await button('Append stage').click();
+  await button('Step through').click();
+  await page.getByText('100%',{exact:true}).waitFor();
+  await button('Step through').click();
+  await page.getByText('40%',{exact:true}).waitFor();
+  await page.locator('.map button').first().evaluate(node => {
+    const transfer = new DataTransfer();
+    transfer.setData('text/html','<script>throw Error()</script>');
+    node.dispatchEvent(new DragEvent('drop',{dataTransfer:transfer,bubbles:true,cancelable:true}));
+  });
+  assert.equal(await page.locator('article').count(),2);
+  assert.equal(await page.locator('img,iframe').count(),0);
+  const files = entries(await read(build));
+  assert.deepEqual([...files.keys()],['plugin/plugin.json','plugin.test.mjs','README.md','LISTING.md','PERMISSIONS.md','acceptance.json']);
+  const data = JSON.parse(files.get('plugin/plugin.json'));
+  assert.equal(data.id,'example.visual');
+  assert.deepEqual(data.contributions.map(c => [c.order,c.slot,c.scope,c.component]),[
+    [0,'workspace.tasks.items','project',{kind:'progress',percent:40}],
+    [1,'conversation.goal.status','session',{kind:'badge',label:'Failed'}]
+  ]);
+  assert.match(data.contributions[0].title,/onerror/);
+  for (const [path,value] of files) {
+    assert.doesNotMatch(value,/example\.studio|unexpected execution|desktop.notify|build\.state/);
+    if (path !== 'plugin/plugin.json') assert.doesNotMatch(value,/onerror/);
+  }
+  const pluginTar = await read('plugin.tar');
+  assert.deepEqual(entries(pluginTar),new Map([['plugin.json',files.get('plugin/plugin.json')]]));
+  assert.equal((await read('plugin.json')).toString(),files.get('plugin/plugin.json'));
+  const acceptance = JSON.parse(await read('acceptance.json'));
+  assert.equal(acceptance.sha256,digest(pluginTar));
+  assert.deepEqual(acceptance.hosts.map(h => h.accepted),[true,false]);
+  assert.equal(acceptance.unitTestsRun,false);
+  assert.deepEqual(acceptance,JSON.parse(files.get('acceptance.json')));
+  assert.deepEqual(original,load());
+  await field('Card title').fill('another');
+  assert.equal(await button('plugin.tar').count(),0);
+  const rejected = 'Project rejected or source changed. Check the fields and retry.';
+  await page.route('**/validate',async route => {
+    const response = await route.fetch();
+    await route.fulfill({json:{...await response.json(),sha256:'bad'}});
+  },{times:1});
+  await button(build).click();
+  await page.getByText(rejected).waitFor();
+  assert.equal(await button('plugin.tar').count(),0);
+  let release,started;
+  const queued = new Promise(resolve => { started = resolve; });
+  const wait = new Promise(resolve => { release = resolve; });
+  await page.route('**/validate',async route => {
+    const response = await route.fetch();
+    started();
+    await wait;
+    await route.fulfill({response});
+  },{times:1});
+  await button(build).click();
+  await queued;
+  await field('Build stage').selectOption('0');
+  const delivered = page.waitForResponse('**/validate');
+  release();
+  await delivered;
+  await page.getByText('Unverified project',{exact:true}).waitFor();
+  assert.equal(await button('plugin.tar').count(),0);
+  const next = join(base,'new.json');
+  writeFileSync(next,readFileSync(join(dir,'plugin.json')));
+  renameSync(next,join(dir,'plugin.json'));
+  await page.locator('header output').getByText(/#2$/).waitFor();
+  assert.equal(await page.locator('article').count(),0);
+  assert.deepEqual(downloads,['project.tar','plugin.tar','plugin.json','acceptance.json']);
+  assert.deepEqual(errors,[]);
+  const zh = await browser.newPage({locale:'zh-CN',viewport:{width:390,height:780}});
+  zh.setDefaultTimeout(6500);
+  await zh.route('**/*',r => r.request().url().startsWith(server.url) ? r.continue() : r.abort());
+  await zh.goto(server.url);
+  await zh.getByRole('button',{name:'可视化工作台'}).click();
+  await zh.getByRole('button',{name:'模型参数'}).click();
+  await zh.getByLabel('绑定模拟字段').selectOption('build.percent');
+  await zh.getByRole('button',{name:'校验工程'}).click();
+  await zh.getByText('主宿主校验通过').waitFor();
+  assert.equal(await zh.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
 });

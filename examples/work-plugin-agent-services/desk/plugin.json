@@ -1,0 +1,9 @@
+{
+  "schemaVersion":2, "id":"example.agent-desk", "name":"Agent desk · Agent 协作", "version":"1.0.0",
+  "engines":{"work":">=0.1.72, <0.2.0"},
+  "background":{"activation":"onDemand","permissions":[
+    "background.run", "background.services.call", "background.services.resolve",
+    "background.connect.example.agent-clean", "background.connect.example.agent-count"
+  ]},
+  "contributions":[{"type":"ui","id":"agents","slot":"inspector.tabs","scope":"project","title":"Agents · 协作"}]
+}

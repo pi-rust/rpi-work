@@ -92,3 +92,20 @@ test('CLI derives types, reference, scans and migration decisions from inspected
   assert.deepEqual(audit.baseline.changes.map(row=>row.key),['action/notify','action/toast']);
   assert.doesNotMatch(JSON.stringify(audit),/privateFixture|index\.html|component\.json/);
 });
+
+test('Rust inspector accepts all workbench location presets and native card kinds',async () => {
+  const {catalog} = await import('./catalog.mjs');
+  const {MANIFEST_BYTES,inspect} = await import('./archive.mjs');
+  const {positions,cardKinds,newCard,compileLayout,layoutArchive} = await import('./designer.mjs');
+  const host = '1.0.0', id = 'example.visual', registry = catalog();
+  for (const {kind} of cardKinds) {
+    const {title,component} = newCard(kind,[],{host,plugin:id});
+    const rows = positions(registry).map(({slot},i) => ({id:`card-${i}`,title,slot,component}));
+    const {source,manifest} = compileLayout({id,version:host,name:'Workbench',rows},{registry,host,manifestBytes:MANIFEST_BYTES});
+    const report = inspect(Buffer.from(layoutArchive(source)),host);
+    assert.deepEqual(report.slots,manifest.contributions.map(({id,slot,scope}) => ({id,slot,scope})));
+    assert.deepEqual(report.dependencies,[]);
+    assert.deepEqual(report.actions,{});
+    assert.deepEqual(report.panels,[]);
+  }
+});

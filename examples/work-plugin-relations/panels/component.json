@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "example.relations",
+  "version": "1.0.0",
+  "title": "Shelf ledger · 货架台账",
+  "description": "Local project inventory · 本机项目库存",
+  "panels": [{"id":"ledger","slot":"workspace.center.tabs","title":"Shelf ledger · 货架台账","entry":"ledger.html","protocol":1}],
+  "actions": {
+    "load": {"capability":"desktop.data.get","localOnly":true},
+    "save": {"capability":"desktop.data.commit","localOnly":true}
+  }
+}

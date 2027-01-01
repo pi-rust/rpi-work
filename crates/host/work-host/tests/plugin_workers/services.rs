@@ -1,4 +1,6 @@
-use super::*;
+use super::{
+    Archive, BTreeSet, Command, Fixture, Store, Supervisor, VERSION, Value, install, json,
+};
 
 const CALL: &str = "background.services.resolve";
 const SHARE: &str = "background.services.bind";
@@ -118,7 +120,194 @@ pub(super) async fn negotiated_services() {
             "refused"
         );
     }
+    drop(kit);
+    agent_services().await;
     println!(
         "Negotiated services, typed requests, optional fallback, recursion, replacement and revocation passed"
+    );
+}
+
+// Exercise the shipped scripts, manifests and panel without requiring Python in Rust CI.
+macro_rules! example {
+    ($file:literal) => {
+        include_str!(concat!(
+            "../../../../../examples/work-plugin-agent-services/",
+            $file
+        ))
+    };
+}
+const CLEAN: &str = "example.agent-clean";
+const COUNT: &str = "example.agent-count";
+const DESK: &str = "example.agent-desk";
+const PANEL: &str = "desktop.runtime.message";
+const TICKET: &str = "12345678-abcd-4abc-8abc-123456789abc";
+
+fn install_agent(manifest: &str, main: &str, panel: bool) -> Store {
+    let sdk = include_str!("../../../../foundation/work-plugin-api/sdk/agent-services.mjs")
+        .replace("export ", "");
+    let contracts = if panel {
+        example!("desk/contracts.js")
+    } else {
+        ""
+    };
+    let worker = format!("{sdk}\n{contracts}{main}");
+    let mut archive = tar::Builder::new(Vec::new());
+    let mut add = |path: &str, data: &str| {
+        let mut header = tar::Header::new_ustar();
+        header.set_mode(0o644);
+        header.set_size(data.len() as u64);
+        archive
+            .append_data(&mut header, path, data.as_bytes())
+            .unwrap();
+    };
+    add("plugin.json", manifest);
+    add("background/main.js", &worker);
+    if panel {
+        let client = include_str!("../../../../foundation/work-plugin-api/sdk/work.mjs");
+        let module = example!("desk/panel.mjs");
+        add(
+            "panels/component.json",
+            example!("desk/panels/component.json"),
+        );
+        add("panels/client.json", example!("desk/panels/client.json"));
+        add("panels/agents.html", example!("desk/panels/agents.html"));
+        add(
+            "panels/client/agents.mjs",
+            &format!("{client}\n{contracts}{module}"),
+        );
+    }
+    let bytes = archive.into_inner().unwrap();
+    let parsed = Archive::parse(&bytes, VERSION).unwrap();
+    let bg = parsed.manifest().background.as_ref().unwrap();
+    let mut approved: BTreeSet<_> = bg.permissions.iter().cloned().collect();
+    assert!(Store::install(&parsed, None, None).is_err());
+    if panel {
+        assert!(
+            Store::install_with_inspector_grants(&parsed, None, None, approved.clone()).is_err()
+        );
+        approved.insert(PANEL.to_owned());
+    }
+    Store::install_with_inspector_grants(&parsed, None, None, approved)
+        .unwrap()
+        .commit_with_archive(&bytes)
+        .unwrap()
+}
+
+async fn desk_message(kit: &Fixture, mut input: Value) -> Value {
+    input["ticket"] = json!(TICKET);
+    let command = Command::from_panel(PANEL, json!({"input":input})).unwrap();
+    kit.invoke(DESK, command).await.unwrap()
+}
+
+fn agent_fixture() -> Fixture {
+    install_agent(
+        example!("clean/plugin.json"),
+        example!("clean/main.js"),
+        false,
+    );
+    install_agent(
+        example!("count/plugin.json"),
+        example!("count/main.js"),
+        false,
+    );
+    // A matching optional signature and outbound permission cannot replace the reverse grant.
+    install(
+        "agent-outsider",
+        "onDemand",
+        &[
+            "background.run",
+            "background.services.call",
+            CALL,
+            "background.connect.example.agent-clean",
+        ],
+        r"work.on('message', () => {
+        try { work.services.resolve([{provider:'example.agent-clean',name:'text.clean',versions:'^1',
+            optional:true,signature:{input:'string',output:'string'}}]); return true }
+        catch { return false }
+    })",
+    );
+    Fixture {
+        store: install_agent(example!("desk/plugin.json"), example!("desk/main.js"), true),
+        supervisor: Supervisor::start(VERSION).unwrap(),
+    }
+}
+
+async fn agent_services() {
+    let mut kit = agent_fixture();
+    assert_eq!(
+        kit.invoke("agent-outsider", Command::Message(Value::Null))
+            .await
+            .unwrap(),
+        false
+    );
+    assert_eq!(
+        desk_message(&kit, json!({"op":"discover","provider":"rpc-server"})).await["state"],
+        "unavailable"
+    );
+    assert_eq!(
+        kit.invoke(CLEAN, Command::Status).await.unwrap()["running"],
+        false
+    );
+    let discover = json!({"op":"discover"});
+    let run = json!({"op":"run","choice":"team","text":"  two   words  "});
+    let next = json!({"op":"next","index":1});
+    let catalog = desk_message(&kit, discover.clone()).await;
+    assert_eq!(catalog["agents"].as_array().unwrap().len(), 3);
+    assert_eq!(catalog["agents"][0]["version"], "1.1.0");
+    let cleaned = desk_message(&kit, run.clone()).await;
+    assert_eq!(cleaned["value"], "two words");
+    assert_eq!(cleaned["receipt"]["provider"], CLEAN);
+    let words = desk_message(&kit, next.clone()).await;
+    assert_eq!(words["receipt"]["provider"], COUNT);
+    assert_eq!(words["value"], 2);
+    let last = desk_message(&kit, json!({"op":"next","index":2})).await;
+    assert_eq!(last["value"], 9);
+    assert_eq!(last["state"], "completed");
+    assert_eq!(
+        desk_message(&kit, next.clone()).await["state"],
+        "unavailable"
+    );
+
+    assert_eq!(desk_message(&kit, discover.clone()).await, catalog);
+    assert_eq!(desk_message(&kit, run.clone()).await, cleaned);
+    assert_eq!(
+        desk_message(&kit, json!({"op":"cancel"})).await["state"],
+        "cancelled"
+    );
+    assert_eq!(
+        desk_message(&kit, next.clone()).await["state"],
+        "unavailable"
+    );
+
+    assert_eq!(desk_message(&kit, discover.clone()).await, catalog);
+    kit.invoke(CLEAN, Command::Reload).await.unwrap();
+    let stale = desk_message(&kit, run.clone()).await;
+    assert_eq!(stale["state"], "failed");
+    assert!(stale.get("value").is_none());
+    assert_eq!(desk_message(&kit, discover.clone()).await, catalog);
+    kit.invoke(DESK, Command::Reload).await.unwrap();
+    assert_eq!(
+        desk_message(&kit, run.clone()).await["state"],
+        "unavailable"
+    );
+
+    assert_eq!(desk_message(&kit, discover.clone()).await, catalog);
+    assert_eq!(desk_message(&kit, run).await, cleaned);
+    kit.store = Store::revoke_inspector_grants(kit.record(COUNT)).unwrap();
+    let revoked = desk_message(&kit, next).await;
+    assert_eq!(revoked["state"], "failed");
+    assert!(revoked.get("value").is_none());
+    assert_eq!(desk_message(&kit, discover).await["state"], "unavailable");
+    kit.store = Store::revoke_inspector_grants(kit.record(DESK)).unwrap();
+    assert!(
+        kit.invoke(
+            DESK,
+            Command::Message(json!({"op":"discover","ticket":TICKET}))
+        )
+        .await
+        .is_err()
+    );
+    println!(
+        "Agent packages, reciprocal admission, pipeline, cancellation, reload and revocation passed"
     );
 }

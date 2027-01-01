@@ -1,0 +1,7 @@
+{
+  "schemaVersion":2, "id":"example.agent-clean", "name":"Text cleanup · 文本整理", "version":"1.0.0",
+  "engines":{"work":">=0.1.72, <0.2.0"},
+  "background":{"activation":"onDemand","permissions":[
+    "background.run", "background.services.provide", "background.services.bind", "background.connect.example.agent-desk"
+  ]}
+}

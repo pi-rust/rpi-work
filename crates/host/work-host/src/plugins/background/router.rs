@@ -40,6 +40,28 @@ impl Manager {
         Ok(json!(listeners.len()))
     }
 
+    // The caller holds the provider admission throughout this mutation.
+    fn change_service(
+        &mut self,
+        id: &str,
+        name: &str,
+        op: &str,
+        request: &Value,
+    ) -> Result<Value, String> {
+        let worker = self.workers.get_mut(id).ok_or("Missing worker")?;
+        if op == "unregister" {
+            worker.services.remove(name);
+        } else {
+            if worker.services.len() >= 32 || worker.services.contains_key(name) {
+                return Err("Duplicate service or registration limit".into());
+            }
+            worker
+                .services
+                .insert(name.to_owned(), super::service::Service::parse(request)?);
+        }
+        Ok(Value::Null)
+    }
+
     pub(super) async fn route(&mut self, id: &str, request: &Value) -> Result<Value, String> {
         let op = field(request, "op")?;
         if op == "resolve" {
@@ -85,18 +107,7 @@ impl Manager {
             field(request, "name")?
         };
         if matches!(op, "register" | "unregister") {
-            let worker = self.workers.get_mut(id).ok_or("Missing worker")?;
-            if op == "unregister" {
-                worker.services.remove(name);
-            } else {
-                if worker.services.len() >= 32 || worker.services.contains_key(name) {
-                    return Err("Duplicate service or registration limit".into());
-                }
-                worker
-                    .services
-                    .insert(name.to_owned(), super::service::Service::parse(request)?);
-            }
-            return Ok(Value::Null);
+            return self.change_service(id, name, op, request);
         }
         if op == "publish" {
             return self.publish(id, name, &request["input"]);

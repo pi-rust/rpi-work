@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 2,
+  "id": "example.relations",
+  "name": "Shelf ledger · 货架台账",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.94, <0.2.0"},
+  "contributions": [
+    {"type":"ui","slot":"workspace.center.tabs","scope":"project","id":"ledger","title":"Shelf ledger · 货架台账","text":"Open a local project and check grants. / 请打开本机项目并检查授权。"},
+    {"type":"ui","slot":"command.palette","scope":"project","id":"show","title":"Shelf ledger · 货架台账","action":{"type":"openPanel","target":"ledger"}}
+  ]
+}

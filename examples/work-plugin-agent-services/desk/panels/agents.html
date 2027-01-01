@@ -1,0 +1,19 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agents · 协作</title>
+<style>
+*{box-sizing:border-box}body{margin:14px;font:14px/1.5 system-ui;background:var(--bg,Canvas);color:var(--fg,CanvasText);overflow-wrap:anywhere}
+h2{font-size:18px;margin:0}p{margin:.5em 0}small{display:block;color:var(--muted,inherit)}
+label{display:block;margin-top:12px;font-weight:600}input,textarea,button{font:inherit;color:inherit;padding:7px;border-radius:6px;border:1px solid var(--line,GrayText);background:var(--card,Canvas)}
+input,textarea{width:100%;resize:vertical}button{cursor:pointer;margin:6px 0;white-space:normal;max-width:100%;overflow-wrap:anywhere}
+button:disabled{opacity:.55;cursor:default}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--accent,Highlight)}
+#list button{width:100%;text-align:left}#list button[aria-pressed=true]{border-color:var(--accent,Highlight);box-shadow:inset 3px 0 var(--accent,Highlight)}
+#status{font-weight:600}ol{padding-left:22px}li{white-space:pre-wrap;margin-top:6px}
+</style>
+<h2 id="title">Agents · 协作</h2><p id="notice"></p>
+<button id="discover" disabled></button> <button id="cancel" disabled></button>
+<label for="search" id="filter"></label><input type="search" id="search" disabled maxlength="64">
+<div id="list"></div>
+<label id="source" for="text"></label><textarea id="text" rows="3" spellcheck="false" autocomplete="off" disabled></textarea>
+<small id="explain"></small>
+<button id="single" disabled></button> <button id="start" disabled></button> <button id="next" disabled></button>
+<p role="status" id="status"></p><ol id="receipts"></ol>

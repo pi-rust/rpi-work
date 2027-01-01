@@ -1,0 +1,6 @@
+{
+  "schemaVersion":1, "id":"example.agent-desk", "version":"1.0.0", "title":"Agents · 协作",
+  "description":"Review and run local text services. 查看并调用本机文本服务。",
+  "panels":[{"id":"agents","title":"Agents · 协作","slot":"inspector.tabs","entry":"agents.html","protocol":1}],
+  "actions":{"send":{"capability":"desktop.runtime.message","localOnly":true}}
+}

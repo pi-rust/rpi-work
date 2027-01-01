@@ -1,0 +1,21 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box}body{margin:0;color:var(--fg,CanvasText);background:var(--bg,Canvas);font:14px/1.5 system-ui;overflow-wrap:anywhere}main{max-width:920px;margin:auto;padding:16px}header,nav,.line{display:flex;align-items:center;flex-wrap:wrap;gap:8px}h1{margin:0 auto 0 0;font-size:21px}h2{font-size:16px;margin:0 0 8px}p,output{display:block;margin:10px 0}button,input,select{font:inherit;color:inherit;background:var(--card,Canvas);border:1px solid var(--line,#8995a5);padding:7px 10px;border-radius:7px;max-width:100%;min-width:0}button{cursor:pointer}button:disabled{opacity:.5;cursor:default}button:enabled:hover,:focus-visible{outline:2px solid var(--accent,#568cf4);outline-offset:1px}#save,#load{border-color:var(--accent,#568cf4);font-weight:600}section,aside,details{border:1px solid var(--line,#8995a5);background:var(--card,Canvas);padding:14px;border-radius:12px;margin-top:12px}aside{border-left:4px solid var(--accent,#568cf4)}label{flex:1 1 145px;min-width:0}label>*{display:block;width:100%}.line{align-items:end}#meter{font-variant-numeric:tabular-nums;margin-top:14px;font-weight:600}article{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr) auto;gap:10px;border-top:1px solid var(--line,#8995a5);padding:10px 0}article b{font-variant-numeric:tabular-nums}#status[data-error=true]{color:var(--red,#d55246)}summary{cursor:pointer}#hint{color:var(--muted,inherit)}
+</style>
+<body><main>
+<header><h1 id="title"></h1><button id="language"></button></header>
+<p id="hint"></p><nav><button id="load" disabled></button><button id="watch" disabled></button></nav>
+<output id="status" role="status"></output>
+<div id="content" hidden>
+<section id="editor"><h2 id="editTitle"></h2><div class="line">
+<label><span id="shelfLabel"></span><input id="shelf" autocomplete="off"></label>
+<label><span id="itemLabel"></span><input id="item" autocomplete="off"></label>
+<label><span id="amountLabel"></span><input id="amount" type="number" min="0" step="1"></label>
+<button id="preview"></button></div></section>
+<aside id="review" hidden><h2 id="reviewTitle"></h2><p id="summary"></p><button id="save"></button> <button id="cancel"></button></aside>
+<section><div class="line">
+<label><span id="filterLabel"></span><select id="filter"></select></label>
+<label><span id="searchLabel"></span><input id="search" type="search" autocomplete="off"></label>
+</div><output id="meter"></output><div id="list"></div></section>
+<details><summary id="historyLabel"></summary><div id="history"></div></details>
+</div></main>
