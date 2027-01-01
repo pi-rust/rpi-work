@@ -61,6 +61,10 @@ export interface Database<S extends DatabaseSchema> {
   ):()=>void;
   /** Explicit bounded read-only refresh after reload. Abort to stop. No overlapping operations. */
   watch(options:{signal:AbortSignal,intervalMs:number,rounds:number}):Promise<void>;
+  /** Public records for the dedicated local vault. The returned data is plaintext. */
+  backup(expected:DatabaseSnapshot<S>):Readonly<{format:1,name:string,generation:number,sourceVersion:number,tables:DatabaseTables<S>}>;
+  /** Validate a decrypted backup before review. Confirm with commit(target,tables). */
+  previewBackup(value:unknown):Readonly<{target:DatabaseSnapshot<S>,tables:DatabaseTables<S>,sourceVersion:number}>;
   /** Clear internal data and listeners, stopping timers and dropping late replies. */
   dispose():void;
 }

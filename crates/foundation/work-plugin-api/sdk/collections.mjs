@@ -262,7 +262,23 @@ export function createDatabase(parent,{name,schema,generation=1,read,write}) {
       }
     } finally {watching=false;}
   }
-  return Object.freeze({reload,query,bind,bindView,watch,dispose:scope.dispose,
+  // Data only. The host vault owns encryption and local binding. Restoring
+  // creates a new history entry, never rolls the local version backwards.
+  function backup(expected) {
+    available();requireData(data && expected===data && data.history.length,'stale');
+    const value=Object.freeze({format:1,name,generation,sourceVersion:data.version,tables:data.tables});
+    requireData(encodedSize({expectedVersion:Number.MAX_SAFE_INTEGER,value})<=dl.commitBytes,'limit');
+    return value;
+  }
+  function previewBackup(value) {
+    available();
+    dbObject(value,['format','name','generation','sourceVersion','tables']);
+    requireData(data && value.format===1 && value.name===name && value.generation===generation &&
+      dbInt(value.sourceVersion,1,data.version) && encodedSize(value)<=dl.commitBytes,'backup');
+    const {tables}=dbBuild(specs,value.tables);
+    return Object.freeze({target:data,tables,sourceVersion:value.sourceVersion});
+  }
+  return Object.freeze({reload,query,bind,bindView,watch,backup,previewBackup,dispose:scope.dispose,
     commit:(expected,changes)=>save(expected,changes,null),
     async migrate(expected,next,tables){requireData(next!=null);return save(expected,tables,next);}});
 }

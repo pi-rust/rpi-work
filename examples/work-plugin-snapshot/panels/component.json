@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "id": "example.snapshot",
+  "version": "1.0.0",
+  "title": "Inventory backup · 库存备份",
+  "description": "Local encrypted copy · 本机加密副本",
+  "panels": [
+    {
+      "id": "ledger",
+      "slot": "workspace.center.tabs",
+      "title": "Inventory backup · 库存备份",
+      "entry": "ledger.html",
+      "protocol": 1
+    }
+  ],
+  "actions": {
+    "load": {
+      "capability": "desktop.data.get",
+      "localOnly": true
+    },
+    "save": {
+      "capability": "desktop.data.commit",
+      "localOnly": true
+    },
+    "readCopy": {
+      "capability": "desktop.vault.get",
+      "localOnly": true
+    },
+    "storeCopy": {
+      "capability": "desktop.vault.set",
+      "localOnly": true
+    }
+  }
+}

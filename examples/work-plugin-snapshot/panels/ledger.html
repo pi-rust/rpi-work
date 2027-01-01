@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>*{box-sizing:border-box}body{font:14px/1.55 system-ui;color:var(--fg,CanvasText);background:var(--bg,Canvas);margin:12px auto;max-width:800px;padding:0 12px}nav{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}button,input{max-width:100%;color:inherit;font:inherit;background:var(--card,Canvas);border:1px solid var(--line,GrayText);border-radius:6px;padding:6px}input{width:6em}button:enabled{cursor:pointer;border-color:var(--accent,Highlight)}button:disabled{opacity:.55}pre{font:13px monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:32vh;overflow:auto}output{display:block}</style>
+<h2 data-label="title"></h2><p data-label="note"></p>
+<nav><button id="refresh" disabled></button><label><span data-label="count"></span> <input type="number" min="0" max="9999" value="12" id="units" disabled></label><button id="edit" disabled></button></nav>
+<pre id="current"></pre><nav><button id="backup" disabled></button><button id="restore" disabled></button></nav>
+<output id="status" role="status"></output><pre id="diff"></pre><nav id="review" hidden><button id="confirm" disabled></button><button id="cancel" disabled></button></nav>

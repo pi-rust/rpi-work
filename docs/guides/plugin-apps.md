@@ -28,3 +28,22 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf "$out/message-cards.tar" -C examples/w
 ```
 
 To check the packages without installing them, use the [offline studio](../../crates/foundation/work-plugin-api/sdk/STUDIO.md). To try the UI, use the desktop plugin import preview. Disable or remove examples in plugin management after use. Removal can leave local records. Review the [partition cleanup guide](plugin-data.md) before deleting anything. The [Document Lab](document-lab.md) and [Review Lab](plugin-review-lab.md) guides cover the separate text and file-preview examples.
+
+## Applications, collaboration and recovery
+
+Install these examples independently and check each minimum host version. Except for Agent services, run `python3 examples/work-plugin-<directory>/pack.py` from the repository root and redirect stdout to a new `.tar` file. Use compatible versions of the installer and host.
+
+| Directory and guide | Where to start | Scope |
+| --- | --- | --- |
+| [app-runtime](../../examples/work-plugin-app-runtime/README.md) | Split tabs in the central Cloud atlas and preview a layout code | Manual public handoff keeps pins and versions local |
+| [relations](../../examples/work-plugin-relations/README.md) | Commit related tables in the central shelf ledger | Public data with time-limited refresh across windows |
+| [snapshot](../../examples/work-plugin-snapshot/README.md) | Read inventory in the center, compare and confirm a restore | The host encrypts the local copy. Active records are plaintext |
+| [checkpoints](../../examples/work-plugin-checkpoints/README.md) | Read runs in the inspector, create an integer workflow and step through it | In-process local node only, manual resume after reopening |
+| [job-center](../../examples/work-plugin-job-center/README.md) | Open receipts from the inspector or notification center and resume a sum | On-demand worker. Refresh after acceptance to verify completion |
+| [live-card](plugin-message-cards.md) | Choose Attach review above a saved message and preview in the bottom panel | One temporary card per gesture without reading the body |
+| [agent-services](../../examples/work-plugin-agent-services/README.md) | Install clean, count and desk separately and call one step at a time | Reciprocal grants across three worker packages. No model calls |
+| [editor-workspace](../../examples/work-plugin-editor-workspace/README.md) | Edit scratch documents in the center, review a diff and confirm | No disk reads or writes |
+| [connector-lab](../../examples/work-plugin-connector-lab/README.md) | Switch sample accounts and services in the inspector and review receipts | All 31 services use offline fixtures |
+| [inference](../../examples/work-plugin-inference/README.md) | Choose a model and check the prompt and budget in the inspector | Real requests can incur charges after host confirmation. Use mock tests for offline trials |
+
+Developers can arrange cards and inspect simulated bindings in [Studio](../../crates/foundation/work-plugin-api/sdk/STUDIO.md). Follow the [offline guide](../../crates/foundation/work-plugin-api/sdk/DEVELOPMENT.md) to generate language projects or inventory declared direct dependencies.

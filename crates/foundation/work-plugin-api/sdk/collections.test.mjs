@@ -188,3 +188,25 @@ test('listeners are bounded, isolated on failure and released with the child sco
   db.bind(owner,()=>{});detach.forEach(f=>f());await db.commit(s,{bins});assert.equal(calls,limits.bindings-1);
   db.dispose();assert(!owner.signal.aborted);owner.dispose();
 });
+
+test('vault backup validates all relations, preserves local history and rejects stale restores',async()=>{
+  const {db,seed,writes,open}=fixture();
+  const empty=await db.reload();assert.throws(()=>db.backup(empty));
+  const first=await seed(),copy=structuredClone(db.backup(first));
+  const second=await db.commit(first,{parts:[]});assert.throws(()=>db.backup(first));
+  for(const patch of [{name:'another'},{generation:2},{sourceVersion:3},{grants:[]},{tables:{bins}},
+    {tables:{bins:[],parts}},{tables:{bins:[...bins,...bins],parts}},{tables:{bins,parts:[],unexpected:[]}}]){
+    assert.throws(()=>db.previewBackup({...copy,...patch}));
+  }
+  const checked=db.previewBackup(copy);assert.equal(checked.target,second);
+  copy.tables.parts[0].label='changed';assert.equal(checked.tables.parts[0].label,parts[0].label);
+  assert.equal(writes.length,2);
+  const restored=await db.commit(checked.target,checked.tables);
+  assert.deepEqual(restored.tables,first.tables);assert.equal(restored.history.length,3);
+  await assert.rejects(db.commit(checked.target,checked.tables),/stale/);
+  const race=db.previewBackup(db.backup(restored)),other=open();
+  await other.commit(await other.reload(),{parts:[]});
+  await assert.rejects(db.commit(race.target,race.tables),/conflict/);
+  assert.throws(()=>db.previewBackup(copy));assert.equal((await db.reload()).tables.parts.length,0);
+  db.dispose();assert.throws(()=>db.previewBackup(copy),/closed/);
+});

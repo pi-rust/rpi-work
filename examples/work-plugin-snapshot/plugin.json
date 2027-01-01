@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 2,
+  "id": "example.snapshot",
+  "name": "Inventory backup · 库存备份",
+  "version": "1.0.0",
+  "engines": {
+    "work": ">=0.1.94, <0.2.0"
+  },
+  "contributions": [
+    {
+      "type": "ui",
+      "slot": "workspace.center.tabs",
+      "scope": "project",
+      "id": "ledger",
+      "title": "Inventory backup · 库存备份",
+      "text": "Open a local project and check grants. / 请打开本机项目并检查授权。"
+    },
+    {
+      "type": "ui",
+      "slot": "command.palette",
+      "scope": "project",
+      "id": "show",
+      "title": "Inventory backup · 库存备份",
+      "action": {
+        "type": "openPanel",
+        "target": "ledger"
+      }
+    }
+  ]
+}

@@ -28,3 +28,22 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf "$out/message-cards.tar" -C examples/w
 ```
 
 免安装核验可使用[离线工作室](../../crates/foundation/work-plugin-api/sdk/STUDIO.zh-CN.md)。试用界面时，在桌面插件管理中先预览导入。试用后可停用或移除插件。卸载后本机记录可能保留，请先阅读[分区清理指南](plugin-data.zh-CN.md)再决定是否删除。文本和文件预览示例另见[文档实验室](document-lab.zh-CN.md)与[离线评审](plugin-review-lab.zh-CN.md)。
+
+## 应用、协作和数据恢复
+
+以下示例独立安装。请分别检查各自的最低宿主版本。除 Agent 协作台外，在仓库根目录运行 `python3 examples/work-plugin-<目录名>/pack.py`，将标准输出重定向到新的 `.tar` 文件。不要把同一归档的代码拆到不同版本的安装器和宿主运行。
+
+| 目录名和指南 | 入口和操作 | 边界 |
+| --- | --- | --- |
+| [app-runtime](../../examples/work-plugin-app-runtime/README.zh-CN.md) | 中央页签打开云图鉴，拆分标签并预览布局码 | 公开布局手动交接，固定项与版本留在本机 |
+| [relations](../../examples/work-plugin-relations/README.zh-CN.md) | 中央页签打开货架台账，按版本提交关联表 | 仅公开数据，跨窗口观察有期限 |
+| [snapshot](../../examples/work-plugin-snapshot/README.zh-CN.md) | 中央页签读取库存，比较副本后确认恢复 | 宿主加密本机副本，当前库存为明文 |
+| [checkpoints](../../examples/work-plugin-checkpoints/README.zh-CN.md) | 检查器读取记录，创建整数流程并单步复核 | 仅本机进程内节点，重开后手动接续 |
+| [job-center](../../examples/work-plugin-job-center/README.zh-CN.md) | 检查器或通知中心打开回执，创建并恢复求和任务 | 按需后台计算，受理后刷新核对结果 |
+| [live-card](plugin-message-cards.zh-CN.md) | 已保存消息上方关联复核，底部面板预览并确认 | 只在本次手势有效期内更新一张卡，不读取正文 |
+| [agent-services](../../examples/work-plugin-agent-services/README.zh-CN.md) | 分别安装清理、计数和协作台，逐步调用 | 三个后台包需双向授权，示例不调用模型 |
+| [editor-workspace](../../examples/work-plugin-editor-workspace/README.zh-CN.md) | 中央页签编辑内存文档，预览差异并确认 | 不读取或修改磁盘文件 |
+| [connector-lab](../../examples/work-plugin-connector-lab/README.zh-CN.md) | 检查器切换合成账号和服务，查看预览回执 | 全部 31 种服务使用离线样本 |
+| [inference](../../examples/work-plugin-inference/README.zh-CN.md) | 检查器选择模型，核对文本和预算 | 真实宿主确认后可能计费。离线试验使用模拟测试，避免提交真实请求 |
+
+开发者可用[工作室](../../crates/foundation/work-plugin-api/sdk/STUDIO.zh-CN.md)拖放布局和检查模拟绑定，再按[离线开发指南](../../crates/foundation/work-plugin-api/sdk/DEVELOPMENT.zh-CN.md)创建语言工程或生成直接依赖物料清单。
