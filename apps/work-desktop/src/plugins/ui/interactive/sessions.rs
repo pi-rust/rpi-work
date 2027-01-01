@@ -342,11 +342,7 @@ impl Handles {
             if matches!(op, models::Op::Stream { .. }) && self.streams.len() >= 4 {
                 return Err("面板模型流已达上限。".into());
             }
-            let key = op.stream().map(str::to_owned);
-            if let models::Op::Read { stream, .. } | models::Op::Cancel { stream } = op {
-                *stream = self.streams.get(stream).ok_or(STALE)?.id.clone();
-            }
-            key
+            op.bind_stream(&self.streams, STALE)?
         } else {
             None
         };

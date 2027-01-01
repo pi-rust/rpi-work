@@ -520,6 +520,7 @@ Request each capability separately in `panels/component.json` under `actions`. B
 }
 ```
 
+- `desktop.models.capabilities` is a separately granted local project panel operation accepting `{}`. It returns `{models,revision,truncated}`. Entries contain only `provider`, `id`, `text`, `reasoning`, `contextWindow` and `maxTokens`. The last four fields are `null` when unknown. It honors `limits.models` and excludes service URLs, credentials and custom labels. `desktop.models.list` is unchanged. Project workers cannot obtain this permission. Older hosts reject the unknown declaration. See [Agent Team](agent-team.md).
 - `desktop.listProjectModels` accepts `{}` and returns `{models:[{provider,id}],truncated}` without a project conversation.
 - `desktop.openProjectSession` asks for native approval before creating or reopening a local RPI conversation. It returns `{opened:true,inserted:boolean}` and leaves sending to the user. Check the sidebar and draft before retrying an uncertain request.
 

@@ -26,7 +26,7 @@ pub fn host_permission(capability: &str) -> Option<String> {
         || crate::PROJECT_OPERATIONS.contains(&capability))
         || matches!(
             capability,
-            "desktop.capabilities.get" | "desktop.sessions.open"
+            "desktop.capabilities.get" | "desktop.sessions.open" | "desktop.models.capabilities"
         )
     {
         return None;
@@ -299,6 +299,7 @@ mod tests {
             crate::TAKE_UI_ACTION,
             crate::READ_UI_ATTACHMENT,
             "desktop.observeInput",
+            "desktop.models.capabilities",
         ] {
             assert_eq!(host_permission(action), None);
         }

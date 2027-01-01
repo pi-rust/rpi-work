@@ -1,0 +1,14 @@
+{
+  "schemaVersion":1,
+  "id":"example.agent-team",
+  "version":"1.0.0",
+  "title":"Agent Team · 协作任务",
+  "description":"Review two text tasks and an optional handoff · 审核两项文本任务与可选交接",
+  "panels":[{"id":"team","slot":"inspector.tabs","entry":"team.html","title":"Agent Team · 协作任务","protocol":1}],
+  "actions":{
+    "catalog":{"capability":"desktop.models.capabilities","localOnly":true},
+    "start":{"capability":"desktop.models.stream","localOnly":true},
+    "read":{"capability":"desktop.models.read","localOnly":true},
+    "cancel":{"capability":"desktop.models.cancel","localOnly":true}
+  }
+}

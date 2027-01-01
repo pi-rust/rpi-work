@@ -2,7 +2,7 @@
 
 Pass a CLI built for the target desktop version and a folder containing the five
 SDK archives named after their example directories without the work-plugin- prefix.
-Add --round8 to include vault-notes, agent-graph and local-index from the same folder.
+Add --round8 to include vault-notes, agent-graph, agent-team and local-index from the same folder.
 No panels, agents, native resources or background workers are started.
 """
 import argparse
@@ -29,6 +29,7 @@ CAPABILITIES = {
 
 ROUND8 = {
     'vault-notes': ['desktop.vault.get', 'desktop.vault.set', 'desktop.vault.clear'],
+    'agent-team': ['desktop.models.capabilities', 'desktop.models.stream', 'desktop.models.read', 'desktop.models.cancel'],
     'agent-graph': ['desktop.vault.get', 'desktop.vault.set'],
     'local-index': ['desktop.vault.get', 'desktop.vault.set', 'desktop.vault.clear', 'desktop.offerContext'],
 }

@@ -2323,6 +2323,10 @@ impl Shell {
             "desktop.tools.cancel" => {
                 ("取消本面板发起的工具调用", "Cancel this panel’s tool calls")
             }
+            "desktop.models.capabilities" => (
+                "查看本机模型标识、文本输入、推理和令牌上限",
+                "Read local model IDs, text input, reasoning support and token limits",
+            ),
             "desktop.models.list" => ("查看支持直接生成的模型", "List models for text generation"),
             "desktop.models.stream" => (
                 "确认后发起有预算的模型请求",

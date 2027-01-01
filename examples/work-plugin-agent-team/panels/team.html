@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Team · 协作任务</title>
+<style>
+*{box-sizing:border-box;min-width:0}body{color-scheme:light dark;font:14px/1.5 system-ui;color:CanvasText;background:Canvas;margin:auto;padding:12px;max-width:920px}
+h1,h2,p,pre{margin:0}h1{font-size:19px}h2{font-size:15px}small,p{font-size:12px;color:GrayText}section,header,footer,fieldset{display:grid;gap:8px}
+header,fieldset{margin:0 0 12px}section,fieldset{padding:12px;border-radius:10px;border:1px solid color-mix(in srgb,CanvasText 20%,transparent)}
+button,input,select,textarea{font:inherit;color:inherit;background:Canvas;padding:7px;border-radius:6px;border:1px solid GrayText}button:enabled{cursor:pointer}button:disabled{opacity:.48}
+select,textarea,input[type=number]{display:block;width:100%}textarea{resize:vertical;margin-top:4px}input[type=checkbox]{vertical-align:middle}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:6px}#workers{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
+pre{font:inherit;max-height:240px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}pre:empty{display:none}output{font-weight:600;font-size:13px}
+footer,#review{margin-top:12px}button.primary{background:CanvasText;color:Canvas;border-color:CanvasText}#notice{overflow-wrap:anywhere}
+</style>
+<header><h1>Agent Team</h1><p data-t="privacy"></p><div class="row"><button id="load" disabled data-t="load"></button><button id="reset" data-t="reset"></button></div><output id="notice" role="status"></output></header>
+<fieldset><legend data-t="budget"></legend><label><span data-t="cost"></span><input id="cost" type="number" step="1" min="0" max="1000000000" required></label><p id="limits"></p></fieldset>
+<div id="workers"></div><footer><button id="run" class="primary" disabled data-t="run"></button><button id="prepare" disabled data-t="prepare"></button></footer>
+<div id="review"></div><button id="send" disabled data-t="send"></button>
+<script>
+'use strict';
+const dict={
+  privacy:['Only typed prompts are used. Each confirmed request sends the displayed text to its provider and may cost money. No tools, chat history or files. Closing this panel discards results.','只使用填写的提示词。每次确认后将所示文字发送至对应供应商，可能产生费用。不使用工具、聊天记录或文件。关闭面板会丢失结果。'],
+  load:['Read saved models','读取已配置模型'],reset:['Clear panel','清空面板'],budget:['Per request','每次请求'],cost:['Estimated ceiling in microdollars · 1 USD = 1,000,000','估算费用上限（微美元）· 1 美元 = 1,000,000'],
+  limits:['Output / total token limits','输出 / 总令牌上限'],rates:['Requires configured prices. Provider billing may differ.','需要已配置的单价，实际费用以供应商账单为准。'],
+  author:['1 · Author','1 · 撰写'],critic:['2 · Critic','2 · 评估'],review:['3 · Reviewer','3 · 复核'],choose:['Select a text model','选择文本模型'],prompt:['Exact prompt','完整提示词'],reason:['Require reasoning support','要求支持推理'],
+  run:['Request both tasks…','申请执行两项任务…'],prepare:['Copy selected outputs to review draft','将勾选的结果复制到复核草稿'],send:['Request review…','申请复核…'],accept:['Include this result','选用这份结果'],cancel:['Request cancellation','请求取消'],
+  offline:['Waiting for host','等待宿主'],idle:['Idle','空闲'],ready:['Choose models and enter a budget. Unknown limits are marked ?.','请选择模型并填写预算。未知上限标为 ?。'],partial:['Catalog truncated. Showing eligible models only.','目录已截断，只列出符合要求的模型。'],
+  unavailable:['No eligible model or access unavailable. Check the local node and grants.','没有适用模型或无法访问，请核对本机节点和授权。'],pending:['Awaiting approval','等待授权'],running:['Generating','生成中'],done:['Completed','已完成'],stopping:['Cancelling','正在取消'],stopped:['Cancellation confirmed','已确认取消'],unknown:['Result unconfirmed. Check before requesting again.','结果未确认，再次申请前请核实。'],failed:['Failed','失败'],
+  reviewHint:['Check the copied text and add instructions before requesting review.','请检查复制的文字，补充指令后再申请复核。'],usage:['Input / output tokens · estimated microdollars','输入 / 输出令牌 · 估算微美元'],missing:['Usage unavailable','未提供用量'],large:['Draft exceeds the byte limit. Select less text.','草稿超出字节上限，请减少内容。'],
+  invalid:['Each request needs a model, valid budget and prompt within the byte limit.','请为每项任务选择模型、填写有效预算，并检查提示词字节上限。'],limit:['Prompt bytes','提示词字节'],waiting:['Reading saved models…','正在读取已配置的模型…'],cleared:['Panel cleared','已清空面板']
+};
+const $=id=>document.getElementById(id);
+const config=Object.freeze({output:1024,total:8192,reserve:256,timeout:240000,poll:200,maxResult:65536,maxCost:1000000000});
+const maxPrompt=config.total-config.output-config.reserve;
+const bytes=text=>new TextEncoder().encode(text).length;
+const calls=new Map();
+let language=0,port,sequence=0,notice='offline',loading=false,catalog,closed=false;
+const t=key=>dict[key][language];
+const amount=n=>Number.isSafeInteger(n)&&n>=0;
+function check(ok){if(!ok)throw Error('invalidReply');}
+function make(tag,attrs={},...children){
+  const item=document.createElement(tag);
+  for(const [name,value] of Object.entries(attrs))item.setAttribute(name,value);
+  item.append(...children);return item;
+}
+function call(action,args={}){
+  return new Promise((resolve,reject)=>{
+    check(port && !closed);
+    const id=String(++sequence);
+    const timer=setTimeout(()=>{calls.delete(id);reject();},config.timeout);
+    calls.set(id,{resolve,reject,timer});
+    try{port.postMessage({type:'call',id,action,arguments:args});}
+    catch{clearTimeout(timer);calls.delete(id);reject();}
+  });
+}
+function close(){
+  closed=true;port?.close();port=null;
+  for(const {reject,timer} of calls.values()){clearTimeout(timer);reject();}
+  calls.clear();catalog=null;
+  for(const node of nodes){node.prompt.value='';node.output.textContent='';node.model.replaceChildren();node.usage=null;}
+}
+function agent(role){
+  const model=make('select',{id:role+'Model'}),prompt=make('textarea',{id:role+'Prompt',rows:4,spellcheck:false,autocomplete:'off'});
+  const reasoning=make('input',{type:'checkbox',id:role+'Reason'}),output=make('pre',{id:role+'Result'}),state=make('output',{id:role+'Status',role:'status'});
+  const stop=make('button',{'data-t':'cancel',id:role+'Stop'}),include=make('input',{type:'checkbox',id:role+'Include'}),meter=make('small');
+  const node={role,model,prompt,reasoning,output,state,stop,include,meter,status:'idle',active:false};
+  const pane=make('section',{},make('h2',{'data-t':role}),make('label',{},reasoning,make('span',{'data-t':'reason'})),model,
+    make('label',{},make('span',{'data-t':'prompt'}),prompt),make('div',{class:'row'},state,stop),output,meter);
+  if(role!=='review')pane.append(make('label',{},include,make('span',{'data-t':'accept'})));
+  $(role==='review'?'review':'workers').append(pane);
+  reasoning.onchange=()=>{node.model.value='';options(node);render();};
+  model.onchange=prompt.oninput=include.onchange=()=>render();
+  stop.onclick=()=>cancel(node);
+  return node;
+}
+const workers=[agent('author'),agent('critic')], reviewer=agent('review'), nodes=[...workers,reviewer];
+function eligible(model,node){
+  return model && model.text!==false && (!node.reasoning.checked || model.reasoning===true) &&
+    (model.maxTokens===null || model.maxTokens>=config.output) && (model.contextWindow===null || model.contextWindow>=config.total);
+}
+function options(node){
+  const before=node.model.value;
+  node.model.replaceChildren(new Option(t('choose'),''));
+  catalog?.models.forEach((model,index)=>{
+    if(eligible(model,node))node.model.add(new Option(`${model.provider} / ${model.id} · ${model.maxTokens??'?'} / ${model.contextWindow??'?'}`,String(index)));
+  });
+  node.model.value=before;
+}
+function request(node){
+  const prompt=node.prompt.value, maxCostMicros=$('cost').valueAsNumber;
+  const selected=node.model.value!=='' && catalog?.models[Number(node.model.value)];
+  if(!eligible(selected,node) || !amount(maxCostMicros) || maxCostMicros>config.maxCost || !prompt.trim() || bytes(prompt)>maxPrompt || /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(prompt))return;
+  return {model:{provider:selected.provider,id:selected.id},revision:catalog.revision,prompt,maxOutputTokens:config.output,maxTotalTokens:config.total,maxCostMicros};
+}
+function render(){
+  if(closed)return;
+  const busy=loading||nodes.some(n=>n.active);
+  document.documentElement.lang=language?'zh-CN':'en';
+  document.querySelectorAll('[data-t]').forEach(el=>el.textContent=t(el.dataset.t));
+  $('notice').textContent=t(notice);
+  $('limits').textContent=`${t('limits')} ${config.output} / ${config.total} · ${t('limit')} ≤ ${maxPrompt}. ${t('rates')}`;
+  $('load').disabled=!port||busy||nodes.some(n=>n.status!=='idle');
+  $('reset').disabled=$('cost').disabled=busy;
+  for(const n of nodes){
+    n.model.disabled=n.prompt.disabled=n.reasoning.disabled=busy||n.status!=='idle';
+    n.model.setAttribute('aria-label',t(n.role)+' · '+t('choose'));
+    n.stop.hidden=!n.active||!n.stream||n.stopping;
+    n.state.textContent=t(n.status);
+    n.include.disabled=busy||n.status!=='done'||reviewer.status!=='idle';
+    n.meter.textContent=n.usage?`${t('usage')} ${n.usage.inputTokens} / ${n.usage.outputTokens} · ${n.usage.costMicros??'?'}`:n.status==='done'?t('missing'):'';
+  }
+  $('run').disabled=busy||!workers.every(n=>n.status==='idle'&&request(n));
+  $('prepare').disabled=busy||reviewer.status!=='idle'||!workers.some(n=>n.include.checked&&n.status==='done')||!!reviewer.prompt.value;
+  $('send').disabled=busy||!reviewer.prepared||reviewer.status!=='idle'||!request(reviewer);
+}
+async function cancel(n){
+  if(!n.active||!n.stream||n.stopping)return;
+  n.stopping=true;n.status='stopping';render();
+  try{check((await call('cancel',{stream:n.stream})).cancelled===true);n.status='stopped';}
+  catch{n.status='unknown';}
+  finally{n.active=false;render();}
+}
+async function execute(n,payload){
+  const attempt=Symbol();n.attempt=attempt;n.active=true;n.status='pending';render();
+  const live=()=>!closed&&n.attempt===attempt&&!n.stopping;
+  try{
+    const {stream}=await call('start',payload);
+    if(!live())return;
+    check(typeof stream==='string'&&/^[a-z0-9-]{1,64}$/i.test(stream));
+    n.stream=stream;n.status='running';render();
+    let offset=0;
+    while(live()){
+      const frame=await call('read',{stream,offset});
+      if(!live())return;
+      check(frame && typeof frame.done==='boolean'&&typeof frame.delta==='string'&&frame.offset===offset+bytes(frame.delta)&&frame.offset<=config.maxResult);
+      if(frame.error!==null){n.status='failed';return;}
+      offset=frame.offset;
+      n.output.textContent+=frame.delta;
+      if(frame.done){
+        const u=frame.usage;
+        if(u!==null){
+          check(amount(u.inputTokens)&&amount(u.outputTokens)&&u.outputTokens<=payload.maxOutputTokens&&u.inputTokens+u.outputTokens<=payload.maxTotalTokens);
+          check(u.costMicros===null||(amount(u.costMicros)&&u.costMicros<=payload.maxCostMicros));n.usage=u;
+        }
+        n.status='done';return;
+      }
+      if(!frame.delta)await new Promise(resolve=>setTimeout(resolve,config.poll));
+    }
+  }catch{if(live())n.status='unknown';}
+  finally{if(live()){n.active=false;render();}}
+}
+function dispatch(group){
+  const payloads=group.map(request);
+  if(nodes.some(n=>n.active)||group.some(n=>n.status!=='idle')||!payloads.every(Boolean)){notice='invalid';render();return;}
+  group.forEach((n,i)=>execute(n,payloads[i]));
+}
+$('load').onclick=async()=>{
+  if($('load').disabled)return;
+  loading=true;catalog=null;notice='waiting';render();
+  try{
+    const value=await call('catalog');
+    if(closed)return;
+    check(/^[a-f0-9]{64}$/.test(value.revision)&&typeof value.truncated==='boolean'&&Array.isArray(value.models)&&value.models.length<=1024);
+    for(const model of value.models){
+      for(const s of [model.provider,model.id])check(typeof s==='string'&&s.length&&bytes(s)<=200&&!/[\p{Cc}\p{Cf}]/u.test(s));
+      for(const b of [model.text,model.reasoning])check(b===null||typeof b==='boolean');
+      for(const num of [model.maxTokens,model.contextWindow])check(num===null||amount(num));
+    }
+    catalog=value;notice=!value.models.some(m=>eligible(m,workers[0]))?'unavailable':value.truncated?'partial':'ready';
+  }catch{notice='unavailable';}
+  finally{loading=false;if(!closed){nodes.forEach(options);render();}}
+};
+$('cost').oninput=render;
+$('run').onclick=()=>{if(!$('run').disabled)dispatch(workers);};
+$('send').onclick=()=>{if(!$('send').disabled)dispatch([reviewer]);};
+$('prepare').onclick=()=>{
+  if($('prepare').disabled)return;
+  const text=workers.filter(n=>n.include.checked&&n.status==='done').map(n=>`${t(n.role)}\n${n.output.textContent}`).join('\n\n');
+  if(bytes(text)>maxPrompt){notice='large';render();return;}
+  reviewer.prompt.value=text;reviewer.prepared=true;notice='reviewHint';render();reviewer.prompt.focus();
+};
+$('reset').onclick=()=>{
+  if($('reset').disabled)return;
+  catalog=null;$('cost').value='';notice='cleared';
+  for(const n of nodes){
+    n.prompt.value=n.output.textContent=n.model.value='';n.include.checked=n.reasoning.checked=false;
+    Object.assign(n,{attempt:null,status:'idle',usage:null,stopping:false,stream:null,prepared:false});options(n);
+  }
+  render();
+};
+function connect(event){
+  if(closed||event.source!==parent||event.data?.type!=='rpi-component-init'||event.data.protocol!==1||event.ports.length!==1)return;
+  window.removeEventListener('message',connect);
+  port=event.ports[0];notice='idle';render();
+  port.onmessageerror=close;
+  port.onmessage=({data})=>{
+    if(data?.type==='theme'){
+      language=Number(data.locale==='zh-CN');document.body.style.colorScheme=data.mode==='dark'?'dark':'light';nodes.forEach(options);render();return;
+    }
+    if(data?.type!=='result'||!calls.has(data.id))return;
+    const p=calls.get(data.id);clearTimeout(p.timer);calls.delete(data.id);
+    if(data.error!==undefined)p.reject();else p.resolve(data.value);
+  };
+}
+window.addEventListener('message',connect);window.addEventListener('pagehide',close,{once:true});
+nodes.forEach(options);render();parent.postMessage({type:'rpi-component-ready',protocol:1},'*');
+</script></html>

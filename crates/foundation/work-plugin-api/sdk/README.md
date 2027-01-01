@@ -366,6 +366,8 @@ schema 2 插件可在 `plugin.json` 声明 `limits`。每个列表最多 32 项�
 
 ## 无工具模型流
 
+`desktop.models.capabilities` 是可独立授权的本机项目面板操作，参数为 `{}`。返回 `{models,revision,truncated}`。每项只有 `provider`、`id`、`text`、`reasoning`、`contextWindow` 和 `maxTokens`。后四项未知时为 `null`。遵循 `limits.models`，不返回服务地址、密钥或自定义名称。旧的 `desktop.models.list` 保持原样。项目后台不支持此权限，旧宿主拒绝未知声明。见 [Agent Team](../../../../docs/guides/agent-team.zh-CN.md)。
+
 在本机项目面板声明 `desktop.models.list`、`desktop.models.stream`、`desktop.models.read` 和 `desktop.models.cancel`，每个动作都需 `localOnly:true`。模型服务读取节点保存的供应商定义，支持 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages 的 SSE 文本增量。它不拼接会话历史、工具或项目文件。依赖原生 OAuth、订阅登录或专属模型请求头的供应商请使用已有会话能力。
 
 ```js

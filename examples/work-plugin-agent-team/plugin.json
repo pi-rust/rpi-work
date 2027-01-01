@@ -1,0 +1,11 @@
+{
+  "schemaVersion":2,
+  "id":"example.agent-team",
+  "name":"Agent Team · 协作任务",
+  "version":"1.0.0",
+  "engines":{"work":">=0.1.94, <0.2.0"},
+  "contributions":[
+    {"type":"ui","slot":"inspector.tabs","scope":"project","id":"team","title":"Agent Team · 协作任务"},
+    {"type":"ui","slot":"project.row.menu","scope":"project","id":"open-team","title":"Agent Team · 协作任务","action":{"type":"openPanel","target":"team"}}
+  ]
+}

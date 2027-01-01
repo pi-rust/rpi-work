@@ -29,6 +29,7 @@ pub const SESSION_OPERATIONS: &[&str] = &[
     "desktop.tools.call",
     "desktop.tools.cancel",
     "desktop.tools.status",
+    "desktop.models.capabilities",
     "desktop.models.list",
     "desktop.models.stream",
     "desktop.models.read",

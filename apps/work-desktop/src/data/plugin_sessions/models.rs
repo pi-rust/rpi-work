@@ -15,6 +15,8 @@ use work_core::api::{ModelStreamRequest as Call, ProviderModelRef};
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum Op {
+    #[serde(rename = "desktop.models.capabilities")]
+    Capabilities {},
     #[serde(rename = "desktop.models.list")]
     List {},
     #[serde(rename = "desktop.models.stream")]
@@ -57,7 +59,7 @@ impl Op {
                     && max_cost_micros.is_none_or(|n| n <= 1_000_000_000)
             }
             Self::Read { stream, .. } | Self::Cancel { stream } => tools::is_id(stream),
-            Self::List {} => true,
+            Self::List {} | Self::Capabilities {} => true,
         };
         if !valid {
             return Err("模型、用量预算或流标识无效。".into());
@@ -85,7 +87,25 @@ impl Op {
             model.provider, model.id
         ))
     }
-    pub fn stream(&self) -> Option<&str> {
+    // Only mount-local opaque UUIDs cross the panel boundary. Resolve the
+    // matching node stream after strict parsing, never accept a raw node ID.
+    pub(crate) fn bind_stream(
+        &mut self,
+        streams: &std::collections::HashMap<String, Stream>,
+        stale: &str,
+    ) -> Result<Option<String>, String> {
+        let key = self.stream().map(str::to_owned);
+        if let Self::Read { stream, .. } | Self::Cancel { stream } = self {
+            *stream = streams
+                .get(stream)
+                .filter(|s| s.live())
+                .ok_or(stale)?
+                .id
+                .clone();
+        }
+        Ok(key)
+    }
+    fn stream(&self) -> Option<&str> {
         match self {
             Self::Read { stream, .. } | Self::Cancel { stream } => Some(stream),
             _ => None,
@@ -100,34 +120,13 @@ impl Op {
         let project = &access.project;
         let err = |_| "模型请求失败，检查模型、配置版本、服务和预算。";
         match self {
-            Self::List {} => {
+            Self::List {} | Self::Capabilities {} => {
                 let catalog = client.provider_catalog().await.map_err(err)?;
-                let mut models = Vec::new();
-                let mut size = 0;
-                for provider in catalog
-                    .providers
-                    .into_iter()
-                    .filter_map(|entry| entry.definition)
-                {
-                    for item in provider.models {
-                        let model = json!({"provider":provider.id,"id":item.id});
-                        if access.limits.as_ref().is_some_and(|l| {
-                            !l.allows("desktop.models.stream", "", &json!({"model":model}))
-                        }) {
-                            continue;
-                        }
-                        size += model.to_string().len() + 1;
-                        if size > 48000 {
-                            return Ok(Reply::Value(
-                                json!({"models":models,"revision":catalog.revision,"truncated":true}),
-                            ));
-                        }
-                        models.push(model);
-                    }
-                }
-                Ok(Reply::Value(
-                    json!({"models":models,"revision":catalog.revision,"truncated":false}),
-                ))
+                Ok(Reply::Value(project_catalog(
+                    catalog,
+                    access.limits.as_ref(),
+                    matches!(self, Self::Capabilities {}),
+                )))
             }
             Self::Stream {
                 model,
@@ -208,3 +207,77 @@ impl Stream {
         }
     }
 }
+
+// Leave room in the bounded panel reply for the revision and envelope.
+const CATALOG_BYTES: usize = 48_000;
+fn project_catalog(
+    catalog: work_core::api::ProviderCatalog,
+    limits: Option<&work_plugin_api::Limits>,
+    details: bool,
+) -> Value {
+    let mut models = Vec::new();
+    let mut size = 0;
+    for provider in catalog
+        .providers
+        .into_iter()
+        .filter_map(|entry| entry.definition)
+    {
+        for item in provider.models {
+            let mut model = json!({"provider":provider.id,"id":item.id});
+            if limits
+                .is_some_and(|l| !l.allows("desktop.models.stream", "", &json!({"model":model})))
+            {
+                continue;
+            }
+            if details {
+                model["text"] = json!(item.input.map(|modes| modes.iter().any(|s| s == "text")));
+                model["reasoning"] = json!(item.reasoning);
+                model["contextWindow"] = json!(item.context_window);
+                model["maxTokens"] = json!(item.max_tokens);
+            }
+            size += model.to_string().len() + 1;
+            if size > CATALOG_BYTES {
+                return json!({"models":models,"revision":catalog.revision,"truncated":true});
+            }
+            models.push(model);
+        }
+    }
+    json!({"models":models,"revision":catalog.revision,"truncated":false})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn model_metadata_is_explicit_bounded_and_never_exposes_provider_configuration() {
+        let name = "desktop.models.capabilities";
+        assert!(Op::parse(name, json!({"project":"other"})).is_err());
+        assert!(Op::parse(name, json!({})).is_ok());
+        let catalog = |rows: Value| {
+            serde_json::from_value(json!({"revision":"fixture","providers":[{"id":"p","definition":{"id":"p","api":"openai-completions","baseUrl":"https://example.invalid","models":rows},"configured":true,"configKeyPresent":false,"storedCredential":"none","diagnostic":"omitted"}]})).unwrap()
+        };
+        let rows = json!([{"id":"a","name":"internal","input":["text","image"],"reasoning":true,"maxTokens":4096,"contextWindow":16384},{"id":"b"}]);
+        let allowed =
+            serde_json::from_value(json!({"models":[{"provider":"p","id":"a"}]})).unwrap();
+        assert_eq!(
+            project_catalog(catalog(rows.clone()), Some(&allowed), false)["models"],
+            json!([{"provider":"p","id":"a"}])
+        );
+        assert_eq!(
+            project_catalog(catalog(rows.clone()), Some(&allowed), true),
+            json!({"models":[{"provider":"p","id":"a","text":true,"reasoning":true,"contextWindow":16384,"maxTokens":4096}],"revision":"fixture","truncated":false})
+        );
+        assert_eq!(
+            project_catalog(catalog(rows), None, true)["models"][1],
+            json!({"provider":"p","id":"b","text":null,"reasoning":null,"contextWindow":null,"maxTokens":null})
+        );
+        let huge = Value::Array((0..1000).map(|i| json!({"id":i.to_string()})).collect());
+        let bounded = project_catalog(catalog(huge), None, true);
+        assert_eq!(bounded["truncated"], true);
+        assert!(bounded["models"].to_string().len() <= CATALOG_BYTES + 1);
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[path = "models/team_test.rs"]
+mod team_test;

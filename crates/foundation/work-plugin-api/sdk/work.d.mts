@@ -289,6 +289,8 @@ export type ProjectOperations = import('./scoped-data.mjs').ScopedDataOperations
   'desktop.tools.call': [ToolInvocation,{callId:string}];
   'desktop.tools.status': [ToolLookup,ToolStatus];
   'desktop.tools.cancel': [SessionHandle & {callId:string},{requested:boolean}];
+  /** Local, separately granted saved model information. Missing settings remain null. */
+  'desktop.models.capabilities': [NoArgs,{models:(Model & {text:boolean|null,reasoning:boolean|null,contextWindow:number|null,maxTokens:number|null})[],revision:string,truncated:boolean}];
   'desktop.models.list': [NoArgs,{models:Model[],revision:string,truncated:boolean}];
   'desktop.models.stream': [{revision:string,model:Model,prompt:string,maxOutputTokens:number,maxTotalTokens:number,maxCostMicros?:number},{stream:string}];
   'desktop.models.read': [{stream:string,offset:number},{delta:string,offset:number,done:boolean,error:string|null,usage:null|{inputTokens:number,outputTokens:number,costMicros:number|null}}];

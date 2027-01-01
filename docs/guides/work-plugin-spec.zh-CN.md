@@ -550,6 +550,7 @@ port.postMessage({type: 'call', id: '1', action: 'update', arguments: {items: [
 }
 ```
 
+- `desktop.models.capabilities` 是可独立授权的本机项目面板操作，参数为 `{}`。返回 `{models,revision,truncated}`。每项只有 `provider`、`id`、`text`、`reasoning`、`contextWindow` 和 `maxTokens`。后四项未知时为 `null`。遵循 `limits.models`，不返回服务地址、密钥或自定义名称。旧的 `desktop.models.list` 保持原样。项目后台不支持此权限，旧宿主拒绝未知声明。见 [Agent Team](agent-team.zh-CN.md)。
 - `desktop.listProjectModels` 接收 `{}`，返回 `{models:[{provider,id}],truncated}`。无须先打开项目会话。
 - `desktop.openProjectSession` 示例请求如下。宿主原生确认后创建或复用本机 RPI 会话，按需插入草稿，返回 `{opened:true,inserted:boolean}`。发送由用户决定。请求状态不明时先检查侧栏和草稿。
 

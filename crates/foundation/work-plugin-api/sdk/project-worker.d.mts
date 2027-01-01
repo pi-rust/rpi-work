@@ -15,7 +15,7 @@ export type WorkerUiActionCancelEvent = {type:'hostState',field:'uiActionCancel'
 export type WorkerUiActionReport = {invocationId:string} & (
   {status:'progress',progress:number}|{status:'completed'|'failed'|'cancelled',progress?:never}
 );
-export type HostAction = 'desktop.getUiRevision'|'desktop.schedules.summary'|'desktop.setUiItems'|'desktop.patchUiItems'|'desktop.removeUiItems'|'desktop.clearUiItems'|'desktop.observeCorrelated'|'desktop.observeLifecycle'|'desktop.receiveUiAction'|'desktop.reportUiAction' | Exclude<Extract<keyof ProjectOperations,`desktop.${Group}.${string}`>,'desktop.sessions.open'>;
+export type HostAction = 'desktop.getUiRevision'|'desktop.schedules.summary'|'desktop.setUiItems'|'desktop.patchUiItems'|'desktop.removeUiItems'|'desktop.clearUiItems'|'desktop.observeCorrelated'|'desktop.observeLifecycle'|'desktop.receiveUiAction'|'desktop.reportUiAction' | Exclude<Extract<keyof ProjectOperations,`desktop.${Group}.${string}`>,'desktop.sessions.open'|'desktop.models.capabilities'>;
 type Args<A extends HostAction> = WorkerOperations[A][0];
 type Output<A extends HostAction> = WorkerOperations[A][1];
 type Method<A extends HostAction> = A extends 'desktop.tools.call' ?

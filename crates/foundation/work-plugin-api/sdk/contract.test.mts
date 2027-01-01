@@ -5,7 +5,7 @@ import {newRequestId} from './work.mjs';
 
 export async function usePanel(client: PanelClient) {
   const panel = client as ProjectClient<{
-    authorize:'desktop.secrets.request', useSecret:'desktop.secrets.use',
+    modelInfo:'desktop.models.capabilities',authorize:'desktop.secrets.request', useSecret:'desktop.secrets.use',
     pause:'desktop.jobs.pause',progress:'desktop.jobs.progress',watchJob:'desktop.jobs.subscribe',retry:'desktop.jobs.retry',prune:'desktop.jobs.prune',
     job:'desktop.jobs.create', resumeJob:'desktop.jobs.resume', state:'desktop.state.get', setState:'desktop.state.set',
     make:'desktop.workspaces.create', bindTree:'desktop.workspaces.session', applyTree:'desktop.workspaces.apply',
@@ -16,6 +16,15 @@ export async function usePanel(client: PanelClient) {
     tools:'desktop.tools.list', read:'desktop.tools.call', receipt:'desktop.tools.status',
     steer:'desktop.sessions.steer', inspect:'desktop.capabilities.get', browser:'desktop.browser.read'
   }>;
+  const saved = await panel.call('modelInfo',{});
+  for (const model of saved.models) {
+    const fields:[boolean|null,boolean|null,number|null,number|null]=[model.text,model.reasoning,model.contextWindow,model.maxTokens];
+    void fields;
+    // @ts-expect-error The saved provider endpoint never crosses the panel boundary.
+    void model.baseUrl;
+  }
+  // @ts-expect-error A model query cannot select another project.
+  await panel.call('modelInfo',{project:'other'});
   await panel.call('publish',{items:[{id:'hint',label:'Ready',visible:true}, {id:'search',results:[{id:'one',title:'First'}]}]});
   // @ts-expect-error Published results cannot replace the manifest action.
   await panel.call('publish',{items:[{id:'search',action:'send'}]});
