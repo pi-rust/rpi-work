@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Job Center · 任务中心</title>
+<style>
+:root{color-scheme:light dark;--accent:#247469;--muted:#58656a;--line:#ced9da;--card:#f3f7f6;--red:#a43127}
+:root.dark{--accent:#78dcca;--muted:#a8b9bc;--line:#425055;--card:#222e32;--red:#ff9c90}
+*{box-sizing:border-box}
+body{font:14px/1.45 system-ui;margin:0 auto;padding:14px;max-width:48rem;overflow-wrap:anywhere;color:var(--fg,CanvasText);background:var(--bg,Canvas)}
+header,.bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px}header{justify-content:space-between}
+h1,h2,p,dl,dd{margin:0}h1{font-size:1.28rem}h2{font-size:.95rem}p,dt,small{font-size:.82rem;color:var(--muted)}
+section,aside{margin:12px 0;display:grid;gap:9px;grid-template-columns:minmax(0,1fr)}
+section{padding:12px;border:1px solid var(--line);border-radius:12px}aside{background:var(--card);border-left:3px solid var(--accent);padding:10px}
+[hidden]{display:none!important}button,input{font:inherit;color:inherit;background:transparent;padding:6px 10px;border-radius:7px;border:1px solid var(--line);max-width:100%}
+button:enabled{cursor:pointer}button:enabled:hover,button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+button:disabled,input:disabled{opacity:.48}#create,#list,#resume{color:var(--accent);border-color:currentColor;font-weight:600}#cancel,.warning{color:var(--red)}
+#terms{width:6em}#receipt,dd{font: .8rem/1.5 ui-monospace,monospace}dt{margin-top:5px}progress{width:100%;accent-color:var(--accent)}
+#rows{display:grid;gap:6px;max-height:45vh;overflow:auto;padding:4px}#rows button{display:grid;text-align:left;gap:4px;min-width:0}
+#rows [aria-current=true]{border-color:var(--accent);background:var(--card)}#rows strong{color:var(--accent)}
+</style>
+<body>
+<header><h1 data-t="title"></h1><button id="language"></button></header>
+<p data-t="scope"></p>
+<aside aria-live="polite" aria-atomic="true">
+  <div id="status" role="status"></div><div id="receipt"></div>
+  <button id="ack" hidden data-t="ack"></button>
+</aside>
+<div class="bar"><button id="list" disabled data-t="list"></button><small id="summary"></small></div>
+<section id="detail" hidden>
+  <header><h2 tabindex="-1" id="state"></h2><button id="get" data-t="get"></button></header>
+  <label for="progress" id="count"></label><progress id="progress"></progress>
+  <dl id="fields"></dl>
+  <div class="bar"><button id="resume" data-t="resume"></button><button id="pause" data-t="pause"></button><button id="cancel" data-t="cancel"></button></div>
+  <p id="hint"></p>
+</section>
+<section>
+  <h2 data-t="newJob"></h2>
+  <div class="bar"><label for="terms" data-t="terms"></label><input id="terms" type="number" required step="1" min="1" disabled><button id="create" disabled data-t="create"></button></div>
+  <p id="range"></p>
+</section>
+<header><h2 data-t="history"></h2><label><input id="attention" type="checkbox"> <span data-t="attention"></span></label></header>
+<div id="rows"></div>
+</body></html>

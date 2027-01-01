@@ -1,0 +1,43 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box}
+body{--paper:var(--card,light-dark(#fff,#18242e));--ink:var(--fg,light-dark(#192e3b,#e5f0f5));--edge:var(--line,light-dark(#c9d9df,#40505e));--key:var(--accent,light-dark(#076969,#72d7c8));margin:0;color:var(--ink);background:var(--bg,light-dark(#f2f6f7,#101a23));font:14px/1.5 system-ui;overflow-wrap:anywhere}
+main{max-width:1100px;margin:auto;padding:12px}
+header,nav,.row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:7px 0}
+h1{font-size:20px;margin:0 auto 0 0}h2{font-size:15px;margin:0 0 6px}
+p{margin:4px 0}small,#info{color:var(--muted,light-dark(#425d6d,#b1c6d1))}
+button,textarea,article{border:1px solid var(--edge);border-radius:7px;background:var(--paper);color:inherit;padding:6px 10px;font:inherit;max-width:100%}
+button,summary{cursor:pointer}button:hover:enabled,button[aria-current=true]{border-color:var(--key);color:var(--key)}
+button[aria-current=true]{box-shadow:inset 0 -3px var(--key)}button:disabled{opacity:.48;cursor:default}
+.primary{background:var(--key);color:var(--paper)}.primary:hover:enabled{color:var(--paper);filter:brightness(1.1)}
+:focus-visible{outline:2px solid var(--key);outline-offset:2px}
+#stage{display:grid;grid-template-columns:minmax(0,1fr) clamp(40px,9vw,88px);gap:6px;height:clamp(180px,39vh,540px)}
+textarea,pre{font:14px/1.55 ui-monospace,monospace;tab-size:4}textarea{display:block;width:100%}#source{height:100%;resize:none}
+canvas{width:100%;height:100%;min-height:0;border-radius:6px;cursor:crosshair;background:var(--paper)}
+#info{font-variant-numeric:tabular-nums}#status{color:var(--key);display:block}#status.error{color:var(--red,light-dark(#a0263b,#ffa5ab))}
+article{margin-top:9px;padding:12px}#changes:not([hidden]){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:8px}
+#changes>div{min-width:0}pre{margin:3px 0;white-space:pre-wrap;max-height:190px;overflow:auto;padding:7px;background:color-mix(in srgb,currentColor 7%,transparent)}
+#before{border-inline-start:3px solid var(--red,#cc5162)}#after{border-inline-start:3px solid var(--green,#389372)}
+#items{max-height:260px;overflow:auto}#items button{display:block;width:100%;text-align:start;margin:3px 0}details>div{padding-left:12px;border-left:1px solid var(--edge)}
+</style>
+<body><main hidden>
+<header><h1 id="title"></h1><button id="language"></button></header>
+<small id="hint"></small>
+<nav id="tabs"></nav>
+<div class="row"><button id="add"></button><button id="close"></button><button id="undo"></button><button id="redo"></button></div>
+<div id="stage">
+<textarea id="source" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" wrap="off" dir="ltr"></textarea>
+<canvas id="map" role="slider" tabindex="0" aria-orientation="vertical" aria-valuemin="1"></canvas>
+</div>
+<p id="info"></p>
+<div class="row"><button id="refs"></button><button id="json"></button></div>
+<article id="results" hidden><h2 id="heading"></h2><div id="items"></div></article>
+<label for="draft" id="replacement"></label>
+<textarea id="draft" rows="2" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" dir="ltr"></textarea>
+<div class="row"><button id="preview"></button><output id="status" role="status"></output></div>
+<article id="review" hidden>
+<h2 id="summary"></h2>
+<div id="changes"><div><strong id="removed"></strong><pre id="before"></pre></div><div><strong id="added"></strong><pre id="after"></pre></div></div>
+<div class="row"><button id="apply" class="primary"></button><button id="cancel"></button></div>
+</article>
+</main>

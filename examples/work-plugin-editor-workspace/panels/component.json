@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "example.editor-workspace",
+  "version": "1.0.0",
+  "title": "Scratch editor · 草稿编辑器",
+  "description": "Review manual edits in memory · 在内存中审核手动修改",
+  "panels": [{"id":"scratch","slot":"workspace.center.tabs","title":"Scratch editor · 草稿编辑器","entry":"scratch.html","protocol":1}],
+  "actions": {}
+}

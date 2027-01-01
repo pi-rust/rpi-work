@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 2,
+  "id": "example.job-center",
+  "name": "Job Center · 任务中心",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.94, <0.2.0"},
+  "limits": {"commands": []},
+  "background": {"activation": "onDemand", "permissions": ["background.run"]},
+  "contributions": [
+    {"type":"ui","scope":"project","id":"jobs","slot":"inspector.tabs","title":"Job Center · 任务中心","text":"Interactive panel unavailable · 交互面板不可用"},
+    {"type":"ui","scope":"project","id":"receipts","slot":"workspace.notification.items","title":"Check job receipts · 核对任务回执","action":{"type":"openPanel","target":"jobs"}}
+  ]
+}

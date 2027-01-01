@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Inference · 单次推理</title>
+<style>
+  :root { color-scheme:light dark; font:15px/1.5 system-ui,sans-serif; --accent:light-dark(#07594e,#8be2ce); --line:color-mix(in srgb,CanvasText 35%,Canvas) }
+  * { box-sizing:border-box; min-width:0 }
+  body { max-width:48rem; margin:0 auto; padding:14px; color:CanvasText; background:Canvas; overflow-wrap:anywhere }
+  header,.row { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
+  header { justify-content:space-between }
+  h1,h2,p { margin:6px 0 }
+  h1 { font-size:1.3rem }
+  h2 { font-size:1rem; color:var(--accent) }
+  fieldset { border:0; padding:0; margin:12px 0 }
+  article,section { border:1px solid var(--line); border-radius:10px; padding:10px; margin:10px 0 }
+  article:has(:checked),section { border-color:var(--accent); background:color-mix(in srgb,var(--accent) 6%,Canvas) }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr)); gap:8px; margin-block:8px }
+  input,button,textarea { font:inherit; color:inherit; background:Canvas; border:1px solid var(--line); border-radius:6px; padding:7px; accent-color:var(--accent) }
+  input[type=text],textarea { width:100%; display:block; margin-top:4px }
+  textarea { resize:vertical }
+  input[type=radio],input[type=checkbox] { flex-shrink:0 }
+  button,.row label,label.row { min-height:44px; cursor:pointer }
+  button.primary { background:var(--accent); color:Canvas; font-weight:650 }
+  button:disabled { cursor:default; opacity:.55 }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+  pre,output { display:block; font:inherit; white-space:pre-wrap; unicode-bidi:plaintext; font-variant-numeric:tabular-nums }
+  #status { font-weight:650; margin:8px 0 }
+  #answer { max-height:24rem; overflow:auto }
+</style>
+<header><h1 data-msg="title"></h1><button id="language"></button></header>
+<p data-msg="privacy"></p>
+<fieldset id="draft" disabled>
+  <h2 data-msg="budget"></h2>
+  <div class="grid">
+    <label><span data-msg="total"></span><input type="text" inputmode="numeric" id="total" autocomplete="off"></label>
+    <label><span data-msg="out"></span><input type="text" inputmode="numeric" id="out" autocomplete="off"></label>
+    <label><span data-msg="cost"></span><input type="text" inputmode="numeric" id="cost" autocomplete="off"></label>
+  </div>
+  <label><span data-msg="prompt"></span><textarea rows="4" id="prompt" spellcheck="false" autocomplete="off"></textarea></label>
+  <output id="meter"></output>
+  <h2 data-msg="choose"></h2>
+  <label class="row"><input id="reasoning" type="checkbox"><span data-msg="reasoning"></span></label>
+  <button id="load" data-msg="load"></button>
+  <p data-msg="rates"></p>
+  <p id="catalogInfo"></p>
+  <div id="models"></div>
+  <button class="primary" id="preview" data-msg="preview" disabled></button>
+</fieldset>
+<section id="review" hidden>
+  <h2 data-msg="review"></h2>
+  <pre id="details"></pre>
+  <p data-msg="warning"></p>
+  <button class="primary" id="confirm" data-msg="confirm"></button>
+</section>
+<div class="row"><button id="cancel" data-msg="cancel" hidden></button><button id="clear" data-msg="clear"></button></div>
+<output role="status" id="status"></output>
+<pre id="answer" tabindex="0"></pre>

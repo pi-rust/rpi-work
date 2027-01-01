@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 2,
+  "id": "example.editor-workspace",
+  "name": "Scratch editor · 草稿编辑器",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.94, <0.2.0"},
+  "contributions": [
+    {"type":"ui","slot":"workspace.center.tabs","scope":"project","id":"scratch","title":"Scratch editor · 草稿编辑器"},
+    {"type":"ui","slot":"command.palette","scope":"project","id":"open","title":"Open scratch editor · 打开草稿编辑器","action":{"type":"openPanel","target":"scratch"}}
+  ]
+}

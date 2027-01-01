@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "example.inference",
+  "version": "1.0.0",
+  "title": "Inference · 单次推理",
+  "description": "Review a single text request and its budget · 核对一次文本请求和预算",
+  "panels": [{"id":"inference","slot":"inspector.tabs","entry":"inference.html","title":"Inference · 单次推理","protocol":1}],
+  "actions": {
+    "catalog":{"capability":"desktop.models.capabilities","localOnly":true},
+    "start":{"capability":"desktop.models.stream","localOnly":true},
+    "read":{"capability":"desktop.models.read","localOnly":true},
+    "cancel":{"capability":"desktop.models.cancel","localOnly":true}
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "example.connector-lab",
+  "version": "1.0.0",
+  "title": "Connector Lab · 连接器实验室",
+  "description": "Review synthetic counts offline · 离线查看合成计数",
+  "panels": [
+    {"id":"connectors","slot":"inspector.tabs","title":"Connectors · 连接器","entry":"connectors.html","protocol":1}
+  ],
+  "actions": {}
+}

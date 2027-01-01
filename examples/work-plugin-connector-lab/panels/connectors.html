@@ -1,0 +1,57 @@
+<style>
+:root {color-scheme:light dark; --ink:#183337; --dim:#435f63; --paper:#f4f7f7; --tile:#fff; --line:#c9d9da; --accent:#00665d; --warning:#9b3a16}
+:root[style*="dark"] {--ink:#eef6f5; --dim:#b2c6c9; --paper:#111c20; --tile:#18292d; --line:#364d51; --accent:#7fe1cc; --warning:#ffc387}
+* {box-sizing:border-box}
+body {margin:0 auto; padding:14px; max-width:580px; background:var(--paper); color:var(--ink); font:13px/1.5 system-ui,sans-serif; overflow-wrap:anywhere}
+header, .row {display:flex; align-items:center; flex-wrap:wrap; gap:8px}
+header {justify-content:space-between}
+h1 {margin:0; font-size:18px; letter-spacing:-.02em}
+p, section, details {margin:8px 0}
+p, label, small {color:var(--dim)}
+section,details {padding:12px; border:1px solid var(--line); border-radius:10px; background:var(--tile)}
+strong, output, summary {color:var(--accent); font-weight:650}
+.row > * {flex:1 1 96px; min-width:0}
+button,select {border-radius:6px; border:1px solid var(--line); background:var(--tile); color:var(--ink); padding:6px 8px; min-height:34px; font:inherit; cursor:pointer}
+select {display:block; width:100%; margin-top:3px; text-overflow:ellipsis}
+button.primary {background:var(--accent); color:var(--tile); border-color:transparent; font-weight:650}
+button:disabled,select:disabled {opacity:.52; cursor:default}
+button:enabled:hover {border-color:var(--accent)}
+:focus-visible {outline:2px solid var(--accent); outline-offset:2px}
+#serviceLabel, #scopeLabel {flex-grow:2}
+#accountLabel, #durationLabel {flex-basis:80px}
+#status, #grant, #receipt {display:block; width:100%; margin-top:8px}
+#status, #audit {font-variant-numeric:tabular-nums}
+#receipt {white-space:pre-line; font-size:15px}
+#error {color:var(--warning); margin-top:6px}
+#error:empty {margin:0}
+summary {cursor:pointer}
+ol {padding-inline-start:24px; margin-bottom:0}
+</style>
+<header><h1 id="title"></h1><button id="language"></button></header>
+<p id="notice"></p>
+<fieldset id="controls" style="border:0;padding:0;margin:0;min-width:0" disabled>
+<section>
+  <div class="row">
+    <label id="serviceLabel"><span id="serviceText"></span><select id="service"></select></label>
+    <label id="accountLabel"><span id="accountText"></span><select id="account"></select></label>
+  </div>
+  <p id="metric"></p>
+  <div class="row">
+    <label id="scopeLabel"><span id="scopeText"></span><select id="scope"></select></label>
+    <label id="durationLabel"><span id="durationText"></span><select id="duration"></select></label>
+  </div>
+  <button id="grant" class="primary"></button>
+  <strong id="status" role="status"></strong>
+  <p id="rate"></p>
+  <div class="row"><button id="revoke"></button><button id="link"></button></div>
+</section>
+<section>
+  <div class="row"><button id="summary"></button><button id="breakdown"></button></div>
+  <p id="hint"></p>
+  <label><span id="historyText"></span><select id="history"></select></label>
+  <output id="receipt"></output>
+  <div id="error" role="alert"></div>
+  <p class="row"><button class="primary" id="confirm"></button><button id="query"></button></p>
+</section>
+<details><summary id="auditText"></summary><ol id="audit"></ol></details>
+</fieldset>

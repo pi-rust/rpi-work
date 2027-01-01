@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "example.job-center",
+  "version": "1.0.0",
+  "title": "Job Center · 任务中心",
+  "description": "Review local sums and checkpoints · 核对本机求和任务和检查点",
+  "panels": [{"id":"jobs","title":"Job Center · 任务中心","slot":"inspector.tabs","entry":"jobs.html","protocol":1}],
+  "actions": {
+    "list": {"capability":"desktop.jobs.list","localOnly":true},
+    "get": {"capability":"desktop.jobs.get","localOnly":true},
+    "create": {"capability":"desktop.jobs.create","localOnly":true},
+    "resume": {"capability":"desktop.jobs.resume","localOnly":true},
+    "pause": {"capability":"desktop.jobs.pause","localOnly":true},
+    "cancel": {"capability":"desktop.jobs.cancel","localOnly":true}
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 2,
+  "id": "example.connector-lab",
+  "name": "Connector Lab · 连接器实验室",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.93, <0.2.0"},
+  "contributions": [
+    {"type":"ui","scope":"device","id":"connectors","slot":"inspector.tabs","title":"Connectors · 连接器","text":"Interactive panel unavailable · 交互面板不可用"}
+  ]
+}
