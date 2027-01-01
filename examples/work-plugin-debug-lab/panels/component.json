@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "example.debug-lab",
+  "version": "1.0.0",
+  "title": "Debug Lab · 调试实验室",
+  "description": "Step through integer instructions in memory · 在内存中单步调试整数指令",
+  "panels": [
+    {"id":"debug","title":"Debug Lab · 调试实验室","slot":"inspector.tabs","entry":"debug.html","protocol":1}
+  ],
+  "actions": {}
+}

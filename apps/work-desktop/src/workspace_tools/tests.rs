@@ -271,3 +271,78 @@ fn developer_panel_expires_on_removal_reinstall_and_project_change(cx: &mut gpui
     cx.run_until_parked();
     cx.update(|_, cx| assert!(view.read(cx).workbench_search.native.is_none()));
 }
+
+#[gpui::test]
+fn debug_lab_from_toolbar_and_variable_never_receives_the_observed_call(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let (cx, view) = fixture(cx, root.path());
+    let mut manifest: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../examples/work-plugin-debug-lab/plugin.json"
+    ))
+    .unwrap();
+    manifest["engines"]["work"] = json!(HOST_VERSION);
+    let store=Store(serde_json::from_value(json!({"revision":2,"records":[{"manifest":manifest,"enabled":true,"sha256":"d".repeat(64)}]})).unwrap());
+    store.records()[0].manifest.validate(HOST_VERSION).unwrap();
+    cx.update(|_, cx| {
+        view.update(cx, |shell, cx| {
+            shell.desktop_plugins.set_archives(store);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    for (selector, variable) in [
+        (
+            "plugin-action/debug.toolbar.actions/example.debug-lab/launch",
+            false,
+        ),
+        (
+            "plugin-action/debug.variable.actions/example.debug-lab/inspect",
+            true,
+        ),
+    ] {
+        click(cx, LAUNCH);
+        if variable {
+            click(cx, "developer-call-1");
+            click(cx, "developer-variable-0");
+        }
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        click(cx, selector);
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                let panels = shell.desktop_plugin_panels();
+                let [panel] = panels["panels"].as_array().unwrap().as_slice() else {
+                    panic!("expected a single panel")
+                };
+                assert_eq!(panel["plugin"], "example.debug-lab");
+                assert_eq!(panel["panel"], "debug");
+                assert_eq!(panel["selected"], true);
+                assert!(
+                    shell.desktop_plugins.archives.records()[0]
+                        .inspector_grants
+                        .is_empty()
+                );
+                assert!(!panels.to_string().contains("private"));
+                shell.plugin_ui.close_inspector();
+                if variable {
+                    shell.desktop_plugins.set_archives(Store::default());
+                }
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        if variable {
+            cx.simulate_click(bounds.center(), Default::default());
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                assert!(
+                    view.read(cx).desktop_plugin_panels()["panels"]
+                        .as_array()
+                        .unwrap()
+                        .is_empty()
+                )
+            });
+        }
+    }
+}

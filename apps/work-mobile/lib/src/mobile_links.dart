@@ -19,9 +19,18 @@ class _LinkScope {
   }
 
   // Use only fields already validated by MobileComponent.decodeList. Compare
-  // the original clipboard string exactly, without URI parsing or decoding.
+  // the original input exactly, without URI parsing or decoding.
   String link(MobileComponent item) =>
       'workrpi://mobile/v1/$key/${item.plugin}/${item.id}/${item.sha256}';
+
+  bool active(MobileCatalog catalog) =>
+      this == catalog._links && !offline && catalog._live;
+
+  _LinkCheck match(MobileCatalog catalog, String? raw) => _LinkCheck(
+    catalog._items
+        .where((item) => catalog._visible(item) && link(item) == raw)
+        .firstOrNull,
+  );
 }
 
 String _linkTitle(BuildContext context) =>
@@ -182,30 +191,61 @@ class _OnlineLinks extends StatefulWidget {
 
 enum _LinkFeedback { copied, invalid, failed }
 
+// Each check owns its confirmation, even if two scans match the same entry.
+class _LinkCheck {
+  const _LinkCheck(this.item);
+  final MobileComponent? item;
+}
+
 class _OnlineLinksState extends State<_OnlineLinks> {
   bool _busy = false;
   _LinkFeedback? _feedback;
-  MobileComponent? _target;
+  _LinkCheck? _check;
 
   bool get _current =>
       mounted &&
       ModalRoute.of(context)?.isCurrent == true &&
-      widget.catalog._live &&
-      widget.links == widget.catalog._links &&
-      !widget.links.offline;
+      widget.links.active(widget.catalog);
 
   Iterable<MobileComponent> get _entries =>
       widget.catalog._items.where(widget.catalog._visible);
+
+  void _begin() => setState(() {
+    _busy = true;
+    _feedback = null;
+    _check = null;
+  });
+
+  void _accept(_LinkCheck check) {
+    _check = check;
+    if (check.item == null) _feedback = _LinkFeedback.invalid;
+  }
+
+  Future<void> _qr({MobileComponent? show}) async {
+    if (_busy || !_current || (show != null && !_entries.contains(show))) {
+      return;
+    }
+    _begin();
+    try {
+      final page = _PluginQrPage(
+        catalog: widget.catalog,
+        links: widget.links,
+        show: show,
+      );
+      final result = await Navigator.of(context)
+          .push<_LinkCheck>(MaterialPageRoute(builder: (_) => page));
+      if (!_current || result == null) return;
+      _accept(result);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
 
   Future<void> _clipboard({MobileComponent? copy}) async {
     if (_busy || !_current || (copy != null && !_entries.contains(copy))) {
       return;
     }
-    setState(() {
-      _busy = true;
-      _feedback = null;
-      _target = null;
-    });
+    _begin();
     try {
       if (copy != null) {
         await Clipboard.setData(ClipboardData(text: widget.links.link(copy)));
@@ -213,10 +253,7 @@ class _OnlineLinksState extends State<_OnlineLinks> {
       } else {
         final raw = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
         if (!_current) return;
-        _target = _entries
-            .where((item) => widget.links.link(item) == raw)
-            .firstOrNull;
-        if (_target == null) _feedback = _LinkFeedback.invalid;
+        _accept(widget.links.match(widget.catalog, raw));
       }
     } on PlatformException {
       if (_current) _feedback = _LinkFeedback.failed;
@@ -229,7 +266,8 @@ class _OnlineLinksState extends State<_OnlineLinks> {
 
   @override
   Widget build(BuildContext context) {
-    final target = _target;
+    final check = _check;
+    final target = check?.item;
     final feedback = switch (_feedback) {
       null => null,
       _LinkFeedback.copied => context.tr('链接已复制', 'Link copied'),
@@ -252,6 +290,11 @@ class _OnlineLinksState extends State<_OnlineLinks> {
           onPressed: _busy ? null : _clipboard,
           child: Text(context.tr('从剪贴板检查链接', 'Check link from clipboard')),
         ),
+        OutlinedButton.icon(
+          icon: const Icon(Icons.qr_code_scanner),
+          onPressed: _busy ? null : _qr,
+          label: Text(context.tr('打开相机扫描插件码', 'Open camera to scan plugin QR')),
+        ),
         if (feedback != null)
           Semantics(liveRegion: true, child: Text(feedback)),
         if (target != null) ...[
@@ -260,12 +303,10 @@ class _OnlineLinksState extends State<_OnlineLinks> {
           Text(target.sha256),
           FilledButton(
             onPressed: () {
-              if (!_current ||
-                  target != _target ||
-                  !_entries.contains(target)) {
+              if (!_current || check != _check || !_entries.contains(target)) {
                 return;
               }
-              setState(() => _target = null);
+              setState(() => _check = null);
               final links = widget.links;
               final catalog = widget.catalog;
               final open = catalog.action(context, [
@@ -276,7 +317,7 @@ class _OnlineLinksState extends State<_OnlineLinks> {
             child: Text(context.tr('确认定位条目', 'Go to this entry')),
           ),
           TextButton(
-            onPressed: () => setState(() => _target = null),
+            onPressed: () => setState(() => _check = null),
             child: Text(context.tr('取消', 'Cancel')),
           ),
         ] else
@@ -284,10 +325,20 @@ class _OnlineLinksState extends State<_OnlineLinks> {
             ListTile(
               title: Text('${entry.plugin} / ${entry.id}'),
               subtitle: Text(_label(context, entry.slot)),
-              trailing: IconButton(
-                icon: const Icon(Icons.copy),
-                tooltip: context.tr('复制插件链接', 'Copy plugin link'),
-                onPressed: _busy ? null : () => _clipboard(copy: entry),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.qr_code),
+                    tooltip: context.tr('显示插件二维码', 'Show plugin QR code'),
+                    onPressed: _busy ? null : () => _qr(show: entry),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.copy),
+                    tooltip: context.tr('复制插件链接', 'Copy plugin link'),
+                    onPressed: _busy ? null : () => _clipboard(copy: entry),
+                  ),
+                ],
               ),
             ),
       ],

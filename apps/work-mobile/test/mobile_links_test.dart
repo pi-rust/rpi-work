@@ -10,15 +10,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import 'package:work_mobile/main.dart';
 import 'package:work_mobile/src/mobile_components.dart';
 import 'package:work_mobile/src/node/work_node.dart';
+import 'package:work_mobile/src/work_controls.dart';
 import 'package:work_mobile/src/workspace.dart';
 
 import 'support/mobile_components.dart';
 import 'support/node_tls.dart';
 
 const _links = '插件链接与离线目录';
+const _scan = '打开相机扫描插件码';
+const _show = '显示插件二维码';
 const _check = '从剪贴板检查链接';
 const _confirm = '确认定位条目';
 const _pin = '断网时保留只读目录';
@@ -39,7 +44,8 @@ class _Node extends Fake implements WorkNode {
       const WorkspaceCatalog(projects: [], sessions: []);
   @override
   Object? get mobileComponentGeneration =>
-      recovery.available ? recovery.revision : null;
+      recovery.available ? (login, recovery.revision) : null;
+  Object login = Object();
   bool legacy = false;
   bool empty = false;
   int calls = 0;
@@ -151,7 +157,313 @@ Future<void> _sheet(WidgetTester t) async {
   await t.pumpAndSettle();
 }
 
+// Mock the existing plugin boundary so the real route, controller and
+// detection callback run without camera access or a platform permission UI.
+class _Camera {
+  _Camera(WidgetTester t, {bool denied = false}) {
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final messenger = t.binding.defaultBinaryMessenger;
+    for (final name in ['method', 'event', 'deviceOrientation']) {
+      final channel = MethodChannel(
+        'dev.steenbakker.mobile_scanner/scanner/$name',
+      );
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        if (call.method == 'start') {
+          expect(call.arguments['formats'], [BarcodeFormat.qrCode.rawValue]);
+        }
+        return switch (call.method) {
+          'state' => denied ? 2 : 1,
+          'start' => {
+            'textureId': 1,
+            'cameraDirection': 1,
+            'size': {'width': 1280.0, 'height': 720.0},
+            'handlesCropAndRotation': true,
+            'naturalDeviceOrientation': 'PORTRAIT_UP',
+            'sensorOrientation': 90,
+          },
+          _ => null,
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    }
+  }
+
+  final calls = <String>[];
+
+  Future<ValueChanged<BarcodeCapture>> open(WidgetTester t) async {
+    await _tap(t, find.text(_scan));
+    return t.widget<MobileScanner>(find.byType(MobileScanner)).onDetect!;
+  }
+}
+
+Barcode _code(String raw) =>
+    Barcode(format: BarcodeFormat.qrCode, rawValue: raw);
+BarcodeCapture _capture(String raw) => BarcodeCapture(barcodes: [_code(raw)]);
+
+// qr_flutter keeps its payload private. Compare the actual drawn modules.
+List<Rect> _modules(QrPainter painter) {
+  final canvas = TestRecordingCanvas();
+  painter.paint(canvas, const Size.square(320));
+  return [
+    for (final call in canvas.invocations)
+      if (call.invocation.memberName == #drawRect)
+        call.invocation.positionalArguments.first as Rect,
+  ];
+}
+
 void main() {
+  testWidgets(
+    'plugin QR requires separate display, camera, confirmation and invocation',
+    (t) async {
+      final camera = _Camera(t);
+      final clipboard = _Clipboard()..install(t);
+      final node = _Node();
+      await _open(t, node);
+      expect(find.byType(QrImageView), findsNothing);
+      await _tap(t, find.byTooltip('复制插件链接'));
+      final link = clipboard.value!;
+      clipboard.value = null;
+      await _tap(t, find.byTooltip(_show));
+      expect(camera.calls, isEmpty);
+      expect(clipboard.value, isNull);
+      expect(find.byType(QrImageView), findsOneWidget);
+      final paint = t.widget<CustomPaint>(
+        find.byWidgetPredicate(
+          (widget) => widget is CustomPaint && widget.painter is QrPainter,
+        ),
+      );
+      final modules = _modules(paint.painter! as QrPainter);
+      expect(modules, isNotEmpty);
+      expect(
+        modules,
+        _modules(
+          QrPainter(data: link, version: QrVersions.auto, gapless: true),
+        ),
+      );
+      await _tap(t, find.byType(BackButton));
+      final detect = await camera.open(t);
+      expect(camera.calls.where((c) => c == 'start'), hasLength(1));
+      detect(_capture(link));
+      detect(_capture('invalid'));
+      await t.pumpAndSettle();
+      expect(find.byType(MobileScanner), findsNothing);
+      expect(
+        camera.calls.lastIndexOf('stop'),
+        greaterThan(camera.calls.indexOf('start')),
+      );
+      expect(find.text(_title), findsNothing);
+      expect(find.text('a' * 64), findsOneWidget);
+      final oldConfirm = t
+          .widget<FilledButton>(find.widgetWithText(FilledButton, _confirm))
+          .onPressed!;
+      await _tap(t, find.text('取消'));
+      final again = await camera.open(t);
+      again(_capture(link));
+      await t.pumpAndSettle();
+      oldConfirm();
+      await t.pumpAndSettle();
+      expect(find.text(_title), findsNothing);
+      await _tap(t, find.text(_confirm));
+      expect(find.text(_title), findsOneWidget);
+      expect(node.calls, 0);
+      expect(clipboard.reads, 0);
+      await _tap(t, find.text(_title));
+      expect(node.calls, 1);
+      expect(find.text('fixture reply'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'plugin QR rejects foreign, ambiguous and altered input without echoing it',
+    (t) async {
+      final camera = _Camera(t);
+      final clipboard = _Clipboard()..install(t);
+      final node = _Node();
+      await _open(t, node);
+      await _tap(t, find.byTooltip('复制插件链接'));
+      final link = clipboard.value!;
+      for (final bad in [
+        _capture('https://example.invalid/'),
+        _capture('{"type":"rpi-work-node-auth","ticket":"synthetic"}'),
+        _capture('$link?run=1'),
+        _capture('$link#go'),
+        _capture(' $link'),
+        _capture(link.replaceFirst('demo', '%64emo')),
+        _capture(link.replaceFirst('settings', 'other')),
+        _capture(link.replaceFirst('a' * 64, 'b' * 64)),
+        _capture('x' * 100000),
+        BarcodeCapture(barcodes: [_code(link), _code(link)]),
+        BarcodeCapture(barcodes: [Barcode(rawValue: link)]),
+        BarcodeCapture(
+          barcodes: [Barcode(format: BarcodeFormat.qrCode, displayValue: link)],
+        ),
+      ]) {
+        final detect = await camera.open(t);
+        detect(bad);
+        await t.pumpAndSettle();
+        expect(find.text('链接无效或已失效。'), findsOneWidget);
+        expect(find.textContaining('synthetic'), findsNothing);
+        expect(find.text(_confirm), findsNothing);
+      }
+      expect(node.calls, 0);
+      expect(clipboard.reads, 0);
+    },
+  );
+
+  testWidgets(
+    'plugin QR denies camera access without falling back to clipboard',
+    (t) async {
+      final camera = _Camera(t, denied: true);
+      final clipboard = _Clipboard()..install(t);
+      final node = _Node();
+      await _open(t, node);
+      await _tap(t, find.byTooltip('复制插件链接'));
+      final detect = await camera.open(t);
+      expect(find.text('无法使用相机。请检查系统权限。'), findsOneWidget);
+      detect(_capture(clipboard.value!));
+      await t.pumpAndSettle();
+      expect(camera.calls, isNot(contains('start')));
+      await _tap(t, find.byType(BackButton));
+      expect(find.text(_confirm), findsNothing);
+      expect(clipboard.reads, 0);
+      expect(node.calls, 0);
+    },
+  );
+
+  testWidgets('plugin QR hides the displayed code on catalog replacement', (
+    t,
+  ) async {
+    final camera = _Camera(t);
+    final node = _Node();
+    await _open(t, node);
+    await _tap(t, find.byTooltip(_show));
+    expect(find.byType(QrImageView), findsOneWidget);
+    node.generation = '2' * 64;
+    node.update.complete(node.listing());
+    await t.pumpAndSettle();
+    expect(find.byType(QrImageView), findsNothing);
+    expect(find.text(_row), findsNothing);
+    expect(camera.calls, isEmpty);
+    expect(node.calls, 0);
+  });
+
+  testWidgets('plugin QR rejects a pending confirmation after revocation', (
+    t,
+  ) async {
+    final camera = _Camera(t);
+    final clipboard = _Clipboard()..install(t);
+    final node = _Node();
+    await _open(t, node);
+    await _tap(t, find.byTooltip('复制插件链接'));
+    final detect = await camera.open(t);
+    detect(_capture(clipboard.value!));
+    await t.pumpAndSettle();
+    final confirm = t.widget<FilledButton>(
+      find.widgetWithText(FilledButton, _confirm),
+    );
+    node.recovery.revokeAuthorization();
+    confirm.onPressed!();
+    await t.pumpAndSettle();
+    expect(find.text(_confirm), findsNothing);
+    expect(find.text(_title), findsNothing);
+    expect(node.calls, 0);
+  });
+
+  testWidgets(
+    'plugin QR selection cannot invoke a stale panel after a session switch',
+    (t) async {
+      final camera = _Camera(t);
+      final clipboard = _Clipboard()..install(t);
+      final node = _Node();
+      await _open(t, node);
+      final catalog = t
+          .widget<MobileScope>(
+            find.byType(MobileScope, skipOffstage: false).first,
+          )
+          .notifier!;
+      await _tap(t, find.byTooltip('复制插件链接'));
+      final detect = await camera.open(t);
+      detect(_capture(clipboard.value!));
+      await t.pumpAndSettle();
+      await _tap(t, find.text(_confirm));
+      final selected = t.widget<WorkPanelAction>(
+        find.widgetWithText(WorkPanelAction, _title),
+      );
+      expect(node.calls, 0);
+      catalog.sessionChanged();
+      selected.onPressed!();
+      await t.pumpAndSettle();
+      expect(find.text(_title), findsNothing);
+      expect(node.calls, 0);
+    },
+  );
+
+  for (final end in [
+    'close',
+    'login',
+    'session',
+    'project',
+    'revoked',
+    'reinstall',
+    'background',
+  ]) {
+    testWidgets('plugin QR ignores late detection after $end', (t) async {
+      final camera = _Camera(t);
+      final clipboard = _Clipboard()..install(t);
+      final node = _Node();
+      await _open(t, node);
+      final catalog = t
+          .widget<MobileScope>(
+            find.byType(MobileScope, skipOffstage: false).first,
+          )
+          .notifier!;
+      await _tap(t, find.byTooltip('复制插件链接'));
+      final link = clipboard.value!;
+      final detect = await camera.open(t);
+      switch (end) {
+        case 'close':
+          await _tap(t, find.byType(BackButton));
+        case 'login':
+          node.login = Object();
+          await catalog.load(node);
+        case 'session':
+          catalog.sessionChanged();
+        case 'project':
+          catalog.updateLinkProject(() => ('other', null));
+        case 'revoked':
+          node.recovery.revokeAuthorization();
+        case 'reinstall':
+          node.generation = '2' * 64;
+          node.update.complete(node.listing());
+        case 'background':
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+          addTearDown(
+            () => t.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.resumed,
+            ),
+          );
+      }
+      await t.pumpAndSettle();
+      detect(_capture(link));
+      await t.pumpAndSettle();
+      expect(find.byType(MobileScanner), findsNothing);
+      expect(find.text(_confirm, skipOffstage: false), findsNothing);
+      expect(find.text(_title), findsNothing);
+      if (end == 'login' || end == 'reinstall' || end == 'session') {
+        await _tap(t, find.byType(BackButton));
+        await _tap(t, find.byType(BackButton));
+        await _sheet(t);
+        await _tap(t, find.text(_links));
+        final fresh = await camera.open(t);
+        fresh(_capture(link));
+        await t.pumpAndSettle();
+        expect(find.text('链接无效或已失效。'), findsOneWidget);
+      }
+      expect(node.calls, 0);
+    });
+  }
+
   testWidgets('mobile links open through real node settings over local TLS', (
     t,
   ) async {
@@ -306,6 +618,8 @@ void main() {
       expect(find.text(_row), findsOneWidget);
       expect(find.text(_title), findsNothing);
       expect(find.byTooltip('复制插件链接'), findsNothing);
+      expect(find.byTooltip(_show), findsNothing);
+      expect(find.text(_scan), findsNothing);
       expect(find.text(_check), findsNothing);
       expect(find.byType(SwitchListTile), findsNothing);
       expect(catalog.items(MobileSlot.settings), isEmpty);
@@ -348,6 +662,11 @@ void main() {
       _Clipboard().install(t);
       final node = _Node();
       await _open(t, node, label: 'Plugin links and offline directory');
+      expect(find.text('Open camera to scan plugin QR'), findsOneWidget);
+      await _tap(t, find.byTooltip('Show plugin QR code'));
+      expect(find.text('Plugin QR code'), findsOneWidget);
+      expect(find.byType(QrImageView), findsOneWidget);
+      await _tap(t, find.byType(BackButton));
       await _tap(t, find.text('Keep a read-only directory if offline'));
       await _tap(t, find.byTooltip('Copy plugin link'));
       await _tap(t, find.text('Check link from clipboard'));

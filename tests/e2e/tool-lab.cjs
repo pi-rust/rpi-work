@@ -34,7 +34,7 @@ const result = (callId,text,extra={}) => ({callId,text,isError:false,truncated:f
 (async () => {
   const browser = await chromium.launch();
   try {
-    const page = await browser.newPage({viewport:{width:700,height:880},locale:'en-US'});
+    const page = await browser.newPage({offline:true,viewport:{width:700,height:880},locale:'en-US'});
     page.setDefaultTimeout(3500);
     const errors = [], requests = [];
     page.on('pageerror',e => errors.push(e.message));
@@ -83,7 +83,7 @@ const result = (callId,text,extra={}) => ({callId,text,isError:false,truncated:f
       assert.equal(await graph.count(),0);
       assert.deepEqual(await calls(),[]);
     }
-    async function bind(value=catalog) {
+    async function bind(value=catalog,supported=value === catalog) {
       await click('open');
       const request = await last('bind');
       assert.deepEqual(request.arguments,{});
@@ -91,7 +91,7 @@ const result = (callId,text,extra={}) => ({callId,text,isError:false,truncated:f
       const list = await last('catalog');
       assert.deepEqual(list.arguments,{handle});
       await reply(list,value);
-      await expect('connection',value === catalog ? 'read available' : 'No compatible');
+      await expect('connection',supported ? 'read available' : 'No compatible');
     }
     async function submit() {
       await click('live');
@@ -237,6 +237,166 @@ const result = (callId,text,extra={}) => ({callId,text,isError:false,truncated:f
     await reply(expired,{handle}); await click('sample'); await click('mock'); await approve();
     await expect('verdict','Passed'); assert.equal((await calls()).length,1);
     assert.ok(await at('live').isDisabled());
+    const thirdId = '00000000-0000-4000-8000-000000000005';
+    const reads = async () => (await calls()).filter(c => c.action === 'read');
+    async function complete(request,id,output,extra) {
+      await reply(request,{callId:id});
+      await expect('verdict','Submitted');
+      await event(result(id,output,extra));
+      await frame.locator('#status:disabled').waitFor();
+    }
+    async function queuePair() {
+      await select('path','README.md'); await click('add');
+      await select('path','LICENSE'); await click('add');
+      await click('batch');
+      assert.deepEqual(JSON.parse(await text('snapshot')).map(v => v.arguments.path),['README.md','LICENSE']);
+      await approve(); await expect('confirm','Next read');
+      assert.equal((await reads()).length,0);
+    }
+    async function nextRead() {
+      const before = (await calls()).length;
+      await click('confirm');
+      await page.waitForFunction(n => window.calls.length > n,before);
+      return last('read');
+    }
+    const restricted = properties => ({...catalog,tools:[{...tool,parameters:{type:'object',required:['path','limit'],properties}}]});
+    const restrictedPath = {type:'string',enum:['LICENSE','../secret','new.txt']};
+    for (const properties of [
+      {path:restrictedPath}, {path:restrictedPath,limit:{type:'integer',minimum:'1'}},
+      {path:restrictedPath,limit:{type:'integer',multipleOf:2}},
+      {path:restrictedPath,limit:{type:'number',minimum:501}},
+      {path:{type:'string',enum:['secret']},limit:{type:'number'}},
+      {path:restrictedPath,limit:{type:'integer',enum:[1,'2']}}
+    ]) { await mount(); await bind(restricted(properties)); assert.ok(await at('add').isDisabled()); }
+    await mount(); await bind(restricted({path:restrictedPath,limit:{type:'integer',minimum:2,enum:[1,2,4,999]}}),true);
+    assert.ok(await at('offset').isDisabled()); assert.ok(await at('limit').evaluate(el => el.required));
+    assert.deepEqual(await at('path').evaluate(el => Array.from(el.options,o => o.disabled)),[false,true,false,true]);
+    await expect('constraints','2, 4'); await select('path','LICENSE');
+    for (const limit of ['', '1','3']) {
+      await fill('limit',limit); await click('add'); await expect('notice','schema');
+      await click('live'); await expect('notice','schema');
+    }
+    assert.equal((await reads()).length,0);
+    await fill('limit','4'); await select('format','array');
+    const constrained = await submit(); assert.deepEqual(constrained.arguments.arguments,{path:'LICENSE',limit:4});
+    await complete(constrained,firstId,'[1,2]'); await expect('summary','2 items');
+    await select('member','1'); assert.equal(await text('memberValue'),'2');
+    await expect('trace','Input checked'); await expect('trace','Call ID received'); await expect('trace','Result event');
+    assert.ok(await at('recall').isDisabled());
+    await click('locale'); await expect('trace','调用链'); await expect('summary','2 项'); await expect('budget','连续失败');
+    await page.setViewportSize({width:280,height:700}); await compact(); await click('locale');
+    await page.setViewportSize({width:740,height:840});
+    await mount(); await bind(); await select('path','README.md');
+    const sampleObject = {[attack]:attack,...Object.fromEntries(Array.from({length:70},(_,i) => ['k'+i,i]))};
+    await complete(await submit(),firstId,JSON.stringify(sampleObject));
+    await expect('summary','71 keys'); assert.equal(await frame.locator('#member option').count(),64);
+    assert.equal(await text('memberValue'),JSON.stringify(attack)); assert.equal(await frame.locator('img').count(),0);
+    await click('forget'); assert.equal(await text('memberValue'),''); assert.equal(await frame.locator('#member option').count(),0);
+    await mount(); await bind(); await select('path','LICENSE'); await click('add'); await click('add');
+    await expect('notice','already queued'); await frame.locator('#queue button').first().click(); await expect('queue','empty');
+    for (const path of ['README.md','LICENSE','CHANGELOG.md']) { await select('path',path); await click('add'); }
+    assert.ok(await at('add').isDisabled()); assert.equal(await frame.locator('#queue button').count(),3);
+    await click('discard'); await expect('queue','empty');
+    await queuePair(); await fill('offset','3'); await expect('notice','changed');
+    assert.ok(await at('approval').isHidden()); await click('batch'); await click('reject');
+    assert.equal((await reads()).length,0);
+    await click('batch'); await approve(); await page.clock.fastForward(61000); await expect('notice','expired');
+    assert.equal((await reads()).length,0);
+    await click('batch'); await approve(); const head = await nextRead();
+    assert.deepEqual(head.arguments.arguments,{path:'README.md'}); assert.ok(await at('confirm').isDisabled());
+    await complete(head,firstId,'head'); await expect('verdict','Passed');
+    const chain = JSON.parse(await text('meta')).chain;
+    assert.ok(chain); assert.equal((await reads()).length,1); await expect('snapshot','LICENSE');
+    const tail = await nextRead(); assert.deepEqual(tail.arguments.arguments,{path:'LICENSE'});
+    assert.notEqual(tail.arguments.requestId,head.arguments.requestId);
+    await complete(tail,secondId,'tail'); assert.equal(JSON.parse(await text('meta')).chain,chain);
+    await graph.first().click(); assert.equal(await text('output'),''); await graph.last().click(); assert.equal(await text('output'),'');
+    assert.ok(await at('recall').isDisabled());
+    await mount(); await bind(); await fill('timeout','1'); await queuePair();
+    const overdue = await nextRead(); await page.clock.fastForward(1500); await expect('verdict','timed out');
+    assert.ok(await at('approval').isHidden()); assert.ok(await at('batch').isDisabled());
+    await reply(overdue,{callId:firstId}); await event(result(firstId,'late'));
+    await lookup(overdue,{state:'completed',callId:firstId,result:result(firstId,'resolved')});
+    await expect('trace','Wait timed out'); await expect('trace','Receipt returned'); await expect('output','resolved');
+    assert.equal((await reads()).length,1); assert.ok(await at('approval').isHidden()); await expect('queue','LICENSE');
+    await mount(); await bind(); await queuePair();
+    await complete(await nextRead(),firstId,'failed',{isError:true}); await expect('budget','1/3 consecutive');
+    assert.ok(await at('approval').isHidden()); assert.equal((await reads()).length,1);
+    await complete(await submit(),secondId,'   '); await expect('verdict','Empty output');
+    await complete(await submit(),thirdId,'incomplete',{truncated:true}); await expect('budget','Paused');
+    assert.ok(await at('live').isDisabled()); assert.ok(await at('batch').isDisabled());
+    await click('release'); await reply(await last('release'),{released:true}); await expect('notice','Released');
+    await bind(); await expect('budget','Paused'); await expect('queue','empty'); assert.ok(await at('live').isDisabled());
+    await click('resume'); await expect('budget','Rate limit'); assert.ok(await at('live').isDisabled());
+    await page.clock.fastForward(31000); await expect('budget','0/3 reads');
+    assert.ok(await at('live').isEnabled()); assert.equal((await reads()).length,3);
+    await select('path','LICENSE'); await complete(await submit(),firstId,'checked again');
+    await expect('verdict','Passed'); assert.equal((await reads()).length,4);
+    await mount(); await bind(); await select('path','README.md');
+    await complete(await submit(),firstId,'bad',{isError:true}); await expect('budget','1/3 consecutive');
+    await complete(await submit(),secondId,'success'); await expect('budget','0/3 consecutive');
+    await complete(await submit(),thirdId,'success'); await expect('budget','Rate limit');
+    assert.ok(await at('live').isDisabled()); await page.clock.fastForward(31000);
+    assert.ok(await at('live').isEnabled()); assert.equal((await reads()).length,3);
+    async function remember() {
+      await mount(); await bind(); await select('path','LICENSE');
+      assert.ok(!(await at('keep').isChecked())); assert.ok(await at('recall').isDisabled());
+      await at('keep').check(); const request = await submit();
+      await complete(request,firstId,attack); await expect('cacheState','Saved in memory');
+      await click('sample'); await click('mock'); await approve(); await graph.first().click();
+      assert.equal(await text('output'),''); assert.ok(await at('recall').isEnabled());
+      return request;
+    }
+    async function recall(request) {
+      await click('recall'); const list = await last('catalog'); assert.deepEqual(list.arguments,{handle});
+      await reply(list,catalog);
+      const receipt = await last('receipt');
+      assert.deepEqual(receipt.arguments,{handle,requestId:request.arguments.requestId});
+      assert.equal(await text('output'),''); assert.equal((await reads()).length,1);
+      return receipt;
+    }
+    const verified = {state:'completed',callId:firstId,result:result(firstId,attack)};
+    const remembered = await remember(); await reply(await recall(remembered),verified);
+    await expect('notice','Receipt verified'); assert.equal(await text('output'),attack);
+    assert.equal(await frame.locator('img').count(),0); assert.equal((await reads()).length,1);
+    await click('forget'); assert.equal(await text('output'),''); assert.ok(await at('recall').isDisabled());
+    await graph.last().click(); await graph.first().click(); assert.equal(await text('output'),'');
+    await complete(await submit(),secondId,'wrong shape'); await expect('verdict','Check failed');
+    assert.ok(await at('recall').isDisabled()); await page.clock.fastForward(61000); assert.equal(await text('output'),'');
+    await remember(); const deniedRead = await submit(); assert.ok(await at('recall').isDisabled());
+    await reply(deniedRead,undefined,'revoked'); await expect('connection','denied');
+    await event(result(secondId,'stale')); assert.equal(await text('output'),''); assert.ok(!(await at('keep').isChecked()));
+    await remember(); await at('keep').uncheck(); await expect('cacheState','No saved');
+    assert.ok(await at('recall').isDisabled());
+    await remember(); await click('release'); await reply(await last('release'),{released:true});
+    await expect('notice','Released'); await bind(); assert.ok(!(await at('keep').isChecked()));
+    assert.ok(await at('recall').isDisabled()); assert.equal(await graph.count(),0);
+    for (const changed of [{...catalog,generation:secondId},{...catalog,tools:[{...tool,schemaId:'b'.repeat(64)}]},null]) {
+      await remember(); await click('recall');
+      await reply(await last('catalog'),changed,changed ? undefined : 'revoked'); await expect('connection','denied');
+      assert.equal(await graph.count(),0); assert.equal(await text('output'),''); assert.ok(await at('recall').isDisabled());
+      assert.equal((await calls()).filter(c => c.action === 'receipt').length,0);
+    }
+    for (const bad of [null,{state:'notFound'},{...verified,result:result(firstId,'changed')},
+      {...verified,result:result(secondId,attack)},{...verified,result:result(firstId,attack,{truncated:true})}]) {
+      const receipt = await recall(await remember());
+      await reply(receipt,bad,bad ? undefined : 'revoked'); await expect('connection','denied');
+      assert.equal(await text('output'),''); assert.equal(await graph.count(),0); assert.ok(await at('live').isDisabled());
+    }
+    for (const end of ['forget','expiry','detach']) {
+      const late = await recall(await remember());
+      if (end === 'forget') await click('forget');
+      if (end === 'expiry') await page.clock.fastForward(61000);
+      if (end === 'detach') await frame.locator('html').evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+      if (end === 'expiry') await expect('notice','Result expired');
+      await reply(late,verified); await theme({locale:'zh-CN'});
+      if (end === 'detach') await expect('connection','unavailable');
+      else await expect('cacheState','无缓存结果');
+      assert.equal(await text('output'),''); assert.ok(await at('recall').isDisabled()); assert.equal((await reads()).length,1);
+    }
+    await mount(); await bind(); assert.ok(!(await at('keep').isChecked())); assert.equal(await graph.count(),0);
+    await at('keep').evaluate(el => { el.checked = true; el.dispatchEvent(new Event('change')); });
+    assert.ok(!(await at('keep').isChecked()));
     assert.deepEqual(errors,[]); assert.deepEqual(requests,[]);
     console.log(`Tool Lab passed · Chromium ${browser.version()} · ${Buffer.byteLength(html)} bytes · no network`);
   } finally { await browser.close(); }

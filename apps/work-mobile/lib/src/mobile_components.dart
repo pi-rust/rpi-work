@@ -9,6 +9,8 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 import 'node/work_node.dart';
 import 'work_controls.dart';
@@ -19,6 +21,7 @@ part 'mobile_view.dart';
 part 'mobile_board.dart';
 part 'mobile_management.dart';
 part 'mobile_links.dart';
+part 'mobile_scan.dart';
 
 /// One in-memory catalog per workspace. Rows never initiate network reads.
 class MobileCatalog extends ChangeNotifier {

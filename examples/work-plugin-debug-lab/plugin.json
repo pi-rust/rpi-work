@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 2,
+  "id": "example.debug-lab",
+  "name": "Debug Lab · 调试实验室",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.94, <0.2.0"},
+  "contributions": [
+    {"type":"ui","scope":"project","id":"debug","slot":"inspector.tabs","title":"Debug Lab · 调试实验室","text":"Interactive panel unavailable · 交互面板不可用"},
+    {"type":"ui","scope":"project","id":"launch","slot":"debug.toolbar.actions","title":"Open Debug Lab · 打开调试实验室","action":{"type":"openPanel","target":"debug"}},
+    {"type":"ui","scope":"project","id":"inspect","slot":"debug.variable.actions","title":"Open Debug Lab · 打开调试实验室","action":{"type":"openPanel","target":"debug"}}
+  ]
+}

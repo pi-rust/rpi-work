@@ -32,18 +32,30 @@ pre,textarea,code{font:13px/1.5 ui-monospace,monospace;tab-size:2}pre{white-spac
 <label><span data-k="timeout"></span><input id="timeout" inputmode="numeric" maxlength="3" autocomplete="off"></label></div>
 <label><span data-k="after"></span><select id="after"></select></label>
 <p data-k="depsHint"></p>
-<div class="row"><button id="live" class="primary" data-k="live"></button></div>
+<p id="constraints"></p>
+<div class="row"><button id="live" class="primary" data-k="live"></button><button id="add" data-k="add"></button></div>
 <label><span data-k="source"></span><textarea spellcheck="false" autocomplete="off" rows="3" id="source" maxlength="8192"></textarea></label>
 <div class="row"><button id="sample" data-k="sample"></button><button id="mock" data-k="mock"></button></div>
+</section>
+<section class="stack" id="policy" hidden>
+<h2 data-k="policy"></h2><p data-k="batchHelp"></p><p id="budget" role="status"></p>
+<button id="resume" data-k="resume" hidden></button>
+<div id="queue" class="stack"></div>
+<div class="row"><button id="batch" data-k="batch"></button><button id="discard" data-k="discard"></button></div>
+<label><input type="checkbox" autocomplete="off" id="keep"><span data-k="keep"></span></label>
+<p data-k="cacheHint"></p><p id="cacheState" role="status"></p>
+<div class="row"><button id="recall" data-k="recall"></button><button id="forget" data-k="forget"></button></div>
 </section>
 <details id="suiteBox"><summary data-k="suite"></summary><p data-k="syntax"></p>
 <label><span data-k="cases"></span><textarea spellcheck="false" autocomplete="off" rows="9" id="cases" maxlength="24576"></textarea></label>
 <div class="row"><button id="demo" data-k="demo"></button><button id="suite" data-k="runSuite"></button></div></details>
 <div id="notice" role="status" tabindex="-1"></div>
 <section id="approval" class="stack" hidden><h2 id="heading" tabindex="-1"></h2><p id="scope"></p><pre id="snapshot" tabindex="0"></pre>
-<label><input id="accept" type="checkbox" autocomplete="off"><span data-k="accept"></span></label><div class="row"><button id="confirm" class="primary"></button><button id="reject" data-k="reject"></button></div></section>
+<label id="ack"><input id="accept" type="checkbox" autocomplete="off"><span data-k="accept"></span></label><div class="row"><button id="confirm" class="primary"></button><button id="reject" data-k="reject"></button></div></section>
 <section class="stack"><h2 data-k="graph"></h2><p data-k="graphHint"></p><div id="graph"></div>
-<div id="detail" class="stack" hidden><strong id="verdict" role="status"></strong><svg id="links" aria-hidden="true"></svg><pre tabindex="0" id="meta"></pre><label><span data-k="view"></span><select id="view"><option value="raw" data-k="raw"></option><option value="pretty" data-k="pretty"></option><option value="numbered" data-k="lines"></option></select></label><pre id="output" tabindex="0" dir="auto"></pre></div></section>
+<div id="detail" class="stack" hidden><strong id="verdict" role="status"></strong><svg id="links" aria-hidden="true"></svg><pre tabindex="0" id="meta"></pre><p id="trace"></p><p id="summary"></p><label><span data-k="view"></span><select id="view"><option value="raw" data-k="raw"></option><option value="pretty" data-k="pretty"></option><option value="numbered" data-k="lines"></option></select></label><pre id="output" tabindex="0" dir="auto"></pre>
+<div id="members" hidden><label><span data-k="member"></span><select id="member"></select></label><pre id="memberValue" tabindex="0"></pre></div>
+</div></section>
 <section class="stack"><h2 data-k="cost"></h2><label><span data-k="rate"></span><input id="rate" inputmode="decimal" autocomplete="off" maxlength="12"></label><p data-k="measure"></p><pre id="stats" tabindex="0"></pre><button id="clear" data-k="clear"></button></section>
 <script>
 'use strict';
@@ -51,6 +63,24 @@ const $ = id => document.getElementById(id);
 const text = (id,value) => { $(id).textContent = value; };
 let zh = navigator.language.startsWith('zh'), chosen = false;
 const copy = {
+ policy:['Live queue & safeguards','真实读取队列与保护措施'],
+ batchHelp:['Add up to three distinct reads. Review the full queue together. Request native approval separately for each item within 60 s. Edits, errors and timeouts end batch approval.','最多添加三项不同的读取。集中核对整个队列，在 60 秒内逐项请求原生批准。编辑、错误和超时会终止批量批准。'],
+ add:['Add to queue','加入队列'],remove:['Remove','移除'],discard:['Clear queue','清空队列'],batch:['Review queue','批量审核'],approveQueue:['Approve list only','仅批准清单'],
+ ended:['Batch stopped. Unsent items remain in the queue.','批量审核已终止，未发送项仍在队列中。'],
+ next:['Next read · request native review','下一项 · 请求原生审核'],emptyQueue:['Queue empty','队列为空'],duplicate:['These arguments are already queued.','队列中已有相同参数。'],
+ queued:['Added a snapshot. Later edits only change the form.','已加入快照。之后编辑只会改变表单。'],
+ limited:['Rate limit reached. Wait for a slot, then review manually.','已达频率上限。请等待名额恢复后手动审核。'],
+ stopped:['Paused after consecutive failures. Check the cause before resetting.','连续失败，已暂停。请检查原因后手动复位。'],resume:['Reset after investigation','检查后复位'],
+ slots:['reads in the last 30 s','次读取（最近 30 秒）'],streak:['consecutive failures','次连续失败'],
+ keep:['Remember the next verified live result in this panel','在本面板保留之后最近一次通过校验的真实结果'],
+ cacheHint:['Off by default. One result for up to 60 s. Reopening checks the catalog and original receipt. A new live call clears the previous result.','默认关闭。最多保留一项 60 秒。重新查看需核对目录和原回执。发起新的真实调用会清除上次结果。'],
+ recall:['Verify & show saved result','核对并显示缓存结果'],forget:['Erase live output','清除真实输出'],cached:['Saved in memory','已暂存'],noCache:['No saved result','无缓存结果'],
+ cacheExpired:['Result expired. Verification stopped. No read was sent.','结果已过期，已停止核对，未发起读取。'],
+ recheck:['Checking the session and receipt…','正在核对会话和回执…'],restored:['Receipt verified · saved result shown','回执已核对 · 正在显示缓存结果'],
+ required:['required','必填'],absent:['unavailable','不可用'],liveFields:['Live fields','真实参数'],
+ verifiedInput:['Input checked','输入已核验'],accepted:['Call ID received','已收到调用 ID'],gotEvent:['Result event','结果事件'],fromReceipt:['Receipt returned','回执返回'],
+ member:['Inspect a top-level field or item (first 64)','查看顶层字段或数组项（前 64 项）'],
+ chain:['Call trace','调用链'],entries:['items','项'],keys:['keys','个键'],lineCount:['lines','行'],
  guide:['How to use this panel & permissions','使用方法与权限'],
  start:['Choose an example, review the exact input, tick the box and confirm. Simulations and suites only slice the supplied lines. They never open files.','载入示例，审核实际输入，勾选并确认。模拟与套件仅截取输入的文本行，不打开文件。'],
  rights:['Local session only. Bind opens the selected session handle and lists its read schema. Each read needs separate native confirmation. Status looks up one request. Release drops the handle.','仅限本机会话。关联会取得所选会话句柄及 read 结构。每次读取还需原生单独确认。查询仅核对单条回执。解除会释放句柄。'],
@@ -72,6 +102,7 @@ const tr = key => copy[key][zh ? 1 : 0];
 const MAX_OUTPUT = 8192, MAX_SUITE = 24576, MAX_CASES = 16, MAX_ROWS = 64;
 const MAX_LINE = 100000, MAX_COUNT = 500, DEFAULT_WAIT = 30, MAX_WAIT = 180;
 const REVIEW_MS = 60000, HOST_MS = 60000, MAX_JSON_DEPTH = 32, MAX_NEEDLE = 200;
+const MAX_MEMBERS = 64, MAX_BATCH = 3, READ_CAP = 3, WINDOW_MS = 30000, FAILURE_CAP = 3, CACHE_MS = 60000;
 const FILES = ['README.md','LICENSE','CHANGELOG.md'];
 const encoder = new TextEncoder();
 const bytes = s => encoder.encode(s).length;
@@ -166,22 +197,175 @@ function readDefinition(catalog) {
     if (bytes(raw) > MAX_SUITE) return null;
     parsed(raw);
   } catch { return null; }
-  return {generation:catalog.generation,schemaId:tool.schemaId,tool};
+  const params = parameterRules(schema);
+  return params ? {generation:catalog.generation,schemaId:tool.schemaId,tool,params} : null;
 }
-function fits(schema,args) {
-  return schema.required.every(key => Object.hasOwn(args,key)) && Object.entries(args).every(([key,value]) => {
-    const field = schema.properties[key];
-    if (!object(field) || (key === 'path' ? field.type !== 'string' : !['number','integer'].includes(field.type))) return false;
-    if (field.enum !== undefined && (!Array.isArray(field.enum) || !field.enum.includes(value))) return false;
-    return (field.minimum === undefined || (Number.isFinite(field.minimum) && value >= field.minimum)) &&
-      (field.maximum === undefined || (Number.isFinite(field.maximum) && value <= field.maximum));
+// Intersect the advertised fields with the panel's allowlist. Never turn
+// descriptions, suggested defaults or extra fields into arguments.
+function parameterRules(schema) {
+  // Support the built-in read schema subset only. Reject assertions this
+  // form cannot check instead of accepting arbitrary JSON Schema programs.
+  const metadata = ['type','description','title','default','examples','$comment'];
+  if (!fields(schema,[...metadata,'$schema','properties','required','additionalProperties']) ||
+      (schema.additionalProperties !== undefined && typeof schema.additionalProperties !== 'boolean') ||
+      new Set(schema.required).size !== schema.required.length) return null;
+  const params = {};
+  for (const [name,max] of [['path',null],['offset',MAX_LINE],['limit',MAX_COUNT]]) {
+    const field = schema.properties[name], required = schema.required.includes(name);
+    if (field === undefined && !required) continue;
+    if (!fields(field,[...metadata,'enum',...(max ? ['minimum','maximum'] : [])]) ||
+        (max ? !['number','integer'].includes(field.type) : field.type !== 'string')) return null;
+    const values = field.enum;
+    if (values !== undefined && (!Array.isArray(values) || !values.length ||
+        values.some(v => max ? !Number.isSafeInteger(v) : typeof v !== 'string'))) return null;
+    if (max === null) {
+      const allowed = FILES.filter(file => !values || values.includes(file));
+      if (!allowed.length) return null;
+      params.path = {allowed,required};
+    } else {
+      const {minimum=1,maximum=max} = field;
+      if (!Number.isFinite(minimum) || !Number.isFinite(maximum)) return null;
+      const low = Math.max(1,Math.ceil(minimum)), high = Math.min(max,Math.floor(maximum));
+      const allowed = values?.filter(v => v >= low && v <= high);
+      if (low > high || allowed?.length === 0) return null;
+      params[name] = {low,high,allowed,required};
+    }
+  }
+  return params;
+}
+function fits(params,args) {
+  return Object.keys(args).every(k => Object.hasOwn(params,k)) && Object.entries(params).every(([key,rule]) => {
+    const v = args[key];
+    if (v === undefined) return !rule.required;
+    return rule.allowed ? rule.allowed.includes(v) : Number.isSafeInteger(v) && v >= rule.low && v <= rule.high;
   });
+}
+function showParameters() {
+  const params = definition?.params;
+  for (const option of $('path').options) option.disabled = !!(params && option.value && !params.path.allowed.includes(option.value));
+  const hints = [];
+  for (const name of ['offset','limit']) {
+    const input = $(name), rule = params?.[name];
+    input.disabled = !!params && !rule;
+    if (input.disabled) input.value = '';
+    input.required = !!rule?.required;
+    input.closest('label').querySelector('span').textContent = rule?.required ? name+' · '+tr('required') : tr(name);
+    const range = rule ? (rule.allowed?.join(', ') || `${rule.low}–${rule.high}`) : tr('absent');
+    input.placeholder = params ? range : '';
+    hints.push(`${name} ${range}`);
+  }
+  text('constraints',params ? `${tr('liveFields')} · ${hints.join(' · ')}` : '');
 }
 let port = null, serial = 0, pending = null, handle = null, definition = null, connection = 'offline';
 let review = null, reviewTimer, active = null, waitTimer, early = null;
 let historyRows = [], selected = null, notice = '';
+let queue = [], starts = [], failures = 0, budgetTimer;
+let saved = null, cacheTimer, keep = false;
+function trace(row,step) {
+  // Coalesce repeated status checks and bound the trace even on an unresolved call.
+  if (row.steps.at(-1)?.step === step) return;
+  if (row.steps.length >= MAX_ROWS) row.steps.splice(1,1);
+  row.steps.push({step,ms:Math.round(performance.now()-row.start)});
+}
+function eraseOutput() {
+  clearTimeout(cacheTimer);
+  saved = null;
+  for (const row of historyRows) if (row.kind === 'live') delete row.result;
+}
+function saveOutput(row) {
+  // Without opt-in only the currently displayed output survives, until the
+  // user leaves that node or this deadline. History keeps metadata only.
+  if (connection !== 'bound') { delete row.result; return; }
+  if (!row.result) return;
+  cacheTimer = setTimeout(() => expireOutput(true),CACHE_MS);
+  if (keep && row.state === 'pass') saved = {handle,row,result:row.result,until:performance.now()+CACHE_MS};
+}
+function expireOutput(expired=false) {
+  if (pending?.recall) retire();
+  eraseOutput();
+  if (['recheck','restored'].includes(notice)) message(expired && notice === 'recheck' ? 'cacheExpired' : '');
+  controls();
+  renderDetail();
+}
+function currentCache() {
+  return keep && saved && saved.handle === handle && connection === 'bound' && performance.now() < saved.until &&
+    definition?.generation === saved.row.item.generation && definition.schemaId === saved.row.item.schemaId;
+}
+function verifyCache(action,value) {
+  if (!currentCache()) return expireOutput(true);
+  const {row,result} = saved;
+  if (action === 'catalog') {
+    const fresh = readDefinition(value);
+    if (fresh?.generation !== definition.generation || fresh.schemaId !== definition.schemaId ||
+        !fits(fresh.params,row.item.arguments)) return reset('denied');
+    return call('receipt',{handle,requestId:row.requestId},true);
+  }
+  if (!fields(value,['state','callId','result']) || value.state !== 'completed' || value.callId !== row.callId ||
+      classify(value.result,row) !== 'completed' || value.result.text !== result.text || checkOutput(row.item,value.result) !== 'pass') {
+    reset('denied');
+    return message('badReply');
+  }
+  selected = row;
+  row.result = result;
+  trace(row,'restored');
+  message('restored');
+  render();
+}
+function policyBlock() {
+  starts = starts.filter(t => performance.now()-t < WINDOW_MS);
+  return failures >= FAILURE_CAP ? 'stopped' : starts.length >= READ_CAP ? 'limited' : '';
+}
+function showPolicy(busy) {
+  const block = policyBlock(), bound = connection === 'bound';
+  $('policy').hidden = !bound;
+  if (!block && notice === 'limited') message('');
+  $('budget').textContent = `${starts.length}/${READ_CAP} ${tr('slots')} · ${failures}/${FAILURE_CAP} ${tr('streak')}` + (block ? ' · '+tr(block) : '');
+  clearTimeout(budgetTimer);
+  if (bound && starts.length) budgetTimer = setTimeout(controls,Math.max(1,WINDOW_MS-(performance.now()-starts[0])));
+  $('resume').hidden = failures < FAILURE_CAP;
+  $('resume').disabled = busy || !!review;
+  $('keep').checked = keep;
+  $('keep').disabled = busy || !!review || !bound;
+  $('recall').disabled = busy || !!review || !currentCache();
+  $('forget').disabled = !bound || !(saved || historyRows.some(r => r.kind === 'live' && r.result));
+  text('cacheState',saved ? `${tr('cached')} · #${saved.row.n}` : tr('noCache'));
+  $('add').disabled = !bound || busy || !!review || queue.length >= MAX_BATCH;
+  $('live').disabled = !bound || busy || !!block || !!review;
+  $('batch').disabled = !bound || busy || !!block || !!review || !queue.length;
+  $('discard').disabled = busy || !!review || !queue.length;
+  $('queue').replaceChildren();
+  if (!queue.length) text('queue',tr('emptyQueue'));
+  queue.forEach((item,i) => {
+    const entry = document.createElement('div'), remove = document.createElement('button');
+    remove.textContent = tr('remove')+' #'+(i+1);
+    remove.disabled = busy || !!review;
+    remove.onclick = () => { queue.splice(i,1); message(''); controls(); };
+    entry.className = 'row';
+    entry.append(remove,JSON.stringify(item.arguments));
+    $('queue').append(entry);
+  });
+}
+function checkItem(item) {
+  requireValue(connection === 'bound' && definition && definition.generation === item.generation &&
+    definition.schemaId === item.schemaId && fits(definition.params,item.arguments),'badSchema');
+  requireValue(item.after.every(n => historyRows[n-1]?.kind === 'live' && historyRows[n-1].state === 'pass'),'badDep');
+}
+function enqueue() {
+  try {
+    const item = draft('live').items[0];
+    requireValue(queue.length < MAX_BATCH && !queue.some(q => JSON.stringify(q.arguments) === JSON.stringify(item.arguments)),'duplicate');
+    queue.push(item);
+    message('queued');
+    controls();
+  } catch (e) { message(Object.hasOwn(copy,e.message) ? e.message : 'invalid',true); }
+}
 const decimal = id => /^\d+$/.test($(id).value) ? Number($(id).value) : NaN;
 function draft(kind) {
+  if (kind === 'batch') {
+    requireValue(queue.length && queue.length <= MAX_BATCH);
+    queue.forEach(checkItem);
+    return {kind,items:queue.slice()};
+  }
   if (kind === 'suite') {
     try { return {kind,items:readSuite($('cases').value)}; }
     catch { throw new Error('badCases'); }
@@ -190,17 +374,15 @@ function draft(kind) {
     limit:$('limit').value ? decimal('limit') : undefined,format:$('format').value,
     contains:$('contains').value,source:$('source').value},kind === 'mock');
   if (kind === 'live') {
-    requireValue(connection === 'bound' && definition && fits(definition.tool.parameters,item.arguments),'badSchema');
+    requireValue(connection === 'bound' && definition,'badSchema');
     item.timeout = decimal('timeout');
     requireValue(item.timeout >= 1 && item.timeout <= MAX_WAIT);
     item.generation = definition.generation;
     item.schemaId = definition.schemaId;
   }
   item.after = $('after').value ? [decimal('after')] : [];
-  for (const n of item.after) {
-    const prev = historyRows[n-1];
-    requireValue(prev?.state === 'pass' && (prev.kind === 'live') === (kind === 'live'),'badDep');
-  }
+  if (kind === 'live') checkItem(item);
+  else requireValue(item.after.every(n => historyRows[n-1]?.state === 'pass' && historyRows[n-1].kind !== 'live'),'badDep');
   return {kind,items:[item]};
 }
 function message(key,focus=false) {
@@ -222,27 +404,49 @@ function prepare(kind) {
   try {
     const data = draft(kind);
     requireValue(historyRows.length + data.items.length <= MAX_ROWS,'full');
-    review = {...data,until:performance.now()+REVIEW_MS};
+    review = {...data,chain:requestId(),until:performance.now()+REVIEW_MS};
     reviewTimer = setTimeout(() => dismiss('expired'),REVIEW_MS);
     text('snapshot',json(data.items));
     $('approval').hidden = false;
+    $('snapshot').scrollTop = 0;
     controls();
     $('heading').focus();
   } catch (e) { message(Object.hasOwn(copy,e.message) ? e.message : 'invalid',true); }
 }
 function approve() {
-  if (!review || !$('accept').checked) return;
+  if (!review || pending || active || (!review.approved && !$('accept').checked)) return;
   if (performance.now() >= review.until) return dismiss('expired');
-  const {kind,items} = review;
+  const {kind,items,chain} = review;
   try {
     if (JSON.stringify(draft(kind).items) !== JSON.stringify(items)) return dismiss('edited');
   } catch { return dismiss('edited'); }
+  if (kind === 'batch' || kind === 'live') {
+    const block = policyBlock();
+    if (block) return dismiss(block);
+    if (kind === 'batch' && !review.approved) {
+      review.approved = true;
+      $('accept').checked = false;
+      controls();
+      $('heading').focus();
+      return;
+    }
+    const item = items[0];
+    if (kind === 'batch') {
+      queue.shift();
+      items.shift();
+    }
+    if (kind === 'live' || !items.length) dismiss();
+    else {
+      text('snapshot',json(items));
+      $('snapshot').scrollTop = 0;
+    }
+    return submit(item,chain);
+  }
   dismiss();
-  if (kind === 'live') return submit(items[0]);
   const rows = new Map();
   for (const item of items) {
     const prereq = kind === 'suite' ? item.after.map(id => rows.get(id).n) : item.after;
-    const row = addRow(kind,item,prereq);
+    const row = addRow(kind,item,prereq,chain);
     if (prereq.some(n => historyRows[n-1].state !== 'pass')) row.state = 'blocked';
     else settle(row,simulate(item));
     rows.set(item.id,row);
@@ -250,8 +454,10 @@ function approve() {
   render();
   $('graph').lastElementChild.focus();
 }
-function addRow(kind,item,after) {
-  selected = {n:historyRows.length+1,kind,item,after,state:'pending',start:performance.now(),ms:0,size:0};
+function addRow(kind,item,after,chain) {
+  if (selected?.kind === 'live') delete selected.result;
+  selected = {chain,steps:[],n:historyRows.length+1,kind,item,after,state:'pending',start:performance.now(),ms:0,size:0};
+  trace(selected,'verifiedInput');
   historyRows.push(selected);
   $('view').value = 'raw';
   return selected;
@@ -260,6 +466,7 @@ function settle(row,result) {
   row.ms = Math.round(performance.now()-row.start);
   row.result = result;
   row.size = bytes(result.text);
+  row.truncated = result.truncated;
   row.reason = checkOutput(row.item,result);
   row.state = ['pass','error'].includes(row.reason) ? row.reason : 'fail';
 }
@@ -268,17 +475,21 @@ function controls() {
   $('open').disabled = connection !== 'idle' || busy || !!review;
   $('release').disabled = !handle || busy || !!review;
   $('status').disabled = !active || !!pending;
-  $('live').disabled = connection !== 'bound' || busy;
+  showPolicy(busy);
+  showParameters();
   $('mock').disabled = $('suite').disabled = busy;
   $('clear').disabled = busy || !!handle;
-  $('confirm').disabled = !review || !$('accept').checked || busy;
+  $('ack').hidden = !!review?.approved;
+  $('confirm').disabled = !review || (!review.approved && !$('accept').checked) || busy;
+  $('reject').disabled = busy;
   text('connection',tr(connection));
   $('schemaBox').hidden = !definition;
   text('schema',definition ? json(definition.tool) : '');
   if (review) {
     text('heading',tr(review.kind === 'suite' ? 'runSuite' : review.kind));
-    text('scope',tr(review.kind === 'live' ? 'realScope' : 'plainScope'));
-    text('confirm',tr(review.kind === 'live' ? 'confirmLive' : 'confirmLocal'));
+    const batch = review.kind === 'batch';
+    text('scope',tr(batch || review.kind === 'live' ? 'realScope' : 'plainScope'));
+    text('confirm',tr(batch ? (review.approved ? 'next' : 'approveQueue') : review.kind === 'live' ? 'confirmLive' : 'confirmLocal'));
   }
 }
 function label(row) {
@@ -323,20 +534,45 @@ function drawEdges(row) {
     edge(center,middle,W-HALF-2,y);
   });
 }
+function renderMembers(value) {
+  const keys = value ? Object.keys(value).slice(0,MAX_MEMBERS) : [];
+  $('members').hidden = !keys.length;
+  $('member').replaceChildren();
+  $('member').onchange = null;
+  text('memberValue','');
+  if (!keys.length) return;
+  for (const key of keys) $('member').add(new Option(Array.isArray(value) ? `[${key}]` : JSON.stringify(key),key));
+  $('member').onchange = () => text('memberValue',json(value[$('member').value]));
+  $('member').onchange();
+}
 function renderDetail() {
   drawEdges(selected);
+  renderMembers(null);
   const row = selected;
   $('detail').hidden = !row;
   if (!row) {
     delete $('detail').dataset.state;
-    for (const key of ['meta','output','verdict']) text(key,'');
+    for (const key of ['meta','output','verdict','trace','summary']) text(key,'');
     return;
   }
   $('detail').dataset.state = row.state;
   text('verdict',`${label(row)} · ${tr(row.state)}${row.reason && row.reason !== row.state ? ' · '+tr(row.reason) : ''}`);
   const {source,...input} = row.item;
-  text('meta',json({...input,requestId:row.requestId,callId:row.callId,truncated:row.result?.truncated,bytes:row.size,ms:row.ms}));
+  text('meta',json({...input,chain:row.chain,requestId:row.requestId,callId:row.callId,truncated:row.truncated,bytes:row.size,ms:row.ms}));
+  const steps = row.steps.map(({step,ms}) => `${tr(step)} +${ms} ms`);
+  text('trace',`${tr('chain')} · ${[...steps,tr(row.state)].join(' → ')}`);
   let out = row.result?.text || '';
+  let summary = '';
+  if (out) {
+    summary = `${out.split('\n').length} ${tr('lineCount')}`;
+    try {
+      const v = parsed(out);
+      if (Array.isArray(v) || object(v)) renderMembers(v);
+      if (Array.isArray(v)) summary = `${tr('array')} · ${v.length} ${tr('entries')}`;
+      if (object(v)) summary = `${tr('object')} · ${Object.keys(v).length} ${tr('keys')}`;
+    } catch { /* Plain text */ }
+  }
+  text('summary',summary);
   if (out && $('view').value === 'pretty') {
     try { out = json(parsed(out)); } catch { out = tr('badJSON'); }
   } else if (out && $('view').value === 'numbered') out = out.split('\n').map((line,i) => `${i+1}  ${line}`).join('\n');
@@ -368,6 +604,7 @@ function render() {
     button.dataset.state = row.state;
     button.setAttribute('aria-pressed',String(row === selected));
     button.onclick = () => {
+      if (selected !== row && selected?.kind === 'live') delete selected.result;
       selected = row;
       $('view').value = 'raw';
       for (const b of $('graph').children) b.setAttribute('aria-pressed',String(b === button));
@@ -389,6 +626,9 @@ function retire() {
 function reset(state) {
   retire();
   clearTimeout(waitTimer);
+  eraseOutput();
+  queue = [];
+  keep = false;
   handle = definition = active = early = selected = null;
   historyRows = [];
   connection = state;
@@ -400,22 +640,25 @@ function reset(state) {
   dismiss();
   render();
 }
-function call(action,args) {
+function call(action,args,recall=false) {
   const id = String(++serial);
-  pending = {id,action};
+  pending = {id,action,recall};
   if (action !== 'read') pending.timer = setTimeout(() => {
     if (pending?.id !== id) return;
     retire();
-    if (action === 'receipt') uncertain('timeoutState');
+    if (action === 'receipt' && !recall) uncertain('timeoutState');
     else reset('unavailable');
   },HOST_MS);
   controls();
   try { port.postMessage({type:'call',id,action,arguments:args}); }
-  catch { retire(); denied(action); }
+  catch { retire(); if (recall) reset('denied'); else denied(action); }
 }
-function submit(item) {
+function submit(item,chain) {
+  eraseOutput();
+  starts.push(performance.now());
   const key = requestId();
-  active = addRow('live',item,item.after);
+  active = addRow('live',item,item.after,chain);
+  trace(active,'pending');
   active.requestId = key;
   const {generation,schemaId} = item;
   waitTimer = setTimeout(() => {
@@ -433,6 +676,8 @@ function uncertain(state,warning='') {
   active.ms = Math.round(performance.now()-active.start);
   active.state = state;
   active.lookupOnly = true;
+  trace(active,state);
+  if (review) dismiss();
   message(warning);
   render();
 }
@@ -442,25 +687,28 @@ function denied(action) {
     // the outstanding lookup, and disable all new reads on this binding.
     definition = null;
     connection = 'denied';
-    for (const row of historyRows) if (row.kind === 'live') delete row.result;
+    eraseOutput();
+    keep = false;
+    queue = [];
     uncertain('unknown','denied');
   } else if (action === 'catalog') {
     connection = 'denied';
     render();
   } else reset('denied');
 }
-function matches(id) {
-  return uuid(id) && (!active.callId || active.callId === id) && !historyRows.some(row => row !== active && row.callId === id);
+function matches(id,target=active) {
+  return uuid(id) && (!target.callId || target.callId === id) && !historyRows.some(row => row !== target && row.callId === id);
 }
-function classify(result) {
-  if (!object(result) || !matches(result.callId)) return null;
+function classify(result,target=active) {
+  if (!object(result) || !matches(result.callId,target)) return null;
   if (result.unknown === true && fields(result,['callId','unknown'])) return 'unknown';
   if (result.cancelled === true && fields(result,['callId','cancelled'])) return 'cancelled';
   if (!fields(result,['callId','text','isError','truncated']) || typeof result.text !== 'string' || bytes(result.text) > MAX_OUTPUT
       || typeof result.isError !== 'boolean' || typeof result.truncated !== 'boolean') return null;
   return result.isError ? 'failed' : 'completed';
 }
-function finish(result) {
+function finish(result,source='gotEvent') {
+  trace(active,source);
   const state = classify(result);
   if (!state) return uncertain('unknown','badReply');
   clearTimeout(waitTimer);
@@ -471,8 +719,16 @@ function finish(result) {
     active.ms = Math.round(performance.now()-active.start);
   } else settle(active,result);
   selected = active;
+  if (active.state === 'pass') failures = 0;
+  else {
+    if (active.state !== 'cancelled') failures++;
+    if (review) dismiss();
+  }
+  saveOutput(active);
   active = early = null;
-  message('');
+  const block = policyBlock();
+  if (review && block) dismiss(block);
+  if (block || notice !== 'expired') message(block);
   render();
 }
 function receiveReceipt(value) {
@@ -486,7 +742,7 @@ function receiveReceipt(value) {
     return;
   }
   if (value.result?.callId !== value.callId || !value.state || classify(value.result) !== value.state) return uncertain('unknown','badReply');
-  finish(value.result);
+  finish(value.result,'fromReceipt');
 }
 function receiveEvent(value) {
   if (!active || active.lookupOnly || value?.handle !== handle || !matches(value.result?.callId)) return;
@@ -500,9 +756,10 @@ function receiveEvent(value) {
 }
 function reply(data) {
   if (!pending || data.id !== pending.id) return;
-  const {action} = pending;
+  const {action,recall} = pending;
   retire();
-  if ('error' in data) return denied(action);
+  if ('error' in data) return recall ? reset('denied') : denied(action);
+  if (recall) return verifyCache(action,data.value);
   const value = data.value;
   switch (action) {
     case 'bind':
@@ -524,6 +781,7 @@ function reply(data) {
     case 'read':
       if (!matches(value?.callId)) return uncertain('unknown','badReply');
       active.callId = value.callId;
+      trace(active,'accepted');
       active.state = 'running';
       if (early?.callId === active.callId) return finish(early);
       early = null;
@@ -565,21 +823,37 @@ function connect(event) {
   controls();
 }
 for (const id of ['form','cases']) $(id).addEventListener('input',() => { if (review) dismiss('edited'); });
-for (const kind of ['mock','suite','live']) $(kind).onclick = () => prepare(kind);
+$('add').onclick = enqueue;
+$('discard').onclick = () => { queue = []; message(''); controls(); };
+$('resume').onclick = () => { failures = 0; message(''); controls(); };
+$('keep').onchange = event => {
+  keep = event.isTrusted && $('keep').checked && connection === 'bound' && !pending && !active && !review;
+  if (!keep) expireOutput();
+  else controls();
+};
+$('forget').onclick = () => expireOutput();
+$('recall').onclick = () => {
+  if (!currentCache()) return expireOutput(true);
+  delete saved.row.result;
+  renderDetail();
+  message('recheck');
+  call('catalog',{handle},true);
+};
+for (const kind of ['mock','suite','live','batch']) $(kind).onclick = () => prepare(kind);
 $('accept').onchange = controls;
 $('confirm').onclick = approve;
-$('reject').onclick = () => { const kind = review.kind; dismiss('rejected'); $(kind).focus(); };
+$('reject').onclick = () => { const {kind,approved} = review; dismiss(approved ? 'ended' : 'rejected'); $(kind).focus(); };
 document.addEventListener('keydown',event => { if (review && event.key === 'Escape') $('reject').click(); });
 $('view').onchange = renderDetail;
 $('rate').oninput = renderCost;
 $('locale').onclick = () => { chosen = true; zh = !zh; translate(); };
 $('sample').onclick = () => {
   dismiss();
-  $('path').value = FILES[0];
-  $('offset').value = '2';
-  $('limit').value = '1';
+  $('path').value = definition?.params.path.allowed[0] || FILES[0];
+  $('offset').value = $('offset').disabled ? '' : '2';
+  $('limit').value = $('limit').disabled ? '' : '1';
   $('format').value = 'object';
-  $('source').value = 'Example\n{"color":"amber"}\nEnd';
+  $('source').value = ($('offset').disabled ? '' : 'Example\n')+'{"color":"amber"}'+($('limit').disabled ? '' : '\nEnd');
   $('contains').value = 'amber';
   $('after').value = '';
 };
@@ -593,7 +867,7 @@ $('demo').onclick = () => {
   ]);
 };
 $('open').onclick = () => { message(''); connection = 'binding'; call('bind',{}); };
-$('status').onclick = () => { message('checking'); call('receipt',{handle,requestId:active.requestId}); };
+$('status').onclick = () => { trace(active,'checking'); message('checking'); call('receipt',{handle,requestId:active.requestId}); };
 $('release').onclick = () => {
   const target = handle;
   reset('releasing');

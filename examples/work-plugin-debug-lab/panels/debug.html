@@ -1,0 +1,530 @@
+<style>
+:root { color-scheme:light dark; --accent:light-dark(#00635d,#6adecb); --line:light-dark(#bbc9c8,#526363) }
+* { box-sizing:border-box }
+body { margin:12px; font:13px/1.5 system-ui,sans-serif; overflow-wrap:anywhere }
+header,.row { display:flex; gap:6px; align-items:center; flex-wrap:wrap }
+header { justify-content:space-between }
+h1 { font-size:16px; margin:0 }
+h2,label { display:block; font-size:13px; font-weight:600; margin:10px 0 4px }
+p,pre { margin:5px 0 }
+pre,textarea,input { font:13px/1.5 ui-monospace,monospace; white-space:pre-wrap }
+textarea,input,button { color:inherit; background:transparent; border:1px solid var(--line); border-radius:6px; padding:5px 7px }
+textarea,input { width:100%; display:block }
+textarea { resize:vertical }
+button,summary { font:inherit; cursor:pointer }
+button:enabled:hover,button:focus-visible { border-color:var(--accent) }
+button:disabled { opacity:.48; cursor:default }
+#start:enabled,#resume:enabled { color:var(--accent); font-weight:650; border-color:currentColor }
+#status { border-left:3px solid var(--accent); padding:5px 8px; margin:10px 0 }
+#problem { color:light-dark(#972c18,#ffae91) }
+.controls { margin-top:10px }
+.pair { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,130px),1fr)); gap:8px }
+details { margin:12px 0; border-top:1px solid var(--line); padding-top:8px }
+#trace { max-height:12em; overflow:auto }
+</style>
+<header><h1 data-key="title"></h1><button id="lang" data-key="lang"></button></header>
+<p data-key="intro"></p>
+<label for="source" data-key="source"></label>
+<textarea id="source" rows="5" spellcheck="false" autocomplete="off" autocapitalize="off" disabled></textarea>
+<p data-key="syntax"></p>
+<div class="pair">
+  <div><label for="breaks" data-key="breaks"></label><input id="breaks" autocomplete="off" disabled></div>
+  <div><label for="watch" data-key="watch"></label><input id="watch" spellcheck="false" autocomplete="off" autocapitalize="off" disabled></div>
+</div>
+<div class="row controls">
+  <button id="example" data-key="example" disabled></button><button id="start" data-key="start" disabled></button>
+  <button id="apply" data-key="apply" disabled></button><button id="reset" data-key="reset" disabled></button>
+</div>
+<div id="status" role="status"></div><p id="problem" role="alert"></p>
+<div class="row">
+  <button id="resume" data-key="resume" disabled></button><button id="pause" data-key="pause" disabled></button>
+  <button id="step" data-key="step" disabled></button><button id="stop" data-key="stop" disabled></button>
+</div>
+<h2 data-key="stack"></h2><pre id="stack"></pre>
+<div class="pair">
+  <section><h2 id="valuesTitle" data-key="locals"></h2><pre id="locals"></pre></section>
+  <section><h2 data-key="watches"></h2><pre id="watches"></pre></section>
+</div>
+<details><summary data-key="messages"></summary><pre id="trace"></pre></details>
+<script>
+(() => {
+'use strict';
+const $ = id => document.getElementById(id);
+// Bound parser work, arithmetic, per-stop round trips and retained protocol history.
+const LIMIT = {source:8192, lines:128, name:24, breaks:32, watch:8, trace:64};
+const TICK_MS = 350, TIMEOUT_MS = 5000;
+const THREAD = 1, SOURCE = {name:'input', sourceReference:1};
+const words = {
+  title:['Debug Lab','调试实验室'], lang:['中文','English'],
+  intro:['In-memory DAP adapter. Only the instructions you enter run.','内存中的 DAP 适配器只执行手输指令。'],
+  source:[`Program · up to ${LIMIT.lines} lines`,`程序 · 最多 ${LIMIT.lines} 行`],
+  syntax:['Use set, add, sub or mul. Follow with a target and an integer or variable, separated by spaces.','每行一条指令，依次填写 set、add、sub 或 mul，目标变量，整数或变量。用空格分隔。'],
+  breaks:['Breakpoint lines · 2,4','断点行号 · 2,4'], watch:['Watch names · x,y','监视变量名 · x,y'],
+  example:['Insert example','填入示例'], start:['Start at entry','启动并停在入口'], apply:['Apply changes','应用修改'], reset:['Clear','清空'],
+  resume:['Continue','继续'], pause:['Pause','暂停'], step:['Step','单步'], stop:['Stop','停止'],
+  stack:['Call stack · next instruction','调用栈 · 下一条指令'], locals:['Locals','局部变量'], final:['Final values','最终值'], watches:['Watch','监视'],
+  messages:['DAP messages · newest first','DAP 消息 · 最新在前'], undefined:['unset','未赋值'],
+  offline:['Waiting for panel protocol 1','等待面板协议 1 连接'], idle:['Ready','就绪'], starting:['Initializing…','正在初始化…'],
+  loading:['Reading frame…','正在读取栈帧…'], updating:['Updating…','正在更新…'], running:['Running','运行中'],
+  entry:['Paused at entry','已暂停在入口'], breakpoint:['Breakpoint hit','命中断点'], stepDone:['Step complete','单步完成'], paused:['Paused','已暂停'],
+  changed:['Apply changes to continue.','请先应用修改再继续。'], done:['Finished','运行结束'], stopped:['Stopped','已停止'],
+  invalid:['Use one supported instruction per line with a valid name and safe integer or name.','每行请输入一条支持的指令，使用有效变量名和安全整数或变量名。'],
+  size:[`Enter 1–${LIMIT.lines} lines, up to ${LIMIT.source} characters.`,`请输入 1 至 ${LIMIT.lines} 行，最多 ${LIMIT.source} 个字符。`],
+  badBreaks:[`Enter up to ${LIMIT.breaks} distinct line numbers in range.`,`请输入最多 ${LIMIT.breaks} 个不重复且在范围内的行号。`],
+  badWatch:[`Enter up to ${LIMIT.watch} distinct names, each a letter followed by letters, digits or _ (max ${LIMIT.name}).`,`输入最多 ${LIMIT.watch} 个不同的变量名，英文字母开头，后接英文字母、数字或下划线，最长 ${LIMIT.name} 个字符。`],
+  unbound:['Read before assignment','读取了尚未赋值的变量'], overflow:['Result exceeds safe integer range','结果超出安全整数范围'],
+  protocol:['Invalid or missing DAP response. Start again.','DAP 响应无效或超时，请重新启动。'], line:['Line','行']
+};
+let zh = navigator.language.startsWith('zh');
+const tr = key => words[key][Number(zh)];
+const nameOK = s => typeof s === 'string' && s.length <= LIMIT.name && /^[A-Za-z][A-Za-z0-9_]*$/.test(s);
+const intOK = s => typeof s === 'string' && s.length <= 17 && /^-?(0|[1-9][0-9]*)$/.test(s) && Number.isSafeInteger(Number(s));
+const fail = (code = 'protocol', line) => { throw {code,line}; };
+function programLines(source) {
+  if (typeof source !== 'string' || !source.length || source.length > LIMIT.source) fail('size');
+  const lines = source.replace(/\n$/, '').split('\n');
+  if (lines.length > LIMIT.lines) fail('size');
+  return lines;
+}
+function compile(source) {
+  return programLines(source).map((text,i) => {
+    const [op,target,arg,...rest] = text.trim().split(/[ \t]+/);
+    if (!['set','add','sub','mul'].includes(op) || !nameOK(target) || rest.length ||
+        !(nameOK(arg) || intOK(arg))) fail('invalid',i+1);
+    return {op,target,arg};
+  });
+}
+function execute({op,target,arg}, locals) {
+  const read = name => locals.has(name) ? locals.get(name) : fail('unbound');
+  const value = nameOK(arg) ? read(arg) : Number(arg);
+  let result = value;
+  if (op === 'add') result = read(target) + value;
+  if (op === 'sub') result = read(target) - value;
+  if (op === 'mul') result = read(target) * value;
+  if (!Number.isSafeInteger(result)) fail('overflow');
+  locals.set(target,result);
+}
+
+// One private DAP connection per program. No host port or DOM access in the adapter.
+function adapter(port) {
+  const locals = new Map();
+  let phase = 'new', incoming = 0, outgoing = 0, launch, program, points = new Set();
+  let pc = 0, frame = 0, timer, closed = false;
+  function close() {
+    closed = true;
+    clearTimeout(timer);
+    port.close();
+    locals.clear();
+  }
+  const send = msg => port.postMessage({seq:++outgoing,...msg});
+  const respond = (req,body = {},success = true,message) => send({type:'response',request_seq:req.seq,
+    command:req.command,success,body,...(success ? {} : {message})});
+  const event = (event,body) => send({type:'event',event,body});
+  function stopAt(reason) {
+    clearTimeout(timer);
+    phase = 'paused';
+    frame++;
+    event('stopped',{reason,threadId:THREAD,allThreadsStopped:true});
+  }
+  function finish(exitCode) {
+    clearTimeout(timer);
+    phase = 'ended';
+    if (exitCode === 0) {
+      const output = Array.from(locals,([k,v]) => `${k} = ${v}`).join('\n');
+      event('output',{category:'stdout',output});
+    }
+    if (exitCode !== undefined) event('exited',{exitCode});
+    event('terminated',{});
+  }
+  function tick(step) {
+    if (closed || phase !== 'running') return;
+    try { execute(program[pc],locals); }
+    catch ({code}) {
+      event('output',{category:'stderr',output:code,source:SOURCE,line:pc+1});
+      return finish(1);
+    }
+    pc++;
+    if (pc === program.length) return finish(0);
+    if (points.has(pc+1)) return stopAt('breakpoint');
+    if (step) return stopAt('step');
+    timer = setTimeout(tick,TICK_MS);
+  }
+  function handle(req) {
+    const a = req.arguments;
+    const check = ok => { if (!ok) fail(); };
+    check(a && typeof a === 'object' && !Array.isArray(a));
+    switch (req.command) {
+      case 'initialize':
+        check(phase === 'new' && a.adapterID === 'debug-lab' && a.linesStartAt1 === true);
+        phase = 'initialized';
+        return respond(req,{supportsConfigurationDoneRequest:true,supportsTerminateRequest:true,
+          supportsEvaluateForHovers:false});
+      case 'launch':
+        check(phase === 'initialized' && a.stopOnEntry === true);
+        program = compile(a.program);
+        launch = req;
+        phase = 'config';
+        return event('initialized',{});
+      case 'setBreakpoints': {
+        check(['config','paused'].includes(phase) && a.source?.sourceReference === SOURCE.sourceReference &&
+          Array.isArray(a.breakpoints) && a.breakpoints.length <= LIMIT.breaks);
+        const lines = a.breakpoints.map(b => b?.line);
+        if (!lines.every(n => Number.isInteger(n) && n > 0 && n <= program.length) ||
+            new Set(lines).size !== lines.length) fail('badBreaks');
+        points = new Set(lines);
+        return respond(req,{breakpoints:lines.map(line => ({verified:true,line}))});
+      }
+      case 'configurationDone':
+        check(phase === 'config');
+        respond(req);
+        respond(launch);
+        return stopAt('entry');
+      case 'threads':
+        check(phase === 'paused' || phase === 'running');
+        return respond(req,{threads:[{id:THREAD,name:'main'}]});
+      case 'stackTrace':
+        check(phase === 'paused' && a.threadId === THREAD);
+        return respond(req,{stackFrames:[{id:frame,name:'main',source:SOURCE,line:pc+1,column:1}],totalFrames:1});
+      case 'scopes':
+        check(phase === 'paused' && a.frameId === frame);
+        return respond(req,{scopes:[{name:'Locals',presentationHint:'locals',variablesReference:frame,expensive:false}]});
+      case 'variables':
+        check(phase === 'paused' && a.variablesReference === frame);
+        return respond(req,{variables:Array.from(locals,([name,value]) => ({name,value:String(value),type:'integer',variablesReference:0}))});
+      case 'evaluate':
+        check(phase === 'paused' && a.frameId === frame && a.context === 'watch' && nameOK(a.expression));
+        if (!locals.has(a.expression)) return respond(req,{},false,'unbound');
+        return respond(req,{result:String(locals.get(a.expression)),type:'integer',variablesReference:0});
+      case 'continue':
+      case 'next': {
+        check(phase === 'paused' && a.threadId === THREAD);
+        phase = 'running';
+        const step = req.command === 'next';
+        respond(req,step ? {} : {allThreadsContinued:true});
+        event('continued',{threadId:THREAD,allThreadsContinued:true});
+        // Resume executes the current line once before testing the next breakpoint.
+        timer = setTimeout(() => tick(step),step ? 0 : TICK_MS);
+        return;
+      }
+      case 'pause':
+        check(a.threadId === THREAD);
+        if (phase === 'paused' || phase === 'ended') return respond(req,{},false,'notRunning');
+        check(phase === 'running');
+        respond(req);
+        return stopAt('pause');
+      case 'terminate':
+        check(phase !== 'new' && phase !== 'ended');
+        respond(req);
+        return finish();
+      default: fail();
+    }
+  }
+  port.onmessage = ({data:req}) => {
+    if (closed || req?.type !== 'request' || req.seq !== incoming+1 ||
+        typeof req.command !== 'string' || req.command.length > 32) return;
+    incoming++;
+    try { handle(req); }
+    catch ({code,line}) { respond(req,line ? {line} : {},false,code || 'protocol'); }
+  };
+  return close;
+}
+
+// The client projects only correlated responses and ordered events from its own port.
+let host, current, state = 'offline', problem, dirty = false, stack = '', values = '', watches = [];
+const trace = [];
+const paused = () => ['entry','breakpoint','stepDone','paused'].includes(state);
+function render() {
+  const editable = host && !current;
+  $('source').disabled = !editable;
+  $('start').disabled = !editable;
+  $('example').disabled = !editable || Boolean($('source').value || $('breaks').value || $('watch').value);
+  $('reset').disabled = !host;
+  $('breaks').disabled = $('watch').disabled = !editable && !paused();
+  $('apply').disabled = !paused() || !dirty;
+  $('step').disabled = $('resume').disabled = !paused() || dirty;
+  $('pause').disabled = state !== 'running';
+  $('stop').disabled = !paused() && state !== 'running';
+  $('status').textContent = tr(state) + (dirty ? ' · '+tr('changed') : '');
+  $('problem').textContent = problem ? (problem.line ? `${tr('line')} ${problem.line} · ` : '') + tr(problem.code) : '';
+  $('stack').textContent = stack || '—';
+  $('valuesTitle').textContent = tr(state === 'done' ? 'final' : 'locals');
+  $('locals').textContent = values || '—';
+  $('watches').textContent = watches.map(([name,value]) => `${name} = ${value ?? tr('undefined')}`).join('\n') || '—';
+}
+function language(chinese) {
+  zh = chinese;
+  document.documentElement.lang = zh ? 'zh-CN' : 'en';
+  for (const el of document.querySelectorAll('[data-key]')) el.textContent = tr(el.dataset.key);
+  render();
+}
+function record(text) {
+  trace.unshift(text);
+  if (trace.length > LIMIT.trace) trace.pop();
+  $('trace').textContent = trace.join('\n');
+}
+function clearFrame() { stack = values = ''; watches = []; }
+function retire(next,issue) {
+  current?.close();
+  current = null;
+  dirty = false;
+  state = next;
+  problem = issue;
+  if (next !== 'done') clearFrame();
+  render();
+}
+function options(lines) {
+  function list(id,max,valid,code) {
+    const raw = $(id).value;
+    if (raw.length > max * (LIMIT.name+2)) fail(code);
+    const items = raw.trim() ? raw.split(',').map(s => s.trim()) : [];
+    if (items.length > max || !items.every(valid) || new Set(items).size !== items.length) fail(code);
+    return items;
+  }
+  const points = list('breaks',LIMIT.breaks,s => /^[1-9][0-9]*$/.test(s) && Number(s) <= lines,'badBreaks');
+  return {points:points.map(Number),names:list('watch',LIMIT.watch,nameOK,'badWatch')};
+}
+function session(source,lines,config) {
+  const {port1:port,port2} = new MessageChannel();
+  const dispose = adapter(port2);
+  const pending = new Map();
+  let sent = 0, received = 0, timer, deadline, lastFrame = 0, initialized = false, launched = false;
+  let result, fault, exit, stopping = false;
+  const check = ok => { if (!ok) fail(); };
+  function close() {
+    clearTimeout(timer);
+    pending.clear();
+    port.close();
+    dispose();
+  }
+  function abort(issue = {code:'protocol'}) {
+    if (current === api) retire('idle',issue);
+  }
+  function expect(wait = TIMEOUT_MS) {
+    clearTimeout(timer);
+    deadline = performance.now() + wait;
+    timer = setTimeout(() => abort(),wait);
+  }
+  function request(command,args,accept = () => {}) {
+    const seq = ++sent;
+    pending.set(seq,{command,accept});
+    record(`→ ${seq} ${command}`);
+    port.postMessage({seq,type:'request',command,arguments:args});
+    expect();
+  }
+  function setBreakpoints(then) {
+    const breakpoints = config.points.map(line => ({line}));
+    request('setBreakpoints',{source:SOURCE,breakpoints},body => {
+      check(Array.isArray(body.breakpoints) && body.breakpoints.length === breakpoints.length &&
+        body.breakpoints.every((b,i) => b?.verified === true && b.line === breakpoints[i].line));
+      then();
+    });
+  }
+  function inspect(reason,update = false) {
+    state = 'loading';
+    render();
+    request('stackTrace',{threadId:THREAD},body => {
+      const [frame] = body.stackFrames;
+      check(body.stackFrames.length === 1 && frame.name === 'main' && frame.source?.sourceReference === SOURCE.sourceReference &&
+        frame.id === lastFrame + (update ? 0 : 1) && Number.isInteger(frame.line) && frame.line > 0 && frame.line <= lines.length);
+      lastFrame = frame.id;
+      request('scopes',{frameId:frame.id},body => {
+        const [scope] = body.scopes;
+        check(scope.presentationHint === 'locals' && scope.variablesReference === frame.id);
+        request('variables',{variablesReference:scope.variablesReference},body => {
+          const vars = body.variables;
+          check(Array.isArray(vars) && vars.length <= LIMIT.lines &&
+            vars.every(v => nameOK(v.name) && intOK(v.value) && v.variablesReference === 0) &&
+            new Set(vars.map(v => v.name)).size === vars.length);
+          const next = [];
+          function readWatch() {
+            if (next.length < config.names.length) {
+              const name = config.names[next.length];
+              return request('evaluate',{expression:name,frameId:frame.id,context:'watch'},(body,unset) => {
+                if (!unset) check(intOK(body.result) && body.variablesReference === 0);
+                next.push([name,unset ? null : body.result]);
+                readWatch();
+              });
+            }
+            stack = `main · ${frame.line}  ${lines[frame.line-1]}`;
+            values = vars.map(v => `${v.name} = ${v.value}`).join('\n');
+            watches = next;
+            state = reason;
+            clearTimeout(timer);
+            render();
+          }
+          readWatch();
+        });
+      });
+    });
+  }
+  function event(name,body) {
+    check(['initialized','continued','stopped','output','exited','terminated'].includes(name));
+    record(`← ${received} ${name}`);
+    switch (name) {
+      case 'initialized':
+        check(state === 'starting' && !initialized);
+        initialized = true;
+        setBreakpoints(() => request('configurationDone',{}));
+        break;
+      case 'continued':
+        check(state === 'updating' && body.threadId === THREAD && !stopping);
+        state = 'running';
+        expect(TICK_MS * lines.length + TIMEOUT_MS);
+        render();
+        break;
+      case 'stopped': {
+        check(launched && body.threadId === THREAD);
+        // Terminate may cross a breakpoint notification already on the wire.
+        if (stopping) break;
+        const reasons = new Map([['entry','entry'],['step','stepDone'],['breakpoint','breakpoint'],['pause','paused']]);
+        check(reasons.has(body.reason) && (body.reason === 'entry' ? state === 'starting' : state === 'running' || state === 'updating'));
+        inspect(reasons.get(body.reason));
+        break;
+      }
+      case 'output': {
+        check(['running','updating'].includes(state) && result === undefined && !fault && typeof body.output === 'string');
+        if (body.category === 'stderr') {
+          check(['unbound','overflow'].includes(body.output) && Number.isInteger(body.line) && body.line > 0 && body.line <= lines.length);
+          fault = {code:body.output,line:body.line};
+        } else {
+          check(body.category === 'stdout' && body.output.length <= LIMIT.source);
+          const rows = body.output.split('\n');
+          check(rows.length <= LIMIT.lines && rows.every(row => {
+            const parts = row.split(' = ');
+            return parts.length === 2 && nameOK(parts[0]) && intOK(parts[1]);
+          }));
+          result = body.output;
+        }
+        expect();
+        break;
+      }
+      case 'exited':
+        check(exit === undefined && ((body.exitCode === 0 && result !== undefined) || (body.exitCode === 1 && fault)));
+        exit = body.exitCode;
+        break;
+      case 'terminated':
+        check(stopping || exit !== undefined);
+        if (exit === 0) values = result;
+        retire(exit === 0 ? 'done' : 'stopped',fault);
+        break;
+    }
+  }
+  function receive(msg) {
+    check(performance.now() < deadline && msg?.seq === received+1 && msg.body && typeof msg.body === 'object' && !Array.isArray(msg.body));
+    received++;
+    if (msg.type === 'event') return event(msg.event,msg.body);
+    const job = pending.get(msg.request_seq);
+    check(msg.type === 'response' && job && msg.command === job.command && typeof msg.success === 'boolean');
+    pending.delete(msg.request_seq);
+    record(`← ${received} ${job.command} #${msg.request_seq}${msg.success ? '' : ' !'}`);
+    if (!msg.success) {
+      // A breakpoint or exit can beat an in-flight pause request.
+      if (job.command === 'pause' && msg.message === 'notRunning' && state === 'loading') return;
+      if (job.command === 'launch' && ['size','invalid'].includes(msg.message)) {
+        const line = msg.body.line;
+        check(line === undefined || (Number.isInteger(line) && line > 0 && line <= LIMIT.lines));
+        return abort({code:msg.message,line});
+      }
+      check(job.command === 'evaluate' && msg.message === 'unbound');
+    }
+    job.accept(msg.body,!msg.success);
+  }
+  const api = {
+    close,
+    start() {
+      request('initialize',{adapterID:'debug-lab',linesStartAt1:true,columnsStartAt1:true},caps => {
+        check(caps.supportsConfigurationDoneRequest === true && caps.supportsTerminateRequest === true);
+        request('launch',{program:source,stopOnEntry:true},() => { launched = true; });
+      });
+    },
+    apply() {
+      const reason = state;
+      try { config = options(lines.length); }
+      catch (err) { problem = err; return render(); }
+      dirty = false;
+      problem = null;
+      state = 'updating';
+      render();
+      setBreakpoints(() => inspect(reason,true));
+    },
+    control(command) {
+      state = 'updating';
+      stopping = command === 'terminate';
+      dirty = false;
+      problem = null;
+      clearFrame();
+      render();
+      request(command,stopping ? {} : {threadId:THREAD});
+    }
+  };
+  port.onmessage = ({data}) => {
+    if (current !== api) return;
+    try { receive(data); } catch { abort(); }
+  };
+  port.onmessageerror = () => abort();
+  return api;
+}
+function reset() {
+  for (const id of ['source','breaks','watch']) $(id).value = '';
+  trace.length = 0;
+  $('trace').textContent = '';
+  retire(host ? 'idle' : 'offline');
+}
+$('lang').onclick = () => language(!zh);
+$('example').onclick = () => {
+  $('source').value = 'set x 3\nset y 4\nmul x y\nadd x 2';
+  $('watch').value = 'x,y';
+  $('breaks').value = '3';
+  retire('idle');
+};
+$('reset').onclick = reset;
+for (const id of ['source','breaks','watch']) $(id).oninput = () => {
+  if (!current) return retire('idle');
+  dirty = true;
+  problem = null;
+  render();
+};
+$('start').onclick = () => {
+  const source = $('source').value;
+  retire('starting');
+  trace.length = 0;
+  $('trace').textContent = '';
+  try {
+    const lines = programLines(source);
+    current = session(source,lines,options(lines.length));
+    render();
+    current.start();
+  } catch (err) {
+    retire('idle',['size','badBreaks','badWatch'].includes(err.code) ? err : {code:'protocol'});
+  }
+};
+$('apply').onclick = () => current.apply();
+for (const [id,command] of Object.entries({resume:'continue',step:'next',pause:'pause',stop:'terminate'})) {
+  $(id).onclick = () => current.control(command);
+}
+function leave() {
+  window.removeEventListener('message',connect);
+  host?.close();
+  host = null;
+  reset();
+}
+function connect(e) {
+  if (parent === window || e.source !== parent || e.data?.type !== 'rpi-component-init' ||
+      e.data.protocol !== 1 || e.ports.length !== 1) return;
+  window.removeEventListener('message',connect);
+  const port = host = e.ports[0];
+  port.onmessage = ({data}) => {
+    if (host !== port || data?.type !== 'theme') return;
+    if (['dark','light'].includes(data.mode)) document.documentElement.style.colorScheme = data.mode;
+    if (['en','zh-CN'].includes(data.locale)) language(data.locale === 'zh-CN');
+  };
+  port.onmessageerror = leave;
+  port.addEventListener('close',leave);
+  reset();
+}
+language(zh);
+window.addEventListener('pagehide',leave);
+window.addEventListener('message',connect);
+parent.postMessage({type:'rpi-component-ready',protocol:1},'*');
+})();
+</script>
