@@ -131,6 +131,9 @@ impl DebugEvents {
 
 #[path = "management/recovery.rs"]
 mod recovery;
+#[path = "management/trace.rs"]
+mod trace;
+pub(super) use trace::Trace;
 
 enum Metrics {
     Unavailable,
@@ -349,6 +352,9 @@ impl Shell {
                         .as_ref()
                         .is_none_or(|scope| scope.current(self))
             });
+        if !record.inspector_grants.is_empty() {
+            actions = actions.child(self.plugin_permissions_button(record, ready, cx));
+        }
         let inspecting = debugger.is_some();
         let inspectable = self.node.as_ref().is_none_or(Node::is_local);
         let plugin = id.clone();
@@ -367,6 +373,7 @@ impl Shell {
                 button.on_click(cx.listener(move |shell, _, _, cx| {
                     if inspecting {
                         shell.resource_settings.plugins.debugger = None;
+                        shell.resource_settings.plugins.permission_trace = None;
                         cx.notify();
                     } else {
                         shell.inspect_plugin(&plugin, cx);
@@ -504,6 +511,15 @@ impl Shell {
         let revision = registry.revision;
         let digest = record.sha256.clone();
         let plugin = id.to_owned();
+        if self
+            .resource_settings
+            .plugins
+            .debugger
+            .as_ref()
+            .is_none_or(|debugger| !debugger.current(record, revision))
+        {
+            self.resource_settings.plugins.permission_trace = None;
+        }
         let request = Arc::new(());
         let mut debugger = Debugger {
             plugin: plugin.clone(),
@@ -687,6 +703,7 @@ impl Shell {
             )
             .when(local, |body| {
                 body.children(self.worker_controls(debugger, cx))
+                    .child(self.permission_activity(record, cx))
             })
             .when(project, |body| {
                 body.children(self.project_action_controls(&record.manifest.id, cx))

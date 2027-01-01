@@ -69,7 +69,7 @@ impl InspectorAdmission {
             return Err(INVALID.into());
         }
         let request = Request::parse(&self.capability, args)?;
-        let store = super::Store::load_at(&self.directory).map_err(|_| UNAVAILABLE)?;
+        let store = super::Store::admitted_snapshot(&self.directory).map_err(|_| UNAVAILABLE)?;
         let record = store
             .records()
             .iter()

@@ -51,7 +51,7 @@ impl InspectorAdmission {
         scope: DataScope,
         arguments: Value,
     ) -> std::result::Result<Value, String> {
-        let store = Store::load_at(&self.directory).map_err(|_| UNAVAILABLE)?;
+        let store = Store::admitted_snapshot(&self.directory).map_err(|_| UNAVAILABLE)?;
         let record = store
             .records()
             .iter()

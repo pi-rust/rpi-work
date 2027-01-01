@@ -332,6 +332,7 @@ impl Shell {
             return;
         };
         let surface = document.surface.clone();
+        let surface_slot = document.slot;
         let revision = document.revision;
         let Some(panel) = document.interactive() else {
             return;
@@ -366,6 +367,13 @@ impl Shell {
         let token_for_calls = token.clone();
         let watched_revision = revision;
         let watch_plugin = surface.key.plugin.clone();
+        let watched_grants = self
+            .desktop_plugins
+            .archives
+            .records()
+            .iter()
+            .find(|r| r.manifest.id == watch_plugin)
+            .map(|r| r.inspector_grants.clone());
         let token_for_watch = token.clone();
         let watch_background = background.clone();
         let watch = cx.spawn(async move |this, cx| {
@@ -384,7 +392,25 @@ impl Shell {
                     })
                     .await;
                 let Ok(keep_watching) = this.update(cx, |shell, cx| match observed {
-                    Ok(store) if store.revision == watched_revision => true,
+                    Ok(store) if store.revision == watched_revision => {
+                        if store
+                            .records()
+                            .iter()
+                            .find(|r| r.manifest.id == watch_plugin)
+                            .map(|r| &r.inspector_grants)
+                            == watched_grants.as_ref()
+                        {
+                            return true;
+                        }
+                        if store.revision == shell.desktop_plugins.archives.revision {
+                            cx.set_global(Store(store));
+                        }
+                        if shell.plugin_ui.document_for(&token_for_watch).is_some() {
+                            *shell.plugin_ui.document_mut(surface_slot) = None;
+                        }
+                        cx.notify();
+                        false
+                    }
                     Ok(store) if store.revision > shell.desktop_plugins.archives.revision => {
                         cx.set_global(Store(store));
                         false
@@ -438,6 +464,9 @@ impl Shell {
                     .ok()
                     .and_then(Result::ok)
                     .flatten();
+                let trace = admitted_action.as_ref().and_then(|(action,_)| {
+                    this.update(cx,|shell,_|shell.begin_permission_trace(&surface.key.plugin,&action.capability)).ok().flatten()
+                });
                 let mut navigation = admitted_action.as_ref().and_then(|(_, navigation)| *navigation);
                 let action = admitted_action.map(|(action, _)| action);
                 let trace_read = action.as_ref().is_some_and(|action| action.capability == READ_SESSION_TRACE);
@@ -599,6 +628,9 @@ impl Shell {
                     Some(Err(error)) => Err(error.clone()),
                     _ => result,
                 };
+                if let Some(trace)=trace {
+                    let _=this.update(cx,|shell,cx|shell.finish_permission_trace(trace,result.is_ok(),cx));
+                }
                 let response = match result {
                     Ok(value) => json!({"id": request.id, "value": value}),
                     Err(error) => json!({"id": request.id, "error": error}),

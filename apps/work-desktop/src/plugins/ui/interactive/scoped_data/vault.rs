@@ -137,6 +137,25 @@ fn live_vault_registration() {
     assert_eq!(registry.records().len(), 1);
     let record = &registry.records()[0];
     assert_eq!(record.manifest.id, "example.vault-notes");
+    let limited = Store::limit_panel_grants(record, registry.revision).unwrap();
+    assert!(
+        Store::load().unwrap().records()[0]
+            .inspector_grants
+            .is_empty()
+    );
+    assert!(
+        Store::admit_inspector_call(
+            registry.revision,
+            &record.manifest.id,
+            &record.sha256,
+            "desktop.vault.get"
+        )
+        .is_err()
+    );
+    let registry = limited.desktop_snapshot();
+    let record = &registry.records()[0];
+    assert!(registry.has_temporary_grants(record));
+    assert_eq!(record.inspector_grants.len(), 3);
     struct Local(NativeVault);
     impl VaultCipher for Local {
         fn seal(

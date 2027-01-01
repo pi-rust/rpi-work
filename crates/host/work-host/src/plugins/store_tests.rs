@@ -192,7 +192,7 @@ fn invalid_v2_registry_does_not_restore_the_rollback_snapshot() {
     );
 }
 
-fn inspector_archive(version: &str, content: &str, actions: Value) -> Archive {
+pub(super) fn inspector_archive(version: &str, content: &str, actions: Value) -> Archive {
     let plugin = include_str!("../../../../../examples/work-plugin-rich-panel/plugin.json")
         .replace("1.0.0", version);
     let mut component: Value = serde_json::from_str(include_str!(

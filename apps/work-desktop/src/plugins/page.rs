@@ -62,6 +62,7 @@ pub(super) struct Page {
     layouts: layout::Layouts,
     project_metrics: management::ProjectMetrics,
     debugger: Option<management::Debugger>,
+    permission_trace: Option<management::Trace>,
     portal_query: String,
     portal_page: u32,
     portal: Option<Result<catalog::PortalPage, String>>,
@@ -523,7 +524,16 @@ impl Shell {
                 }
                 if let Ok(store) = archives
                     && (store.revision > shell.desktop_plugins.archives.revision
-                        || (manual && store.revision == shell.desktop_plugins.archives.revision))
+                        || (store.revision == shell.desktop_plugins.archives.revision
+                            && (manual
+                                || store
+                                    .records()
+                                    .iter()
+                                    .zip(shell.desktop_plugins.archives.records())
+                                    .any(|(a, b)| {
+                                        a.enabled != b.enabled
+                                            || a.inspector_grants != b.inspector_grants
+                                    }))))
                     && cx
                         .try_global::<Store>()
                         .is_none_or(|current| current.revision <= store.revision)
@@ -1875,47 +1885,59 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let record = record.clone();
+        let revision = self.desktop_plugins.archives.revision;
         self.catalog_text_action(
             gpui::SharedString::from(format!("plugin-permissions-{}", record.manifest.id)),
             self.tr("查看插件权限", "View plugin permissions"),
             true,
         )
+        .debug_selector(||format!("plugin-permissions/{}",record.manifest.id))
         .on_click(cx.listener(move |shell, _, window, cx| {
-            let title = format!(
-                "{} · {}",
-                record.manifest.name,
-                shell.tr("插件权限", "Plugin permissions"),
-            );
-            let grants = record
-                .inspector_grants
-                .iter()
+            if shell.desktop_plugins.archives.revision!=revision {return;}
+            let title = format!("{} · {}", record.manifest.name,shell.tr("插件权限", "Plugin permissions"));
+            let grants = record.inspector_grants.iter()
                 .map(|grant| format!("• {}", shell.plugin_permission_description(grant)))
-                .chain(shell.plugin_limits(&record.manifest))
-                .collect::<Vec<_>>()
-                .join("\n");
-            let detail = format!(
-                "{}\n\n{grants}",
-                shell.tr(
-                    "后台权限在面板关闭后仍有效。",
-                    "Background permissions remain active after closing the panel."
-                ),
-            );
-            let mut buttons = vec![PromptButton::cancel(shell.tr("关闭", "Close"))];
-            if can_revoke {
-                buttons.push(PromptButton::new(
-                    shell.tr("撤销全部插件权限", "Revoke all plugin permissions"),
-                ));
-            }
-            let answer = window.prompt(PromptLevel::Info, &title, Some(&detail), &buttons, cx);
-            let record = record.clone();
-            cx.spawn(async move |this, cx| {
-                if answer.await == Ok(1) {
-                    let _ =
-                        this.update(cx, |shell, cx| shell.revoke_plugin_panel_grants(record, cx));
-                }
-            })
-            .detach();
+                .chain(shell.plugin_limits(&record.manifest)).collect::<Vec<_>>().join("\n");
+            let temporary=shell.desktop_plugins.archives.has_temporary_grants(&record);
+            let can_limit=can_revoke && !temporary && record.can_limit_grants() && !shell.desktop_plugins.preferences.safe_mode();
+            let duration=work_host::plugins::TEMPORARY_MINUTES;
+            let explanation=if temporary {
+                shell.tr("临时授权。退出、进入安全模式或更改插件登记后失效。","Temporary access ends on exit, safe mode or a registration change.")
+            }else if can_limit {
+                shell.tr("限时授权会立即移除持久权限，仅在当前进程短暂保留。退出、进入安全模式或更改登记时提前结束。","Limiting access removes persistent grants now. Temporary access ends on exit, safe mode or a registration change.")
+            }else {shell.tr("后台权限在面板关闭后仍有效。","Background permissions remain active after closing the panel.")};
+            let detail=format!("{explanation}\n\n{grants}");
+            let mut buttons=vec![PromptButton::cancel(shell.tr("关闭","Close"))];
+            if can_revoke {buttons.push(PromptButton::new(shell.tr("撤销全部插件权限","Revoke all plugin permissions")));}
+            let limit_label=format!("{} {duration} {}",shell.tr("仅保留","Limit to"),shell.tr("分钟","minutes"));
+            if can_limit {buttons.push(PromptButton::new(limit_label));}
+            let answer=window.prompt(PromptLevel::Info,&title,Some(&detail),&buttons,cx);
+            let record=record.clone();
+            cx.spawn(async move |this,cx|{
+                let Ok(button)=answer.await else{return};
+                let _=this.update(cx,|shell,cx|{
+                    if shell.desktop_plugins.archives.revision!=revision || shell.resource_settings.plugins.pending.is_some(){return;}
+                    match button {
+                        1 if can_revoke=>shell.revoke_plugin_panel_grants(record,cx),
+                        2 if can_limit=>shell.limit_plugin_panel_grants(record,revision,cx),
+                        _=>(),
+                    }
+                });
+            }).detach();
         }))
+    }
+
+    fn limit_plugin_panel_grants(&mut self, record: Record, revision: u64, cx: &mut Context<Self>) {
+        let notice = self.tr("已改为临时授权。", "Switched to temporary access.");
+        let changed = self.tr(
+            "授权已变化或不可用，请刷新后核对。",
+            "Access changed or is unavailable. Refresh and review the grants.",
+        );
+        self.run_plugin_write(None, cx, move || {
+            let store = work_host::plugins::Store::limit_panel_grants(&record, revision)
+                .map_err(|_| changed.to_owned())?;
+            Ok((Store(store), vec![notice.to_owned()]))
+        });
     }
 
     fn plugin_limits(&self, manifest: &work_plugin_api::Manifest) -> Vec<String> {

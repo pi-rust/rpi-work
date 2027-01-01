@@ -252,6 +252,9 @@ pub mod background;
 
 #[path = "store/history.rs"]
 mod history;
+#[path = "store/temporary.rs"]
+mod temporary;
+pub use temporary::TEMPORARY_MINUTES;
 
 #[path = "extensions.rs"]
 mod extensions;
@@ -319,6 +322,11 @@ impl Store {
     /// This is only a display snapshot. Every invocation requires fresh admission.
     #[must_use]
     pub fn desktop_snapshot(mut self) -> Self {
+        if !self.records.is_empty()
+            && let Ok(dir) = settings_directory()
+        {
+            self.project_grants(&dir);
+        }
         for record in &mut self.records {
             if record.enabled && super::policy::inspect(record).is_err() {
                 record.enabled = false;
@@ -436,7 +444,7 @@ impl Store {
         if super::Preferences::load_at(directory)?.safe_mode() {
             return Err("plugin_safe_mode".into());
         }
-        let store = Self::load_at(directory)?;
+        let store = Self::admitted_snapshot(directory)?;
         let Some(record) = store.records.iter().find(|record| {
             record.enabled
                 && current(store.revision, record)
