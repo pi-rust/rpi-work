@@ -1,6 +1,6 @@
 // Bundled with workflow.mjs. Inputs are deliberately narrower than provider payloads.
 const $=id=>document.getElementById(id);
-const words={title:['Project signals','项目事件'],language:['中文','English'],source:['Event source','事件来源'],
+const words={Quality:['Coverage','覆盖率'],Errors:['Error counts','错误计数'],Gateway:['Gateway quota','网关配额'],title:['Project signals','项目事件'],language:['中文','English'],source:['Event source','事件来源'],
   note:['Paste only the listed fields from a sanitized sample. No service is contacted.','仅粘贴脱敏样本中列出的字段，不会连接外部服务。'],
   input:[' JSON sample',' JSON 样本'],example:['Fill example','填入示例'],run:['Run locally','本地运行'],start:['Start listening','开始监听'],stop:['Stop','停止'],clear:['Clear','清空'],
   subscription:['Local metadata only. Start once per panel. Reopen after stopping.','仅本机元数据。每次打开面板可启动一次，停止后请重新打开。'],
@@ -27,7 +27,44 @@ const pull=raw=>{
   requireThat(!raw.merged||raw.state==='closed');
   return {kind:'pr.status',status:raw.merged?'merged':raw.state==='closed'?'closed':raw.draft?'draft':'open'};
 };
+// Numeric projections only. Provider names, URLs, headers, prompts and error bodies are never required.
+function counters(key,example,evaluate) {
+  return [example, raw=>{
+    exact(raw,Object.keys(example));
+    for(const n of Object.values(raw))range(n,0,Number.MAX_SAFE_INTEGER);
+    const [bad,value]=evaluate(raw);
+    return {kind:'data.changed',key:bad?'review':key,value};
+  }];
+}
+function spans(raw) {
+  exact(raw,['durationsMs','errors']);
+  const {durationsMs,errors}=raw;
+  requireThat(Array.isArray(durationsMs));range(durationsMs.length,1,limits.early);
+  range(errors,0,durationsMs.length);
+  const values=durationsMs.map(n=>{range(n,0,Number.MAX_SAFE_INTEGER);return n;}).sort((a,b)=>a-b);
+  const p95=values[Math.ceil(values.length*0.95)-1];
+  return {kind:'data.changed',key:errors?'review':'latency',value:`p95 ${p95} ms · ${errors}/${values.length}`};
+}
 const samples={
+  Docker:counters('container',{running:2,exited:1},({running,exited})=>{
+    const total=running+exited;range(total,1,Number.MAX_SAFE_INTEGER);return [exited>0,`${running}/${total}`];
+  }),
+  Kubernetes:counters('replicas',{readyReplicas:2,replicas:3},({readyReplicas,replicas})=>{
+    requireThat(readyReplicas<=replicas);return [readyReplicas<replicas,`${readyReplicas}/${replicas}`];
+  }),
+  HTTP:counters('response',{status:503,elapsedMs:104},({status,elapsedMs})=>{
+    range(status,100,599);return [status>=400,`HTTP ${status} · ${elapsedMs} ms`];
+  }),
+  Quality:counters('coverage',{covered:39,total:50,minimumPercent:80},({covered,total,minimumPercent})=>{
+    range(total,1,Math.floor(Number.MAX_SAFE_INTEGER/100));range(covered,0,total);range(minimumPercent,0,100);
+    return [100*covered<minimumPercent*total,`${(100*covered/total).toFixed(2)}% / ${minimumPercent}%`];
+  }),
+  Errors:counters('delta',{previous:3,current:7},({previous,current})=>[current>previous,`${previous} → ${current} (Δ ${current-previous})`]),
+  Langfuse:[{durationsMs:[120,52,990,37],errors:1},spans],
+  Gateway:counters('tokens',{inputTokens:400,outputTokens:120,limit:512},({inputTokens,outputTokens,limit})=>{
+    const usage=inputTokens+outputTokens;range(usage,0,Number.MAX_SAFE_INTEGER);range(limit,1,Number.MAX_SAFE_INTEGER);
+    return [usage>limit,`${usage}/${limit}`];
+  }),
   GitHub:[{state:'open',merged:false,draft:true},pull],Gitea:[{state:'closed',merged:true,draft:false},pull],
   GitLab:[{state:'opened'},raw=>{exact(raw,['state']);requireThat(['opened','closed','merged'].includes(raw.state));return {kind:'pr.status',status:raw.state==='opened'?'open':raw.state};}],
   'GitHub Actions':[{conclusion:'failure'},result('conclusion',{success:'passed',failure:'failed',cancelled:'cancelled',timed_out:'timeout'})],
@@ -89,7 +126,7 @@ function connect(event){
     } else receive?.(data);
   };paint();
 }
-function runner(source,trigger){
+function runner(source,trigger,flag=false){
   const input=['{{event.kind}}',...fields[trigger].map(k=>`{{event.${k}}}`)].join(' · ');
   const tasks=[{id:'record',role:'copy',needs:[],input}];
   for(const [i,flag] of ['failed','timeout'].entries()){
@@ -98,7 +135,7 @@ function runner(source,trigger){
   const current=createWorkflow({trigger,parallel:1,vars:{},roles:{copy:{executor:'copy',template:'{{input}}'}},executors:{copy:['trim']},tasks},{
     signal:mount.signal,isCurrent:()=>!expired&&engine===current,onChange(state){
       if(engine!==current||expired||state.status!=='completed')return;
-      const review=state.nodes.slice(1).some(row=>row.status==='done')||['budget','service'].includes(source);
+      const review=flag||state.nodes.slice(1).some(row=>row.status==='done')||['budget','service'].includes(source);
       history.unshift({source,channel:own(local,source)?'local':'imported',review,output:state.nodes[0].output});
       if(history.length>receipts)history.pop();paint();
     }
@@ -118,7 +155,7 @@ $('start').onclick=async e=>{
   try {
     const raw=$('input').value;requireThat(bytes(raw)<=maxInput);
     const projected=samples[source][1](copyData(JSON.parse(raw)));
-    const active=runner(source,projected.kind);paint();const out=await active.emit(1,projected);
+    const active=runner(source,projected.kind,projected.kind==='data.changed'&&projected.key==='review'&&source!=='change');paint();const out=await active.emit(1,projected);
     requireThat(out.status==='completed');status='recorded';
   } catch {status='invalid';}
   finally {engine?.dispose();engine=undefined;if(!expired)paint();}

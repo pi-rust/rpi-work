@@ -36,11 +36,21 @@ async function run(browser,scenario){
         assert((await list.first().textContent()).includes(value));
       }
       assert.equal(await list.count(),11);assert.equal(await $('history').locator('[data-review=true]').count(),4);
+      for(const [source,value] of Object.entries({Docker:'2/3',Kubernetes:'2/3',HTTP:'503 · 104 ms',Quality:'78.00% / 80%',Errors:'Δ 4',Langfuse:'p95 990 ms',Gateway:'520/512'})){
+        await $('source').selectOption(source);await click('example');await click('start');await wait('Recorded');
+        assert((await list.first().textContent()).includes(value));assert.equal(await list.first().getAttribute('data-review'),'true');
+      }
+      await $('source').selectOption('HTTP');await $('input').fill('{"status":204,"elapsedMs":2}');await click('start');
+      await wait('Recorded');assert.equal(await list.first().getAttribute('data-review'),'false');
       for(const [source,raw] of [['budget','{"spent":2,"budget":2}'],['GitHub','{"state":"open","merged":false,"draft":false,"extra":1}'],
-        ['service','{"name":"<script>test"}'],['Jenkins','{"result":"constructor"}'],['network','{}'],['change','null']]){
+        ['service','{"name":"<script>test"}'],['Jenkins','{"result":"constructor"}'],['network','{}'],['change','null'],
+        ['Docker','{"running":0,"exited":0}'],['Kubernetes','{"readyReplicas":3,"replicas":2}'],
+        ['HTTP','{"status":600,"elapsedMs":0}'],['Quality','{"covered":1,"total":0,"minimumPercent":90}'],
+        ['Langfuse','{"durationsMs":[],"errors":0}'],['Langfuse','{"durationsMs":[2],"errors":0,"prompt":"private"}'],
+        ['Gateway','{"inputTokens":9007199254740991,"outputTokens":1,"limit":2}']]){
         await $('source').selectOption(source);await $('input').fill(raw);await click('start');await wait('Invalid');
       }
-      assert.equal(await list.count(),11);assert.deepEqual(await calls(),['ready']);
+      assert.equal(await list.count(),19);assert.deepEqual(await calls(),['ready']);
       await click('language');assert.match(await $('history').textContent(),/手动样本/);await click('language');
       assert(await f.locator('body').evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       await click('clear');assert.equal(await list.count(),0);

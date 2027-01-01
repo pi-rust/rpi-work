@@ -1,5 +1,5 @@
 {
-  "schemaVersion":1,"id":"example.signals","title":"Project signals · 项目事件","version":"1.0.0",
+  "schemaVersion":1,"id":"example.signals","title":"Project signals · 项目事件","version":"1.1.0",
   "description":"Review offline status samples or local lifecycle events · 审阅离线状态样本或本机生命周期事件",
   "panels":[{"id":"signals","slot":"inspector.tabs","entry":"signals.html","title":"Signals · 事件","protocol":1}],
   "actions":{"observe":{"capability":"desktop.observeLifecycle","localOnly":true}}
