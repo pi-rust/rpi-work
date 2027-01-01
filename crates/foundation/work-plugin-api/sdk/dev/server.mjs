@@ -19,7 +19,8 @@ section:empty{display:none}output{overflow-wrap:anywhere}main{flex:1;min-height:
 export async function serve(load, inspect, port = 0, studio) {
   const prefix = `/${randomBytes(24).toString('hex')}/`;
   const routes = new Map([['', ['text/html', studio ? studioShell : shell]]]);
-  const entry = studio ? ['dev/studio.mjs','dev/views.mjs','dev/editor.mjs','dev/checks.mjs','dev/templates.mjs'] : ['dev/preview.mjs'];
+  if (studio) routes.set('sdk-api.json',['application/json',JSON.stringify(studio.api)]);
+  const entry = studio ? ['dev/studio.mjs','dev/authoring.mjs','dev/api-view.mjs','dev/designer.mjs','dev/views.mjs','dev/editor.mjs','dev/checks.mjs','dev/templates.mjs'] : ['dev/preview.mjs'];
   for (const path of [...entry,'dev/strings.mjs','dev/simulator.mjs','devtools.mjs','work.mjs']) {
     routes.set(path, ['text/javascript', readFileSync(new URL('../' + path, import.meta.url))]);
   }

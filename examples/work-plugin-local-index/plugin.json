@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 2,
+  "id": "example.local-index",
+  "name": "Local Index · 本机索引",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.94, <0.2.0"},
+  "contributions": [
+    {"type":"ui","slot":"workspace.bottom.panels","scope":"project","id":"index","title":"Local Index · 本机索引","text":"Enable the local panel · 请启用本机面板"},
+    {"type":"ui","slot":"composer.context.providers","scope":"project","id":"project-source","title":"Local Index · 本机索引","action":{"type":"openPanel","target":"index"}},
+    {"type":"ui","slot":"context.source.providers","scope":"session","id":"retrieve","title":"Search project index · 检索项目索引","action":{"type":"openPanel","target":"index"}},
+    {"type":"ui","slot":"context.memory.sections","scope":"session","id":"memory","title":"Project memory · 项目记忆","action":{"type":"openPanel","target":"index"}},
+    {"type":"ui","slot":"context.compression.actions","scope":"session","id":"compress","title":"Extract project quotes · 摘录项目原文","action":{"type":"openPanel","target":"index"}}
+  ]
+}

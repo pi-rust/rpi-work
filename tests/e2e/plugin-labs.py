@@ -2,14 +2,15 @@
 
 Pass a CLI built for the target desktop version and a folder containing the five
 SDK archives named after their example directories without the work-plugin- prefix.
+Add --round8 to include vault-notes, agent-graph and local-index from the same folder.
 No panels, agents, native resources or background workers are started.
 """
+import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tarfile
 import tempfile
 
@@ -26,7 +27,14 @@ CAPABILITIES = {
 }
 
 
-def check(cli, archives, root):
+ROUND8 = {
+    'vault-notes': ['desktop.vault.get', 'desktop.vault.set', 'desktop.vault.clear'],
+    'agent-graph': ['desktop.vault.get', 'desktop.vault.set'],
+    'local-index': ['desktop.vault.get', 'desktop.vault.set', 'desktop.vault.clear', 'desktop.offerContext'],
+}
+
+
+def check(cli, archives, root, capabilities):
     env = dict(PATH=os.environ['PATH'], TMPDIR=str(root))
     for name in ('HOME', 'RPI_WORK_CONFIG_DIR', 'RPI_WORK_DATA_DIR', 'RPI_CODING_AGENT_DIR'):
         path = root / name
@@ -47,7 +55,7 @@ def check(cli, archives, root):
 
     expected = {}
     assert not run('list')
-    for name, grants in CAPABILITIES.items():
+    for name, grants in capabilities.items():
         example = EXAMPLES / ('work-plugin-' + name)
         source = archives / (name + '.tar')
         if name == 'rich-panel':
@@ -80,5 +88,11 @@ def check(cli, archives, root):
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('cli', type=Path)
+    parser.add_argument('archives', type=Path)
+    parser.add_argument('--round8', action='store_true')
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
-        check(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(folder).resolve())
+        check(args.cli.resolve(), args.archives.resolve(), Path(folder).resolve(),
+              {**CAPABILITIES, **(ROUND8 if args.round8 else {})})

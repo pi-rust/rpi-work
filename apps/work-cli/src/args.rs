@@ -24,6 +24,10 @@ Local plugin commands:
   rpi-work mobile-install ID VERSION FILE.json --allow ITEM [--allow ITEM ...]
   rpi-work mobile-list
   rpi-work mobile-remove ID SHA256
+  rpi-work plugin-transactions list
+  rpi-work plugin-transactions inspect ID [FILE.tar]
+  rpi-work plugin-transactions register ID FILE.tar CONFIRMATION
+  rpi-work plugin-transactions archive ID CONFIRMATION
   rpi-work remove ID
   rpi-work list
   rpi-work search [TERM] [--source github|cdn|URL]
@@ -245,6 +249,7 @@ pub(crate) fn parse_environment(
             | "mobile-install"
             | "mobile-list"
             | "mobile-remove"
+            | "plugin-transactions"
     ) {
         if target.is_some() || password_stdin || shutdown_stdin {
             return Err("Plugin commands operate on this device and accept no node or authentication options".into());
@@ -412,6 +417,38 @@ mod tests {
             transport,
             None,
         )
+    }
+    #[test]
+    fn transaction_commands_never_use_a_remote_target_or_grants() {
+        assert!(matches!(
+            parsed(&["plugin-transactions", "list"], None)
+                .unwrap()
+                .action,
+            Action::Plugins(plugins::Command::Recovery(_))
+        ));
+        for args in [
+            &[
+                "plugin-transactions",
+                "list",
+                "--url",
+                "https://example.org",
+            ][..],
+            &["plugin-transactions", "list", "--source", "github"],
+            &[
+                "plugin-transactions",
+                "list",
+                "--grant-panel",
+                "desktop.data.get",
+            ],
+            &[
+                "plugin-transactions",
+                "register",
+                "install-test",
+                "file.tar",
+            ],
+        ] {
+            assert!(parsed(args, None).is_err());
+        }
     }
     #[test]
     fn mobile_packages_are_local_and_grants_are_individual() {

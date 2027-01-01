@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "example.agent-graph",
+  "version": "1.0.0",
+  "title": "Agent Graph · 项目工作流",
+  "description": "Offline workflows and project checkpoints · 离线工作流和项目检查点",
+  "panels": [{"id":"graph","slot":"inspector.tabs","title":"Agent Graph · 项目工作流","entry":"graph.html","protocol":1}],
+  "actions": {
+    "read": {"capability":"desktop.vault.get","localOnly":true},
+    "save": {"capability":"desktop.vault.set","localOnly":true}
+  }
+}

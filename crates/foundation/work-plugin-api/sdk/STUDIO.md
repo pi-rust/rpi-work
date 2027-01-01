@@ -33,6 +33,48 @@ The primary `--host` defaults to the desktop version. `studio`, `compat` and `re
 
 `plugin-test` runs default-denial, granted local, granted remote and queued revocation probes. A zero count means there were no panel/action combinations. `release-check` adds archive, dependency and matrix results, with optional `--screenshots DIR` checks as in `check`. These commands print JSON and return nonzero on validation or test failures. Review advice is informational. Review real grants, screenshots and installed resources separately. Existing `test SOURCE [--browser]` includes the new SDK contract suites. No command submits a release.
 
+## Completion and generated files
+
+Open **SDK & files**. Type `work.call("not` or `desktop.notify` in the call draft, click `notify` and replace the selected `args` with `{text:"Hello"}`. Suggestions insert only declared panel actions from the current source snapshot. The draft never executes. Search all SDK operation signatures below it. Click a filename to download types, a reference or an initial release draft.
+
+To generate the same files outside the package, continue the example above.
+
+```sh
+node "$sdk/dev.mjs" api desktop.data
+node "$sdk/dev.mjs" complete "$scratch/demo" --filter notify
+cp "$sdk/work.d.mts" "$sdk/scoped-data.d.mts" "$scratch/"
+node "$sdk/dev.mjs" types "$scratch/demo" > "$scratch/plugin.d.mts"
+node "$sdk/dev.mjs" docs "$scratch/demo" > "$scratch/API.md"
+node "$sdk/dev.mjs" release-notes "$scratch/demo" > "$scratch/RELEASE.md"
+```
+
+`api` reads `ProjectOperations` and `ScopedDataApi` directly from the trusted checkout without an inspector. `complete` filters JSON suggestions by action ID or capability, including restrictions and signatures. Filters accept up to 96 ASCII letters, digits, dots, underscores or hyphens. `types` derives `ProjectClient<Actions>` and input/output types for declared actions. Missing signatures block generation. Keep both SDK declarations beside `plugin.d.mts`. TypeScript editors can use `import type {Work, Input, Output} from './plugin.mjs'` to type an existing client. Types confer no permissions.
+
+```ts
+import type {Work, Input, Output} from './plugin.mjs'
+function notify(work: Work, input: Input<'notify'>): Promise<Output<'notify'>> {
+  return work.call('notify', input)
+}
+```
+
+## Components, faults and migration review
+
+In **Manifest & playground**, open a schema 2 draft in directory mode. Drag progress, badge, metric, alert, empty state or list onto a card or the end zone, or click to add. Cards reuse the `card` template’s project scope and `workspace.tasks.items` with a fresh ID. Drag cards or use Up and Down to change manifest order. Explicit `order` fields survive and host ordering rules still apply. Remove entries or edit fields in JSON and validate again before download. The limit is 32 entries. External drops never import text, URLs or files as components.
+
+Use the initial tar as a baseline. Repeat the final two commands after changing the example directory.
+
+```sh
+node "$sdk/dev.mjs" pack "$scratch/demo" --out "$scratch/previous.tar"
+node "$sdk/dev.mjs" scan "$scratch/demo"
+node "$sdk/dev.mjs" simulate "$scratch/demo" --grant desktop.notify --fault revoke
+node "$sdk/dev.mjs" migrate "$scratch/demo" --previous "$scratch/previous.tar"
+node "$sdk/dev.mjs" release-notes "$scratch/demo" --previous "$scratch/previous.tar"
+```
+
+- **Release** and `scan` share offline rules. Dynamic code, private key markers, missing panels and missing signatures make `scan` exit nonzero. Review HTML sinks, network use, persistent storage, sensitive actions, restricted probes, unpinned external dependencies and worker permissions separately. Rules inspect declarations and compiled panel text offline and report only rule, severity and target per finding. Comments may match and obfuscated code may escape detection. Worker source and resource bodies are outside the scan.
+- Choose a fault in **Permissions & events** or pass `--fault failure|timeout|revoke|navigate`. Each fault probe starts with a fresh mock client. Only calls passing grants, locality, scope and empty-argument checks encounter handler failure, an SDK timeout, mid-call revocation or navigation. `injected` records whether injection ran and `outcome` comes from SDK diagnostics. Admission probes perform no real operation. Omit `--fault` for the previous output format.
+- `migrate` and `release-notes` compare separately accepted packages for the same plugin and target. `--previous-host` selects a stable host for the baseline and defaults to `--host`. Review schema, host requirements, panels, slots, actions and restrictions, worker permissions, dependency versions and pins. `migrate` exits nonzero on a downgrade, a replaced archive at the same version, missing types, custom limits, removed or changed entries, new grants or new dependencies. You can still generate release notes for review. Check nested key values, configuration, state migrations and script behavior separately. These commands never modify packages, execute migrations or publish.
+
 ## Offline verification
 
 Run `node --test "$sdk"/*.test.mjs` and, with the repository's Playwright and Chromium, `node --test "$sdk/dev/studio.browser.mjs"`. Run `node --test "$sdk/dev/studio.contract.mjs"` with the offline Rust workspace available. Studio uses a fixed route table, a private URL prefix, exact Host checks and same-origin JSON POSTs bound to the loaded revision. It does not serve raw manifests, panel HTML, worker code or arbitrary file paths.

@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "example.local-index",
+  "version": "1.0.0",
+  "title": "Local Index · 本机索引",
+  "description": "Review local project memory and offer cited excerpts · 审核本机项目记忆并提供附来源的摘录",
+  "panels": [{"id":"index","title":"Local Index · 本机索引","slot":"workspace.bottom.panels","entry":"index.html","protocol":1}],
+  "actions": {
+    "load": {"capability":"desktop.vault.get","localOnly":true},
+    "save": {"capability":"desktop.vault.set","localOnly":true},
+    "clear": {"capability":"desktop.vault.clear","localOnly":true},
+    "offer": {"capability":"desktop.offerContext","localOnly":true}
+  }
+}

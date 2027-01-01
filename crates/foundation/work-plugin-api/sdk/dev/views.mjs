@@ -36,3 +36,12 @@ export function table(headers, rows) {
   return wrapper;
 }
 export const json = value => element('pre', JSON.stringify(value, null, 2));
+
+/** Download a local draft, without a server-side write. */
+export function download(name, text, type = 'text/plain') {
+  const link = element('a');
+  link.download = name;
+  link.href = URL.createObjectURL(new Blob([text], {type}));
+  link.click();
+  URL.revokeObjectURL(link.href);
+}

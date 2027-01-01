@@ -1,13 +1,14 @@
 import {tr} from './strings.mjs';
 import {template, templates} from './templates.mjs';
-import {element, button, select, group, json} from './views.mjs';
+import {designer, MAX_CONTRIBUTIONS} from './designer.mjs';
+import {element, button, select, group, json, download} from './views.mjs';
 
 // Only plain text and bounded native elements. Unrecognized components get an outline.
 function preview(value) {
   const rows = element('div');
   if (!Array.isArray(value?.contributions)) return rows;
   // Schema v2 contribution limit, with host validation still required for export.
-  for (const item of value.contributions.slice(0, 32)) {
+  for (const item of value.contributions.slice(0, MAX_CONTRIBUTIONS)) {
     if (!item || typeof item !== 'object') continue;
     const card = element('article'), component = item.component;
     const text = s => typeof s === 'string' ? s : '';
@@ -20,7 +21,12 @@ function preview(value) {
       card.append(bar, element('span', `${bar.value}%`));
     } else if (component?.kind === 'badge') card.append(element('strong', text(component.label)));
     else if (component?.kind === 'metric') card.append(element('p', text(component.label)), element('strong', text(component.value)));
-    else if (component) card.append(element('code', text(component.kind)));
+    else if (['empty','alert'].includes(component?.kind)) card.append(element('p',text(component.message)));
+    else if (component?.kind === 'list' && Array.isArray(component.items)) {
+      const list = element('ul');
+      for (const label of component.items.slice(0,MAX_CONTRIBUTIONS)) list.append(element('li',text(label)));
+      card.append(list);
+    } else if (component) card.append(element('code', text(component.kind)));
     else if (item.type === 'settingsPanel' && Array.isArray(item.fields)) {
       for (const field of item.fields.slice(0, 8)) card.append(element('p', text(field?.label) + ' · ' + text(field?.text)));
     } else card.append(element('p', text(item.text)));
@@ -59,7 +65,13 @@ export function editor(report, signal, main) {
       if (new TextEncoder().encode(draft.value).length > report.manifestBytes) throw new Error();
       const value = JSON.parse(draft.value);
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error();
-      views.append(preview(value));
+      const cards = preview(value), current = revision;
+      const tools = designer(value,report,cards,text => {
+        if (signal.aborted || current !== revision) return;
+        draft.value = text;
+        changed();
+      });
+      views.append(tools,cards);
       validate.disabled = !report.editable;
       status.textContent = tr('Unverified draft', '未校验草稿');
     } catch { status.textContent = invalid; }
@@ -102,11 +114,7 @@ export function editor(report, signal, main) {
     finally { if (sent === revision && !signal.aborted) validate.disabled = false; }
   });
   const save = button(tr('Download plugin.json', '下载 plugin.json'), () => {
-    const link = element('a');
-    link.download = 'plugin.json';
-    link.href = URL.createObjectURL(new Blob([draft.value], {type:'application/json'}));
-    link.click();
-    URL.revokeObjectURL(link.href);
+    download('plugin.json',draft.value,'application/json');
   });
   area.append(element('p', tr('Open your local manifest or start with a sample. Switching views or reloading the source clears the draft.',
     '可打开本地清单或从示例开始。切换视图或重新加载源文件时将清除草稿。')));

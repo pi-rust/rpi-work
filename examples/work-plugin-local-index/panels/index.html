@@ -1,0 +1,50 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Local Index · 本机索引</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:76rem;font:14px/1.45 system-ui;color:var(--fg,CanvasText);background:var(--bg,Canvas);overflow-wrap:anywhere}
+header,section,article{padding:12px;min-width:0}header{border-bottom:1px solid var(--line,GrayText)}
+h1,h2,p,pre{margin:0 0 8px}h1{font-size:18px}h2{font-size:15px}p,small{font-size:13px;color:var(--muted,GrayText)}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}output{display:block;margin-top:8px;font-weight:600}
+main:not([hidden]){display:grid;grid-template-columns:minmax(16rem,2fr) minmax(18rem,3fr)}
+@media(max-width:38rem){main:not([hidden]){display:block}}
+button,input,textarea,article,pre{border:1px solid var(--line,GrayText);background:var(--card,Canvas);border-radius:7px;font:inherit;color:inherit;max-width:100%}
+button,input,textarea,pre{padding:6px 9px}button:enabled{cursor:pointer}button:disabled{opacity:.5}button.primary{border-color:var(--accent,Highlight);font-weight:600}
+label{display:block;margin-bottom:8px}input:not([type=checkbox]),textarea{display:block;width:100%;margin-top:3px}textarea{resize:vertical}
+article,pre,#change,#candidate,#results{margin:10px 0}pre{white-space:pre-wrap;unicode-bidi:plaintext;max-height:16rem;overflow:auto}
+:focus-visible{outline:2px solid var(--accent,Highlight);outline-offset:2px}
+</style>
+<body spellcheck="false">
+<header>
+  <h1 data-tr="title"></h1><p data-tr="hint"></p>
+  <div class="row"><button id="load" class="primary" data-tr="load" disabled></button><button id="lock" data-tr="lock" disabled></button><button id="erase" data-tr="erase" disabled></button></div>
+  <output id="status" role="status"></output>
+</header>
+<main hidden autocomplete="off">
+  <section>
+    <h2 data-tr="editor"></h2><p data-tr="identity"></p>
+    <label><span data-tr="source"></span><input id="source" autocomplete="off"></label>
+    <label><span data-tr="key"></span><input id="key" autocomplete="off"></label>
+    <label><span data-tr="body"></span><textarea id="body" rows="5" autocomplete="off"></textarea></label>
+    <div class="row"><button id="review" data-tr="review"></button><button id="cancel" data-tr="cancel"></button></div>
+    <div id="change" hidden tabindex="-1">
+      <strong id="operation"></strong><pre id="diff"></pre><p id="conflicts"></p>
+      <button id="save" class="primary" data-tr="save"></button><button id="clear" data-tr="clear"></button>
+    </div>
+  </section>
+  <section>
+    <h2 data-tr="retrieve"></h2><p id="inventory"></p>
+    <label><span data-tr="query"></span><input id="query" autocomplete="off"></label>
+    <button id="search" data-tr="search"></button>
+    <div id="results"></div>
+    <label><span data-tr="budget"></span><input type="number" id="budget"></label>
+    <label><input type="checkbox" id="extract" checked> <span data-tr="extract"></span></label>
+    <button id="preview" data-tr="preview"></button>
+    <div id="candidate" hidden tabindex="-1">
+      <strong id="summary"></strong><pre id="context"></pre><div class="row" id="trace"></div>
+      <label><input type="checkbox" id="check"> <span data-tr="check"></span></label>
+      <button id="offer" class="primary" data-tr="offer" disabled></button>
+    </div>
+  </section>
+</main>
+</body>

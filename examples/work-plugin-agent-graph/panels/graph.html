@@ -1,0 +1,752 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent Graph · 项目工作流</title>
+<style>
+*{box-sizing:border-box;min-width:0}
+body{margin:auto;max-width:980px;padding:14px;color:var(--fg,CanvasText);background:var(--bg,Canvas);font:14px/1.5 system-ui;overflow-wrap:anywhere;--border:var(--line,color-mix(in srgb,currentColor 22%,transparent));--brand:var(--accent,#257672)}
+h1,h2,p,pre{margin:0}h1{font-size:20px;letter-spacing:-.5px}h2,summary{font-size:14px;font-weight:650}
+small,.hint{font-size:12px;color:var(--muted,GrayText)}.row{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.spread{justify-content:space-between}
+section,details,.box{margin-top:12px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--card,Canvas)}
+button,input,select,textarea{font:inherit;padding:6px 10px;color:inherit;background:transparent;border:1px solid var(--border);border-radius:7px;max-width:100%}
+button{line-height:1.4}button:enabled,summary{cursor:pointer}button:enabled:hover{border-color:var(--brand)}button:disabled{opacity:.45}.primary{background:var(--brand);color:white;border-color:transparent;font-weight:600}
+:focus-visible{outline:2px solid var(--brand);outline-offset:2px}textarea,pre{white-space:pre-wrap;overflow-wrap:anywhere;tab-size:2;width:100%;font:13px/1.5 ui-monospace,monospace}
+label,textarea,output{display:block}textarea{resize:vertical;margin:5px 0}textarea:read-only{opacity:.8}pre{max-height:260px;overflow:auto;padding:8px 0}
+.row+*,details[open]>summary+*,.gap,output{margin-top:8px}output:empty,[hidden]{display:none!important}
+#map{position:relative;margin:8px 0}svg{position:absolute;inset:0;pointer-events:none;stroke:var(--brand);fill:none;opacity:.65}
+.level{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr));gap:6px}.level+.level{margin-top:28px}
+.node{text-align:left;background:var(--card,Canvas);border-left:4px solid var(--border);padding:8px}.node b,.node span,.node small{display:block}.node span{font-size:12px}
+.node[aria-pressed=true]{box-shadow:0 0 0 2px var(--brand)}[data-state=done],[data-state=ready]{border-left-color:var(--brand)}[data-state=review],[data-state=running]{border-left-color:#d69820}[data-state=failed]{border-left-color:#d64739}
+progress{accent-color:var(--brand);width:100%;height:8px}#notice,#vaultStatus{font-weight:550}#events{display:flex;gap:6px;overflow:auto;padding:4px}#events button{white-space:nowrap;flex:none;font-size:12px}
+@media(max-width:400px){body{padding:8px}section,details,.box{padding:9px}}
+fieldset{margin:8px 0;padding:0;border:0}fieldset label+label{margin-top:6px}
+fieldset input:not([type=checkbox]),fieldset select{display:block;width:100%}#dependencies label{margin:0}
+#dependencies{max-height:130px;overflow:auto}#builder summary{font-weight:550}
+</style>
+<header class="row spread"><h1>Agent Graph</h1><button id="language"></button></header>
+<p class="hint" data-t="intro"></p>
+<details id="designer" open><summary data-t="design"></summary>
+<p data-t="help" class="hint"></p>
+<details id="builder"><summary data-t="builder"></summary>
+<p class="hint" data-t="guide"></p>
+<fieldset id="form">
+<div class="row"><button id="blankPlan" data-t="blankPlan"></button><label><span data-t="kind"></span><select id="kind">
+<option value="tasks" data-t="task"></option><option value="roles" data-t="role"></option><option value="executors" data-t="executor"></option><option value="vars" data-t="variable"></option></select></label></div>
+<label><span data-t="identifier"></span><input id="identifier" maxlength="32" autocomplete="off" spellcheck="false"></label>
+<label id="bindingRow"><span id="bindingTitle"></span><select id="binding"></select></label>
+<label><span id="fieldTitle"></span><textarea id="field" rows="3" autocomplete="off" spellcheck="false"></textarea></label>
+<div id="taskFields">
+<b data-t="needs"></b><div class="row" id="dependencies"></div>
+<label><span data-t="condition"></span><select id="condition"></select></label>
+<label id="equalsRow"><span data-t="equals"></span><input id="equals" autocomplete="off"></label>
+<div class="row gap"><label><span data-t="repeat"></span><input id="repeat" type="number" value="1"></label>
+<label><span data-t="until"></span><input id="until" autocomplete="off"></label></div>
+<label><input id="human" type="checkbox" checked> <span data-t="human"></span></label>
+</div>
+<button class="gap" id="append" data-t="append"></button>
+</fieldset><output id="formStatus" role="status"></output></details>
+<label class="gap"><b data-t="plan"></b><textarea id="source" rows="13" spellcheck="false" autocomplete="off"></textarea></label>
+<div class="row"><button id="example" data-t="example"></button><button id="apply" class="primary" data-t="apply"></button><button id="revert" data-t="revert"></button></div>
+<output id="issue" role="alert"></output></details>
+<section>
+<div class="row spread"><h2 id="phase"></h2><small id="counts"></small></div>
+<progress id="progress"></progress>
+<div class="row gap" id="controls"><button id="run" class="primary"></button><button id="step" data-t="step"></button><button id="pause" data-t="pause"></button><button id="undo" data-t="undo"></button><button id="restart" data-t="restart"></button></div>
+<output id="notice" role="status"></output>
+<div id="map"><svg aria-hidden="true"></svg><div id="levels"></div></div>
+<div class="row spread"><h2 id="selection"></h2><small id="owner"></small></div>
+<pre id="brief"></pre>
+<div class="row" id="delegateRow"><label><span data-t="to"></span> <select id="role"></select></label><button id="delegate" data-t="delegate"></button><button id="test" data-t="test"></button></div>
+<label class="gap" id="noteRow"><span data-t="message"></span><textarea id="note" rows="2" autocomplete="off" spellcheck="false"></textarea></label>
+<div class="row gap" id="reviewRow"><label><input type="checkbox" id="checked"> <span data-t="checked"></span></label><button id="approve" data-t="approve"></button><button id="reject" data-t="reject"></button></div>
+<pre id="preview" hidden></pre>
+</section>
+<details id="history"><summary data-t="history"></summary><div id="events"></div><button id="live" data-t="live"></button><pre id="results"></pre></details>
+<section><h2 data-t="vault"></h2><p class="hint gap" data-t="privacy"></p>
+<div class="row gap"><button id="read" data-t="read"></button><button id="save" data-t="save"></button><button id="lock" data-t="lock"></button></div>
+<output id="vaultStatus" role="status"></output></section>
+<div id="confirmBox" class="box" role="group" hidden><b id="question"></b><pre id="documentView"></pre><div class="row"><button id="confirm" class="primary" data-t="confirm"></button><button id="cancel" data-t="cancel"></button></div></div>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const words = {
+ intro:['Offline project workflow · No models or network','离线项目工作流 · 不调用模型或网络'],
+ builder:['Add to the plan','添加到计划'],guide:['Add variables, executors, roles and tasks by name. Validate & apply the edited JSON below to update the graph.','按名称添加变量、执行器、角色和任务。在下方验证并应用 JSON 才会更新任务图。'],
+ blankPlan:['Start empty','新建空计划'],kind:['Add','添加'],task:['Task','任务'],role:['Role','角色'],executor:['Executor','执行器'],variable:['Variable','变量'],identifier:['Name · A–Z, a–z, 0–9, _','名称 · 英文字母开头，可含数字和下划线'],
+ template:['Template · {{input}} {{upstream}} {{message}} {{task}}','模板 · {{input}} {{upstream}} {{message}} {{task}}'],value:['Value','值'],steps:['Steps · comma-separated trim, upper, lower, unique, sort, count, json or JSON array','步骤 · 用逗号分隔 trim、upper、lower、unique、sort、count、json 或输入 JSON 数组'],
+ needs:['Dependencies','依赖'],condition:['Branch on a dependency','按依赖结果分支'],always:['Always','总是执行'],equals:['Equals','等于'],repeat:['Iterations (max)','最多循环次数'],until:['Stop at (optional)','停止值（可选）'],human:['Require approval','需要审批'],append:['Add to JSON','写入 JSON'],added:['Added. Validate & apply below.','已添加，请在下方验证并应用。'],duplicate:['Name already exists','名称已存在'],replaceDraft:['Replace editor contents with an empty plan?','用空计划替换编辑器内容？'],
+ design:['Workflow editor','工作流编辑器'],plan:['Plan · JSON','计划 · JSON'],
+ help:['Edit the example, then validate. Roles bind templates to pipelines. Use {{var.name}}, {{out.id}}, {{message}}. Dependencies must appear first. Applying a plan starts a fresh graph.','修改示例后验证。角色把模板绑定到处理步骤，可引用 {{var.name}}、{{out.id}}、{{message}}。依赖须在前面声明。应用计划后生成新图。'],
+ example:['Example','示例'],apply:['Validate & apply','验证并应用'],revert:['Discard edits','撤销编辑'],
+ run:['Run','运行'],resume:['Resume','继续'],step:['One batch','运行一批'],pause:['Pause after batch','本批后暂停'],undo:['Compensate','执行补偿'],restart:['Reset run','重置运行'],
+ to:['Assign to','委派给'],delegate:['Hand off','交接'],message:['Handoff or review note','交接或审核备注'],test:['Test locally','离线测试'],
+ checked:['I checked this output','已核对结果'],approve:['Approve','通过'],reject:['Reject','驳回'],
+ history:['Timeline · variables & published results','时间线 · 变量与已发布结果'],live:['Back to live','返回实时视图'],
+ vault:['Encrypted project checkpoint','项目加密检查点'],privacy:['One local document for this archive and project. Read first. Saving replaces it. Keep credentials out. No automatic access or retries.','当前归档在本机项目中共用一份文档。请先读取，保存会覆盖原文档。请勿填写凭据。不会自动访问或重试。'],
+ read:['Read','读取'],save:['Save','保存'],lock:['Clear view','清空视图'],confirm:['Confirm','确认'],cancel:['Cancel','取消'],
+ offline:['Bridge unavailable. Local processing only.','桥不可用，仅支持离线处理。'],readyVault:['Read to check the version.','请先读取并核对版本。'],busy:['Waiting for the host…','正在等待宿主确认…'],
+ empty:['No document. Version','无文档，版本'],loaded:['Restored without starting. Version','已恢复，未启动。版本'],saved:['Save acknowledged. Read to verify. Version','已确认保存，请回读核对。版本'],inspected:['Local work retained. Read version','保留当前工作。已读版本'],
+ refused:['Unconfirmed or invalid reply. Read again before saving.','未确认或回包无效。请重新读取后再保存。'],closed:['Connection closed. Reopen and read to verify.','连接已关闭，请重新打开并读取核对。'],
+ readAsk:['Request decryption of this project document for inspection?','请求解密并预览本项目文档？'],saveAsk:['Replace the encrypted project document with the following checkpoint? Version','用以下检查点覆盖项目加密文档？版本'],restoreAsk:['Replace local work with this checkpoint? Cancel keeps local work. Version','用此检查点替换当前工作？取消则保留当前内容。版本'],
+ applyAsk:['Replace the current graph and its history?','替换当前任务图及历史？'],exampleAsk:['Replace editor text with the example?','用示例替换编辑器内容？'],restartAsk:['Discard this run, including all published results?','清除本次运行记录和全部已发布结果？'],undoAsk:['Withdraw outputs in reverse order and cancel unfinished tasks? History is retained.','按相反顺序撤回结果并取消未完成任务？将保留历史。'],lockAsk:['Clear local work and disconnect pending requests? A submitted save may still complete.','清空本地工作并断开待处理请求？已提交的保存仍可能完成。'],
+ idle:['Ready to start','待启动'],ready:['Ready','就绪'],waiting:['Waiting','等待'],running:['Running','运行中'],draining:['Pausing…','暂停中…'],paused:['Paused','已暂停'],review:['Needs approval','待审批'],done:['Complete','已完成'],failed:['Failed','失败'],skipped:['Branch skipped','分支跳过'],withdrawn:['Withdrawn','已撤回'],cancelled:['Cancelled','已取消'],rolledBack:['Compensated','已补偿'],replay:['History','回放'],
+ batch:['Batch','批次'],handoff:['Handoff','交接'],approved:['Approved','通过审批'],rejected:['Rejected','已驳回'],initial:['Initial','初始'],rounds:['Iterations','循环次数'],input:['Input','输入'],result:['Output','结果'],
+ invalid:['Invalid structure or unsupported value','结构无效或值不受支持'],unsafe:['Unsafe text or key','文本或键不安全'],limit:['Size or count limit exceeded','大小或数量超限'],json:['Invalid JSON','JSON 无效'],ref:['Unknown reference or dependency','引用或依赖无效'],schema:['JSON fields or types do not match','JSON 字段或类型不匹配'],contains:['Required text missing','缺少指定内容'],blank:['Empty output','结果为空'],number:['Safe integer required','需要安全整数'],loop:['Loop limit reached','达到循环上限'],noteRequired:['Provide a note and choose a different role for handoff. Rejection requires a reason.','交接须选择其他角色并填写备注，驳回须填写理由。'],check:['Check the output first.','请先核对结果。'],edited:['Validate or discard edits before continuing.','请先验证或撤销编辑。'],size:['Save request exceeds 15 KiB. Nothing sent.','保存请求超过 15 KiB，未发送。'],tested:['Local test passed','离线测试通过']
+};
+let zh = navigator.language.startsWith('zh'), manualLanguage = false;
+const tr = key => words[key][Number(zh)];
+const LIMIT = Object.freeze({tasks:20,roles:10,executors:10,steps:8,vars:16,fields:12,needs:6,parallel:4,
+  rounds:8,source:32768,template:2048,text:4096,note:320,handoffs:24,events:80,depth:12,items:512,documentItems:1024,
+  vault:15*1024,deadline:60000,quantum:32});
+const sample = {
+  parallel:2,vars:{colors:' Jade\nAmber\nJade ',start:'0'},
+  executors:{clean:['unique','sort','upper'],increment:[{op:'add',by:1}],report:[{op:'wrap',key:'summary'},'json'],copy:['trim']},
+  roles:{editor:{executor:'clean',template:'{{input}}'},counter:{executor:'increment',template:'{{input}}'},
+    reviewer:{executor:'report',template:'{{input}}\n{{message}}'},assistant:{executor:'copy',template:'{{input}}\n{{message}}'}},
+  tasks:[
+    {id:'colors',role:'editor',needs:[],input:'{{var.colors}}'},
+    {id:'count',role:'counter',needs:[],input:'{{var.start}}',repeat:5,until:'3'},
+    {id:'report',role:'reviewer',needs:['colors','count'],when:{from:'count',equals:'3'},input:'{{out.colors}} / {{out.count}}',schema:{summary:'string'},review:true},
+    {id:'alternate',role:'assistant',needs:['count'],when:{from:'count',equals:'0'},input:'{{out.count}}'},
+    {id:'publish',role:'assistant',needs:['report'],input:'{{out.report}}',contains:'summary'}
+  ]
+};
+// Untrusted plans, executor values and checkpoint data share the same text policy.
+class Fault extends Error {
+  constructor(code,path){ super(code); this.code=code; this.path=path; }
+}
+function ensure(test,code='invalid',path=''){ if(!test) throw new Fault(code,path); }
+const object = v => v !== null && typeof v==='object' && !Array.isArray(v);
+const own = (o,k) => Object.prototype.hasOwnProperty.call(o,k);
+const pretty = v => JSON.stringify(v,null,2);
+const bytes = v => new TextEncoder().encode(JSON.stringify(v)).length;
+function shape(v,required,optional=[],path=''){
+  ensure(object(v) && required.every(k=>own(v,k)) && Object.keys(v).every(k=>required.includes(k)||optional.includes(k)),'invalid',path);
+}
+function text(s,max=LIMIT.text,path=''){
+  ensure(typeof s==='string','invalid',path);
+  ensure(s.length<=max,'limit',path);
+  ensure(!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ud800-\udfff\ufeff]/u.test(s),'unsafe',path);
+  return s;
+}
+function inspect(value,budget=LIMIT.items){
+  function visit(v,depth){
+    ensure(--budget>=0 && depth<=LIMIT.depth,'limit');
+    if(typeof v==='string') text(v);
+    else if(typeof v==='number') ensure(Number.isFinite(v)&&(!Number.isInteger(v)||Number.isSafeInteger(v)),'number');
+    else if(v!==null && typeof v==='object'){
+      for(const [name,child] of Object.entries(v)){
+        text(name);
+        ensure(!['__proto__','constructor','prototype'].includes(name),'unsafe');
+        visit(child,depth+1);
+      }
+    } else ensure(v===null || typeof v==='boolean');
+  }
+  visit(value,0);
+  return value;
+}
+function parse(s,max=LIMIT.text){
+  text(s,max);
+  let value;
+  try { value=JSON.parse(s); } catch { throw new Fault('json',''); }
+  return inspect(value);
+}
+function identifier(s,path){
+  ensure(typeof s==='string' && /^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(s) && !own(Object.prototype,s) && s!=='prototype','invalid',path);
+}
+function dictionary(v,limit,path,empty=false){
+  ensure(object(v) && (empty || Object.keys(v).length),'invalid',path);
+  ensure(Object.keys(v).length<=limit,'limit',path);
+  for(const key of Object.keys(v)) identifier(key,path);
+}
+function integer(v,min,max,path){ensure(Number.isSafeInteger(v)&&v>=min&&v<=max,'limit',path);}
+const simple = ['trim','upper','lower','sort','unique','count','json'];
+function checkOperation(op,path){
+  if(typeof op==='string') return ensure(simple.includes(op),'invalid',path);
+  ensure(object(op),'invalid',path);
+  if(op.op==='add'){
+    shape(op,['op','by'],[],path); ensure(Number.isSafeInteger(op.by),'number',path);
+  } else if(op.op==='wrap'||op.op==='pick'){
+    shape(op,['op','key'],[],path); identifier(op.key,path);
+  } else if(op.op==='replace'){
+    shape(op,['op','find','with'],[],path);
+    ensure(text(op.find,LIMIT.note,path).length,'invalid',path); text(op.with,LIMIT.note,path);
+  } else throw new Fault('invalid',path);
+}
+// Single-pass expansion. Substitutions are data, including literal braces and dollar signs.
+function expand(pattern,lookup,path){
+  let pos=0,out='';
+  const literal=s=>{ ensure(!s.includes('{{'),'ref',path); out=text(out+s,LIMIT.text,path); };
+  for(const match of pattern.matchAll(/\{\{([A-Za-z0-9_.]+)\}\}/g)){
+    literal(pattern.slice(pos,match.index));
+    const value=lookup(match[1]);
+    ensure(typeof value==='string','ref',path);
+    out=text(out+value,LIMIT.text,path);
+    pos=match.index+match[0].length;
+  }
+  literal(pattern.slice(pos));
+  return out;
+}
+function validate(plan,allowEmpty=false){
+  shape(plan,['parallel','vars','executors','roles','tasks']);
+  integer(plan.parallel,1,LIMIT.parallel,'parallel');
+  dictionary(plan.vars,LIMIT.vars,'vars',true);
+  for(const [k,v] of Object.entries(plan.vars)) text(v,LIMIT.template,'vars.'+k);
+  dictionary(plan.executors,LIMIT.executors,'executors');
+  for(const [name,ops] of Object.entries(plan.executors)){
+    const path='executors.'+name;
+    ensure(Array.isArray(ops)&&ops.length&&ops.length<=LIMIT.steps,'limit',path);
+    ops.forEach((op,i)=>checkOperation(op,`${path}[${i}]`));
+  }
+  dictionary(plan.roles,LIMIT.roles,'roles');
+  for(const [name,r] of Object.entries(plan.roles)){
+    const path='roles.'+name;
+    shape(r,['executor','template'],[],path); identifier(r.executor,path);
+    ensure(own(plan.executors,r.executor),'ref',path);
+    expand(text(r.template,LIMIT.template,path),key=>['task','input','message','upstream'].includes(key)?'':undefined,path);
+  }
+  ensure(Array.isArray(plan.tasks)&&(allowEmpty||plan.tasks.length)&&plan.tasks.length<=LIMIT.tasks,'limit','tasks');
+  const prior=new Set();
+  for(const [i,t] of plan.tasks.entries()){
+    const path=`tasks[${i}]`;
+    shape(t,['id','role','needs','input'],['repeat','until','when','review','schema','contains'],path);
+    identifier(t.id,path); identifier(t.role,path);
+    ensure(!prior.has(t.id)&&own(plan.roles,t.role),'ref',path);
+    ensure(Array.isArray(t.needs)&&t.needs.length<=LIMIT.needs&&new Set(t.needs).size===t.needs.length&&t.needs.every(k=>prior.has(k)),'ref',path+'.needs');
+    expand(text(t.input,LIMIT.template,path),key=>{
+      if(key.startsWith('var.')&&own(plan.vars,key.slice(4))) return '';
+      if(key.startsWith('out.')&&t.needs.includes(key.slice(4))) return '';
+      if(key==='message') return '';
+    },path+'.input');
+    if(own(t,'when')){
+      shape(t.when,['from','equals'],[],path+'.when');
+      ensure(t.needs.includes(t.when.from),'ref',path+'.when');
+      text(t.when.equals,LIMIT.template,path);
+    }
+    if(own(t,'repeat')) integer(t.repeat,1,LIMIT.rounds,path+'.repeat');
+    if(own(t,'until')){ensure(own(t,'repeat'),'invalid',path);text(t.until,LIMIT.template,path);}
+    if(own(t,'review')) ensure(typeof t.review==='boolean','invalid',path);
+    if(own(t,'contains')) ensure(text(t.contains,LIMIT.template,path).length,'invalid',path);
+    if(own(t,'schema')){
+      dictionary(t.schema,LIMIT.fields,path+'.schema');
+      for(const type of Object.values(t.schema)) ensure(['string','number','boolean','integer','array','object','null'].includes(type),'schema',path);
+    }
+    prior.add(t.id);
+  }
+  return plan;
+}
+function operate(value,op){
+  const lines=()=>value.split('\n').map(s=>s.trim()).filter(Boolean);
+  switch(typeof op==='string'?op:op.op){
+    case 'trim': return value.trim();
+    case 'upper': return value.toUpperCase();
+    case 'lower': return value.toLowerCase();
+    case 'sort': return lines().sort().join('\n');
+    case 'unique': return [...new Set(lines())].join('\n');
+    case 'count': return String(lines().length);
+    case 'json': return pretty(parse(value));
+    case 'wrap': return JSON.stringify({[op.key]:value});
+    case 'pick': {
+      const data=parse(value); ensure(object(data)&&own(data,op.key),'schema');
+      return typeof data[op.key]==='string'?data[op.key]:JSON.stringify(data[op.key]);
+    }
+    case 'add': {
+      const n=parse(value); ensure(Number.isSafeInteger(n)&&Number.isSafeInteger(n+op.by),'number');
+      return String(n+op.by);
+    }
+    case 'replace': {
+      const parts=value.split(op.find);
+      ensure(value.length+(parts.length-1)*(op.with.length-op.find.length)<=LIMIT.text,'limit');
+      return parts.join(op.with);
+    }
+    default: throw new Fault('invalid','');
+  }
+}
+function verify(t,value){
+  ensure(value.trim(),'blank');
+  if(t.contains) ensure(value.includes(t.contains),'contains');
+  if(!t.schema) return;
+  const data=parse(value);
+  ensure(object(data)&&Object.keys(data).length===Object.keys(t.schema).length,'schema');
+  for(const [key,type] of Object.entries(t.schema)){
+    const v=data[key];
+    const actual=v===null?'null':Array.isArray(v)?'array':typeof v;
+    ensure(own(data,key)&&(type==='integer'?Number.isSafeInteger(v):actual===type),'schema');
+  }
+}
+// Execution has no I/O. Only approved results become visible to other nodes.
+function inputFor(state,node){
+  const {task:t,role,message}=node;
+  const result=id=>state.nodes.get(id).output;
+  const input=expand(t.input,key=>key==='message'?message:key.startsWith('var.')?state.plan.vars[key.slice(4)]:result(key.slice(4)));
+  const values={task:t.id,input,message,upstream:t.needs.map(result).join('\n')};
+  return expand(state.plan.roles[role].template,key=>values[key]);
+}
+function* pipeline(state,node){
+  const {task:t,role}=node;
+  const steps=state.plan.executors[state.plan.roles[role].executor];
+  let rounds=0;
+  try {
+    let output=inputFor(state,node);
+    while(rounds<(t.repeat??1)){
+      rounds++;
+      for(const step of steps){ yield; output=text(operate(output,step)); }
+      if(output===t.until) break;
+    }
+    ensure(!own(t,'until')||output===t.until,'loop');
+    verify(t,output);
+    return {id:t.id,rounds,output};
+  } catch(error){
+    if(!(error instanceof Fault)) throw error;
+    return {id:t.id,rounds,error:error.code};
+  }
+}
+function compute(state,node){
+  const iterator=pipeline(state,node);
+  let step;
+  do {step=iterator.next();} while(!step.done);
+  return step.value;
+}
+function initial(plan){
+  const nodes=new Map(plan.tasks.map(task=>[task.id,{task,role:task.role,status:'waiting',message:'',note:''}]));
+  const state={plan,nodes,log:[],published:[],phase:'idle'};
+  settle(state);
+  return state;
+}
+function list(state,status){ return [...state.nodes.values()].filter(n=>!status||n.status===status); }
+function settle(state){
+  for(const node of list(state,'waiting')){
+    const {needs,when}=node.task;
+    const parents=needs.map(id=>state.nodes.get(id));
+    if(parents.some(n=>n.status==='skipped')) node.status='skipped';
+    else if(parents.every(n=>n.status==='done')){
+      node.status=when&&state.nodes.get(when.from).output!==when.equals?'skipped':'ready';
+    }
+  }
+  state.phase=list(state,'failed').length?'failed':list(state,'review').length?'review':
+    list(state,'ready').length?(state.log.length?'paused':'idle'):'done';
+}
+function publish(state,node){ node.status='done'; state.published.push(node.task.id); }
+const runnable=state=>['idle','paused'].includes(state.phase);
+const batch=state=>list(state,'ready').slice(0,state.plan.parallel);
+function note(s){return text(s,LIMIT.note).trim();}
+// The same transition checks apply to UI events and restored journals. During import,
+// rederive pure values to reject forged output, missing approvals and reordered batches.
+function commit(state,event,checking=false){
+  ensure(state.log.length<LIMIT.events,'limit');
+  ensure(Array.isArray(event),'invalid');
+  const [kind,id,arg,body]=event;
+  const node=typeof id==='string'?state.nodes.get(id):null;
+  switch(kind){
+    case 'batch': {
+      const jobs=batch(state);
+      ensure(runnable(state)&&event.length===2&&Array.isArray(id)&&id.length===jobs.length);
+      jobs.forEach((n,i)=>{
+        const r=id[i];
+        if(checking){
+          const expected=compute(state,n);
+          shape(r,Object.keys(expected));
+          ensure(Object.keys(expected).every(k=>r[k]===expected[k]));
+        }
+        n.rounds=r.rounds;
+        if(r.error){ n.error=r.error; n.status='failed'; }
+        else { n.output=r.output; if(n.task.review)n.status='review'; else publish(state,n); }
+      });
+      break;
+    }
+    case 'handoff':
+      ensure(runnable(state)&&event.length===4&&node&&['ready','waiting'].includes(node.status));
+      ensure(typeof arg==='string'&&own(state.plan.roles,arg)&&node.role!==arg&&note(body),'noteRequired');
+      ensure(state.log.filter(e=>e[0]==='handoff').length<LIMIT.handoffs,'limit');
+      node.role=arg; node.message=note(body); break;
+    case 'approved': case 'rejected':
+      ensure(state.phase==='review'&&event.length===3&&node?.status==='review');
+      ensure(kind==='approved'||note(arg),'noteRequired');
+      node.note=note(arg);
+      if(kind==='approved') publish(state,node);
+      else { node.status='failed'; node.error='rejected'; }
+      break;
+    case 'undo':
+      ensure(event.length===1&&state.phase==='failed');
+      state.withdrawn=[...state.published].reverse();
+      for(const key of state.withdrawn){
+        const completed=state.nodes.get(key);
+        completed.status='withdrawn'; delete completed.output;
+      }
+      for(const n of list(state)) if(!['failed','skipped','withdrawn'].includes(n.status)){
+        n.status='cancelled'; delete n.output;
+      }
+      state.published=[]; state.phase='rolledBack'; state.log.push(event); return;
+    default: throw new Fault('invalid','');
+  }
+  state.log.push(event); settle(state);
+}
+function replay(plan,log,checking=false){
+  ensure(Array.isArray(log)&&log.length<=LIMIT.events);
+  const state=initial(plan);
+  for(const event of log)commit(state,event,checking);
+  return state;
+}
+// View state stays separate from the immutable plan and the committed journal.
+let current=initial(sample), selected=sample.tasks[0].id, cursor=null, dirty=false;
+let active=null,question=null,port=null,pending=null,revision=null,vaultState='offline',serial=0;
+const frozen=()=>!!(active||question||pending||cursor!==null);
+const editing=()=>dirty||!!$('note').value;
+const setText=(id,s)=>$(id).textContent=s;
+function button(label,callback){
+  const b=document.createElement('button'); b.textContent=label; b.onclick=callback; return b;
+}
+function inform(code='',path=''){
+  setText('notice',code?[path,tr(code)].filter(Boolean).join(' · '):'');
+}
+function clearInput(){
+  $('note').value=''; $('checked').checked=false; $('preview').hidden=true; setText('preview','');
+  inform(); setText('issue','');
+}
+function sourceOf(plan){const s=pretty(plan);return s.length<=LIMIT.source?s:JSON.stringify(plan);}
+function install(state){
+  current=state; cursor=null; dirty=false;
+  selected=(list(state,'failed')[0]||list(state,'review')[0]||list(state,'ready')[0]||list(state)[0]).task.id;
+  $('source').value=sourceOf(state.plan);
+  $('designer').open=false; $('builder').open=false; resetForm();clearInput(); render();
+}
+function translate(){
+  document.documentElement.lang=zh?'zh-CN':'en';
+  for(const el of document.querySelectorAll('[data-t]'))el.textContent=tr(el.dataset.t);
+  setText('language',zh?'English':'中文'); formLabels();
+  render();
+}
+function stage(node){return active?.jobs.includes(node)?'running':node.status;}
+function drawGraph(state){
+  const groups=[],depth=new Map();
+  for(const node of list(state)){
+    const {id,needs,when}=node.task;
+    const d=needs.length?Math.max(...needs.map(k=>depth.get(k)))+1:0;
+    depth.set(id,d);
+    if(!groups[d]){groups[d]=document.createElement('div');groups[d].className='level';}
+    const card=button('',()=>{
+      if(question||pending)return;
+      if($('note').value&&selected!==id)return inform('edited');
+      if(selected!==id) clearInput();
+      selected=id; render(); $('node-'+id).focus({preventScroll:true});
+    });
+    card.id='node-'+id; card.className='node'; card.dataset.state=stage(node);
+    card.setAttribute('aria-pressed',String(id===selected));
+    const title=document.createElement('b'),status=document.createElement('span'),desc=document.createElement('small');
+    title.textContent=id; status.textContent=`${tr(stage(node))} · ${node.role}`;
+    desc.textContent=when?`◇ ${when.from} = ${when.equals}`:needs.length?'← '+needs.join(', '):'↳ '+state.plan.roles[node.role].executor;
+    if(node.task.repeat)desc.textContent+=` ↻ ${node.rounds??0}/${node.task.repeat}`;
+    card.append(title,status,desc); groups[d].append(card);
+  }
+  $('levels').replaceChildren(...groups); drawEdges();
+}
+function drawEdges(){
+  const svg=document.querySelector('svg'),box=$('map').getBoundingClientRect();
+  svg.setAttribute('width',box.width); svg.setAttribute('height',box.height);svg.replaceChildren();
+  for(const {id,needs,when} of current.plan.tasks){
+    const child=$('node-'+id).getBoundingClientRect();
+    for(const key of needs){
+      const parent=$('node-'+key).getBoundingClientRect();
+      const x=parent.left+parent.width/2-box.left,y=parent.bottom-box.top;
+      const u=child.left+child.width/2-box.left,v=child.top-box.top;
+      const line=document.createElementNS(svg.namespaceURI,'path');
+      line.setAttribute('d',`M${x} ${y} C${x} ${(v+y)/2} ${u} ${(v+y)/2} ${u} ${v} m-3 -5 l3 5 3 -5`);
+      if(when?.from===key)line.setAttribute('stroke-dasharray','4 2');
+      svg.append(line);
+    }
+  }
+}
+function render(){
+  const state=cursor===null?current:replay(current.plan,current.log.slice(0,cursor));
+  const node=state.nodes.get(selected),locked=frozen()||dirty;
+  const phase=active?(active.pause?'draining':'running'):state.phase;
+  setText('phase',(cursor===null?'':tr('replay')+' · ')+tr(phase));
+  const complete=list(state,'done').length+list(state,'skipped').length;
+  setText('counts',`${complete} / ${state.nodes.size}  ·  ${active?.jobs.length??0} / ${state.plan.parallel} ${tr('running')}`);
+  $('progress').max=state.nodes.size; $('progress').value=complete;
+  $('source').readOnly=frozen(); $('form').disabled=frozen();
+  for(const id of ['example','apply','revert'])$(id).disabled=frozen();
+  $('revert').disabled||=!dirty;
+  setText('run',tr(current.log.length?'resume':'run'));
+  $('run').disabled=$('step').disabled=locked||!runnable(state);
+  $('pause').disabled=!active||active.pause;
+  $('undo').hidden=state.phase!=='failed'; $('undo').disabled=locked;
+  $('restart').disabled=locked||!current.log.length;
+  drawGraph(state);
+  setText('selection',selected+' · '+tr(stage(node)));
+  const role=state.plan.roles[node.role];
+  setText('owner',node.role+' → '+role.executor);
+  const detail=[JSON.stringify(state.plan.executors[role.executor]),role.template];
+  if(node.message)detail.push(tr('handoff')+' · '+node.message);
+  if(['ready','done','review','failed'].includes(node.status)){
+    try{ detail.push(tr('input')+'\n'+inputFor(state,node)); }catch(e){detail.push(tr(e.code));}
+  }else detail.push(node.task.input);
+  if(node.task.schema)detail.push(JSON.stringify(node.task.schema));
+  if(node.task.contains)detail.push('⊇ '+node.task.contains);
+  if(node.task.until)detail.push('↻ = '+node.task.until);
+  if(node.rounds!==undefined)detail.push(tr('rounds')+' · '+node.rounds);
+  if(node.output!==undefined)detail.push(tr('result')+'\n'+node.output);
+  if(node.error)detail.push(tr(node.error));
+  if(node.note)detail.push(node.note);
+  setText('brief',detail.join('\n'));
+  const assign=runnable(state)&&['ready','waiting'].includes(node.status);
+  const review=state.phase==='review'&&node.status==='review';
+  $('delegateRow').hidden=!assign; $('reviewRow').hidden=!review;
+  $('noteRow').hidden=!(review||assign);
+  const names=Object.keys(state.plan.roles).filter(name=>name!==node.role),prior=$('role').value;
+  $('role').replaceChildren(...names.map(name=>new Option(name,name)));
+  if(names.includes(prior))$('role').value=prior;
+  $('delegate').disabled=$('role').disabled=locked||!names.length;
+  $('test').disabled=locked||node.status!=='ready';
+  for(const id of ['approve','reject','checked','note'])$(id).disabled=locked;
+  const events=[button(tr('initial'),()=>seek(0))];
+  current.log.forEach(([kind,arg,target,message],i)=>{
+    const label=kind==='batch'?arg.map(r=>r.id).join(', '):kind==='handoff'?`${arg} → ${target} · ${message}`:[arg,target].filter(Boolean).join(' · ');
+    const b=button(`${i+1} ${tr(kind)} ${label}`,()=>seek(i+1));events.push(b);
+  });
+  for(const b of events)b.disabled=!!(active||pending||question||dirty);
+  $('events').replaceChildren(...events);
+  $('live').disabled=cursor===null;
+  const outputs=Object.fromEntries(state.published.map(key=>[key,state.nodes.get(key).output]));
+  setText('results',pretty({vars:state.plan.vars,out:outputs,withdrawn:state.withdrawn}));
+  $('read').disabled=!port||frozen();
+  $('save').disabled=!port||locked||revision===null||revision>=Number.MAX_SAFE_INTEGER;
+  $('lock').disabled=!!(question||active);
+  setText('vaultStatus',tr(vaultState)+(revision===null?'':' '+revision));
+  if(question)setText('question',tr(question.key)+question.version);
+}
+function seek(index){
+  if(active||pending||question||dirty)return;
+  if(editing())return inform('edited');
+  cursor=index; clearInput();render();
+}
+function ask(key,callback,preview='',version=null){
+  if(question)return;
+  question={key,callback,version:version===null?'':' '+version};
+  setText('documentView',preview); $('documentView').hidden=!preview;
+  $('confirmBox').hidden=false;
+  for(const selector of ['header','section','details'])for(const el of document.querySelectorAll(selector))el.inert=true;
+  render(); $('cancel').focus();
+}
+function dismiss(){
+  question=null; $('confirmBox').hidden=true; setText('documentView','');
+  for(const el of document.querySelectorAll('header,section,details'))el.inert=false;
+}
+$('confirm').onclick=e=>{
+  if(!e.isTrusted||!question)return;
+  const {callback}=question; dismiss(); callback(); render();
+};
+$('cancel').onclick=()=>{dismiss(); render();};
+window.addEventListener('keydown',event=>{if(question&&event.key==='Escape')$('cancel').click();});
+$('language').onclick=()=>{manualLanguage=true;zh=!zh;translate();};
+// This helper edits only the draft. The runtime always takes the full validation path.
+function formLabels(){
+  const kind=$('kind').value;
+  $('taskFields').hidden=kind!=='tasks';
+  $('bindingRow').hidden=!['tasks','roles'].includes(kind);
+  setText('bindingTitle',tr(kind==='tasks'?'role':'executor'));
+  setText('fieldTitle',tr({tasks:'input',vars:'value',roles:'template',executors:'steps'}[kind]));
+  if($('condition').options.length)$('condition').options[0].textContent=tr('always');
+}
+function draft(){
+  return validate(parse($('source').value,LIMIT.source),true);
+}
+function updateOptions(){
+  $('dependencies').replaceChildren();$('binding').replaceChildren();
+  $('condition').replaceChildren(new Option(tr('always'),''));$('equalsRow').hidden=true;
+  if(!$('builder').open)return;
+  try{
+    const plan=draft();
+    const options=$('kind').value==='roles'?plan.executors:plan.roles;
+    for(const name of Object.keys(options))$('binding').add(new Option(name,name));
+    for(const {id} of plan.tasks){
+      const label=document.createElement('label'),box=document.createElement('input');
+      box.type='checkbox';box.value=id;label.append(box,id);$('dependencies').append(label);
+      $('condition').add(new Option(id,id));
+    }
+  }catch{ /* Invalid raw JSON remains editable. Adding will report the path. */ }
+}
+function resetForm(){
+  for(const id of ['identifier','equals','until'])$(id).value='';
+  $('repeat').value='1';$('human').checked=true;
+  $('field').value=({roles:'{{input}}',executors:'trim'})[$('kind').value]||'';
+  setText('formStatus',''); formLabels(); updateOptions();
+}
+$('kind').onchange=resetForm;
+$('condition').onchange=()=>{$('equalsRow').hidden=!$('condition').value;};
+$('builder').ontoggle=updateOptions;
+$('blankPlan').onclick=()=>ask('replaceDraft',()=>{
+  $('source').value=pretty({parallel:1,vars:{},executors:{copy:['trim']},roles:{editor:{executor:'copy',template:'{{input}}'}},tasks:[]});
+  $('source').oninput();resetForm();
+});
+$('append').onclick=()=>{
+  try{
+    const plan=draft(),kind=$('kind').value,id=$('identifier').value.trim(),value=$('field').value;
+    identifier(id,'id');
+    if(kind==='tasks'){
+      ensure(!plan.tasks.some(t=>t.id===id),'duplicate');
+      const needs=[...$('dependencies').querySelectorAll(':checked')].map(el=>el.value);
+      const task={id,needs,role:$('binding').value,input:value,review:$('human').checked};
+      const from=$('condition').value;
+      if(from){if(!needs.includes(from))needs.push(from);task.when={from,equals:$('equals').value};}
+      task.repeat=$('repeat').valueAsNumber;
+      if($('until').value)task.until=$('until').value;
+      plan.tasks.push(task);
+    }else{
+      ensure(!own(plan[kind],id),'duplicate');
+      if(kind==='roles')plan.roles[id]={executor:$('binding').value,template:value};
+      if(kind==='vars')plan.vars[id]=value;
+      if(kind==='executors')plan.executors[id]=value.trimStart().startsWith('[')?parse(value):value.split(',').map(v=>v.trim());
+    }
+    inspect(plan);
+    validate(plan,true);
+    const source=sourceOf(plan);text(source,LIMIT.source);
+    $('source').value=source;$('source').oninput();resetForm();setText('formStatus',id+' · '+tr('added'));
+  }catch(error){setText('formStatus',[error.path,tr(error.code||'invalid')].filter(Boolean).join(' · '));}
+};
+for(const id of ['field','equals','until'])$(id).maxLength=LIMIT.template;
+$('repeat').min=1;$('repeat').max=LIMIT.rounds;
+$('source').maxLength=LIMIT.source; $('note').maxLength=LIMIT.note;
+$('source').value=sourceOf(sample);
+$('source').oninput=()=>{dirty=true;setText('formStatus','');updateOptions();setText('issue',tr('edited'));render();};
+$('revert').onclick=()=>{$('source').value=sourceOf(current.plan); dirty=false;resetForm();setText('issue','');render();};
+$('example').onclick=()=>{
+  const load=()=>{$('source').value=sourceOf(sample);$('source').oninput();};
+  if(dirty)ask('exampleAsk',load);else load();
+};
+$('apply').onclick=()=>{
+  try {
+    const state=initial(validate(parse($('source').value,LIMIT.source)));
+    if(current.log.length||$('note').value)ask('applyAsk',()=>install(state));else install(state);
+  } catch(e){setText('issue',[e.path,tr(e.code||'invalid')].filter(Boolean).join(' · '));}
+};
+$('restart').onclick=()=>ask('restartAsk',()=>install(initial(current.plan)));
+$('undo').onclick=()=>ask('undoAsk',()=>{commit(current,['undo']);clearInput();render();});
+$('live').onclick=()=>seek(null);
+$('test').onclick=()=>{
+  const r=compute(current,current.nodes.get(selected));
+  $('preview').hidden=false;setText('preview',r.error?tr(r.error):tr('tested')+'\n'+r.output);
+};
+function decide(kind){
+  if(frozen()||dirty)return;
+  if(kind==='approved'&&!$('checked').checked)return inform('check');
+  const event=kind==='handoff'?[kind,selected,$('role').value,$('note').value]:[kind,selected,$('note').value];
+  try{
+    commit(current,event);clearInput();
+    if(kind==='approved')selected=list(current,'review')[0]?.task.id||list(current,'ready')[0]?.task.id||selected;
+    render();
+  }catch(e){inform(e.code||'invalid');}
+}
+$('delegate').onclick=()=>decide('handoff');
+$('approve').onclick=()=>decide('approved');
+$('reject').onclick=()=>decide('rejected');
+// The sandbox forbids workers. Advance independent pipelines cooperatively, one
+// operation per time slice, and commit a whole batch in stable declaration order.
+async function processNode(run,node){
+  const it=pipeline(run.state,node);
+  for(;;){
+    const step=it.next();
+    if(step.done)return step.value;
+    await new Promise(resolve=>setTimeout(resolve,LIMIT.quantum));
+    if(active!==run)return;
+  }
+}
+async function start(single){
+  if(frozen()||!runnable(current))return;
+  if(editing())return inform('edited');
+  clearInput();
+  const run=active={state:current,pause:false,jobs:[]};
+  do {
+    run.jobs=batch(current); render();
+    const rows=await Promise.all(run.jobs.map(node=>processNode(run,node)));
+    if(active!==run)return;
+    commit(current,['batch',rows]);
+  }while(!single&&!run.pause&&runnable(current));
+  active=null;
+  selected=list(current,'failed')[0]?.task.id||list(current,'review')[0]?.task.id||list(current,'ready')[0]?.task.id||run.jobs.at(-1).task.id;
+  render();
+}
+$('run').onclick=()=>start(false); $('step').onclick=()=>start(true);
+$('pause').onclick=()=>{if(active){active.pause=true;render();}};
+// Project and archive selection belong exclusively to the host. No implicit reads,
+// unconditional writes, background persistence or retries after an uncertain result.
+function detach(){
+  window.removeEventListener('message',connect);
+  clearTimeout(pending?.timer); pending=null; revision=null;
+  if(port){port.onmessage=null;port.close();port=null;}
+  vaultState='closed';
+}
+function clearView(){
+  active=null; revision=null;
+  if(port)vaultState='readyVault';
+  dismiss();install(initial(sample));
+}
+function expire(){detach();clearView();}
+function call(action,args){
+  if(!port||frozen())return;
+  const id=String(++serial);
+  pending={id,action,timer:setTimeout(expire,LIMIT.deadline)};
+  vaultState='busy';render();
+  try{port.postMessage({type:'call',id,action,arguments:args});}catch{expire();}
+}
+$('read').onclick=e=>{
+  if(!e.isTrusted||!port||frozen())return;
+  ask('readAsk',()=>call('read',{}));
+};
+$('save').onclick=e=>{
+  if(!e.isTrusted||!port||revision===null||frozen())return;
+  if(editing())return inform('edited');
+  const args={expectedVersion:revision,value:{format:1,plan:current.plan,log:current.log}};
+  if(bytes(args)>LIMIT.vault){vaultState='size';render();return;}
+  try{inspect(args,LIMIT.documentItems);}catch(error){inform(error.code);return;}
+  ask('saveAsk',()=>call('save',args),pretty(args.value),revision);
+};
+$('lock').onclick=()=>{
+  if(pending)detach();
+  ask('lockAsk',clearView);
+};
+function accept(r,action){
+  ensure(Number.isSafeInteger(r?.version)&&r.version>=0);
+  if(action==='save'){
+    shape(r,['version']);ensure(r.version===revision+1);
+    revision=r.version; vaultState='saved';return;
+  }
+  shape(r,['version','found','value']);ensure(typeof r.found==='boolean');
+  if(!r.found){ensure(r.value===null);revision=r.version;vaultState='empty';return;}
+  ensure(r.version>0);
+  inspect(r.value,LIMIT.documentItems);ensure(bytes(r.value)<=LIMIT.vault);
+  shape(r.value,['format','plan','log']);ensure(r.value.format===1);
+  const candidate=replay(validate(inspect(r.value.plan)),r.value.log,true);
+  revision=r.version;vaultState='inspected';
+  ask('restoreAsk',()=>{vaultState='loaded';install(candidate);},pretty(r.value),revision);
+}
+function receive(event){
+  if(!port||event.target!==port)return;
+  const data=event.data;
+  if(data?.type==='theme'){
+    if(!manualLanguage)zh=data.locale==='zh-CN';
+    const style=document.documentElement.style;
+    style.colorScheme=data.mode==='dark'?'dark':'light';
+    for(const key of ['--fg','--bg','--card','--accent','--line','--muted']){
+      const value=data.values?.[key];
+      if(typeof value==='string'&&/^#[a-f\d]{6}([a-f\d]{2})?$/i.test(value))style.setProperty(key,value);
+    }
+    translate();return;
+  }
+  if(!pending||data?.type!=='result'||data.id!==pending.id)return;
+  const {action,timer}=pending;clearTimeout(timer);pending=null;
+  try{
+    shape(data,['type','id','value']); accept(data.value,action);
+  }catch{revision=null;vaultState='refused';}
+  render();
+}
+function connect(event){
+  if(window===parent||event.source!==parent||event.data?.type!=='rpi-component-init'||event.data.protocol!==1||event.ports.length!==1)return;
+  window.removeEventListener('message',connect);
+  port=event.ports[0];port.onmessage=receive;port.onmessageerror=expire;
+  vaultState='readyVault';render();
+}
+window.addEventListener('message',connect);
+window.addEventListener('pagehide',expire,{once:true});
+translate();new ResizeObserver(drawEdges).observe($('map'));
+if(parent!==window)parent.postMessage({type:'rpi-component-ready',protocol:1},'*');
+</script></html>

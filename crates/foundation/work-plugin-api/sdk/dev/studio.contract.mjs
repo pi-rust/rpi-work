@@ -47,3 +47,37 @@ test('Rust-backed plugin-test, release checks and compatibility do not run packa
   assert.ok(rejected.error);
   assert.doesNotMatch(rejected.error,/rogue|private fixture/);
 });
+
+test('CLI derives types, reference, scans and migration decisions from inspected archives', t => {
+  const base = mkdtempSync(join(tmpdir(),'authoring-contract-'));
+  t.after(() => rmSync(base,{recursive:true,force:true}));
+  const dir = join(base,'panel'), previous = join(base,'v1.tar');
+  run(0,'init',dir,'--id','example.studio');
+  run(0,'pack',dir,'--out',previous);
+  const generate = (command,...args) => {
+    const result = spawnSync(process.execPath,[cli,command,dir,'--host','1.0.0',...args],{encoding:'utf8'});
+    assert.equal(result.status,0,result.stderr);
+    return result.stdout;
+  };
+  assert.match(generate('types'),/"notify": "desktop.notify"/);
+  assert.match(generate('docs'),/notify.*desktop.notify.*text:string/);
+  assert.equal(run(0,'complete',previous,'--filter','notify')[0].action,'notify');
+  assert.equal(run(0,'migrate',dir,'--previous',previous).passed,true);
+  assert.equal(run(0,'scan',previous).passed,true);
+  const probe = run(0,'simulate',dir,'--grant','desktop.notify','--fault','revoke').probes[0];
+  assert.equal(probe.injected,true);
+  assert.equal(probe.allowed,false);
+  const component = join(dir,'panels/component.json');
+  const value = JSON.parse(readFileSync(component));
+  value.actions = {toast:value.actions.notify};
+  writeFileSync(component,JSON.stringify(value));
+  const diff = run(1,'migrate',dir,'--previous',previous);
+  assert.equal(diff.reusedVersion,true);
+  assert.deepEqual(diff.changes.map(row => row.key),['action/notify','action/toast']);
+  assert.match(generate('release-notes','--previous',previous),/action\/toast/);
+  const html = join(dir,'panels/index.html');
+  writeFileSync(html,readFileSync(html,'utf8') + '<!-- eval(privateFixture) -->');
+  const review = run(1,'scan',dir);
+  assert.ok(review.findings.some(row => row.rule === 'dynamicCode'));
+  assert.doesNotMatch(JSON.stringify(review),/privateFixture/);
+});

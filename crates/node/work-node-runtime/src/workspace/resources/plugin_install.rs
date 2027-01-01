@@ -9,6 +9,7 @@ use rpi_extcore::resources::{
     local::{LocalResourceOperation, LocalResourceRequest},
 };
 mod plan;
+mod recovery;
 mod transaction;
 #[cfg(all(test, unix))]
 mod transaction_tests;
@@ -24,6 +25,8 @@ use work_plugin_api::{
     Archive, Dependency, ExtensionChanges, Manifest, NativeKind, PluginResourceResult, Resource,
     is_digest, kind_name,
 };
+
+const SNAPSHOTS: &str = "artifacts/work-plugins";
 
 struct InstallOperation<'a> {
     label: String,
@@ -119,11 +122,14 @@ impl LocalWorkspace {
         if resources.is_empty() && downloads.is_empty() {
             return Ok(dependencies);
         }
-        let stage = self.inner.data.join("artifacts/work-plugins");
+        let stage = self.inner.data.join(SNAPSHOTS);
         let archive_copy = archive.clone();
-        let sources = tokio::task::spawn_blocking(move || stage_sources(&stage, &archive_copy))
-            .await
-            .map_err(|_| LocalError::Initialization("plugin snapshot worker failed".into()))??;
+        let sources =
+            tokio::task::spawn_blocking(move || snapshot_sources(&stage, &archive_copy, true))
+                .await
+                .map_err(|_| {
+                    LocalError::Initialization("plugin snapshot worker failed".into())
+                })??;
         let mut operations =
             self.plan_installation(&project, &catalog, resources, &sources, changes, downloads)?;
         if operations.is_empty() {
@@ -349,7 +355,11 @@ fn resource_label(resource: &Resource) -> String {
     format!("{} {}", kind_name(resource.kind), resource.name)
 }
 
-fn stage_sources(root: &Path, archive: &Archive) -> Result<Vec<Option<PathBuf>>, WorkspaceError> {
+fn snapshot_sources(
+    root: &Path,
+    archive: &Archive,
+    create: bool,
+) -> Result<Vec<Option<PathBuf>>, WorkspaceError> {
     archive
         .manifest()
         .resources
@@ -381,16 +391,20 @@ fn stage_sources(root: &Path, archive: &Archive) -> Result<Vec<Option<PathBuf>>,
                     .collect();
                 ("snapshot".into(), files)
             };
-            stage_payload(root, &files).map(|root| Some(root.join(entry)))
+            snapshot_payload(root, &files, create).map(|root| Some(root.join(entry)))
         })
         .collect()
 }
 
-fn stage_payload(root: &Path, files: &BTreeMap<String, &[u8]>) -> Result<PathBuf, WorkspaceError> {
-    plain_directory(root, true)?;
+fn snapshot_payload(
+    root: &Path,
+    files: &BTreeMap<String, &[u8]>,
+    create: bool,
+) -> Result<PathBuf, WorkspaceError> {
+    plain_directory(root, create)?;
     let root = root.canonicalize().map_err(LocalError::from)?;
     let source = root.join(work_plugin_api::snapshot_digest(files));
-    if !source.try_exists().map_err(LocalError::from)? {
+    if create && !source.try_exists().map_err(LocalError::from)? {
         let stage = tempfile::tempdir_in(&root).map_err(LocalError::from)?;
         for (name, bytes) in files {
             let file = stage.path().join(name);

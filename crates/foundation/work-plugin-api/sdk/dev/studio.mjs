@@ -1,6 +1,7 @@
 import {tr} from './strings.mjs';
 import {pluginTests, releaseReview} from './checks.mjs';
-import {simulator} from './simulator.mjs';
+import {apiView} from './api-view.mjs';
+import {simulator, faults, FAULT_TIMEOUT_MS} from './simulator.mjs';
 import {debugPanel} from '../devtools.mjs';
 import {editor} from './editor.mjs';
 import {element, button, select, group, table, json} from './views.mjs';
@@ -66,6 +67,10 @@ function diagnostics(report, signal) {
   const events = group(tr('Events and calls', '事件与调用'));
   const profile = group(tr('Mock call performance', '模拟调用性能'));
   const history = element('div'), stats = element('div');
+  const fault = select(tr('Fault injection','故障注入'), ['', ...faults]);
+  const labels = [tr('No fault','不注入'),tr('Handler failure','处理失败'),tr('Timeout','超时'),tr('Revoke during call','调用期间撤权'),tr('Navigate during call','调用期间切换页面')];
+  for (const [i,option] of [...fault.options].entries()) option.textContent = labels[i];
+  const outcome = element('output');
   let host, debug;
   const grants = new Set();
   function display() {
@@ -81,12 +86,13 @@ function diagnostics(report, signal) {
   function reset() {
     close();
     const entry = report.panels.find(p => p.id === panel.value);
-    host = simulator(report, entry, grants, !remote.checked, true);
+    outcome.textContent = '';
+    host = simulator(report, entry, grants, !remote.checked, true, fault.value || undefined);
     debug = debugPanel(host.panel);
     display();
   }
   signal.addEventListener('abort', close, {once:true});
-  panel.onchange = remote.onchange = reset;
+  panel.onchange = remote.onchange = fault.onchange = reset;
   policy.append(panel, location);
   for (const capability of new Set(Object.values(report.actions).map(s => s.capability))) {
     const box = element('input'), label = element('label');
@@ -99,11 +105,21 @@ function diagnostics(report, signal) {
     label.append(box, capability);
     policy.append(label);
   }
-  events.append(action, button(tr('Probe', '探测'), async () => {
+  const probe = button(tr('Probe', '探测'), async () => {
+    // Each fault gets a fresh mock so denied calls cannot inherit an earlier injection.
+    if (fault.value) reset();
     const attached = debug;
-    await attached.call(action.value).catch(() => {}); // debugPanel records only status and duration.
-    if (debug === attached && !signal.aborted) display();
-  }), button(tr('Emit theme', '模拟主题事件'), () => {
+    probe.disabled = true;
+    await attached.call(action.value,{},fault.value === 'timeout' ? FAULT_TIMEOUT_MS : undefined).catch(() => {});
+    probe.disabled = false;
+    if (debug !== attached || signal.aborted) return;
+    if (fault.value) {
+      outcome.textContent = host.injected() ? tr('Fault injected','已注入故障') : tr('Denied before injection','注入前已拒绝');
+      if (fault.value === 'timeout') host.navigate();
+    }
+    display();
+  });
+  events.append(action, fault, probe, outcome, button(tr('Emit theme', '模拟主题事件'), () => {
     host.emit({type:'theme', mode:'light', values:{}});
     display();
   }), button(tr('Clear', '清空'), reset), history);
@@ -129,11 +145,16 @@ function release(report, signal) {
   });
   section.append(element('p', tr('Checks the source snapshot, including the host matrix. No publishing.',
     '校验源快照及宿主矩阵。不会发布。')), run, results);
-  main.append(section);
+  const scan = group(tr('Offline scan','离线扫描'));
+  scan.append(element('p',tr('Heuristic checks of compiled panels and declarations. Review worker code separately.',
+    '启发式检查编译后的面板和声明。后台代码需单独复核。')),
+    element('strong',report.scan.passed ? pass : fail),
+    table([tr('Rule','规则'),tr('Target','目标'),tr('Severity','级别')],report.scan.findings.map(f => [f.rule,f.target,f.severity])));
+  main.append(section,scan);
 }
 
 const pages = new Map([[tr('Package', '归档'), overview], [tr('Manifest & playground', '清单与组件'), editor],
-  [tr('Slots', '槽位'), explorer], [tr('Permissions & events', '权限与事件'), diagnostics], [tr('Release', '发布检查'), release]]);
+  [tr('SDK & files','SDK 与生成文件'), apiView], [tr('Slots', '槽位'), explorer], [tr('Permissions & events', '权限与事件'), diagnostics], [tr('Release', '发布检查'), release]]);
 let page = overview, snapshot, session, closed = false;
 function render() {
   session?.abort();

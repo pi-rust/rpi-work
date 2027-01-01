@@ -16,6 +16,10 @@ use std::{
 };
 use work_plugin_api::{ExtensionChange, MAX_ARCHIVE_BYTES, is_digest, snapshot_digest};
 
+pub(super) const JOURNALS: &str = "artifacts/plugin-transactions";
+pub(super) const PREFIX: &str = "install-";
+pub(super) const SCHEMA: u8 = 2;
+
 struct Journal {
     file: File,
     path: PathBuf,
@@ -24,13 +28,14 @@ struct Journal {
 impl Journal {
     fn start(
         root: &Path,
+        initial: &NativeCatalog,
         archive: &Archive,
         operations: &[InstallOperation<'_>],
     ) -> Result<Self, WorkspaceError> {
-        let directory = root.join("artifacts/plugin-transactions");
+        let directory = root.join(JOURNALS);
         plain_directory(&directory, true)?;
         let mut temporary = tempfile::Builder::new()
-            .prefix("install-")
+            .prefix(PREFIX)
             .tempfile_in(directory)
             .map_err(LocalError::from)?;
         let plan: Vec<_> = operations
@@ -44,7 +49,8 @@ impl Journal {
         writeln!(
             temporary,
             "{}",
-            json!({"schema":1,"archive":archive.sha256(),"plan":plan})
+            json!({"schema":SCHEMA,"archive":archive.sha256(),"plan":plan,
+                "management":management_digest(initial)})
         )
         .map_err(LocalError::from)?;
         temporary.as_file().sync_all().map_err(LocalError::from)?;
@@ -58,8 +64,17 @@ impl Journal {
         Ok(Self { file, path })
     }
 
-    fn event(&mut self, index: usize, state: &str) -> Result<(), WorkspaceError> {
-        writeln!(self.file, "{}", json!({"index":index,"state":state}))
+    fn event(
+        &mut self,
+        index: usize,
+        state: &str,
+        evidence: Option<&str>,
+    ) -> Result<(), WorkspaceError> {
+        let mut event = json!({"index":index,"state":state});
+        if let Some(identity) = evidence {
+            event["identity"] = json!(identity);
+        }
+        writeln!(self.file, "{event}")
             .and_then(|()| self.file.sync_all())
             .map_err(LocalError::from)?;
         Ok(())
@@ -132,7 +147,11 @@ fn matches_previous(previous: &NativeResource, current: &NativeResource) -> bool
         && current.facts["recordedDigest"] == current.facts["observed"]["sha256"]
 }
 
-fn identity(facts: &Value) -> Option<String> {
+pub(super) fn management_digest(catalog: &NativeCatalog) -> String {
+    Archive::digest(catalog.profile["management"].to_string().as_bytes())
+}
+
+pub(super) fn identity(facts: &Value) -> Option<String> {
     let digest = facts["recordedDigest"].as_str().filter(|s| is_digest(s))?;
     if facts["ownership"] != "resource"
         || facts["installed"] != true
@@ -168,7 +187,8 @@ pub(super) struct Transaction<'a> {
     initial: &'a NativeCatalog,
     changes: &'a ExtensionChanges,
     applied: Vec<Applied>,
-    journal: Option<Journal>,
+    journal: Journal,
+    compensate_batch: bool,
 }
 
 impl<'a> Transaction<'a> {
@@ -182,9 +202,7 @@ impl<'a> Transaction<'a> {
         operations: &[InstallOperation<'_>],
     ) -> Result<Self, WorkspaceError> {
         let manifest = archive.manifest();
-        let journal = (manifest.resources.len() + manifest.external_dependencies().count() > 1)
-            .then(|| Journal::start(&owner.inner.data, archive, operations))
-            .transpose()?;
+        let journal = Journal::start(&owner.inner.data, initial, archive, operations)?;
         Ok(Self {
             owner,
             service,
@@ -193,14 +211,13 @@ impl<'a> Transaction<'a> {
             changes,
             applied: Vec::new(),
             journal,
+            compensate_batch: manifest.resources.len() + manifest.external_dependencies().count()
+                > 1,
         })
     }
 
     fn event(&mut self, index: usize, state: &str) -> Result<(), WorkspaceError> {
-        if let Some(journal) = &mut self.journal {
-            journal.event(index, state)?;
-        }
-        Ok(())
+        self.journal.event(index, state, None)
     }
 
     async fn catalog(&self) -> Result<NativeCatalog, WorkspaceError> {
@@ -284,11 +301,18 @@ impl<'a> Transaction<'a> {
             }
             let evidence = item.evidence(&receipt)?;
             if outcome == Some("unchanged") {
-                self.event(index, "unchanged")?;
+                self.journal
+                    .event(index, "unchanged", evidence.as_deref())?;
             } else {
                 self.applied.push(Applied { index, evidence });
                 installed.push(item.label.clone());
-                self.event(index, "acknowledged")?;
+                self.journal.event(
+                    index,
+                    "acknowledged",
+                    self.applied
+                        .last()
+                        .and_then(|item| item.evidence.as_deref()),
+                )?;
             }
         }
         let observed = self.catalog().await?;
@@ -314,11 +338,10 @@ impl<'a> Transaction<'a> {
     }
 
     pub(super) fn commit(self) {
-        if let Some(Journal { mut file, path }) = self.journal {
-            let _ = writeln!(file, "{{\"state\":\"verified\"}}").and_then(|()| file.sync_all());
-            drop(file);
-            let _ = std::fs::remove_file(path);
-        }
+        let Journal { mut file, path } = self.journal;
+        let _ = writeln!(file, "{{\"state\":\"verified\"}}").and_then(|()| file.sync_all());
+        drop(file);
+        let _ = std::fs::remove_file(path);
     }
 
     pub(super) async fn compensate(
@@ -326,8 +349,9 @@ impl<'a> Transaction<'a> {
         operations: &[InstallOperation<'_>],
         error: WorkspaceError,
     ) -> WorkspaceError {
-        if self.journal.is_none() {
-            return error;
+        // Single-resource failures have never triggered inverse operations.
+        if !self.compensate_batch {
+            self.applied.clear();
         }
         let mut report = vec![error.to_string()];
         while let Some(applied) = self.applied.pop() {
@@ -338,16 +362,15 @@ impl<'a> Transaction<'a> {
             }
             report.push(format!("{state} {}", item.label));
         }
-        if let Some(journal) = self.journal {
-            report.push(format!(
-                "plugin_install_receipt {}",
-                journal
-                    .path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-            ));
-        }
+        let journal = self.journal;
+        report.push(format!(
+            "plugin_install_receipt {}",
+            journal
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+        ));
         conflict(&report.join(", "))
     }
 

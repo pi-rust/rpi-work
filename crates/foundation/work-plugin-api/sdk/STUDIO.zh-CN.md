@@ -33,6 +33,48 @@ node "$sdk/dev.mjs" release-check "$scratch/demo" --against 1.0.0
 
 `plugin-test` 检查默认拒绝、本机授权、远程授权和排队期间撤权。计数为零表示没有可测的面板与操作组合。`release-check` 增加归档、依赖和宿主矩阵检查，可像 `check` 一样用 `--screenshots DIR` 检查截图。这些命令输出 JSON，校验或测试失败时返回非零退出码。建议仅供参考，真实授权、截图和已安装资源仍需单独复核。原有 `test SOURCE [--browser]` 已包含新的 SDK 契约测试。所有命令均不提交发布。
 
+## 补全和生成文件
+
+打开 **SDK 与生成文件**，在调用草稿中输入 `work.call("not` 或 `desktop.notify`，点击 `notify`，把选中的 `args` 换成 `{text:"Hello"}`。补全只插入当前源快照已声明的面板操作，草稿不会执行。下方可搜索整个 SDK 的签名。点击文件名即可下载类型、参考文档或首版发布说明。
+
+也可沿用上面的示例，在包目录之外生成文件。
+
+```sh
+node "$sdk/dev.mjs" api desktop.data
+node "$sdk/dev.mjs" complete "$scratch/demo" --filter notify
+cp "$sdk/work.d.mts" "$sdk/scoped-data.d.mts" "$scratch/"
+node "$sdk/dev.mjs" types "$scratch/demo" > "$scratch/plugin.d.mts"
+node "$sdk/dev.mjs" docs "$scratch/demo" > "$scratch/API.md"
+node "$sdk/dev.mjs" release-notes "$scratch/demo" > "$scratch/RELEASE.md"
+```
+
+`api` 直接读取可信源码中的 `ProjectOperations` 和 `ScopedDataApi`，无需检查器。`complete` 返回 JSON，按操作 ID 或能力名查找调用片段、限制和签名。筛选最长 96 个字符，仅允许 ASCII 字母、数字、点、下划线和连字符。`types` 为声明的操作生成 `ProjectClient<Actions>` 及输入输出类型，未知签名会阻止生成。将两个 SDK 声明文件和 `plugin.d.mts` 放在同一目录，TypeScript 编辑器可通过 `import type {Work, Input, Output} from './plugin.mjs'` 获取类型。以下代码仅演示如何标注已有客户端。类型不授予权限。
+
+```ts
+import type {Work, Input, Output} from './plugin.mjs'
+function notify(work: Work, input: Input<'notify'>): Promise<Output<'notify'>> {
+  return work.call('notify', input)
+}
+```
+
+## 组件、故障与迁移检查
+
+在目录模式的 **清单与组件** 中打开 schema 2 草稿。把进度、徽章、指标、提示、空状态或列表拖到卡片或末尾区域，也可点击添加。新增卡片沿用 `card` 模板的项目作用域与 `workspace.tasks.items`，自动避开已有 ID。拖动卡片或用上下移按钮调整清单顺序，保留已有 `order`，宿主会根据自己的排序规则展示。可移除条目，在 JSON 中修改字段，再校验下载。最多 32 项，编辑后须重新校验。外部拖入的文件、网址和文本不会作为组件导入。
+
+以下命令用首次打包的 tar 作基线。修改示例目录后，可重复运行最后两条命令查看变化。
+
+```sh
+node "$sdk/dev.mjs" pack "$scratch/demo" --out "$scratch/previous.tar"
+node "$sdk/dev.mjs" scan "$scratch/demo"
+node "$sdk/dev.mjs" simulate "$scratch/demo" --grant desktop.notify --fault revoke
+node "$sdk/dev.mjs" migrate "$scratch/demo" --previous "$scratch/previous.tar"
+node "$sdk/dev.mjs" release-notes "$scratch/demo" --previous "$scratch/previous.tar"
+```
+
+- **发布检查** 中的离线扫描与 `scan` 使用相同规则。发现动态代码、私钥标记、缺少面板或类型时，`scan` 返回非零。HTML 写入、网络、持久存储、敏感能力、受限探测、未锁定的外部依赖与后台权限需另行复核。规则检查声明与编译后面板中的文本，只报告规则、级别和目标，不执行脚本，不访问网络。注释也可能命中，混淆代码可能漏报。后台源码与资源内容未扫描。
+- 在 **权限与事件** 中选择故障，或指定 `--fault failure|timeout|revoke|navigate`。每次故障探测都新建模拟客户端。仅通过授权、位置、作用域与空参数限制后才注入处理失败、SDK 超时、调用中撤权或导航。`injected` 区分是否触发，`outcome` 取 SDK 诊断结果。探测仅测试准入，不会执行实际操作。省略 `--fault` 沿用原输出。
+- `migrate` 和 `release-notes` 接受同一插件、同一平台上分别通过检查器的两个版本。旧包可通过 `--previous-host` 指定另一稳定版宿主，默认为 `--host`。比较 schema、宿主要求、面板和槽位、操作及限制、后台权限、依赖版本与摘要。降级、同版本更换归档、缺失签名、存在自定义限制、移除或变更已有条目、新增权限或依赖都使 `migrate` 返回非零。发布说明仍可生成供人工审阅。嵌套键值、配置、状态迁移和脚本行为需另行检查。命令不修改插件、执行迁移或发布。
+
 ## 离线验证
 
 执行 `node --test "$sdk"/*.test.mjs`。已安装仓库的 Playwright 和 Chromium 时，可运行 `node --test "$sdk/dev/studio.browser.mjs"`。Rust 工作区具备离线依赖时可运行 `node --test "$sdk/dev/studio.contract.mjs"`。工作室使用固定路由、随机地址前缀、精确 Host 校验，并将同源 JSON POST 绑定到当前快照版本。不提供原始清单、面板 HTML、后台脚本或任意文件路径访问。

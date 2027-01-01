@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 2,
+  "id": "example.agent-graph",
+  "name": "Agent Graph · 项目工作流",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.94, <0.2.0"},
+  "contributions": [
+    {"type":"ui","slot":"project.row.menu","scope":"project","id":"open-graph","title":"Agent Graph · 项目工作流","action":{"type":"openPanel","target":"graph"}},
+    {"type":"ui","slot":"inspector.tabs","scope":"project","id":"graph","title":"Agent Graph · 项目工作流","text":"Check local project access and plugin grants. / 请检查本机项目与插件授权。"}
+  ]
+}

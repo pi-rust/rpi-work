@@ -18,9 +18,11 @@ const HOST_VERSION: &str = env!("RPI_WORK_DESKTOP_VERSION");
 
 mod market;
 mod mobile;
+mod recovery;
 
 pub(crate) enum Command {
     Mobile(mobile::Operation),
+    Recovery(recovery::Operation),
     Install(String, Option<String>, BTreeSet<String>),
     Update(Option<String>, Option<String>, BTreeSet<String>),
     Remove(String),
@@ -36,6 +38,9 @@ impl Command {
         grants: BTreeSet<String>,
     ) -> Result<Self, String> {
         match (name, args) {
+            ("plugin-transactions", _) if source.is_none() && grants.is_empty() => {
+                recovery::Operation::parse(args).map(Self::Recovery)
+            }
             ("mobile-install" | "mobile-list" | "mobile-remove", _)
                 if source.is_none() && grants.is_empty() =>
             {
@@ -89,6 +94,7 @@ async fn plugin_index(
 pub(crate) async fn run(command: Command) -> Result<(), String> {
     match command {
         Command::Mobile(op) => op.run().await,
+        Command::Recovery(op) => op.run().await,
         Command::Install(input, _, grants) if local_archive(&input) => {
             let (archive, bytes) = Archive::read(Path::new(&input), HOST_VERSION)?;
             let mut installer = Installer {

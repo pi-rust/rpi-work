@@ -6,36 +6,62 @@ import {resolve, dirname, sep} from 'node:path';
 import {desktopVersion, directory, inspect, prepareInspector, source} from './dev/archive.mjs';
 import {scaffold} from './dev/scaffold.mjs';
 import {screenshots} from './dev/screenshots.mjs';
-import {simulate} from './dev/simulator.mjs';
+import {simulate, faults} from './dev/simulator.mjs';
 import {serve} from './dev/server.mjs';
 import {tr} from './dev/strings.mjs';
-import {catalog} from './dev/catalog.mjs';
+import {catalog, operations} from './dev/catalog.mjs';
+import {complete, types, reference, migration, releaseNotes} from './dev/authoring.mjs';
+import {scan} from './dev/scan.mjs';
 import {studioOptions} from './dev/studio-server.mjs';
 import {targets, matrix, metadata, pluginTests, releaseReview} from './dev/checks.mjs';
 
 const usage = `node dev.mjs init DIR --id example.hello [--host VERSION] [--template panel|card|prompt|settings]
 node dev.mjs slots [FILTER]
+node dev.mjs api [FILTER]
+node dev.mjs complete SOURCE [--filter TEXT] [--host VERSION]
+node dev.mjs types|docs|scan SOURCE [--host VERSION]
+node dev.mjs migrate SOURCE --previous SOURCE [--previous-host VERSION] [--host VERSION]
+node dev.mjs release-notes SOURCE [--previous SOURCE [--previous-host VERSION]] [--host VERSION]
 node dev.mjs studio SOURCE [--port PORT] [--host VERSION] [--against VERSION]...
 node dev.mjs compat SOURCE [--host VERSION] [--against VERSION]...
 node dev.mjs plugin-test SOURCE [--host VERSION]
 node dev.mjs release-check SOURCE [--host VERSION] [--against VERSION]... [--screenshots DIR]
 node dev.mjs serve SOURCE [--port PORT] [--host VERSION]
-node dev.mjs simulate SOURCE [--grant CAPABILITY]... [--remote] [--host VERSION]
+node dev.mjs simulate SOURCE [--grant CAPABILITY]... [--remote] [--fault ${faults.join('|')}] [--host VERSION]
 node dev.mjs check|report SOURCE [--host VERSION] [--screenshots DIR]
 node dev.mjs test SOURCE [--browser] [--host VERSION] [--screenshots DIR]
 node dev.mjs pack DIR --out FILE.tar [--host VERSION] [--screenshots DIR]`;
 const string = {type:'string'}, evidence = {screenshots:string};
 const compare = {against:{...string,multiple:true}};
+const baseline = {previous:string,'previous-host':string};
+const authorCommands = new Set(['complete','types','docs','scan','migrate','release-notes']);
 const options = new Map(Object.entries({init:{id:string, template:string}, serve:{port:string},
-  slots:{}, studio:{port:string,...compare}, compat:compare, 'plugin-test':{}, 'release-check':{...compare,...evidence},
-  simulate:{grant:{...string,multiple:true}, remote:{type:'boolean'}},
+  slots:{}, api:{}, complete:{filter:string}, types:{}, docs:{}, scan:{}, migrate:baseline, 'release-notes':baseline,
+  studio:{port:string,...compare}, compat:compare, 'plugin-test':{}, 'release-check':{...compare,...evidence},
+  simulate:{grant:{...string,multiple:true}, remote:{type:'boolean'},fault:string},
   check:evidence, report:evidence, test:{...evidence,browser:{type:'boolean'}}, pack:{...evidence, out:string}}));
+
+// Keep dependency digests local to the CLI comparison. Studio exposes pin presence only.
+function comparisonInfo(report) {
+  const info = metadata(report);
+  info.dependencies.forEach((dep,i) => {
+    const {sha256,bundle} = report.dependencies[i];
+    Object.assign(dep,{sha256,bundle});
+  });
+  return info;
+}
 
 async function run([command, ...args]) {
   if (!command || command === '--help') return console.log(usage);
   if (!options.has(command)) throw new Error(usage);
-  const {positionals:[path, ...extra], values} = parseArgs({args, allowPositionals:true,
-    options:{host:string, ...options.get(command)}});
+  const schema = command === 'api' ? {} : {host:string, ...options.get(command)};
+  const {positionals:[path, ...extra], values, tokens} = parseArgs({args, allowPositionals:true, tokens:true, options:schema});
+  const seen = new Set();
+  for (const {kind,name} of tokens) if (kind === 'option' && !schema[name].multiple) {
+    if (seen.has(name)) throw new Error(usage);
+    seen.add(name);
+  }
+  if (command === 'api' && !extra.length) return console.log(JSON.stringify(complete(operations(),path), null, 2));
   if (command === 'slots' && !extra.length) {
     const filter = (path ?? '').toLowerCase();
     return console.log(JSON.stringify(catalog().filter(row => Object.values(row).some(s => s?.includes(filter))), null, 2));
@@ -43,6 +69,13 @@ async function run([command, ...args]) {
   if (!path || extra.length) throw new Error(usage);
   const host = values.host ?? desktopVersion();
   if (command === 'init') return scaffold(path, values.id, host, values.template);
+  if (authorCommands.has(command) || command === 'simulate') {
+    targets(host);
+    if (values['previous-host'] !== undefined) targets(values['previous-host']);
+    if ((command === 'migrate' || values['previous-host'] !== undefined || values.previous !== undefined) && !values.previous ||
+        values.fault !== undefined && !faults.includes(values.fault)) throw new Error(usage);
+    if (values.filter !== undefined) complete([], values.filter);
+  }
   const load = source(path);
   const versions = ['studio','compat','release-check'].includes(command) ? targets(host, values.against) : undefined;
   if (command === 'serve' || command === 'studio') {
@@ -61,6 +94,17 @@ async function run([command, ...args]) {
     return console.log(JSON.stringify({hosts}, null, 2));
   }
   const report = inspect(bytes, host);
+  if (authorCommands.has(command)) {
+    const api = operations(), info = comparisonInfo(report);
+    if (command === 'types') return console.log(types(info,api));
+    if (command === 'docs') return console.log(reference(info,api));
+    if (command === 'complete') return console.log(JSON.stringify(complete(api,values.filter,info),null,2));
+    const previous = values.previous && comparisonInfo(inspect(source(values.previous)(), values['previous-host'] ?? host));
+    if (command === 'release-notes') return console.log(releaseNotes(info,api,previous));
+    const result = command === 'scan' ? scan(report,api) : migration(previous,info,api);
+    if (!result.passed) process.exitCode = 1;
+    return console.log(JSON.stringify(result,null,2));
+  }
   if (command === 'plugin-test' || command === 'release-check') {
     const info = metadata(report), tests = await pluginTests(info);
     const hosts = matrix(bytes, versions ?? [host], inspect, report);
@@ -86,7 +130,10 @@ async function run([command, ...args]) {
     if (denied.some(row => row.allowed)) throw new Error(tr('Unexpected grant', '出现意外授权'));
     report.defaultDenied = denied.length;
   }
-  if (command === 'simulate') report.probes = await simulate(report, values.grant ?? [], !values.remote);
+  if (command === 'simulate') {
+    report.probes = await simulate(report, values.grant ?? [], !values.remote, values.fault);
+    if (values.fault) return console.log(JSON.stringify({...metadata(report), probes:report.probes}, null, 2));
+  }
   if (command === 'pack') {
     if (!values.out || !lstatSync(path).isDirectory()) throw new Error(usage);
     const base = directory(path), parent = directory(dirname(resolve(values.out)));
@@ -96,7 +143,7 @@ async function run([command, ...args]) {
   console.log(JSON.stringify(report, null, 2));
 }
 run(process.argv.slice(2)).catch(error => {
-  const privateReport = ['studio','compat','release-check','plugin-test'].includes(process.argv[2]);
+  const privateReport = authorCommands.has(process.argv[2]) || ['api','simulate','studio','compat','release-check','plugin-test'].includes(process.argv[2]);
   console.error(JSON.stringify({error:privateReport
     ? tr('Check input, host versions and inspector availability', '请检查输入、宿主版本及检查器可用性') : error.message}));
   process.exitCode = 1;
