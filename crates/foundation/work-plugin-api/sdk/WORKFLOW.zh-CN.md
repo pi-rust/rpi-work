@@ -62,3 +62,9 @@ if (!await feed.closed) throw Error('release')
 `review:true` 或**每一次**外部作用都需要可信 `approve(request,signal)` 展示确切任务、轮次、目标和正文，等待用户本次明确操作。仅布尔值 `true` 放行。仅支持 `notify`、`saveReport`、`checkTool`、`reviewAgent`、`publishRecord`，分别以 `{target,invoke(text,signal)}` 绑定一个固定的本机操作，缺少绑定时拒绝计划。示例仅绑定 `notify`，沿用桌面单行 256 字节限制。其余为接入回调。禁止把文本解释为路径、动作、脚本、端点或凭据。保留宿主独立确认，核验确实完成后再返回 `true`。
 
 外部作用和审批逐个执行，任务结算时回调信号失效。超时、取消或撤权后不发布迟到的成功结果。已经提交的操作仍可能完成，重试前先查原回执。补偿仅撤回本地结果，无法回滚宿主动作，关闭面板后不恢复进度。
+
+## 本机生命周期事件
+
+[项目事件](../../../../examples/work-plugin-signals/README.zh-CN.md)演示如何用 `watchLifecycle(activation, adapter)` 接收 `session.opened`、`session.closed` 和 `workspace.idle`。每次为该订阅单独使用新面板和适配器，仅在用户点击启动后调用。`onEvent(listener)` 须同步返回清理函数。将 `observe(subscribe)` 仅绑定到本机 `desktop.observeLifecycle` 对应的动作，传入 `{subscribe}`。请求须设超时，交付不明时停用挂载。协议 1 的此类帧没有订阅 ID，请勿与关联订阅混用或替换事件流。
+
+`ready` 在确认订阅后返回真。包括其他种类在内的序号须从 1 连续递增。匹配项按序处理，最多等待 64 条。格式错误、序号断开、丢失事件或溢出时停止。`activation.stop()` 解除监听，即使订阅成功回执迟到也会退订。连续性丢失或退订未确认时 `closed` 返回假。再次订阅请重开面板。适配器只向工作流传入 `{kind}`，不授予执行权限。

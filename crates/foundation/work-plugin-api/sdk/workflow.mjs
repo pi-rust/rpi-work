@@ -566,3 +566,71 @@ export async function watchSession(activation, scope, handle) {
     return !signal.aborted;
   } catch { activation.stop(); return false; }
 }
+
+// Protocol 1 exposes one unnumbered lifecycle stream per mount. Never replace it
+// on the same adapter: old frames have no subscription ID to disambiguate them.
+const lifecycleOwners = new WeakSet();
+const lifecycleTriggers = ['session.opened','session.closed','workspace.idle'];
+/** Subscribe once per dedicated mount. Only matching event kinds enter the workflow. */
+export function watchLifecycle(activation, adapter) {
+  const {trigger,signal} = activation;
+  requireThat(lifecycleTriggers.includes(trigger) && !signal.aborted &&
+    typeof adapter?.onEvent==='function' && typeof adapter.observe==='function' &&
+    !lifecycleOwners.has(adapter),'unsupported');
+  lifecycleOwners.add(adapter);
+  let seq=0, installed=false, draining=false, lost=false, off, settle;
+  const queued=[];
+  const closed=new Promise(resolve=>{settle=resolve;});
+  function release() {
+    queued.length=0;
+    try {off?.();} catch {lost=true;}
+    off=undefined;
+    if (!installed) return;
+    installed=false;
+    Promise.resolve().then(()=>adapter.observe(false)).then(reply=>{
+      shape(reply,['subscribed']);settle(reply.subscribed===false&&!lost);
+    }).catch(()=>settle(false));
+  }
+  function fail() { lost=true;activation.stop(); }
+  async function drain() {
+    if (draining || !installed || signal.aborted) return;
+    draining=true;
+    try {
+      while (queued.length && !signal.aborted) await activation.emit(queued.shift(),{kind:trigger});
+    } catch {fail();} finally {draining=false;}
+  }
+  function receive(frame) {
+    if (signal.aborted || frame?.type!=='hostState'||frame.field!=='lifecycle')return;
+    try {
+      const batch=copyData(frame.value);
+      shape(batch,['events','dropped']);
+      requireThat(batch.dropped===0&&Array.isArray(batch.events),'gap');
+      range(batch.events.length,1,limits.early);
+      for (const row of batch.events) {
+        shape(row,['seq','kind']);
+        requireThat(Number.isSafeInteger(row.seq)&&row.seq===seq+1&&typeof row.kind==='string'&&
+          /^[a-z]+\.[a-zA-Z]+$/.test(row.kind),'gap');
+        seq=row.seq;
+        if (row.kind===trigger) {
+          requireThat(queued.length<limits.early,'overflow');queued.push(seq);
+        }
+      }
+      void drain();
+    } catch {fail();}
+  }
+  signal.addEventListener('abort',release,{once:true});
+  const ready=(async()=>{
+    try {
+      off=adapter.onEvent(receive);
+      requireThat(typeof off==='function'&&!signal.aborted);
+      const receipt=await adapter.observe(true);
+      shape(receipt,['subscribed']);requireThat(receipt.subscribed===true);
+      installed=true;
+      if(signal.aborted){release();return false;}
+      void drain();return !signal.aborted;
+    } catch {
+      fail();if(off)release();settle(false);return false;
+    }
+  })();
+  return Object.freeze({ready,closed});
+}

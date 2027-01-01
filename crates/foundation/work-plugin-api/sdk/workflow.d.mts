@@ -72,3 +72,8 @@ export function watchProject(activation:Activation<'files'|'git'>,adapter:{
 }):Readonly<{ready:Promise<boolean>,closed:Promise<boolean>}>;
 /** Use PanelScope's runs or tools subscription and release alias with a trusted current handle. */
 export function watchSession(activation:Activation<'agent.settled'|'tool.completed'>,scope:PanelScope,handle:string):Promise<boolean>;
+/** The owner must dedicate one adapter and one mount exclusively to this subscription. */
+export function watchLifecycle<K extends 'session.opened'|'session.closed'|'workspace.idle'>(activation:Activation<K>,adapter:{
+  onEvent:(listener:(frame:HostEvent)=>void)=>()=>void;
+  observe:(subscribe:boolean)=>Promise<{subscribed:boolean}>;
+}):Readonly<{ready:Promise<boolean>,closed:Promise<boolean>}>;

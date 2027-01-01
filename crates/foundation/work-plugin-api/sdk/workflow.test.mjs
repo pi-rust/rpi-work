@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {setImmediate as turn} from 'node:timers/promises';
-import {createWorkflow,inspectWorkflow,watchProject,watchSession} from './workflow.mjs';
+import {createWorkflow,inspectWorkflow,watchProject,watchSession,watchLifecycle} from './workflow.mjs';
 
 const task = (id,extra={}) => ({id,role:'copy',needs:[],input:'ok',...extra});
 const plan = (tasks=[task('one',{input:'{{event.text}}'})],extra={}) => ({
@@ -245,4 +245,35 @@ test('failed and successful effects release their signals, orphaned previews can
   const w=createWorkflow(plan([task('x'),task('paused',{needs:['x'],breakpoint:true})]),options());
   const run=w.start().emit(1,manual()); await turn(); assert.equal(w.getSnapshot().nodes[0].output,'ok');
   w.dispose(); assert.equal((await run).nodes[0].output,undefined);assert.equal(w.getSnapshot().status,'stopped');
+});
+
+test('lifecycle receipts fence early events, missing cursors, replay and late activation',async()=>{
+  for(const trigger of ['session.opened','session.closed','workspace.idle']){
+    const calls=[],runs=[];let receive,ack,stops=0;
+    const adapter={onEvent(fn){receive=fn;return ()=>stops++;},observe(subscribe){
+      calls.push(subscribe);return subscribe?new Promise(resolve=>{ack=resolve;}):{subscribed:false};
+    }};
+    const emit=(seq,kind=trigger)=>receive({type:'hostState',field:'lifecycle',value:{events:[{kind,seq}],dropped:0}});
+    const engine=createWorkflow(plan([task('one')],{trigger}),options({onChange:s=>{if(s.status==='completed')runs.push(s.run);}}));
+    const active=engine.start(),feed=watchLifecycle(active,adapter);
+    emit(1,'file.saved');emit(2);emit(3);await turn();assert.deepEqual(runs,[]);
+    ack({subscribed:true});assert(await feed.ready);await turn();assert.deepEqual(runs,[1,2]);
+    emit(3);assert.equal(await feed.closed,false);assert(active.signal.aborted);assert.equal(stops,1);
+    emit(4);assert.deepEqual(calls,[true,false]);assert.deepEqual(runs,[1,2]);
+    const again=engine.start();assert.throws(()=>watchLifecycle(again,adapter),/unsupported/);
+    const late=watchLifecycle(again,{...adapter});again.stop();ack({subscribed:true});assert(!await late.ready);
+    assert(await late.closed);assert.deepEqual(calls,[true,false,true,false]);
+  }
+});
+test('lifecycle rejects denied, dropped, malformed and correlated batches before dispatch',async()=>{
+  const event={kind:'workspace.idle',seq:1};
+  for(const batch of [null,{events:[event],dropped:1},{events:[{...event,seq:2}],dropped:0},
+    {events:[event,{...event,seq:2,turnId:'private'}],dropped:0},{events:Array(65).fill(event),dropped:0}]){
+    let receive;const runs=[];
+    const engine=createWorkflow(plan([task('one')],{trigger:event.kind}),options({onChange:s=>{if(s.run)runs.push(s.run);}}));
+    const feed=watchLifecycle(engine.start(),{onEvent(fn){receive=fn;return ()=>{};},async observe(subscribed){if(!batch)throw Error('denied');return {subscribed};}});
+    assert.equal(await feed.ready,!!batch);
+    if(batch)receive({type:'hostState',field:'lifecycle',value:batch});
+    assert.equal(await feed.closed,false);assert.deepEqual(runs,[]);
+  }
 });

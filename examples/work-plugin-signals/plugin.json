@@ -1,0 +1,8 @@
+{
+  "schemaVersion":2,"id":"example.signals","name":"Project signals · 项目事件","version":"1.0.0",
+  "engines":{"work":">=0.1.94, <0.2.0"},
+  "contributions":[
+    {"type":"ui","id":"signals","slot":"inspector.tabs","title":"Signals · 事件","scope":"project"},
+    {"type":"ui","id":"review","slot":"git.history.actions","title":"Review CI sample · 检查构建样本","scope":"project","action":{"type":"openPanel","target":"signals"}}
+  ]
+}
