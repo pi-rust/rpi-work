@@ -211,6 +211,123 @@ fn database_lock(root: &Path, plugin: &str) -> Result<Arc<Mutex<()>>> {
     Ok(lock)
 }
 
+fn revision(tx: &Connection, binding: &str) -> Result<u64> {
+    let version: u64 = tx
+        .query_row(
+            "SELECT version FROM revisions WHERE binding=?1",
+            [binding],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| UNAVAILABLE)?
+        .unwrap_or(0);
+    if version > MAX_VERSION {
+        return Err(UNAVAILABLE);
+    }
+    Ok(version)
+}
+
+// A single encrypted object hides user-supplied keys as well as values. Its
+// partition is separate from both the public JSON records and configuration.
+pub(super) fn vault(
+    root: &Path,
+    partition: &Partition<'_>,
+    request: super::vault::Request,
+    cipher: &dyn super::VaultCipher,
+) -> Result<Value> {
+    use super::vault::Request;
+    const DOCUMENT: &str = "sealed";
+    let id = &partition.record.manifest.id;
+    let write = !matches!(request, Request::Read);
+    let lock = database_lock(root, id)?;
+    let _guard = lock.lock().map_err(|_| UNAVAILABLE)?;
+    let mut db = open(root, id, write)?;
+    configure(&db, write).map_err(|_| UNAVAILABLE)?;
+    let mode = if write {
+        TransactionBehavior::Immediate
+    } else {
+        TransactionBehavior::Deferred
+    };
+    let tx = db
+        .transaction_with_behavior(mode)
+        .map_err(|_| UNAVAILABLE)?;
+    let empty = json!({"version":0,"found":false,"value":null});
+    if !schema(&tx, write)? {
+        return Ok(empty);
+    }
+    let version = revision(&tx, &partition.binding)?;
+    let stored = tx
+        .query_row(
+            "SELECT value FROM records WHERE binding=?1 AND key=?2",
+            params![partition.binding, DOCUMENT],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|_| UNAVAILABLE)?;
+    if version == 0 && stored.is_some() {
+        return Err(UNAVAILABLE);
+    }
+    let binding = backup_binding(&tx, partition)?;
+    // A missing key must never be regenerated under another scope's account.
+    let account = Archive::digest(format!("vault-v1/{binding}").as_bytes());
+    let unlock = |text: &str| {
+        let encrypted: String = serde_json::from_str(text).map_err(|_| UNAVAILABLE)?;
+        cipher
+            .open(&account, &binding, version, &encrypted)
+            .filter(super::vault::valid)
+            .ok_or(UNAVAILABLE)
+    };
+    let output = match request {
+        Request::Read => {
+            let value = stored.as_deref().map(unlock).transpose()?;
+            json!({"version":version,"found":value.is_some(),"value":value})
+        }
+        Request::Write(expected, value) => {
+            if version != expected {
+                return Err(CONFLICT);
+            }
+            if let Some(existing) = stored.as_deref() {
+                unlock(existing)?;
+            }
+            let encrypted = cipher
+                .seal(&account, &binding, version + 1, &value, stored.is_none())
+                .filter(|s| !s.is_empty() && s.len() < MAX_ROW as usize)
+                .ok_or(UNAVAILABLE)?;
+            apply(
+                &tx,
+                &partition.binding,
+                version,
+                Commit {
+                    expected_version: expected,
+                    changes: vec![Change::Put {
+                        key: DOCUMENT.into(),
+                        value: Value::String(encrypted),
+                    }],
+                },
+            )?
+        }
+        Request::Clear(expected) => {
+            if stored.is_none() {
+                return Err(CONFLICT);
+            }
+            apply(
+                &tx,
+                &partition.binding,
+                version,
+                Commit {
+                    expected_version: expected,
+                    changes: vec![Change::Remove {
+                        key: DOCUMENT.into(),
+                        delete: true,
+                    }],
+                },
+            )?
+        }
+    };
+    tx.commit().map_err(|_| UNAVAILABLE)?;
+    Ok(output)
+}
+
 pub(super) fn dispatch(
     root: &Path,
     partition: &Partition<'_>,
@@ -231,21 +348,11 @@ pub(super) fn dispatch(
         .transaction_with_behavior(mode)
         .map_err(|_| UNAVAILABLE)?;
     let ready = schema(&tx, write)?;
-    let version: u64 = if ready {
-        tx.query_row(
-            "SELECT version FROM revisions WHERE binding=?1",
-            [&partition.binding],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|_| UNAVAILABLE)?
-        .unwrap_or(0)
+    let version = if ready {
+        revision(&tx, &partition.binding)?
     } else {
         0
     };
-    if version > MAX_VERSION {
-        return Err(UNAVAILABLE);
-    }
     let reader = ready.then_some(&*tx);
     let reply = match operation {
         Operation::List { after, limit } => {

@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 2,
+  "id": "example.vault-notes",
+  "version": "1.0.0",
+  "name": "Vault Notes · 加密笔记",
+  "engines": {"work": ">=0.1.94, <0.2.0"},
+  "contributions": [
+    {"type":"ui","scope":"project","id":"notes","slot":"inspector.tabs","title":"Vault Notes · 加密笔记"}
+  ]
+}

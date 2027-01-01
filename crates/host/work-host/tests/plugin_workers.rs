@@ -397,7 +397,7 @@ impl Fixture {
         assert_ne!(self.control(Command::ListTools).await.unwrap(), before);
         assert_eq!(self.message("state").await.unwrap()["answer"], 7);
     }
-    async fn recovery_and_revocation(&self) {
+    async fn recovery_and_revocation(&mut self) {
         assert!(self.message("hang").await.is_err());
         assert_eq!(
             self.control(Command::Status).await.unwrap()["running"],
@@ -423,17 +423,13 @@ impl Fixture {
                 .await
                 .is_err()
         );
+        // Contention with the exclusive revocation write can also invalidate
+        // the consumer's in-flight admission. Wait for its startup policy at
+        // the new revision, then make a single discovery attempt.
+        self.store = updated;
+        self.wait_for_start().await;
         assert_eq!(
-            self.supervisor
-                .client
-                .invoke(
-                    "consumer",
-                    updated.revision,
-                    &self.consumer().sha256,
-                    Command::Message(json!("discover"))
-                )
-                .await
-                .unwrap(),
+            self.message("discover").await.unwrap(),
             Value::from("Peer connection denied")
         );
         println!(

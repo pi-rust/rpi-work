@@ -117,6 +117,9 @@ pub const OFFER_CONTEXT: &str = "desktop.offerContext";
 pub const OFFER_EDITOR_SERVICES: &str = "desktop.offerEditorServices";
 /// Data actions are local and scoped by the authenticated panel, never its arguments.
 pub const SCOPED_DATA_OPERATIONS: &[&str] = &[
+    "desktop.vault.get",
+    "desktop.vault.set",
+    "desktop.vault.clear",
     "desktop.data.list",
     "desktop.data.get",
     "desktop.data.commit",

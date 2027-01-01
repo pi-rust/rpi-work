@@ -8,6 +8,9 @@ use work_plugin_api::Setting;
 
 #[path = "scoped_data/database.rs"]
 mod database;
+#[path = "scoped_data/vault.rs"]
+mod vault;
+pub use vault::VaultCipher;
 #[cfg(test)]
 #[path = "scoped_data/tests.rs"]
 mod tests;
@@ -118,6 +121,29 @@ fn run(
     action: &str,
     args: Value,
 ) -> Result<Value> {
+    if !args.is_object() || !bounded(&args, MAX_DEPTH) {
+        return Err(INVALID);
+    }
+    if args.to_string().len() > MAX_ARGS {
+        return Err(LIMIT);
+    }
+    let root = database::root(directory)?;
+    let partition = partition(
+        &root,
+        record,
+        scope,
+        &Value::Bool(action.starts_with("desktop.scopedConfig.")),
+    )?;
+    let operation = partition.parse(action, args)?;
+    database::dispatch(&root, &partition, operation)
+}
+
+fn partition<'a>(
+    root: &std::path::Path,
+    record: &'a Record,
+    scope: DataScope,
+    category: &Value,
+) -> Result<Partition<'a>> {
     let (project, session) = match scope {
         DataScope::Project(project) => (project, None),
         DataScope::Session(project, session) => (project, Some(session)),
@@ -125,31 +151,23 @@ fn run(
     if std::iter::once(&project)
         .chain(session.as_ref())
         .any(|id| id.trim().is_empty() || id.len() > MAX_ID || id.contains(char::is_control))
-        || !args.is_object()
-        || !bounded(&args, MAX_DEPTH)
     {
         return Err(INVALID);
     }
-    if args.to_string().len() > MAX_ARGS {
-        return Err(LIMIT);
-    }
-    let config = action.starts_with("desktop.scopedConfig.");
-    let root = database::root(directory)?;
+    // Retain the original booleans for both pre-vault namespaces.
     let identity = json!([
         root.to_str().ok_or(UNAVAILABLE)?,
         record.manifest.id,
         record.sha256,
         project,
         session,
-        config
+        category
     ]);
-    let partition = Partition {
+    Ok(Partition {
         record,
         binding: Archive::digest(identity.to_string().as_bytes()),
-        config,
-    };
-    let operation = partition.parse(action, args)?;
-    database::dispatch(&root, &partition, operation)
+        config: category.as_bool() == Some(true),
+    })
 }
 
 fn bounded(value: &Value, depth: usize) -> bool {

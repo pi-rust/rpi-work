@@ -50,3 +50,17 @@ Use 1–32 distinct keys in a batch or selection. Each change is either `{key,va
 Obtain explicit user confirmation for both operations. Show the exact selection and the values to restore. After confirmation, recheck the original panel, local binding, registry revision and capability. Discard replies to a replaced panel. An export can initialize the local database. The backup object has the form `{format:1,binding,values:[{key,value}]}`. Treat `binding` as opaque. Restore uses the current destination version and requires the same local database, archive and scope. All entries must still pass schema validation. A backup conveys no authority and includes no records, secrets or grants. Treat it as untrusted user input.
 
 `plugin_data_conflict` requires a fresh read and a new decision. `plugin_data_invalid` indicates a malformed request, unsupported field or mismatched backup. `plugin_data_limit` indicates a size or quota violation. `plugin_data_unavailable` can indicate a busy, unsafe or damaged database. Query the current state after lost replies before deciding whether a write is needed.
+
+## User-confirmed local encrypted document
+
+Local project or session panels may request `desktop.vault.get`, `desktop.vault.set` and `desktop.vault.clear` independently. Each action requires `localOnly: true` and a native confirmation. Reading shares the decrypted document with the current plugin. Approve only trusted plugins. Saving replaces the document. Clearing removes only the current partition's document and retains its revision and system key. Existing plain records and configuration stay separate. Older hosts reject unknown capabilities.
+
+| Capability | Input | Output |
+|---|---|---|
+| `desktop.vault.get` | `{}` | `{version,found,value}`. The initial version is 0. Missing documents return `null`. |
+| `desktop.vault.set` | `{expectedVersion,value}` | `{version}`. Supply a JSON object as `value`. |
+| `desktop.vault.clear` | `{expectedVersion}` | `{version}`. Stale versions and absent documents are rejected. |
+
+Each local project or session has one document per plugin archive digest. The 15 KiB request limit, depth of 16 and total plugin quota apply. The system credential store holds the key. SQLite stores encrypted content, revision and partition metadata. AES-256-GCM authenticates the database identity, scope and revision. Verify restored data if the entire database is rolled back to an earlier snapshot. Missing keys, authentication failures and credential store denials never fall back to plain storage. Keep tokens, login credentials and private keys out of these documents. Read back an uncertain write before proceeding. Do not resend automatically.
+
+The [Vault Notes example](../../examples/work-plugin-vault-notes/plugin.json) uses a project panel. Package `examples/work-plugin-vault-notes` with the SDK and import it on a local desktop build supporting these capabilities. Open Vault Notes in the inspector, choose Read and confirm. Enter a fictional note and save it. Clear the view and read again to verify persistence. Choose Delete saved note and confirm. Reading again should display “No saved note.” Failure or timeout clears the view, including unsaved edits. The example never retries automatically.

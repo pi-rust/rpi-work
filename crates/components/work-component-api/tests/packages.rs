@@ -179,6 +179,7 @@ fn project_session_actions_require_local_grants() {
     ]
     .into_iter()
     .chain(work_component_api::SESSION_OPERATIONS.iter().copied())
+    .chain(work_component_api::SCOPED_DATA_OPERATIONS.iter().copied())
     {
         for local_only in [false, true] {
             example.manifest.actions.insert(

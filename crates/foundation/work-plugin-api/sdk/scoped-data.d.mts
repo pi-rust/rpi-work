@@ -23,6 +23,10 @@ export interface ConfigBackup {
 }
 /** Each operation requires its own host grant. Export and import also require user confirmation. */
 export interface ScopedDataApi {
+  /** User-confirmed access to one local, encrypted document per scope. */
+  'desktop.vault.get': { input: Record<string,never>; output: DataRead<Record<string,DataJson>> };
+  'desktop.vault.set': { input: {expectedVersion:number; value:Record<string,DataJson>}; output:DataVersion };
+  'desktop.vault.clear': { input: {expectedVersion:number}; output:DataVersion };
   'desktop.data.list': { input: DataList; output: DataPage };
   'desktop.data.get': { input: { key: string }; output: DataRead };
   'desktop.data.commit': { input: DataCommit; output: DataVersion };

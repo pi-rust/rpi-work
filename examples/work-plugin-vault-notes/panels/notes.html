@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vault Notes</title>
+<style>
+body{font:14px/1.5 system-ui;margin:16px;color:var(--fg,CanvasText);background:var(--bg,Canvas)}
+h1{font-size:17px;margin:0}p,output{font-size:13px;color:var(--muted,GrayText)}
+textarea,button{border:1px solid var(--line,GrayText);border-radius:7px;background:var(--card,Canvas);color:inherit;font:inherit;padding:7px 10px}
+textarea{display:block;box-sizing:border-box;resize:vertical;width:100%;min-height:160px;margin:6px 0 10px}button:disabled{opacity:.55}button:enabled{cursor:pointer}
+div{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}:focus-visible{outline:2px solid var(--accent,Highlight);outline-offset:2px}
+</style>
+<h1 id="title"></h1><p id="hint"></p>
+<label for="note" id="label"></label><textarea disabled id="note" maxlength="3000" spellcheck="false" autocomplete="off"></textarea>
+<div><button disabled id="load"></button><button disabled id="save"></button><button disabled id="clear"></button><button disabled id="lock"></button></div>
+<output role="status" id="status"></output>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const words={title:['Project note','项目笔记'],hint:['Local encrypted document. Keep access tokens and credentials out of this note.','文档加密保存在本机。请勿输入访问令牌或登录凭据。'],label:['Note','笔记内容'],load:['Read','读取'],save:['Save','保存'],clear:['Delete saved note','删除已存笔记'],lock:['Clear view','清空视图'],waiting:['Connecting…','正在连接…'],ready:['Read to start.','请先读取。'],busy:['Waiting for confirmation…','等待确认…'],loaded:['Ready to edit.','可编辑。'],empty:['No saved note.','尚无笔记。'],saved:['Saved.','已保存。'],failed:['Request unconfirmed. Read again to verify.','未确认操作结果，请重新读取核对。'],closed:['Reopen this panel to reconnect.','请重新打开面板连接。']};
+const deadline=60000,limit=3000;
+let language=0,port,sequence=0,pending,revision=null,present=false,state='waiting',dirty=false;
+function render(){
+  for(const id of ['title','hint','label','load','save','clear','lock'])$(id).textContent=words[id][language];
+  $('status').textContent=words[state][language];
+  $('load').disabled=!port||!!pending||dirty;
+  $('note').disabled=!!pending||revision===null;
+  $('save').disabled=$('note').disabled||!dirty||!$('note').value.trim();
+  $('clear').disabled=$('note').disabled||!present||dirty;
+  $('lock').disabled=revision===null&&!pending;
+}
+function reset(next){clearTimeout(pending?.timer);pending=null;revision=null;present=dirty=false;$('note').value='';state=next;render()}
+function expire(){port?.close();port=null;reset('closed')}
+function call(action,args){
+  if(!port||pending||$(action).disabled)return;
+  const id=String(++sequence);pending={id,action,timer:setTimeout(expire,deadline)};state='busy';render();
+  try{port.postMessage({type:'call',id,action,arguments:args})}catch{expire()}
+}
+function receive({data}){
+  if(data?.type==='theme'){
+    language=Number(data.locale==='zh-CN');document.documentElement.lang=language?'zh-CN':'en';
+    document.documentElement.style.colorScheme=data.mode==='dark'?'dark':'light';
+    for(const name of ['--fg','--bg','--card','--line','--accent','--muted']){
+      const color=data.values?.[name];if(typeof color==='string'&&/^#[a-f0-9]{6,8}$/i.test(color))document.documentElement.style.setProperty(name,color);
+    }
+    return render();
+  }
+  if(!pending||data?.type!=='result'||data.id!==pending.id)return;
+  const {action,timer}=pending;clearTimeout(timer);pending=null;
+  const r=data.value;
+  if('error' in data||!Number.isSafeInteger(r?.version)||r.version<0)return reset('failed');
+  if(action==='load'){
+    if(typeof r.found!=='boolean'||(r.found?(!r.version||typeof r.value?.note!=='string'||r.value.note.length>limit||Object.keys(r.value).length!==1):r.value!==null))return reset('failed');
+    $('note').value=r.found?r.value.note:'';present=r.found;state=present?'loaded':'empty';
+  }else{
+    if(r.version!==revision+1)return reset('failed');
+    present=action==='save';if(!present)$('note').value='';state=present?'saved':'empty';
+  }
+  revision=r.version;dirty=false;render();
+}
+$('note').oninput=()=>{dirty=true;state='loaded';render()};
+$('load').onclick=()=>call('load',{});
+$('save').onclick=()=>call('save',{expectedVersion:revision,value:{note:$('note').value}});
+$('clear').onclick=()=>call('clear',{expectedVersion:revision});
+$('lock').onclick=()=>pending?expire():reset('ready');
+function connect(event){
+  if(parent===window||event.source!==parent||event.data?.type!=='rpi-component-init'||event.data.protocol!==1||event.ports.length!==1)return;
+  window.removeEventListener('message',connect);port=event.ports[0];port.onmessage=receive;port.onmessageerror=expire;reset('ready');
+}
+window.addEventListener('message',connect);window.addEventListener('pagehide',expire,{once:true});render();
+parent.postMessage({type:'rpi-component-ready',protocol:1},'*');
+</script></html>

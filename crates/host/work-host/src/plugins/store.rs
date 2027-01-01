@@ -994,7 +994,7 @@ mod extension_history;
 mod extension_snapshot;
 #[path = "scoped_data.rs"]
 mod scoped_data;
-pub use scoped_data::DataScope;
+pub use scoped_data::{DataScope, VaultCipher};
 #[path = "storage.rs"]
 mod storage;
 pub use storage::PanelStorage;

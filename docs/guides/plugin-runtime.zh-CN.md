@@ -50,3 +50,9 @@ work.on('message', () => ({ signals }))
 跨插件服务和事件继续要求双方声明并获授 `background.connect.<peer>` 及对应的服务或事件权限。`work.services.call` 检查版本、输入和输出签名。`work.events.publish` 面向在线订阅者。离线投递使用另行授权的 `enqueue`、`receive` 和 `ack`。新注册无法读取旧安装的信箱。
 
 离线回归可运行 `cargo test --locked -p work-host --features background --test plugin_workers`。另加 `-- --idle` 可单独验证 60 秒空闲退出和再次唤醒，测试使用临时注册表和实际后台进程。
+
+## 复用持久任务与系统凭据
+
+本机项目可通过 `desktop.jobs.create` 创建用户审核的后台任务，提供唯一 `requestId`。宿主将任务、尝试次数和检查点保存在项目插件存储中。请使用非敏感测试数据。重启后先用 `desktop.jobs.list` 和 `desktop.jobs.get` 查询原任务，核对任务内容和尝试次数后再确认 `desktop.jobs.resume`。恢复沿用检查点，确认 `desktop.jobs.retry` 会从头开始新一轮尝试。写入结果未知时禁止自动重发。进度、暂停、取消及订阅需分别授权。见[三个进程的恢复测试](../../tests/e2e/plugin-jobs.py)。
+
+使用 HTTPS Bearer 凭据时需声明允许域名，分别申请 `desktop.secrets.request`、`desktop.secrets.use` 或 `desktop.secrets.revoke`。通过原生选择器指定文件，系统凭据库按已批准的归档、项目、根目录、别名和目标地址绑定。使用操作只返回 HTTP 状态。加密文档用于插件数据，不会导出这些凭据。见[存储与端点校验](../../apps/work-desktop/src/data/plugin_sessions/secrets.rs)。

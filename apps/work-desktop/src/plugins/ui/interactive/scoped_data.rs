@@ -1,4 +1,6 @@
 //! Local panel data admission. The bridge never accepts caller-supplied identities.
+#[path = "scoped_data/vault.rs"]
+mod vault;
 use super::Shell;
 use crate::data::Node;
 use gpui::AppContext as _;
@@ -102,6 +104,17 @@ fn confirmation(cap: &str, args: &Value) -> Result<Option<String>, String> {
     Ok(Some(detail))
 }
 
+fn vault_review(cap: &str, args: &Value) -> Result<String, String> {
+    let item = args.as_object().ok_or(INVALID)?;
+    match cap {
+        "desktop.vault.get" if item.is_empty() => return Ok(String::new()),
+        "desktop.vault.clear" if item.len() == 1 => {}
+        "desktop.vault.set" if item.len() == 2 && args["value"].is_object() => {}
+        _ => return Err(INVALID.into()),
+    }
+    Ok(args["expectedVersion"].as_u64().ok_or(INVALID)?.to_string())
+}
+
 pub(super) async fn invoke(
     shell: &WeakEntity<Shell>,
     cx: &mut AsyncWindowContext,
@@ -110,13 +123,36 @@ pub(super) async fn invoke(
     args: Value,
     navigation: Option<u64>,
 ) -> Result<Value, String> {
-    let prompt = confirmation(cap, &args)?;
+    let encrypted = matches!(
+        cap,
+        "desktop.vault.get" | "desktop.vault.set" | "desktop.vault.clear"
+    );
+    let prompt = if encrypted {
+        Some(vault_review(cap, &args)?)
+    } else {
+        confirmation(cap, &args)?
+    };
     let (binding, answer) = cx
         .update(|window, cx| {
             shell.update(cx, |shell, cx| {
                 let binding = owner(shell, token, navigation, window)?;
                 let answer = prompt.map(|detail| {
-                    let title = if cap == "desktop.scopedConfig.import" {
+                    let title = if cap == "desktop.vault.get" {
+                        shell.tr(
+                            "允许插件读取本机加密文档？",
+                            "Allow this plugin to read its encrypted document?",
+                        )
+                    } else if cap == "desktop.vault.set" {
+                        shell.tr(
+                            "允许插件覆盖本机加密文档？",
+                            "Let this plugin replace its encrypted document?",
+                        )
+                    } else if cap == "desktop.vault.clear" {
+                        shell.tr(
+                            "删除此插件的本机加密文档？",
+                            "Delete this plugin’s local encrypted document?",
+                        )
+                    } else if cap == "desktop.scopedConfig.import" {
                         shell.tr("恢复所选插件配置？", "Restore selected plugin settings?")
                     } else {
                         shell.tr(
@@ -128,7 +164,12 @@ pub(super) async fn invoke(
                         DataScope::Project(_) => shell.tr("当前项目", "Current project"),
                         DataScope::Session(..) => shell.tr("当前会话", "Current session"),
                     };
-                    let detail = format!("{} · {label}\n{detail}", binding.id);
+                    let detail = if encrypted && cap != "desktop.vault.get" {
+                        let revision = shell.tr("当前版本", "Expected version");
+                        format!("{} · {label}\n{revision} {detail}", binding.id)
+                    } else {
+                        format!("{} · {label}\n{detail}", binding.id)
+                    };
                     window.prompt(
                         PromptLevel::Warning,
                         title,
@@ -183,7 +224,13 @@ pub(super) async fn invoke(
     }
     let scope = binding.scope.clone();
     let result = cx
-        .background_spawn(async move { guard.scoped_data(scope, args) })
+        .background_spawn(async move {
+            if encrypted {
+                guard.vault_data(scope, args, &vault::DesktopCipher)
+            } else {
+                guard.scoped_data(scope, args)
+            }
+        })
         .await;
     if !valid(cx) {
         return Err(STALE.into());
@@ -205,4 +252,32 @@ fn transfers_preview_only_explicit_keys_and_reject_ambiguous_values() {
     input["backup"]["values"][1]["key"] = json!("enabled");
     assert!(confirmation("desktop.scopedConfig.import", &input).is_err());
     assert!(confirmation("desktop.scopedConfig.export", &json!({"keys":["x\nspoof"]})).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn vault_confirmation_never_previews_data_or_accepts_a_scope_override() {
+    use serde_json::json;
+    assert_eq!(vault_review("desktop.vault.get", &json!({})).unwrap(), "");
+    assert_eq!(
+        vault_review(
+            "desktop.vault.set",
+            &json!({"expectedVersion":3,"value":{"sample":"demo"}})
+        )
+        .unwrap(),
+        "3"
+    );
+    assert_eq!(
+        vault_review("desktop.vault.clear", &json!({"expectedVersion":5})).unwrap(),
+        "5"
+    );
+    assert!(vault_review("desktop.vault.clear", &json!({})).is_err());
+    assert!(vault_review("desktop.vault.get", &json!({"session":"other"})).is_err());
+    assert!(
+        vault_review(
+            "desktop.vault.set",
+            &json!({"expectedVersion":0,"value":[],"project":"other"})
+        )
+        .is_err()
+    );
 }

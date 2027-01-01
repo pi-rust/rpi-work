@@ -213,3 +213,17 @@ export function negotiatedRpc(worker: WorkBackground) {
   const invalid:string = sum.call({count:1,unit:'ms'});
   return label;
 }
+
+export async function encryptedNotes(client:ProjectClient<{
+  load:'desktop.vault.get', save:'desktop.vault.set', clear:'desktop.vault.clear'
+}>) {
+  const data = await client.call('load', {});
+  const saved = await client.call('save', {expectedVersion:data.version, value:{items:['demo']}});
+  await client.call('clear', {expectedVersion:saved.version});
+  // @ts-expect-error Scope always comes from the native panel.
+  await client.call('load', {project:'other'});
+  // @ts-expect-error Clearing requires a current version.
+  await client.call('clear', {});
+  // @ts-expect-error Only an object can be saved.
+  await client.call('save', {expectedVersion:data.version, value:null});
+}

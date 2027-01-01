@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "example.vault-notes",
+  "version": "1.0.0",
+  "title": "Vault Notes · 加密笔记",
+  "description": "One local project note. Each read, write or removal requires native confirmation.",
+  "panels": [{"id":"notes","title":"Vault Notes · 加密笔记","slot":"inspector.tabs","entry":"notes.html","protocol":1}],
+  "actions": {
+    "load": {"capability":"desktop.vault.get","localOnly":true},
+    "save": {"capability":"desktop.vault.set","localOnly":true},
+    "clear": {"capability":"desktop.vault.clear","localOnly":true}
+  }
+}

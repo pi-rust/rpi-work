@@ -19,7 +19,9 @@ pub use legacy::{LegacyCatalog, Plugin, Prompt};
 pub use preferences::{
     MarketChange, MarketSource, MigrationItem, MigrationReview, Preferences, UpdatePolicy,
 };
-pub use store::{DataScope, ExportError, InspectorAdmission, PanelStorage, Record, Store};
+pub use store::{
+    DataScope, ExportError, InspectorAdmission, PanelStorage, Record, Store, VaultCipher,
+};
 
 fn settings_directory() -> Result<PathBuf, String> {
     work_client::native_config_directory().ok_or_else(|| "Plugin settings path unavailable".into())

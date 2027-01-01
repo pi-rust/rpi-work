@@ -2192,6 +2192,18 @@ impl Shell {
                 "经确认定位到本次点选的搜索结果",
                 "Ask to locate the selected search result",
             ),
+            "desktop.vault.get" => (
+                "确认后读取当前项目或会话的加密文档",
+                "Read the encrypted document in this scope after confirmation",
+            ),
+            "desktop.vault.set" => (
+                "确认后按版本保存当前作用域的加密文档",
+                "Save a versioned encrypted document in this scope after confirmation",
+            ),
+            "desktop.vault.clear" => (
+                "确认后删除当前作用域的加密文档",
+                "Delete the encrypted document in this scope after confirmation",
+            ),
             "desktop.data.list" => (
                 "列出当前项目或会话的插件私有记录键",
                 "List this plugin’s local project or session keys",

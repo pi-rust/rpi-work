@@ -451,3 +451,120 @@ fn simultaneous_first_writes_create_one_database_and_report_conflicts() {
         json!({"version":1,"found":true,"value":true})
     );
 }
+
+// This adapter observes storage calls only. Native AES and keyring tests live in
+// the desktop crate. No system credential store is accessed by these fixtures.
+#[derive(Default)]
+struct FixtureVault(std::cell::RefCell<std::collections::BTreeMap<(String, String, u64), Value>>);
+impl VaultCipher for FixtureVault {
+    fn seal(
+        &self,
+        account: &str,
+        binding: &str,
+        version: u64,
+        value: &Value,
+        _create: bool,
+    ) -> Option<String> {
+        self.0
+            .borrow_mut()
+            .insert((account.into(), binding.into(), version), value.clone());
+        Some(format!("fixture-{version}"))
+    }
+    fn open(&self, account: &str, binding: &str, version: u64, ciphertext: &str) -> Option<Value> {
+        if ciphertext != format!("fixture-{version}") {
+            return None;
+        }
+        self.0
+            .borrow()
+            .get(&(account.into(), binding.into(), version))
+            .cloned()
+    }
+}
+
+#[test]
+fn vault_rejects_plain_grants_and_preserves_data_on_stale_writes() {
+    let read = "desktop.vault.get";
+    let write = "desktop.vault.set";
+    let clear = "desktop.vault.clear";
+    let mut d = Device::new();
+    assert!(d.admit(ID, read).is_err());
+    let fixture = FixtureVault::default();
+    assert!(
+        d.admit(ID, GET)
+            .unwrap()
+            .vault_data(project(), json!({}), &fixture)
+            .is_err()
+    );
+    d.install("secure-panel", "1.0.0", &[GET, LIST, read, write, clear]);
+    let admit = |op| d.admit("secure-panel", op).unwrap();
+    let call = |op, body| admit(op).vault_data(project(), body, &fixture);
+    let payload = json!({"memo":"fictional display fixture"});
+    let save = json!({"expectedVersion":0,"value":payload});
+    let empty = json!({"version":0,"found":false,"value":null});
+    assert_eq!(call(read, json!({})).unwrap(), empty);
+    assert!(admit(read).scoped_data(project(), json!({})).is_err());
+    assert_eq!(call(write, save.clone()).unwrap(), json!({"version":1}));
+    assert_eq!(call(write, save).unwrap_err(), CONFLICT);
+    assert_eq!(
+        call(clear, json!({"expectedVersion":0})).unwrap_err(),
+        CONFLICT
+    );
+    assert_eq!(
+        admit(read)
+            .vault_data(
+                DataScope::Session("project".into(), "one".into()),
+                json!({}),
+                &fixture
+            )
+            .unwrap(),
+        empty
+    );
+    assert_eq!(
+        admit(LIST).scoped_data(project(), json!({})).unwrap()["keys"],
+        json!([])
+    );
+    assert_eq!(
+        admit(GET)
+            .scoped_data(project(), json!({"key":"sealed"}))
+            .unwrap(),
+        empty
+    );
+    let db = d
+        .path()
+        .join("plugin-data-v1")
+        .join(format!("{}.sqlite", Archive::digest(b"secure-panel")));
+    let bytes = fs::read(&db).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("fictional display fixture"));
+    assert_eq!(
+        admit(read)
+            .vault_data(project(), json!({}), &FixtureVault::default())
+            .unwrap_err(),
+        UNAVAILABLE
+    );
+    assert_eq!(
+        admit(write)
+            .vault_data(
+                project(),
+                json!({"expectedVersion":1,"value":{}}),
+                &FixtureVault::default()
+            )
+            .unwrap_err(),
+        UNAVAILABLE
+    );
+    for bad in [
+        json!({"expectedVersion":1,"value":[]}),
+        json!({"expectedVersion":1,"value":{"token":true}}),
+        json!({"expectedVersion":1,"value":{},"project":"other"}),
+    ] {
+        assert_eq!(call(write, bad).unwrap_err(), INVALID);
+    }
+    assert_eq!(call(read, json!({})).unwrap()["value"], payload);
+    assert_eq!(
+        call(clear, json!({"expectedVersion":1})).unwrap(),
+        json!({"version":2})
+    );
+    assert_eq!(
+        call(read, json!({})).unwrap(),
+        json!({"version":2,"found":false,"value":null})
+    );
+}

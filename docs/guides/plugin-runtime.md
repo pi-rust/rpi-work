@@ -50,3 +50,9 @@ Treat notifications as best effort. Never make revocation depend on cleanup. Rev
 Cross-plugin services and events continue to require reciprocal `background.connect.<peer>` grants and the relevant service or event grants. `work.services.call` checks the requested version and input/output signature. `work.events.publish` targets live subscribers. For offline delivery use `enqueue`, `receive` and `ack` with their own grants. A new registration cannot consume the prior installation's mailbox.
 
 Run `cargo test --locked -p work-host --features background --test plugin_workers` for the offline suite. Append `-- --idle` to test the 60-second idle period and reactivation separately with a temporary registry and a real worker process.
+
+## Existing persistent tasks and credentials
+
+For a local project, `desktop.jobs.create` requires a user-reviewed worker task and a unique `requestId`. The host stores the task, attempts and checkpoints in the project plugin store. Use non-sensitive test input. After a restart, query `desktop.jobs.list` and `desktop.jobs.get` first. Check the original task and attempt before confirming `desktop.jobs.resume`. Resume retains the checkpoint. A confirmed `desktop.jobs.retry` starts a new attempt without the old checkpoint. Never automatically resubmit a write with an unknown outcome. Request progress, pause, cancellation and subscriptions separately. [Three-process recovery test](../../tests/e2e/plugin-jobs.py).
+
+For an HTTPS bearer credential, declare allowed domains and independently request `desktop.secrets.request`, `desktop.secrets.use` or `desktop.secrets.revoke`. The native picker supplies the file and the OS credential store binds the credential to the approved archive, project, root, alias and endpoint. Use returns only HTTP status. The encrypted document API is for plugin data and does not export these credentials. [Storage and endpoint checks](../../apps/work-desktop/src/data/plugin_sessions/secrets.rs).
