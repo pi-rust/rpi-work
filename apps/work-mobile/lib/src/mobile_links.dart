@@ -100,11 +100,17 @@ class _DirectoryPage extends StatefulWidget {
 class _DirectoryPageState extends State<_DirectoryPage> {
   // Limit exposure while disconnected, when remote revocations cannot arrive.
   static const _lifetime = Duration(minutes: 5);
-  List<_DirectoryEntry>? _snapshot;
+  SealedDirectory? _snapshot;
+  Object? _writing;
+  bool _failed = false;
+  Future<List<_DirectoryEntry>?>? _display;
   Timer? _expiry;
 
   void _forget() {
     _expiry?.cancel();
+    _writing = null;
+    _display = null;
+    _snapshot?.dispose();
     _snapshot = null;
     widget.links.pinned = false;
   }
@@ -115,23 +121,62 @@ class _DirectoryPageState extends State<_DirectoryPage> {
     super.dispose();
   }
 
-  void _pin(bool value) {
+  Future<void> _pin(bool value) async {
     final catalog = widget.catalog;
-    if (catalog._links != widget.links ||
-        !catalog._live ||
-        widget.links.offline) {
+    if (!widget.links.active(catalog)) return;
+    setState(() {
+      _forget();
+      _failed = false;
+    });
+    if (!value) return;
+    final token = _writing = Object();
+    final links = widget.links;
+    final sealed = await SealedDirectory.seal(
+      links.key,
+      jsonEncode([
+        for (final item in catalog._items.where(catalog._visible))
+          [item.plugin, item.id, item.slot.wire],
+      ]),
+    );
+    if (!mounted || _writing != token || !links.active(catalog)) {
+      sealed?.dispose();
       return;
     }
     setState(() {
-      _forget();
-      if (!value) return;
-      _snapshot = [
-        for (final item in catalog._items.where(catalog._visible))
-          (plugin: item.plugin, id: item.id, slot: item.slot),
-      ];
-      widget.links.pinned = true;
+      _writing = null;
+      _snapshot = sealed;
+      if (sealed == null) {
+        _failed = true;
+        return;
+      }
+      links.pinned = true;
       _expiry = Timer(_lifetime, () => setState(_forget));
     });
+  }
+
+  Future<List<_DirectoryEntry>?> _open(SealedDirectory snapshot) async {
+    final links = widget.links;
+    final text = await snapshot.read(links.key);
+    if (text == null ||
+        !mounted ||
+        widget.catalog._links != links ||
+        !links.offline ||
+        _snapshot != snapshot) {
+      return null;
+    }
+    // Only internally encoded, authenticated triples may reach this decoder.
+    try {
+      return [
+        for (final raw in jsonDecode(text) as List)
+          (
+            plugin: raw[0] as String,
+            id: raw[1] as String,
+            slot: MobileSlot.values.singleWhere((s) => s.wire == raw[2]),
+          ),
+      ];
+    } catch (_) {
+      return null;
+    }
   }
 
   @override
@@ -140,21 +185,35 @@ class _DirectoryPageState extends State<_DirectoryPage> {
     if (widget.links.offline) {
       final snapshot = _snapshot;
       if (snapshot == null) return Center(child: Text(_unavailable(context)));
-      return ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Text(
-            context.tr(
-              '离线只读 · 目录可能已过期，关闭页面即清除。',
-              'Offline and read-only. This directory may be outdated. Closing the page clears it.',
-            ),
-          ),
-          for (final entry in snapshot)
-            ListTile(
-              title: Text('${entry.plugin} / ${entry.id}'),
-              subtitle: Text(_label(context, entry.slot)),
-            ),
-        ],
+      return FutureBuilder<List<_DirectoryEntry>?>(
+        future: _display ??= _open(snapshot),
+        builder: (context, result) {
+          if (result.connectionState != ConnectionState.done) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          final data = result.data;
+          if (data == null ||
+              widget.catalog._links != widget.links ||
+              snapshot != _snapshot) {
+            return Center(child: Text(_unavailable(context)));
+          }
+          return ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              Text(
+                context.tr(
+                  '离线只读 · 目录可能已过期，关闭页面即清除。',
+                  'Offline and read-only. This directory may be outdated. Closing the page clears it.',
+                ),
+              ),
+              for (final entry in data)
+                ListTile(
+                  title: Text('${entry.plugin} / ${entry.id}'),
+                  subtitle: Text(_label(context, entry.slot)),
+                ),
+            ],
+          );
+        },
       );
     }
     return ListView(
@@ -166,13 +225,20 @@ class _DirectoryPageState extends State<_DirectoryPage> {
           ),
           subtitle: Text(
             context.tr(
-              '仅在本页内存中保留 ID 和位置，最多 $minutes 分钟。',
-              'Keep only IDs and locations in memory on this page for up to $minutes minutes.',
+              '仅在本页内存中加密保留 ID 和位置，最多 $minutes 分钟。',
+              'Keep only encrypted IDs and locations in memory on this page for up to $minutes minutes.',
             ),
           ),
           value: _snapshot != null,
-          onChanged: _pin,
+          onChanged: _writing == null ? _pin : null,
         ),
+        if (_failed)
+          Text(
+            context.tr(
+              '无法加密目录，未保留副本。',
+              'Could not encrypt the directory. Nothing was retained.',
+            ),
+          ),
         const Divider(),
         _OnlineLinks(catalog: widget.catalog, links: widget.links),
       ],

@@ -13,6 +13,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'node/work_node.dart';
+import 'mobile_directory.dart';
 import 'work_controls.dart';
 import 'session_status.dart';
 import 'work_language.dart';

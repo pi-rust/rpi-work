@@ -24,4 +24,6 @@ Scanning does not use the clipboard. A different device or login cannot use this
 
 While connected, turn on **Keep a read-only directory if offline** and leave the page open. The switch starts off. For up to five minutes from selection, the page keeps only the visible plugin IDs, entry IDs and locations in memory. It saves no titles, plugin output, form values or messages to the snapshot or to disk.
 
+Each snapshot uses a fresh temporary AES-256-GCM key and authenticates the random page identity. The offline view decrypts the list for display. Expiry or clearing destroys the key. If encryption or authentication fails, the directory stays unavailable. The encrypted snapshot and key share the app process. A compromised device could still read memory or capture the screen.
+
 When the device reports an offline network, the open page becomes a read-only list. It offers no plugin actions, QR or clipboard controls. Offline devices cannot receive new revocations, so this list may be outdated. A known denial or revocation clears it. Turning off the switch, closing the page, leaving the foreground, switching project or conversation, replacing the catalog or starting a reconnect also clears it. Return online and select it again to create a new snapshot.
