@@ -243,3 +243,13 @@ export async function measureLocalFixture(run:()=>Promise<void>) {
   const {svg,samples,after}=await profileFixture(run,{labels:['fixtureCall']});
   return {svg,samples,delta:after.heapUsed-initial.heapUsed};
 }
+
+export async function useMessageCard(panel:ProjectClient<{claim:'desktop.takeUiAction', update:'desktop.publishMessageCard'}>) {
+  const reference=(await panel.call('claim',{}))?.cardReference;
+  if (!reference) return;
+  const input={reference,id:'input',expectedRevision:0};
+  const {revision}=await panel.call('update',{...input,component:{kind:'list',items:['One']}});
+  // @ts-expect-error Native submit controls cannot be published in a message.
+  await panel.call('update',{...input,component:{kind:'input',id:'q',label:'Query'}});
+  return revision;
+}

@@ -139,6 +139,11 @@ impl InspectorBundle {
             {
                 return Err("Snapshot reads require localOnly and an extension dependency".into());
             }
+            if name == work_component_api::PUBLISH_MESSAGE_CARD
+                && !message_target(component, manifest)
+            {
+                return Err("message_card_target_required".into());
+            }
             if name.starts_with("background.") {
                 return Err("Declare worker grants in plugin.json".into());
             }
@@ -198,4 +203,41 @@ impl InspectorBundle {
         }
         Ok(Self(bundle, paths))
     }
+}
+
+// A card grant is only usable through a local, one-shot message action and a
+// session panel owned by the same archive. Legacy static renderers need neither.
+fn message_target(component: &ComponentManifest, manifest: &Manifest) -> bool {
+    use crate::{UiAction, UiScope, UiSlot};
+    let local_claim = component
+        .actions
+        .values()
+        .any(|action| action.capability == crate::TAKE_UI_ACTION && action.local_only);
+    let card_for = |role: &str| {
+        manifest.contributions.iter().any(|item| {
+            matches!(item, Contribution::Ui {
+            slot: UiSlot::MessageRenderer, scope: UiScope::Session,
+            component: Some(view), tool: Some(target), ..
+        } if target == role && view.allows_live())
+        })
+    };
+    local_claim
+        && (card_for("user") || card_for("assistant"))
+        && manifest.contributions.iter().any(|item| {
+            let Contribution::Ui {
+                slot: UiSlot::ConversationMessageHeader | UiSlot::ConversationMessageFooter,
+                scope: UiScope::Session,
+                action: Some(UiAction::RunAction { target }),
+                ..
+            } = item
+            else {
+                return false;
+            };
+            component.panels.iter().any(|p| p.id == *target)
+                && manifest.contributions.iter().any(|m| {
+                    matches!(m, Contribution::Ui {
+                id, scope: UiScope::Session, slot, ..
+            } if id == target && slot.is_panel())
+                })
+        })
 }

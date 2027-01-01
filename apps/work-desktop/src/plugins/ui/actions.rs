@@ -1,4 +1,5 @@
 //! User-initiated actions. An invocation belongs to a single document and grant.
+mod card;
 mod editor;
 mod locate;
 use super::{Contribution, Shell, Surface, UiAction, UiSlot};
@@ -325,6 +326,7 @@ impl super::workspace::PluginCommand {
 }
 
 pub(super) struct Invocation {
+    card: Option<Box<card::Lease>>,
     locating: bool,
     editor: Option<crate::shell::project_files::EditorStamp>,
     action: ContextAction,
@@ -518,7 +520,9 @@ impl Shell {
                             self.desktop_plugins.archives.revision,
                             self.navigation_revision,
                         ),
-                        sequence: if Self::developer_slot(slot){self.transcript.rows_revision}else{self.files.plugin_sequence()},
+                        sequence: if Self::developer_slot(slot) || matches!(slot, UiSlot::ConversationMessageHeader | UiSlot::ConversationMessageFooter) {
+                            self.transcript.rows_revision
+                        } else { self.files.plugin_sequence() },
                         connection: self.node.clone(),
                     },
                     action.is_some() && !matches!(entry.view,Contribution::Ui{component:Some(view),..} if view.requires_submit()) && (!matches!(action,Some(UiAction::RunWorker{})) || self.worker_action_available(entry.plugin)),
@@ -1028,14 +1032,18 @@ impl Shell {
             let timer = cx.background_executor().timer(ACTION_LIFETIME);
             cx.spawn(async move |this, cx| {
                 timer.await;
-                let _ = this.update(cx, |shell, _| {
-                    if let Some(document) = shell.plugin_ui.document_for_mut(&request) {
-                        document.invocation = None;
+                let _ = this.update(cx, |shell, cx| {
+                    if let Some(document) = shell.plugin_ui.document_for_mut(&request)
+                        && document.invocation.take().is_some_and(|v| v.card.is_some())
+                    {
+                        shell.repaint_transcript(cx);
+                        cx.notify();
                     }
                 });
             })
             .detach();
             doc.invocation = Some(Invocation {
+                card: None,
                 locating: false,
                 editor,
                 action,
@@ -1114,6 +1122,14 @@ impl Shell {
         }
         let action = &invocation.action;
         let mut result = json!({"action":action.source.key.contribution,"slot":action.slot,"context":action.target.as_ref()});
+        if let Some(lease) = self.message_lease(action) {
+            let reference = uuid::Uuid::new_v4().to_string();
+            result["cardReference"] = json!(reference);
+            invocation.reference = Some(reference);
+            invocation.card = Some(Box::new(lease));
+            self.plugin_ui.document_for_mut(token)?.invocation = Some(invocation);
+            return Some(result);
+        }
         if invocation.editor.is_some() {
             if self.editor_gesture(action, cx).as_ref() != invocation.editor.as_ref() {
                 return None;

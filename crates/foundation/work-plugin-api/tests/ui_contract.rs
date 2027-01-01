@@ -997,6 +997,7 @@ fn a_project_worker_can_request_display_updates_but_not_panel_access() {
     );
     for action in [
         TAKE_UI_ACTION,
+        work_plugin_api::PUBLISH_MESSAGE_CARD,
         READ_UI_ATTACHMENT,
         SET_UI_CONTROLS,
         "desktop.observeInput",

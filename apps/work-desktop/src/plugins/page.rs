@@ -2284,6 +2284,10 @@ impl Shell {
                 "读取你点击的图片或附件内容（需要插件动作授权）",
                 "Read the clicked image or attachment (also requires UI action access)",
             ),
+            work_plugin_api::PUBLISH_MESSAGE_CARD => (
+                "临时更新你选中的本机消息卡片",
+                "Temporarily update the local message card you select",
+            ),
             work_plugin_api::TAKE_UI_ACTION => (
                 "在点击插件动作后一次性读取目标、选中文字或代码（可能含未保存内容）",
                 "Read the clicked target, selected text or code once, including unsaved selections",

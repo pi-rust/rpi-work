@@ -1,0 +1,10 @@
+{
+  "schemaVersion":2,"id":"example.live-card","name":"Live review · 动态复核","version":"1.0.0",
+  "engines":{"work":">=0.1.94, <0.2.0"},
+  "contributions":[
+    {"type":"ui","slot":"workspace.bottom.panels","scope":"session","id":"review","title":"Live review · 动态复核"},
+    {"type":"ui","slot":"conversation.message.header","scope":"session","id":"pick","title":"Attach review · 关联复核","action":{"type":"runAction","target":"review"}},
+    {"type":"ui","slot":"conversation.message.renderer","scope":"session","id":"input","tool":"user","title":"Review · 复核","component":{"kind":"table","columns":["Task · 任务","State · 状态"],"rows":[["Review · 复核","Idle · 等待"]]}},
+    {"type":"ui","slot":"conversation.message.renderer","scope":"session","id":"output","tool":"assistant","title":"Review · 复核","component":{"kind":"table","columns":["Task · 任务","State · 状态"],"rows":[["Review · 复核","Idle · 等待"]]}}
+  ]
+}

@@ -106,6 +106,8 @@ pub const TAKE_SLASH_COMMAND: &str = "desktop.takeSlashCommand";
 
 /// Consume a user-invoked UI action in its target panel under a separate grant.
 pub const TAKE_UI_ACTION: &str = "desktop.takeUiAction";
+/// Publish a temporary display on one explicitly selected local message.
+pub const PUBLISH_MESSAGE_CARD: &str = "desktop.publishMessageCard";
 /// Read only a bounded chunk of the image or attachment the user chose.
 pub const READ_UI_ATTACHMENT: &str = "desktop.readUiAttachment";
 /// Read this caller's current live publication revision and item count only.
@@ -156,6 +158,7 @@ pub const INSPECTOR_OPERATIONS: &[&str] = &[
     SET_UI_CONTROLS,
     TAKE_SLASH_COMMAND,
     TAKE_UI_ACTION,
+    PUBLISH_MESSAGE_CARD,
     READ_UI_ATTACHMENT,
     GET_UI_REVISION,
     LOCATE_SEARCH_RESULT,
@@ -393,6 +396,7 @@ impl Bundle {
                     || a.capability.starts_with("desktop.runtime.")
                     || workflow::OPERATIONS.contains(&a.capability.as_str())
                     || SCOPED_DATA_OPERATIONS.contains(&a.capability.as_str())
+                    || a.capability == PUBLISH_MESSAGE_CARD
                     || a.capability == OFFER_EDITOR_SERVICES
                     || matches!(
                         a.capability.as_str(),

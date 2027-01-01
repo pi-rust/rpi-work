@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box;min-width:0}body{font:14px/1.45 system-ui;color:var(--fg,CanvasText);background:var(--bg,Canvas);margin:12px auto;padding:0 12px;max-width:840px;overflow-wrap:anywhere}header,nav,label{display:flex;gap:8px;align-items:center;flex-wrap:wrap}header{justify-content:space-between}input,button,select,textarea{font:inherit;color:inherit;background:var(--card,Canvas);border:1px solid var(--line,GrayText);border-radius:5px;max-width:100%;padding:5px}button:enabled{cursor:pointer;border-color:var(--accent,Highlight)}button:disabled{opacity:.55}fieldset{margin:0;padding:0;border:0}label,output{margin:8px 0}input{flex:1;min-width:120px}textarea,output{width:100%;display:block}progress{accent-color:var(--accent,Highlight)}
+</style>
+<header><strong data-t="title"></strong><button id="claim" data-t="claim" disabled></button></header>
+<output id="status" role="status"></output>
+<fieldset id="editor" disabled>
+<nav><button id="add" data-t="add"></button><button id="undo" data-t="undo"></button><progress id="meter" value="0" max="1"></progress></nav>
+<div id="rows"></div><nav><button id="preview" data-t="preview"></button><button id="publish" data-t="publish" disabled></button></nav>
+<textarea aria-label="JSON" id="json" readonly rows="3" hidden></textarea>
+</fieldset>

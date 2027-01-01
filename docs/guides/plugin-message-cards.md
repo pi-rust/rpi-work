@@ -37,6 +37,18 @@ Labels and cells allow 160 UTF-8 bytes. Page and timeline bodies allow 512 bytes
 
 ## Trust and compatibility
 
-The host displays the plugin ID. Card data is static and literal, including `{{text}}`. No message body is read by the card, and clicks stay in GPUI. A card cannot submit a form, run a worker, update the draft, send a message or approve a tool. Use the host's normal approval dialog for permission requests. Live item replacement is unavailable on this slot.
+The host displays the plugin ID. Default card data is static and literal, including `{{text}}`. No message body is read by the card, and clicks stay in GPUI. A card cannot submit a form, run a worker, update the draft, send a message or approve a tool. Use the host's normal approval dialog for permission requests. Generic `desktop.setUiItems` and `desktop.patchUiItems` cannot override this slot.
 
 Existing `text` templates keep their source projection and optional `openPanel` action. Tool renderers are unchanged. Older hosts reject a component on this slot. Keep the appropriate minimum version in `engines.work` when distributing a card.
+
+## Temporary updates for one message
+
+The [live review sample](../../examples/work-plugin-live-card/plugin.json) requires a compatible local host in `>=0.1.94, <0.2.0`. Run `python3 examples/work-plugin-live-card/pack.py > live-card.tar` at the repository root. Import the archive and review the separate `desktop.takeUiAction` and `desktop.publishMessageCard` grants. Expand **Review** beside a saved message. Choose **Attach review** above that message and **Use selected message** in the bottom panel. Enter public task labels, preview the JSON and choose **Update card**. Restore an earlier draft in the panel and preview again before publishing. The checklist stays in memory and never writes to the conversation or a file.
+
+Declare `localOnly: true` for both actions. Use `runAction` from `conversation.message.header` or `conversation.message.footer` to open a session panel in the same plugin. Claim the action once. Only a stable user message or a completed assistant reply can yield a `cardReference`. The claim carries a role and row identifier without the body. A first update can use the following payload.
+
+```json
+{"reference":"<cardReference>","id":"input","expectedRevision":0,"component":{"kind":"table","columns":["Task","State"],"rows":[["Check docs","Done"]]}}
+```
+
+The ID must match the plugin's declared `table`, `list`, `tree`, `chart` or `timeline` for this role. Keep the declared kind. The first success binds the card ID. Use the returned `revision` for each subsequent request. The host permits up to 16 updates within 30 seconds of the original click. Collapsing a card only hides it. Hiding the panel, changing the message list revision, switching sessions or connections, replacing the plugin, revoking access or reaching expiry restores the manifest data. Select the message again after an error or an uncertain reply. Existing plugins need no additional grants. Older hosts reject the unknown operation.

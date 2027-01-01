@@ -975,6 +975,12 @@ async fn invoke(
                             .map(Dispatch::Immediate)
                             .ok_or_else(|| "Attachment unavailable".into())
                     }
+                    work_plugin_api::PUBLISH_MESSAGE_CARD => {
+                        let revision = shell.publish_message_card(token, arguments, cx)?;
+                        shell.repaint_transcript(cx);
+                        cx.notify();
+                        Ok(Dispatch::Immediate(json!({"revision":revision})))
+                    }
                     work_plugin_api::TAKE_UI_ACTION => {
                         serde_json::from_value::<EmptyArguments>(arguments)
                             .map_err(|_| "Expected no arguments")?;

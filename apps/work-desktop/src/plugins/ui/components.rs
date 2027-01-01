@@ -120,7 +120,12 @@ impl Shell {
         {
             return None;
         }
-        let view = published.or(component.as_deref())?;
+        let card = if slot == UiSlot::MessageRenderer {
+            self.message_card_data(key, binding, context?, cx)
+        } else {
+            None
+        };
+        let view = card.or(published).or(component.as_deref())?;
         if !view.valid_for(slot) {
             return None;
         }

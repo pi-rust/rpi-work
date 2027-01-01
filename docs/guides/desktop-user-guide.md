@@ -182,7 +182,7 @@ In **Settings → Integrations → Plugin Management**, select a plugin’s sett
 ### Use plugin entries
 
 - When a terminal, debug or test entry is enabled for your project, choose **Developer tools → Plugin authoring** in the header. Search by area or slot ID, select a slot, edit the plugin name and check the read-only preview. Copy `plugin.json` after validation. Simulated queries grant no access. Closing the drawer discards edits you have not copied.
-- Plugins with native cards can show their titles beside saved messages. Click to expand or close. Sort a table by a column, or switch the pivot grouping and select a group for details. Data comes from the manifest. Card clicks cannot send messages or approve tool calls.
+- Plugins with native cards can show their titles beside saved messages. Click to expand or close. Sort a table by a column, or switch the pivot grouping and select a group for details. Cards initially show manifest data. With separate permission, open a plugin action on a saved local message to update its card from the companion panel. Hiding the panel, switching sessions or reaching 30 seconds from the gesture restores the default content. Card clicks cannot send messages or approve tool calls.
 
 See the [manifest builder](plugin-authoring-desktop.md), [message cards](plugin-message-cards.md) and [offline plugin examples](plugin-apps.md).
 

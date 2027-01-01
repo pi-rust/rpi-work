@@ -1,0 +1,5 @@
+{
+  "schemaVersion":1,"id":"example.live-card","title":"Live review · 动态复核","version":"1.0.0","description":"Temporary review table · 临时复核表格",
+  "panels":[{"id":"review","slot":"workspace.bottom.panels","entry":"review.html","title":"Live review · 动态复核","protocol":1}],
+  "actions":{"claim":{"capability":"desktop.takeUiAction","localOnly":true},"publish":{"capability":"desktop.publishMessageCard","localOnly":true}}
+}

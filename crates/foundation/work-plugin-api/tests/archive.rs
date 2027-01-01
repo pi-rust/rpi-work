@@ -873,3 +873,52 @@ fn checkpoint_actions_are_local_only_and_project_scoped() {
         assert!(!validate(scope, true, "0.1.94"));
     }
 }
+
+#[test]
+fn live_cards_require_a_local_claim_renderer_and_session_panel() {
+    use serde_json::{Value, json};
+    let validate = |mutation: &str| {
+        let mut plugin: Value = serde_json::from_str(include_str!(
+            "../../../../examples/work-plugin-live-card/plugin.json"
+        ))
+        .unwrap();
+        let mut bundle: Value = serde_json::from_str(include_str!(
+            "../../../../examples/work-plugin-live-card/panels/component.json"
+        ))
+        .unwrap();
+        match mutation {
+            "remote" => bundle["actions"]["publish"]["localOnly"] = json!(false),
+            "remote claim" => bundle["actions"]["claim"]["localOnly"] = json!(false),
+            "no gesture" => {
+                plugin["contributions"].as_array_mut().unwrap().remove(1);
+            }
+            "no renderer" => plugin["contributions"].as_array_mut().unwrap().truncate(2),
+            "project" => {
+                for i in 0..2 {
+                    plugin["contributions"][i]["scope"] = json!("project");
+                }
+            }
+            "ok" => (),
+            _ => unreachable!(),
+        }
+        let mut archive = tar::Builder::new(Vec::new());
+        add(&mut archive, "plugin.json", plugin.to_string().as_bytes());
+        add(
+            &mut archive,
+            "panels/component.json",
+            bundle.to_string().as_bytes(),
+        );
+        add(&mut archive, "panels/review.html", b"<p>fixture</p>");
+        Archive::parse(&archive.into_inner().unwrap(), "0.1.94").map(|_| ())
+    };
+    validate("ok").unwrap();
+    for invalid in [
+        "remote",
+        "remote claim",
+        "no gesture",
+        "no renderer",
+        "project",
+    ] {
+        assert!(validate(invalid).is_err(), "{invalid}");
+    }
+}

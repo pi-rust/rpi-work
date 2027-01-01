@@ -202,7 +202,7 @@ export type UiActionTarget =
   (UiAttachmentReference & ({kind:'attachment',name:string,index:number,mime:string} |
     {kind:'image',name:string,index:number,width:number,height:number}));
 /** Only a fresh local editor click with a separate offer grant can include editorReference. */
-export type UiActionInvocation = {action:string,slot:string,context:UiActionTarget,editorReference?:string};
+export type UiActionInvocation = {action:string,slot:string,context:UiActionTarget,editorReference?:string,cardReference?:string};
 /** Half-open UTF-8 byte offsets into the original document, never JS string indexes. */
 export type EditorSpan = {start:number,end:number};
 /** Omit path for the bound document. expected must match the original range exactly. */
@@ -229,6 +229,8 @@ export type UiChangeReceipt = {count:number,revision:number};
 export type ProjectOperations = import('./scoped-data.mjs').ScopedDataOperations & {
   /** Requires its own grant. Returns null when no invocation is pending. */
   'desktop.takeUiAction': [NoArgs,UiActionInvocation|null];
+  /** One gesture, one declared card kind, a bounded sequence of transient revisions. */
+  'desktop.publishMessageCard': [{reference:string,id:string,expectedRevision:number,component:Extract<LiveComponent,{kind:'table'|'list'|'tree'|'chart'|'timeline'}>},{revision:number}];
   /** Local project panels only. The count acknowledges presentation, never application. */
   'desktop.offerEditorServices': [EditorOffer,{offered:number}];
   /** Atomically replace this panel's own presentation overrides and local search results. */
