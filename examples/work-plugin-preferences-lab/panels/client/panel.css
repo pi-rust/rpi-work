@@ -1,0 +1,24 @@
+:root { color-scheme: light dark; font: 14px/1.5 system-ui,sans-serif; --gap: 12px; --radius: 8px; --line: color-mix(in srgb, CanvasText 25%, Canvas); }
+:root[data-density="compact"] { --gap: 6px }
+:root[data-density="spacious"] { --gap: 18px }
+:root[data-corners="square"] { --radius: 0 }
+:root[data-corners="round"] { --radius: 16px }
+* { box-sizing: border-box; min-width: 0; max-width: 100%; overflow-wrap: anywhere }
+body { margin: 0; background: Canvas; color: CanvasText }
+main { margin: auto; max-width: 48rem; padding: var(--gap) }
+h1, h2, p, pre { margin: 0 }
+h1 { font-size: 1.2rem } h2 { font-size: 1rem }
+main, fieldset, section, #fields, #changes { display: grid; gap: var(--gap) }
+fieldset { margin: 0; border: 0; padding: 0 }
+section { border: 1px solid var(--line); border-radius: var(--radius); padding: var(--gap) }
+[hidden] { display: none }
+.row, label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px }
+select { flex: 1 1 10rem }
+button, select, textarea { font: inherit; padding: 6px 9px; border: 1px solid var(--line); border-radius: var(--radius) }
+button:enabled, select:enabled { cursor: pointer }
+button:enabled:hover { border-color: currentColor }
+button.primary:enabled { background: Highlight; color: HighlightText }
+textarea { width: 100%; resize: vertical; font: 13px/1.5 monospace }
+pre { white-space: pre-wrap; user-select: text; font: 13px/1.5 monospace }
+#status { border-inline-start: 3px solid Highlight; padding-inline-start: 8px }
+#review { border-color: Highlight }

@@ -47,3 +47,13 @@ with tempfile.TemporaryDirectory() as tmp:
         print(result.stdout)
         assert result.returncode == code and (code == 73 or '1 passed' in result.stdout), phase
     print('Checkpoint recovery, cancellation and deduplication passed across three process lifetimes')
+    # The reopen test revoked the original grants. Install in a fresh profile
+    # for the independent device worker start, stop and revocation test.
+    env.update(RPI_WORK_CONFIG_DIR=str(base / 'metrics-config'),
+               RPI_WORK_DATA_DIR=str(base / 'metrics-node'),
+               RPI_CODING_AGENT_DIR=str(base / 'metrics-agent'))
+    subprocess.run(args, env=env, cwd=base, check=True)
+    result = subprocess.run([harness, 'live_device_worker_metrics', '--ignored', '--nocapture'],
+                            cwd=base, env=env, timeout=45, stdout=subprocess.PIPE, text=True)
+    print(result.stdout)
+    assert result.returncode == 0 and '1 passed; 0 failed' in result.stdout

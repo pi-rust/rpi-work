@@ -13,7 +13,10 @@ pub enum Command {
     Stop,
     Reload,
     Status,
+    /// Native diagnostics. Includes a fresh `processUsage` sample if running.
     Metrics,
+    /// Panel-compatible timings, quotas and retry counts without process data.
+    PanelMetrics,
     Logs,
     Message(Value),
     Job(Value),
@@ -49,7 +52,7 @@ impl Command {
             "desktop.runtime.stop" => Ok(Self::Stop),
             "desktop.runtime.reload" => Ok(Self::Reload),
             "desktop.runtime.status" => Ok(Self::Status),
-            "desktop.runtime.metrics" => Ok(Self::Metrics),
+            "desktop.runtime.metrics" => Ok(Self::PanelMetrics),
             "desktop.runtime.logs" => Ok(Self::Logs),
             _ => Err("Unknown runtime action".into()),
         }
@@ -94,7 +97,10 @@ impl Client {
         {
             return Err("Worker message too big".into());
         }
-        let safe_epoch = if matches!(command, Command::Signal | Command::Lifecycle(_)) {
+        let safe_epoch = if matches!(
+            command,
+            Command::Signal | Command::Lifecycle(_) | Command::Metrics
+        ) {
             let preferences = crate::plugins::Preferences::load()?;
             if preferences.safe_mode() {
                 return Err("plugin_safe_mode".into());
@@ -305,7 +311,8 @@ impl Manager {
         match command {
             Action::User(Command::Lifecycle(event)) => self.lifecycle(id, event).await?,
             Action::User(Command::Signal) => self.signal(id).await?,
-            Action::User(Command::Metrics) => {
+            Action::User(Command::Metrics) => return self.native_metrics(id),
+            Action::User(Command::PanelMetrics) => {
                 return Ok(self
                     .workers
                     .get_mut(id)
@@ -334,7 +341,10 @@ impl Manager {
                     let _ = self.shutdown(id, None).await;
                 }
                 let worker = self.workers.get_mut(id).ok_or("Missing worker")?;
-                worker.stopped = false;
+                // A rejected restart during cooldown must leave the stop in force.
+                if worker.retry <= Instant::now() {
+                    worker.stopped = false;
+                }
                 self.activate(id).await?;
             }
             Action::Tick => {

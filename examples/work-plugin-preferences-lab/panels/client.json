@@ -1,0 +1,4 @@
+{
+  "preferences.html": {"module":"client/panel.mjs","assets":{"style":"client/panel.css","labels":"client/labels.json"}},
+  "transfer.html": {"module":"client/panel.mjs","assets":{"style":"client/panel.css","labels":"client/labels.json"}}
+}

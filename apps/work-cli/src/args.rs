@@ -24,6 +24,9 @@ Local plugin commands:
   rpi-work mobile-install ID VERSION FILE.json --allow ITEM [--allow ITEM ...]
   rpi-work mobile-list
   rpi-work mobile-remove ID SHA256
+  rpi-work plugin-bulletins subscribe|status|unsubscribe ID
+  rpi-work plugin-bulletins refresh ID ABSOLUTE_LOCAL_DIRECTORY
+  rpi-work plugin-publisher ID [ABSOLUTE_LOCAL_DIRECTORY]
   rpi-work plugin-kit lock FILE.json
   rpi-work plugin-kit inspect FILE.json
   rpi-work plugin-kit install FILE.json STAGE CONFIRMATION
@@ -169,6 +172,24 @@ fn parse_panel_grant(value: Option<String>) -> Result<String, String> {
         .ok_or_else(|| "--grant-panel requires a capability name".into())
 }
 
+fn is_plugin_command(name: &str) -> bool {
+    matches!(
+        name,
+        "install"
+            | "remove"
+            | "update"
+            | "list"
+            | "search"
+            | "mobile-install"
+            | "mobile-list"
+            | "mobile-remove"
+            | "plugin-bulletins"
+            | "plugin-publisher"
+            | "plugin-kit"
+            | "plugin-transactions"
+    )
+}
+
 pub(crate) fn parse_environment(
     arguments: Vec<String>,
     transport_env: Result<String, VarError>,
@@ -242,19 +263,7 @@ pub(crate) fn parse_environment(
     if name == "help" && positional.len() <= 1 {
         return Ok(Cli::local(Action::Help));
     }
-    if matches!(
-        name,
-        "install"
-            | "remove"
-            | "update"
-            | "list"
-            | "search"
-            | "mobile-install"
-            | "mobile-list"
-            | "mobile-remove"
-            | "plugin-kit"
-            | "plugin-transactions"
-    ) {
+    if is_plugin_command(name) {
         if target.is_some() || password_stdin || shutdown_stdin {
             return Err("Plugin commands operate on this device and accept no node or authentication options".into());
         }

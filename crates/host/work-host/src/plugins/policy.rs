@@ -333,26 +333,66 @@ fn read_policy(path: &Path) -> Result<Vec<u8>, &'static str> {
 /// Only the absence of the fixed device policy file turns enforcement off.
 /// Callers must verify the actual archive digest before executing any content.
 pub fn check(directory: &Path, record: &Record) -> Result<(), String> {
+    with_admission(directory, record, |_| ())
+}
+
+/// Public verification keys of one admitted v2 release. They do not verify
+/// a catalog author's identity or authenticate any catalog text.
+#[derive(PartialEq, Eq)]
+pub struct PublisherBinding {
+    /// Device-pinned root public key in padded Base64.
+    pub root_key: String,
+    /// Authorized release public key in padded Base64.
+    pub public_key: String,
+    /// Expiry of the verified policy in Unix seconds.
+    pub expires_at: u64,
+}
+
+/// Return the publisher from the same policy snapshot that authorized this
+/// registration. Missing or v1 policy yields `None`. Denial stays an error.
+/// This read-only view cannot authorize subsequent actions.
+pub fn inspect_publisher(record: &Record) -> Result<Option<PublisherBinding>, String> {
+    with_admission(&super::settings_directory()?, record, |policy| {
+        let policy = policy?;
+        let publisher = policy
+            .publishers
+            .as_ref()?
+            .iter()
+            .find(|key| key.id == record.manifest.id)?;
+        Some(PublisherBinding {
+            root_key: publisher.root_key.clone(),
+            public_key: publisher.public_key.clone(),
+            expires_at: policy.expires_at,
+        })
+    })
+}
+
+fn with_admission<T>(
+    directory: &Path,
+    record: &Record,
+    project: impl FnOnce(Option<&Policy>) -> T,
+) -> Result<T, String> {
     // Reuse only the validated policy for byte-identical input. Always read the file
     // and check the clock and registration again, including after a reinstall.
     static CACHE: Mutex<Option<(Vec<u8>, Policy)>> = Mutex::new(None);
     let path = directory.join(FILE);
     match fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(project(None)),
         Ok(meta) if regular(&meta) => {}
         _ => return Err(INVALID.into()),
     }
     let bytes = read_policy(&path)?;
     let mut cache = CACHE.lock().map_err(|_| INVALID)?;
-    if let Some((previous, policy)) = cache.as_ref() {
-        if *previous == bytes {
-            return policy.admit(record).map_err(str::to_owned);
-        }
+    if cache
+        .as_ref()
+        .is_none_or(|(previous, _)| *previous != bytes)
+    {
+        let policy = Policy::parse(&bytes)?;
+        *cache = Some((bytes, policy));
     }
-    let policy = Policy::parse(&bytes)?;
-    let result = policy.admit(record).map_err(str::to_owned);
-    *cache = Some((bytes, policy));
-    result
+    let (_, policy) = cache.as_ref().ok_or(INVALID)?;
+    policy.admit(record)?;
+    Ok(project(Some(policy)))
 }
 
 /// Applies the device policy without acquiring a registration lock.

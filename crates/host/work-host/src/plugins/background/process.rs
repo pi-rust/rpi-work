@@ -6,6 +6,15 @@ use tokio::{
     process::{Child, ChildStdin, ChildStdout, Command},
 };
 
+mod usage;
+
+pub(super) fn usage(process: Option<&mut Process>) -> Value {
+    match process {
+        Some(process) => usage::snapshot(&mut process.child),
+        None => json!({"status":"NotRunning"}),
+    }
+}
+
 pub(super) struct Process {
     child: Child,
     input: ChildStdin,

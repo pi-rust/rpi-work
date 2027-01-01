@@ -23,6 +23,19 @@ struct Totals {
     peak_us: u64,
     resource_usage: Option<BridgeUsage>,
     recovery: Option<Restarts>,
+    process_usage: Option<ProcessUsage>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "status", rename_all_fields = "camelCase")]
+enum ProcessUsage {
+    Ready {
+        cpu_time_us: u64,
+        resident_bytes: u64,
+    },
+    NotRunning,
+    Unavailable,
+    Unsupported,
 }
 
 #[derive(serde::Deserialize)]
@@ -658,6 +671,16 @@ impl Shell {
                 summary
             }
         };
+        let process = match &debugger.metrics {
+            Metrics::Ready(totals)
+                if local
+                    && !self.desktop_plugins.preferences.safe_mode()
+                    && Debugger::supports_metrics(record) =>
+            {
+                totals.process_usage.as_ref()
+            }
+            _ => None,
+        };
         let refresh = !matches!(debugger.metrics, Metrics::Loading);
         div()
             .flex()
@@ -706,6 +729,32 @@ impl Shell {
                         }),
                     ),
             )
+            .children(process.map(|usage| {
+                let label = match usage {
+                    ProcessUsage::Ready {
+                        cpu_time_us,
+                        resident_bytes,
+                    } => format!(
+                        "{} {cpu_time_us} µs · {} {resident_bytes} B",
+                        self.tr("进程累计 CPU 时间", "Process CPU time"),
+                        self.tr("驻留内存", "Resident memory")
+                    ),
+                    ProcessUsage::NotRunning => self
+                        .tr("采样时进程未运行", "Process stopped at sampling time")
+                        .to_owned(),
+                    ProcessUsage::Unavailable => self
+                        .tr("进程统计不可用", "Process metrics unavailable")
+                        .to_owned(),
+                    ProcessUsage::Unsupported => self
+                        .tr(
+                            "当前平台不支持进程统计",
+                            "Process metrics unsupported on this platform",
+                        )
+                        .to_owned(),
+                };
+                self.text(label, 13., palette.text)
+                    .debug_selector(|| crate::frame_probe::selector("worker-process-usage".into()))
+            }))
             .when(local, |body| {
                 body.children(self.worker_controls(debugger, cx))
                     .child(self.diagnostic_export_button(debugger, cx))
@@ -1004,6 +1053,19 @@ fn device_metrics_require_numeric_aggregates() {
         (totals.calls, totals.errors, totals.total_us, totals.peak_us),
         (4, 1, 9, 5)
     );
+    assert!(totals.process_usage.is_none());
+    let mut sample = serde_json::json!({"calls":4,"errors":1,"totalUs":9,"peakUs":5,"processUsage":{"status":"Ready","cpuTimeUs":2300,"residentBytes":65536}});
+    assert!(matches!(
+        serde_json::from_value::<Totals>(sample.clone())
+            .unwrap()
+            .process_usage,
+        Some(ProcessUsage::Ready {
+            cpu_time_us: 2300,
+            resident_bytes: 65536
+        })
+    ));
+    sample["processUsage"]["cpuTimeUs"] = serde_json::json!(-1);
+    assert!(serde_json::from_value::<Totals>(sample).is_err());
     assert!(serde_json::from_value::<Totals>(serde_json::json!({"calls":"4","errors":0})).is_err());
 }
 

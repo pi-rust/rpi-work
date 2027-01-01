@@ -83,6 +83,7 @@ impl Worker {
     fn fail(&mut self, error: &'static str) {
         self.clear();
         self.log(error);
+        self.stopped |= self.recovery_exhausted();
         self.recovery_pending = !self.stopped;
         self.failures = self.failures.saturating_add(1);
         self.retry = Instant::now() + Duration::from_secs(1 << self.failures.min(6));

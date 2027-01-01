@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "example.preferences-lab",
+  "version": "2.0.0",
+  "title": "Preferences Lab · 偏好实验室",
+  "description": "Review device preferences before migration · 审核后迁移设备界面偏好",
+  "panels": [
+    {"id":"preferences","title":"Panel preferences · 面板偏好","entry":"preferences.html","slot":"workspace.bottom.panels","protocol":1},
+    {"id":"transfer","title":"Restore preferences · 恢复偏好","entry":"transfer.html","slot":"workspace.bottom.panels","protocol":1}
+  ],
+  "actions": {
+    "read": {"capability":"desktop.storage.get","localOnly":true},
+    "write": {"capability":"desktop.storage.set","localOnly":true},
+    "remove": {"capability":"desktop.storage.delete","localOnly":true}
+  }
+}

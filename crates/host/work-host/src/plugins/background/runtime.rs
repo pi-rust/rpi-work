@@ -65,6 +65,12 @@ impl Quota {
 }
 
 impl Worker {
+    // Only bounded recovery consumes restart attempts. Let the last replacement
+    // run normally until it fails, then require an explicit restart.
+    pub(super) fn recovery_exhausted(&self) -> bool {
+        self.restarts >= RESTART_LIMIT
+    }
+
     pub(super) fn metrics_snapshot(&mut self) -> Value {
         let mut value = self.metrics.snapshot();
         if let Some(quota) = &mut self.quota {
@@ -81,8 +87,8 @@ impl Worker {
         {
             value["recovery"] = json!({
                 "limit": RESTART_LIMIT, "attempts": self.restarts,
-                "pending": self.recovery_pending && self.restarts < RESTART_LIMIT,
-                "exhausted": self.restarts >= RESTART_LIMIT,
+                "pending": self.recovery_pending && !self.recovery_exhausted(),
+                "exhausted": self.recovery_exhausted(),
             });
         }
         value
@@ -99,7 +105,7 @@ impl Worker {
         if !self.recovery_pending {
             return startup && self.failures == 0;
         }
-        if self.restarts >= RESTART_LIMIT {
+        if self.recovery_exhausted() {
             return false;
         }
         self.restarts += 1;
@@ -109,6 +115,16 @@ impl Worker {
 }
 
 impl Manager {
+    pub(super) fn native_metrics(&mut self, id: &str) -> Result<Value, String> {
+        // Hold the registration lock across the OS read. The supervisor checks
+        // the caller's revision and safe epoch again before replying.
+        let _admission = self.authorize(id, "background.run")?;
+        let worker = self.workers.get_mut(id).ok_or("Missing worker")?;
+        let mut metrics = worker.metrics_snapshot();
+        metrics["processUsage"] = super::process::usage(worker.process.as_mut());
+        Ok(metrics)
+    }
+
     pub(super) async fn shutdown(
         &mut self,
         id: &str,

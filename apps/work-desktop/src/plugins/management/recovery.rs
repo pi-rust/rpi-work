@@ -224,3 +224,127 @@ impl Shell {
         cx.notify();
     }
 }
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+#[ignore = "run via tests/e2e/plugin-jobs.py with the actual desktop and a private registry"]
+fn live_device_worker_metrics(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        data::Snapshot,
+        shell::{desktop_plugins, workbench::Workbench},
+    };
+    use work_host::plugins::{Store, background::Supervisor};
+    let root = tempfile::tempdir().unwrap();
+    let registry = Store::load().unwrap();
+    let record = registry
+        .records()
+        .iter()
+        .find(|r| r.manifest.id == "example.monitor")
+        .unwrap()
+        .clone();
+    let supervisor = Supervisor::start_fixture(
+        std::env::var_os("WORKER_DESKTOP").unwrap().into(),
+        HOST_VERSION,
+    )
+    .unwrap();
+    // Startup runs on the maintenance tick. Establish a running process
+    // before measuring so that a cold snapshot is not mistaken for a failure.
+    let node = Node::share_test_node(root.path());
+    node.provider_request_runtime()
+        .block_on(supervisor.client.invoke(
+            &record.manifest.id,
+            registry.revision,
+            &record.sha256,
+            Command::Start,
+        ))
+        .unwrap();
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::updates::Updates::initialize(vec![], cx);
+        cx.set_global(crate::PluginWorkers(supervisor));
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| Shell::new(Snapshot::fixture(), None, window.appearance(), cx));
+        crate::prepare_node_view(&view, window, cx, false);
+        Workbench::root(view, window, cx)
+    });
+    cx.simulate_resize(gpui::size(px(1400.), px(1100.)));
+    cx.run_until_parked();
+    let view = cx.update(|window, cx| {
+        let view = Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active();
+        view.update(cx, |shell, cx| {
+            shell.node = Some(node);
+            shell.project = Some(0);
+            shell
+                .desktop_plugins
+                .set_archives(desktop_plugins::Store(registry));
+            shell
+                .desktop_settings_section("settings-plugin-management", window, cx)
+                .unwrap();
+        });
+        view
+    });
+    cx.run_until_parked();
+    let select = |cx: &mut gpui::VisualTestContext, selector: &'static str, running: bool| {
+        let button = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(button.center(), Default::default());
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        loop {
+            cx.run_until_parked();
+            let ready = cx.update(|_, cx| {
+                let shell = view.read(cx);
+                let debug = shell
+                    .resource_settings
+                    .plugins
+                    .debugger
+                    .as_ref()
+                    .expect("debugger open");
+                assert!(
+                    !matches!(debug.metrics, Metrics::Unavailable),
+                    "sample unavailable"
+                );
+                let Metrics::Ready(totals) = &debug.metrics else {
+                    return false;
+                };
+                debug
+                    .device
+                    .as_ref()
+                    .is_some_and(|state| state.running == running)
+                    && match &totals.process_usage {
+                        Some(ProcessUsage::Ready { resident_bytes, .. }) => {
+                            running && *resident_bytes > 0
+                        }
+                        Some(ProcessUsage::NotRunning) => !running,
+                        _ => false,
+                    }
+            });
+            if ready {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{selector}: no matching sample"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(crate::frame_probe::painted(cx, "worker-process-usage"));
+    };
+    select(cx, "manage-debug/example.monitor", true);
+    select(cx, "worker-recovery/example.monitor", false);
+    select(cx, "debug-refresh/example.monitor", false);
+    select(cx, "worker-recovery/example.monitor", true);
+    let revoked = Store::revoke_inspector_grants(&record).unwrap();
+    cx.update(|_, cx| {
+        view.update(cx, |shell, cx| {
+            shell
+                .desktop_plugins
+                .set_archives(desktop_plugins::Store(revoked));
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(!crate::frame_probe::painted(cx, "worker-process-usage"));
+}

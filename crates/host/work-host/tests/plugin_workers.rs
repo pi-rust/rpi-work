@@ -1,6 +1,8 @@
 //! Exercises the same executable re-entry and JSON pipes used by the desktop.
 #[path = "plugin_workers/services.rs"]
 mod services;
+#[path = "plugin_workers/usage.rs"]
+mod usage;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use work_host::plugins::{
@@ -502,6 +504,7 @@ async fn check() {
     let policy = std::path::PathBuf::from(std::env::var_os("RPI_WORK_CONFIG_DIR").unwrap())
         .join("gpui-plugin-policy.json");
     std::fs::File::create_new(&policy).unwrap();
+    assert!(fixture.invoke("consumer", Command::Metrics).await.is_err());
     assert!(fixture.message("state").await.is_err());
     assert!(
         Store::load()
@@ -754,12 +757,69 @@ async fn device_runtime() {
     );
     let legacy = fixture.invoke("legacy", Command::Metrics).await.unwrap();
     assert!(legacy.get("resourceUsage").is_none() && legacy.get("recovery").is_none());
+    usage::process_metrics(&mut fixture).await;
+    conditional_timer(&mut fixture).await;
     lifecycle_events(&mut fixture).await;
     bridge_quota(&mut fixture).await;
     signal_revocation(&mut fixture).await;
     bounded_recovery(&mut fixture).await;
     println!(
         "Device notifications, explicit activation, bridge quota, recovery and revocation passed"
+    );
+}
+
+async fn conditional_timer(fixture: &mut Fixture) {
+    let id = "conditional-timer";
+    fixture.store = install(
+        id,
+        "onDemand",
+        &["background.run", Background::SIGNAL],
+        r"
+let pending = null, armed = false, completed = 0
+work.on('signal', () => {
+  if (pending !== null) work.cancel(pending)
+  armed = true
+  pending = work.after(300, () => {
+    pending = null
+    if (armed) completed += 1
+    armed = false
+  })
+})
+work.on('message', action => {
+  if (action === 'disarm') armed = false
+  return { pending: pending !== null, completed }
+})
+    ",
+    );
+    // An ordinary message cannot impersonate the user's wake signal.
+    let read = |name: &str| fixture.invoke(id, Command::Message(json!(name)));
+    assert_eq!(
+        read("signal").await.unwrap(),
+        json!({"pending":false,"completed":0})
+    );
+    for armed in [false, true] {
+        fixture.invoke(id, Command::Signal).await.unwrap();
+        let state = read(if armed { "read" } else { "disarm" }).await.unwrap();
+        assert_eq!(state["pending"], true);
+        tokio::time::timeout(std::time::Duration::from_secs(4), async {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                let result = read("read").await.unwrap();
+                if result["pending"] == false {
+                    assert_eq!(result["completed"], u8::from(armed));
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+    }
+    fixture.invoke(id, Command::Signal).await.unwrap();
+    fixture.invoke(id, Command::Stop).await.unwrap();
+    fixture.invoke(id, Command::Start).await.unwrap();
+    assert_eq!(
+        read("read").await.unwrap(),
+        json!({"pending":false,"completed":0})
     );
 }
 
@@ -860,13 +920,19 @@ async fn reinstall_lifecycle(fixture: &mut Fixture, id: &str, bytes: &[u8]) {
     .commit_with_archive(bytes)
     .unwrap();
     assert_eq!(fixture.record(id).sha256, previous.sha256);
-    assert!(
-        fixture
-            .supervisor
-            .client
-            .invoke(id, previous_revision, &previous.sha256, Command::Signal)
-            .await
-            .is_err()
+    for command in [Command::Signal, Command::Metrics] {
+        assert!(
+            fixture
+                .supervisor
+                .client
+                .invoke(id, previous_revision, &previous.sha256, command)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(
+        fixture.invoke(id, Command::Metrics).await.unwrap()["processUsage"],
+        json!({"status":"NotRunning"})
     );
     fixture
         .invoke(id, Command::Lifecycle(Lifecycle::BeforeUninstall))
@@ -983,6 +1049,22 @@ async fn signal_revocation(fixture: &mut Fixture) {
         false
     );
     fixture.invoke(id, Command::Start).await.unwrap();
+    let queued = fixture
+        .supervisor
+        .client
+        .invoke_if(
+            id,
+            fixture.store.revision,
+            &fixture.record(id).sha256,
+            Command::Metrics,
+            move || {
+                toggle_safe_mode();
+                Ok(())
+            },
+        )
+        .await;
+    assert!(queued.is_err());
+    fixture.invoke(id, Command::Start).await.unwrap();
     let (stale, ()) = tokio::join!(fixture.invoke(id, Command::Signal), async {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         toggle_safe_mode();
@@ -1014,12 +1096,17 @@ async fn bounded_recovery(fixture: &mut Fixture) {
             "background.run",
             Background::SIGNAL,
             Background::BOUNDED_RECOVERY,
+            "background.services.provide",
         ],
         r"
-        work.on('activate', () => work.log('ready'))
+        work.on('activate', () => {
+            work.services.register('ping','1.0.0',()=>1,{input:'null',output:'number'})
+            work.log('ready')
+        })
         work.on('signal', () => { work.log('once'); throw Error('synthetic-private-error') })
     ",
     );
+    fixture.invoke("legacy", Command::Start).await.unwrap();
     for _ in 0..2 {
         assert!(fixture.invoke(id, Command::Signal).await.is_err());
         assert_eq!(
@@ -1028,7 +1115,10 @@ async fn bounded_recovery(fixture: &mut Fixture) {
         );
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
-                if fixture.invoke(id, Command::Status).await.unwrap()["running"] == true {
+                let status = fixture.invoke(id, Command::Status).await.unwrap();
+                if status["running"] == true {
+                    assert_eq!(status["stopped"], false);
+                    assert!(status["services"].get("ping").is_some());
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -1044,6 +1134,8 @@ async fn bounded_recovery(fixture: &mut Fixture) {
         json!({"limit":2,"attempts":2,"pending":false,"exhausted":true})
     );
     assert_eq!(metrics["errors"], 3);
+    assert_eq!(metrics["processUsage"], json!({"status":"NotRunning"}));
+    exhausted_worker(fixture, id).await;
     let logs = fixture.invoke(id, Command::Logs).await.unwrap();
     assert!(!logs.to_string().contains("synthetic-private-error"));
     assert_eq!(
@@ -1064,4 +1156,43 @@ async fn bounded_recovery(fixture: &mut Fixture) {
     let revoked = Store::revoke_inspector_grants(fixture.record(id)).unwrap();
     fixture.store = revoked;
     assert!(fixture.invoke(id, Command::Start).await.is_err());
+}
+
+async fn exhausted_worker(fixture: &Fixture, id: &str) {
+    let status = fixture.invoke(id, Command::Status).await.unwrap();
+    assert_eq!(status["stopped"], true);
+    assert_eq!(status["running"], false);
+    assert_eq!(status["failures"], 3);
+    assert_eq!(status["services"], json!({}));
+    assert_eq!(
+        fixture.invoke("legacy", Command::Status).await.unwrap()["running"],
+        true
+    );
+    for command in [Command::Start, Command::Reload] {
+        assert!(fixture.invoke(id, command).await.is_err());
+        assert_eq!(fixture.invoke(id, Command::Status).await.unwrap(), status);
+    }
+    // Wait past the third failure's eight-second cooldown. Ordinary triggers
+    // must not start another process, even when the retry time has elapsed.
+    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+    for command in [Command::Signal, Command::Message(json!(null))] {
+        assert!(fixture.invoke(id, command).await.is_err());
+    }
+    assert_eq!(fixture.invoke(id, Command::Status).await.unwrap(), status);
+    assert_eq!(
+        fixture
+            .invoke("legacy", Command::Message(json!(null)))
+            .await
+            .unwrap(),
+        "ordinary"
+    );
+    fixture.invoke(id, Command::Start).await.unwrap();
+    assert_eq!(
+        fixture.invoke(id, Command::Status).await.unwrap()["running"],
+        true
+    );
+    assert_eq!(
+        fixture.invoke(id, Command::Metrics).await.unwrap()["recovery"]["attempts"],
+        2
+    );
 }
