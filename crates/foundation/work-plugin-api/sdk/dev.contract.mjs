@@ -48,3 +48,21 @@ test('CLI round trip uses host parsing, compiled byte limits, dependencies, slot
   writeFileSync(join(path, 'rogue.mjs'), 'throw Error("never execute")');
   assert.match(run(1, 'check', path, ...host).error, /Every payload file/);
 });
+
+test('offline generators reject conflicting templates and SBOM uses the checked archive digest',t=>{
+  const base=mkdtempSync(join(tmpdir(),'sdk-bom-'));
+  t.after(()=>rmSync(base,{recursive:true,force:true}));
+  const dir=join(base,'src'),id=['--id','demo.card'];
+  run(1,'init',dir,...id,'--template','card','--language','rust');
+  assert(!existsSync(dir));
+  run(0,'init',dir,...id,'--language','rust');
+  assert(existsSync(join(dir,'main.rs')));
+  const pkg=join(base,'example'),tar=join(base,'card.tar');
+  run(0,'init',pkg,...id,'--template','card');
+  run(0,'pack',pkg,'--out',tar);
+  const bom=run(0,'sbom',tar);
+  assert.equal(bom.metadata.component.name,'demo.card');
+  assert.equal(bom.metadata.component.hashes[0].content,digest(readFileSync(tar)));
+  assert.deepEqual(bom.components,[]);
+  writeFileSync(tar,'broken');run(1,'sbom',tar);
+});

@@ -4,6 +4,8 @@ import {spawnSync} from 'node:child_process';
 import {writeFileSync, lstatSync} from 'node:fs';
 import {resolve, dirname, sep} from 'node:path';
 import {desktopVersion, directory, inspect, prepareInspector, source} from './dev/archive.mjs';
+import {generator} from './dev/generators.mjs';
+import {sbom} from './dev/sbom.mjs';
 import {scaffold} from './dev/scaffold.mjs';
 import {screenshots} from './dev/screenshots.mjs';
 import {simulate, faults} from './dev/simulator.mjs';
@@ -17,10 +19,11 @@ import {studioOptions} from './dev/studio-server.mjs';
 import {targets, matrix, metadata, pluginTests, releaseReview} from './dev/checks.mjs';
 
 const usage = `node dev.mjs init DIR --id example.hello [--host VERSION] [--template panel|card|prompt|settings]
+node dev.mjs init DIR --id example.hello --language rust|typescript|python [--host VERSION]
 node dev.mjs slots [FILTER]
 node dev.mjs api [FILTER]
 node dev.mjs complete SOURCE [--filter TEXT] [--host VERSION]
-node dev.mjs types|docs|scan|listing SOURCE [--host VERSION]
+node dev.mjs types|docs|scan|listing|sbom SOURCE [--host VERSION]
 node dev.mjs migrate SOURCE --previous SOURCE [--previous-host VERSION] [--host VERSION]
 node dev.mjs release-notes SOURCE [--previous SOURCE [--previous-host VERSION]] [--host VERSION]
 node dev.mjs studio SOURCE [--port PORT] [--host VERSION] [--against VERSION]...
@@ -36,8 +39,8 @@ node dev.mjs pack DIR --out FILE.tar [--host VERSION] [--screenshots DIR]`;
 const string = {type:'string'}, evidence = {screenshots:string};
 const compare = {against:{...string,multiple:true}};
 const baseline = {previous:string,'previous-host':string};
-const authorCommands = new Set(['audit','listing','complete','types','docs','scan','migrate','release-notes']);
-const options = new Map(Object.entries({init:{id:string, template:string}, serve:{port:string},
+const authorCommands = new Set(['sbom','audit','listing','complete','types','docs','scan','migrate','release-notes']);
+const options = new Map(Object.entries({sbom:{},init:{id:string, template:string, language:string}, serve:{port:string},
   slots:{}, api:{}, complete:{filter:string}, types:{}, listing:{}, audit:{...baseline,...compare,...evidence}, docs:{}, scan:{}, migrate:baseline, 'release-notes':baseline,
   studio:{port:string,...compare}, compat:compare, 'plugin-test':{}, 'release-check':{...compare,...evidence},
   simulate:{grant:{...string,multiple:true}, remote:{type:'boolean'},fault:string},
@@ -70,6 +73,10 @@ async function run([command, ...args]) {
   }
   if (!path || extra.length) throw new Error(usage);
   const host = values.host ?? desktopVersion();
+  if (command === 'init' && values.language !== undefined) {
+    if (values.template !== undefined) throw new Error(usage);
+    return generator(path,values.id,host,values.language);
+  }
   if (command === 'init') return scaffold(path, values.id, host, values.template);
   if (authorCommands.has(command) || command === 'simulate') {
     targets(host);
@@ -98,6 +105,7 @@ async function run([command, ...args]) {
   const report = inspect(bytes, host);
   if (authorCommands.has(command)) {
     const api = operations(), info = comparisonInfo(report);
+    if (command === 'sbom') return console.log(JSON.stringify(sbom(info),null,2));
     if (command === 'listing') return console.log(listing(info,api));
     if (command === 'types') return console.log(types(info,api));
     if (command === 'docs') return console.log(reference(info,api));

@@ -87,3 +87,20 @@ PY
 1. `pack` uses the native validator before writing a new file outside the source. `audit` returns the [offline audit](STUDIO.md) with optional `previous`, `previous_host`, `screenshots` and `against`. Invalid input raises `ReviewError`. A blocked report is a rejection. Review every manual item and verify the identity, digest, source, actual target versions and permissions independently.
 2. After approval, call `signing_args(archive, host='0.1.94', approved_sha256=reviewed_digest)` with the independently approved digest. The helper checks this file on the primary host again and returns a tuple of arguments for the existing offline signer. It cannot establish approval from a digest alone or repeat your previous compatibility matrix. Never feed an unreviewed digest back automatically.
 3. Follow the [publisher procedure](../../../../docs/guides/plugin-policy.md) separately. Use a protected key via standard input only. Do not pass a key to Python or the command line. Verify the ID, version and SHA-256 on the returned signature against the reviewed package because paths may change. The helper never signs, installs or publishes. To test locally run `python3 -I -B tests/e2e/plugin-python-sdk.py` from the repository root.
+
+## Generate a plugin from Rust, TypeScript or Python
+
+`init --language` creates standalone build-time source and instructions in a new directory. Choose `rust`, `typescript` or `python` and use an existing Rust 2021 compiler, an ES2022-capable TypeScript compiler and Node, or Python 3. Do not combine this flag with `--template`.
+
+```sh
+sdk=crates/foundation/work-plugin-api/sdk
+scratch=$(mktemp -d "${TMPDIR%/}/work-generator.XXXXXX")
+node "$sdk/dev.mjs" init "$scratch/project" --id example.progress --language python
+(cd "$scratch/project" && mkdir package && python3 -I main.py > package/plugin.json)
+node "$sdk/dev.mjs" pack "$scratch/project/package" --out "$scratch/card.tar"
+node "$sdk/dev.mjs" sbom "$scratch/card.tar" > "$scratch/card.cdx.json"
+```
+
+All three projects turn completed and total counts into the same progress card. Each README gives the build command. The host loads only the packaged declarative manifest. Users need no compiler. The developer CLI never compiles or runs generated projects automatically.
+
+`sbom SOURCE` takes a directory or archive and an optional `--host VERSION`. After host validation it emits CycloneDX 1.5 JSON with the archive digest and declared direct resources, versions, bundled or external delivery, and available hashes. `workrpi:coverage` is `declared-direct-only`. This command cannot infer transitive dependencies, licenses or the actual installation state of external resources. It reads no credentials and runs no plugin code.

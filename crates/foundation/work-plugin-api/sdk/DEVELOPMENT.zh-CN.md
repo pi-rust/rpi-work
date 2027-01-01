@@ -87,3 +87,20 @@ PY
 1. `pack` 经原生检查器校验后在源目录外写入新文件。`audit` 返回[离线审核报告](STUDIO.zh-CN.md)，可指定 `previous`、`previous_host`、`screenshots` 和 `against`。输入无效会抛出 `ReviewError`。遇到 `blocked` 必须停止。逐项处理人工复核提示，独立核实身份、摘要、来源、实际目标版本及权限。
 2. 审核通过后，用独立确认的摘要调用 `signing_args(archive, host='0.1.94', approved_sha256=reviewed_digest)`。助手针对主宿主重新核验文件，返回现有离线签名工具的参数元组。摘要本身不能证明审批，该步骤也不会重跑先前的多版本检查。请勿自动回填未经复核的摘要。
 3. 单独遵循[发布者签名流程](../../../../docs/guides/plugin-policy.zh-CN.md)，仅经标准输入提供受保护的密钥，不把密钥交给 Python 或放进命令行。文件路径可能变化，请再次对照已审核的归档核实签名结果的 ID、版本与 SHA-256。助手不会签名、安装或发布。可在仓库根目录运行 `python3 -I -B tests/e2e/plugin-python-sdk.py` 验证。
+
+## 从 Rust、TypeScript 或 Python 生成插件
+
+`init --language` 生成独立的构建期源码和操作说明。选择 `rust`、`typescript` 或 `python` 之一，使用已有的 Rust 2021 编译器、支持 ES2022 的 TypeScript 编译器和 Node，或 Python 3。不可与 `--template` 同用。目录必须尚不存在。
+
+```sh
+sdk=crates/foundation/work-plugin-api/sdk
+scratch=$(mktemp -d "${TMPDIR%/}/work-generator.XXXXXX")
+node "$sdk/dev.mjs" init "$scratch/project" --id example.progress --language python
+(cd "$scratch/project" && mkdir package && python3 -I main.py > package/plugin.json)
+node "$sdk/dev.mjs" pack "$scratch/project/package" --out "$scratch/card.tar"
+node "$sdk/dev.mjs" sbom "$scratch/card.tar" > "$scratch/card.cdx.json"
+```
+
+三种工程依据完成数和总数生成同一种进度卡片。生成的 README 提供各语言的构建命令。宿主只加载打包后的声明式清单，无需执行生成器或安装编译器。开发工具不会自动编译或运行工程。
+
+`sbom SOURCE` 接受目录或归档，可指定 `--host VERSION`。宿主校验通过后输出 CycloneDX 1.5 JSON，列出归档摘要、直接声明的资源、版本、内置或外部来源及已声明的摘要。`workrpi:coverage` 为 `declared-direct-only`，不推断传递依赖、许可证或外部资源的实际安装状态，不读取凭据或执行插件。
