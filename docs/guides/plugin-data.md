@@ -6,6 +6,20 @@ Use these panel actions for small, **non-sensitive** local values. Each action n
 
 The host uses a private SQLite file per plugin. Archive digest, settings directory, project, optional session and partition identify the data. A different archive starts empty. Uninstalling leaves the data on disk. Reinstalling the same bytes with a fresh grant can reopen it. Old panel instances cannot use the new grant. A session never inherits project values. Store credentials through the dedicated credential service. SQLite stores these JSON values in plaintext. Checks for common credential names and formats cannot detect every secret.
 
+## Clear one partition on this device
+
+Connect to the local node and select the project or session. In **Settings → Integrations → Plugin management**, find the enabled plugin and look for **Clear local data**. Choose one scope and one category. Check the plugin ID, archive SHA-256, project and optional session IDs, item count and partition version. **Clear permanently** deletes all stored items in that partition. Cancel to keep them. An empty partition requires no confirmation and stays unchanged.
+
+| Category | Required existing grant | Effect |
+| --- | --- | --- |
+| Records | `desktop.data.commit` | Remove the selected scope’s ordinary records. |
+| Setting overrides | `desktop.scopedConfig.commit` | Restore manifest defaults by removing saved overrides. |
+| Encrypted document | `desktop.vault.clear` | Delete the SQLite ciphertext without decrypting it or accessing the system credential store. |
+
+Controls require a matching local panel scope and grant. They are unavailable for development plugins and in safe mode. This desktop action adds no panel capability. It leaves other scopes, archive versions, plugins, tasks, devices, `desktop.storage.*`, backups and credentials untouched. It does not uninstall the plugin or revoke permissions. The plugin can write new data after reading the new version.
+
+The host rechecks the registration, grants, panel digest, database identity and preview. It removes the selected rows, advances the retained version and verifies the result in a single transaction. Older writes fail. If the selection changes or verification fails, review the current data again before deciding whether to retry.
+
 ## Read and commit
 
 For example, declare these actions in the component's `actions` object.

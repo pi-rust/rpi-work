@@ -21,6 +21,8 @@ pub trait VaultCipher {
     fn open(&self, account: &str, binding: &str, version: u64, ciphertext: &str) -> Option<Value>;
 }
 
+pub(super) const CATEGORY: &str = "vault-v1";
+
 pub(super) enum Request {
     Read,
     Write(u64, Value),
@@ -80,7 +82,7 @@ impl InspectorAdmission {
             })
             .ok_or(UNAVAILABLE)?;
         let root = database::root(&self.directory)?;
-        let partition = super::partition(&root, record, scope, &Value::from("vault-v1"))?;
+        let partition = super::partition(&root, record, scope, &Value::from(CATEGORY))?;
         database::vault(&root, &partition, request, cipher).map_err(str::to_owned)
     }
 }

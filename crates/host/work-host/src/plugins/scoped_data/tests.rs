@@ -13,6 +13,10 @@ const LEGACY: &str = "desktop.storage.get";
 const GRANTS: [&str; 8] = [GET, LIST, WRITE, CONFIG, SET, EXPORT, IMPORT, LEGACY];
 
 fn archive(id: &str, version: &str, grants: &[&str]) -> Archive {
+    panel_archive(id, version, grants, false)
+}
+
+fn panel_archive(id: &str, version: &str, grants: &[&str], session: bool) -> Archive {
     let mut manifest: Value = serde_json::from_str(include_str!(
         "../../../../../../examples/work-plugin-rich-panel/plugin.json"
     ))
@@ -24,6 +28,11 @@ fn archive(id: &str, version: &str, grants: &[&str]) -> Archive {
     for doc in [&mut manifest, &mut component] {
         doc["id"] = json!(id);
         doc["version"] = json!(version);
+    }
+    if session {
+        manifest["contributions"] = json!([{
+            "type":"ui", "id":"review-guide", "slot":"inspector.tabs", "title":"Review guide", "scope":"session"
+        }]);
     }
     manifest["configuration"] = json!({
         "mode":{"type":"choice","label":"Mode","default":"full","options":["full","compact"]},
@@ -567,4 +576,302 @@ fn vault_rejects_plain_grants_and_preserves_data_on_stale_writes() {
         call(read, json!({})).unwrap(),
         json!({"version":2,"found":false,"value":null})
     );
+}
+
+#[test]
+fn cleanup_commits_one_partition_and_rejects_delayed_writes() {
+    let mut d = Device::new();
+    let other = "second-review-panel";
+    d.install(other, "1.0.0", &GRANTS);
+    let session = DataScope::Session("project".into(), "one".into());
+    let another = DataScope::Project("another".into());
+    let batch = batch(
+        0,
+        json!([{"key":"mode","value":"compact"},{"key":"visible","value":false}]),
+    );
+    for (id, scope) in [
+        (ID, project()),
+        (other, project()),
+        (ID, session.clone()),
+        (ID, another.clone()),
+    ] {
+        d.admit(id, WRITE)
+            .unwrap()
+            .scoped_data(scope, batch.clone())
+            .unwrap();
+    }
+    d.call(SET, batch.clone()).unwrap();
+    let preview = |cap| {
+        Store::preview_cleanup_at(
+            d.path(),
+            &d.store.records()[0],
+            d.store.revision,
+            project(),
+            cap,
+        )
+        .unwrap()
+    };
+    let change = preview(WRITE);
+    assert_eq!((change.count(), change.version()), (2, 1));
+    let late = d.admit(ID, WRITE).unwrap();
+    change.prepare().unwrap().commit().unwrap();
+    assert_eq!(
+        d.call(LIST, json!({})).unwrap(),
+        json!({"version":2,"keys":[],"next":null})
+    );
+    assert!(preview(WRITE).prepare().is_err());
+    for expected in [0, 1] {
+        let mut stale = batch.clone();
+        stale["expectedVersion"] = json!(expected);
+        assert_eq!(d.call(WRITE, stale).unwrap_err(), CONFLICT);
+    }
+    assert_eq!(late.scoped_data(project(), batch).unwrap_err(), CONFLICT);
+    for (id, scope) in [(other, project()), (ID, session), (ID, another)] {
+        assert_eq!(
+            d.admit(id, LIST)
+                .unwrap()
+                .scoped_data(scope, json!({}))
+                .unwrap(),
+            json!({"version":1,"keys":["mode","visible"],"next":null})
+        );
+    }
+    let key = json!({"key":"mode"});
+    assert_eq!(d.call(CONFIG, key.clone()).unwrap()["value"], "compact");
+    preview(SET).prepare().unwrap().commit().unwrap();
+    assert_eq!(
+        d.call(CONFIG, key).unwrap(),
+        json!({"version":2,"found":false,"value":"full"})
+    );
+}
+
+#[test]
+fn cleanup_cancellation_rolls_back_and_modified_preview_cannot_commit() {
+    let d = Device::new();
+    let preview = || {
+        Store::preview_cleanup_at(
+            d.path(),
+            &d.store.records()[0],
+            d.store.revision,
+            project(),
+            WRITE,
+        )
+        .unwrap()
+    };
+    assert_eq!(preview().count(), 0);
+    assert!(!d.path().join("plugin-data-v1").exists());
+    let set = |version, value| {
+        d.call(WRITE, batch(version, json!([{"key":"item","value":value}])))
+            .unwrap()
+    };
+    set(0, true);
+    let pending = preview().prepare().unwrap();
+    assert!(Store::change_at(d.path(), ID, Some(false), "0.1.37").is_err());
+    drop(pending);
+    let read = || d.call(GET, json!({"key":"item"})).unwrap();
+    assert_eq!(read(), json!({"version":1,"found":true,"value":true}));
+    let old = preview();
+    set(1, false);
+    assert!(old.prepare().is_err());
+    let file = d
+        .path()
+        .join("plugin-data-v1")
+        .join(format!("{}.sqlite", Archive::digest(ID.as_bytes())));
+    let db = rusqlite::Connection::open(file).unwrap();
+    let old = preview();
+    db.execute("UPDATE records SET value='true'", []).unwrap();
+    assert!(old.prepare().is_err());
+    let old = preview();
+    db.execute("UPDATE identity SET nonce=lower(hex(randomblob(32)))", [])
+        .unwrap();
+    assert!(old.prepare().is_err());
+    let old = preview();
+    db.execute_batch(
+        "CREATE TRIGGER redirect AFTER DELETE ON records BEGIN DELETE FROM revisions; END;",
+    )
+    .unwrap();
+    assert!(old.prepare().is_err());
+    db.execute_batch("DROP TRIGGER redirect").unwrap();
+    assert_eq!(read(), json!({"version":2,"found":true,"value":true}));
+    db.execute("UPDATE revisions SET version=?1", [MAX_VERSION])
+        .unwrap();
+    assert!(preview().prepare().is_err());
+    assert_eq!(read()["value"], true);
+}
+
+#[test]
+fn cleanup_requires_live_matching_registration_and_mutation_grant() {
+    let mut d = Device::new();
+    d.call(WRITE, batch(0, json!([{"key":"item","value":true}])))
+        .unwrap();
+    let current = &d.store.records()[0];
+    let preview = |record, scope, cap| {
+        Store::preview_cleanup_at(d.path(), record, d.store.revision, scope, cap)
+    };
+    let mut spoof = current.clone();
+    spoof.sha256 = "b".repeat(64);
+    assert!(preview(&spoof, project(), WRITE).is_err());
+    for cap in [
+        GET,
+        LIST,
+        CONFIG,
+        LEGACY,
+        IMPORT,
+        "desktop.vault.clear",
+        "desktop.data.cleanup",
+    ] {
+        assert!(preview(current, project(), cap).is_err());
+    }
+    assert!(
+        preview(
+            current,
+            DataScope::Session("project".into(), "other".into()),
+            WRITE
+        )
+        .is_err()
+    );
+    assert!(d.call("desktop.data.cleanup", json!({})).is_err());
+    let revoke = preview(current, project(), WRITE).unwrap();
+    let reinstall = preview(current, project(), WRITE).unwrap();
+    Store::edit_record_at(d.path(), current, |records, index| {
+        records[index].inspector_grants.clear();
+    })
+    .unwrap();
+    assert!(revoke.prepare().is_err());
+    assert!(preview(current, project(), WRITE).is_err());
+    d.store = Store::change_at(d.path(), ID, None, "0.1.37").unwrap();
+    d.install(ID, "1.0.0", &GRANTS);
+    assert!(reinstall.prepare().is_err());
+    assert_eq!(d.call(GET, json!({"key":"item"})).unwrap()["value"], true);
+}
+
+#[test]
+fn cleanup_removes_only_the_sealed_document_without_a_cipher() {
+    let mut d = Device::new();
+    let id = "secure-panel";
+    let (read, write, clear) = (
+        "desktop.vault.get",
+        "desktop.vault.set",
+        "desktop.vault.clear",
+    );
+    d.install(id, "1.0.0", &[read, write, clear, WRITE, GET]);
+    let record = d
+        .store
+        .records()
+        .iter()
+        .find(|record| record.manifest.id == id)
+        .unwrap();
+    let call = |action, args| {
+        d.admit(id, action)
+            .unwrap()
+            .vault_data(project(), args, &FixtureVault::default())
+    };
+    call(write, json!({"expectedVersion":0,"value":{"sample":true}})).unwrap();
+    d.admit(id, WRITE)
+        .unwrap()
+        .scoped_data(project(), batch(0, json!([{"key":"sealed","value":true}])))
+        .unwrap();
+    let preview =
+        Store::preview_cleanup_at(d.path(), record, d.store.revision, project(), clear).unwrap();
+    assert_eq!(preview.count(), 1);
+    preview.prepare().unwrap().commit().unwrap();
+    assert_eq!(
+        call(read, json!({})).unwrap(),
+        json!({"version":2,"found":false,"value":null})
+    );
+    assert_eq!(
+        call(write, json!({"expectedVersion":1,"value":{}})).unwrap_err(),
+        CONFLICT
+    );
+    assert_eq!(
+        d.admit(id, GET)
+            .unwrap()
+            .scoped_data(project(), json!({"key":"sealed"}))
+            .unwrap()["value"],
+        true
+    );
+}
+
+#[test]
+fn cleanup_rechecks_safe_mode_epoch_and_verified_panel_digest() {
+    use crate::plugins::{MarketChange, Preferences, store::inspector_path};
+    let d = Device::new();
+    d.call(WRITE, batch(0, json!([{"key":"item","value":true}])))
+        .unwrap();
+    let record = &d.store.records()[0];
+    let preview =
+        || Store::preview_cleanup_at(d.path(), record, d.store.revision, project(), WRITE);
+    let before = preview().unwrap();
+    let paused = Preferences::set_market_at(d.path(), 0, MarketChange::SafeMode(true))
+        .unwrap()
+        .unwrap();
+    assert!(preview().is_err());
+    Preferences::set_market_at(d.path(), paused.revision(), MarketChange::SafeMode(false))
+        .unwrap()
+        .unwrap();
+    assert!(before.prepare().is_err());
+    let before = preview().unwrap();
+    let path = inspector_path(d.path(), &record.sha256).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    fs::write(&path, b"{}").unwrap();
+    assert!(before.prepare().is_err());
+    assert!(preview().is_err());
+    fs::write(path, bytes).unwrap();
+    assert_eq!(preview().unwrap().count(), 1);
+}
+
+#[test]
+fn cleanup_session_does_not_touch_siblings_or_the_same_id_in_another_project() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::install_archive_at(
+        root.path(),
+        &panel_archive(ID, "1.0.0", &[WRITE, LIST], true),
+        None,
+        None,
+        BTreeSet::from([WRITE.to_string(), LIST.to_string()]),
+    )
+    .unwrap()
+    .commit()
+    .unwrap();
+    let d = Device { root, store };
+    let selected = DataScope::Session("project".into(), "one".into());
+    let sibling = DataScope::Session("project".into(), "two".into());
+    let other = DataScope::Session("another".into(), "one".into());
+    for scope in [&selected, &sibling, &other] {
+        d.admit(ID, WRITE)
+            .unwrap()
+            .scoped_data(
+                scope.clone(),
+                batch(0, json!([{"key":"item","value":true}])),
+            )
+            .unwrap();
+    }
+    let preview = |scope| {
+        Store::preview_cleanup_at(
+            d.path(),
+            &d.store.records()[0],
+            d.store.revision,
+            scope,
+            WRITE,
+        )
+    };
+    assert!(preview(project()).is_err());
+    preview(selected.clone())
+        .unwrap()
+        .prepare()
+        .unwrap()
+        .commit()
+        .unwrap();
+    let list = |scope| {
+        d.admit(ID, LIST)
+            .unwrap()
+            .scoped_data(scope, json!({}))
+            .unwrap()
+    };
+    assert_eq!(list(selected), json!({"version":2,"keys":[],"next":null}));
+    for scope in [sibling, other] {
+        assert_eq!(
+            list(scope),
+            json!({"version":1,"keys":["item"],"next":null})
+        );
+    }
 }

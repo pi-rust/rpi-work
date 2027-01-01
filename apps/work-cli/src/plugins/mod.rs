@@ -16,11 +16,13 @@ type PluginIndexes = HashMap<Option<Url>, Result<(Url, Catalog), String>>;
 
 const HOST_VERSION: &str = env!("RPI_WORK_DESKTOP_VERSION");
 
+mod kit;
 mod market;
 mod mobile;
 mod recovery;
 
 pub(crate) enum Command {
+    Kit(kit::Operation),
     Mobile(mobile::Operation),
     Recovery(recovery::Operation),
     Install(String, Option<String>, BTreeSet<String>),
@@ -38,6 +40,9 @@ impl Command {
         grants: BTreeSet<String>,
     ) -> Result<Self, String> {
         match (name, args) {
+            ("plugin-kit", _) if source.is_none() && grants.is_empty() => {
+                kit::Operation::parse(args).map(Self::Kit)
+            }
             ("plugin-transactions", _) if source.is_none() && grants.is_empty() => {
                 recovery::Operation::parse(args).map(Self::Recovery)
             }
@@ -93,6 +98,7 @@ async fn plugin_index(
 
 pub(crate) async fn run(command: Command) -> Result<(), String> {
     match command {
+        Command::Kit(op) => op.run(),
         Command::Mobile(op) => op.run().await,
         Command::Recovery(op) => op.run().await,
         Command::Install(input, _, grants) if local_archive(&input) => {

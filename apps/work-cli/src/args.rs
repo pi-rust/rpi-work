@@ -24,6 +24,9 @@ Local plugin commands:
   rpi-work mobile-install ID VERSION FILE.json --allow ITEM [--allow ITEM ...]
   rpi-work mobile-list
   rpi-work mobile-remove ID SHA256
+  rpi-work plugin-kit lock FILE.json
+  rpi-work plugin-kit inspect FILE.json
+  rpi-work plugin-kit install FILE.json STAGE CONFIRMATION
   rpi-work plugin-transactions list
   rpi-work plugin-transactions inspect ID [FILE.tar]
   rpi-work plugin-transactions register ID FILE.tar CONFIRMATION
@@ -249,6 +252,7 @@ pub(crate) fn parse_environment(
             | "mobile-install"
             | "mobile-list"
             | "mobile-remove"
+            | "plugin-kit"
             | "plugin-transactions"
     ) {
         if target.is_some() || password_stdin || shutdown_stdin {
@@ -417,6 +421,37 @@ mod tests {
             transport,
             None,
         )
+    }
+    #[test]
+    fn kit_is_local_and_install_requires_a_stage_and_confirmation() {
+        assert!(matches!(
+            parsed(&["plugin-kit", "inspect", "kit.json"], Some("native"))
+                .unwrap()
+                .action,
+            Action::Plugins(plugins::Command::Kit(_))
+        ));
+        for args in [
+            &["plugin-kit", "install", "kit.json", "1"][..],
+            &["plugin-kit", "install", "kit.json", "1", "yes"],
+            &["plugin-kit", "inspect", "kit.json", "--source", "github"],
+            &[
+                "plugin-kit",
+                "inspect",
+                "kit.json",
+                "--node",
+                "https://example.org",
+            ],
+            &[
+                "plugin-kit",
+                "inspect",
+                "kit.json",
+                "--grant-background",
+                "background.run",
+            ],
+            &["plugin-kit", "inspect", "https://example.org/kit.json"],
+        ] {
+            assert!(parsed(args, None).is_err());
+        }
     }
     #[test]
     fn transaction_commands_never_use_a_remote_target_or_grants() {

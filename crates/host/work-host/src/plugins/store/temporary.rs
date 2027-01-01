@@ -217,6 +217,60 @@ mod tests {
                 .is_empty()
         );
     }
+    #[test]
+    fn cleanup_aborts_when_the_grant_expires_after_prepare() {
+        use crate::plugins::DataScope;
+        const WRITE: &str = "desktop.data.commit";
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let archive = super::super::tests::inspector_archive(
+            "1.0.0",
+            "<p>Fixture</p>",
+            json!({"save":{"capability":WRITE,"localOnly":true}}),
+        );
+        let install = |previous: Option<&Record>| {
+            Store::install_archive_at(
+                dir,
+                &archive,
+                None,
+                previous,
+                BTreeSet::from([WRITE.into()]),
+            )
+            .unwrap()
+            .commit()
+            .unwrap()
+        };
+        let initial = install(None);
+        let record = &initial.records[0];
+        let scope = DataScope::Project("project".into());
+        Store::admit_inspector_call_at(
+            dir,
+            initial.revision,
+            &record.manifest.id,
+            &record.sha256,
+            WRITE,
+        )
+        .unwrap()
+        .scoped_data(
+            scope.clone(),
+            json!({"expectedVersion":0,"changes":[{"key":"example","value":true}]}),
+        )
+        .unwrap();
+        let raw = Store::limit_at(dir, record, initial.revision).unwrap();
+        let preview = |store: &Store| {
+            Store::preview_cleanup_at(dir, &store.records[0], store.revision, scope.clone(), WRITE)
+        };
+        let pending = preview(&Store::admitted_snapshot(dir).unwrap())
+            .unwrap()
+            .prepare()
+            .unwrap();
+        ACTIVE.lock().unwrap().get_mut(dir).unwrap().start -= LIFETIME;
+        assert!(pending.commit().is_err());
+        assert!(preview(&Store::admitted_snapshot(dir).unwrap()).is_err());
+        let restored = install(Some(&raw.records[0]));
+        let after = preview(&restored).unwrap();
+        assert_eq!((after.count(), after.version()), (1, 1));
+    }
     struct NoKey;
     impl crate::plugins::VaultCipher for NoKey {
         fn seal(&self, _: &str, _: &str, _: u64, _: &serde_json::Value, _: bool) -> Option<String> {

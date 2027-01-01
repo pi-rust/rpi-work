@@ -51,40 +51,7 @@ fn worker_publication_survives_its_panel_but_not_its_authority(cx: &mut gpui::Te
             let slot = UiSlot::BottomPanels;
             shell.sync_plugin_panel(slot, true, true, cx);
             let token = shell.plugin_ui.document(slot).unwrap().request.clone();
-            let record = shell.desktop_plugins.archives.records()[0].clone();
-            let project = &shell.snapshot.projects[shell.project.unwrap()];
-            let owner = ProjectPanel {
-                plugin: plugin.into(),
-                digest: record.sha256.clone(),
-                revision: shell.desktop_plugins.archives.revision,
-                project: project.id.clone(),
-                root: project.path.clone(),
-            };
-            let (events, mut receiver) = mpsc::channel(1);
-            let (lifetime, changed) = tokio::sync::watch::channel(());
-            let binding = Binding {
-                record: Arc::new(record),
-                owner,
-                node: node.clone(),
-                navigation: shell.navigation_revision,
-                events,
-                stream: Default::default(),
-                feed_generation: None,
-                changed,
-            };
-            shell.plugin_ui.workers.insert(
-                plugin.into(),
-                Active {
-                    activity: None,
-                    actions: None,
-                    publication: Default::default(),
-                    binding,
-                    token: Arc::new(()),
-                    logs: Default::default(),
-                    _lifetime: lifetime,
-                    _task: Task::ready(()),
-                },
-            );
+            let mut receiver = shell.test_publication_worker(plugin);
             assert_eq!(shell.worker_action_state(plugin), "workerNotSubscribed");
             let run = shell.plugin_ui.workers.get_mut(plugin).unwrap();
             let subscription = json!({"subscribe":true,"track":true});
@@ -217,4 +184,48 @@ fn worker_publication_survives_its_panel_but_not_its_authority(cx: &mut gpui::Te
             assert!(!shell.plugin_ui.workers.contains_key(plugin));
         });
     });
+}
+
+impl Shell {
+    pub(in crate::shell::desktop_plugins::ui) fn test_publication_worker(
+        &mut self,
+        plugin: &str,
+    ) -> mpsc::Receiver<Value> {
+        let shell = self;
+        let record = shell.desktop_plugins.archives.records()[0].clone();
+        let project = &shell.snapshot.projects[shell.project.unwrap()];
+        let owner = ProjectPanel {
+            plugin: plugin.into(),
+            digest: record.sha256.clone(),
+            revision: shell.desktop_plugins.archives.revision,
+            project: project.id.clone(),
+            root: project.path.clone(),
+        };
+        let (events, receiver) = mpsc::channel(1);
+        let (lifetime, changed) = tokio::sync::watch::channel(());
+        let binding = Binding {
+            record: Arc::new(record),
+            owner,
+            node: shell.node.clone().unwrap(),
+            navigation: shell.navigation_revision,
+            events,
+            stream: Default::default(),
+            feed_generation: None,
+            changed,
+        };
+        shell.plugin_ui.workers.insert(
+            plugin.into(),
+            Active {
+                activity: None,
+                actions: None,
+                publication: Default::default(),
+                binding,
+                token: Arc::new(()),
+                logs: Default::default(),
+                _lifetime: lifetime,
+                _task: Task::ready(()),
+            },
+        );
+        receiver
+    }
 }

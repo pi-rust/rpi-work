@@ -225,3 +225,99 @@ fn legacy_grants_and_uninstall_never_mount_a_suggestion(cx: &mut gpui::TestAppCo
         assert!(cx.debug_bounds("editor-services").is_none());
     }
 }
+
+#[test]
+fn ghost_suffix_is_one_exact_extension_of_the_current_utf8_line() {
+    let source = "fn\n果\nnext";
+    let mut proposal = item(Kind::InlineCompletion);
+    proposal.range = None;
+    proposal.edits.push(Edit {
+        path: None,
+        range: Span { start: 6, end: 6 },
+        expected: String::new(),
+        text: "树".into(),
+    });
+    assert_eq!(ghost::suffix(&proposal, "a.rs", source, 6), Some("树"));
+    assert_eq!(ghost::suffix(&proposal, "a.rs", "fn\n果", 6), Some("树"));
+    assert!(ghost::suffix(&proposal, "a.rs", "fn\n果;", 6).is_none());
+    assert!(ghost::suffix(&proposal, "a.rs", source, 3).is_none());
+    proposal.kind = Kind::Completion;
+    proposal.edits[0].range.start = 3;
+    proposal.edits[0].expected = "果".into();
+    proposal.edits[0].text = "果树".into();
+    assert_eq!(ghost::suffix(&proposal, "a.rs", source, 6), Some("树"));
+    assert!(ghost::suffix(&proposal, "a.rs", "fn\n花", 6).is_none());
+    proposal.edits[0].range.start = 4;
+    assert!(ghost::suffix(&proposal, "a.rs", source, 6).is_none());
+    proposal.edits[0].range.start = 3;
+    for changed in [
+        "新树",
+        "果",
+        "果 ",
+        "果\n命令",
+        "果\r树",
+        "果\t树",
+        "果\u{2028}树",
+    ] {
+        proposal.edits[0].text = changed.into();
+        assert!(ghost::suffix(&proposal, "a.rs", source, 6).is_none());
+    }
+    proposal.edits[0].text = "果树".into();
+    proposal.edits[0].path = Some("b.rs".into());
+    assert!(ghost::suffix(&proposal, "a.rs", source, 6).is_none());
+    proposal.edits[0].path = Some("a.rs".into());
+    proposal.kind = Kind::QuickFix;
+    assert!(ghost::suffix(&proposal, "a.rs", source, 6).is_none());
+    proposal.kind = Kind::InlineCompletion;
+    proposal.edits.push(proposal.edits[0].clone());
+    assert!(ghost::suffix(&proposal, "a.rs", source, 6).is_none());
+}
+
+#[cfg(feature = "ui-tests")]
+#[gpui::test]
+fn restoring_selection_cannot_revive_a_pending_editor_reference(cx: &mut gpui::TestAppContext) {
+    use crate::shell::project_files::{Contents, Tab, plugin_slots::tests::fixture};
+    use gpui::Focusable;
+    let project = tempfile::tempdir().unwrap();
+    let (view, cx) = fixture(cx, project.path());
+    let source = "let 果 = 3;";
+    cx.update(|window, cx| {
+        view.update(cx, |shell, cx| {
+            window.activate_window();
+            shell.files.tab = Tab::Files;
+            let project = shell.snapshot.projects[0].id.clone();
+            shell.open_tool_source(&project, "main.rs", None, window, cx);
+            shell.files.pending = None;
+            shell.files.result = Some(Ok(Contents::Source(work_client::FileContent {
+                path: "main.rs".into(),
+                content: source.into(),
+            })));
+            shell.sync_source_editor(window, cx);
+            shell
+                .plugin_editor()
+                .unwrap()
+                .0
+                .input
+                .focus_handle(cx)
+                .focus(window);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let stamp = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let shell = view.read(cx);
+            let (doc, _) = shell.plugin_editor().unwrap();
+            assert_eq!(doc.selection, Some(0..source.len()));
+            assert_eq!(doc.value.as_ref(), source);
+            shell.editor_stamp("main.rs", cx).unwrap()
+        })
+    };
+    cx.simulate_keystrokes("secondary-a");
+    let original = stamp(cx);
+    assert!(original == stamp(cx));
+    cx.simulate_keystrokes("left");
+    cx.simulate_keystrokes("secondary-a");
+    assert!(original != stamp(cx));
+    assert!(cx.debug_bounds("editor-ghost-source").is_none());
+}

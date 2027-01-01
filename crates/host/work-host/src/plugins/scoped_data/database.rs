@@ -16,6 +16,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "cleanup.rs"]
+mod cleanup;
+
+const DOCUMENT: &str = "sealed";
 const DIRECTORY: &str = "plugin-data-v1";
 const MAX_RECORDS: usize = 2048;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -69,8 +73,12 @@ fn check_file(path: &Path) -> Result<bool> {
 }
 
 fn open(root: &Path, plugin: &str, write: bool) -> Result<Connection> {
+    open_database(root, plugin, write, write)
+}
+
+fn open_database(root: &Path, plugin: &str, write: bool, create: bool) -> Result<Connection> {
     let directory = root.join(DIRECTORY);
-    if write {
+    if create {
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -113,6 +121,9 @@ fn open(root: &Path, plugin: &str, write: bool) -> Result<Connection> {
     if !exists {
         if !write {
             return Connection::open_in_memory().map_err(|_| UNAVAILABLE);
+        }
+        if !create {
+            return Err(UNAVAILABLE);
         }
         let mut options = fs::OpenOptions::new();
         options.create_new(true).write(true);
@@ -236,7 +247,6 @@ pub(super) fn vault(
     cipher: &dyn super::VaultCipher,
 ) -> Result<Value> {
     use super::vault::Request;
-    const DOCUMENT: &str = "sealed";
     let id = &partition.record.manifest.id;
     let write = !matches!(request, Request::Read);
     let lock = database_lock(root, id)?;

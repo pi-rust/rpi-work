@@ -63,6 +63,9 @@ pub(super) struct Document {
     composing: bool,
     selection: Option<Range<usize>>,
     cursor_row: usize,
+    cursor_offset: usize,
+    selection_revision: u64,
+    ghost: Option<views::Ghost>,
     scope: Option<lookup::Scope>,
     sequence: u64,
     language: &'static str,
@@ -262,6 +265,7 @@ impl Shell {
             if document.input == input {
                 document.edit_revision = document.edit_revision.wrapping_add(1);
                 document.value = input.read(cx).value();
+                document.ghost = None;
                 document.outline = None;
                 cx.notify();
             }
@@ -299,9 +303,15 @@ impl Shell {
             let row = input.text().offset_to_point(input.cursor()).row;
             let moved = document.cursor_row != row;
             let changed = document.selection != selection;
+            let composition_changed = was_composing != document.composing;
+            // Moving away and restoring the same selection must not revive a late offer.
+            if changed || document.cursor_offset != input.cursor() || composition_changed {
+                document.selection_revision = document.selection_revision.wrapping_add(1);
+                document.cursor_offset = input.cursor();
+                document.ghost = None;
+            }
             document.cursor_row = row;
             document.selection = selection;
-            let composition_changed = was_composing != document.composing;
             if shell.has_editor_offer()
                 || composition_changed
                 || (changed && shell.has_plugin_slot(UiSlot::EditorSelectionActions))
@@ -321,6 +331,9 @@ impl Shell {
                 composing: false,
                 selection: None,
                 cursor_row: 0,
+                cursor_offset: 0,
+                selection_revision: 0,
+                ghost: None,
                 scope: self.files.plugin_scope.clone(),
                 sequence,
                 language,
@@ -1110,6 +1123,11 @@ impl Shell {
         });
         let palette = self.palette;
         let font = Theme::global(cx).mono_font_family.clone();
+        let (controls, ghost) = match self.editor_service_view(cx) {
+            Some(view) => (Some(view.controls), view.ghost),
+            None => (None, None),
+        };
+        let read_only_preview = ghost.is_some();
         let input = Input::new(&document.input)
             .h_full()
             .appearance(false)
@@ -1141,7 +1159,7 @@ impl Shell {
                 )
                 .children(self.editor_line_plugins(cx))
                 .children(self.source_providers(cx))
-                .children(self.editor_service_view(cx))
+                .children(controls)
                 .child(
                     div()
                         .flex_1()
@@ -1166,7 +1184,10 @@ impl Shell {
                             },
                         ))
                         .capture_any_mouse_down(cx.listener(
-                            |shell, event: &gpui::MouseDownEvent, window, cx| {
+                            move |shell, event: &gpui::MouseDownEvent, window, cx| {
+                                if read_only_preview {
+                                    return;
+                                }
                                 if event.button == MouseButton::Right
                                     && shell.project_keyboard_enabled()
                                 {
@@ -1209,7 +1230,7 @@ impl Shell {
                                 }
                             },
                         ))
-                        .child(input),
+                        .child(ghost.unwrap_or_else(|| input.into_any_element())),
                 )
                 .children(self.source_statusbar(cx))
                 .children(document.menu.as_ref().map(|menu| {

@@ -1,12 +1,12 @@
 //! Native presentation. Values are data, and only a static manifest can link a button to a panel.
 mod chart;
 mod controls;
+mod grid;
 use super::{ActionTarget, Binding, Contribution, Key, Shell, Surface, UiSlot};
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px, relative};
 use work_plugin_api::UiComponent;
 
 const CONTENT_HEIGHT: f32 = 156.;
-const INDENT: f32 = 14.;
 const TRACK_HEIGHT: f32 = 5.;
 
 impl Shell {
@@ -47,7 +47,7 @@ impl Shell {
         }
         (!groups.is_empty()).then(|| {
             div()
-                .debug_selector(|| "workspace-plugin-tasks".into())
+                .debug_selector(|| crate::frame_probe::selector("workspace-plugin-tasks".into()))
                 .flex()
                 .flex_col()
                 .gap_2()
@@ -103,12 +103,15 @@ impl Shell {
             return None;
         }
         let entry = self.desktop_plugins.entry(key, slot)?;
-        let Contribution::Ui { component, .. } = entry.view else {
+        let Contribution::Ui {
+            component, title, ..
+        } = entry.view
+        else {
             return None;
         };
-        let published = self
-            .live_item_for(key, binding, context.and_then(ActionTarget::instance))
-            .and_then(|item| item.component.as_ref());
+        let instance = context.and_then(ActionTarget::instance);
+        let live = self.live_item_for(key, binding, instance);
+        let published = live.and_then(|item| item.component.as_ref());
         if let Some(update) = published
             && (!update.allows_live() || component.as_deref().is_some_and(|c| !c.allows_live()))
         {
@@ -158,11 +161,10 @@ impl Shell {
                     .child(label(&item.label))
                     .child(self.text(item.body.clone(), 12., p.muted))
             })),
-            UiComponent::Empty { message } => {
-                row.items_center()
-                    .py_2()
-                    .child(self.text(message.clone(), 12., p.muted))
-            }
+            UiComponent::Empty { message } => row.items_center().py_2().child(
+                self.text(message.clone(), 12., p.muted)
+                    .debug_selector(|| crate::frame_probe::selector("plugin-empty".into())),
+            ),
             UiComponent::Alert { level, message } => {
                 let (name, color) = match level.as_str() {
                     "error" => (self.tr("错误", "Error"), p.danger),
@@ -174,7 +176,9 @@ impl Shell {
                     .border_l_2()
                     .border_color(color)
                     .p_2()
-                    .child(self.text(name, 12., color))
+                    .child(self.text(name, 12., color).debug_selector(|| {
+                        crate::frame_probe::selector(format!("plugin-alert-{level}"))
+                    }))
                     .child(self.text(message.clone(), 12., p.text))
             }
             UiComponent::Tabs { items } | UiComponent::Segmented { items } => {
@@ -212,23 +216,15 @@ impl Shell {
                     ),
                 ),
             UiComponent::List { items } => row.children(items.iter().map(label)),
-            UiComponent::Tree { items } => row.children(items.iter().map(|node| {
-                div()
-                    .pl(px(INDENT * f32::from(node.depth)))
-                    .child(label(&node.label))
-            })),
-            UiComponent::Table { columns, rows } => {
-                row.children(std::iter::once(columns).chain(rows).enumerate().map(
-                    |(idx, cells)| {
-                        div()
-                            .flex()
-                            .flex_none()
-                            .min_w_0()
-                            .gap_1()
-                            .when(idx == 0, |header| header.bg(p.subtle))
-                            .children(cells.iter().map(|cell| label(cell).flex_1()))
-                    },
-                ))
+            UiComponent::Tree { .. }
+            | UiComponent::Table { .. }
+            | UiComponent::TablePreview { .. } => {
+                let source = Surface {
+                    key: key.clone(),
+                    binding: binding.clone(),
+                };
+                let mount = grid::Mount::new(self, source, slot, instance, title, live, view)?;
+                row.child(grid::Grid::new(self, mount, cx))
             }
             UiComponent::Disclosure { summary, body } => {
                 let selection = (revision.0, revision.1, key.clone());

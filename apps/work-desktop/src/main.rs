@@ -10,6 +10,7 @@ mod background;
 mod crash_report;
 mod data;
 mod file_lock;
+mod frame_probe;
 #[path = "rpi_hosts/control.rs"]
 mod host_mode;
 mod icons;

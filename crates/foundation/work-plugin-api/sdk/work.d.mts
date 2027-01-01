@@ -165,6 +165,8 @@ export type LiveComponent =
   {kind:'alert',level:'info'|'success'|'warning'|'error',message:string} |
   {kind:'badge',label:string} | {kind:'progress',percent:number} |
   {kind:'list',items:string[]} | {kind:'tree',items:{depth:number,label:string}[]} |
+  /** Local scratch cells in workspace.tasks.items or plugin.detail.sections. No submission. */
+  {kind:'tablePreview',columns:string[],rows:string[][]} |
   {kind:'table',columns:string[],rows:string[][]} | {kind:'disclosure',summary:string,body:string};
 export type UiComponent = LiveComponent | UiControl | {kind:'form',fields:UiControl[]} |
   {kind:'tabs'|'segmented',items:{label:string,body:string}[]} | {kind:'buttons',items:{label:string,target:string}[]};

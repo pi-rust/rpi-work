@@ -11,6 +11,9 @@ use gpui_component::input::RopeExt;
 use std::{ops::Range, rc::Rc};
 use work_core::components::editor::{Item, Kind};
 
+#[path = "views/ghost.rs"]
+mod ghost;
+pub(super) use ghost::Ghost;
 #[path = "views/preview.rs"]
 mod preview;
 #[cfg(test)]
@@ -101,8 +104,13 @@ impl RenderedOffer {
     }
 }
 
+pub(super) struct ServiceView {
+    pub(super) controls: AnyElement,
+    pub(super) ghost: Option<AnyElement>,
+}
+
 impl Shell {
-    pub(super) fn editor_service_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn editor_service_view(&self, cx: &Context<Self>) -> Option<ServiceView> {
         let (plugin, items) = self.current_editor_offer(cx)?;
         if items.is_empty() {
             return None;
@@ -123,6 +131,9 @@ impl Shell {
         });
         let keyboard = self.project_keyboard_enabled();
         let writable = doc.saving.is_none() && self.source_writable(&id, cx);
+        if writable && let Some(view) = ghost::view(self, doc, &id.path, &offer, cx) {
+            return Some(view);
+        }
         let p = self.palette;
         let rows = items.iter().enumerate().map(|(index, item)| {
             let appearance = matches!(item.kind, Kind::Language | Kind::FileIcon)
@@ -181,6 +192,19 @@ impl Shell {
                             .into_any_element()
                     })
             };
+            let button =
+                if writable && ghost::suffix(item, &id.path, &doc.value, offer.cursor).is_some() {
+                    Some(
+                        div()
+                            .flex()
+                            .items_center()
+                            .child(ghost::button(self, offer.clone(), index, cx))
+                            .children(button)
+                            .into_any_element(),
+                    )
+                } else {
+                    button
+                };
             let line = source_line(doc, &id.path, item, cx);
             div()
                 .id(("editor-service-entry", index))
@@ -210,8 +234,9 @@ impl Shell {
             .overflow_y_scroll()
             .children(rows);
         let heading = format!("{} · {plugin}", self.tr("插件建议", "Plugin suggestions"));
-        Some(
-            div()
+        Some(ServiceView {
+            ghost: None,
+            controls: div()
                 .id("editor-services")
                 .debug_selector(|| "editor-services".into())
                 .flex()
@@ -275,7 +300,7 @@ impl Shell {
                 )
                 .child(list)
                 .into_any_element(),
-        )
+        })
     }
 }
 
@@ -306,7 +331,7 @@ impl RenderOnce for Suggestion {
         let expanded = window.use_keyed_state(("editor-disclosure", index), cx, |_, _| {
             matches!(
                 item.kind,
-                Kind::Diagnostic | Kind::SemanticToken | Kind::InlayHint | Kind::InlineCompletion
+                Kind::Diagnostic | Kind::SemanticToken | Kind::InlayHint
             )
         });
         let open = *expanded.read(cx);

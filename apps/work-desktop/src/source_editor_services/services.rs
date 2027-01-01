@@ -9,6 +9,7 @@ pub(in crate::shell) struct EditorStamp {
     sequence: u64,
     edit: u64,
     cursor: usize,
+    selection_revision: u64,
     selection: Option<Range<usize>>,
     preferences: u64,
 }
@@ -33,6 +34,7 @@ impl Shell {
             sequence: doc.sequence,
             edit: doc.edit_revision,
             cursor: doc.input.read(cx).cursor(),
+            selection_revision: doc.selection_revision,
             selection: doc.selection.clone(),
             preferences: self.desktop_plugins.preferences.revision(),
         })
@@ -246,7 +248,8 @@ fn live_editor_service_review(cx: &mut gpui::TestAppContext) {
     );
     let (view, cx) = fixture(cx, &root);
     cx.simulate_resize(gpui::size(px(1850.), px(1250.)));
-    let content = "old\n";
+    let source = "old\n".repeat(120) + "old";
+    let content = source.as_str();
     let store = work_host::plugins::Store::load().unwrap();
     assert_eq!(store.records().len(), 1);
     let installed = store.records()[0].clone();
@@ -274,7 +277,22 @@ fn live_editor_service_review(cx: &mut gpui::TestAppContext) {
         cx.simulate_click(bounds.center(), Default::default());
         cx.run_until_parked();
     };
-    for outcome in ["dismiss", "cancel", "apply", "revoke"] {
+    for outcome in [
+        "dismiss",
+        "cancel",
+        "apply",
+        "late",
+        "ghost-cancel",
+        "ghost-apply",
+        "reinstall",
+        "revoke",
+    ] {
+        if outcome == "ghost-apply" {
+            // gpui-component 0.5.1 uses real Instant and retains undone changes
+            // in the same one-second group. Exercise a separate review gesture.
+            std::thread::sleep(std::time::Duration::from_millis(1010));
+        }
+        let inline = !matches!(outcome, "dismiss" | "cancel" | "apply");
         cx.update(|window, cx| {
             view.update(cx, |shell, cx| {
                 let (doc, _) = shell.plugin_editor().unwrap();
@@ -287,21 +305,72 @@ fn live_editor_service_review(cx: &mut gpui::TestAppContext) {
             cx,
             "plugin-action/editor.selection.actions/example.editor-services/suggest",
         );
-        let answer=cx.update(|_,cx|view.update(cx,|shell,cx|{
-            let (token,invocation)=shell.editor_test_take(cx).unwrap_or_else(||panic!("missing {outcome} gesture"));
-            assert_eq!(invocation["context"]["text"],content);
-            let reference=invocation["editorReference"].as_str().unwrap();
-            let request=json!({"reference":reference,"items":[{"kind":"quickFix","title":"Edit","edits":[{"range":{"start":0,"end":3},"expected":"old","text":"new"}]},
-                {"kind":"diagnostic","title":"Spelling","style":"warning","range":{"start":0,"end":3}},
-                {"kind":"diagnostic","title":"Overlap","range":{"start":1,"end":2}},
-                {"kind":"diagnostic","title":"Across lines","range":{"start":0,"end":4}}]});
-            assert!(shell.editor_test_take(cx).is_none());
-            assert!(shell.editor_test_offer(&std::sync::Arc::new(()),request.clone(),cx).is_err());
-            assert_eq!(shell.editor_test_offer(&token,request.clone(),cx).unwrap(),json!({"offered":4}));
-            assert!(shell.editor_test_offer(&token,request,cx).is_err());
-            assert!(shell.current_editor_offer(cx).is_some());
-            if outcome=="cancel" {shell.tr("取消","Cancel")}else{shell.tr("应用到缓冲区","Apply to Buffers")}
-        }));
+        let (token, invocation) = cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell
+                    .editor_test_take(cx)
+                    .unwrap_or_else(|| panic!("missing {outcome} gesture"))
+            })
+        });
+        assert_eq!(invocation["context"]["text"], content);
+        let reference = invocation["editorReference"].as_str().unwrap();
+        let end = content.len();
+        let first = if inline {
+            json!({"kind":"inlineCompletion","title":"Complete","edits":[{"range":{"start":end,"end":end},"expected":"","text":"er"}]})
+        } else {
+            json!({"kind":"quickFix","title":"Edit","edits":[{"range":{"start":0,"end":3},"expected":"old","text":"new"}]})
+        };
+        let request = json!({"reference":reference,"items":[first,
+            {"kind":"diagnostic","title":"Spelling","style":"warning","range":{"start":0,"end":3}},
+            {"kind":"diagnostic","title":"Overlap","range":{"start":1,"end":2}},
+            {"kind":"diagnostic","title":"Across lines","range":{"start":0,"end":4}}]});
+        if outcome == "late" {
+            cx.update(|window, cx| {
+                view.read(cx)
+                    .plugin_editor()
+                    .unwrap()
+                    .0
+                    .input
+                    .focus_handle(cx)
+                    .focus(window)
+            });
+            cx.simulate_keystrokes("left");
+            cx.run_until_parked();
+            cx.simulate_keystrokes("secondary-a");
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                view.update(cx, |shell, cx| {
+                    assert_eq!(shell.plugin_editor().unwrap().0.selection, Some(0..end));
+                    assert!(shell.editor_test_offer(&token, request, cx).is_err());
+                    assert!(shell.current_editor_offer(cx).is_none());
+                })
+            });
+            assert!(!crate::frame_probe::painted(cx, "editor-ghost-open-0"));
+            continue;
+        }
+        let answer = cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                assert!(shell.editor_test_take(cx).is_none());
+                assert!(
+                    shell
+                        .editor_test_offer(&std::sync::Arc::new(()), request.clone(), cx)
+                        .is_err()
+                );
+                assert_eq!(
+                    shell
+                        .editor_test_offer(&token, request.clone(), cx)
+                        .unwrap(),
+                    json!({"offered":4})
+                );
+                assert!(shell.editor_test_offer(&token, request, cx).is_err());
+                assert!(shell.current_editor_offer(cx).is_some());
+                if outcome.ends_with("cancel") {
+                    shell.tr("取消", "Cancel")
+                } else {
+                    shell.tr("应用到缓冲区", "Apply to Buffers")
+                }
+            })
+        });
         cx.run_until_parked();
         let count = |cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| {
@@ -322,13 +391,77 @@ fn live_editor_service_review(cx: &mut gpui::TestAppContext) {
             assert_eq!(count(cx), 0);
             continue;
         }
-        click(cx, "editor-service-action-0");
+        assert!(!crate::frame_probe::painted(cx, "editor-ghost-source"));
+        if inline {
+            let editor = cx.update(|_, cx| view.read(cx).plugin_editor().unwrap().0.input.clone());
+            click(cx, "editor-ghost-open-0");
+            let area = cx.debug_bounds("editor-ghost-source").unwrap();
+            let suffix = cx.debug_bounds("editor-ghost-text").unwrap();
+            let line = cx.debug_bounds("editor-ghost-line-120").unwrap();
+            assert!(suffix.size.width > px(0.) && area.contains(&suffix.center()));
+            assert!(line.contains(&suffix.center()));
+            assert!(!crate::frame_probe::painted(cx, "editor-ghost-line-0"));
+            assert!(!cx.has_pending_prompt());
+            cx.simulate_keystrokes("secondary-x");
+            cx.run_until_parked();
+            assert_eq!(count(cx), 1);
+            if outcome == "ghost-cancel" {
+                let position = area.center();
+                cx.simulate_mouse_move(position, None, Default::default());
+                cx.simulate_event(gpui::ScrollWheelEvent {
+                    position,
+                    delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(5000.))),
+                    ..Default::default()
+                });
+                cx.run_until_parked();
+                assert!(cx.debug_bounds("editor-ghost-line-0").is_some());
+                assert!(!crate::frame_probe::painted(cx, "editor-ghost-text"));
+                click(cx, "editor-ghost-back");
+                assert!(!crate::frame_probe::painted(cx, "editor-ghost-source"));
+                cx.update(|window, cx| {
+                    let (doc, _) = view.read(cx).plugin_editor().unwrap();
+                    assert_eq!(doc.input, editor);
+                    assert!(doc.input.focus_handle(cx).is_focused(window));
+                    assert_eq!(doc.selection, Some(0..end));
+                });
+                click(cx, "editor-ghost-open-0");
+            }
+            click(cx, "editor-ghost-review");
+            let detail = cx.pending_prompt().unwrap().1;
+            assert!(detail.contains("- 121 \"old\"") && detail.contains("+ 121 \"older\""));
+            assert_eq!(count(cx), 1);
+        } else {
+            assert!(!crate::frame_probe::painted(cx, "editor-ghost-open-0"));
+            click(cx, "editor-service-action-0");
+        }
         assert!(cx.has_pending_prompt());
+        if outcome == "reinstall" {
+            cx.update(|_, cx| {
+                view.update(cx, |shell, cx| {
+                    shell.desktop_plugins.archives.0.revision += 1;
+                    cx.notify();
+                })
+            });
+        }
         if outcome == "revoke" {
             work_host::plugins::Store::revoke_inspector_grants(&installed).unwrap();
         }
         cx.simulate_prompt_answer(answer);
         cx.run_until_parked();
+        if outcome == "reinstall" {
+            assert_eq!(count(cx), 0);
+            cx.update(|_, cx| {
+                view.update(cx, |shell, cx| {
+                    assert!(shell.current_editor_offer(cx).is_none());
+                    shell.clear_editor_offer(cx);
+                    shell
+                        .desktop_plugins
+                        .set_archives(Store(work_host::plugins::Store::load().unwrap()));
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+        }
         if outcome == "revoke" {
             let removed = Store(work_host::plugins::Store::load().unwrap());
             cx.update(|_, cx| {
@@ -340,14 +473,15 @@ fn live_editor_service_review(cx: &mut gpui::TestAppContext) {
             cx.run_until_parked();
             assert_eq!(count(cx), 0);
         }
+        let expected = match outcome {
+            "apply" => content.replacen("old", "new", 1),
+            "ghost-apply" => format!("{content}er"),
+            _ => content.to_owned(),
+        };
         cx.update(|window, cx| {
             view.update(cx, |shell, cx| {
                 let (doc, _) = shell.plugin_editor().unwrap();
-                assert_eq!(
-                    doc.value.as_ref(),
-                    if outcome == "apply" { "new\n" } else { content },
-                    "{outcome}"
-                );
+                assert_eq!(doc.value.as_ref(), expected.as_str(), "{outcome}");
                 assert_eq!(doc.saved.as_ref(), content);
                 if outcome != "cancel" {
                     assert!(shell.current_editor_offer(cx).is_none());
@@ -357,9 +491,27 @@ fn live_editor_service_review(cx: &mut gpui::TestAppContext) {
                 doc.input.focus_handle(cx).focus(window);
             })
         });
-        if outcome == "apply" {
+        if outcome.ends_with("apply") {
             cx.simulate_keystrokes("secondary-z");
             cx.run_until_parked();
+            assert_eq!(count(cx), 0);
+            {
+                cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                    "cmd-shift-z"
+                } else {
+                    "ctrl-y"
+                });
+                cx.run_until_parked();
+                cx.update(|_, cx| {
+                    assert_eq!(
+                        view.read(cx).plugin_editor().unwrap().0.value.as_ref(),
+                        expected.as_str()
+                    )
+                });
+                cx.simulate_keystrokes("secondary-z");
+                cx.run_until_parked();
+                assert_eq!(count(cx), 0);
+            }
         }
     }
 }

@@ -21,6 +21,14 @@ printf '%s\n' "$out/editor.tar"
 
 The example scans selected words, recognizes `fn`, `def` and `function` declarations, and uses file extensions as hints. It does not index the workspace. Rename can include matches in comments or strings. Review the proposed changes. The panel makes no project file, storage or network calls.
 
+## Preview a completion in the source
+
+At the end of a line, select `example ex` from left to right without the newline. Choose **Analyze selection**, then **Complete last word**. Click **Show inline** on either candidate. The editor area switches to a temporary read-only view of the whole buffer. The host shows `ample` in gray after `ex`. Scroll vertically through the numbered lines or horizontally within a long line. Only visible rows are drawn. The panel receives no additional source.
+
+**Back to editor** restores the same editor, focus and selection. **Review…** returns to the editor and opens the host diff. Check each page and choose **Apply to Buffers** to edit, or **Cancel** to leave the text unchanged. Typing and Tab never accept the preview. Use the usual undo, redo and save commands after applying.
+
+Preview is off by default for every new offer. It requires a single `completion` or `inlineCompletion` edit in the active writable buffer ending at the cursor at the end of a line. The edit must preserve the exact original prefix and add a visible single-line suffix without control characters. Other edits stay in the suggestion list. Moving away and reselecting the same text invalidates the old request. Ask for a new suggestion.
+
 ## Try Local LSP
 
 Select text with trailing whitespace, choose **Analyze selection** again and click **Local LSP**. Review the diagnostics and formatting proposal. Select just `def` in Python, `fn` in Rust or `function` in JavaScript to expand a function template. Python `Path` and `Counter` and Rust `HashMap` and `HashSet` can trigger import suggestions. Imports are inserted at the start of the selection. Select from the first line and check file headers, duplicate imports and name collisions before accepting. Matching is lexical and can include comments or strings.
@@ -63,4 +71,4 @@ Use `{start, end}` with unsigned 32-bit UTF-8 byte offsets into the original doc
 
 ### Display and review
 
-Semantic colors, folding, hover text, inline completion and hints appear in read-only source excerpts above the input. Choose Use in tab for the current language or icon and Reset file icon and language to undo it. Indentation styles are hints and leave native indentation unchanged. Choose a definition or reference to navigate. Unopened files use the regular file-opening flow. Batch rename applies only to editable buffers already open in the same project after checking each revision and original text. Undo separately per file. Nothing is saved automatically. Normal save checks the disk revision.
+Semantic colors, folding, hover text and hints appear in read-only source excerpts above the input. Choose Use in tab for the current language or icon and Reset file icon and language to undo it. Indentation styles are hints and leave native indentation unchanged. Choose a definition or reference to navigate. Unopened files use the regular file-opening flow. Batch rename applies only to editable buffers already open in the same project after checking each revision and original text. Undo separately per file. Nothing is saved automatically. Normal save checks the disk revision.

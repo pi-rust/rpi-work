@@ -129,6 +129,8 @@ impl DebugEvents {
     }
 }
 
+#[path = "management/cleanup.rs"]
+mod cleanup;
 #[path = "management/recovery.rs"]
 mod recovery;
 #[path = "management/trace.rs"]
@@ -485,6 +487,9 @@ impl Shell {
                 card.child(self.text(status, 13., palette.muted))
             })
             .child(actions)
+            .when(active, |card| {
+                card.children(self.plugin_cleanup_controls(record, cx))
+            })
             .when(active, |card| {
                 card.children(self.plugin_detail_items(UiSlot::PluginDetailSections, id, cx))
             })

@@ -191,6 +191,11 @@ pub enum UiComponent {
         columns: Vec<String>,
         rows: Vec<Vec<String>>,
     },
+    /// A host-only scratch preview. No field IDs, change events or submission target.
+    TablePreview {
+        columns: Vec<String>,
+        rows: Vec<Vec<String>>,
+    },
     Buttons {
         items: Vec<UiButton>,
     },
@@ -209,6 +214,7 @@ impl UiComponent {
                 | Self::List { .. }
                 | Self::Tree { .. }
                 | Self::Table { .. }
+                | Self::TablePreview { .. }
                 | Self::Disclosure { .. }
                 | Self::Metric { .. }
                 | Self::Sparkline { .. }
@@ -232,9 +238,14 @@ impl UiComponent {
         value.len() <= INPUT_BYTES && !value.chars().any(char::is_control)
     }
 
+    /// A completed local preview must fit the same single-line cell as its source.
+    pub fn valid_preview_cell(value: &str) -> bool {
+        text(value, CELL_BYTES, false)
+    }
+
     /// Check sizes and structural constraints before allocating any UI elements.
     pub fn valid_for(&self, slot: UiSlot) -> bool {
-        let cell = |s: &String| text(s, CELL_BYTES, false);
+        let cell = |s: &String| Self::valid_preview_cell(s);
         let rows = |n| (1..=MAX_ROWS).contains(&n);
         slot.supports_component()
             && match self {
@@ -303,13 +314,24 @@ impl UiComponent {
                 Self::Table {
                     columns,
                     rows: values,
+                }
+                | Self::TablePreview {
+                    columns,
+                    rows: values,
                 } => {
-                    (1..=MAX_COLUMNS).contains(&columns.len())
-                        && columns.iter().all(cell)
+                    let preview = matches!(self, Self::TablePreview { .. });
+                    let allowed = |value: &String| cell(value) && (!preview || plain_prompt(value));
+                    (!preview
+                        || matches!(
+                            slot,
+                            UiSlot::WorkspaceTasksItems | UiSlot::PluginDetailSections
+                        ))
+                        && (1..=MAX_COLUMNS).contains(&columns.len())
+                        && columns.iter().all(allowed)
                         && rows(values.len())
                         && values
                             .iter()
-                            .all(|row| row.len() == columns.len() && row.iter().all(cell))
+                            .all(|row| row.len() == columns.len() && row.iter().all(allowed))
                 }
                 Self::Buttons { items } => {
                     (1..=MAX_BUTTONS).contains(&items.len())

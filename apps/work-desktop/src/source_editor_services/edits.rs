@@ -18,6 +18,7 @@ struct Revision {
     base: String,
     crlf: bool,
     cursor: usize,
+    selection_revision: u64,
     selection: Range<usize>,
 }
 
@@ -97,6 +98,7 @@ impl Shell {
             let bytes = input.text().offset_utf16_to_offset(selection.start)
                 ..input.text().offset_utf16_to_offset(selection.end);
             if ![bytes.start, bytes.end].contains(&cursor)
+                || (!bytes.is_empty()).then_some(&bytes) != document.selection.as_ref()
                 || utf16_range(input, bytes)? != selection
             {
                 return None;
@@ -109,6 +111,7 @@ impl Shell {
                 base,
                 crlf: document.crlf,
                 cursor,
+                selection_revision: document.selection_revision,
                 selection,
             })
         })
