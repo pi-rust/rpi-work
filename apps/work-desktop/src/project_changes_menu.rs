@@ -49,6 +49,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(target_os = "macos")]
+        if self.route_workspace(&path, None, true, window, cx) {
+            return;
+        }
         self.reveal_inspector(window);
         if self.files.tab == Tab::Changes {
             self.read_project(Some(Route::Changes), cx);

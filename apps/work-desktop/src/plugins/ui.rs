@@ -14,6 +14,10 @@ mod workspace;
 pub(in crate::shell) use slash::SlashCommand;
 pub(in crate::shell) use workspace::PluginCommand;
 mod project_entries;
+#[cfg(target_os = "macos")]
+mod provider;
+#[cfg(target_os = "macos")]
+pub(in crate::shell) use provider::{WorkspaceZip, cleanup_runtime};
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::{HashMap, HashSet},
@@ -213,6 +217,8 @@ impl NestedState {
 
 #[derive(Default)]
 pub(in crate::shell) struct State {
+    #[cfg(target_os = "macos")]
+    provider: provider::Provider,
     workers: HashMap<String, interactive::background::Active>,
     pub inspector: Option<Surface>,
     sidebar: Option<Surface>,
@@ -336,6 +342,11 @@ impl State {
     }
 
     pub(in crate::shell) fn close_inspector(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.provider.pending = None;
+            self.provider.hide();
+        }
         self.inspector = None;
         self.browser_target = None;
         self.project_action = None;
@@ -346,6 +357,8 @@ impl State {
     }
 
     pub(in crate::shell) fn suspend_inspector(&mut self) {
+        #[cfg(target_os = "macos")]
+        self.provider.hide();
         if let Some(document) = &mut self.inspector_document {
             document.sync_mount(false);
         }
@@ -367,6 +380,8 @@ impl State {
                 || (!project_changed && surface.binding.scope == UiScope::Project)
         });
         if project_changed {
+            #[cfg(target_os = "macos")]
+            self.provider.reset();
             self.project_entries = Default::default();
             self.project_action = None;
         }
@@ -1965,6 +1980,10 @@ impl Shell {
     }
 
     fn close_plugin_tab(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        if self.stop_provider_tab(key, window, cx) {
+            return;
+        }
         self.plugin_ui.closed_tabs.insert(key.clone());
         if self
             .plugin_ui
@@ -2266,8 +2285,24 @@ impl Shell {
         }
     }
 
+    pub(crate) fn blur_plugin_inspector(&mut self) {
+        // Moving the workspace view to its own native window deactivates the
+        // GPUI window. Ordinary panel mounts must still be suspended on blur.
+        #[cfg(target_os = "macos")]
+        if self.plugin_ui.provider.detached() {
+            if let Some(document) = &mut self.plugin_ui.inspector_document {
+                document.sync_mount(false);
+            }
+            self.suspend_secondary_panels();
+            return;
+        }
+        self.suspend_plugin_inspector();
+    }
     pub(crate) fn suspend_plugin_inspector(&mut self) {
         self.plugin_ui.suspend_inspector();
+        self.suspend_secondary_panels();
+    }
+    fn suspend_secondary_panels(&mut self) {
         for doc in self.plugin_ui.documents.values_mut().flatten() {
             doc.sync_mount(false);
         }
@@ -2283,6 +2318,15 @@ impl Shell {
         active: bool,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(target_os = "macos")]
+        if slot == UiSlot::InspectorTabs {
+            // Only retain an already detached provider while the owner loses
+            // focus. Never use its focus for panel grants or tool dispatch.
+            let separate = self.plugin_ui.provider.detached()
+                && self.browser_surface_available()
+                && !self.layout.immersive;
+            self.sync_workspace(visible && (active || separate));
+        }
         if slot == UiSlot::InspectorTabs
             && !active
             && let Some(target) = self.plugin_ui.browser_target.as_mut()
@@ -2384,6 +2428,25 @@ impl Shell {
             && let Some(Ok(Some(Document::Interactive(panel)))) = &document.result
             && panel.error.is_none()
         {
+            if let Some(html) = panel.workspace_entry() {
+                #[cfg(target_os = "macos")]
+                return Some(self.provider_panel(document, html, cx));
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = html;
+                    return Some(
+                        self.text(
+                            self.tr(
+                                "本平台不支持此工作区。",
+                                "Workspace unavailable on this platform.",
+                            ),
+                            13.,
+                            self.palette.muted,
+                        )
+                        .into_any_element(),
+                    );
+                }
+            }
             return Some(
                 div()
                     .flex()

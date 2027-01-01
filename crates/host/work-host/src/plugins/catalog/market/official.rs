@@ -188,7 +188,7 @@ pub(super) fn allowed_asset_redirect(url: &Url, hops: usize) -> bool {
         && url.fragment().is_none()
 }
 
-fn asset_redirects() -> Policy {
+pub(super) fn asset_redirects() -> Policy {
     Policy::custom(|attempt| {
         let url = attempt.url();
         // GitHub serves these assets via one signed HTTPS redirect. Never

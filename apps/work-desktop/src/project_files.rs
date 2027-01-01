@@ -641,6 +641,10 @@ impl Shell {
         {
             return;
         }
+        #[cfg(target_os = "macos")]
+        if self.route_workspace(path, line, false, window, cx) {
+            return;
+        }
         self.reveal_inspector(window);
         self.show_project_tab(Tab::Files, cx);
         self.open_source(path, window, cx);
@@ -949,6 +953,10 @@ impl Shell {
     }
 
     pub(super) fn project_tabs(&self, cx: &mut Context<Self>) -> Div {
+        #[cfg(target_os = "macos")]
+        if self.hide_native_project_tabs() {
+            return div();
+        }
         div().flex().items_center().gap_1().children(
             [
                 (Tab::Files, "project-files", "code-xml", "文件"),

@@ -20,6 +20,7 @@ Real process smoke tests are ignored by default. Use isolated working and agent 
 
 | Test | Configuration |
 | --- | --- |
+| `live_turn_snapshot` | On macOS run `python3 tests/e2e/workspace-snapshots.py <desktop-test-binary> <rpi>` with `ui-tests`. The isolated loopback model invokes a real file write. The test checks navigation, refreshed session access, file versions and the recorded patch. Native confirmation requires separate UI testing. |
 | `local_workspace_smoke` restart | `RPI_WORK_SMOKE_BIN` points to installed rpi |
 | `transport_fixtures` / `installed_rpi_runtime_passes_rpc_handshake` | `RPI_WORK_RPI_BIN` points to installed rpi |
 | `transport_fixtures` / `installed_acp_adapter_passes_handshake` | `RPI_WORK_ACP_SMOKE_BIN` points to an ACP stdio adapter. `RPI_WORK_ACP_SMOKE_ARGS` accepts a JSON array of strings. |

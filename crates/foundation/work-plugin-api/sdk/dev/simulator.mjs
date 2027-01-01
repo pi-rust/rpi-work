@@ -8,6 +8,12 @@ function checkFault(fault) {
   if (fault !== undefined && !faults.includes(fault)) throw new Error(tr('Invalid fault', '故障类型无效'));
 }
 
+// The inspector requires the launch grant for independent workspaces. The native
+// view never receives a panel bridge, including for shared storage and draft grants.
+export function nativeWorkspace(report) {
+  return Object.values(report.actions).some(spec => spec.capability === 'desktop.workspace.launch');
+}
+
 // Only probes have a synthetic response for arbitrary capabilities. The panel gets
 // actual fixtures only, so a simulated grant cannot masquerade as a successful write.
 export function simulator(report, panel, grants, local, probe = false, fault) {
@@ -23,7 +29,7 @@ export function simulator(report, panel, grants, local, probe = false, fault) {
     else host.navigate();
     return true; // A late success must be ignored by mockHost.
   }
-  const actions = Object.fromEntries(Object.entries(report.actions).filter(([, spec]) =>
+  const actions = nativeWorkspace(report) ? {} : Object.fromEntries(Object.entries(report.actions).filter(([, spec]) =>
     (!spec.projectOnly || panel.scope === 'project') &&
     (!spec.inspectorOnly || panel.slot === 'inspector.tabs') && (!probe || !spec.deniedEmptyArgs)));
   const handlers = probe

@@ -41,6 +41,7 @@ ui-tests = ["gpui/test-support"]
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui = { version = "0.2.2", default-features = false, features = ["font-kit", "runtime_shaders"] }
 keyring = { version = "3.6.3", features = ["apple-native"] }
+zip = { version = "9.5.1", default-features = false, features = ["deflate"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 gpui = "0.2.2"
@@ -122,6 +123,7 @@ work-update = { path = "../../crates/update/work-update" }
 work-viewmodel = { path = "../../crates/client/work-viewmodel" }
 
 [dev-dependencies]
+tar = { version = "0.4.46", default-features = false }
 work-host = { path = "../../crates/host/work-host", features = ["test-fixtures"] }
 
 [build-dependencies]

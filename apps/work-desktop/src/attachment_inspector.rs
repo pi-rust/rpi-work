@@ -41,6 +41,8 @@ struct ReturnTo {
 }
 
 struct Item {
+    #[cfg(target_os = "macos")]
+    checkout: Option<FileReference>,
     label: String,
     #[cfg(target_os = "macos")]
     native: Option<quick_look::Surface>,
@@ -65,6 +67,8 @@ impl Panel {
     fn begin(&mut self, label: String, content: OpenAttachment) -> u64 {
         self.revision += 1;
         let mut item = Item {
+            #[cfg(target_os = "macos")]
+            checkout: None,
             label,
             content: OpenAttachment::Loading,
             #[cfg(target_os = "macos")]
@@ -124,6 +128,18 @@ impl Shell {
         let label = format!("{} / {path}", owner.name);
         let request = node.read_project(project.to_owned(), Route::Source(path.to_owned()));
         self.preview_source_request(node, request, label, None, window, cx);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::shell) fn current_checkout_preview(&self, revision: u64) -> bool {
+        self.attachment_panel.revision == revision
+            && self.files.tab == Tab::Attachment
+            && self.plugin_ui.inspector.is_none()
+            && self
+                .attachment_panel
+                .current
+                .as_ref()
+                .is_some_and(|item| item.checkout.is_some())
     }
 
     pub(in crate::shell) fn preview_checkout(
@@ -189,6 +205,16 @@ impl Shell {
                     || shell.attachment_panel.current.is_none()
                 {
                     return;
+                }
+                #[cfg(target_os = "macos")]
+                if matches!(
+                    content,
+                    OpenAttachment::Preview(
+                        PreviewContent::Text { .. } | PreviewContent::Document { .. }
+                    )
+                ) && let Some(item) = shell.attachment_panel.current.as_mut()
+                {
+                    item.checkout = checkout.clone();
                 }
                 if matches!(content, OpenAttachment::Failed)
                     && let Some(file) = checkout
@@ -579,6 +605,16 @@ impl Shell {
                 .truncate(),
             item.label.clone(),
         );
+        #[cfg(target_os = "macos")]
+        let title = div()
+            .flex()
+            .items_center()
+            .flex_1()
+            .min_w_0()
+            .child(title)
+            .children(item.checkout.as_ref().and_then(|file| {
+                self.checkout_workspace_button(file, self.attachment_panel.revision, cx)
+            }));
         div()
             .flex()
             .flex_col()

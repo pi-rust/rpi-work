@@ -95,3 +95,9 @@ node "$sdk/dev.mjs" audit "$scratch/demo" --previous "$scratch/previous.tar" --a
 - `checked` means these automated checks found no outstanding issue. Inspect test counts for missing coverage. Neither the scanner nor simulations execute the submitted code. They cannot verify runtime behavior, signing, real grants or historical binaries.
 
 Only `checked` exits with zero. A malformed input or inspector failure returns a nonzero exit code with a short error on stderr. This optional command leaves `release-check` unchanged. It does not approve, sign, install or publish a package.
+
+## Native grants for independent workspaces
+
+An independent workspace declares `desktop.workspace.launch`. The API catalog also reads `NativeWorkspaceGrants`. A `never` signature identifies a host-only control. `complete` marks every workspace grant `nativeOnly`, including storage and draft grants. `types` generates only the `WorkspaceGrants` mapping. Independent workspaces have no panel RPC bridge. The simulator must deny panel calls even with local grants, on remote sessions and after revocation. Ordinary panels keep their separate storage and draft authorization checks.
+
+`audit` flags `nativeWorkspace` for manual review. Verify the runtime digest and platform, native confirmations, grant invalidation and process cleanup. Unknown permissions still block automated review. The checker does not start the runtime.

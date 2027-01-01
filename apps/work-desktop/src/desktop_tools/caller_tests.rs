@@ -138,6 +138,8 @@ fn background_reads_use_original_project_without_switching_focus(cx: &mut gpui::
         "files.open",
         "browser.screenshot",
         "plugins.call_tool",
+        #[cfg(target_os = "macos")]
+        "plugins.workspace_context",
         "plugin/sample/refresh",
         "ui.tree",
         "ui.wait_for",

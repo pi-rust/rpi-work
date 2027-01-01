@@ -36,7 +36,7 @@ impl NativeVault {
     }
 }
 
-pub(super) struct DesktopCipher;
+pub(in crate::shell::desktop_plugins::ui) struct DesktopCipher;
 impl VaultCipher for DesktopCipher {
     fn seal(
         &self,
@@ -89,6 +89,30 @@ impl NativeVault {
             .ok()?;
         serde_json::from_slice(plaintext).ok()
     }
+}
+
+#[cfg(test)]
+pub(in crate::shell::desktop_plugins::ui) fn mock_cipher() -> impl VaultCipher {
+    struct Local(NativeVault);
+    impl VaultCipher for Local {
+        fn seal(
+            &self,
+            _: &str,
+            binding: &str,
+            version: u64,
+            value: &Value,
+            create: bool,
+        ) -> Option<String> {
+            self.0.encrypt(binding, version, value, create)
+        }
+        fn open(&self, _: &str, binding: &str, version: u64, encrypted: &str) -> Option<Value> {
+            self.0.decrypt(binding, version, encrypted)
+        }
+    }
+    Local(NativeVault(keyring::Entry::new_with_credential(Box::<
+        keyring::mock::MockCredential,
+    >::default(
+    ))))
 }
 
 #[cfg(test)]
@@ -156,26 +180,7 @@ fn live_vault_registration() {
     let record = &registry.records()[0];
     assert!(registry.has_temporary_grants(record));
     assert_eq!(record.inspector_grants.len(), 3);
-    struct Local(NativeVault);
-    impl VaultCipher for Local {
-        fn seal(
-            &self,
-            _: &str,
-            binding: &str,
-            version: u64,
-            value: &Value,
-            create: bool,
-        ) -> Option<String> {
-            self.0.encrypt(binding, version, value, create)
-        }
-        fn open(&self, _: &str, binding: &str, version: u64, encrypted: &str) -> Option<Value> {
-            self.0.decrypt(binding, version, encrypted)
-        }
-    }
-    let vault = Local(NativeVault(keyring::Entry::new_with_credential(Box::<
-        keyring::mock::MockCredential,
-    >::default(
-    ))));
+    let vault = mock_cipher();
     let call = |action, body| {
         Store::admit_inspector_call(
             registry.revision,

@@ -1165,7 +1165,12 @@ async fn perform(
             json!({"ok":true})
         }
         ("GET", ["providers"]) => {
-            let mut catalog = w.provider_catalog().await?;
+            let (key, version) = work_node_api::api::PROVIDER_SAVED_QUERY;
+            let mut catalog = if query.get(key).is_some_and(|value| value == version) {
+                w.saved_provider_catalog().await?
+            } else {
+                w.provider_catalog().await?
+            };
             project_catalog(&mut catalog, extended);
             json!(catalog)
         }

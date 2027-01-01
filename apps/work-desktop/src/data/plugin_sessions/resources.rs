@@ -288,9 +288,15 @@ fn selection(
 #[cfg(test)]
 pub(super) async fn live(client: &WorkspaceClient, project: &str, restricted: &Target) {
     use std::future::ready;
-    use work_core::api::NativeCreate;
+    use work_core::api::{NativeCreate, NodeApi};
     let mut id = String::new();
     for developer in [true, false] {
+        // This fixture owns the temporary project. Each new session leases its
+        // scope, so release the idle hosts before installing the next package.
+        let release = NodeApi::native_release(client, project, NativeScope::Project)
+            .await
+            .unwrap();
+        assert!(release.blocked.is_empty());
         id = client
             .native_create(
                 project,

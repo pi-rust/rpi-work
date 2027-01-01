@@ -228,6 +228,8 @@ impl Shell {
                 HOST_VERSION,
             )?;
             Ok::<_, String>(Preview {
+                #[cfg(target_os = "macos")]
+                workspace: None,
                 archive,
                 bytes,
                 source: previous.source,

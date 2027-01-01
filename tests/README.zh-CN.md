@@ -20,6 +20,7 @@ Flutter 测试在 `apps/work-mobile` 下运行 `flutter analyze` 和 `flutter te
 
 | 用例 | 启动配置 |
 | --- | --- |
+| `live_turn_snapshot` | macOS 上用 `python3 tests/e2e/workspace-snapshots.py <桌面测试二进制> <rpi>`。脚本隔离用户和项目，通过回环模型触发真实写入，核对跟随路径、结算后授权、前后版本与完整工具补丁。需启用 `ui-tests`，不涉及窗口确认。 |
 | `local_workspace_smoke` 的本地会话重启 | `RPI_WORK_SMOKE_BIN` 指向安装的 rpi |
 | `transport_fixtures` 的 `installed_rpi_runtime_passes_rpc_handshake` | `RPI_WORK_RPI_BIN` 指向安装的 rpi |
 | `transport_fixtures` 的 `installed_acp_adapter_passes_handshake` | `RPI_WORK_ACP_SMOKE_BIN` 指向 ACP stdio adapter，可用 `RPI_WORK_ACP_SMOKE_ARGS` 配置 JSON 字符串数组 |

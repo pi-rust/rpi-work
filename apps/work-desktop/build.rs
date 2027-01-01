@@ -3,6 +3,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/browser_mac.m");
     println!("cargo:rerun-if-changed=src/quick_look.m");
     println!("cargo:rerun-if-changed=src/plugins/panel_mac.m");
+    println!("cargo:rerun-if-changed=src/plugins/workspace_mac.m");
     println!("cargo:rerun-if-changed=src/macos.m");
     println!("cargo:rerun-if-changed=src/qr_mac.m");
     let target = std::env::var("CARGO_CFG_TARGET_OS");
@@ -40,6 +41,7 @@ fn main() {
                 "src/quick_look.m",
                 "src/macos.m",
                 "src/plugins/panel_mac.m",
+                "src/plugins/workspace_mac.m",
                 "src/qr_mac.m",
             ])
             .flag("-fobjc-arc");

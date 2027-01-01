@@ -2,6 +2,8 @@
 // Compile with tsc --strict --noEmit --module nodenext --target es2022.
 import type {PanelClient, ProjectClient, ToolLookup} from './work.mjs';
 import {newRequestId} from './work.mjs';
+// @ts-expect-error A native workspace grant is never an RPC operation.
+type InvalidWorkspaceClient = ProjectClient<{launch:'desktop.workspace.launch'}>;
 
 export async function usePanel(client: PanelClient) {
   const panel = client as ProjectClient<{

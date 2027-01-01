@@ -2,7 +2,7 @@
 
 [English](provider-management.md) · **简体中文**
 
-打开「设置 → 模型」，先核对当前节点。每个节点独立保存供应商、凭据和全局默认模型。添加供应商无需先创建项目或会话。
+打开「设置 → 模型」，先核对当前节点。连接新版节点时，桌面端先显示已保存的供应商。未保存模型定义的供应商会在后台扫描完成后显示可用模型数量。每个节点独立保存供应商、凭据和全局默认模型。添加供应商无需先创建项目或会话。
 
 ## 查找模型和切换默认值
 
@@ -81,7 +81,7 @@
 
 ## 接口及实现
 
-- `GET /api/v1/providers` 返回脱敏目录与 opaque revision。读取目录或接收写入回执时可加 `?modelCapabilities=1` 获取完整模型元数据。
+- `GET /api/v1/providers` 返回脱敏目录与 opaque revision。加 `savedOnly=1` 只读取已保存配置和默认值，跳过运行时模型扫描。旧节点会忽略该参数并返回完整目录。读取目录或接收写入回执时可加 `?modelCapabilities=1` 获取完整模型元数据。
 - `POST /api/v1/providers/probe?modelCapabilities=1` 使用 `models` 操作获取模型及声明的能力。旧节点会返回模型 ID 列表。
 - `GET /api/v1/providers/available` 保留原有 ID 数组。使用 `?authCapabilities=1` 时，新节点返回 `providers` 和 `oauth`。`oauth` 为空数组表示没有注册，`null` 表示运行时未报告能力。
 - `POST /api/v1/providers`：严格 typed mutation，要求 `expectedRevision`。

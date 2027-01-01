@@ -740,12 +740,38 @@ esac
     )
     .unwrap();
     let owner = local.node_owner();
+    let mut server = HttpServer::start(owner.clone(), config()).unwrap();
+    let http = WorkClient::new(&format!("http://{}", server.address())).unwrap();
+    let saved_url = format!(
+        "http://{}/api/v1/providers?modelCapabilities=1&savedOnly=1",
+        server.address()
+    );
+    let raw = reqwest::Client::builder()
+        .cookie_store(true)
+        .build()
+        .unwrap();
+    assert_eq!(raw.get(&saved_url).send().await.unwrap().status(), 401);
+    http.login("isolated-provider-test").await.unwrap();
+    let remote = WorkspaceClient::Remote(http);
+    let saved = remote.saved_provider_catalog().await.unwrap();
+    assert!(saved.model_capabilities && saved.available_models.is_empty());
+    assert_eq!(
+        data(&saved),
+        data(owner.saved_provider_catalog().await.unwrap())
+    );
+    assert!(
+        !root.join("discovery.scans").exists(),
+        "saved settings must never launch the model scanner"
+    );
+    server.drain().await.unwrap();
     let (catalog, directory) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(owner.provider_catalog(), owner.provider_directory())
     })
     .await
     .expect("directory must finish before the RPC process exits");
-    assert_eq!(catalog.unwrap().available_models[0].id, "demo");
+    let catalog = catalog.unwrap();
+    assert_eq!(catalog.revision, saved.revision);
+    assert_eq!(catalog.available_models[0].id, "demo");
     let directory = directory.unwrap();
     assert_eq!(directory.providers, ["builtin", "extra", "native-login"]);
     assert_eq!(directory.oauth.unwrap()[0].id, "native-login");
@@ -894,6 +920,9 @@ async fn enriched_client_discovers_ids_from_an_older_node_in_one_request() {
     use axum::{Json, Router, routing::post};
     use work_core::api::{ProviderProbeAction, ProviderProbeOutput, ProviderProbeRequest};
     let app = Router::new()
+        .route("/api/v1/providers", axum::routing::get(|| async {
+            Json(json!({"revision":"old","providers":[],"availableModels":[{"provider":"legacy","id":"demo"}]}))
+        }))
         .route(
             "/api/v1/providers/available",
             axum::routing::get(|| async { Json(json!(["legacy"])) }),
@@ -911,6 +940,8 @@ async fn enriched_client_discovers_ids_from_an_older_node_in_one_request() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let client = WorkClient::new(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let saved = client.saved_provider_catalog().await.unwrap();
+    assert_eq!(saved.available_models[0].id, "demo");
     let directory = client.provider_directory().await.unwrap();
     assert_eq!(directory.providers, ["legacy"]);
     assert!(directory.oauth.is_none());

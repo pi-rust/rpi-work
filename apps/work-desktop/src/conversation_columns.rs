@@ -487,7 +487,7 @@ impl Shell {
                 .is_some_and(|draft| draft.delivery_unconfirmed())
     }
 
-    fn other_columns(&self, cx: &Context<Self>) -> Vec<Entity<Self>> {
+    pub(in crate::shell) fn other_columns(&self, cx: &Context<Self>) -> Vec<Entity<Self>> {
         let Some(workbench) = self.workbench.as_ref().and_then(|view| view.upgrade()) else {
             return vec![];
         };

@@ -62,12 +62,10 @@ fn check(frame: &SessionFrame, row: &SessionItem, awaiting: bool) -> Option<Chec
     }
 }
 
-fn final_entry(frame: &SessionFrame) -> Option<&str> {
+// Pair the assistant stop reason with the required durable outcome. An
+// interruption can leave an empty or partial assistant message.
+fn final_entry(frame: &SessionFrame) -> Option<(&str, &'static str)> {
     if frame.projection.connection != ConnectionState::Online
-        || !matches!(
-            frame.projection.phase,
-            RunPhase::Ready | RunPhase::Settled(SettlementOutcome::Completed)
-        )
         || frame.projection.compaction_active == Some(true)
         || frame.pending_resume
         || !frame.dialogs.is_empty()
@@ -75,13 +73,20 @@ fn final_entry(frame: &SessionFrame) -> Option<&str> {
         return None;
     }
     let message = frame.history.last()?;
-    if message["role"] != "assistant" || message["stopReason"] != "stop" {
+    if message["role"] != "assistant" {
         return None;
     }
-    work_client::canonical_entry_id(message)
+    let outcome = match (&frame.projection.phase, message["stopReason"].as_str()?) {
+        (RunPhase::Ready | RunPhase::Settled(SettlementOutcome::Completed), "stop") => "completed",
+        (RunPhase::Ready | RunPhase::Settled(SettlementOutcome::Interrupted), "aborted") => {
+            "aborted"
+        }
+        _ => return None,
+    };
+    Some((work_client::canonical_entry_id(message)?, outcome))
 }
 
-fn completed_run<'a>(records: &'a [Value], entry: &str) -> Option<&'a str> {
+fn finished_run<'a>(records: &'a [Value], entry: &str, outcome: &str) -> Option<&'a str> {
     // get_history uses durable record IDs. Its seq is unrelated to afterSeq
     // on the live subscription. Never cross a newer operation on this lane.
     let last = records.iter().rev().find(|record| {
@@ -92,7 +97,7 @@ fn completed_run<'a>(records: &'a [Value], entry: &str) -> Option<&'a str> {
             )
     })?;
     if last["type"] != "operation_finished"
-        || last["outcome"] != "completed"
+        || last["outcome"] != outcome
         || last["result"]["finalEntryId"] != entry
         || last["result"]
             .get("assistantEntryId")
@@ -169,7 +174,7 @@ impl Shell {
         let Some(frame) = self.runtime.frame.as_ref() else {
             return;
         };
-        let Some(entry) = final_entry(frame) else {
+        let Some((entry, _)) = final_entry(frame) else {
             return;
         };
         let Some(identity) = self
@@ -192,6 +197,7 @@ impl Shell {
         }
         let entry = entry.to_owned();
         let id = frame.session_id.clone();
+        let binding = self.runtime.binding;
         let request = node.read_operation_tail(id.clone(), HISTORY_TAIL, CHECK_INTERVAL);
         let node = node.clone();
         cx.spawn(async move |this, cx| {
@@ -203,6 +209,7 @@ impl Shell {
                     .node
                     .as_ref()
                     .is_some_and(|current| current.same_connection(&node))
+                    && shell.runtime.binding == binding
                     && shell.session == Some(index)
                     && shell
                         .runtime
@@ -225,10 +232,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let Some(index) = self.session else { return };
-        let Some(run) = completed_run(records, entry) else {
+        let Some((current, outcome)) = self.runtime.frame.as_ref().and_then(final_entry) else {
             return;
         };
-        if self.runtime.frame.as_ref().and_then(final_entry) != Some(entry)
+        let Some(run) = finished_run(records, entry, outcome) else {
+            return;
+        };
+        if current != entry
             || !self
                 .drafts
                 .get_mut(&DraftKey::Session(index))
@@ -310,10 +320,24 @@ mod tests {
         frame.history = std::sync::Arc::new(vec![
             json!({"role":"assistant","entryId":"answer","stopReason":"stop"}),
         ]);
-        assert_eq!(final_entry(&frame), Some("answer"));
+        assert_eq!(final_entry(&frame), Some(("answer", "completed")));
         frame.pending_resume = true;
         assert_eq!(final_entry(&frame), None);
         frame.pending_resume = false;
+        frame.history = std::sync::Arc::new(vec![json!({
+            "role":"assistant", "entryId":"partial", "stopReason":"aborted", "content":[]
+        })]);
+        assert_eq!(final_entry(&frame), None);
+        frame.projection.phase = RunPhase::Settled(SettlementOutcome::Interrupted);
+        assert_eq!(final_entry(&frame), Some(("partial", "aborted")));
+        frame.projection.phase = RunPhase::Ready;
+        assert_eq!(final_entry(&frame), Some(("partial", "aborted")));
+        frame.pending_resume = true;
+        assert_eq!(final_entry(&frame), None);
+        frame.pending_resume = false;
+        frame.projection.connection = ConnectionState::Offline;
+        assert_eq!(final_entry(&frame), None);
+        frame.projection.connection = ConnectionState::Online;
         frame.projection.phase = RunPhase::AwaitingSettlement;
         assert_eq!(final_entry(&frame), None);
     }
@@ -323,10 +347,13 @@ mod tests {
         let finish = json!({"type":"operation_finished","lane":"main","runId":"run","outcome":"completed","result":{"finalEntryId":"answer","assistantEntryId":"answer"}});
         let metadata = json!({"type":"custom","lane":"main"});
         assert_eq!(
-            completed_run(&[finish.clone(), metadata], "answer"),
+            finished_run(&[finish.clone(), metadata], "answer", "completed"),
             Some("run")
         );
-        assert_eq!(completed_run(std::slice::from_ref(&finish), "older"), None);
+        assert_eq!(
+            finished_run(std::slice::from_ref(&finish), "older", "completed"),
+            None
+        );
         for (key, value) in [
             ("lane", json!("child")),
             ("outcome", json!("aborted")),
@@ -338,10 +365,27 @@ mod tests {
         ] {
             let mut bad = finish.clone();
             bad[key] = value;
-            assert_eq!(completed_run(&[bad], "answer"), None);
+            assert_eq!(finished_run(&[bad], "answer", "completed"), None);
         }
+        assert_eq!(
+            finished_run(std::slice::from_ref(&finish), "answer", "aborted"),
+            None
+        );
+        let mut aborted = finish.clone();
+        aborted["outcome"] = json!("aborted");
+        assert_eq!(
+            finished_run(std::slice::from_ref(&aborted), "answer", "aborted"),
+            Some("run")
+        );
         let started = json!({"type":"operation_started","lane":"main"});
-        assert_eq!(completed_run(&[finish, started], "answer"), None);
+        assert_eq!(
+            finished_run(&[aborted, started.clone()], "answer", "aborted"),
+            None
+        );
+        assert_eq!(
+            finished_run(&[finish, started], "answer", "completed"),
+            None
+        );
     }
 }
 
@@ -445,6 +489,36 @@ fn settlement_after_reconnect_unblocks_the_next_message(cx: &mut gpui::TestAppCo
             assert!(shell.session_controls().send);
             assert!(!shell.session_controls().busy);
             assert_eq!(shell.drafts.get(&key).unwrap().message(), "unsent edits");
+
+            // The replacement host has no replay for a turn interrupted during shutdown.
+            let draft = shell.drafts.edit(key);
+            draft.begin(true, "prompt", Some(17), None);
+            draft.remember_prompt_tail(&[serde_json::json!({"entryId":"answer"})]);
+            let interrupted = draft.submission_identity().unwrap();
+            draft.accept();
+            draft.input.replace(None, "keep this draft");
+            let mut active = frame("old");
+            active.event = "tool_execution_start".into();
+            active.projection.phase = RunPhase::Tool;
+            shell.apply_frame(index, active, cx);
+            let mut idle = frame("old");
+            idle.projection.cursor = Some(0);
+            idle.projection.phase = RunPhase::Ready;
+            idle.settlement = None;
+            idle.history = std::sync::Arc::new(vec![serde_json::json!({
+                "entryId":"cancelled", "role":"assistant", "content":[], "stopReason":"aborted"
+            })]);
+            shell.apply_frame(index, idle, cx);
+            let aborted = serde_json::json!({"type":"operation_finished","outcome":"aborted","lane":"main","runId":"new-run","result":{"finalEntryId":"cancelled","assistantEntryId":"cancelled"}});
+            let records = &[aborted, serde_json::json!({"type":"custom","lane":"main"})];
+            shell.apply_finished_prompt(&identity, "cancelled", records, cx);
+            assert!(shell.reply_progress().is_some());
+            assert!(!shell.session_controls().send);
+            shell.apply_finished_prompt(&interrupted, "cancelled", records, cx);
+            assert!(shell.reply_progress().is_none());
+            assert!(shell.session_controls().send);
+            assert!(!shell.session_controls().busy);
+            assert_eq!(shell.drafts.get(&key).unwrap().message(), "keep this draft");
         });
     });
 }

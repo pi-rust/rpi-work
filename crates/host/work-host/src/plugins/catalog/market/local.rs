@@ -46,7 +46,7 @@ impl Directory {
             .map_err(|_| Error::Unavailable)
     }
 
-    fn read_file(&self, name: &str, limit: usize) -> io::Result<Vec<u8>> {
+    pub(super) fn open(&self, name: &str, limit: usize) -> io::Result<File> {
         if name.is_empty()
             || name.starts_with('.')
             || !name
@@ -60,6 +60,12 @@ impl Directory {
         if !metadata.is_file() || metadata.len() > limit as u64 {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        Ok(file)
+    }
+
+    fn read_file(&self, name: &str, limit: usize) -> io::Result<Vec<u8>> {
+        let file = self.open(name, limit)?;
+        let metadata = file.metadata()?;
         let mut bytes = Vec::new();
         file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 != metadata.len() {

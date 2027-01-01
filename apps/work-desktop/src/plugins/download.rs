@@ -539,6 +539,8 @@ mod tests {
             include_bytes!("../../../../examples/work-plugin-token-usage/token-usage-1.0.1.tar")
                 .to_vec();
         let preview = Arc::new(Preview {
+            #[cfg(target_os = "macos")]
+            workspace: None,
             archive: Archive::parse(&bytes, HOST_VERSION).unwrap(),
             bytes,
             source: Some("https://example.test/plugin-index.json".into()),

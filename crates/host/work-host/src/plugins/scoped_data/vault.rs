@@ -71,6 +71,46 @@ impl InspectorAdmission {
             return Err(INVALID.into());
         }
         let request = Request::parse(&self.capability, args)?;
+        self.encrypted_record(scope, CATEGORY, request, cipher)
+    }
+
+    /// Read, replace or discard a user-approved workspace recovery record. The
+    /// host supplies the project identity and expected version, never the page.
+    /// A missing expected version denotes a read. A version with no value clears.
+    pub fn workspace_recovery(
+        &self,
+        identity: &str,
+        expected: Option<u64>,
+        value: Option<Value>,
+        cipher: &dyn VaultCipher,
+    ) -> std::result::Result<Value, String> {
+        if self.capability != work_plugin_api::WORKSPACE_RECOVERY
+            || !work_plugin_api::is_digest(identity)
+        {
+            return Err(INVALID.into());
+        }
+        let request = match (expected, value) {
+            (None, None) => Request::Read,
+            (Some(version), Some(value)) if version < MAX_VERSION && valid(&value) => {
+                Request::Write(version, value)
+            }
+            (Some(version), None) if version < MAX_VERSION => Request::Clear(version),
+            _ => return Err(INVALID.into()),
+        };
+        self.encrypted_record(
+            DataScope::Project(identity.to_owned()),
+            "workspace-recovery-v1",
+            request,
+            cipher,
+        )
+    }
+    fn encrypted_record(
+        &self,
+        scope: DataScope,
+        category: &str,
+        request: Request,
+        cipher: &dyn VaultCipher,
+    ) -> std::result::Result<Value, String> {
         let store = super::Store::admitted_snapshot(&self.directory).map_err(|_| UNAVAILABLE)?;
         let record = store
             .records()
@@ -82,7 +122,7 @@ impl InspectorAdmission {
             })
             .ok_or(UNAVAILABLE)?;
         let root = database::root(&self.directory)?;
-        let partition = super::partition(&root, record, scope, &Value::from(CATEGORY))?;
+        let partition = super::partition(&root, record, scope, &Value::from(category))?;
         database::vault(&root, &partition, request, cipher).map_err(str::to_owned)
     }
 }

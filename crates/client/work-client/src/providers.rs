@@ -61,6 +61,15 @@ impl WorkClient {
         self.get("api/v1/providers?modelCapabilities=1").await
     }
 
+    /// Request saved settings first. An older node may also include its runtime models.
+    pub async fn saved_provider_catalog(&self) -> Result<ProviderCatalog, ClientError> {
+        let (key, value) = work_core::api::PROVIDER_SAVED_QUERY;
+        self.get(&format!(
+            "api/v1/providers?modelCapabilities=1&{key}={value}"
+        ))
+        .await
+    }
+
     pub async fn provider_mutate(
         &self,
         request: ProviderMutation,
@@ -210,6 +219,19 @@ impl WorkspaceClient {
             Self::Local(client) => client
                 .node_owner()
                 .provider_available()
+                .await
+                .map_err(Into::into),
+        }
+    }
+
+    /// Read saved settings from this connection without requiring a runtime scan.
+    pub async fn saved_provider_catalog(&self) -> Result<ProviderCatalog, ClientError> {
+        match self {
+            Self::Remote(client) => client.saved_provider_catalog().await,
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(client) => client
+                .node_owner()
+                .saved_provider_catalog()
                 .await
                 .map_err(Into::into),
         }

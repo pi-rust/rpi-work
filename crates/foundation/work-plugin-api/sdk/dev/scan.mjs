@@ -21,6 +21,7 @@ export function scan(report, api) {
   }
   for (const row of complete(api,'',report)) {
     if (!row.signature) add('missingType',row.action,'error');
+    if (row.capability === 'desktop.workspace.launch') add('nativeWorkspace',row.action);
     if (row.restrictions.includes('deniedEmptyArgs')) add('limitedProbe',row.action);
     if (/^desktop\.(?:network|secrets|vault|tools|browser)\./.test(row.capability)) add('sensitiveAction',row.action);
   }

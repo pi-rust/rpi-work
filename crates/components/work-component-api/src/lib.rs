@@ -149,6 +149,19 @@ pub const OBSERVE_LIFECYCLE: &str = "desktop.observeLifecycle";
 /// Subscribe to short-lived activity correlation IDs on the authorized local node.
 pub const OBSERVE_CORRELATED: &str = "desktop.observeCorrelated";
 
+/// A native, user-confirmed local workspace. Never dispatched from panel JavaScript.
+pub const LAUNCH_WORKSPACE: &str = "desktop.workspace.launch";
+/// Permit a workspace service to allocate its own interactive pseudo-terminals.
+pub const WORKSPACE_TERMINAL: &str = "desktop.workspace.terminal";
+/// Receive local file navigation after the user enables following a conversation.
+pub const WORKSPACE_FOLLOW: &str = "desktop.workspace.follow";
+/// Display a user-selected local turn change in the independent workspace.
+pub const WORKSPACE_REVIEW: &str = "desktop.workspace.review";
+/// Share active editor position and status with the foreground caller after one-time consent.
+pub const WORKSPACE_CONTEXT: &str = "desktop.workspace.context";
+/// Back up one explicitly selected workspace buffer to a local encrypted record.
+pub const WORKSPACE_RECOVERY: &str = "desktop.workspace.recovery";
+
 /// Stable inspector actions that do not require a dedicated operation dispatcher.
 pub const INSPECTOR_OPERATIONS: &[&str] = &[
     "desktop.insertDraft",
@@ -216,7 +229,16 @@ fn supports_desktop_action(name: &str) -> bool {
     ) {
         return true;
     }
-    INSPECTOR_OPERATIONS.contains(&name)
+    // Native-only grants have no corresponding panel SDK method.
+    matches!(
+        name,
+        LAUNCH_WORKSPACE
+            | WORKSPACE_TERMINAL
+            | WORKSPACE_FOLLOW
+            | WORKSPACE_REVIEW
+            | WORKSPACE_CONTEXT
+            | WORKSPACE_RECOVERY
+    ) || INSPECTOR_OPERATIONS.contains(&name)
         || BROWSER_OPERATIONS.contains(&name)
         || PROJECT_OPERATIONS.contains(&name)
         || SESSION_OPERATIONS.contains(&name)
@@ -391,7 +413,17 @@ impl Bundle {
             !a.local_only
                 && (PROJECT_OPERATIONS.contains(&a.capability.as_str())
                     || SESSION_OPERATIONS.contains(&a.capability.as_str())
-                    || matches!(a.capability.as_str(), LIST_UI_GROUPS | OBSERVE_CORRELATED)
+                    || matches!(
+                        a.capability.as_str(),
+                        LIST_UI_GROUPS
+                            | OBSERVE_CORRELATED
+                            | LAUNCH_WORKSPACE
+                            | WORKSPACE_TERMINAL
+                            | WORKSPACE_FOLLOW
+                            | WORKSPACE_REVIEW
+                            | WORKSPACE_CONTEXT
+                            | WORKSPACE_RECOVERY
+                    )
                     || a.capability == "desktop.readToolDefinitionUsage"
                     || a.capability.starts_with("desktop.runtime.")
                     || workflow::OPERATIONS.contains(&a.capability.as_str())

@@ -35,10 +35,53 @@ fn read(_: &Child) -> Result<(u64, u64), &'static str> {
 }
 
 #[cfg(target_os = "macos")]
-#[allow(deprecated)] // libc still exports the Darwin timebase ABI.
 fn counters(child: &Child) -> Option<(u64, u64)> {
+    mac_counters(libc::pid_t::try_from(child.id()?).ok()?)
+}
+
+/// CPU time, resident memory and optional cumulative disk I/O for one owned child.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug)]
+pub struct ChildUsage {
+    /// Cumulative CPU time of the process in microseconds.
+    pub cpu_us: u64,
+    /// Resident bytes at the instant of sampling.
+    pub resident_bytes: u64,
+    /// Cumulative disk bytes read and written, if supported by the kernel.
+    pub disk_io: Option<(u64, u64)>,
+}
+
+/// Sample only the supplied native child. Its supervisor must own all waits.
+/// The kernel cannot recycle the PID between the two liveness checks.
+#[cfg(target_os = "macos")]
+pub fn child_usage(child: &mut std::process::Child) -> Option<ChildUsage> {
+    if child.try_wait().ok()?.is_some() {
+        return None;
+    }
+    let pid = libc::pid_t::try_from(child.id()).ok()?;
+    let (cpu_us, resident_bytes) = mac_counters(pid)?;
+    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::uninit();
+    // SAFETY: RUSAGE_INFO_V2 selects exactly the supplied output struct. The
+    // kernel never retains the pointer. Only read it after a successful call.
+    let disk_io = unsafe {
+        if libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, info.as_mut_ptr().cast()) == 0 {
+            let data = info.assume_init();
+            Some((data.ri_diskio_bytesread, data.ri_diskio_byteswritten))
+        } else {
+            None
+        }
+    };
+    child.try_wait().ok()?.is_none().then_some(ChildUsage {
+        cpu_us,
+        resident_bytes,
+        disk_io,
+    })
+}
+
+#[cfg(target_os = "macos")]
+#[allow(deprecated)] // libc still exports the Darwin timebase ABI.
+fn mac_counters(pid: libc::pid_t) -> Option<(u64, u64)> {
     use std::mem::MaybeUninit;
-    let pid = libc::pid_t::try_from(child.id()?).ok()?;
     let mut task = MaybeUninit::<libc::proc_taskinfo>::uninit();
     let size = libc::c_int::try_from(size_of::<libc::proc_taskinfo>()).ok()?;
     let mut timebase = libc::mach_timebase_info { numer: 0, denom: 0 };
@@ -172,6 +215,25 @@ mod tests {
         assert_eq!(linux_stat(stat, 100, u64::MAX), None);
         assert_eq!(linux_stat(b"12 (truncated) S 4\n", 100, 4096), None);
         assert_eq!(linux_stat(b"12 invalid\n", 100, 4096), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sample_owned_service_and_stop_at_exit() {
+        let mut child = std::process::Command::new("/bin/cat")
+            .env_clear()
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let sample = child_usage(&mut child);
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        let stats = sample.unwrap();
+        assert!(stats.resident_bytes > 0 && stats.cpu_us > 0);
+        assert!(stats.disk_io.is_some());
+        assert!(child_usage(&mut child).is_none());
     }
 
     #[tokio::test(flavor = "current_thread")]

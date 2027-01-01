@@ -323,7 +323,7 @@ fn prepare_node_view(
                 shell.collaboration_activated(cx);
                 shell.refresh_plugin_registrations(cx);
             } else if !shell.plugin_panel_window_active(window) {
-                shell.suspend_plugin_inspector();
+                shell.blur_plugin_inspector();
             }
         })
         .detach();

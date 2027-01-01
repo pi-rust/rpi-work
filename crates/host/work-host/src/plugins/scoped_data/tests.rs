@@ -29,10 +29,14 @@ fn panel_archive(id: &str, version: &str, grants: &[&str], session: bool) -> Arc
         doc["id"] = json!(id);
         doc["version"] = json!(version);
     }
-    if session {
+    if session || grants.contains(&work_plugin_api::WORKSPACE_RECOVERY) {
         manifest["contributions"] = json!([{
             "type":"ui", "id":"review-guide", "slot":"inspector.tabs", "title":"Review guide", "scope":"session"
         }]);
+    }
+    if grants.contains(&work_plugin_api::WORKSPACE_RECOVERY) {
+        manifest["contributions"][0]["scope"] = json!("project");
+        component["actions"] = json!({});
     }
     manifest["configuration"] = json!({
         "mode":{"type":"choice","label":"Mode","default":"full","options":["full","compact"]},
@@ -951,4 +955,87 @@ fn cleanup_session_does_not_touch_siblings_or_the_same_id_in_another_project() {
             json!({"version":1,"keys":["item"],"next":null})
         );
     }
+}
+
+#[test]
+fn workspace_recovery_uses_its_own_lease_and_rejects_stale_changes() {
+    use work_plugin_api::{LAUNCH_WORKSPACE, WORKSPACE_RECOVERY};
+    let mut d = Device::new();
+    let cipher = FixtureVault::default();
+    let a = Archive::digest(b"project-one");
+    let b = Archive::digest(b"project-two");
+    assert!(
+        d.admit(ID, GET)
+            .unwrap()
+            .workspace_recovery(&a, None, None, &cipher)
+            .is_err()
+    );
+    d.install(
+        "workspace",
+        "1.0.0",
+        &[LAUNCH_WORKSPACE, WORKSPACE_RECOVERY],
+    );
+    let grant = d.admit("workspace", WORKSPACE_RECOVERY).unwrap();
+    let data = json!({"path":"demo.txt","text":"unsaved"});
+    assert!(
+        grant
+            .workspace_recovery("invalid", None, None, &cipher)
+            .is_err()
+    );
+    assert!(
+        grant
+            .workspace_recovery(&a, None, Some(data.clone()), &cipher)
+            .is_err()
+    );
+    assert!(
+        grant
+            .workspace_recovery(
+                &a,
+                Some(0),
+                Some(json!({"text":"a".repeat(MAX_ARGS)})),
+                &cipher
+            )
+            .is_err()
+    );
+    assert_eq!(
+        grant
+            .workspace_recovery(&a, Some(0), Some(data.clone()), &cipher)
+            .unwrap()["version"],
+        1
+    );
+    assert_eq!(
+        grant
+            .workspace_recovery(&a, Some(0), None, &cipher)
+            .unwrap_err(),
+        CONFLICT
+    );
+    assert_eq!(
+        grant
+            .workspace_recovery(&a, Some(0), Some(json!({})), &cipher)
+            .unwrap_err(),
+        CONFLICT
+    );
+    assert_eq!(
+        grant.workspace_recovery(&a, None, None, &cipher).unwrap()["value"],
+        data
+    );
+    assert_eq!(
+        grant.workspace_recovery(&b, None, None, &cipher).unwrap()["found"],
+        false
+    );
+    assert!(
+        grant
+            .workspace_recovery(&a, None, None, &FixtureVault::default())
+            .is_err()
+    );
+    assert_eq!(
+        grant
+            .workspace_recovery(&a, Some(1), None, &cipher)
+            .unwrap()["version"],
+        2
+    );
+    assert_eq!(
+        grant.workspace_recovery(&a, None, None, &cipher).unwrap()["found"],
+        false
+    );
 }

@@ -660,6 +660,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(target_os = "macos")]
+        if self.project == Some(index) && self.protect_workspace(None, cx) {
+            return;
+        }
         if self
             .snapshot
             .projects

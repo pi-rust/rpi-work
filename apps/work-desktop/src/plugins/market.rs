@@ -445,6 +445,8 @@ impl Shell {
             "无法获取或验证所选版本，请检查来源并重新加载。",
             "Could not retrieve or verify this release. Check the source and reload.",
         );
+        #[cfg(target_os = "macos")]
+        let previous = self.approved_workspace(&release.metadata().id);
         self.download_plugin_preview(
             key,
             label,
@@ -456,8 +458,34 @@ impl Shell {
                     })
                     .await
                     .map_err(|_| error.to_owned())?;
+                #[cfg(target_os = "macos")]
+                let workspace = if Preview::is_workspace(&archive) {
+                    use crate::shell::desktop_plugins::WorkspaceZip;
+                    let runtime = WorkspaceZip::runtime_digest(&archive)?;
+                    let download = release
+                        .workspace_download(
+                            &network,
+                            &archive,
+                            &runtime,
+                            previous.as_deref().and_then(Preview::download),
+                            &|event| {
+                                progress.send_replace(event);
+                            },
+                        )
+                        .await
+                        .map_err(|_| error.to_owned())?;
+                    Some(WorkspaceZip::downloaded(download, &bytes, HOST_VERSION)?)
+                } else {
+                    None
+                };
+                #[cfg(not(target_os = "macos"))]
+                if Preview::is_workspace(&archive) {
+                    return Err("workspace_zip_platform".into());
+                }
                 let _ = checked.set(catalog::market::archive_risk(&archive));
                 Ok(Arc::new(Preview {
+                    #[cfg(target_os = "macos")]
+                    workspace,
                     archive,
                     bytes,
                     source: Some(release.source().identity().to_owned()),

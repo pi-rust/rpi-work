@@ -591,3 +591,29 @@ fn acp_rejects_ambiguous_and_forged_answers_without_changing_policy_semantics() 
         json!({"outcome":{"outcome":"selected","optionId":"allow-9"}})
     );
 }
+
+#[test]
+fn structured_tool_input_keeps_the_real_path_even_when_content_looks_like_arguments() {
+    for key in ["args", "arguments"] {
+        for field in ["content", "text"] {
+            let args = json!({"path":"README.md",field:r#"{"path":"not-the-target.txt"}"#});
+            let event = json!({"toolCallId":"f","toolName":"write",key:args});
+            let EventKind::ToolStarted { arguments, .. } =
+                normalize_event("tool_execution_start", &event).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(serde_json::from_str::<Value>(&arguments).unwrap(), args);
+        }
+    }
+    for args in [
+        json!({"type":"thinking","text":"omitted"}),
+        json!({"thinking":"omitted","content":"omitted"}),
+        json!({"type":"image","text":"omitted"}),
+    ] {
+        let event = json!({"toolCallId":"f","args":args});
+        assert!(
+            matches!(normalize_event("tool_execution_start", &event).unwrap(),EventKind::ToolStarted{arguments,..} if arguments.is_empty())
+        );
+    }
+}

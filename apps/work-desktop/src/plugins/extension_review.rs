@@ -51,6 +51,32 @@ impl Shell {
     }
 
     pub(super) fn plugin_install_error(&self, error: &str) -> String {
+        let workspace = match error {
+            "workspace_zip_invalid" => Some(self.tr(
+                "请选择完整且未修改的工作区 ZIP。",
+                "Select a complete, unmodified workspace ZIP.",
+            )),
+            "workspace_zip_changed" => Some(self.tr(
+                "预览后 ZIP 已变化，请重新选择。",
+                "The ZIP changed after review. Select it again.",
+            )),
+            "workspace_zip_platform" => Some(self.tr(
+                "工作区描述无效或不支持本机平台。",
+                "Invalid workspace descriptor or unsupported platform.",
+            )),
+            "workspace_runtime_mismatch" => Some(self.tr(
+                "运行包校验失败。请检查 ZIP 和本机已有副本。",
+                "Runtime verification failed. Check the ZIP and any installed copy.",
+            )),
+            "workspace_runtime_io" => Some(self.tr(
+                "无法写入运行包，请检查剩余空间和目录权限。",
+                "Cannot write the runtime. Check free space and folder permissions.",
+            )),
+            _ => None,
+        };
+        if let Some(message) = workspace {
+            return message.to_owned();
+        }
         if error == "promotion_target_changed" {
             return self
                 .tr(
@@ -223,6 +249,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(target_os = "macos")]
+        if self.protect_workspace(Some(&record.manifest.id), cx) {
+            return;
+        }
         if self.resource_settings.plugins.pending.is_some() {
             return;
         }
@@ -236,7 +266,22 @@ impl Shell {
         let mut buttons = vec![PromptButton::ok(
             self.tr("仅卸载插件", "Remove Plugin Only"),
         )];
-        let detail = if client.is_some() {
+        #[cfg(target_os = "macos")]
+        let runtime = crate::shell::desktop_plugins::cleanup_runtime(&record);
+        #[cfg(not(target_os = "macos"))]
+        let runtime: Option<fn() -> bool> = None;
+        let can_remove_runtime = runtime.is_some() && client.is_none();
+        let removed_runtime = self.tr("已清理工作区运行包。", "Workspace runtime removed.");
+        let kept_runtime = self.tr(
+            "运行包有改动或无法核验，已保留。",
+            "The runtime changed or could not be verified and was retained.",
+        );
+        let detail = if can_remove_runtime {
+            buttons.push(PromptButton::ok(
+                self.tr("同时清理此版本运行包", "Also remove this runtime"),
+            ));
+            self.tr("可同时删除摘要匹配的配套运行包。项目文件和其他版本会保留。","Optionally remove the matching runtime. Project files and other versions are preserved.").to_owned()
+        } else if client.is_some() {
             buttons.push(PromptButton::ok(
                 self.tr("同时清理独占扩展", "Also Remove Exclusive Extensions"),
             ));
@@ -261,9 +306,10 @@ impl Shell {
         );
         let removed = self.tr("已移除扩展", "Removed extension");
         cx.spawn(async move |this, cx| {
-            let cleanup = match answer.await {
-                Ok(0) => None,
-                Ok(1) if client.is_some() => client,
+            let (cleanup, remove_runtime) = match answer.await {
+                Ok(0) => (None, None),
+                Ok(1) if can_remove_runtime => (None, runtime),
+                Ok(1) if client.is_some() => (client, None),
                 _ => return,
             };
             let _ = this.update(cx, |shell, cx| {
@@ -278,6 +324,16 @@ impl Shell {
                     let mut messages = vec![message.to_owned()];
                     let (store, ()) =
                         Registry::uninstall_reviewed(&record, HOST_VERSION, |identities| {
+                            if let Some(remove) = remove_runtime {
+                                messages.push(
+                                    if remove() {
+                                        removed_runtime
+                                    } else {
+                                        kept_runtime
+                                    }
+                                    .to_owned(),
+                                );
+                            }
                             let Some(client) = cleanup else {
                                 return;
                             };
@@ -326,6 +382,8 @@ fn local_extension_lifecycle() {
         let (archive, bytes) =
             Archive::read(&root.join(format!("{name}.tar")), HOST_VERSION).unwrap();
         Preview {
+            #[cfg(target_os = "macos")]
+            workspace: None,
             archive,
             bytes,
             source: None,

@@ -114,11 +114,13 @@ pub(super) fn close_with(
         quit(cx);
         return false;
     }
-    if !workbench
-        .read(cx)
-        .all_views()
-        .any(|node| node.read(cx).retained_edits().next().is_some())
-    {
+    if !workbench.read(cx).all_views().any(|node| {
+        #[cfg(target_os = "macos")]
+        if node.read(cx).workspace_running() {
+            return true;
+        }
+        node.read(cx).retained_edits().next().is_some()
+    }) {
         return true;
     }
     request(Action::Close(window.window_handle()), cx);
@@ -152,6 +154,8 @@ struct Scope {
     locale: Locale,
     files: Files,
     writes: Writes,
+    #[cfg(target_os = "macos")]
+    workspace: bool,
 }
 
 fn label(shell: &Shell, edit: &Edit) -> String {
@@ -174,6 +178,8 @@ impl Action {
             locale: Locale::default(),
             files: vec![],
             writes: vec![],
+            #[cfg(target_os = "macos")]
+            workspace: false,
         };
         let mut found = false;
         for window in windows {
@@ -200,6 +206,10 @@ impl Action {
                 if scope.host.is_none() || cx.active_window() == Some(window) {
                     scope.host = Some(window);
                     scope.locale = shell.preferences.locale;
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    scope.workspace |= shell.workspace_running();
                 }
                 for (edit, saving) in shell.retained_edits() {
                     if saving.is_some() {
@@ -338,6 +348,8 @@ async fn failed_writes(writes: Writes) -> Vec<String> {
 }
 
 async fn resolve(mut action: Action, cx: &mut AsyncApp) -> Option<()> {
+    #[cfg(target_os = "macos")]
+    let mut stop_workspace = false;
     let mut approval: Option<(Files, Choice)> = None;
     loop {
         let scope = cx.update(|cx| action.scan(cx)).ok()??;
@@ -462,6 +474,18 @@ async fn resolve(mut action: Action, cx: &mut AsyncApp) -> Option<()> {
                 approval = Some((scope.files, choice));
             }
             Step::Proceed => {
+                #[cfg(target_os = "macos")]
+                if scope.workspace && !stop_workspace {
+                    let locale = scope.locale;
+                    let answer=prompt(scope.host?,locale.text("结束独立工作区？","Stop running workspaces?"),
+                        locale.text("请先在工作区保存修改。继续会停止工作区及其任务。","Save edits in the workspace first. Continuing stops its processes and tasks."),
+                        vec![PromptButton::cancel(locale.text("返回","Go back")),PromptButton::ok(locale.text("结束并继续","Stop and continue"))],cx).await?;
+                    if answer != 1 {
+                        return None;
+                    }
+                    stop_workspace = true;
+                    continue;
+                }
                 if let Action::Install(version) = &action {
                     let install = cx.update(|cx| Updates::install(version, cx)).ok()??;
                     if !install.await {

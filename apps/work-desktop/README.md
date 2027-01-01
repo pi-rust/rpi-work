@@ -36,7 +36,7 @@ Managed local Pi supports its own login or a supported local custom provider. Co
 
 Remote model providers require HTTPS. HTTP is limited to `localhost`, `127.0.0.1` and `[::1]`. You can still edit a saved remote HTTP address. Change it to HTTPS before saving, fetching models or testing the connection.
 
-In **Settings → Models**, check the node first. Search by provider, model ID or display name. Click the count to expand a provider. Each provider shows up to 5 models per page. Filter by **Recent** or **Favorites**.
+In **Settings → Models**, check the node first. The desktop shows saved providers first on updated nodes. Model counts for providers without saved model definitions appear as discovery finishes. Search by provider, model ID or display name. Click the count to expand a provider. Each provider shows up to 5 models per page. Filter by **Recent** or **Favorites**.
 
 1. Open **Settings → Models → Add Provider**. In **Basic mode**, enter the provider's key or choose **Sign In** under **Subscriptions & Sign-in**. The current node supplies the available login options. Follow the extension’s instructions for browser approval, device codes or callbacks.
 2. In **Advanced mode**, choose **Add custom provider**. Enter its ID, URL, protocol and credentials. Select **Fetch Models**, check the models and click **Add to Draft**, or enter them manually. Each provider supports up to 128 custom models.

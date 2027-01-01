@@ -226,6 +226,15 @@ export type EditorItem = {title:string,detail?:string,range?:EditorSpan,text?:st
 export type EditorOffer = {reference:string,items:EditorItem[]};
 export type UiPresentation = {id:string,instance?:string,label?:string,visible?:boolean,component?:LiveComponent,icon?:'clock'|'workflow'|'chartColumn',results?:Array<{id:string,title:string,detail?:string,category?:string,icon?:'clock'|'workflow'|'chartColumn'}>};
 export type UiChangeReceipt = {count:number,revision:number};
+/** Host controls only. Independent workspaces have no panel RPC client. */
+export type NativeWorkspaceGrants = {
+  'desktop.workspace.launch': never;
+  'desktop.workspace.terminal': never;
+  'desktop.workspace.follow': never;
+  'desktop.workspace.review': never;
+  'desktop.workspace.context': never;
+  'desktop.workspace.recovery': never;
+};
 export type ProjectOperations = import('./scoped-data.mjs').ScopedDataOperations & {
   /** Requires its own grant. Returns null when no invocation is pending. */
   'desktop.takeUiAction': [NoArgs,UiActionInvocation|null];

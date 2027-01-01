@@ -950,6 +950,21 @@ impl Shell {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(in crate::shell) fn workspace_drop_bounds(&self) -> Option<gpui::Bounds<gpui::Pixels>> {
+        if !self.composer_input_visible()
+            || !self.draft_context_available()
+            || self.composer_is_marked()
+        {
+            return None;
+        }
+        self.composer
+            .inputs
+            .layout
+            .as_ref()
+            .map(|layout| layout.bounds)
+    }
+
     #[cfg(all(test, feature = "ui-tests"))]
     pub(super) fn test_composer_bounds(&self) -> Bounds<Pixels> {
         self.composer.inputs.layout.as_ref().unwrap().bounds

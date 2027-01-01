@@ -95,3 +95,9 @@ node "$sdk/dev.mjs" audit "$scratch/demo" --previous "$scratch/previous.tar" --a
 - `checked` 表示本次自动检查没有待处理项。请核对测试计数及未覆盖范围。扫描与权限模拟不会执行投稿代码，无法确认实际运行行为、签名、真实授权或旧版程序的表现。
 
 仅 `checked` 返回零。输入无效或检查器失败时以非零状态退出，简短错误写入标准错误。此命令按需调用，原 `release-check` 保持不变。不会代为批准、签名、安装或发布。
+
+## 独立工作区的原生授权
+
+通过 `desktop.workspace.launch` 声明独立工作区。`api` 也读取 `NativeWorkspaceGrants`，其中 `never` 表示该权限只能由宿主原生控件使用。`complete` 对独立工作区的全部声明标注 `nativeOnly`，包括存储和草稿授权。`types` 仅生成 `WorkspaceGrants` 映射。工作区不挂载面板 RPC，模拟器在本机授权、远端和撤权状态下都应拒绝面板调用。普通面板的存储和草稿声明仍按各自的授权处理。
+
+`audit` 对独立工作区保留 `nativeWorkspace` 人工审核项。请核对运行包摘要、平台、原生确认、授权失效和进程回收。未知权限仍会阻止自动审核。此检查不启动运行包。

@@ -5,7 +5,7 @@ use fs2::FileExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    fs,
+    fs::{self, File},
     io::{ErrorKind, Read},
     path::Path,
 };
@@ -31,6 +31,21 @@ impl InspectorAdmission {
     /// Blocking. Keep the registration read lease through the atomic write.
     pub fn storage(self, args: Value) -> Result<Value, String> {
         storage_at(&self.directory, &self.plugin, &self.capability, args)
+    }
+    /// Atomically update a workspace snapshot only if its previous value still matches.
+    /// The caller must already hold both read and write grants for this archive.
+    pub fn store_snapshot(self, key: &str, previous: &Value, next: &Value) -> Result<(), String> {
+        if self.capability != "desktop.storage.set" {
+            return Err(UNAVAILABLE.into());
+        }
+        update_at(
+            &self.directory,
+            &self.plugin,
+            &self.capability,
+            json!({"key":key,"value":next}),
+            Some(previous),
+        )
+        .map(|_| ())
     }
 }
 
@@ -103,6 +118,16 @@ impl PanelStorage {
 }
 
 fn storage_at(root: &Path, plugin: &str, action: &str, args: Value) -> Result<Value, String> {
+    update_at(root, plugin, action, args, None)
+}
+
+fn update_at(
+    root: &Path,
+    plugin: &str,
+    action: &str,
+    args: Value,
+    previous: Option<&Value>,
+) -> Result<Value, String> {
     let (key, write) = parse(action, args)?;
     let parent = root.join("plugin-storage-v1");
     plain_directory(&parent)?;
@@ -131,7 +156,24 @@ fn storage_at(root: &Path, plugin: &str, action: &str, args: Value) -> Result<Va
         {
             return Err("Plugin storage key limit reached".into());
         }
+        if let Some(expected) = previous {
+            let current = if exists {
+                let mut data = Vec::new();
+                File::open(&path)
+                    .and_then(|file| file.take((MAX_VALUE + 1) as u64).read_to_end(&mut data))
+                    .map_err(|_| UNAVAILABLE)?;
+                serde_json::from_slice::<Value>(&data).map_err(|_| UNAVAILABLE)?
+            } else {
+                Value::Null
+            };
+            if current != *expected {
+                return Err("Workspace snapshot changed".into());
+            }
+        }
         write_settings(&path, &bytes).map_err(|_| UNAVAILABLE)?;
+        if previous.is_some() && fs::read(&path).map_err(|_| UNAVAILABLE)? != bytes {
+            return Err(UNAVAILABLE.into());
+        }
         return Ok(json!({"stored":true}));
     }
     if action == "desktop.storage.delete" {
@@ -159,6 +201,31 @@ fn storage_at(root: &Path, plugin: &str, action: &str, args: Value) -> Result<Va
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_workspace_never_overwrites_another_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let save = |prior: &Value, value| {
+            update_at(
+                dir.path(),
+                "sample",
+                "desktop.storage.set",
+                json!({"key":"view","value":value}),
+                Some(prior),
+            )
+        };
+        save(&Value::Null, 1).unwrap();
+        save(&json!(1), 2).unwrap();
+        assert!(save(&json!(1), 3).is_err());
+        let read = storage_at(
+            dir.path(),
+            "sample",
+            "desktop.storage.get",
+            json!({"key":"view"}),
+        )
+        .unwrap();
+        assert_eq!(read["value"], 2);
+    }
 
     #[test]
     fn values_survive_reopen_and_never_cross_plugin_namespaces() {

@@ -9,6 +9,11 @@ mod controls;
 pub(super) mod lifecycle;
 mod project;
 mod scoped_data;
+#[cfg(all(test, target_os = "macos"))]
+pub(super) use scoped_data::mock_cipher;
+
+#[cfg(target_os = "macos")]
+pub(super) use scoped_data::DesktopCipher;
 mod sessions;
 mod state;
 use state::{StateField, Subscription};
@@ -67,6 +72,12 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    pub(super) fn workspace_entry(&self) -> Option<&str> {
+        self.actions
+            .values()
+            .any(|a| a.capability == work_plugin_api::LAUNCH_WORKSPACE)
+            .then_some(&self.html)
+    }
     pub(super) fn uses_browser_tab(&self) -> bool {
         self.error.is_none()
             && self
@@ -337,7 +348,7 @@ impl Shell {
         let Some(panel) = document.interactive() else {
             return;
         };
-        if panel.error.is_some() {
+        if panel.error.is_some() || panel.workspace_entry().is_some() {
             return;
         }
         if let Some(mount) = &mut panel.mount {

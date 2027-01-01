@@ -1,4 +1,4 @@
-import {simulate, simulator} from './simulator.mjs';
+import {simulate, simulator, nativeWorkspace} from './simulator.mjs';
 import {tr} from './strings.mjs';
 
 // Small matrix to bound synchronous inspector work per source revision.
@@ -48,7 +48,7 @@ export async function pluginTests(report) {
   }
   const eligible = ({action, panel}) => {
     const spec = report.actions[action], entry = panels.get(panel);
-    return !spec.deniedEmptyArgs && (!spec.projectOnly || entry.scope === 'project') &&
+    return !nativeWorkspace(report) && !spec.deniedEmptyArgs && (!spec.projectOnly || entry.scope === 'project') &&
       (!spec.inspectorOnly || entry.slot === 'inspector.tabs');
   };
   record('defaultDenied', denied, () => false);
@@ -74,6 +74,7 @@ export function releaseReview(info, hosts, tests, evidence) {
   if (tests.some(row => row.failed)) advice.push(tr('Resolve permission failures', '修复权限测试失败项'));
   if (!tests.some(row => row.count)) advice.push(tr('No panel actions to probe', '没有可探测的面板操作'));
   if (info.dependencies.some(d => d.external)) advice.push(tr('Verify external resources at install time', '安装时确认外部资源'));
+  if (nativeWorkspace(info)) advice.push(tr('Review native workspace grants and runtime separately', '单独审核原生工作区授权和运行包'));
   if (info.workerPermissions?.length) advice.push(tr('Review worker grants separately', '单独审核后台授权'));
   if (info.slots.length && !evidence?.length) advice.push(tr('Review screenshots for private content', '检查截图及其中的隐私内容'));
   return {passed:hosts.every(row => row.accepted) && tests.every(row => !row.failed), advice};

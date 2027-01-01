@@ -7,6 +7,8 @@ use tokio::{
 };
 
 mod usage;
+#[cfg(target_os = "macos")]
+pub use usage::{ChildUsage, child_usage};
 
 pub(super) fn usage(process: Option<&mut Process>) -> Value {
     match process {

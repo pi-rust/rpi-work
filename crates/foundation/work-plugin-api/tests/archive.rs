@@ -207,6 +207,90 @@ fn desktop_inspector_bundle_is_bound_to_the_archive_and_only_claims_its_entries(
         let bytes = build(plugin, &serde_json::to_vec(&metrics).unwrap(), html, false);
         assert_eq!(Archive::parse(&bytes, host).is_ok(), local);
     }
+    let mut provider: serde_json::Value = serde_json::from_slice(component).unwrap();
+    provider["actions"] = serde_json::json!({
+        "launch": {"capability":work_plugin_api::LAUNCH_WORKSPACE,"localOnly":true}
+    });
+    let workspace = |manifest: &[u8], spec: &serde_json::Value| {
+        Archive::parse(
+            &build(manifest, &serde_json::to_vec(spec).unwrap(), html, false),
+            "0.1.94",
+        )
+    };
+    workspace(plugin, &provider).unwrap();
+    let mut controls = provider.clone();
+    controls["actions"]["read"] =
+        serde_json::json!({"capability":"desktop.storage.get","localOnly":true});
+    assert!(workspace(plugin, &controls).is_err());
+    controls["actions"]["write"] =
+        serde_json::json!({"capability":"desktop.storage.set","localOnly":true});
+    controls["actions"]["draft"] =
+        serde_json::json!({"capability":"desktop.insertDraft","localOnly":true});
+    workspace(plugin, &controls).unwrap();
+    controls["actions"]["draft"]["localOnly"] = false.into();
+    assert!(workspace(plugin, &controls).is_err());
+    controls["actions"]["draft"]["capability"] = "desktop.observeChat".into();
+    controls["actions"]["draft"]["localOnly"] = true.into();
+    assert!(workspace(plugin, &controls).is_err());
+    let mut recovery = provider.clone();
+    recovery["actions"]["recovery"] =
+        serde_json::json!({"capability":work_plugin_api::WORKSPACE_RECOVERY,"localOnly":true});
+    workspace(plugin, &recovery).unwrap();
+    recovery["actions"]["recovery"]["localOnly"] = false.into();
+    assert!(workspace(plugin, &recovery).is_err());
+    recovery["actions"]["recovery"]["localOnly"] = true.into();
+    recovery["actions"]
+        .as_object_mut()
+        .unwrap()
+        .remove("launch");
+    assert!(workspace(plugin, &recovery).is_err());
+    let mut context = provider.clone();
+    context["actions"]["context"] =
+        serde_json::json!({"capability":work_plugin_api::WORKSPACE_CONTEXT,"localOnly":true});
+    workspace(plugin, &context).unwrap();
+    context["actions"]["context"]["localOnly"] = false.into();
+    assert!(workspace(plugin, &context).is_err());
+    context["actions"]["context"]["localOnly"] = true.into();
+    context["actions"].as_object_mut().unwrap().remove("launch");
+    assert!(workspace(plugin, &context).is_err());
+    let mut review = provider.clone();
+    review["actions"]["review"] =
+        serde_json::json!({"capability":work_plugin_api::WORKSPACE_REVIEW,"localOnly":true});
+    workspace(plugin, &review).unwrap();
+    review["actions"]["review"]["localOnly"] = false.into();
+    assert!(workspace(plugin, &review).is_err());
+    review["actions"]["review"]["localOnly"] = true.into();
+    review["actions"].as_object_mut().unwrap().remove("launch");
+    assert!(workspace(plugin, &review).is_err());
+    let mut follow = provider.clone();
+    follow["actions"]["follow"] =
+        serde_json::json!({"capability":work_plugin_api::WORKSPACE_FOLLOW,"localOnly":true});
+    workspace(plugin, &follow).unwrap();
+    follow["actions"]["follow"]["localOnly"] = false.into();
+    assert!(workspace(plugin, &follow).is_err());
+    follow["actions"]["follow"]["localOnly"] = true.into();
+    follow["actions"].as_object_mut().unwrap().remove("launch");
+    assert!(workspace(plugin, &follow).is_err());
+    let mut terminal = provider.clone();
+    terminal["actions"]["terminal"] =
+        serde_json::json!({"capability":work_plugin_api::WORKSPACE_TERMINAL,"localOnly":true});
+    workspace(plugin, &terminal).unwrap();
+    terminal["actions"]["terminal"]["localOnly"] = false.into();
+    assert!(workspace(plugin, &terminal).is_err());
+    terminal["actions"]["terminal"]["localOnly"] = true.into();
+    terminal["actions"]
+        .as_object_mut()
+        .unwrap()
+        .remove("launch");
+    assert!(workspace(plugin, &terminal).is_err());
+    provider["actions"]["launch"]["localOnly"] = false.into();
+    assert!(workspace(plugin, &provider).is_err());
+    provider["actions"]["launch"]["localOnly"] = true.into();
+    let mut device: serde_json::Value = serde_json::from_slice(plugin).unwrap();
+    device["contributions"][1]["scope"] = "device".into();
+    assert!(workspace(&serde_json::to_vec(&device).unwrap(), &provider).is_err());
+    provider["actions"]["other"] = serde_json::json!({"capability":"desktop.notify"});
+    assert!(workspace(plugin, &provider).is_err());
     let mut snapshots: serde_json::Value = serde_json::from_slice(component).unwrap();
     snapshots["actions"] = serde_json::json!({
         "read": {"capability":"desktop.readExtensionSnapshot", "localOnly":true},

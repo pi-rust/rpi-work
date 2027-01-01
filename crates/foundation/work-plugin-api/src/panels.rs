@@ -124,6 +124,46 @@ impl InspectorBundle {
         }) {
             return Err("Each component panel must match its contribution ID and slot".into());
         }
+        let workspace_actions = component
+            .actions
+            .values()
+            .filter(|a| {
+                matches!(
+                    a.capability.as_str(),
+                    crate::LAUNCH_WORKSPACE
+                        | crate::WORKSPACE_TERMINAL
+                        | crate::WORKSPACE_FOLLOW
+                        | crate::WORKSPACE_REVIEW
+                        | crate::WORKSPACE_CONTEXT
+                        | crate::WORKSPACE_RECOVERY
+                )
+            })
+            .map(|a| a.capability.as_str())
+            .collect::<BTreeSet<_>>();
+        if !workspace_actions.is_empty() {
+            let [panel] = component.panels.as_slice() else {
+                return Err("A workspace requires exactly one panel".into());
+            };
+            // Workspaces never mount the panel RPC bridge. These optional grants
+            // are consumed only by the host's typed workspace controls.
+            let grants = component
+                .actions
+                .values()
+                .map(|a| a.capability.as_str())
+                .collect::<BTreeSet<_>>();
+            if !workspace_actions.contains(crate::LAUNCH_WORKSPACE)
+                || component.actions.len() != grants.len()
+                || grants.contains("desktop.storage.get") != grants.contains("desktop.storage.set")
+                || component.actions.values().any(|action| !action.local_only || !matches!(action.capability.as_str(),
+                    crate::LAUNCH_WORKSPACE | crate::WORKSPACE_TERMINAL | crate::WORKSPACE_FOLLOW | crate::WORKSPACE_REVIEW | crate::WORKSPACE_CONTEXT | crate::WORKSPACE_RECOVERY | "desktop.storage.get" | "desktop.storage.set" | "desktop.insertDraft"))
+                || manifest.limits.is_some() || manifest.background.is_some()
+                || !manifest.contributions.iter().any(|item| matches!(item,
+                    Contribution::Ui { id, slot: crate::UiSlot::InspectorTabs, scope: crate::UiScope::Project, .. }
+                    if *id == panel.id))
+            {
+                return Err("Workspace providers require a single local project inspector and approved workspace controls".into());
+            }
+        }
         for action in component.actions.values() {
             let name = action.capability.as_str();
             if matches!(

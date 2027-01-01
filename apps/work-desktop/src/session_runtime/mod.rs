@@ -101,6 +101,10 @@ impl History {
 
 impl Shell {
     pub(super) fn select_project(&mut self, index: usize, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        if self.project != Some(index) && self.protect_workspace(None, cx) {
+            return;
+        }
         self.composer.welcome_project_picker = false;
         if self.preferences.open_sessions_in_new_tabs {
             self.keep_current_session_tab();
@@ -147,6 +151,10 @@ impl Shell {
             .projects
             .iter()
             .position(|project| project.id == self.snapshot.sessions[index].project_id);
+        #[cfg(target_os = "macos")]
+        if self.project != project && self.protect_workspace(None, cx) {
+            return;
+        }
         self.set_project(project, cx);
         self.navigate_session(Some(index), cx);
         if self.layout.overlay == Some(Overlay::Navigation) {
@@ -174,6 +182,10 @@ impl Shell {
         if let Some(index) = self.history.entries[position].1
             && self.focus_session_column(index, cx)
         {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if self.project != self.history.entries[position].0 && self.protect_workspace(None, cx) {
             return;
         }
         let (project, session) = self.history.select(position);

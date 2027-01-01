@@ -1,4 +1,5 @@
 import {tr} from './strings.mjs';
+import {nativeWorkspace} from './simulator.mjs';
 
 // Component protocol 1 identifier and action bounds. All declarations come from the inspector.
 const MAX_ACTIONS = 32, ID_LENGTH = 96;
@@ -24,8 +25,16 @@ export function complete(api, filter = '', info) {
   const match = value => value.toLowerCase().includes(filter.toLowerCase());
   if (!info) return api.filter(row => match(row.capability));
   const byName = new Map(api.map(row => [row.capability,row]));
-  return actions(info).filter(([id,spec]) => match(id) || match(spec.capability)).map(([action,spec]) => {
+  const declared = actions(info);
+  const native = nativeWorkspace(info);
+  return declared.filter(([id,spec]) => match(id) || match(spec.capability)).map(([action,spec]) => {
     const row = byName.get(spec.capability);
+    if (native || row?.signature === 'never') {
+      const shared = ['desktop.storage.get','desktop.storage.set','desktop.insertDraft'].includes(spec.capability);
+      const valid = native && spec.localOnly && row && (row.signature === 'never' || shared);
+      return {action, capability:spec.capability, signature:valid ? 'never' : null,
+        restrictions:[...restrictions.filter(key => spec[key]),'nativeOnly'], insertText:null};
+    }
     const args = /^(?:\[|\{ input: )(?:NoArgs|Record<string,never>)[,;]/.test(row?.signature) ? '{}' : 'args';
     return {action, capability:spec.capability, signature:row?.signature ?? null,
       restrictions:restrictions.filter(key => spec[key]),
@@ -38,6 +47,7 @@ export function types(info, api) {
   const rows = complete(api,'',info);
   if (rows.some(row => !row.signature)) throw new Error(tr('Missing SDK declaration', '缺少 SDK 类型声明'));
   const map = rows.map(({action,capability}) => `  ${JSON.stringify(action)}: ${JSON.stringify(capability)};`);
+  if (nativeWorkspace(info)) return ['export type WorkspaceGrants = {', ...map, '};'].join('\n');
   return [`import type {ProjectClient, ProjectOperations} from './work.mjs';`,
     'export type Actions = {', ...map, '};', 'export type Work = ProjectClient<Actions>;',
     'export type Input<K extends keyof Actions> = ProjectOperations[Actions[K]][0];',

@@ -219,6 +219,10 @@ pub struct ProviderReceipt {
     pub requires_restart: bool,
 }
 
+/// Opt in to saved settings without waiting for runtime model discovery.
+/// Older nodes ignore the query and return their full catalog.
+pub const PROVIDER_SAVED_QUERY: (&str, &str) = ("savedOnly", "1");
+
 /// Request authentication capabilities without changing older clients' ID-only response.
 pub const PROVIDER_AUTH_QUERY: (&str, &str) = ("authCapabilities", "1");
 

@@ -25,6 +25,8 @@ mod local;
 mod official;
 mod offline;
 pub use offline::OfflinePackage;
+mod workspace;
+pub use workspace::{WorkspaceDownload, desktop_workspace_download};
 mod review;
 pub use review::{Compatibility, Risk, archive_risk, manifest_risk};
 #[cfg(test)]

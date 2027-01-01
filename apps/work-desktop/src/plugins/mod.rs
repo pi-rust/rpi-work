@@ -14,6 +14,8 @@ pub(super) use ui::{
     ActionTarget, DevicePreferences, Input, Lifecycle, MAX_SELECTION_BYTES, PluginCommand,
     ProjectDestination, SlashCommand, State, Surface,
 };
+#[cfg(target_os = "macos")]
+pub(in crate::shell) use ui::{WorkspaceZip, cleanup_runtime};
 
 use ui::{Entry, Key};
 use work_host::plugins::{

@@ -840,6 +840,7 @@ impl Shell {
                     SharedString::from(format!("manage-provider-{}", provider.id)),
                     "",
                 )
+                .debug_selector(|| format!("manage-provider-{}", provider.id))
                 .flex_1()
                 .min_w_0()
                 .h_auto()
@@ -891,6 +892,17 @@ impl Shell {
                     .when(provider.diagnostic.is_some(), |bar| {
                         bar.child(crate::icons::icon("circle-alert", 14.0, palette.danger))
                     })
+                    .when(
+                        self.provider_settings.model_read.is_some()
+                            && configured_models(provider).is_none(),
+                        |bar| {
+                            bar.child(self.text(
+                                self.tr("正在读取模型…", "Loading models…"),
+                                12.0,
+                                palette.muted,
+                            ))
+                        },
+                    )
                     .when(count > 0, |bar| {
                         let id = provider.id.clone();
                         bar.child(
@@ -898,6 +910,7 @@ impl Shell {
                                 SharedString::from(format!("toggle-provider-models-{id}")),
                                 "",
                             )
+                            .debug_selector(|| format!("toggle-provider-models-{id}"))
                             .gap_1()
                             .tab_index(0)
                             .focus(|style| style.bg(palette.hover))

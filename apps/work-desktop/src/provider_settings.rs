@@ -72,6 +72,8 @@ mod plugin_tests;
 #[derive(Default)]
 pub(super) struct Panel {
     pending: Option<Task<()>>,
+    // Optional model discovery never blocks management of the saved entries.
+    model_read: Option<Task<()>>,
     catalog: Option<Result<ProviderCatalog, Option<String>>>,
     catalog_node: Option<String>,
     editor: Option<(String, CredentialChange)>,
@@ -272,6 +274,34 @@ impl Panel {
         self.catalog.as_ref()?.as_ref().ok()
     }
 
+    fn needs_runtime_models(&self) -> bool {
+        self.catalog
+            .as_ref()
+            .and_then(|c| c.as_ref().ok())
+            .is_some_and(|catalog| {
+                catalog.defaults.is_some()
+                    && catalog.available_models.is_empty()
+                    && catalog
+                        .providers
+                        .iter()
+                        .any(|p| p.definition.as_ref().is_none_or(|d| d.models.is_empty()))
+            })
+    }
+
+    fn apply_runtime_models(&mut self, origin: &str, discovered: ProviderCatalog) -> bool {
+        if self.catalog_node.as_deref() != Some(origin) || self.needs_refresh || self.writing {
+            return false;
+        }
+        let Some(Ok(saved)) = &mut self.catalog else {
+            return false;
+        };
+        if saved.revision.is_empty() || saved.revision != discovered.revision {
+            return false;
+        }
+        saved.available_models = discovered.available_models;
+        true
+    }
+
     fn writable_catalog(&self) -> Option<&ProviderCatalog> {
         if self.pending.is_some() || self.needs_refresh {
             return None;
@@ -310,7 +340,15 @@ impl Shell {
         self.provider_settings.refresh_after_read = false;
         let origin = self.navigation_node_key();
         let runtime_id = node.provider_request_runtime().handle().id();
-        let read = node.read_provider_catalog();
+        self.provider_settings.model_read = None;
+        let client = node.resource_client();
+        let read = node.provider_request_runtime().spawn(async move {
+            work_viewmodel::config_requests::bounded(
+                "读取模型供应商",
+                client.saved_provider_catalog(),
+            )
+            .await
+        });
         self.load_settings_levels(cx);
         self.provider_settings.pending = Some(cx.spawn(async move |this, cx| {
             let result = match read.await {
@@ -347,11 +385,45 @@ impl Shell {
                 panel.catalog_node = Some(origin);
                 panel.catalog = Some(result);
                 shell.refresh_saved_picker_models(cx);
+                if shell.model_settings_open() {
+                    // Start both discovery reads together so the node can share one scan.
+                    shell.load_quick_providers(cx);
+                    if shell.provider_settings.needs_runtime_models() {
+                        shell.load_provider_models(cx);
+                    }
+                }
                 cx.notify();
             });
         }));
-        self.load_quick_providers(cx);
         cx.notify();
+    }
+
+    fn load_provider_models(&mut self, cx: &mut Context<Self>) {
+        let Some(node) = &self.node else { return };
+        let origin = self.navigation_node_key();
+        let runtime = node.provider_request_runtime().handle().id();
+        let read = node.read_provider_catalog();
+        let abort = crate::data::AbortRead(read.abort_handle());
+        self.provider_settings.model_read = Some(cx.spawn(async move |this, cx| {
+            let _abort = abort;
+            let result = read.await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.provider_settings.model_read = None;
+                if let Ok(Ok(catalog)) = result
+                    && shell.model_settings_open()
+                    && shell.navigation_node_key() == origin
+                    && shell.node.as_ref().is_some_and(|node| {
+                        node.provider_request_runtime().handle().id() == runtime
+                    })
+                    && shell
+                        .provider_settings
+                        .apply_runtime_models(&origin, catalog)
+                {
+                    shell.refresh_saved_picker_models(cx);
+                }
+                cx.notify();
+            });
+        }));
     }
 
     pub(super) fn recover_provider_credentials(
@@ -1084,6 +1156,7 @@ impl Shell {
                                             true,
                                             true,
                                         )
+                                        .debug_selector(|| "add-model-provider".into())
                                         .tab_index(0)
                                         .h(self.settings_choice_height())
                                         .px_3()
@@ -1333,6 +1406,134 @@ impl Shell {
 #[cfg(test)]
 mod navigation_tests {
     use super::*;
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn saved_card_is_usable_before_runtime_models_arrive(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            Workbench,
+            data::{Node, Snapshot},
+        };
+        use std::time::{Duration, Instant};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let node = Node::remote_test_node(&format!("http://{}", listener.local_addr().unwrap()));
+        let (release, wait) = tokio::sync::oneshot::channel();
+        node.provider_request_runtime().spawn(async move {
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+            let mut wait = Some(wait);
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut request = String::new();
+                if reader.read_line(&mut request).await.unwrap() == 0 {
+                    continue;
+                }
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).await.unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                let mut body = serde_json::json!({
+                    "revision": "r1", "defaults": {}, "providers": [{
+                        "id": "saved", "configured": false,
+                        "configKeyPresent": false, "storedCredential": "apiKey"
+                    }]
+                });
+                if request.starts_with("GET /api/v1/providers/available?") {
+                    body = serde_json::json!({"providers":["saved"],"oauth":[]});
+                } else if request.starts_with("GET /api/v1/providers?") {
+                    if !request.contains("savedOnly=1") {
+                        wait.take().expect("only one model read").await.unwrap();
+                        body["availableModels"] = serde_json::json!([{"provider":"saved","id":"demo"}]);
+                    }
+                } else {
+                    continue;
+                }
+                let body = body.to_string();
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| Shell::new(Snapshot::fixture(), None, window.appearance(), cx));
+            crate::prepare_node_view(&view, window, cx, false);
+            Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1100.), px(780.)));
+        cx.update(|window, cx| {
+            let view = Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            view.update(cx, |shell, cx| {
+                shell.node = Some(node);
+                shell.observe_remote_health(true, shell.remote_health_revision(), cx);
+                shell.open_provider_settings(window, cx);
+            });
+        });
+        let mut release = Some(release);
+        for id in ["manage-provider-saved", "toggle-provider-models-saved"] {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                cx.run_until_parked();
+                if cx.debug_bounds(id).is_some() {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "waiting for {id}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if let Some(release) = release.take() {
+                assert!(cx.debug_bounds("add-model-provider").is_some());
+                assert!(cx.debug_bounds("toggle-provider-models-saved").is_none());
+                release.send(()).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn model_discovery_only_enriches_matching_saved_settings() {
+        let catalog = |revision: &str| {
+            serde_json::from_value::<ProviderCatalog>(serde_json::json!({
+                "revision":revision, "defaults":{}, "providers":[{"id":"saved","configured":false,
+                    "configKeyPresent":false,"storedCredential":"apiKey"}]
+            }))
+            .unwrap()
+        };
+        let mut panel = Panel {
+            catalog_node: Some("node".into()),
+            catalog: Some(Ok(catalog("current"))),
+            ..Default::default()
+        };
+        assert!(panel.needs_runtime_models());
+        assert!(panel.writable_catalog().is_some());
+        let mut result = catalog("current");
+        result.providers.clear();
+        result
+            .available_models
+            .push(work_core::api::ProviderModelRef {
+                provider: "saved".into(),
+                id: "demo".into(),
+            });
+        assert!(!panel.apply_runtime_models("other", result.clone()));
+        assert!(!panel.apply_runtime_models("node", catalog("old")));
+        panel.writing = true;
+        assert!(!panel.apply_runtime_models("node", result.clone()));
+        panel.writing = false;
+        assert!(panel.apply_runtime_models("node", result));
+        assert!(!panel.needs_runtime_models());
+        let saved = panel.writable_catalog().unwrap();
+        assert_eq!(saved.providers[0].id, "saved");
+        assert_eq!(saved.available_models[0].id, "demo");
+    }
 
     #[test]
     fn only_public_catalog_identifiers_become_plugin_targets() {

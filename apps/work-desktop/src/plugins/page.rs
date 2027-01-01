@@ -15,6 +15,9 @@ mod management;
 mod market;
 #[path = "migration.rs"]
 mod migration;
+#[cfg(all(test, target_os = "macos"))]
+#[path = "workspace_zip_tests.rs"]
+mod workspace_zip_tests;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -72,6 +75,7 @@ pub(super) struct Page {
     index_read: Option<Task<()>>,
     development_status: Option<Result<(), String>>,
     pending: Option<Task<()>>,
+    preparing_archive: bool,
     download: Option<PluginDownload>,
     download_result: Option<(InstallFeedback, String)>,
     pub(super) unread: bool,
@@ -261,19 +265,18 @@ impl OfficialIndex {
         compatible
     }
 
-    async fn preview(
+    async fn checked_archive(
         &self,
         position: usize,
         network: &NetworkSettings,
         progress: &(dyn Fn(catalog::ArchiveProgress) + Sync),
-    ) -> Result<Arc<Preview>, String> {
+    ) -> Result<(Archive, Vec<u8>), String> {
         let entry = self
             .catalog
             .plugins
             .get(position)
             .ok_or("Plugin entry is unavailable")?;
-        let (archive, bytes) = self
-            .catalog
+        self.catalog
             .desktop_archive_with_progress(
                 &catalog::http_with_network(network)?,
                 &self.url,
@@ -282,19 +285,129 @@ impl OfficialIndex {
                 network,
                 progress,
             )
-            .await?;
-        Ok(Arc::new(Preview {
-            archive,
-            bytes,
-            source: Some(self.url.to_string()),
-        }))
+            .await
+    }
+
+    async fn preview(
+        &self,
+        position: usize,
+        network: &NetworkSettings,
+        previous: Option<&Preview>,
+        progress: &(dyn Fn(catalog::ArchiveProgress) + Sync),
+    ) -> Result<Arc<Preview>, String> {
+        let (archive, bytes) = self.checked_archive(position, network, progress).await?;
+        Preview::from_catalog(archive, bytes, &self.url, network, previous, progress).await
     }
 }
 
 struct Preview {
+    #[cfg(target_os = "macos")]
+    workspace: Option<crate::shell::desktop_plugins::WorkspaceZip>,
     archive: Archive,
     bytes: Vec<u8>,
     source: Option<String>,
+}
+
+impl Preview {
+    fn is_workspace(archive: &Archive) -> bool {
+        archive.inspector_bundle().is_some_and(|panel| {
+            panel
+                .actions()
+                .values()
+                .any(|a| a.capability == work_plugin_api::LAUNCH_WORKSPACE)
+        })
+    }
+
+    fn download(&self) -> Option<&catalog::market::WorkspaceDownload> {
+        #[cfg(target_os = "macos")]
+        if let Some(zip) = &self.workspace {
+            return zip.download();
+        }
+        None
+    }
+
+    async fn from_catalog(
+        archive: Archive,
+        bytes: Vec<u8>,
+        url: &reqwest::Url,
+        network: &NetworkSettings,
+        previous: Option<&Preview>,
+        progress: &(dyn Fn(catalog::ArchiveProgress) + Sync),
+    ) -> Result<Arc<Self>, String> {
+        #[cfg(target_os = "macos")]
+        let workspace = if Self::is_workspace(&archive) {
+            use crate::shell::desktop_plugins::WorkspaceZip;
+            let runtime = WorkspaceZip::runtime_digest(&archive)?;
+            let file = catalog::market::desktop_workspace_download(
+                url,
+                network,
+                &archive,
+                &runtime,
+                previous.and_then(Self::download),
+                progress,
+            )
+            .await
+            .map_err(|_| "workspace_zip_invalid")?;
+            Some(WorkspaceZip::downloaded(file, &bytes, HOST_VERSION)?)
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (network, previous, progress);
+            if Self::is_workspace(&archive) {
+                return Err("workspace_zip_platform".into());
+            }
+        }
+        Ok(Arc::new(Self {
+            #[cfg(target_os = "macos")]
+            workspace,
+            archive,
+            bytes,
+            source: Some(url.to_string()),
+        }))
+    }
+
+    fn local(path: &std::path::Path) -> Result<Arc<Self>, String> {
+        #[cfg(target_os = "macos")]
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        {
+            let (archive, bytes, workspace) =
+                crate::shell::desktop_plugins::WorkspaceZip::read(path, HOST_VERSION)?;
+            return Ok(Arc::new(Self {
+                archive,
+                bytes,
+                source: None,
+                workspace: Some(workspace),
+            }));
+        }
+        let (archive, bytes) = Archive::read(path, HOST_VERSION)?;
+        Ok(Arc::new(Self {
+            archive,
+            bytes,
+            source: None,
+            #[cfg(target_os = "macos")]
+            workspace: None,
+        }))
+    }
+
+    fn zip_digest(&self) -> Option<&str> {
+        #[cfg(target_os = "macos")]
+        if let Some(bundle) = &self.workspace {
+            return Some(bundle.digest());
+        }
+        None
+    }
+
+    fn runtime_summary(&self) -> Option<(usize, u64)> {
+        #[cfg(target_os = "macos")]
+        if let Some(bundle) = &self.workspace {
+            return Some((bundle.files, bundle.size.div_ceil(1024 * 1024)));
+        }
+        None
+    }
 }
 
 fn plugin_resource_client(
@@ -340,6 +453,13 @@ fn save_plugin_archive(
                 .flat_map(|bg| bg.permissions.iter().cloned()),
         )
         .collect();
+    // Decompress only after user approval, before acquiring the registry lock.
+    #[cfg(target_os = "macos")]
+    let runtime = preview
+        .workspace
+        .as_ref()
+        .map(|zip| zip.prepare())
+        .transpose()?;
     let pending = match mode {
         Registration::Promote(revision, proof) => work_host::plugins::Store::promote_archive(
             &preview.archive,
@@ -374,9 +494,18 @@ fn save_plugin_archive(
         None => Vec::new(),
     };
     registering();
-    let store = pending.commit_with_archive(&preview.bytes).map_err(|error| {
-        format!("Could not save the workbench registration: {error}. Import the same archive to retry.")
-    })?;
+    let publish = || {
+        pending.commit_with_archive(&preview.bytes).map_err(|error| {
+            format!("Could not save the workbench registration: {error}. Import the same archive to retry.")
+        })
+    };
+    #[cfg(target_os = "macos")]
+    let store = match runtime {
+        Some(staged) => staged.commit(publish)?,
+        None => publish()?,
+    };
+    #[cfg(not(target_os = "macos"))]
+    let store = publish()?;
     Ok((Store(store), resources))
 }
 
@@ -611,7 +740,10 @@ impl Shell {
                         };
                         index.compatible = index
                             .check_updates(&installed, async |position| {
-                                index.preview(position, &network, &|_| {}).await.is_ok()
+                                index
+                                    .checked_archive(position, &network, &|_| {})
+                                    .await
+                                    .is_ok()
                             })
                             .await;
                         Ok(Arc::new(index))
@@ -702,11 +834,34 @@ impl Shell {
         matches_plugin_query(query, &[&m.name, &m.id, &m.version])
     }
 
+    // Reuse only an approved ZIP already retained by this window's bounded job history.
+    fn approved_workspace(&self, id: &str) -> Option<Arc<Preview>> {
+        let record = self
+            .desktop_plugins
+            .archives
+            .records()
+            .iter()
+            .find(|record| record.manifest.id == id)?;
+        let job = self
+            .resource_settings
+            .plugins
+            .installation(&record.sha256)?;
+        (matches!(job.stage, InstallationStage::Finished(Ok(_)))
+            && job.preview.source == record.source
+            && job.preview.download().is_some())
+        .then(|| job.preview.clone())
+    }
+
     fn plugin_batch_eligible(&self, record: &Record) -> bool {
-        self.desktop_plugins
-            .preferences
-            .update_policy(&record.manifest.id)
-            == work_host::plugins::UpdatePolicy::Manual
+        // Workspaces require an individual review of both the TAR and the runtime.
+        !record
+            .inspector_grants
+            .contains(work_plugin_api::LAUNCH_WORKSPACE)
+            && self
+                .desktop_plugins
+                .preferences
+                .update_policy(&record.manifest.id)
+                == work_host::plugins::UpdatePolicy::Manual
     }
 
     pub(super) fn plugin_update_all_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
@@ -852,7 +1007,7 @@ impl Shell {
                     .spawn(async move {
                         download_preview(
                             stop,
-                            download_index.preview(position, &download_network, &|event| {
+                            download_index.preview(position, &download_network, None, &|event| {
                                 progress.send_replace(event);
                             }),
                         )
@@ -866,6 +1021,9 @@ impl Shell {
                     let Some(preview) = downloaded? else {
                         return Ok(None);
                     };
+                    if Preview::is_workspace(&preview.archive) {
+                        return Err(skipped.to_owned());
+                    }
                     let panel = preview.archive.inspector_bundle();
                     let worker_spec = preview.archive.manifest().background.as_ref();
                     if worker_spec.is_some()
@@ -1042,7 +1200,11 @@ impl Shell {
                         .child(
                             self.catalog_text_action(
                                 "import-plugin-tar",
-                                self.tr("导入插件 TAR", "Import plugin TAR"),
+                                if cfg!(target_os = "macos") {
+                                    self.tr("导入插件 TAR / ZIP", "Import plugin TAR / ZIP")
+                                } else {
+                                    self.tr("导入插件 TAR", "Import plugin TAR")
+                                },
                                 !busy,
                             )
                             .on_click(cx.listener(|shell, _, _, cx| shell.pick_plugin(cx))),
@@ -1081,7 +1243,9 @@ impl Shell {
                         .iter()
                         .map(|line| self.text(line.clone(), 13.0, palette.muted)),
                 ),
-                Err(error) => body.child(self.text(error.clone(), 13.0, palette.danger)),
+                Err(error) => {
+                    body.child(self.text(self.plugin_install_error(error), 13.0, palette.danger))
+                }
             })
             .when(!page.market.open && !page.installed, |body| {
                 body.child(self.official_plugin_list(cx))
@@ -2560,6 +2724,30 @@ impl Shell {
                 "取消本面板的事件订阅",
                 "End this panel's event subscriptions",
             ),
+            work_plugin_api::WORKSPACE_RECOVERY => (
+                "经单独确认后，在本机加密保存一个文件的原文和未保存修改，允许预览与清除恢复副本",
+                "After separate consent, encrypt the original and unsaved edits of one file locally and allow recovery preview and removal",
+            ),
+            work_plugin_api::WORKSPACE_CONTEXT => (
+                "每次确认后向前台会话提供当前文件相对路径、光标、选区行号、只读和未保存状态，不提供正文",
+                "Share the current relative path, cursor, selection lines, read-only and unsaved status with the foreground conversation after each confirmation. No file contents.",
+            ),
+            work_plugin_api::WORKSPACE_REVIEW => (
+                "确认后在本机工作区查看选定的轮次文件差异，由宿主审核并确认撤销",
+                "Show a selected turn diff in the local workspace after approval. The host confirms reversals separately.",
+            ),
+            work_plugin_api::WORKSPACE_FOLLOW => (
+                "开启跟随后，向本机工作区提供当前会话成功修改的文件路径和可用行号",
+                "When following is enabled, share paths and available line numbers of successful edits in this conversation with the local workspace",
+            ),
+            work_plugin_api::WORKSPACE_TERMINAL => (
+                "允许工作区创建隔离的交互终端并运行命令",
+                "Allow the workspace to create sandboxed interactive terminals and run commands",
+            ),
+            work_plugin_api::LAUNCH_WORKSPACE => (
+                "确认后启动独立工作区，允许读写本机项目并执行程序",
+                "Launch a workspace with local project writes and program execution after confirmation",
+            ),
             "desktop.openProjectSession" => ("打开项目会话", "Open project conversations"),
             work_core::components::jobs::LIST_PROJECTS => (
                 "查看本机已注册项目的名称和目录",
@@ -2915,6 +3103,7 @@ impl Shell {
             self.show_plugin_preview(preview, offset, cx);
             return;
         }
+        let previous = self.approved_workspace(&entry.id);
         let index = index.clone();
         self.download_plugin_preview(
             entry.sha256.clone(),
@@ -2927,7 +3116,7 @@ impl Shell {
             None,
             move |network, progress| async move {
                 index
-                    .preview(position, &network, &|event| {
+                    .preview(position, &network, previous.as_deref(), &|event| {
                         progress.send_replace(event);
                     })
                     .await
@@ -2937,6 +3126,7 @@ impl Shell {
     }
 
     fn preview_portal_plugin(&mut self, entry: catalog::PortalPlugin, cx: &mut Context<Self>) {
+        let previous = self.approved_workspace(canonical_plugin_id(&entry.name));
         self.download_plugin_preview(
             portal_download_key(&entry),
             format!("{} v{}", self.portal_plugin_title(&entry), entry.version),
@@ -2953,11 +3143,17 @@ impl Shell {
                     },
                 )
                 .await?;
-                Ok(Arc::new(Preview {
+                Preview::from_catalog(
                     archive,
                     bytes,
-                    source: Some(url.to_string()),
-                }))
+                    &url,
+                    &network,
+                    previous.as_deref(),
+                    &|event| {
+                        progress.send_replace(event);
+                    },
+                )
+                .await
             },
             cx,
         );
@@ -3018,10 +3214,16 @@ impl Shell {
                         page.notice = Some(Ok(vec![cancelled.to_owned()]));
                     }
                     Err(error) => {
+                        let message = if error.starts_with("workspace_") {
+                            shell.plugin_install_error(&error)
+                        } else {
+                            error
+                        };
+                        let page = &mut shell.resource_settings.plugins;
                         page.unread = !shell.resource_settings.downloads;
                         page.download_result =
-                            Some((InstallFeedback::Failed, format!("{release} · {error}")));
-                        page.notice = Some(Err(error));
+                            Some((InstallFeedback::Failed, format!("{release} · {message}")));
+                        page.notice = Some(Err(message));
                     }
                 }
                 cx.notify();
@@ -3112,6 +3314,13 @@ impl Shell {
             || page.installations.iter().any(|job| job.task.is_some())
     }
 
+    // Local archive reads precede the installation job. Report that interval
+    // to resources.status without treating unrelated page operations as installs.
+    pub(in crate::shell) fn plugin_archive_preparing(&self) -> bool {
+        let page = &self.resource_settings.plugins;
+        page.preparing_archive && page.pending.is_some()
+    }
+
     pub(in crate::shell) fn plugin_review_open(&self) -> bool {
         self.resource_tab == Some(super::ResourceTab::Plugins)
             && !self.resource_settings.downloads
@@ -3129,7 +3338,8 @@ impl Shell {
             .registered_plugin(preview.archive.manifest())
             .is_some_and(|record| record.sha256 == preview.archive.sha256());
         let page = &mut self.resource_settings.plugins;
-        if !registered {
+        // A successful TAR-only install does not mean the runtime is installed.
+        if !registered || preview.runtime_summary().is_some() {
             page.installations.retain(|job| {
                 job.preview.archive.sha256() != preview.archive.sha256()
                     || !matches!(job.stage, InstallationStage::Finished(Ok(_)))
@@ -3531,6 +3741,19 @@ impl Shell {
             .child(header)
             .when(working, |body| body.child(self.pending_download_bar("plugin-review-progress").debug_selector(|| "plugin-review-progress".into())))
             .child(self.text(self.plugin_host_requirement(manifest), 13.0, palette.muted))
+            .when_some(preview.runtime_summary(), |body, (files, mib)| {
+                let label = self.tr("工作区运行包", "Workspace runtime");
+                let unit = self.tr("个文件", "files");
+                let note = self.tr("确认后同时校验并安装运行包。启动仍需单独确认。", "Approval also verifies and installs the runtime. Launch requires separate confirmation.");
+                body.child(self.plugin_review_row(format!("{label} · {files} {unit} · {mib} MiB"), note).debug_selector(|| "workspace-runtime-review".into()))
+            })
+            .when_some(preview.zip_digest(), |body, digest| {
+                body.child(self.text(format!("ZIP SHA-256 · {digest}"), 12., palette.muted))
+            })
+            .when_some(preview.download().filter(|file| file.reused() > 0), |body, file| {
+                let label = self.tr("复用已核验的压缩数据", "Verified compressed data reused");
+                body.child(self.text(format!("{label} · {} MiB", file.reused() / (1024 * 1024)), 12., palette.muted))
+            })
             .child(self.market_inspection(archive,cx))
             .when(pinned, |body|body.child(self.text(self.tr("当前版本已固定。请先在版本市场调整更新策略。","Version pinned. Change its update policy in the release browser first."),13.,palette.warning)))
             .when(older && !rollback,|body|body.child(self.text(self.tr("只能回滚到此来源下曾安装过且摘要一致的版本。","Rollback requires an exact digest from this installation’s history."),13.,palette.warning)))
@@ -3622,6 +3845,7 @@ impl Shell {
                     .ml_auto()
                     .child(
                         self.dialog_button("cancel-plugin-preview", back, true, installed)
+                            .debug_selector(|| "cancel-plugin-preview".into())
                             .h(px(44.0))
                             .px_4()
                             .text_sm()
@@ -3721,16 +3945,21 @@ impl Shell {
             .when(open, |body| {
                 let digest = archive.sha256().to_owned();
                 body.child(self.text(manifest.id.clone(), 12.0, palette.muted))
-                    .child(
-                        self.text(
-                            preview
-                                .source
-                                .clone()
-                                .unwrap_or_else(|| self.tr("本地 TAR", "Local TAR").into()),
-                            12.0,
-                            palette.muted,
-                        ),
-                    )
+                    .child(self.text(
+                        preview.source.clone().unwrap_or_else(|| {
+                            if preview.runtime_summary().is_some() {
+                                self.tr(
+                                    "本地工作区 ZIP · 内含 TAR",
+                                    "Local workspace ZIP · embedded TAR",
+                                )
+                                .into()
+                            } else {
+                                self.tr("本地 TAR", "Local TAR").into()
+                            }
+                        }),
+                        12.0,
+                        palette.muted,
+                    ))
                     .child(
                         div()
                             .flex()
@@ -3911,19 +4140,13 @@ impl Shell {
         }
         let offset = self.resource_settings.scroll.offset();
         let background = cx.background_executor().clone();
+        self.resource_settings.plugins.preparing_archive = true;
         self.resource_settings.plugins.pending = Some(cx.spawn(async move |this, cx| {
             let result = background
-                .spawn(async move {
-                    Archive::read(&archive, HOST_VERSION).map(|(archive, bytes)| {
-                        Arc::new(Preview {
-                            archive,
-                            bytes,
-                            source: None,
-                        })
-                    })
-                })
+                .spawn(async move { Preview::local(&archive) })
                 .await;
             let _ = this.update(cx, |shell, cx| {
+                shell.resource_settings.plugins.preparing_archive = false;
                 shell.resource_settings.plugins.pending = None;
                 match result {
                     Ok(preview) => shell.show_plugin_preview(preview, offset, cx),
@@ -3946,9 +4169,20 @@ impl Shell {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(self.tr("选择插件 TAR", "Choose Plugin TAR").into()),
+            prompt: Some(
+                if cfg!(target_os = "macos") {
+                    self.tr(
+                        "选择插件 TAR 或工作区 ZIP",
+                        "Choose Plugin TAR or Workspace ZIP",
+                    )
+                } else {
+                    self.tr("选择插件 TAR", "Choose Plugin TAR")
+                }
+                .into(),
+            ),
         });
         let background = cx.background_executor().clone();
+        self.resource_settings.plugins.preparing_archive = true;
         self.resource_settings.plugins.pending = Some(cx.spawn(async move |this, cx| {
             let result = async {
                 let selection = picker
@@ -3959,20 +4193,13 @@ impl Shell {
                     return Ok(None);
                 };
                 background
-                    .spawn(async move {
-                        Archive::read(&path, HOST_VERSION).map(|(archive, bytes)| {
-                            Some(Arc::new(Preview {
-                                archive,
-                                bytes,
-                                source: None,
-                            }))
-                        })
-                    })
+                    .spawn(async move { Preview::local(&path).map(Some) })
                     .await
             }
             .await;
             let _ = this.update(cx, |shell, cx| {
                 let page = &mut shell.resource_settings.plugins;
+                page.preparing_archive = false;
                 page.pending = None;
                 match result {
                     Ok(Some(preview)) => shell.show_plugin_preview(preview, offset, cx),
@@ -4074,11 +4301,19 @@ impl Shell {
         let Ok(client) = plugin_resource_client(&preview, "Local node unavailable") else {
             return;
         };
+        #[cfg(target_os = "macos")]
+        if previous.is_some() && self.protect_workspace(Some(&preview.archive.manifest().id), cx) {
+            return;
+        }
         let installed_resource = self.tr("已安装", "Installed");
         let reused_resource = self.tr("已复用", "Reused");
         let (registering, phase) = tokio::sync::oneshot::channel();
         let network = self.download_network().clone();
-        let release = page.release_for(&preview).cloned();
+        let release = self
+            .resource_settings
+            .plugins
+            .release_for(&preview)
+            .cloned();
         self.run_plugin_write(Some((preview.clone(), phase)), cx, move || {
             if let Some(release) = release {
                 let runtime = tokio::runtime::Builder::new_current_thread()
@@ -4131,6 +4366,10 @@ impl Shell {
     }
 
     fn set_plugin_enabled(&mut self, id: String, enabled: bool, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        if !enabled && self.protect_workspace(Some(&id), cx) {
+            return;
+        }
         if self.resource_settings.plugins.pending.is_some() {
             return;
         }

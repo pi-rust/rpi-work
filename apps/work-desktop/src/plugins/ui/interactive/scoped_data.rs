@@ -7,6 +7,11 @@ use gpui::AppContext as _;
 use gpui::{AsyncWindowContext, PromptButton, PromptLevel, WeakEntity, Window};
 use serde_json::Value;
 use std::sync::Arc;
+#[cfg(all(test, target_os = "macos"))]
+pub(in crate::shell::desktop_plugins::ui) use vault::mock_cipher;
+
+#[cfg(target_os = "macos")]
+pub(in crate::shell::desktop_plugins::ui) use vault::DesktopCipher;
 use work_host::plugins::{DataScope, Store};
 use work_plugin_api::UiScope;
 

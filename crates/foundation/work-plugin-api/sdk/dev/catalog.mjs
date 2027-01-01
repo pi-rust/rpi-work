@@ -14,10 +14,11 @@ export function catalog() {
   return rows;
 }
 
-// Read only the trusted SDK's two operation maps. Keep nested TypeScript types intact,
+// Read only the trusted SDK's operation maps and native grant declarations. Keep nested TypeScript types intact,
 // including Observe tuples and scoped input/output declarations spanning several lines.
 export function operations() {
   const maps = [['work.d.mts', /^export type ProjectOperations = .*& \{\n([\s\S]*?)^\};/m],
+    ['work.d.mts', /^export type NativeWorkspaceGrants = \{\n([\s\S]*?)^\};/m],
     ['scoped-data.d.mts', /^export interface ScopedDataApi \{\n([\s\S]*?)^\}/m]];
   const rows = new Map();
   const invalid = () => new Error(tr('Unsupported SDK declarations', '无法读取 SDK 类型声明'));

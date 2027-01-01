@@ -142,6 +142,8 @@ actions! {
     PluginTools => ("plugins.tools", "plugin?", "列出已授权工具提供者，传入插件 ID 读取工具签名和当前注册标识", "List authorized providers or pass a plugin ID to get tool signatures and current registrations"),
     PluginCallTool => ("plugins.call_tool", "plugin, name, registration, input", "确认后调用 plugins.tools 返回的当前工具，input 为对象", "Call an approved current registration from plugins.tools with an input object"),
     PluginSlots => ("plugins.slots", "plugin?", "列出宿主槽位和指定插件的贡献诊断", "List desktop slots and diagnose an optional plugin"),
+    #[cfg(target_os = "macos")]
+    WorkspaceContext => ("plugins.workspace_context", "", "经逐次确认读取活动工作区的文件位置与状态，不读取正文", "Request the foreground workspace file position and status with one-time confirmation. No file contents"),
     PluginPanels => ("plugins.panels", "", "列出当前可用插件面板的插件 ID、面板 ID 和选中状态", "List available plugin panels, their IDs, scope and selection"),
     PluginOpen => ("plugins.open_panel", "plugin, panel", "用 plugins.panels 返回的 plugin 和 panel 打开插件面板", "Open a plugin panel using plugin and panel from plugins.panels"),
     PluginGrants => ("plugins.permissions", "id", "查看指定插件当前版本登记的面板授权，不修改权限", "Read recorded panel grants for an installed plugin version"),
@@ -456,6 +458,23 @@ impl Shell {
                 return;
             }
         };
+        #[cfg(target_os = "macos")]
+        if action == Action::WorkspaceContext {
+            if panel.is_some() {
+                return respond(Err("Workspace context is unavailable to panels".into()));
+            }
+            let caller = match caller::Caller::capture(self, &request.session, cx.entity_id()) {
+                Ok(caller) => caller,
+                Err(error) => return respond(Err(error)),
+            };
+            self.share_workspace_context(
+                move |shell, window, cx| caller.check_foreground(shell, &request, window, cx),
+                respond,
+                window,
+                cx,
+            );
+            return;
+        }
         if matches!(action, Action::PluginTools | Action::PluginCallTool) {
             if panel.is_some() {
                 respond(Err("Plugin tool request unavailable".into()));
@@ -830,6 +849,8 @@ impl Shell {
             }
             PluginTools | PluginCallTool => return Err("Use asynchronous tool dispatch".into()),
             PluginSlots => self.desktop_plugin_slots(args["plugin"].as_str())?,
+            #[cfg(target_os = "macos")]
+            WorkspaceContext => return Err("Use the foreground workspace dispatcher".into()),
             PluginPanels => self.desktop_plugin_panels(),
             PluginOpen => {
                 let target = self
@@ -1092,7 +1113,10 @@ impl Shell {
                 );
             }
             InstallState => {
-                json!({"pending":self.resource_install_in_progress()||self.plugin_install_pending(),"form_open":self.resource_catalog_form_open()||self.plugin_review_open()})
+                json!({
+                    "pending": self.resource_install_in_progress() || self.plugin_archive_preparing(),
+                    "form_open": self.resource_catalog_form_open() || self.plugin_review_open()
+                })
             }
             Providers | ProviderAdd | ProviderEdit => {
                 return self.desktop_providers(name, args, window, cx);
@@ -1428,6 +1452,27 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn workspace_context_is_independently_revocable_and_takes_no_arguments() {
+        let action = Action::WorkspaceContext;
+        let disabled = BTreeSet::from([action.id().to_owned()]);
+        assert!(
+            !Action::catalog(&disabled)
+                .iter()
+                .any(|entry| entry["action"] == action.id())
+        );
+        assert!(Action::resolve(action.id(), &disabled).is_err());
+        assert!(action.validate(&json!({})).is_ok());
+        for value in [
+            json!({"path":"secret"}),
+            json!({"allow":true}),
+            json!({"content":true}),
+            json!({"session":"other"}),
+        ] {
+            assert!(action.validate(&value).is_err());
+        }
+    }
     #[test]
     fn catalog_is_unique_and_matches_executable_argument_contracts() {
         let mut ids = std::collections::HashSet::new();

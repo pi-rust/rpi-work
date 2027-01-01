@@ -76,9 +76,6 @@ pub fn main_compaction_progress(data: &Value) -> Option<bool> {
 pub fn normalize_event(event_type: &str, data: &Value) -> Result<EventKind, EventDecodeError> {
     let object = data.as_object();
     let string = |key: &str| object.and_then(|map| map.get(key)).and_then(Value::as_str);
-    let value_text = |value: Option<&Value>| -> Result<String, EventDecodeError> {
-        Ok(value.map(display_text).unwrap_or_default())
-    };
     let message = || {
         object
             .and_then(|map| map.get("message"))
@@ -132,9 +129,10 @@ pub fn normalize_event(event_type: &str, data: &Value) -> Result<EventKind, Even
         "tool_execution_start" => Ok(EventKind::ToolStarted {
             tool_id: required_string(object, "toolCallId")?,
             name: string("toolName").unwrap_or_default().into(),
-            arguments: value_text(
-                object.and_then(|map| map.get("args").or_else(|| map.get("arguments"))),
-            )?,
+            arguments: object
+                .and_then(|map| map.get("args").or_else(|| map.get("arguments")))
+                .map(tool_input)
+                .unwrap_or_default(),
         }),
         "tool_execution_update" => {
             let result = data.get("partialResult");
@@ -505,6 +503,22 @@ pub fn progress_percent(details: &Value) -> Option<u8> {
     u8::try_from(details.get("progressPercent")?.as_u64()?)
         .ok()
         .filter(|p| *p <= 100)
+}
+
+// A string-valued `content` or `text` in a tool input is an argument. Unwrapping
+// it as message text can turn the file contents into an unrelated set of arguments.
+fn tool_input(value: &Value) -> String {
+    if let Value::Object(fields) = value
+        && !fields.contains_key("thinking")
+        && !matches!(value["type"].as_str(), Some("thinking" | "reasoning"))
+        && !is_image_content(value)
+        && ["content", "text"]
+            .iter()
+            .all(|key| fields.get(*key).is_none_or(Value::is_string))
+    {
+        return value.to_string();
+    }
+    display_text(value)
 }
 
 fn tool_result_text(value: &Value) -> String {

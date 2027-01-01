@@ -161,12 +161,16 @@ fn observed_edits(tool: &ToolView, history: &[Value]) -> Vec<Edit> {
 
 #[derive(Default)]
 struct File {
+    #[cfg(target_os = "macos")]
+    calls: Vec<String>,
     patches: Vec<Rc<str>>,
     counts: LineCounts,
     incomplete: bool,
 }
 
 pub(super) struct Summary {
+    #[cfg(target_os = "macos")]
+    latest: bool,
     pub(super) start: usize,
     key: String,
     files: BTreeMap<String, File>,
@@ -322,6 +326,8 @@ impl Cache {
                         if let Some((counts, patch)) = &edit.diff {
                             file.counts = file.counts + *counts;
                             file.patches.push(Rc::clone(patch));
+                            #[cfg(target_os = "macos")]
+                            file.calls.push(block.id.clone());
                         } else {
                             file.incomplete = true;
                         }
@@ -351,6 +357,8 @@ impl Cache {
                 result.rows.insert(
                     end - 1,
                     Summary {
+                        #[cfg(target_os = "macos")]
+                        latest: tail_finished && end == rows.len(),
                         start,
                         key: format!("turn-changes/{}", first.key()),
                         files,
@@ -488,12 +496,47 @@ impl Shell {
                         );
                         let diff_tooltip =
                             format!("{} · {path}", self.tr("查看文件改动", "View File Changes"));
-                        div()
+                        let actions = div()
                             .flex()
                             .min_w_0()
                             .items_center()
-                            .child(self.navigation_tooltip(row, diff_tooltip))
-                            .child(source.mr_2())
+                            .child(self.navigation_tooltip(row, diff_tooltip));
+                        #[cfg(target_os = "macos")]
+                        let actions = actions.when(self.workspace_review_available(), |actions| {
+                            let Some(ticket) =
+                                self.workspace_recorded(path, &file.calls).filter(|_| {
+                                    summary.latest && !incomplete && !file.patches.is_empty()
+                                })
+                            else {
+                                return actions.child(self.text(
+                                    self.tr("仅查看 · 无可用快照", "View only · no snapshots"),
+                                    11.,
+                                    palette.muted,
+                                ));
+                            };
+                            let name = path.clone();
+                            let recorded = file.patches.clone();
+                            let calls = file.calls.clone();
+                            let revision = self.navigation_revision;
+                            actions.child(
+                                self.button(
+                                    ("turn-workspace-review", i),
+                                    self.tr("工作区审核…", "Review in workspace…"),
+                                )
+                                .on_click(cx.listener(
+                                    move |shell, _, window, cx| {
+                                        if shell.session == session
+                                            && shell.navigation_revision == revision
+                                        {
+                                            shell.open_workspace_review(
+                                                &name, &recorded, &calls, ticket, window, cx,
+                                            );
+                                        }
+                                    },
+                                )),
+                            )
+                        });
+                        actions.child(source.mr_2())
                     }),
                 ))
             })
@@ -569,6 +612,8 @@ mod tests {
         assert_eq!(running[&anchor].fork_reply_index, Some(anchor));
         assert_eq!(running[&anchor].files.len(), 1);
         let file = &running[&anchor].files["a.rs"];
+        #[cfg(target_os = "macos")]
+        assert_eq!(file.calls, ["first", "second"]);
         assert_eq!(
             file.counts,
             LineCounts {
@@ -595,6 +640,11 @@ mod tests {
         );
         let settled = cache.for_page(&rows, &history, "/repo", true, Some(1));
         assert_eq!(settled.rows.len(), 2);
+        #[cfg(target_os = "macos")]
+        {
+            assert!(!settled.rows[&anchor].latest);
+            assert!(settled.rows[&(rows.len() - 1)].latest);
+        }
         let turn = &settled.turns[&(rows.len() - 1)];
         assert_eq!((turn.calls, turn.failed, turn.files), (1, 0, 1));
         let preview = cache.for_page(&rows[1..], &history, "/repo", true, None);

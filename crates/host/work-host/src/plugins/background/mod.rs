@@ -14,6 +14,8 @@ mod tools;
 mod worker;
 use super::{Archive, InspectorAdmission, Record, Store, archive_path, validate_inspector_grants};
 use process::Process;
+#[cfg(target_os = "macos")]
+pub use process::{ChildUsage, child_usage};
 pub use runtime::Lifecycle;
 use serde_json::{Value, json};
 use std::{

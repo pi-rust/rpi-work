@@ -161,3 +161,36 @@ test('audit separates automated errors, manual review and a clean declaration',a
   assert.doesNotMatch(JSON.stringify([review,blocked]),/private fixture|private nested|private.png|<script>/);
   await assert.rejects(run(report,{previous:{...info,plugin:'other'}}));
 });
+
+test('native workspace grants have no JavaScript bridge, even for draft and storage', async () => {
+  const names = ['launch','terminal','follow','review','context','recovery'].map(key => `desktop.workspace.${key}`);
+  const grants = [...names,'desktop.insertDraft','desktop.storage.get','desktop.storage.set'];
+  const actions = Object.fromEntries(grants.map((capability,i) => [`control-${i}`,{capability,localOnly:true}]));
+  const native = {...report,actions};
+  const rows = complete(api,'',native);
+  assert.equal(rows.length,9);
+  assert.ok(rows.every(r => r.signature === 'never' && !r.insertText && r.restrictions.includes('nativeOnly')));
+  const output = types(native,api);
+  assert.match(output,/export type WorkspaceGrants/);
+  assert.doesNotMatch(output,/ProjectClient|ProjectOperations|work\.call/);
+  assert.equal(stripTypeScriptTypes(output).trim(),'');
+  for (const local of [true,false]) {
+    const probes = await simulate(native,grants,local);
+    assert.equal(probes.length,9);
+    assert.ok(probes.every(r => !r.allowed));
+  }
+  const result = await audit({report:native,api,versions:[host],info:metadata(native),previous:metadata(native)});
+  assert.equal(result.status,'review');
+  assert.deepEqual(result.errors,[]);
+  assert.deepEqual(result.findings,[{rule:'nativeWorkspace',target:'control-0',severity:'review'}]);
+  assert.ok(result.tests.every(row => row.count===9 && row.failed===0));
+  assert.ok(!result.manual.includes('migration'));
+  for (const bad of [{capability:'desktop.workspace.unknown',localOnly:true},notify,
+                     {capability:'desktop.workspace.review',localOnly:false}]) {
+    const invalid = {...native,actions:{...actions,bad}};
+    assert.throws(()=>types(invalid,api));
+    assert.equal(scan(invalid,api).passed,false);
+  }
+  const panelDraft = {...report,actions:{draft:{capability:'desktop.insertDraft',localOnly:true}}};
+  assert.match(complete(api,'',panelDraft)[0].insertText,/work\.call/);
+});

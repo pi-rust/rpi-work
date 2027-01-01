@@ -15,6 +15,8 @@ fn previous() -> Preview {
     ))
     .to_vec();
     Preview {
+        #[cfg(target_os = "macos")]
+        workspace: None,
         archive: Archive::parse(&bytes, HOST_VERSION).unwrap(),
         bytes,
         source: None,

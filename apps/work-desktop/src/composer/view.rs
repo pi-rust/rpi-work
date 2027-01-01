@@ -752,7 +752,7 @@ impl Shell {
         )
     }
 
-    fn composer_input_visible(&self) -> bool {
+    pub(in crate::shell) fn composer_input_visible(&self) -> bool {
         self.comment.is_none()
             && !self.project_form.open
             && self.project_form.removal.is_none()

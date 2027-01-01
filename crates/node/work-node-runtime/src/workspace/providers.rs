@@ -1193,9 +1193,9 @@ impl LocalWorkspace {
         .await
         .map_err(|_| storage())?
     }
-    pub async fn provider_catalog(&self) -> Result<ProviderCatalog, WorkspaceError> {
-        let mut catalog = self
-            .provider_io(|s| snapshot(s).map(|v| catalog(&v)))
+    /// Read the same redacted settings and revision as the full catalog without launching rpi.
+    pub async fn saved_provider_catalog(&self) -> Result<ProviderCatalog, WorkspaceError> {
+        self.provider_io(|s| snapshot(s).map(|v| catalog(&v)))
             .await
             .map_err(|error| match error {
                 WorkspaceError::Local(LocalError::Service {
@@ -1206,7 +1206,11 @@ impl LocalWorkspace {
                 )
                 .into(),
                 error => error,
-            })?;
+            })
+    }
+
+    pub async fn provider_catalog(&self) -> Result<ProviderCatalog, WorkspaceError> {
+        let mut catalog = self.saved_provider_catalog().await?;
         if catalog.defaults.is_some() {
             catalog.available_models = self.list_default_model_options().await;
         }
