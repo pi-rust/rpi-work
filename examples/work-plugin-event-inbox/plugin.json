@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 2,
+  "id": "example.event-inbox",
+  "name": "Event Inbox · 事件收件箱",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.93, <0.2.0"},
+  "contributions": [
+    {"type":"ui","slot":"workspace.editor.tabs","scope":"project","id":"inbox","title":"Event Inbox · 事件收件箱","text":"Panel protocol 1 required · 需要面板协议 1"}
+  ]
+}

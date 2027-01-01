@@ -112,7 +112,11 @@ impl Shell {
             .entries(slot)
             .filter_map(|entry| {
                 let Contribution::Ui {
-                    title, scope, text, ..
+                    id,
+                    title,
+                    scope,
+                    text,
+                    ..
                 } = entry.view
                 else {
                     return None;
@@ -122,7 +126,12 @@ impl Shell {
                     binding: self.plugin_binding(*scope)?,
                 };
                 let detail = if slot == UiSlot::CommandShortcuts {
-                    format!("{} · {title}", entry.plugin)
+                    let key = self
+                        .desktop_plugins
+                        .preferences
+                        .shortcut(&self.desktop_plugins.archives, entry.plugin, id)
+                        .unwrap_or(title);
+                    format!("{} · {key}", entry.plugin)
                 } else {
                     entry.plugin.to_owned()
                 };
@@ -188,7 +197,7 @@ impl Shell {
         let commands = self.plugin_commands(UiSlot::CommandShortcuts);
         let mut matches = commands.into_iter().filter(|cmd| {
             self.plugin_surface(&cmd.surface, cmd.slot)
-                .is_some_and(|entry| matches!(entry.view,Contribution::Ui{title,..} if title==&key))
+                .is_some_and(|entry| matches!(entry.view,Contribution::Ui{id,title,..} if self.desktop_plugins.preferences.shortcut(&self.desktop_plugins.archives,entry.plugin,id).unwrap_or(title)==key))
         });
         let Some(command) = matches.next() else {
             return false;

@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "example.event-inbox",
+  "version": "1.0.0",
+  "title": "Event Inbox · 事件收件箱",
+  "description": "Review one local status manually · 手动核对一条本机状态",
+  "panels": [
+    {"id":"inbox","title":"Event Inbox · 事件收件箱","slot":"workspace.editor.tabs","entry":"inbox.html","protocol":1}
+  ],
+  "actions": {}
+}

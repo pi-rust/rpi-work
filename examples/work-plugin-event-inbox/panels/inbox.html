@@ -1,0 +1,156 @@
+<style>
+:root {color-scheme:light dark; --accent:light-dark(#006656,#7adfbd); --line:light-dark(#96aba7,#677d79)}
+* {box-sizing:border-box}
+body {font:14px/1.5 system-ui,sans-serif; margin:16px auto; padding:0 14px; max-width:36rem; overflow-wrap:anywhere}
+header,.row {display:flex; gap:8px; align-items:center; flex-wrap:wrap}
+header {justify-content:space-between}
+h1 {font-size:18px; margin:0}
+label,strong {display:block; font-weight:600; margin:14px 0 6px}
+button,select,textarea {font:inherit; padding:6px 10px; border:1px solid var(--line); border-radius:6px; color:inherit; background:Canvas}
+button:enabled {cursor:pointer}
+button:disabled {opacity:.55}
+button.primary:enabled, #status {color:var(--accent); border-color:currentColor; font-weight:600}
+textarea {display:block; width:100%; margin-bottom:8px; font:14px/1.5 ui-monospace,monospace; resize:vertical; word-break:break-all}
+#status {border-left:3px solid; padding-left:10px}
+#summary {font-size:17px}
+code {display:block; user-select:all; padding:10px; border:1px dashed var(--line); border-radius:6px}
+</style>
+<header><h1 data-text="title"></h1><button id="lang" data-text="lang"></button></header>
+<p data-text="hint"></p>
+<p role="status" id="status"></p>
+<label for="kind" data-text="kind"></label>
+<div class="row">
+  <select id="kind" disabled><option value="" data-text="choose"></option><option value="task" data-text="task"></option><option value="check" data-text="check"></option></select>
+  <button id="start" data-text="start" disabled></button><button id="clear" data-text="clear" disabled></button>
+</div>
+<section id="entry" hidden>
+  <label for="event" data-text="event"></label>
+  <textarea rows="3" id="event" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="80" disabled></textarea>
+  <button id="preview" data-text="preview" disabled></button>
+</section>
+<section id="review" hidden>
+  <strong id="summary"></strong><code id="original"></code>
+  <p data-text="verify"></p>
+  <button class="primary" id="read" data-text="read" disabled></button>
+</section>
+<section id="result" hidden>
+  <strong data-text="receipt"></strong><code id="receipt"></code>
+  <p data-text="return"></p>
+</section>
+<script type="module">
+const $ = id => document.getElementById(id);
+const strings = {
+  title:['Event Inbox','事件收件箱'], lang:['中文','English'],
+  hint:['Manual exchange only. Paste only the E1 event from your local adapter. Never paste a key or private data.', '仅手动交换。只粘贴本机适配器生成的 E1 事件，切勿粘贴密钥或私密数据。'],
+  waiting:['Waiting for panel protocol 1','等待面板协议 1'], off:['Off','已关闭'],
+  kind:['Event type','事件类型'], choose:['Select a type','请选择类型'], task:['Task','任务'], check:['Check','检查'],
+  running:['Running','进行中'], done:['Done','完成'], failed:['Failed','失败'],
+  start:['Allow one event','允许一条事件'], clear:['Stop and clear','停止并清空'],
+  ready:['Waiting for one event','等待一条事件'], event:['Local event','本机事件'], preview:['Preview','预览'],
+  invalid:['Rejected. Check type, format, expiry and duplicate ID.','已拒绝。请检查类型、格式、有效期和重复编号。'],
+  pending:['Waiting for your review','等待核对'], verify:['Match the entire line against the adapter. Only the adapter verifies the webhook signature.','请与适配器逐字核对整行。仅适配器验证 Webhook 签名。'],
+  read:['Confirm read and create receipt','确认已阅并生成回执'], receipt:['Read receipt','已阅回执'],
+  local:['Local receipt only','仅生成本地回执'], return:['Copy the R1 line into the adapter and confirm there. No receipt is sent by this panel.','请复制 R1 行到适配器并在那里确认。面板不会发送回执。'],
+  expired:['Expired and cleared','已过期并清空']
+};
+let zh = navigator.language.startsWith('zh');
+const tr = key => strings[key][zh ? 1 : 0];
+// E1 invitations expire within 120 seconds. Keep only unexpired IDs for this mount.
+const windowMs = 120_000, maxIds = 32;
+const seen = new Map();
+let host, timer, expiry, stopAt, current, status = 'waiting';
+function render() {
+  document.documentElement.lang = zh ? 'zh-CN' : 'en';
+  for (const el of document.querySelectorAll('[data-text]')) el.textContent = tr(el.dataset.text);
+  $('status').textContent = tr(status);
+  $('kind').disabled = !host || !!timer;
+  $('start').disabled = $('kind').disabled || !$('kind').value;
+  $('clear').disabled = !timer;
+  $('entry').hidden = $('event').disabled = $('preview').disabled = !timer || !!current;
+  $('review').hidden = !current;
+  $('summary').textContent = current ? `${tr(current.kind)} · ${tr(current.state)}` : '';
+  $('original').textContent = current?.line || '';
+  $('read').disabled = status !== 'pending';
+  $('result').hidden = status !== 'local';
+  $('receipt').textContent = status === 'local' ? `R1.${current.line.slice(3)}.read` : '';
+}
+function reset(next) {
+  clearTimeout(timer);
+  timer = current = null;
+  $('event').value = $('kind').value = '';
+  status = next;
+  render();
+}
+function schedule(until) {
+  clearTimeout(timer);
+  expiry = until;
+  const duration = expiry - Date.now();
+  stopAt = performance.now() + duration;
+  timer = setTimeout(() => reset('expired'), duration);
+}
+function active() {
+  if (!host || !timer) return false;
+  if (Date.now() < expiry && performance.now() < stopAt) return true;
+  reset('expired');
+  return false;
+}
+$('lang').onclick = () => { zh = !zh; render(); };
+$('kind').onchange = render;
+$('start').onclick = e => {
+  if (!e.isTrusted || !host || timer || !$('kind').value) return;
+  schedule(Date.now() + windowMs);
+  status = 'ready';
+  render();
+  $('event').focus();
+};
+$('clear').onclick = () => reset(host ? 'off' : 'waiting');
+$('preview').onclick = e => {
+  if (!e.isTrusted || !active() || current) return;
+  const line = $('event').value;
+  $('event').value = '';
+  const match = /^E1\.([0-9]{10})\.([0-9a-f]{32})\.(task|check)\.(running|done|failed)$/.exec(line);
+  const now = Date.now();
+  for (const [id, until] of seen) if (until <= now) seen.delete(id);
+  const until = match && Number(match[1]) * 1000;
+  status = 'invalid';
+  if (match && match[3] === $('kind').value && until > now && until <= now + windowMs &&
+      !seen.has(match[2]) && seen.size < maxIds) {
+    seen.set(match[2], until);
+    current = {line, kind:match[3], state:match[4]};
+    schedule(Math.min(expiry, until));
+    status = 'pending';
+  }
+  render();
+};
+$('read').onclick = e => {
+  if (!e.isTrusted || !active() || status !== 'pending') return;
+  status = 'local';
+  render();
+};
+function leave() {
+  window.removeEventListener('message', connect);
+  host?.close();
+  host = null;
+  seen.clear();
+  reset('waiting');
+}
+function connect(event) {
+  if (parent === window || event.source !== parent || event.data?.type !== 'rpi-component-init' ||
+      event.data.protocol !== 1 || event.ports.length !== 1) return;
+  window.removeEventListener('message', connect);
+  const port = host = event.ports[0];
+  port.onmessage = ({data}) => {
+    if (host !== port || data?.type !== 'theme') return;
+    if (['dark','light'].includes(data.mode)) document.documentElement.style.colorScheme = data.mode;
+    if (['zh-CN','en'].includes(data.locale)) zh = data.locale === 'zh-CN';
+    render();
+  };
+  port.onmessageerror = leave;
+  port.addEventListener('close', leave);
+  reset('off');
+}
+reset('waiting');
+window.addEventListener('message', connect);
+window.addEventListener('pagehide', leave);
+parent.postMessage({type:'rpi-component-ready', protocol:1}, '*');
+</script>

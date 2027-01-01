@@ -474,6 +474,10 @@ Declare commands in `plugin.json` under `contributions`. Use up to 24 bytes of l
 
 Show results in the panel. Notifications, files, networking and session operations retain their separate grant requirements. Commands do not send input to a model automatically. Dynamic suggestions from `desktop.setComposerCompletions` cannot grant execution rights. See the [text statistics example](../../examples/work-plugin-commands/plugin.json). Older hosts do not recognize this slot. Set `engines.work` to require a host release with this feature when publishing.
 
+#### Device shortcuts and groups
+
+In Plugin Management, choose **Group by access** to separate enabled plugins with and without recorded grants from disabled plugins. This changes the current list only. Actions still require live authorization. In **Entry settings**, find `command.shortcuts` and choose `mod-shift-j`, `mod-shift-k` or `mod-shift-u`, or select **Restore shortcut**. `mod` means Command on macOS and Ctrl elsewhere. Overrides are local to the device, plugin ID, archive digest and entry. Layout imports do not transfer them. Conflicting choices, stale revisions and safe mode prevent new overrides. Built-in commands take priority. Multiple matching plugins prevent shortcut dispatch. Older clients use manifest defaults.
+
 #### Composer completions
 
 Declare persistent choices in `plugin.json` under `contributions`. These work with the panel closed. Omit actions, icons, metrics, tools and settings fields.
@@ -491,9 +495,10 @@ port.postMessage({type: 'call', id: '1', action: 'update', arguments: {items: [
 ]}});
 ```
 
+- Static and authorized live lists can suggest relative paths such as `#src/main.rs`. Each segment must contain a letter or number and may also contain `-_.`. Empty segments, spaces, backslashes, colons and traversal are rejected. Selecting a path inserts the text without `#`. No file lookup, read or attachment occurs. Require at least 0.1.94 for this syntax. Older hosts reject these tokens.
 - Each call replaces the entire list for this mount and returns `{count}`. Send `{items:[]}` to clear it. Unmounting discards the list. Supply up to 100 case-insensitively unique tokens within the panel argument budget. Invalid updates leave the previous list intact.
 - Tokens are limited to 120 UTF-8 bytes and optional single-line descriptions to 240 bytes. Names after `@` and `#` accept Unicode letters and numbers plus `-_.:` and require at least one letter or number. Follow `/` with a valid command name and optional single-space-separated arguments using the same word rules. Register the command and its argument suggestions separately.
-- Inline `@` and `#` prefixes match at the start of input or after whitespace. The `@` menu also lists project files. Quoted references and paths containing `/` only offer files. Slash commands match at the start of the draft. Existing commands and templates take priority. Live choices precede identical static tokens.
+- Inline `@` and `#` prefixes match at the start of input or after whitespace. The `@` menu also lists project files. Quoted `@` references and `@` paths containing `/` only offer files. Slash commands match at the start of the draft. Existing commands and templates take priority. Live choices precede identical static tokens.
 - Use arrow keys to select, Tab, Enter or a click to insert, and Escape to dismiss. Registration grants no access to keystrokes or draft contents. `desktop.observeInput` requires a separate grant. Completion inserts the visible token only. Sending, dispatching agents and invoking skills are separate operations. Use `/skill:name` for native skill invocation.
 
 See the [example manifest](../../examples/work-plugin-completions/plugin.json) and [panel](../../examples/work-plugin-completions/panels/choices.html). Both the desktop and installer must support this slot and capability.

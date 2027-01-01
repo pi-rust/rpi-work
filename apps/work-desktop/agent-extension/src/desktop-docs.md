@@ -290,6 +290,8 @@ Match bundled `resources` by kind, name and version or reuse a global resource. 
 
 ### Use plugin entries
 
+- In Plugin Management, group entries by recorded grants. Grouping only changes the list and does not imply session access. Use Entry settings to change or reset declared shortcuts on this device. Built-in commands take priority.
+- Selecting a path suggestion such as `#src/main.rs` inserts `src/main.rs` into the draft. It never reads, attaches or sends a file. Use `@` for file references.
 - When plugin views are visible, use the Window submenu in the macOS menu bar or Dock, or a supported system tray on Windows or Linux. The independent window toolbar offers plugin actions, return and close. A system menu selection only opens the panel.
 - With a visible `mcp.tool.actions` entry, choose **Review tool policy** in local MCP settings. A separate click requests a handshake and tool list from an eligible loopback `/mcp` endpoint. The check sends no credentials and invokes no tools.
 

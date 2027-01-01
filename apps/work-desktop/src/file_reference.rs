@@ -289,7 +289,13 @@ impl Shell {
         {
             return;
         }
-        self.insert_completion_token(matches.range, token);
+        // The # prefix selects a text suggestion. Never route these paths
+        // to insert_file_reference or attach files on behalf of a plugin.
+        let text = token
+            .strip_prefix('#')
+            .filter(|path| path.contains('/'))
+            .unwrap_or(token);
+        self.insert_completion_token(matches.range, text);
         self.composer.file_references.reset();
         cx.notify();
     }
@@ -603,16 +609,24 @@ mod tests {
 fn plugin_completions_share_the_composer_and_file_picker(cx: &mut gpui::TestAppContext) {
     use crate::shell::{desktop_plugins::Store, workbench::Workbench};
     use serde_json::json;
-    let contributions: Vec<_> = ["@alice", "@alex", "#审查", "/team", "/team add", "/status"]
-        .into_iter()
-        .enumerate()
-        .map(|(i, title)| {
-            json!({
-                "type":"ui", "id":format!("choice-{i}"), "slot":"composer.completions",
-                "scope":"project", "title":title
-            })
+    let contributions: Vec<_> = [
+        "@alice",
+        "@alex",
+        "#审查",
+        "/team",
+        "/team add",
+        "/status",
+        "#src/界面/view.rs",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, title)| {
+        json!({
+            "type":"ui", "id":format!("choice-{i}"), "slot":"composer.completions",
+            "scope":"project", "title":title
         })
-        .collect();
+    })
+    .collect();
     let store = Store(
         serde_json::from_value(json!({"records":[{
             "manifest":{"schemaVersion":2,"id":"team","version":"1.0.0","name":"Team",
@@ -695,6 +709,10 @@ fn plugin_completions_share_the_composer_and_file_picker(cx: &mut gpui::TestAppC
     });
     cx.simulate_keystrokes("down tab");
     assert_eq!(text(cx), "请 @alex ");
+    input(cx, "读 #src/界");
+    assert!(cx.debug_bounds("completion-#src/界面/view.rs").is_some());
+    cx.simulate_keystrokes("tab");
+    assert_eq!(text(cx), "读 src/界面/view.rs ");
     input(cx, "用 #审");
     cx.simulate_keystrokes("tab");
     assert_eq!(text(cx), "用 #审查 ");

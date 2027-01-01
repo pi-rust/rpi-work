@@ -303,7 +303,9 @@ impl Shell {
                     .on_click(cx.listener(|shell,_,window,cx| shell.toggle_layouts(window, cx)))))
             })
             .when(page.layout_open && !records.is_empty(), |body| body.child(self.plugin_layout(cx)))
-            .when(!page.layout_open, |body| body.children(records.iter().map(|record| self.plugin_management_card(record, cx))))
+            .when(!page.layout_open && !records.is_empty(), |body| {
+                self.plugin_access_groups(body, records, page.group_by_grant, cx)
+            })
             .children(catalog.legacy().iter().map(|plugin| {
                 self.text(format!("{} · {}", plugin.name, self.tr("本机旧版清单", "Local legacy manifest")), 13., palette.muted)
             }))
@@ -313,6 +315,66 @@ impl Shell {
                         shell.show_installed_plugins("", window, cx);
                     }))),
             ))
+    }
+
+    fn plugin_access_groups(
+        &self,
+        body: Div,
+        records: &[Record],
+        grouped: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let label = if grouped {
+            self.tr("返回原顺序", "Restore list order")
+        } else {
+            self.tr("按授权状态分组", "Group by access")
+        };
+        let mut body = body.child(
+            div().flex().child(
+                self.catalog_text_action("manage-group", label, true)
+                    .debug_selector(|| "manage-group".into())
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.resource_settings.plugins.group_by_grant = !grouped;
+                        cx.notify();
+                    })),
+            ),
+        );
+        if !grouped {
+            return body.children(records.iter().map(|r| self.plugin_management_card(r, cx)));
+        }
+        for (group, label, enabled, granted) in [
+            (
+                "granted",
+                self.tr("已启用 · 已登记授权", "Enabled · grants recorded"),
+                true,
+                true,
+            ),
+            (
+                "ungranted",
+                self.tr("已启用 · 无登记授权", "Enabled · no grants recorded"),
+                true,
+                false,
+            ),
+            ("disabled", self.tr("已停用", "Disabled"), false, false),
+        ] {
+            let mut members = records
+                .iter()
+                .filter(|r| {
+                    r.enabled == enabled && (!enabled || r.inspector_grants.is_empty() != granted)
+                })
+                .peekable();
+            if members.peek().is_some() {
+                body = body
+                    .child(
+                        self.text(label, 13., self.palette.muted)
+                            .debug_selector(|| {
+                                crate::frame_probe::selector(format!("manage-group-{group}"))
+                            }),
+                    )
+                    .children(members.map(|r| self.plugin_management_card(r, cx)));
+            }
+        }
+        body
     }
 
     fn plugin_management_card(&self, record: &Record, cx: &Context<Self>) -> Div {
@@ -953,6 +1015,17 @@ fn hidden_plugin_settings_and_uninstall_destination(cx: &mut gpui::TestAppContex
                 assert!(shell.resource_settings.plugins.debugger.is_none());
             }
         });
+    }
+    for grouped in [true, false] {
+        let button = cx.debug_bounds("manage-group").unwrap();
+        cx.simulate_click(button.center(), Default::default());
+        cx.run_until_parked();
+        assert_eq!(
+            crate::frame_probe::painted(cx, "manage-group-ungranted"),
+            grouped
+        );
+        assert!(!crate::frame_probe::painted(cx, "manage-group-granted"));
+        cx.update(|_, cx| assert_eq!(view.read(cx).desktop_plugins.archives.records().len(), 1));
     }
     for visible in [true, false] {
         let button = cx.debug_bounds("manage-layout").unwrap();

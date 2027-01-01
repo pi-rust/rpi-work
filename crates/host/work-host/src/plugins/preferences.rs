@@ -11,6 +11,7 @@ use super::{open_lock, settings_directory, write_settings};
 mod layout;
 mod market;
 mod migration;
+mod shortcut;
 
 pub use market::{MarketChange, MarketSource, UpdatePolicy};
 pub use migration::{MigrationItem, MigrationReview};
@@ -40,6 +41,8 @@ struct ContributionPreferences {
     order: Option<i32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     values: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shortcut: Option<shortcut::Binding>,
 }
 
 impl Preferences {

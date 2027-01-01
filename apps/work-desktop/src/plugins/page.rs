@@ -59,6 +59,7 @@ pub(super) struct Page {
     market: market::State,
     migration: migration::State,
     layout_open: bool,
+    group_by_grant: bool,
     layouts: layout::Layouts,
     project_metrics: management::ProjectMetrics,
     debugger: Option<management::Debugger>,

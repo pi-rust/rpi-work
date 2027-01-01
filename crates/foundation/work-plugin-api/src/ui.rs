@@ -941,6 +941,13 @@ impl UiSlot {
                 && s.chars()
                     .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
         };
+        // # paths are plain draft text. @ paths remain exclusive to the
+        // native file picker. No drive, scheme, whitespace or traversal.
+        if let Some(path) = token.strip_prefix('#').filter(|s| s.contains('/')) {
+            return path
+                .split('/')
+                .all(|part| word(part) && !part.contains(':'));
+        }
         if let Some(name) = token.strip_prefix(['@', '#']) {
             return word(name);
         }

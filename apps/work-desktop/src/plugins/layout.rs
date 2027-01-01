@@ -344,6 +344,52 @@ impl Shell {
                 ));
             }
         }
+        if entry.slot == UiSlot::CommandShortcuts && !prefs.safe_mode() {
+            let current = prefs.shortcut(&self.desktop_plugins.archives, plugin, id);
+            row = row.child(self.text(
+                format!(
+                    "{} · {}",
+                    self.tr("当前快捷键", "Current shortcut"),
+                    current.unwrap_or(title)
+                ),
+                12.,
+                self.palette.muted,
+            ));
+            for choice in Preferences::SHORTCUTS.into_iter().map(Some).chain([None]) {
+                let label = choice.unwrap_or_else(|| self.tr("恢复默认快捷键", "Restore shortcut"));
+                let key = format!("shortcut/{plugin}/{id}/{}", choice.unwrap_or("reset"));
+                let available = ready && choice != current && choice != Some(title);
+                let target = entry.clone();
+                let conflict = self.tr(
+                    "快捷键冲突或插件已变化，请重新检查。",
+                    "Shortcut conflict or plugin changed. Review the entries again.",
+                );
+                row = row.child(
+                    self.catalog_text_action(SharedString::from(key.clone()), label, available)
+                        .debug_selector(|| key)
+                        .when(available, |button| {
+                            button.on_click(cx.listener(move |shell, _, _, cx| {
+                                let target = target.clone();
+                                shell.save_plugin_preference(
+                                    move || {
+                                        Preferences::set_shortcut(
+                                            target.preferences,
+                                            target.registration,
+                                            &target.plugin,
+                                            &target.id,
+                                            choice,
+                                        )
+                                        .ok()
+                                        .flatten()
+                                        .ok_or_else(|| conflict.to_owned())
+                                    },
+                                    cx,
+                                );
+                            }))
+                        }),
+                );
+            }
+        }
         row.child(action(
             "reset",
             self.tr("恢复默认", "Reset"),
@@ -438,5 +484,73 @@ mod tests {
             assert!(!Entry { slot, ..a.clone() }.same_group(&Entry { slot, ..b.clone() }));
         }
         assert!(!Entry { global: false, ..a }.same_group(&Entry { global: false, ..b }));
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+#[ignore = "run via tests/e2e/plugin-shortcuts.py with a private registry"]
+fn live_plugin_shortcut_settings(cx: &mut gpui::TestAppContext) {
+    use crate::shell::{desktop_plugins::Store, resource_settings::outlet_tests::fixture};
+    let registry = Store(work_host::plugins::Store::load().unwrap());
+    let id = "example.shortcuts";
+    assert_eq!(registry.records().len(), 1);
+    assert_eq!(registry.records()[0].manifest.id, id);
+    let (view, cx) = fixture(cx);
+    let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+        let point = cx.debug_bounds(selector).expect(selector).center();
+        cx.simulate_click(point, Default::default());
+        cx.run_until_parked();
+    };
+    for (selector, expected, letter, old) in [
+        (
+            "shortcut/example.shortcuts/open/mod-shift-k",
+            Some("mod-shift-k"),
+            "k",
+            "j",
+        ),
+        ("shortcut/example.shortcuts/open/reset", None, "j", "k"),
+    ] {
+        cx.update(|window, cx| {
+            view.update(cx, |shell, cx| {
+                shell.desktop_plugins.set_archives(registry.clone());
+                shell.resource_settings.plugins.expanded_plugin = None;
+                shell
+                    .desktop_settings_section("settings-plugin-management", window, cx)
+                    .unwrap();
+            })
+        });
+        cx.run_until_parked();
+        click(cx, "manage-entries/example.shortcuts");
+        click(cx, selector);
+        let prefs = Preferences::load().unwrap();
+        assert_eq!(prefs.shortcut(&registry, id, "open"), expected);
+        cx.update(|window, cx| {
+            view.update(cx, |shell, cx| {
+                assert_eq!(
+                    shell.desktop_plugins.preferences.revision(),
+                    prefs.revision()
+                );
+                shell.close_settings(window, cx);
+                let key = |letter: &str| gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse(&format!(
+                        "{}-shift-{letter}",
+                        if cfg!(target_os = "macos") {
+                            "cmd"
+                        } else {
+                            "ctrl"
+                        }
+                    ))
+                    .unwrap(),
+                    is_held: false,
+                };
+                assert!(!shell.handle_workbench_shortcut(&key(old), window, cx));
+                assert!(shell.handle_workbench_shortcut(&key(letter), window, cx));
+                assert!(shell.plugin_ui.dock_open(UiSlot::BottomPanels));
+                shell.plugin_ui.close_dock(UiSlot::BottomPanels);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
     }
 }
