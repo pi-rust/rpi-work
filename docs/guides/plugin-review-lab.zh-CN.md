@@ -12,13 +12,13 @@
 
 ```sh
 out=$(mktemp -d "${TMPDIR%/}/review-lab.XXXXXX")
-COPYFILE_DISABLE=1 tar --format=ustar -cf "$out/example.review-lab-1.0.0.tar" \
+COPYFILE_DISABLE=1 tar --format=ustar -cf "$out/example.review-lab-1.1.0.tar" \
   -C examples/work-plugin-review-lab plugin.json panels/component.json panels/client.json \
   panels/review.html panels/client/review.mjs panels/client/sample.json
-printf '%s\n' "$out/example.review-lab-1.0.0.tar"
+printf '%s\n' "$out/example.review-lab-1.1.0.tar"
 ```
 
-在「设置 → 集成 → 资源目录 → 已安装 → 插件」导入 TAR，核对来源、摘要、`example.review-lab` 和版本 `1.0.0` 后启用。无需授予宿主动作权限。以下入口均打开同一个空白评审页签，三个快捷入口只执行 `openPanel`，不会把所点内容带入面板。
+在「设置 → 集成 → 资源目录 → 已安装 → 插件」导入 TAR，核对来源、摘要、`example.review-lab` 和版本 `1.1.0` 后启用。无需授予宿主动作权限。以下入口均打开同一个空白评审页签，三个快捷入口只执行 `openPanel`，不会把所点内容带入面板。
 
 | 入口 | 现有槽位 |
 | --- | --- |
@@ -51,3 +51,9 @@ printf '%s\n' "$out/example.review-lab-1.0.0.tar"
 桌面 `ui-tests` 中的 `native_file_tabs_switch_and_close_without_plugins` 和 `review_lab_file_and_git_clicks_open_only_the_project_editor` 分别覆盖原生标签点击，以及归档解析、真实按钮、移除和重新注册。运行 `cargo test --locked --manifest-path apps/work-desktop/Cargo.toml --features ui-tests --bin work-desktop project_files::plugin_slots::tests`。这些测试使用受控文件和 Git 状态，原生安装和系统 WebView 仍需单独验收。内置帮助中的文件操作保持原样。
 
 本次沿用已有槽位和面板协议 1（OCP-01），限制样本大小并按纯文本呈现（SEC-01、SEC-02、DAT-01），通过离线交互和生命周期测试覆盖边界（QA-01、QA-02、QA-04），双语记录操作和验收范围（GOV-01、GOV-02）。
+
+## 在 1.1.0 中预览合并和改名
+
+- **文件** 显示新版文本中提到的其他样本路径和反向提及。子串匹配可能包含注释或部分名称，不解析真实依赖，不读取磁盘文件。
+- 比较视图保留未变行，默认勾选新增行，不勾选删除行。勾选要保留的行，点击 **预览合并**。临时结果按差异行顺序拼接，保留所选行的换行符。更换比较文件、返回该视图或切换语言会重新生成选择。原始样本、审核标记和 PR 草稿保持不变。
+- 在 **批量** 中选择文件，输入 `limit` 和 `quota` 后点击 **预览文件名**。只对末段文件名执行字面替换，拒绝路径分隔符、非法相对路径、文件与目录冲突，以及样本内按 NFC 和小写归一后的重名。修改输入会清空方案。检查无法获知样本外的文件或平台命名约束，不写入 Git 或磁盘。

@@ -11,6 +11,11 @@ const labels = {
   against:['Compare with','比较基准'],before:['Before this change','本文件变更前'],same:['Identical','内容相同'],
   all:['Select all','全选'],none:['Deselect all','取消全选'],mark:['Mark reviewed','标为已审阅'],undo:['Mark pending','标为待审阅'],
   done:['Reviewed','已审阅'],todo:['Pending','待审阅'],selected:['Selected','已选'],
+  merge:['Choose lines to keep','选择要保留的行'],mergeHint:['Checked lines enter a temporary draft. Changing the comparison resets choices.','勾选的行进入临时草稿，切换比较会重置选择。'],
+  combine:['Preview merge','预览合并'],links:['Literal path mentions','路径文本关联'],out:['Mentions','提到'],incoming:['Mentioned by','被提到'],
+  rename:['Batch rename preview','批量改名预览'],renameHint:['Replace literal text in selected names only. No files change.','只替换所选文件名中的文字，不会改动文件。'],
+  find:['Find','查找'],replace:['Replace with','替换为'],plan:['Preview names','预览文件名'],
+  conflict:['Invalid or conflicting name. Check the entire sample.','文件名无效或冲突，请检查完整样本。'],unchanged:['No matching names','没有匹配的文件名'],
   edges:['Each line connects a commit to a parent below it. Labels in brackets are refs.','连线从提交指向下方的父提交。方括号内为引用名。'],
   choose:['Choose a line to annotate. − is the old version, + is the new version.','选择行号添加评论。− 表示旧版，+ 表示新版。'],
   save:['Save local note','保存本地评论'],remove:['Remove','移除'],verdict:['Local decision','本地意见'],comment:['Comment','评论'],approve:['Approve','同意'],request:['Request changes','要求修改'],
@@ -122,13 +127,24 @@ function reset(next) {
   mode = 'files'; file = 0; base = -1;
   chosen = new Set(); reviewed = new Set(); notes = new Map(); decision = 'comment';
   clearAnchor();
-  for (const id of ['modes','tabs','path','props','preview','against','comparison','list','totals','tree','pr','changed','patch','anchor','notes','report']) $(id).replaceChildren();
+  $('combine').onclick=null; $('merged').hidden=true;
+  $('find').value=$('replace').value='';
+  for (const id of ['links','merged','renames','modes','tabs','path','props','preview','against','comparison','list','totals','tree','pr','changed','patch','anchor','notes','report']) $(id).replaceChildren();
   $('entry').open = true;
   render();
 }
 function renderDiff(id,left,right,annotate=false) {
   const dest = $(id);
   dest.replaceChildren();
+  const keep=[];
+  if (!annotate) {
+    $('merged').hidden=true;$('merged').textContent='';
+    $('combine').disabled=left===right;
+    $('combine').onclick=()=>{
+      $('merged').textContent=keep.filter(r=>!r.box||r.box.checked).map(r=>r.text).join('')||t('empty');
+      $('merged').hidden=false;
+    };
+  }
   if (left === right) { dest.textContent = t('same'); return; }
   for (const {key,text,kind} of diff(left,right)) {
     const row = element('div','');
@@ -139,6 +155,14 @@ function renderDiff(id,left,right,annotate=false) {
       renderReview();
       $('note').focus();
     },anchor === key) : element('span',key);
+    if (!annotate) {
+      const box=kind?document.createElement('input'):null;
+      if(box){
+        box.type='checkbox';box.checked=kind==='add';box.setAttribute('aria-label',key);
+        box.onchange=()=>{$('merged').hidden=true;$('merged').textContent='';};line.prepend(box);
+      }
+      keep.push({text,box});
+    }
     const end = text.endsWith('\r\n') ? ' ␍␊' : text.endsWith('\n') ? ' ␊' : ` [${t('noEnd')}]`;
     row.append(line,element('code',text.replace(/\r?\n$/,'')+end));
     dest.append(row);
@@ -159,6 +183,9 @@ function renderFiles() {
   $('props').textContent = [`${bytes(after)} ${t('bytes')}`,`${rows.length} ${t('lines')}`,`${[...after].length} ${t('chars')}`,
     endings.size > 1 ? t('mixed') : [...endings][0],after && !after.endsWith('\n') ? t('noEnd') : ''].filter(Boolean).join(' · ');
   $('preview').textContent = after || t('empty');
+  const others=data.files.filter(f=>f.path!==path);
+  const related=rows=>rows.map(f=>f.path).join(', ')||'—';
+  $('links').textContent=`${t('out')} · ${related(others.filter(f=>after.includes(f.path)))}\n${t('incoming')} · ${related(others.filter(f=>f.after.includes(path)))}`;
   options('against',[[-1,t('before')],...data.files.flatMap((f,i) => i === file ? [] : [[i,f.path]])],base);
   renderDiff('comparison',base < 0 ? before : data.files[base].after,after);
 }
@@ -176,8 +203,38 @@ function totals() {
   const selected = data.files.filter((_,i) => chosen.has(i));
   const size = selected.reduce((n,f) => n+bytes(f.after),0);
   $('totals').textContent = `${t('selected')} ${selected.length} · ${size} ${t('bytes')} · ${t('done')} ${reviewed.size}/${data.files.length}\n${selected.map(f => f.path).join('\n')}`;
-  $('mark').disabled = $('undo').disabled = !chosen.size;
+  $('renames').textContent='';
+  $('mark').disabled = $('undo').disabled = $('plan').disabled = !chosen.size;
 }
+
+// A local preview only. Reject ambiguous paths in the entire sample, including unselected files.
+for (const id of ['find','replace']) {
+  $(id).maxLength=MAX.path;
+  $(id).oninput=()=>{$('renames').textContent='';};
+}
+$('plan').onclick=()=>{
+  const from=$('find').value,to=$('replace').value;
+  try {
+    string(from,MAX.path);
+    if(to)string(to,MAX.path);
+    check(!/[\\/:]/.test(from+to));
+    const seen=new Set(),plan=[];
+    for(const [i,{path}] of data.files.entries()){
+      const at=path.lastIndexOf('/')+1, old=path.slice(at);
+      const name=chosen.has(i)?old.split(from).join(to):old;
+      const next=path.slice(0,at)+name;
+      check(!/[. ]$/.test(name));
+      uniquePath(next.normalize('NFC').toLowerCase(),seen);
+      string(next,MAX.path);
+      if(next!==path)plan.push(`${path} → ${next}`);
+    }
+    for(const path of seen){
+      const parts=path.split('/');
+      while(parts.length>1){parts.pop();check(!seen.has(parts.join('/')));}
+    }
+    $('renames').textContent=plan.join('\n')||t('unchanged');
+  } catch { $('renames').textContent=t('conflict'); }
+};
 
 function renderGraph() {
   const svg = (tag,attrs) => {

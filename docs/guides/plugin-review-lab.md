@@ -12,13 +12,13 @@ Build the archive from the repository root. Use a desktop build supporting the s
 
 ```sh
 out=$(mktemp -d "${TMPDIR%/}/review-lab.XXXXXX")
-COPYFILE_DISABLE=1 tar --format=ustar -cf "$out/example.review-lab-1.0.0.tar" \
+COPYFILE_DISABLE=1 tar --format=ustar -cf "$out/example.review-lab-1.1.0.tar" \
   -C examples/work-plugin-review-lab plugin.json panels/component.json panels/client.json \
   panels/review.html panels/client/review.mjs panels/client/sample.json
-printf '%s\n' "$out/example.review-lab-1.0.0.tar"
+printf '%s\n' "$out/example.review-lab-1.1.0.tar"
 ```
 
-Import the TAR under **Settings → Integrations → Resource Catalog → Installed → Plugins**. Check its source, digest, ID `example.review-lab` and version `1.0.0` before enabling it. No host action grants are required. All entries open the same initially empty tab. The three shortcuts use `openPanel` without passing the clicked content.
+Import the TAR under **Settings → Integrations → Resource Catalog → Installed → Plugins**. Check its source, digest, ID `example.review-lab` and version `1.1.0` before enabling it. No host action grants are required. All entries open the same initially empty tab. The three shortcuts use `openPanel` without passing the clicked content.
 
 | Entry | Existing slot |
 | --- | --- |
@@ -51,3 +51,9 @@ Optional `commits` accepts up to 64 entries with `id`, `parents`, `refs` and `su
 Desktop `ui-tests` includes `native_file_tabs_switch_and_close_without_plugins` for native tab clicks and `review_lab_file_and_git_clicks_open_only_the_project_editor` for archive parsing, actual buttons, removal and re-registration. Run `cargo test --locked --manifest-path apps/work-desktop/Cargo.toml --features ui-tests --bin work-desktop project_files::plugin_slots::tests`. These tests use controlled file and Git state. Verify native installation and the OS WebView separately. Built-in file controls described in desktop help are unchanged.
 
 The example reuses existing slots and panel protocol 1 (OCP-01), limits sample size and renders text safely (SEC-01, SEC-02, DAT-01), covers offline interactions and lifecycle boundaries (QA-01, QA-02, QA-04), and documents operation and verification in both languages (GOV-01, GOV-02).
+
+## Preview a merge or rename in 1.1.0
+
+- **Files** shows literal references to other sample paths in the new text, in both directions. Substring matches may include comments and partial names. The panel does not resolve dependencies or read disk files.
+- In a comparison, unchanged lines stay in place. Added lines start checked and deleted lines start unchecked. Select lines to keep and choose **Preview merge**. The temporary result follows diff order and preserves the selected line endings. Compare against another file to rebuild the selection. Returning to the view or changing the language also rebuilds it. The original sample, review marks and PR draft do not change.
+- In **Batch**, select files, enter `limit` and `quota` and choose **Preview names**. The preview replaces literal occurrences in the final path segment only. It rejects path separators, invalid relative names, file/directory collisions and duplicate targets across the sample using NFC and lowercase keys. Editing the inputs clears the plan. The check cannot know about other files or platform naming constraints. No operation writes to Git or disk.

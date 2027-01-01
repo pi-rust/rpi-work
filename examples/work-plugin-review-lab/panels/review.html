@@ -3,7 +3,7 @@
 :root{color-scheme:light dark;font:13px/1.5 system-ui,sans-serif;--line:color-mix(in srgb,currentColor 22%,transparent);--accent:light-dark(#235e96,#9bcaff)}
 *{box-sizing:border-box;min-width:0}body{margin:10px;overflow-wrap:anywhere}h1,h2,p{margin:.45em 0}h1{font-size:17px}h2{font-size:14px}
 header,.row,nav,label{display:flex;align-items:center;gap:6px;flex-wrap:wrap}header{justify-content:space-between}
-button,textarea,select{font:inherit;color:inherit;background:Canvas;border:1px solid var(--line);max-width:100%;border-radius:6px;padding:4px 8px;overflow-wrap:anywhere}
+button,textarea,select,input[type=text]{font:inherit;color:inherit;background:Canvas;border:1px solid var(--line);max-width:100%;border-radius:6px;padding:4px 8px;overflow-wrap:anywhere}
 textarea,pre,code{font:12px/1.6 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:2}
 textarea{display:block;width:100%;resize:vertical;margin:5px 0}button{cursor:pointer}button:disabled{opacity:.5;cursor:default}button:not(:disabled):hover,button[aria-pressed=true],.primary{border-color:var(--accent);color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,Canvas)}
 fieldset{border:0;padding:0;margin:0}summary{cursor:pointer}details,section{border-block-start:1px solid var(--line);padding-block:8px}nav{margin:8px 0}#status{color:var(--accent)}#status[role=alert]{color:light-dark(#9a2626,#ffaaaa)}
@@ -23,13 +23,20 @@ pre,.box{background:color-mix(in srgb,currentColor 5%,Canvas);padding:8px;border
   <section id="files">
    <nav id="tabs"></nav><h2 id="path"></h2><div class="box" id="props"></div><pre id="preview"></pre>
    <label><span data-t="against"></span><select id="against"></select></label>
+   <h2 data-t="links"></h2><pre id="links"></pre>
+   <h2 data-t="merge"></h2><p data-t="mergeHint"></p>
    <div id="comparison"></div>
+   <button id="combine" data-t="combine"></button><pre id="merged" hidden></pre>
   </section>
   <section id="batch" hidden>
    <div class="row"><button id="all" data-t="all"></button><button id="none" data-t="none"></button></div>
    <div id="list" class="box"></div>
    <div class="row"><button id="mark" data-t="mark"></button><button id="undo" data-t="undo"></button></div>
    <pre id="totals"></pre>
+   <h2 data-t="rename"></h2><p data-t="renameHint"></p>
+   <label><span data-t="find"></span><input type="text" id="find" autocomplete="off"></label>
+   <label><span data-t="replace"></span><input type="text" id="replace" autocomplete="off"></label>
+   <button id="plan" data-t="plan"></button><pre role="status" id="renames"></pre>
   </section>
   <section id="graph" hidden><p data-t="edges"></p><div id="tree"></div></section>
   <section id="review" hidden>
