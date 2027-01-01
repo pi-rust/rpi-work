@@ -10317,7 +10317,7 @@ dependencies = [
 
 [[package]]
 name = "work-desktop"
-version = "0.1.94"
+version = "0.1.95"
 dependencies = [
  "arboard",
  "base64 0.22.1",

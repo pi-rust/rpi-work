@@ -47,11 +47,12 @@ impl Directory {
     }
 
     pub(super) fn open(&self, name: &str, limit: usize) -> io::Result<File> {
+        // Architecture names such as x86_64 occur in verified workspace assets.
         if name.is_empty()
             || name.starts_with('.')
             || !name
                 .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -190,5 +191,28 @@ mod platform {
         pub(super) fn child(&self, _: &str) -> io::Result<File> {
             Err(io::ErrorKind::Unsupported.into())
         }
+    }
+}
+
+#[cfg(all(test, any(unix, windows)))]
+#[test]
+fn local_workspace_accepts_intel_asset_names_but_rejects_paths() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = Directory::select(root.path()).unwrap();
+    let name = "sample-editor-1.0.0-workspace-macos-x86_64.zip";
+    std::fs::write(root.path().join(name), b"fixture").unwrap();
+    assert_eq!(dir.read_file(name, 7).unwrap(), b"fixture");
+    assert!(dir.open(name, 6).is_err());
+    for invalid in [
+        "../x86_64.zip",
+        "sub/x86_64.zip",
+        r"sub\x86_64.zip",
+        ".hidden_zip",
+        "a:b",
+    ] {
+        assert_eq!(
+            dir.open(invalid, 7).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 }
