@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "example.brief",
+  "version": "1.0.0",
+  "title": "Handoff drafts · 协作交接草稿",
+  "description": "Review sanitized samples offline · 离线复核脱敏样本",
+  "panels": [
+    {"id":"brief","title":"Handoff drafts · 协作交接草稿","slot":"workspace.editor.tabs","entry":"brief.html","protocol":1}
+  ],
+  "actions": {}
+}

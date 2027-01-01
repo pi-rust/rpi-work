@@ -1,0 +1,52 @@
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{color-scheme:light dark;font:13px/1.5 system-ui,sans-serif;--edge:color-mix(in srgb,currentColor 20%,transparent);--ink:light-dark(#006858,#78e4c8);--tint:color-mix(in srgb,var(--ink) 8%,Canvas)}
+*{box-sizing:border-box;min-width:0}body{margin:12px auto;max-width:1100px;padding:0 12px;overflow-wrap:anywhere}
+h1,h2,p,pre{margin:0 0 8px}h1{font-size:19px}h2{font-size:15px}header,.row,.options{display:flex;gap:8px;align-items:center;flex-wrap:wrap}header{justify-content:space-between}
+fieldset{border:none;padding:0;margin:0;display:grid;gap:12px;align-items:start}section,article{border:1px solid var(--edge);border-radius:10px;padding:12px}article,details{margin-top:10px}summary{cursor:pointer;color:var(--ink)}
+label{display:block;margin-bottom:8px}.options label{flex:1 1 6em}input,textarea,button{background:Canvas;color:inherit;border:1px solid var(--edge);border-radius:6px;font:inherit;padding:6px 9px;max-width:100%}
+input,textarea{display:block;width:100%;margin-top:3px}textarea{resize:vertical}button{cursor:pointer}button:disabled{opacity:.55;cursor:default}
+.primary,button:enabled:hover,#usage{color:var(--ink);background:var(--tint);border-color:var(--ink)}#usage,pre{padding:8px;border-radius:6px}
+pre,textarea,.score{font:12px/1.6 ui-monospace,monospace;white-space:pre-wrap}pre{background:color-mix(in srgb,currentColor 5%,Canvas);margin-top:6px}pre:empty,p:empty{display:none}
+[role=alert],.danger{color:light-dark(#a42b22,#ffb4aa)}[role=alert]{margin-top:8px}.score{margin-left:auto}.entry{margin:8px 0}.entry span{flex:1 1 7em}
+@media(min-width:740px){fieldset{grid-template-columns:2fr 3fr}}
+</style>
+<header><h1 data-t="title"></h1><button id="lang" data-t="lang"></button></header>
+<p data-t="notice"></p>
+<p id="status" role="status"></p>
+<fieldset id="controls" disabled autocomplete="off" spellcheck="false">
+ <section>
+  <h2 data-t="library"></h2>
+  <p id="usage"></p>
+  <p id="format"></p>
+  <div id="library"></div>
+  <h2 id="mode"></h2>
+  <label><span data-t="source"></span><input autocomplete="off" id="source"></label>
+  <label><span data-t="body"></span><textarea autocomplete="off" id="body" rows="4"></textarea></label>
+  <label><span data-t="vector"></span><textarea autocomplete="off" id="vector" rows="2" placeholder="[3,4]"></textarea></label>
+  <div class="row"><button class="primary" id="save"></button><button id="cancel" data-t="cancel"></button></div>
+  <p role="alert" id="entryError"></p>
+  <details id="removal" hidden>
+   <summary class="danger" id="remove" data-t="remove"></summary>
+   <p id="target"></p><button class="danger" id="confirm" data-t="confirm"></button>
+  </details>
+ </section>
+ <section>
+  <h2 data-t="search"></h2>
+  <label><span data-t="query"></span><textarea autocomplete="off" id="query" rows="2" placeholder="[1,0]"></textarea></label>
+  <label><span data-t="filter"></span><input autocomplete="off" id="filter"></label>
+  <div class="options">
+   <label><span data-t="min"></span><input autocomplete="off" id="min"></label>
+   <label><span data-t="top"></span><input autocomplete="off" id="top" inputmode="numeric"></label>
+   <label><span data-t="budget"></span><input autocomplete="off" id="budget" inputmode="numeric"></label>
+  </div>
+  <button id="run" class="primary" data-t="run"></button>
+  <p role="alert" id="queryError"></p>
+  <div id="report" hidden>
+   <h2 data-t="preview"></h2>
+   <p role="status" id="summary"></p><pre id="preview"></pre>
+   <h2 data-t="results"></h2>
+   <p data-t="hint"></p><div id="results"></div>
+  </div>
+ </section>
+</fieldset>

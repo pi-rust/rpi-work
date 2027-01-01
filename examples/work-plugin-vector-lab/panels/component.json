@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "example.vector-lab",
+  "version": "1.0.0",
+  "title": "Vector Lab · 向量检索",
+  "description": "Rank sanitized excerpts in memory · 在内存中检索脱敏摘录",
+  "panels": [
+    {"id":"search","title":"Vector Lab · 向量检索","slot":"workspace.editor.tabs","entry":"vector.html","protocol":1}
+  ],
+  "actions": {}
+}

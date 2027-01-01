@@ -1,0 +1,78 @@
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root {
+  color-scheme: light dark;
+  font: 15px/1.55 system-ui, sans-serif;
+  --ink: light-dark(#313b85,#b9c4ff);
+  --muted: light-dark(#475569,#bdc7da);
+  --warn: light-dark(#9e3022,#ffada3);
+  --line: color-mix(in srgb, CanvasText 26%, Canvas);
+  --paper: color-mix(in srgb, var(--ink) 7%, Canvas);
+}
+* {box-sizing:border-box; min-width:0}
+body {margin:auto; padding:clamp(12px,3vw,28px); max-width:1050px; overflow-wrap:anywhere}
+fieldset {margin:0; border:0; padding:0}
+header, .bar, .field-head, .check {display:flex; gap:8px; align-items:center; flex-wrap:wrap}
+header, .field-head {justify-content:space-between}
+h1, h2, p {margin:0 0 8px}
+h1 {font-size:1.35rem}
+h2 {font-size:1.06rem; color:var(--ink)}
+p, small {color:var(--muted)}
+button, select, textarea {
+  font:inherit; color:inherit; background:Canvas; border:1px solid var(--line);
+  border-radius:6px; min-height:44px; padding:8px 10px; max-width:100%;
+}
+button, select, input, .check {cursor:pointer}
+button:enabled:hover, select:enabled:hover {border-color:var(--ink); background:var(--paper)}
+button:disabled {cursor:default; color:var(--muted); background:var(--paper)}
+:focus-visible {outline:2px solid var(--ink); outline-offset:2px}
+#generate:enabled {background:var(--ink); color:Canvas; font-weight:600}
+#generate:enabled:hover {text-decoration:underline}
+#generate, textarea, select {display:block; width:100%}
+textarea {resize:vertical; min-height:44px}
+.check {min-height:44px; flex-wrap:nowrap}
+input {accent-color:var(--ink); margin:0; flex:none; width:18px; height:18px}
+.bar {margin:10px 0}
+.bar label {flex:1 1 155px}
+main {display:grid; grid-template-columns:1fr 1fr; gap:24px}
+section {border-top:1px solid var(--line); padding-top:12px}
+.field-head {margin-top:6px}
+.field-head>label:first-child {font-weight:600}
+[aria-invalid=true] {border-color:var(--warn)}
+.error, [role=alert] {color:var(--warn)}
+#preview {background:var(--paper); border-radius:8px; padding:12px; -webkit-user-select:none; user-select:none}
+#preview:empty {display:none}
+#preview div {white-space:pre-wrap}
+#preview strong {display:block; color:var(--ink); margin-top:6px}
+#result {margin-top:12px}
+#output {font:14px/1.55 ui-monospace, monospace}
+@media(max-width:680px) {main {grid-template-columns:1fr} :root {font-size:16px}}
+</style>
+<header><h1 data-t="title"></h1><button id="lang" data-t="lang"></button></header>
+<p data-t="notice"></p>
+<fieldset id="controls" disabled>
+  <div class="bar">
+    <label><span data-t="purpose"></span><select id="purpose"></select></label>
+    <label><span data-t="destination"></span><select id="destination"></select></label>
+  </div>
+  <main>
+    <section>
+      <h2 data-t="source"></h2>
+      <p data-t="rules"></p>
+      <div class="bar"><button id="sample" data-t="sample"></button><button id="clear" data-t="clear"></button></div>
+      <div id="fields"></div>
+    </section>
+    <section>
+      <h2 data-t="review"></h2>
+      <p id="format"></p>
+      <p id="status" role="status"></p>
+      <div id="preview"></div>
+      <label class="check"><input id="approve" type="checkbox" autocomplete="off" disabled><span data-t="approve"></span></label>
+      <button id="generate" data-t="generate" disabled></button>
+      <div id="result" hidden>
+        <label for="output" data-t="copy"></label>
+        <textarea id="output" rows="9" readonly spellcheck="false" autocomplete="off"></textarea>
+      </div>
+    </section>
+  </main>
+</fieldset>

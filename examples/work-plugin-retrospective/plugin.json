@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 2,
+  "id": "example.retrospective",
+  "name": "Retrospective · 会话复盘",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.94, <0.2.0"},
+  "contributions": [
+    {"type":"ui","slot":"workspace.editor.tabs","scope":"project","id":"retrospective","title":"Retrospective · 会话复盘","text":"Interactive panel unavailable · 交互面板不可用"}
+  ]
+}

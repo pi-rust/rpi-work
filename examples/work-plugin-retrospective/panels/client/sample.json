@@ -1,0 +1,25 @@
+{
+  "sessions": [
+    {
+      "id": "palette", "project": "Atlas", "title": "Color audit / 色彩检查",
+      "turns": [
+        {"request":"Check the badges / 检查徽标","reply":"Two badges have low contrast / 两个徽标对比度低","todos":["Adjust amber / 调整琥珀色"],"cents":4,"error":"none"},
+        {"request":"Preview dark mode / 预览暗色模式","reply":"No preview received / 未收到预览","todos":["Verify preview status / 确认预览状态"],"cents":1,"error":"timeout"},
+        {"request":"Inspect saved preview / 查看已有预览","reply":"Amber passes in both themes / 琥珀色在两种主题下均通过","todos":["Review red / 检查红色"],"cents":7,"error":"none"}
+      ]
+    },
+    {
+      "id": "release", "project": "Orion", "title": "Release notes / 发布说明",
+      "turns": [
+        {"request":"Summarize palette changes / 总结配色改动","reply":"Amber updated / 琥珀色已调整","todos":["Add example / 补充示例"],"cents":3,"error":"none","ref":"palette#3"},
+        {"request":"Check wording / 检查措辞","reply":"Rate limited / 已限流","todos":[],"cents":0,"error":"rate_limit"}
+      ]
+    },
+    {
+      "id": "spacing", "project": "Atlas", "title": "Grid / 网格",
+      "turns": [
+        {"request":"Measure gap / 测量间距","reply":"Eight pixels / 八像素","todos":[],"cents":2,"error":"none"}
+      ]
+    }
+  ]
+}

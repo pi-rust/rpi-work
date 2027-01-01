@@ -1,0 +1,63 @@
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{color-scheme:light dark;font:14px/1.5 system-ui,sans-serif;--ink:light-dark(#006659,#76dfcd);--line:color-mix(in srgb,currentColor 20%,transparent);--tint:color-mix(in srgb,var(--ink) 9%,Canvas);--warn:light-dark(#923905,#ffc38b)}
+*{box-sizing:border-box;min-width:0}body{margin:clamp(10px,2vw,24px);overflow-wrap:anywhere;background:Canvas;color:CanvasText}
+header,.row,label{display:flex;flex-wrap:wrap;align-items:center;gap:7px}header{justify-content:space-between}
+h1,h2,h3,p{margin:5px 0}h1{font-size:21px}h2{font-size:17px}h3{font-size:14px;color:var(--ink)}small{font-size:12px}
+button,textarea,select,input{font:inherit;color:inherit;max-width:100%;accent-color:var(--ink)}button,textarea,select,input[type=search]{border:1px solid var(--line);border-radius:7px;padding:5px 9px;background:Canvas}
+button{cursor:pointer;overflow-wrap:anywhere}button:disabled{cursor:default;opacity:.5}button:enabled:hover,[aria-pressed=true],button.primary{background:var(--tint);border-color:var(--ink);color:var(--ink)}
+textarea{display:block;width:100%;margin:8px 0;resize:vertical;font:13px/1.6 ui-monospace,monospace}fieldset{margin:0;border:0;padding:0}summary{cursor:pointer;color:var(--ink)}
+section,aside,article,details{border:1px solid var(--line);border-radius:12px;padding:12px;margin:10px 0}section{border:none;background:var(--tint)}.row+.row,h3{margin-top:10px}
+#status{color:var(--ink)}#status[role=alert],#advice,#confirm{color:var(--warn)}#query{flex:1;width:100%}.card{flex:1;display:grid;text-align:left;gap:2px}.card small{font-variant-numeric:tabular-nums}.card span{font-weight:600}
+#cards .row{flex-wrap:nowrap;margin-top:6px}#cards{max-height:62vh;overflow:auto}#detail:focus{outline-color:var(--ink)}#todos label{display:grid;grid-template-columns:auto 1fr;align-items:baseline}label:has(:checked) span{text-decoration:line-through}
+svg{width:100%;height:112px;color:var(--ink);background:linear-gradient(transparent 49%,var(--line) 50%,transparent 51%)}#points{display:flex;flex-wrap:wrap;gap:5px;font-variant-numeric:tabular-nums}#points button{font-size:12px;padding:3px 6px}
+@media(min-width:780px){main:not([hidden]){display:grid;grid-template-columns:minmax(290px,34%) 1fr;align-items:start;gap:14px}}
+</style>
+<header><h1 data-t="title"></h1><button id="lang" data-t="lang"></button></header>
+<p data-t="notice"></p>
+<fieldset id="controls" disabled>
+  <section id="entry">
+    <label for="input" data-t="entry"></label>
+    <textarea id="input" spellcheck="false" autocorrect="off" autocomplete="off" rows="7"></textarea>
+    <div class="row"><button id="demo" data-t="demo"></button><button class="primary" id="load" data-t="load"></button></div>
+  </section>
+  <div class="row"><span id="status" role="status"></span><button id="clear" data-t="clear"></button></div>
+  <section id="confirm" hidden>
+    <p data-t="warning"></p><div class="row"><button id="cancel" data-t="cancel"></button><button id="erase" data-t="erase"></button></div>
+  </section>
+  <main id="work" hidden>
+    <aside>
+      <label><span data-t="search"></span><input id="query" type="search" autocomplete="off" spellcheck="false"></label>
+      <div class="row">
+        <label><span data-t="filter"></span><select id="filter">
+          <option value="active" data-t="active"></option><option value="archived" data-t="archived"></option>
+          <option value="starred" data-t="starred"></option><option value="failed" data-t="failed"></option>
+          <option value="open" data-t="open"></option><option value="all" data-t="all"></option>
+        </select></label>
+        <label><span data-t="group"></span><select id="group"><option value="project" data-t="project"></option><option value="state" data-t="state"></option></select></label>
+      </div>
+      <div class="row"><label><input type="checkbox" id="select"><span id="counts"></span></label></div>
+      <div class="row"><button id="archive" data-t="archive"></button><button id="restore" data-t="restore"></button></div>
+      <div id="cards"></div>
+    </aside>
+    <article id="detail" tabindex="-1">
+      <header><h2 id="name"></h2><button id="star"></button></header>
+      <div id="source" class="row"></div>
+      <h3 data-t="cost"></h3><p id="total"></p>
+      <svg id="curve" role="img" viewBox="0 0 400 110" preserveAspectRatio="none" aria-labelledby="total"></svg>
+      <div id="points"></div>
+      <section>
+        <h3 id="summaryTitle"></h3><p id="summary"></p><p id="advice"></p>
+        <h3 id="todoTitle"></h3><div id="todos"></div>
+        <div class="row"><button id="save" data-t="save"></button><span id="saved"></span></div>
+      </section>
+      <div id="snapshot" hidden>
+        <h3 data-t="snapshot"></h3><p id="memo"></p><ul id="pending"></ul>
+        <div class="row"><button class="primary" id="fork" data-t="fork"></button><button id="discard" data-t="discard"></button></div>
+        <p id="capacity"></p>
+      </div>
+      <h3 data-t="links"></h3><div class="row" id="links"></div>
+      <details><summary data-t="turn"></summary><h3 data-t="request"></h3><p id="request"></p><h3 data-t="reply"></h3><p id="reply"></p></details>
+    </article>
+  </main>
+</fieldset>

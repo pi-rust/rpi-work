@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "example.retrospective",
+  "version": "1.0.0",
+  "title": "Retrospective · 会话复盘",
+  "description": "Manual synthetic samples only · 仅手动合成样本",
+  "panels": [
+    {"id":"retrospective","title":"Retrospective · 会话复盘","slot":"workspace.editor.tabs","entry":"retro.html","protocol":1}
+  ],
+  "actions": {}
+}

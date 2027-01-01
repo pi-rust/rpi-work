@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 2,
+  "id": "example.brief",
+  "name": "Handoff drafts · 协作交接草稿",
+  "version": "1.0.0",
+  "engines": {"work": ">=0.1.94, <0.2.0"},
+  "contributions": [
+    {"type":"ui","slot":"workspace.editor.tabs","scope":"project","id":"brief","title":"Handoff drafts · 协作交接草稿","text":"Interactive panel unavailable · 交互面板不可用"}
+  ]
+}
