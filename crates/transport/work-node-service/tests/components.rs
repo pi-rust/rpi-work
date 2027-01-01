@@ -830,6 +830,9 @@ async fn mobile_components_bind_node_owner_grant_and_installation() {
                 },
             )
             .unwrap();
+            check_mobile_visibility(&server, &owner).await;
+            check_mobile_reviews(&server, &owner).await;
+            check_mobile_tasks(&server, &owner).await;
             check_mobile_wait(&server, &owner).await;
             let client = WorkClient::new(&format!("http://{}/", server.address())).unwrap();
             let remote = WorkspaceClient::Remote(client.clone());
@@ -884,4 +887,493 @@ async fn mobile_components_bind_node_owner_grant_and_installation() {
             owner.shutdown().await;
         })
         .await;
+}
+
+async fn check_mobile_tasks(server: &HttpServer, owner: &LocalWorkspace) {
+    use serde_json::{Value, json};
+    use std::time::Duration;
+    let base = format!("http://{}/api/v1", server.address());
+    let (http, other) = task_clients(&base).await;
+    let post = |client: &reqwest::Client, action: &str, body: &Value| {
+        client
+            .post(format!("{base}/components/mobile/tasks/{action}"))
+            .header("x-rpi-web", "1")
+            .json(body)
+            .send()
+    };
+    let install = |grants: &[&str]| install_audit(owner, grants);
+    check_task_grants(owner, &base, &http).await;
+    let read =
+        |item: &Value, id: &str, after: usize| json!({"item":item,"taskId":id,"after":after});
+    let cancel = |item: &Value, start: &Value| json!({"item":item,"taskId":start["taskId"]});
+    let all = ["audit.status", "audit.start", "audit.cancel"];
+    let item = install(&all);
+    let mut forged = item.clone();
+    forged["arguments"] = json!({"session":"other"});
+    assert_eq!(post(&http, "start", &forged).await.unwrap().status(), 400);
+    let started = post(&http, "start", &item).await.unwrap();
+    assert_eq!(started.headers()["cache-control"], "no-store");
+    let started = started.json::<Value>().await.unwrap();
+    assert_eq!(started.as_object().unwrap().len(), 6);
+    assert_eq!(started["state"], "running");
+    assert_eq!(started["completed"], 0);
+    assert_eq!(started["total"], 3);
+    let task = started["taskId"].as_str().unwrap();
+    let first = read(&item, task, 0);
+    let stop = cancel(&item, &started);
+    assert_eq!(post(&http, "start", &item).await.unwrap().status(), 400);
+    assert_eq!(post(&other, "status", &first).await.unwrap().status(), 400);
+    assert_eq!(post(&other, "cancel", &stop).await.unwrap().status(), 400);
+    let progress = post(&http, "status", &first)
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(progress["completed"], 1);
+    assert_eq!(progress["taskId"], task);
+    let wait = post(&http, "status", &read(&item, task, 1));
+    tokio::pin!(wait);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut wait)
+            .await
+            .is_err()
+    );
+    let stopped = post(&http, "cancel", &stop)
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(stopped["state"], "cancelled");
+    assert_eq!(wait.await.unwrap().json::<Value>().await.unwrap(), stopped);
+    let fresh = post(&http, "start", &item)
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_ne!(fresh["taskId"], task);
+    assert_eq!(post(&http, "cancel", &stop).await.unwrap().status(), 400);
+    let wait = post(
+        &http,
+        "status",
+        &read(&item, fresh["taskId"].as_str().unwrap(), 0),
+    );
+    tokio::pin!(wait);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut wait)
+            .await
+            .is_err()
+    );
+    owner.component_remove("tasks").unwrap();
+    let reinstalled = install(&all);
+    assert_ne!(reinstalled["generation"], item["generation"]);
+    assert_eq!(wait.await.unwrap().status(), 400);
+    assert_eq!(post(&http, "start", &item).await.unwrap().status(), 400);
+    check_task_revocation(server, &http, &reinstalled).await;
+    owner.component_remove("tasks").unwrap();
+}
+
+async fn check_task_revocation(
+    server: &HttpServer,
+    http: &reqwest::Client,
+    item: &serde_json::Value,
+) {
+    use serde_json::{Value, json};
+    use std::time::Duration;
+    let url = format!("http://{}/api/v1/components/mobile/tasks", server.address());
+    let start = || {
+        http.post(format!("{url}/start"))
+            .header("x-rpi-web", "1")
+            .json(item)
+            .send()
+    };
+    let started = start().await.unwrap().json::<Value>().await.unwrap();
+    let wait = http
+        .post(format!("{url}/status"))
+        .header("x-rpi-web", "1")
+        .json(&json!({"item":item,"taskId":started["taskId"],"after":0}))
+        .send();
+    tokio::pin!(wait);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut wait)
+            .await
+            .is_err()
+    );
+    let sharing = server.sharing_control();
+    sharing
+        .set_scope(work_node_service::CollaborationScope {
+            read_only: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(wait.await.unwrap().status().is_client_error());
+    assert!(start().await.unwrap().status().is_client_error());
+    sharing
+        .set_scope(work_node_service::CollaborationScope::default())
+        .unwrap();
+}
+
+fn install_audit(owner: &LocalWorkspace, grants: &[&str]) -> serde_json::Value {
+    use serde_json::json;
+    let items: Vec<_> = ["audit.status", "audit.start", "audit.cancel"]
+        .iter()
+        .map(|id| {
+            json!({"id":id,"slot":"mobile.settings.sections","title":"Check","operation":"audit"})
+        })
+        .collect();
+    let request = work_component_api::mobile::install_request(
+        "tasks",
+        "1.0.0",
+        json!({"schemaVersion":1,"items":items}).to_string(),
+        &grants.iter().map(ToString::to_string).collect(),
+    )
+    .unwrap();
+    owner.component_install(request).unwrap();
+    let item = owner.mobile_catalog().unwrap().items.remove(0);
+    assert_eq!(item.operation, "show");
+    assert!(owner.mobile_invoke(item.clone()).unwrap().matches(&item));
+    json!(item)
+}
+
+async fn task_clients(base: &str) -> (reqwest::Client, reqwest::Client) {
+    use serde_json::json;
+    let client = || {
+        reqwest::Client::builder()
+            .cookie_store(true)
+            .build()
+            .unwrap()
+    };
+    let (http, other) = (client(), client());
+    let status = http
+        .post(format!("{base}/components/mobile/tasks/status"))
+        .header("x-rpi-web", "1")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(status.status(), 401);
+    for browser in [&http, &other] {
+        let response = browser
+            .post(format!("{base}/auth"))
+            .header("x-rpi-web", "1")
+            .json(&json!({"password":"fixture-only"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+    }
+    (http, other)
+}
+
+async fn check_task_grants(owner: &LocalWorkspace, base: &str, http: &reqwest::Client) {
+    use serde_json::{Value, json};
+    let post = |client: &reqwest::Client, action: &str, body: &Value| {
+        client
+            .post(format!("{base}/components/mobile/tasks/{action}"))
+            .header("x-rpi-web", "1")
+            .json(body)
+            .send()
+    };
+    let install = |grants: &[&str]| install_audit(owner, grants);
+    let status = install(&["audit.status"]);
+    let read =
+        |item: &Value, id: &str, after: usize| json!({"item":item,"taskId":id,"after":after});
+    assert_eq!(
+        post(http, "status", &read(&status, "", 0))
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["state"],
+        "idle"
+    );
+    assert_eq!(post(http, "start", &status).await.unwrap().status(), 400);
+    owner.component_remove("tasks").unwrap();
+    let partial = install(&["audit.status", "audit.start"]);
+    let started = post(http, "start", &partial)
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let cancel = |item: &Value, start: &Value| json!({"item":item,"taskId":start["taskId"]});
+    assert_eq!(
+        post(http, "cancel", &cancel(&partial, &started))
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    let mut result = started;
+    for after in 0..2 {
+        let query = read(&partial, result["taskId"].as_str().unwrap(), after);
+        result = post(http, "status", &query)
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        if result["state"] == "completed" {
+            break;
+        }
+    }
+    assert_eq!(result["completed"], 2);
+    assert_eq!(result["state"], "completed");
+    owner.component_remove("tasks").unwrap();
+}
+
+async fn check_mobile_reviews(server: &HttpServer, owner: &LocalWorkspace) {
+    use serde_json::{Value, json};
+    let base = format!("http://{}/api/v1", server.address());
+    let (client, other) = task_clients(&base).await;
+    let path = format!("{base}/components/mobile/reviews");
+    let post = |body: Value| {
+        client
+            .post(&path)
+            .header("x-rpi-web", "1")
+            .json(&body)
+            .send()
+    };
+    assert_eq!(
+        post(json!({"operation":"install","plugin":"sample","approve":true}))
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    let ask = post(json!({"operation":"install","plugin":"sample"}))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(ask["state"], "pending");
+    let url = format!("{path}/{}", ask["reviewId"].as_str().unwrap());
+    assert_eq!(other.get(&url).send().await.unwrap().status(), 400);
+    assert!(
+        !client
+            .post(&url)
+            .header("x-rpi-web", "1")
+            .json(&json!({"approve":true}))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    let host = owner.component_host();
+    let mut pending = host.pending_reviews().unwrap();
+    assert_eq!(pending.len(), 1);
+    let waiting = pending.remove(0);
+    let mut review = waiting
+        .preview_install(
+            "sample",
+            "1.0.0",
+            include_str!("../../../../examples/mobile-actions/mobile.json").into(),
+        )
+        .unwrap();
+    review.toggle_install_item("workspace.cards").unwrap();
+    host.approve_review(&review).unwrap();
+    let state = client
+        .get(&url)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(state["state"], "approved");
+    let item = owner.mobile_catalog().unwrap().items.remove(0);
+    let remove = json!({"operation":"remove","plugin":"sample","sha256":item.sha256,"generation":item.generation,"items":[]});
+    assert_eq!(post(remove).await.unwrap().status(), 200);
+    let pending = host.pending_reviews().unwrap().remove(0);
+    host.reject_review(&pending).unwrap();
+    assert!(host.mobile_invoke(item).is_ok());
+    owner.component_remove("sample").unwrap();
+}
+
+async fn check_mobile_visibility(server: &HttpServer, owner: &LocalWorkspace) {
+    use serde_json::{Value, json};
+    let base = format!("http://{}/api/v1", server.address());
+    let url = format!("{base}/components/mobile/visibility");
+    let (publisher, reader) = task_clients(&base).await;
+    owner.component_install(declarative_package()).unwrap();
+    let item = owner.mobile_catalog().unwrap().items.remove(0);
+    let pin = json!({"generation":item.generation});
+    let read = |client: &reqwest::Client, body: &Value| {
+        client
+            .post(format!("{url}/read"))
+            .header("x-rpi-web", "1")
+            .json(body)
+            .send()
+    };
+    let publish = |body: &Value| {
+        publisher
+            .post(format!("{url}/publish"))
+            .header("x-rpi-web", "1")
+            .json(body)
+            .send()
+    };
+    assert_eq!(
+        read(&reqwest::Client::new(), &pin).await.unwrap().status(),
+        401
+    );
+    let response = read(&publisher, &pin).await.unwrap();
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let mut draft = response.json::<Value>().await.unwrap();
+    assert_eq!(draft["items"], json!([]));
+    let entry = json!({"plugin":item.plugin, "id":item.id, "sha256":item.sha256, "visible":false});
+    draft["items"] = json!([entry]);
+    check_bad_visibility(&publisher, &url, &draft).await;
+    let saved = publish(&draft)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_ne!(saved["revision"], draft["revision"]);
+    assert_eq!(saved["items"], draft["items"]);
+    assert_eq!(publish(&draft).await.unwrap().status(), 409);
+    assert_eq!(
+        read(&reader, &pin)
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap(),
+        saved
+    );
+    assert!(owner.mobile_invoke(item.clone()).is_ok());
+    let host = owner.component_host();
+    let pending = host
+        .read_mobile_visibility(serde_json::from_value(pin.clone()).unwrap())
+        .unwrap();
+    assert_eq!(
+        publisher
+            .delete(format!("{base}/auth"))
+            .header("x-rpi-web", "1")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(publish(&saved).await.unwrap().status(), 401);
+    assert_eq!(
+        reader
+            .post(format!("{url}/publish"))
+            .header("x-rpi-web", "1")
+            .json(&saved)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    let retired = serde_json::to_value(host.finish_mobile_visibility(pending).unwrap()).unwrap();
+    assert_eq!(retired["items"], json!([]));
+    assert_ne!(retired["revision"], saved["revision"]);
+    check_visibility_reinstall(owner, &reader, &url, &retired).await;
+}
+
+async fn check_visibility_reinstall(
+    owner: &LocalWorkspace,
+    reader: &reqwest::Client,
+    url: &str,
+    retired: &serde_json::Value,
+) {
+    use serde_json::{Value, json};
+    let item = owner.mobile_catalog().unwrap().items.remove(0);
+    let host = owner.component_host();
+    let pin = json!({"generation":item.generation});
+    let read = |client: &reqwest::Client, body: &Value| {
+        client
+            .post(format!("{url}/read"))
+            .header("x-rpi-web", "1")
+            .json(body)
+            .send()
+    };
+    let mut draft = read(reader, &pin)
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(&draft, retired);
+    draft["items"] =
+        json!([{"plugin":item.plugin,"id":item.id,"sha256":item.sha256,"visible":true}]);
+    assert_eq!(
+        reader
+            .post(format!("{url}/publish"))
+            .header("x-rpi-web", "1")
+            .json(&draft)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let pending = host
+        .read_mobile_visibility(serde_json::from_value(pin.clone()).unwrap())
+        .unwrap();
+    owner.component_remove(&item.plugin).unwrap();
+    owner.component_install(declarative_package()).unwrap();
+    assert!(host.finish_mobile_visibility(pending).is_none());
+    assert_eq!(read(reader, &pin).await.unwrap().status(), 409);
+    let fresh = owner.mobile_catalog().unwrap().items.remove(0);
+    let after = read(reader, &json!({"generation":fresh.generation}))
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(after["items"], json!([]));
+    owner.component_remove(&item.plugin).unwrap();
+}
+
+async fn check_bad_visibility(client: &reqwest::Client, url: &str, draft: &serde_json::Value) {
+    use serde_json::json;
+    let post = |raw: String| {
+        client
+            .post(format!("{url}/publish"))
+            .header("x-rpi-web", "1")
+            .body(raw)
+            .send()
+    };
+    for (key, value) in [
+        ("text", json!("body")),
+        ("account", json!("x")),
+        ("visible", json!(1)),
+        ("visible", json!("false")),
+        ("config", json!({})),
+    ] {
+        let mut bad = draft.clone();
+        bad["items"][0][key] = value;
+        assert_eq!(post(bad.to_string()).await.unwrap().status(), 400);
+    }
+    for (key, value) in [("id", "context"), ("plugin", "other"), ("sha256", "other")] {
+        let mut bad = draft.clone();
+        bad["items"][0][key] = json!(value);
+        assert_eq!(post(bad.to_string()).await.unwrap().status(), 409);
+    }
+    let mut duplicate = draft.clone();
+    duplicate["items"] = json!([draft["items"][0], draft["items"][0]]);
+    assert_eq!(post(duplicate.to_string()).await.unwrap().status(), 409);
+    let repeated = draft
+        .to_string()
+        .replace("\"visible\":", "\"visible\":true,\"visible\":");
+    assert_eq!(post(repeated).await.unwrap().status(), 400);
+    assert_eq!(
+        post(format!("{}{draft}", " ".repeat(24_576)))
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
 }

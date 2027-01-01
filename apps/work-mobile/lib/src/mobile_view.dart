@@ -116,37 +116,57 @@ class _NativeViewState extends State<_NativeView> {
   }
 
   @override
-  Widget build(BuildContext context) => Form(
-    key: _form,
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (_values.isNotEmpty)
-          Text(
-            context.tr(
-              '输入仅供本机临时使用，请勿填写密码或密钥。',
-              'Temporary local input. Do not enter passwords or secrets.',
+  Widget build(BuildContext context) {
+    final catalog = widget.catalog;
+    final node = catalog._node;
+    final generation = catalog._generation;
+    final audit = MobileTaskAccess.resolve(
+      widget.item,
+      widget.view,
+      catalog.items(MobileSlot.settings),
+    );
+    if (audit != null && node != null && generation != null) {
+      return _AuditPanel(
+        key: ObjectKey(audit.item),
+        access: audit,
+        node: node,
+        generation: generation,
+        current: widget.current,
+        catalog: catalog,
+      );
+    }
+    return Form(
+      key: _form,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (_values.isNotEmpty)
+            Text(
+              context.tr(
+                '输入仅供本机临时使用，请勿填写密码或密钥。',
+                'Temporary local input. Do not enter passwords or secrets.',
+              ),
             ),
-          ),
-        for (final block in widget.view.blocks)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 6),
-            child: _block(context, block),
-          ),
-        if (_values.isNotEmpty) ...[
-          if (_confirmed)
-            Semantics(
-              liveRegion: true,
-              child: Text(context.tr('已在本机确认', 'Confirmed locally')),
+          for (final block in widget.view.blocks)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: _block(context, block),
             ),
-          FilledButton(
-            onPressed: _pending ? null : _confirm,
-            child: Text(context.tr('核对内容', 'Review values')),
-          ),
+          if (_values.isNotEmpty) ...[
+            if (_confirmed)
+              Semantics(
+                liveRegion: true,
+                child: Text(context.tr('已在本机确认', 'Confirmed locally')),
+              ),
+            FilledButton(
+              onPressed: _pending ? null : _confirm,
+              child: Text(context.tr('核对内容', 'Review values')),
+            ),
+          ],
         ],
-      ],
-    ),
-  );
+      ),
+    );
+  }
 
   Widget _block(BuildContext context, MobileBlock block) {
     final style = Theme.of(context).textTheme;
@@ -258,5 +278,213 @@ class _NativeViewState extends State<_NativeView> {
           ),
         );
     }
+  }
+}
+
+class _AuditPanel extends StatefulWidget {
+  const _AuditPanel({
+    super.key,
+    required this.access,
+    required this.node,
+    required this.generation,
+    required this.current,
+    required this.catalog,
+  });
+  final MobileTaskAccess access;
+  final WorkNode node;
+  final Object generation;
+  final bool Function() current;
+  final MobileCatalog catalog;
+
+  @override
+  State<_AuditPanel> createState() => _AuditPanelState();
+}
+
+class _AuditPanelState extends State<_AuditPanel> {
+  MobileTaskProgress? _data;
+  MobileTaskRead? _pending;
+  Timer? _next;
+  bool _confirming = false;
+  bool _failed = false;
+
+  bool get _live =>
+      mounted &&
+      widget.current() &&
+      widget.node.mobileComponentGeneration == widget.generation;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_watch());
+  }
+
+  void _unsubscribe() {
+    _next?.cancel();
+    _pending?.cancel();
+    _pending = null;
+  }
+
+  @override
+  void dispose() {
+    _unsubscribe();
+    super.dispose();
+  }
+
+  Future<void> _watch() async {
+    if (!_live) return;
+    final read = _pending = MobileTaskRead();
+    try {
+      final data = await widget.node.readMobileTask(
+        widget.generation,
+        widget.access,
+        read,
+        previous: _data,
+        isCurrent: () => _live && _pending == read,
+      );
+      if (read != _pending || !_live) return;
+      _pending = null;
+      _update(data);
+    } on NodeException {
+      if (mounted && _pending == read) setState(() => _failed = true);
+    }
+  }
+
+  void _update(MobileTaskProgress data) {
+    setState(() => _data = data);
+    if (data.running) {
+      _next = Timer(MobileCatalog._minimumInterval, () => unawaited(_watch()));
+    }
+  }
+
+  Future<void> _confirm() async {
+    final data = _data;
+    if (!_live || data == null || _confirming || _failed) return;
+    final cancel = data.running;
+    final label = cancel
+        ? context.tr('取消审计', 'Cancel audit')
+        : context.tr('开始审计', 'Start audit');
+    final catalog = widget.catalog;
+    setState(() => _confirming = true);
+    final accepted = await showDialog<bool>(
+      context: context,
+      useRootNavigator: false,
+      builder: (context) => ListenableBuilder(
+        listenable: catalog,
+        builder: (context, _) {
+          final valid =
+              _live &&
+              !_failed &&
+              _data?.taskId == data.taskId &&
+              _data?.running == cancel;
+          return AlertDialog(
+            scrollable: true,
+            title: Text(label),
+            content: Text(
+              valid
+                  ? '${widget.access.item.plugin}\n${cancel ? context.tr('停止当前安装审计？', 'Stop this installation audit?') : context.tr('在节点逐项核对本插件的操作与授权。', 'Check this plugin’s action bindings and grants on the node.')}'
+                  : _unavailable(context),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: Text(context.tr('返回', 'Back')),
+              ),
+              if (valid)
+                FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: Text(label),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+    if (!mounted) return;
+    try {
+      final latest = _data;
+      if (!_live ||
+          accepted != true ||
+          _failed ||
+          latest == null ||
+          latest.taskId != data.taskId ||
+          latest.running != cancel) {
+        return;
+      }
+      _unsubscribe();
+      bool current() => _live && _data == latest;
+      final result = cancel
+          ? await widget.node.cancelMobileTask(
+              widget.generation,
+              widget.access,
+              latest,
+              isCurrent: current,
+            )
+          : await widget.node.startMobileTask(
+              widget.generation,
+              widget.access,
+              isCurrent: current,
+            );
+      if (current()) _update(result);
+    } on NodeException {
+      if (mounted) setState(() => _failed = true);
+    } finally {
+      if (mounted) setState(() => _confirming = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_live || _failed) {
+      return Text(
+        context.tr(
+          '无法核实审计状态。请重新打开查看。',
+          'Audit status unavailable. Reopen to check.',
+        ),
+      );
+    }
+    final data = _data;
+    if (data == null) {
+      return LinearProgressIndicator(
+        semanticsLabel: context.tr('正在查询审计', 'Checking audit'),
+      );
+    }
+    final label = switch (data.state) {
+      MobileTaskState.idle => context.tr('尚未开始', 'Not started'),
+      MobileTaskState.running => context.tr('正在核对', 'Checking grants'),
+      MobileTaskState.cancelled => context.tr('已取消', 'Cancelled'),
+      MobileTaskState.completed => context.tr('审计完成', 'Audit complete'),
+      MobileTaskState.failed => context.tr('审计失败', 'Audit failed'),
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          context.tr('插件安装审计', 'Plugin installation audit'),
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        Semantics(
+          liveRegion: true,
+          child: Text(
+            data.total == 0
+                ? label
+                : '$label · ${data.completed} / ${data.total}',
+          ),
+        ),
+        if (data.total > 0)
+          LinearProgressIndicator(
+            value: data.completed / data.total,
+            semanticsLabel: label,
+          ),
+        if (data.running ? widget.access.canCancel : widget.access.canStart)
+          FilledButton(
+            onPressed: _confirming ? null : _confirm,
+            child: Text(
+              data.running
+                  ? context.tr('取消审计', 'Cancel audit')
+                  : context.tr('开始审计', 'Start audit'),
+            ),
+          ),
+      ],
+    );
   }
 }

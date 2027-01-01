@@ -106,13 +106,20 @@ fn main() {
                 .enable_all()
                 .build()
                 .unwrap()
-                .block_on(check());
+                .block_on(async {
+                    if std::env::args().nth(2).as_deref() == Some("--idle") {
+                        idle_and_wake().await;
+                    } else {
+                        check().await;
+                    }
+                });
         }
         _ => {
             let tmp = tempfile::tempdir().unwrap();
             assert!(
                 std::process::Command::new(std::env::current_exe().unwrap())
                     .arg("--test-worker-host")
+                    .args(std::env::args().skip(1))
                     .env("RPI_WORK_CONFIG_DIR", tmp.path())
                     .status()
                     .unwrap()
@@ -428,17 +435,95 @@ impl Fixture {
     }
 }
 
+// Exercise the production idle interval without shortening the supervisor's clock.
+async fn idle_and_wake() {
+    let id = "idle";
+    let fixture = Fixture {
+        store: install(id, "onDemand", PHASE_GRANTS, PHASES),
+        supervisor: Supervisor::start(VERSION).unwrap(),
+    };
+    assert_eq!(
+        fixture.invoke(id, Command::Status).await.unwrap()["running"],
+        false
+    );
+    fixture.invoke(id, Command::Signal).await.unwrap();
+    let started = std::time::Instant::now();
+    assert_eq!(
+        fixture.invoke(id, Command::Status).await.unwrap()["running"],
+        true
+    );
+    tokio::time::sleep(std::time::Duration::from_secs(59)).await;
+    assert_eq!(
+        fixture.invoke(id, Command::Status).await.unwrap()["running"],
+        true
+    );
+    loop {
+        let status = fixture.invoke(id, Command::Status).await.unwrap();
+        if status["running"] == false {
+            assert_eq!(status["stopped"], false);
+            assert_eq!(status["failures"], 0);
+            break;
+        }
+        assert!(started.elapsed().as_secs() < 70);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        fixture.invoke(id, Command::Logs).await.unwrap(),
+        json!(["started", "signal", "stopping", "deactivate", "dispose"])
+    );
+    fixture.invoke(id, Command::Signal).await.unwrap();
+    assert_eq!(
+        fixture.invoke(id, Command::Logs).await.unwrap(),
+        json!([
+            "started",
+            "signal",
+            "stopping",
+            "deactivate",
+            "dispose",
+            "started",
+            "signal"
+        ])
+    );
+    println!(
+        "On-demand wake, real idle shutdown and reactivation passed after {:?}",
+        started.elapsed()
+    );
+}
+
 async fn check() {
     let mut fixture = Fixture {
         store: approved_workers(),
         supervisor: Supervisor::start(VERSION).unwrap(),
     };
     fixture.wait_for_start().await;
+    let policy = std::path::PathBuf::from(std::env::var_os("RPI_WORK_CONFIG_DIR").unwrap())
+        .join("gpui-plugin-policy.json");
+    std::fs::File::create_new(&policy).unwrap();
+    assert!(fixture.message("state").await.is_err());
+    assert!(
+        Store::load()
+            .unwrap()
+            .desktop_snapshot()
+            .records()
+            .iter()
+            .all(|r| !r.enabled)
+    );
+    std::fs::remove_file(policy).unwrap();
+    assert_eq!(Store::load().unwrap().revision, fixture.store.revision);
+    // No registration write accompanied the policy change. The old worker is gone.
+    assert_eq!(
+        fixture.message("state").await.unwrap()["answer"],
+        Value::Null
+    );
+    fixture.wait_for_start().await;
     fixture.hooks_and_services().await;
     fixture.live_tools().await;
     fixture.independent_refresh().await;
     fixture.recovery_and_revocation().await;
     drop(fixture);
+    // The next supervisor uses the same temporary registry. Retire the startup
+    // consumer so its timer cannot race an unrelated lifecycle write.
+    Store::change("consumer", Some(false), VERSION).unwrap();
     device_runtime().await;
     offline_mailbox().await;
     tokio::time::timeout(std::time::Duration::from_secs(12), project_scope())

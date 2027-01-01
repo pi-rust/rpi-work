@@ -545,6 +545,11 @@ fn development_reload_can_replace_its_digest_without_retaining_grants() {
     let second = make_archive("Second");
     fs::write(&source, first).unwrap();
     let initial = reload(&source).unwrap();
+    let policy = directory.join("gpui-plugin-policy.json");
+    fs::write(&policy, b"{}").unwrap();
+    assert!(reload(&source).is_err());
+    fs::remove_file(policy).unwrap();
+    assert_eq!(reload(&source).unwrap().revision, initial.revision);
     fs::write(&other_source, &second).unwrap();
     assert!(reload(&other_source).is_err());
     let archive = Archive::parse(&second, HOST).unwrap();

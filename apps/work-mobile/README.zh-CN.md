@@ -183,3 +183,7 @@ export WORK_MOBILE_RPC_FIXTURE="$PWD/target/debug/rpc-fixture"
 cd apps/work-mobile
 flutter test
 ```
+
+## 插件管理与离线目录
+
+在「设置 → 节点连接」管理已授权入口、提交变更请求或打开插件链接。手机只提交请求和查看回执，节点所有者在本机确认安装、缩小授权或移除。显示偏好需手动同步。临时离线目录只保存入口标识和位置，不能离线调用。详见[移动插件操作说明](../../docs/guides/mobile-plugins.zh-CN.md)。

@@ -78,6 +78,23 @@ void main() {
       await catalog.load(restored);
       List<MobileComponent> cards() => catalog.items(MobileSlot.workspaceCards);
       final original = cards().single;
+      final current = restored.mobileComponentGeneration!;
+      final pending = await restored.requestMobileReview(
+        current,
+        MobileReviewRequest.install('review.fixture'),
+        isCurrent: () => true,
+      );
+      expect(pending.state, MobileReviewState.pending);
+      server.stdin.writeln(jsonEncode({'op': 'mobile-reject'}));
+      expect(await replies.moveNext(), isTrue);
+      expect(jsonDecode(replies.current)['result'], isTrue);
+      final rejected = await restored.readMobileReview(
+        current,
+        pending,
+        isCurrent: () => true,
+      );
+      expect(rejected.state, MobileReviewState.rejected);
+      expect(cards().single.generation, original.generation);
       Future<void> change(String operation) async {
         final notification = Completer<void>();
         void changed() => notification.complete();
@@ -127,6 +144,56 @@ void main() {
       expect(cards().single.generation, isNot(nativeItem.generation));
       await expectLater(
         restored.invokeMobileComponent(generation, nativeItem),
+        throwsA(isA<NodeException>()),
+      );
+      await change('mobile-remove');
+      await change('mobile-tasks');
+      final tasks = catalog.items(MobileSlot.settings);
+      final status = tasks.singleWhere((entry) => entry.id == 'audit.status');
+      final text = await restored.invokeMobileComponent(generation, status);
+      final access = MobileTaskAccess.resolve(
+        status,
+        MobileView.decode(status, text)!,
+        tasks,
+      )!;
+      bool active() => catalog.items(MobileSlot.settings).contains(status);
+      final idle = await restored.readMobileTask(
+        generation,
+        access,
+        MobileTaskRead(),
+        isCurrent: active,
+      );
+      expect(idle.state, MobileTaskState.idle);
+      final started = await restored.startMobileTask(
+        generation,
+        access,
+        isCurrent: active,
+      );
+      expect(started.total, tasks.length);
+      final progress = await restored.readMobileTask(
+        generation,
+        access,
+        MobileTaskRead(),
+        previous: started,
+        isCurrent: active,
+      );
+      expect(progress.completed, greaterThan(0));
+      final stopped = await restored.cancelMobileTask(
+        generation,
+        access,
+        progress,
+        isCurrent: active,
+      );
+      expect(stopped.state, MobileTaskState.cancelled);
+      await change('mobile-remove');
+      await change('mobile-tasks');
+      await expectLater(
+        restored.readMobileTask(
+          generation,
+          access,
+          MobileTaskRead(),
+          isCurrent: () => true,
+        ),
         throwsA(isA<NodeException>()),
       );
       catalog.clear();

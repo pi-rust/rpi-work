@@ -1,0 +1,296 @@
+part of 'mobile_components.dart';
+
+// The node fingerprint is private to one live catalog, project and session.
+// A new binding also invalidates links to a reinstall with identical bytes.
+class _LinkScope {
+  _LinkScope(String nodeId, this.project) : key = _fingerprint(nodeId);
+  final (String?, String?) project;
+  final String key;
+  bool pinned = false;
+  bool offline = false;
+
+  static String _fingerprint(String nodeId) {
+    final random = Random.secure();
+    // A fresh 256-bit nonce prevents correlating node IDs across grants.
+    return sha256.convert([
+      ...List.generate(32, (_) => random.nextInt(256)),
+      ...utf8.encode(nodeId),
+    ]).toString();
+  }
+
+  // Use only fields already validated by MobileComponent.decodeList. Compare
+  // the original clipboard string exactly, without URI parsing or decoding.
+  String link(MobileComponent item) =>
+      'workrpi://mobile/v1/$key/${item.plugin}/${item.id}/${item.sha256}';
+}
+
+String _linkTitle(BuildContext context) =>
+    context.tr('插件链接与离线目录', 'Plugin links and offline directory');
+
+/// In-app navigation only. No OS link handler or external URL dispatch.
+extension MobileLinks on MobileCatalog {
+  /// Capture the live settings entry before the node details sheet closes.
+  Widget? linkButton(
+    BuildContext sheet,
+    BuildContext workspace,
+    (String?, String?) Function() project,
+  ) {
+    // One-shot legacy lists cannot retire a stale authorization.
+    if (!_tracked || !_live || !_items.any(_visible)) return null;
+    final request = _request;
+    final session = _session;
+    final scope = project();
+    return WorkPanelAction(
+      icon: Icons.link,
+      label: _linkTitle(sheet),
+      onPressed: () {
+        if (!sheet.mounted ||
+            !workspace.mounted ||
+            project() != scope ||
+            !_live ||
+            request != _request ||
+            session != _session) {
+          return;
+        }
+        final links = _links ??= _LinkScope(_node!.nodeId, scope);
+        Navigator.pop(sheet);
+        Navigator.of(workspace).push<void>(
+          MaterialPageRoute(
+            builder: (context) => Scaffold(
+              appBar: AppBar(title: Text(_linkTitle(context))),
+              body: SafeArea(
+                child: ListenableBuilder(
+                  listenable: this,
+                  builder: (context, _) {
+                    if (links != _links || (!links.offline && !_live)) {
+                      return Center(child: Text(_unavailable(context)));
+                    }
+                    return _DirectoryPage(catalog: this, links: links);
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+typedef _DirectoryEntry = ({String plugin, String id, MobileSlot slot});
+
+class _DirectoryPage extends StatefulWidget {
+  const _DirectoryPage({required this.catalog, required this.links});
+  final MobileCatalog catalog;
+  final _LinkScope links;
+
+  @override
+  State<_DirectoryPage> createState() => _DirectoryPageState();
+}
+
+class _DirectoryPageState extends State<_DirectoryPage> {
+  // Limit exposure while disconnected, when remote revocations cannot arrive.
+  static const _lifetime = Duration(minutes: 5);
+  List<_DirectoryEntry>? _snapshot;
+  Timer? _expiry;
+
+  void _forget() {
+    _expiry?.cancel();
+    _snapshot = null;
+    widget.links.pinned = false;
+  }
+
+  @override
+  void dispose() {
+    _forget();
+    super.dispose();
+  }
+
+  void _pin(bool value) {
+    final catalog = widget.catalog;
+    if (catalog._links != widget.links ||
+        !catalog._live ||
+        widget.links.offline) {
+      return;
+    }
+    setState(() {
+      _forget();
+      if (!value) return;
+      _snapshot = [
+        for (final item in catalog._items.where(catalog._visible))
+          (plugin: item.plugin, id: item.id, slot: item.slot),
+      ];
+      widget.links.pinned = true;
+      _expiry = Timer(_lifetime, () => setState(_forget));
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final minutes = _lifetime.inMinutes;
+    if (widget.links.offline) {
+      final snapshot = _snapshot;
+      if (snapshot == null) return Center(child: Text(_unavailable(context)));
+      return ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Text(
+            context.tr(
+              '离线只读 · 目录可能已过期，关闭页面即清除。',
+              'Offline and read-only. This directory may be outdated. Closing the page clears it.',
+            ),
+          ),
+          for (final entry in snapshot)
+            ListTile(
+              title: Text('${entry.plugin} / ${entry.id}'),
+              subtitle: Text(_label(context, entry.slot)),
+            ),
+        ],
+      );
+    }
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        SwitchListTile(
+          title: Text(
+            context.tr('断网时保留只读目录', 'Keep a read-only directory if offline'),
+          ),
+          subtitle: Text(
+            context.tr(
+              '仅在本页内存中保留 ID 和位置，最多 $minutes 分钟。',
+              'Keep only IDs and locations in memory on this page for up to $minutes minutes.',
+            ),
+          ),
+          value: _snapshot != null,
+          onChanged: _pin,
+        ),
+        const Divider(),
+        _OnlineLinks(catalog: widget.catalog, links: widget.links),
+      ],
+    );
+  }
+}
+
+class _OnlineLinks extends StatefulWidget {
+  const _OnlineLinks({required this.catalog, required this.links});
+  final MobileCatalog catalog;
+  final _LinkScope links;
+
+  @override
+  State<_OnlineLinks> createState() => _OnlineLinksState();
+}
+
+enum _LinkFeedback { copied, invalid, failed }
+
+class _OnlineLinksState extends State<_OnlineLinks> {
+  bool _busy = false;
+  _LinkFeedback? _feedback;
+  MobileComponent? _target;
+
+  bool get _current =>
+      mounted &&
+      ModalRoute.of(context)?.isCurrent == true &&
+      widget.catalog._live &&
+      widget.links == widget.catalog._links &&
+      !widget.links.offline;
+
+  Iterable<MobileComponent> get _entries =>
+      widget.catalog._items.where(widget.catalog._visible);
+
+  Future<void> _clipboard({MobileComponent? copy}) async {
+    if (_busy || !_current || (copy != null && !_entries.contains(copy))) {
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _feedback = null;
+      _target = null;
+    });
+    try {
+      if (copy != null) {
+        await Clipboard.setData(ClipboardData(text: widget.links.link(copy)));
+        if (_current) _feedback = _LinkFeedback.copied;
+      } else {
+        final raw = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+        if (!_current) return;
+        _target = _entries
+            .where((item) => widget.links.link(item) == raw)
+            .firstOrNull;
+        if (_target == null) _feedback = _LinkFeedback.invalid;
+      }
+    } on PlatformException {
+      if (_current) _feedback = _LinkFeedback.failed;
+    } on MissingPluginException {
+      if (_current) _feedback = _LinkFeedback.failed;
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final target = _target;
+    final feedback = switch (_feedback) {
+      null => null,
+      _LinkFeedback.copied => context.tr('链接已复制', 'Link copied'),
+      _LinkFeedback.invalid => context.tr(
+        '链接无效或已失效。',
+        'Invalid or expired link.',
+      ),
+      _LinkFeedback.failed => context.tr('无法访问剪贴板。', 'Clipboard unavailable.'),
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          context.tr(
+            '链接含插件和条目 ID，仅当前连接和会话可用。',
+            'Links contain plugin and entry IDs and work only in this connection and conversation.',
+          ),
+        ),
+        OutlinedButton(
+          onPressed: _busy ? null : _clipboard,
+          child: Text(context.tr('从剪贴板检查链接', 'Check link from clipboard')),
+        ),
+        if (feedback != null)
+          Semantics(liveRegion: true, child: Text(feedback)),
+        if (target != null) ...[
+          Text('${target.plugin} / ${target.id}'),
+          Text(_label(context, target.slot)),
+          Text(target.sha256),
+          FilledButton(
+            onPressed: () {
+              if (!_current ||
+                  target != _target ||
+                  !_entries.contains(target)) {
+                return;
+              }
+              setState(() => _target = null);
+              final links = widget.links;
+              final catalog = widget.catalog;
+              final open = catalog.action(context, [
+                target,
+              ], current: () => catalog._links == links);
+              unawaited(open());
+            },
+            child: Text(context.tr('确认定位条目', 'Go to this entry')),
+          ),
+          TextButton(
+            onPressed: () => setState(() => _target = null),
+            child: Text(context.tr('取消', 'Cancel')),
+          ),
+        ] else
+          for (final entry in _entries)
+            ListTile(
+              title: Text('${entry.plugin} / ${entry.id}'),
+              subtitle: Text(_label(context, entry.slot)),
+              trailing: IconButton(
+                icon: const Icon(Icons.copy),
+                tooltip: context.tr('复制插件链接', 'Copy plugin link'),
+                onPressed: _busy ? null : () => _clipboard(copy: entry),
+              ),
+            ),
+      ],
+    );
+  }
+}

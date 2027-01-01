@@ -11,6 +11,10 @@ use std::{
     sync::{Arc, Mutex, Weak},
     task::{Poll, Waker},
 };
+#[path = "mobile_review.rs"]
+pub mod mobile_review;
+mod visibility;
+
 pub type Handler = Arc<dyn Fn(Value, bool) -> Result<Value, String> + Send + Sync>;
 struct Capability {
     local_only: bool,
@@ -42,6 +46,8 @@ impl Record {
 }
 
 struct Registry {
+    reviews: mobile_review::Queue,
+    visibility: visibility::Store,
     records: BTreeMap<String, Record>,
     generation: String,
     // Pending owner reads only. Dropping a read releases its task immediately.
@@ -61,18 +67,20 @@ impl Registry {
         Ok(())
     }
 
-    fn refresh(&mut self) -> Vec<Weak<Waker>> {
+    fn fresh_revision() -> String {
         // A per-registry freshness marker only. Never used for authentication.
         use std::fmt::Write;
-        self.generation.clear();
+        let mut revision = String::new();
         for part in 0..4 {
-            write!(
-                self.generation,
-                "{:016x}",
-                RandomState::new().hash_one(part)
-            )
-            .expect("writing to a String cannot fail");
+            write!(revision, "{:016x}", RandomState::new().hash_one(part))
+                .expect("writing to a String cannot fail");
         }
+        revision
+    }
+
+    fn refresh(&mut self) -> Vec<Weak<Waker>> {
+        self.generation = Self::fresh_revision();
+        self.visibility = Default::default();
         std::mem::take(&mut self.watchers)
     }
 }
@@ -115,6 +123,8 @@ impl Host {
             records.insert(r.bundle.manifest.id.clone(), r);
         }
         let mut registry = Registry {
+            reviews: Default::default(),
+            visibility: Default::default(),
             records,
             generation: String::new(),
             watchers: Vec::new(),
@@ -226,6 +236,14 @@ impl Host {
             })
             .collect())
     }
+    fn stage_component(&self, record: &Record) -> Result<tempfile::NamedTempFile, String> {
+        use std::io::Write;
+        let mut file = tempfile::NamedTempFile::new_in(&self.root).map_err(|e| e.to_string())?;
+        file.write_all(&serde_json::to_vec(record).map_err(|e| e.to_string())?)
+            .and_then(|()| file.as_file().sync_all())
+            .map_err(|e| e.to_string())?;
+        Ok(file)
+    }
     pub fn install(&self, request: InstallRequest) -> Result<Installed, String> {
         let id = request.bundle.manifest.id.clone();
         let mut record = Record {
@@ -246,12 +264,8 @@ impl Host {
             return Err("Component already installed; remove before changing versions".into());
         }
         r.check_capacity(record.granted_items().count())?;
-        let mut file = tempfile::NamedTempFile::new_in(&self.root).map_err(|e| e.to_string())?;
-        use std::io::Write;
-        file.write_all(&serde_json::to_vec(&record).map_err(|e| e.to_string())?)
-            .and_then(|()| file.as_file().sync_all())
-            .map_err(|e| e.to_string())?;
-        file.persist_noclobber(self.root.join(format!("{id}.json")))
+        self.stage_component(&record)?
+            .persist_noclobber(self.root.join(format!("{id}.json")))
             .map_err(|e| e.to_string())?;
         let installed = Installed {
             manifest: record.bundle.manifest.clone(),

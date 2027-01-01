@@ -464,3 +464,42 @@ fn native_views_preserve_v1_and_require_a_fresh_exact_grant() {
     assert!(!reply.matches(&fresh));
     assert_eq!(host.mobile_invoke(fresh).unwrap().text, reply.text);
 }
+
+#[test]
+fn audit_requires_reserved_ids_settings_and_individual_grants() {
+    let audit = |id: &str| json!({"id":id,"operation":"audit","slot":"mobile.settings.sections","title":"Check"});
+    let status = audit("audit.status");
+    for (field, value) in [
+        ("id", "jobs.cancel"),
+        ("slot", "mobile.workspace.cards"),
+        ("text", "run"),
+    ] {
+        let mut invalid = status.clone();
+        invalid[field] = json!(value);
+        assert!(package("demo", vec![invalid]).is_err());
+    }
+    let bundle = package(
+        "demo",
+        vec![status, audit("audit.start"), audit("audit.cancel")],
+    )
+    .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let host = Host::open(root.path().into()).unwrap();
+    host.install(request(bundle, &["audit.status"])).unwrap();
+    let catalog = host.mobile_catalog().unwrap();
+    assert!(catalog.valid());
+    assert_eq!(catalog.items.len(), 1);
+    let mut item = catalog.items[0].clone();
+    assert_eq!(item.operation, "audit");
+    assert!(host
+        .mobile_invoke(item.clone())
+        .unwrap()
+        .text
+        .contains(&item.generation));
+    item.project_v1();
+    assert_eq!(item.operation, "show");
+    assert!(host.mobile_invoke(item).is_err());
+    for body in [r#"[]"#, r#"{"item":{},"taskId":"","after":0,"after":1}"#] {
+        assert!(serde_json::from_str::<work_component_api::mobile::AuditRead>(body).is_err());
+    }
+}

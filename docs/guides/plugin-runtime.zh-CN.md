@@ -48,3 +48,5 @@ work.on('message', () => ({ signals }))
 `Command::Metrics` 提供累计次数、耗时及最近 64 条操作记录。配额权限会增加 `resourceUsage`，包含 `windowSeconds`、`bridgeLimit`、`bridgeUsed` 和累计拒绝次数 `rejected`。有限恢复权限会增加 `recovery`，包含 `attempts`、`limit`、`pending` 和 `exhausted`。计数保存在监督器内，作用于当前授权周期。重载进程保留计数，替换注册、切换安全模式或重启监督器会清空计数。指标不含参数、结果及异常正文。请勿将敏感信息写入 `work.log`。
 
 跨插件服务和事件继续要求双方声明并获授 `background.connect.<peer>` 及对应的服务或事件权限。`work.services.call` 检查版本、输入和输出签名。`work.events.publish` 面向在线订阅者。离线投递使用另行授权的 `enqueue`、`receive` 和 `ack`。新注册无法读取旧安装的信箱。
+
+离线回归可运行 `cargo test --locked -p work-host --features background --test plugin_workers`。另加 `-- --idle` 可单独验证 60 秒空闲退出和再次唤醒，测试使用临时注册表和实际后台进程。

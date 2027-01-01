@@ -27,6 +27,7 @@ part 'history_cache.dart';
 part 'history_reads.dart';
 part 'invitations.dart';
 part 'mobile_components.dart';
+part 'mobile_management.dart';
 part 'mobile_view.dart';
 part 'node_models.dart';
 part 'node_management.dart';
@@ -915,10 +916,41 @@ class WorkNode {
     isCurrent: isCurrent,
   );
 
+  /// Queue a request for the local owner. A POST is never replayed.
+  Future<MobileReviewReceipt> requestMobileReview(
+    Object generation,
+    MobileReviewRequest request, {
+    required bool Function() isCurrent,
+  }) => _mobileRequest(
+    generation,
+    MobileReviewReceipt.decode,
+    review: request,
+    isCurrent: isCurrent,
+  );
+
+  /// Read an existing pending receipt only on explicit user refresh.
+  Future<MobileReviewReceipt> readMobileReview(
+    Object generation,
+    MobileReviewReceipt receipt, {
+    required bool Function() isCurrent,
+  }) async {
+    if (receipt.state != MobileReviewState.pending) {
+      throw const NodeException(_invalidResponse);
+    }
+    return _mobileRequest(
+      generation,
+      (raw) => MobileReviewReceipt.decode(raw, previous: receipt),
+      receipt: receipt,
+      isCurrent: isCurrent,
+    );
+  }
+
   Future<T> _mobileRequest<T>(
     Object generation,
     T Function(Object?) decode, {
     MobileComponent? item,
+    MobileReviewRequest? review,
+    MobileReviewReceipt? receipt,
     MobileCatalogRead? read,
     bool Function()? isCurrent,
   }) async {
@@ -928,12 +960,20 @@ class WorkNode {
         (isCurrent?.call() ?? true);
     const stale = NodeException(_invalidResponse);
     if (!current()) throw stale;
+    final body = item?._body ?? review?._body;
+    final reviewing = review != null || receipt != null;
     final result = await _request(
-      item == null ? 'GET' : 'POST',
-      ['components', 'mobile', if (item != null) 'invoke'],
+      body == null ? 'GET' : 'POST',
+      [
+        'components',
+        'mobile',
+        if (item != null) 'invoke',
+        if (reviewing) 'reviews',
+        if (receipt != null) receipt.id,
+      ],
       query: read?.after == null ? null : {'after': read!.after!},
-      body: item?._body,
-      mutation: item != null,
+      body: body,
+      mutation: body != null,
       markForbiddenAsAuthorizationLost: false,
       isCurrent: current,
       onRequest: read == null ? null : (request) => read._pending = request,
@@ -942,7 +982,8 @@ class WorkNode {
           (response.statusCode >= HttpStatus.multipleChoices ||
               (response.statusCode == HttpStatus.ok &&
                   (read == null || read._accept(response)))),
-      responseLimit: MobileComponent._bodyBytes,
+      // Two short receipt fields only. Bound the stream before decoding.
+      responseLimit: reviewing ? 1024 : MobileComponent._bodyBytes,
       decode: decode,
     );
     if (!current()) throw stale;

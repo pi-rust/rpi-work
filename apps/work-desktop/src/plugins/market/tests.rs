@@ -53,7 +53,7 @@ fn obsolete_result_and_error_cannot_replace_new_request_or_cross_channels() {
     assert!(state.snapshot.unwrap().listing().is_some());
 }
 
-fn local_catalog() -> (tempfile::TempDir, Preferences) {
+pub(super) fn local_catalog() -> (tempfile::TempDir, Preferences) {
     let dir = tempfile::tempdir().unwrap();
     let tar = include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -242,7 +242,7 @@ fn user_loads_local_index_and_reviews_the_selected_older_version(cx: &mut gpui::
 mod review_tests;
 
 #[cfg(feature = "ui-tests")]
-fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+pub(super) fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
     let bounds = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("missing {selector}"));

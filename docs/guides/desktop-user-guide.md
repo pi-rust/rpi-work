@@ -266,3 +266,7 @@ Select source in a local project and use an authorized selection action. Inspect
 The release browser offers publisher pages, collections, a compatibility matrix, risk labels and source advisories. A withdrawn release cannot be downloaded or installed from that market. Select a new destination to export a verified stable archive with its index. Imports still require grant review. Feedback copies a template by default.
 
 Open the debugger in Plugin management. Only approved device workers declaring the matching capabilities offer wake signals, bridge quotas or bounded recovery metrics. Signals carry no conversation or composer content.
+
+### Update checks and mobile requests
+
+In the release browser, open Update checks and project recommendations. Checks are off by default and limited to the chosen source. Read recommendations only after approving the local project. Nothing installs automatically. The local owner can review mobile requests in the release browser. Choose an installation file locally, select grants individually and confirm the archive digest. Remote and restricted sessions cannot approve requests. Configuration transfers cover only selected project or session toggles and choices and require confirmation.

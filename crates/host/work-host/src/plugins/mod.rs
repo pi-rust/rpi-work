@@ -8,6 +8,7 @@ use std::{
 };
 
 pub mod catalog;
+pub mod policy;
 #[cfg(feature = "background")]
 pub use store::background;
 mod legacy;
@@ -18,7 +19,7 @@ pub use legacy::{LegacyCatalog, Plugin, Prompt};
 pub use preferences::{
     MarketChange, MarketSource, MigrationItem, MigrationReview, Preferences, UpdatePolicy,
 };
-pub use store::{ExportError, InspectorAdmission, PanelStorage, Record, Store};
+pub use store::{DataScope, ExportError, InspectorAdmission, PanelStorage, Record, Store};
 
 fn settings_directory() -> Result<PathBuf, String> {
     work_client::native_config_directory().ok_or_else(|| "Plugin settings path unavailable".into())

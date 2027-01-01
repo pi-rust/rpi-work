@@ -4,6 +4,9 @@ use work_component_api::{
     Action, Bundle, Call, InstallRequest, Installed, Manifest, Panel, UI_PROTOCOL, jobs,
 };
 
+#[path = "mobile_tasks/mod.rs"]
+mod mobile_tasks;
+
 impl LocalWorkspace {
     pub(crate) fn register_job_capabilities(&self) -> Result<(), LocalError> {
         // The client resolves actions through the component catalog before calling a handler.
@@ -72,21 +75,22 @@ impl LocalWorkspace {
 
     /// List explicitly authorized, declarative items for an authenticated owner.
     pub fn mobile_catalog(&self) -> Result<work_component_api::mobile::Catalog, WorkspaceError> {
-        drop(self.lock()?);
-        self.inner
-            .components
-            .mobile_catalog()
-            .map_err(|e| LocalError::InvalidInput(e).into())
+        self.mobile_snapshot().map(|(_, catalog)| catalog)
     }
     /// Read the catalog and its opaque revision under one registry lock.
     pub fn mobile_snapshot(
         &self,
     ) -> Result<(String, work_component_api::mobile::Catalog), WorkspaceError> {
         drop(self.lock()?);
-        self.inner
+        let (revision, mut catalog) = self
+            .inner
             .components
             .mobile_snapshot()
-            .map_err(|e| LocalError::InvalidInput(e).into())
+            .map_err(LocalError::InvalidInput)?;
+        for item in &mut catalog.items {
+            item.project_v1();
+        }
+        Ok((revision, catalog))
     }
 
     /// Wait without holding workspace locks. The transport owns lease and timeout checks.
@@ -105,10 +109,27 @@ impl LocalWorkspace {
         item: work_component_api::mobile::Item,
     ) -> Result<work_component_api::mobile::Reply, WorkspaceError> {
         drop(self.lock()?);
-        self.inner
-            .components
-            .mobile_invoke(item)
-            .map_err(|e| LocalError::InvalidInput(e).into())
+        let host = &self.inner.components;
+        let mut selected = item;
+        if selected.operation == "show" && selected.id.starts_with("audit.") {
+            let mut audit = selected.clone();
+            audit.operation = "audit".into();
+            if host
+                .mobile_catalog()
+                .map_err(LocalError::InvalidInput)?
+                .items
+                .contains(&audit)
+            {
+                selected = audit;
+            }
+        } else if selected.operation == "audit" {
+            return Err(LocalError::InvalidInput("mobile_item_invalid".into()).into());
+        }
+        let mut reply = host
+            .mobile_invoke(selected)
+            .map_err(LocalError::InvalidInput)?;
+        reply.item.project_v1();
+        Ok(reply)
     }
     pub fn component_catalog(&self) -> Result<Vec<Installed>, WorkspaceError> {
         drop(self.lock()?);

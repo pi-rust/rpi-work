@@ -114,17 +114,15 @@ impl Manager {
                 return Ok(());
             }
         }
-        let store = Store::load_at(&self.directory);
-        let revision = store.as_ref().ok().map(|s| s.revision);
-        if revision.is_some() && self.revision == revision {
-            return Ok(());
-        }
-        // Device workers are independent. Never carry a process across an owner change.
-        let mut previous = std::mem::take(&mut self.workers);
-        self.events.clear();
-        self.revision = revision;
-        for record in store?.records {
-            if record.enabled
+        let mut store = Store::load_at(&self.directory).inspect_err(|_| {
+            self.workers.clear();
+            self.events.clear();
+            self.revision = None;
+        })?;
+        // Device policy can change independently of the archive registry. Reconcile
+        // the eligible set even if only the policy changed or expired.
+        store.records.retain(|record| {
+            record.enabled
                 && !record.development
                 && record
                     .manifest
@@ -132,19 +130,33 @@ impl Manager {
                     .as_ref()
                     .is_some_and(|bg| bg.activation != Activation::Project)
                 && record.inspector_grants.contains("background.run")
-            {
-                let id = record.manifest.id.clone();
-                let worker = previous
-                    .remove(&id)
-                    .filter(|old| {
-                        old.record.worker_revision == record.worker_revision
-                            && old.record.sha256 == record.sha256
-                            && old.record.inspector_grants == record.inspector_grants
-                            && old.record.manifest.background == record.manifest.background
-                    })
-                    .unwrap_or_else(|| Worker::new(record));
-                self.workers.insert(id, worker);
-            }
+                && crate::plugins::policy::check(&self.directory, record).is_ok()
+        });
+        if self.revision == Some(store.revision)
+            && self.workers.len() == store.records.len()
+            && store
+                .records
+                .iter()
+                .all(|r| self.workers.contains_key(&r.manifest.id))
+        {
+            return Ok(());
+        }
+        // Device workers are independent. Never carry a process across an owner change.
+        let mut previous = std::mem::take(&mut self.workers);
+        self.events.clear();
+        self.revision = Some(store.revision);
+        for record in store.records {
+            let id = record.manifest.id.clone();
+            let worker = previous
+                .remove(&id)
+                .filter(|old| {
+                    old.record.worker_revision == record.worker_revision
+                        && old.record.sha256 == record.sha256
+                        && old.record.inspector_grants == record.inspector_grants
+                        && old.record.manifest.background == record.manifest.background
+                })
+                .unwrap_or_else(|| Worker::new(record));
+            self.workers.insert(id, worker);
         }
         Ok(())
     }

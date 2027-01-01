@@ -1,0 +1,208 @@
+//! Local panel data admission. The bridge never accepts caller-supplied identities.
+use super::Shell;
+use crate::data::Node;
+use gpui::AppContext as _;
+use gpui::{AsyncWindowContext, PromptButton, PromptLevel, WeakEntity, Window};
+use serde_json::Value;
+use std::sync::Arc;
+use work_host::plugins::{DataScope, Store};
+use work_plugin_api::UiScope;
+
+const STALE: &str = "plugin_data_binding_expired";
+const INVALID: &str = "plugin_data_invalid";
+const MAX_REVIEW_KEYS: usize = 32;
+const MAX_REVIEW_BYTES: usize = 4096;
+
+struct Owner {
+    node: Node,
+    id: String,
+    digest: String,
+    revision: u64,
+    scope: DataScope,
+}
+
+fn owner(
+    shell: &Shell,
+    token: &Arc<()>,
+    navigation: Option<u64>,
+    window: &Window,
+) -> Option<Owner> {
+    if !shell.live_inspector(token, window) || navigation != Some(shell.navigation_revision) {
+        return None;
+    }
+    let node = shell.node.as_ref().filter(|n| n.is_local())?.clone();
+    let doc = shell.plugin_ui.document_for(token)?;
+    let binding = &doc.surface.binding;
+    if shell.plugin_binding(binding.scope).as_ref() != Some(binding) {
+        return None;
+    }
+    let project = binding.project.clone()?;
+    let scope = match binding.scope {
+        UiScope::Project => DataScope::Project(project),
+        UiScope::Session => DataScope::Session(project, binding.session.clone()?),
+        _ => return None,
+    };
+    let Some(Ok(Some(super::Document::Interactive(panel)))) = &doc.result else {
+        return None;
+    };
+    if panel.mount.is_none() || panel.error.is_some() {
+        return None;
+    }
+    Some(Owner {
+        node,
+        id: doc.surface.key.plugin.clone(),
+        digest: panel.sha256.clone(),
+        revision: doc.revision,
+        scope,
+    })
+}
+
+fn confirmation(cap: &str, args: &Value) -> Result<Option<String>, String> {
+    if !matches!(
+        cap,
+        "desktop.scopedConfig.export" | "desktop.scopedConfig.import"
+    ) {
+        return Ok(None);
+    }
+    let keys = args["keys"]
+        .as_array()
+        .filter(|v| (1..=MAX_REVIEW_KEYS).contains(&v.len()))
+        .ok_or(INVALID)?;
+    let mut lines = Vec::new();
+    for key in keys {
+        let name = key
+            .as_str()
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 128
+                    && s.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            })
+            .ok_or(INVALID)?;
+        let line = if cap == "desktop.scopedConfig.import" {
+            let values = args["backup"]["values"].as_array().ok_or(INVALID)?;
+            let mut matches = values.iter().filter(|v| v["key"] == *key);
+            let value = &matches.next().ok_or(INVALID)?["value"];
+            if matches.next().is_some() || !(value.is_boolean() || value.is_string()) {
+                return Err(INVALID.into());
+            }
+            format!("{name} = {}", value.to_string().escape_debug())
+        } else {
+            name.to_owned()
+        };
+        if lines.contains(&line) {
+            return Err(INVALID.into());
+        }
+        lines.push(line);
+    }
+    let detail = lines.join("\n");
+    if detail.len() > MAX_REVIEW_BYTES {
+        return Err(INVALID.into());
+    }
+    Ok(Some(detail))
+}
+
+pub(super) async fn invoke(
+    shell: &WeakEntity<Shell>,
+    cx: &mut AsyncWindowContext,
+    token: &Arc<()>,
+    cap: &str,
+    args: Value,
+    navigation: Option<u64>,
+) -> Result<Value, String> {
+    let prompt = confirmation(cap, &args)?;
+    let (binding, answer) = cx
+        .update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                let binding = owner(shell, token, navigation, window)?;
+                let answer = prompt.map(|detail| {
+                    let title = if cap == "desktop.scopedConfig.import" {
+                        shell.tr("恢复所选插件配置？", "Restore selected plugin settings?")
+                    } else {
+                        shell.tr(
+                            "允许插件备份所选配置？",
+                            "Allow this plugin to back up selected settings?",
+                        )
+                    };
+                    let label = match binding.scope {
+                        DataScope::Project(_) => shell.tr("当前项目", "Current project"),
+                        DataScope::Session(..) => shell.tr("当前会话", "Current session"),
+                    };
+                    let detail = format!("{} · {label}\n{detail}", binding.id);
+                    window.prompt(
+                        PromptLevel::Warning,
+                        title,
+                        Some(&detail),
+                        &[
+                            PromptButton::cancel(shell.tr("取消", "Cancel")),
+                            PromptButton::ok(shell.tr("确认", "Confirm")),
+                        ],
+                        cx,
+                    )
+                });
+                Some((binding, answer))
+            })
+        })
+        .map_err(|_| STALE)?
+        .map_err(|_| STALE)?
+        .ok_or(STALE)?;
+    if let Some(answer) = answer
+        && answer.await != Ok(1)
+    {
+        return Err("plugin_data_cancelled".into());
+    }
+    let (revision, id, digest, action) = (
+        binding.revision,
+        binding.id.clone(),
+        binding.digest.clone(),
+        cap.to_string(),
+    );
+    let guard = cx
+        .background_spawn(
+            async move { Store::admit_inspector_call(revision, &id, &digest, &action) },
+        )
+        .await?;
+    let valid = |cx: &mut AsyncWindowContext| {
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, _| {
+                owner(shell, token, navigation, window).is_some_and(|current| {
+                    current.revision == binding.revision
+                        && current.id == binding.id
+                        && current.digest == binding.digest
+                        && current.scope == binding.scope
+                        && current.node.same_connection(&binding.node)
+                })
+            })
+        })
+        .ok()
+        .and_then(Result::ok)
+            == Some(true)
+    };
+    if !valid(cx) {
+        return Err(STALE.into());
+    }
+    let scope = binding.scope.clone();
+    let result = cx
+        .background_spawn(async move { guard.scoped_data(scope, args) })
+        .await;
+    if !valid(cx) {
+        return Err(STALE.into());
+    }
+    result
+}
+
+#[cfg(test)]
+#[test]
+fn transfers_preview_only_explicit_keys_and_reject_ambiguous_values() {
+    use serde_json::json;
+    let mut input = json!({"keys":["enabled"],"backup":{"values":[{"key":"enabled","value":true},{"key":"untouched","value":"hidden"}]}});
+    assert_eq!(
+        confirmation("desktop.scopedConfig.import", &input)
+            .unwrap()
+            .as_deref(),
+        Some("enabled = true")
+    );
+    input["backup"]["values"][1]["key"] = json!("enabled");
+    assert!(confirmation("desktop.scopedConfig.import", &input).is_err());
+    assert!(confirmation("desktop.scopedConfig.export", &json!({"keys":["x\nspoof"]})).is_err());
+}

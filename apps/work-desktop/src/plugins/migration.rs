@@ -1,6 +1,8 @@
 //! Device-local exchange of allowlisted plugin preferences. A preview owns its input.
 #[path = "migration/health.rs"]
 mod health;
+#[path = "migration/mobile_review.rs"]
+mod mobile_review;
 
 use super::{Context, Div, HOST_VERSION, PathPromptOptions, Preferences, Shell, Store, Task, div};
 use gpui::prelude::*;
@@ -24,6 +26,9 @@ enum Output {
     Idle,
     Review(Revision, Arc<MigrationReview>),
     Health(u64, Vec<health::Finding>),
+    Mobile(Arc<mobile_review::Page>),
+    MobileInvalid,
+    MobileDecided,
     Exported,
     Import(Arc<OnceLock<()>>),
     Exists,
@@ -39,7 +44,10 @@ struct Revision {
 }
 
 fn read_list(path: &Path) -> Option<Vec<u8>> {
-    let limit = Preferences::MAX_MIGRATION_BYTES as u64;
+    read_bounded(path, Preferences::MAX_MIGRATION_BYTES as u64)
+}
+
+fn read_bounded(path: &Path, limit: u64) -> Option<Vec<u8>> {
     let meta = path.symlink_metadata().ok()?;
     if !meta.is_file() || meta.len() > limit {
         return None;
@@ -58,7 +66,7 @@ fn read_list(path: &Path) -> Option<Vec<u8>> {
     }
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() <= Preferences::MAX_MIGRATION_BYTES).then_some(bytes)
+    (bytes.len() as u64 <= limit).then_some(bytes)
 }
 
 fn export_list(path: &Path, prefs: &Preferences, store: &Store) -> Output {
@@ -306,6 +314,18 @@ impl Shell {
         );
         let message = match &state.output {
             Output::Idle => return pane,
+            Output::Mobile(page) => return self.mobile_review_panel(page, cx),
+            Output::MobileInvalid => self.tr(
+                "无法处理申请。请核对文件名、内容和申请有效期。",
+                "Check the file name, contents and request validity.",
+            ),
+            Output::MobileDecided => {
+                return pane.child(self.text(
+                    self.tr("已处理该申请。", "Request resolved."),
+                    12.,
+                    self.palette.muted,
+                ));
+            }
             Output::Import(committed) => {
                 return pane.when(
                     committed.get().is_some() && !self.plugin_ui.saving,
@@ -431,6 +451,26 @@ impl Shell {
                 .when(ready, |b| {
                     b.on_click(cx.listener(|shell, _, _, cx| shell.choose_migration_file(true, cx)))
                 }),
+            )
+            .when(
+                self.node
+                    .as_ref()
+                    .is_some_and(|n| n.resource_client().has_mobile_reviews()),
+                |row| {
+                    row.child(
+                        self.catalog_text_action(
+                            "mobile-reviews",
+                            self.tr("审核移动端申请", "Review mobile requests"),
+                            ready,
+                        )
+                        .debug_selector(|| "mobile-reviews".into())
+                        .when(ready, |b| {
+                            b.on_click(
+                                cx.listener(|shell, _, _, cx| shell.open_mobile_review(None, cx)),
+                            )
+                        }),
+                    )
+                },
             )
             .when(installed, |row| {
                 row.child(

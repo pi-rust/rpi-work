@@ -98,3 +98,9 @@ The transport must verify the current owner on each request before calling `Host
 The v1 catalog JSON remains compatible. Nodes with change notifications return `x-work-mobile-revision` even for empty lists. A foreground online workspace keeps at most one directory request outstanding with `?after=<revision>`. Installation, removal, reinstallation or grant changes return a new snapshot. After 12 seconds without changes the node returns `{"unchanged":true}`. Responses contain only the revision and authorized entries. They omit project and session data.
 
 Older nodes omit the header and retain manual refresh. Authorization expiry, backgrounding and disconnects cancel the wait. A new snapshot retires open menus and confirmations. Errors never replay writes.
+
+## Management and collaboration
+
+- [Management requests](mobile-management.md) · [Local owner review](mobile-owner.md)
+- [Installation audit, status subscription and cancellation](mobile-tasks.md)
+- [Manual visibility sync](mobile-sync.md) · [Restricted links and the offline directory](mobile-links.md)

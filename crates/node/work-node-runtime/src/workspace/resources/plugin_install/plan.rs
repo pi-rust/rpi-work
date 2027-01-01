@@ -64,7 +64,7 @@ fn problem(resource: &Resource, detail: &str) -> WorkspaceError {
     ))
 }
 
-fn lookup<'a>(
+pub(super) fn lookup<'a>(
     catalog: &'a NativeCatalog,
     resource: &Resource,
 ) -> Result<Option<&'a NativeResource>, WorkspaceError> {

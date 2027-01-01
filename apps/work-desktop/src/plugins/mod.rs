@@ -110,7 +110,7 @@ impl Catalog {
             Err(error) => eprintln!("桌面插件偏好：{error}"),
         }
         match Registry::load() {
-            Ok(store) => catalog.set_archives(Store(store)),
+            Ok(store) => catalog.set_archives(Store(store.desktop_snapshot())),
             Err(error) => catalog.archive_error = Some(error),
         }
         for problem in catalog.problems() {

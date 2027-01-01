@@ -98,3 +98,9 @@ rpi-work mobile-install demo.views 1.0.0 examples/mobile-actions/native.json --a
 目录的 v1 JSON 保持兼容。支持通知的节点在读取目录时返回 `x-work-mobile-revision`，空目录也有版本。在线前台工作区一次只发送一个带 `?after=<revision>` 的目录请求。节点在安装、移除、重装或授权变化后返回新快照，等待 12 秒仍没有变化则返回 `{"unchanged":true}`。通知只传版本和已授权的条目，不含项目或会话内容。
 
 旧节点没有该响应头，客户端仍支持手动刷新。授权过期、退到后台和断开连接会中止等待。新快照使旧菜单和确认失效。遇到错误不会重发写操作。
+
+## 管理与协作
+
+- [管理和发起请求](mobile-management.zh-CN.md) · [节点所有者审核](mobile-owner.zh-CN.md)
+- [安装健康审计、状态订阅和取消](mobile-tasks.zh-CN.md)
+- [主动同步显示偏好](mobile-sync.zh-CN.md) · [受限链接与离线目录](mobile-links.zh-CN.md)

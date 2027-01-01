@@ -253,3 +253,50 @@ pub async fn download_component(url: &str) -> Result<Bundle, ClientError> {
     bundle.validate().map_err(ClientError::ProtocolMismatch)?;
     Ok(bundle)
 }
+
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+use work_component_api::mobile_review::Review;
+
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+impl WorkspaceClient {
+    // Loopback and supervised HTTP clients are still remote for this operation.
+    fn review_owner(&self) -> Result<&crate::LocalWorkspace, ClientError> {
+        match self {
+            Self::Local(owner) => Ok(owner),
+            Self::Remote(_) => Err(crate::unsupported("mobile_review", "remote")),
+        }
+    }
+
+    /// Show the local review entry only when the owner has pending requests.
+    pub fn has_mobile_reviews(&self) -> bool {
+        self.review_owner()
+            .is_ok_and(|c| c.node_owner().component_host().has_pending_reviews())
+    }
+
+    /// Read pending changes from the in-process owner only.
+    pub fn pending_mobile_reviews(&self) -> Result<Vec<Review>, ClientError> {
+        self.review_owner()?
+            .node_owner()
+            .component_host()
+            .pending_reviews()
+            .map_err(ClientError::ProtocolMismatch)
+    }
+
+    /// Apply an explicitly confirmed, locally prepared review exactly once.
+    pub fn approve_mobile_review(&self, review: &Review) -> Result<(), ClientError> {
+        self.review_owner()?
+            .node_owner()
+            .component_host()
+            .approve_review(review)
+            .map_err(ClientError::ProtocolMismatch)
+    }
+
+    /// Reject a pending request without changing component permissions.
+    pub fn reject_mobile_review(&self, review: &Review) -> Result<(), ClientError> {
+        self.review_owner()?
+            .node_owner()
+            .component_host()
+            .reject_review(review)
+            .map_err(ClientError::ProtocolMismatch)
+    }
+}

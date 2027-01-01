@@ -533,7 +533,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       if (_online && _foreground) unawaited(_mobile.load(widget.node!));
       return;
     }
-    _mobile.clear();
+    if (event == LinkEvent.offline) {
+      _mobile.networkOffline(widget.node!);
+    } else {
+      _mobile.clear();
+    }
     _invalidateCatalog();
     if (event == LinkEvent.retry) {
       if (!_foreground) return;
@@ -2022,6 +2026,16 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             showNodeDiagnostics(this.context, widget.node!);
           },
         ),
+        if (_online && widget.node!.mobileComponentGeneration != null)
+          WorkPanelAction(
+            icon: LucideIcons300.layers,
+            label: context.tr('管理移动插件', 'Manage mobile plugins'),
+            onPressed: () {
+              Navigator.pop(context);
+              _mobile.manage(this.context);
+            },
+          ),
+        ?_mobile.linkButton(context, this.context, _linkProject),
         if (_online && widget.node!.canManageInvitations)
           WorkPanelAction(
             icon: LucideIcons300.share2,
@@ -2242,7 +2256,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     ),
   );
 
+  (String?, String?) _linkProject() => (
+    _selected == null ? _welcomeProject?.id : _selected!.projectId,
+    _projectId,
+  );
+
   Widget _workspace() {
+    _mobile.updateLinkProject(_linkProject);
     final selected = _selected;
     final node = widget.node;
     final wide = widget.welcomeDraft != null && workUsesWideLayout(context);

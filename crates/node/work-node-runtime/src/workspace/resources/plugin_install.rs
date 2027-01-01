@@ -9,6 +9,9 @@ use rpi_extcore::resources::{
     local::{LocalResourceOperation, LocalResourceRequest},
 };
 mod plan;
+mod transaction;
+#[cfg(all(test, unix))]
+mod transaction_tests;
 use plan::{Action, plan_resource, verified_resource};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -25,6 +28,7 @@ use work_plugin_api::{
 struct InstallOperation<'a> {
     label: String,
     action: Action<'a>,
+    resource: Option<&'a Resource>,
     operation: LocalResourceOperation,
     download: Option<PreparedDependency>,
 }
@@ -120,72 +124,32 @@ impl LocalWorkspace {
         let sources = tokio::task::spawn_blocking(move || stage_sources(&stage, &archive_copy))
             .await
             .map_err(|_| LocalError::Initialization("plugin snapshot worker failed".into()))??;
-        let operations =
+        let mut operations =
             self.plan_installation(&project, &catalog, resources, &sources, changes, downloads)?;
-        let needs_readback = !operations.is_empty();
-        let mut installed = Vec::new();
-        for InstallOperation {
-            label,
-            action,
-            operation,
-            download,
-        } in operations
-        {
-            if let Some(mut download) = download {
-                // Native receipts refer to this verified source, including after an uncertain write.
-                download.stage.disable_cleanup(true);
-            }
-            let request = LocalResourceRequest {
-                project_id: project.clone(),
-                scope: ResourceScope::Global,
-                operation,
-            };
-            let receipt = self
-                .run_resource_mutation(
-                    &project,
-                    NativeScope::Global,
-                    matches!(action, Action::Replace(..)),
-                    || {
-                        self.manage_local_resource(
-                            &service,
-                            request.clone(),
-                            Some(&catalog.profile),
-                        )
-                    },
-                )
-                .await
-                .map_err(|error| installation_error(&label, &installed, &error.to_string()))?;
-            let outcome = receipt.observation["data"]["outcome"].as_str();
-            if !receipt.success || !action.accepts(outcome) {
-                let error = receipt.observation["error"]
-                    .as_str()
-                    .unwrap_or("native result unconfirmed");
-                return Err(installation_error(&label, &installed, error));
-            }
-            if outcome != Some("unchanged") {
-                installed.push(label);
-            }
+        if operations.is_empty() {
+            let mut results = verified_results(resources, &sources, &catalog, &[])?;
+            results.extend(dependencies);
+            return Ok(results);
         }
-        let observed = if needs_readback {
-            self.catalog_for_scopes(&service, &[NativeScope::Global]).await.map_err(|error| {
-                conflict(&format!("Global readback failed after native installation. Retry the same archive. {error}"))
-            })?
-        } else {
-            catalog
-        };
-        let mut results = verified_results(resources, &sources, &observed, &installed)?;
-        let dependencies = if needs_readback {
-            let mut verified = resolve_external_dependencies(&observed, manifest)?;
-            for result in &mut verified {
-                result.reused =
-                    !installed.contains(&format!("{} {}", kind_name(result.kind), result.name));
+        let mut transaction = transaction::Transaction::new(
+            self,
+            &service,
+            &project,
+            &catalog,
+            changes,
+            archive,
+            &operations,
+        )?;
+        match transaction
+            .install(&mut operations, manifest, &sources)
+            .await
+        {
+            Ok(results) => {
+                transaction.commit();
+                Ok(results)
             }
-            verified
-        } else {
-            dependencies
-        };
-        results.extend(dependencies);
-        Ok(results)
+            Err(error) => Err(transaction.compensate(&operations, error).await),
+        }
     }
 
     // Validate the entire plan before the first write. The plan retains each
@@ -194,7 +158,7 @@ impl LocalWorkspace {
         &self,
         project: &str,
         catalog: &'a NativeCatalog,
-        resources: &[Resource],
+        resources: &'a [Resource],
         sources: &[Option<PathBuf>],
         changes: &ExtensionChanges,
         downloads: Vec<PreparedDependency>,
@@ -228,6 +192,7 @@ impl LocalWorkspace {
             operations.push(InstallOperation {
                 label,
                 action: Action::Install,
+                resource: None,
                 operation,
                 download: Some(download),
             });
@@ -239,11 +204,28 @@ impl LocalWorkspace {
                     .ok_or_else(|| invalid("missing staged plugin source"))?;
                 operations.push(InstallOperation {
                     label: resource_label(resource),
+                    resource: Some(resource),
                     action,
                     operation: action.operation(resource, source),
                     download: None,
                 });
             }
+        }
+        // The native owner forbids downgrades. Defer upgrades until all new
+        // resources and explicitly reversible same-version reinstalls settle.
+        operations.sort_by_key(|item| match item.action {
+            Action::Replace(_, plan::Replacement::Update) => 2,
+            Action::Replace(_, plan::Replacement::Reinstall) => 1,
+            _ => 0,
+        });
+        let mut names = BTreeSet::new();
+        if operations
+            .iter()
+            .any(|item| !names.insert(item.label.to_ascii_lowercase()))
+        {
+            return Err(conflict(
+                "ambiguous global resource names in plugin installation",
+            ));
         }
         Ok(operations)
     }
@@ -365,18 +347,6 @@ fn verify_dependency<'a>(
 
 fn resource_label(resource: &Resource) -> String {
     format!("{} {}", kind_name(resource.kind), resource.name)
-}
-
-fn installation_error(label: &str, installed: &[String], detail: &str) -> WorkspaceError {
-    let prefix = format!("Could not install global {label}: {detail}");
-    if installed.is_empty() {
-        conflict(&prefix)
-    } else {
-        conflict(&format!(
-            "{prefix}. Already installed: {}. Retry the same archive to resume.",
-            installed.join(", ")
-        ))
-    }
 }
 
 fn stage_sources(root: &Path, archive: &Archive) -> Result<Vec<Option<PathBuf>>, WorkspaceError> {

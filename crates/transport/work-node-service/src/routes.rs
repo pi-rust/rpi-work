@@ -21,6 +21,8 @@ use work_node_runtime::{
 
 // An encoded v1 item has seven bounded scalar fields and no nested content.
 const MAX_ITEM_BYTES: usize = 4096;
+// 64 v1 identities (two 96-byte IDs, digest, boolean and JSON keys) plus pins.
+const MAX_VISIBILITY_BYTES: usize = 24 * 1024;
 // Below the mobile HTTP response deadline (20s). Only opt-in GETs wait.
 const MOBILE_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
 const MOBILE_REVISION: &str = "x-work-mobile-revision";
@@ -432,7 +434,8 @@ pub(crate) async fn execute(state: Arc<ServerState>, request: ApiRequest) {
         }
     }
     let waiting =
-        path == "components/mobile" && method == Method::GET && query.contains_key("after");
+        (path == "components/mobile" && method == Method::GET && query.contains_key("after"))
+            || (path == "components/mobile/tasks/status" && method == Method::POST);
     let operation = perform(
         state.clone(),
         path,
@@ -676,7 +679,20 @@ async fn perform(
     // are rejected. A scoped grant cannot opt into an owner surface.
     if matches!(
         (method.as_str(), parts.as_slice()),
-        ("GET", ["components", "mobile"]) | ("POST", ["components", "mobile", "invoke"])
+        (
+            "GET",
+            ["components", "mobile"] | ["components", "mobile", "reviews", _]
+        ) | (
+            "POST",
+            ["components", "mobile", "invoke" | "reviews"]
+                | ["components", "mobile", "visibility", "read" | "publish"]
+                | [
+                    "components",
+                    "mobile",
+                    "tasks",
+                    "status" | "start" | "cancel"
+                ]
+        )
     ) {
         let lease = auth
             .as_ref()
@@ -687,6 +703,90 @@ async fn perform(
             })
             .ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "mobile_owner_required".into()))?;
         let invalid = || ApiError(StatusCode::BAD_REQUEST, "mobile_item_invalid".into());
+        if let [_, _, "visibility", action] = parts.as_slice() {
+            if !query.is_empty() || bytes.len() > MAX_VISIBILITY_BYTES {
+                return Err(invalid());
+            }
+            let host = w.component_host();
+            let expired = || ApiError(StatusCode::FORBIDDEN, "mobile_access_expired".into());
+            let conflict = || ApiError(StatusCode::CONFLICT, "mobile_visibility_changed".into());
+            let snapshot = match *action {
+                "read" => {
+                    let request = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+                    let pending = state
+                        .security
+                        .while_authorized(lease, &state.sharing, || {
+                            host.read_mobile_visibility(request)
+                        })
+                        .await
+                        .ok_or_else(expired)?
+                        .ok_or_else(conflict)?;
+                    // The publisher may use the same listener. Never recursively
+                    // acquire sharing's read lease while a writer is pending.
+                    host.finish_mobile_visibility(pending)
+                }
+                "publish" => {
+                    let request = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+                    let request = host
+                        .prepare_mobile_visibility(request)
+                        .ok_or_else(conflict)?;
+                    let access = Arc::downgrade(&state.access);
+                    let owner = lease.clone();
+                    state
+                        .security
+                        .while_authorized(lease, &state.sharing, || {
+                            host.publish_mobile_visibility(
+                                request,
+                                Arc::new(move || {
+                                    access.upgrade().is_some_and(|state| {
+                                        !*state.shutdown.borrow() && owner.is_valid(&state.sharing)
+                                    })
+                                }),
+                            )
+                        })
+                        .await
+                        .ok_or_else(expired)?
+                }
+                _ => return Err(invalid()),
+            }
+            .ok_or_else(conflict)?;
+            return Ok(([(header::CACHE_CONTROL, "no-store")], Json(snapshot)).into_response());
+        }
+        if let [_, _, "reviews", rest @ ..] = parts.as_slice() {
+            // Reviews are requests only. No HTTP endpoint may approve one. The
+            // host checks this login again under the owner registration lock.
+            if !query.is_empty() || bytes.len() > MAX_ITEM_BYTES {
+                return Err(invalid());
+            }
+            let host = w.component_host();
+            let receipt = match rest {
+                [] => {
+                    let request = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+                    let access = Arc::downgrade(&state.access);
+                    let owner = lease.clone();
+                    host.request_review(
+                        lease.principal(),
+                        request,
+                        Arc::new(move || {
+                            access.upgrade().is_some_and(|state| {
+                                !*state.shutdown.borrow() && owner.is_valid(&state.sharing)
+                            })
+                        }),
+                    )
+                }
+                [id] if bytes.is_empty()
+                    && id.len() == 32
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) =>
+                {
+                    host.review_receipt(lease.principal(), id)
+                }
+                _ => return Err(invalid()),
+            }
+            .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "mobile_review_unavailable".into()))?;
+            return Ok(([(header::CACHE_CONTROL, "no-store")], Json(receipt)).into_response());
+        }
         // The revision is the same lowercase 64-hex generation pinned by v1 items.
         let after = query.get("after").filter(|v| {
             method == Method::GET
@@ -696,6 +796,63 @@ async fn perform(
         });
         if query.len() != usize::from(after.is_some()) || bytes.len() > MAX_ITEM_BYTES {
             return Err(invalid());
+        }
+        if let [_, _, "tasks", action] = parts.as_slice() {
+            let expired = || ApiError(StatusCode::FORBIDDEN, "mobile_access_expired".into());
+            let principal = lease.principal();
+            let data = match *action {
+                "status" => {
+                    let read = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+                    let poll = || w.mobile_task_read(principal, &read);
+                    let (data, next) = state
+                        .security
+                        .while_authorized(lease, &state.sharing, poll)
+                        .await
+                        .ok_or_else(expired)??;
+                    if let Some(mut next) = next {
+                        tokio::select! {
+                            () = lease.invalidated(&state.sharing, &state.shutdown) => return Ok(security::lease_failure(&state, lease)),
+                            changed = w.mobile_changed(&data.generation) => changed?,
+                            _ = next.changed() => (),
+                            () = tokio::time::sleep(MOBILE_WAIT) => (),
+                        }
+                        state
+                            .security
+                            .while_authorized(lease, &state.sharing, poll)
+                            .await
+                            .ok_or_else(expired)??
+                            .0
+                    } else {
+                        data
+                    }
+                }
+                "start" => {
+                    let item = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+                    let owner = lease.clone();
+                    let access = state.access.clone();
+                    let revoked =
+                        async move { owner.invalidated(&access.sharing, &access.shutdown).await };
+                    state
+                        .security
+                        .while_authorized(lease, &state.sharing, || {
+                            w.mobile_task_start(principal, item, revoked)
+                        })
+                        .await
+                        .ok_or_else(expired)??
+                }
+                "cancel" => {
+                    let cancel = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+                    state
+                        .security
+                        .while_authorized(lease, &state.sharing, || {
+                            w.mobile_task_cancel(principal, &cancel)
+                        })
+                        .await
+                        .ok_or_else(expired)??
+                }
+                _ => return Err(invalid()),
+            };
+            return Ok(([(header::CACHE_CONTROL, "no-store")], Json(data)).into_response());
         }
         let item = if method == Method::POST {
             Some(serde_json::from_slice(&bytes).map_err(|_| invalid())?)

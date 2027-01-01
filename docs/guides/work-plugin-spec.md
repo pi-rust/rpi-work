@@ -139,7 +139,7 @@ Matching archive resources can satisfy version ranges. A digest-pinned dependenc
 
 Desktop and CLI check the host range and panel capabilities before installation. After approval, they reuse verified global resources and fetch missing compatible prebuilt releases from the official catalog. Extensions come from `pi-rust/rpi-extension` and packages from `pi-rust/rpi-package`. Bundle a skill with the plugin or specify a collection such as `"bundle": "rpi-skills-rpi"` on a `skill` dependency. WorkrPi selects just `skills/<name>` from the matching `pi-rust/rpi-skills` release. Standalone external skills without a collection must already be installed. Set `engines.work` to require a host that understands any new fields.
 
-Conflicting global resources, digest mismatches and incompatible current catalog versions block installation. WorkrPi stages downloads before making changes and checks installed resources again before registering the plugin. After a partial native write, retry the same archive to reuse successful installations. Select resources separately for each project or session.
+Conflicting global resources, digest mismatches and incompatible current catalog versions block installation. WorkrPi stages downloads before making changes and checks installed resources again before registering the plugin. After a failure the node checks confirmed writes in reverse order. Only verifiable, exclusive and reversible changes qualify for compensation. Review the [installation receipt](plugin-transactions.md) and observed state before any retry. Never replay a write with an unknown outcome. Select resources separately for each project or session.
 
 ## Project and session icons
 
@@ -690,3 +690,10 @@ Use `ctx.call('desktop.reportUiAction',{invocationId,status:'progress',progress:
 - [Tool Lab](tool-lab.md) offers parameter forms, validation, dependency graphs and offline tests. Live operations are limited to reviewed local reads.
 
 See [worker lifecycle and quotas](plugin-runtime.md), [release security, publishers and offline distribution](plugin-market.md) and [mobile native views](mobile-plugins.md).
+
+## Local data and release policy
+
+- [Project and session data](plugin-data.md) require individual `desktop.data.*` and `desktop.scopedConfig.*` grants. The existing `desktop.config.get` retains its semantics. Keep credentials, conversation bodies and private information out of these non-sensitive records.
+- [Signature and organization policy](plugin-policy.md) is managed on the local device. It can restrict installation and execution by digest, version and source. Without a policy, existing behavior is preserved.
+- [Scheduled checks and project recommendations](plugin-discovery.md) provide information only. They never install updates automatically.
+- [Mobile requests](mobile-owner.md) require approval by the local owner. Invitations and scoped logins cannot use this feature.

@@ -1,0 +1,52 @@
+# 插件私有记录与分域配置
+
+[English](plugin-data.md) · [SDK 类型](../../crates/foundation/work-plugin-api/sdk/scoped-data.d.mts)
+
+这些面板动作只适合保存在本机的少量**非敏感**数据。每个动作都需要针对当前归档单独授权，并在组件动作中声明 `localOnly: true`。宿主根据当前本机绑定选择项目，或选择项目与会话的组合。面板不能指定目标、执行 SQL 或传入文件路径。绑定过期或连接远程节点时，宿主应拒绝调用。旧宿主无法加载要求这些新动作的组件。原有 `desktop.storage.*` 数据独立保留。
+
+每个插件使用一个私有 SQLite 文件。数据按归档摘要、本机配置目录、项目、可选会话和数据类别隔离。不同归档从空数据开始。卸载后数据保留在磁盘上，重新安装相同归档并重新授权后可再次访问，旧面板实例不能使用新授权。会话不继承项目值。SQLite 以明文保存 JSON。宿主会拦截常见凭据字段和格式，但无法识别所有机密，请用专用凭据服务保存凭据。
+
+## 读取和提交
+
+例如，在组件的 `actions` 中声明两个动作。
+
+```json
+{
+  "readMode": {"capability":"desktop.scopedConfig.get","localOnly":true},
+  "setMode": {"capability":"desktop.scopedConfig.commit","localOnly":true}
+}
+```
+
+在插件清单第 2 版的 `configuration` 中声明对应字段。
+
+```json
+{"mode":{"type":"choice","label":"视图","options":["full","compact"],"default":"full"}}
+```
+
+这里仅支持 `toggle` 和 `choice`。同一作用域内，记录和配置各有一个初始值为 `0` 的版本号，同类所有键共享版本。每批成功提交只递增一次，删除不存在的键也会递增。提交前先读取当前版本。
+
+```js
+const current = await panel.call('readMode', {key: 'mode'});
+await panel.call('setMode', {
+  expectedVersion: current.version,
+  changes: [{key: 'mode', value: 'compact'}]
+});
+```
+
+| 能力 | 请求 | 返回结果 |
+| --- | --- | --- |
+| `desktop.data.get` | `{key}` | `{version,found,value}`。缺失时返回 `false` 和 `null`，已保存 JSON `null` 时返回 `true`。 |
+| `desktop.data.list` | `{after?,limit?}` | `{version,keys,next}`。按键的二进制顺序排列。用 `next` 作为下一页的 `after`，不含该键，直到 `null`。默认 32，范围 1–64。版本变化时重新分页。 |
+| `desktop.data.commit` | `{expectedVersion,changes}` | 全部写入和删除成功后返回 `{version}`。 |
+| `desktop.scopedConfig.get` | `{key}` | `{version,found,value}`。未设置时返回 `false` 和清单默认值。 |
+| `desktop.scopedConfig.commit` | `{expectedVersion,changes}` | 返回 `{version}`，删除后恢复默认值。 |
+| `desktop.scopedConfig.export` | `{keys}` | `{version,backup}`，只包含选中配置的生效值。 |
+| `desktop.scopedConfig.import` | `{expectedVersion,keys,backup}` | 只恢复选中的备份项，成功后返回 `{version}`。 |
+
+每批变更或选择包含 1–32 个互不重复的键。变更项格式为 `{key,value}` 或 `{key,delete:true}`。键不能全为空白、包含控制字符或超过 128 个 UTF-8 字节。请求按紧凑 JSON 计算，最多 15 KiB，含外层对象最多 16 层，单个编码值最多 8 KiB。同一插件的所有作用域和归档合计最多 2,048 条记录，编码后的键和值共 4 MiB，数据库文件上限 16 MiB。未知字段或类型错误会导致整次请求失败。
+
+## 备份与恢复所选配置
+
+导出和导入均须由用户明确确认。宿主应展示准确的选择范围和要恢复的值，确认后复核原面板、本机绑定、注册版本和当前能力，面板已替换时丢弃迟到回包。导出时可能初始化本机数据库。备份对象格式为 `{format:1,binding,values:[{key,value}]}`。请原样保留 `binding`。恢复时传入目标当前版本，只能恢复到同一本机数据库、归档和作用域。所有备份项都必须重新通过清单校验。备份不包含数据记录、机密或授权，也不能转移权限。导入时按不可信输入处理。
+
+遇到 `plugin_data_conflict` 请重新读取并决定是否提交。`plugin_data_invalid` 表示请求格式错误、字段不受支持或备份不匹配。`plugin_data_limit` 表示大小或配额超限。`plugin_data_unavailable` 可能表示数据库忙、路径不安全或文件损坏。回包丢失时先回读状态，再决定是否需要写入。

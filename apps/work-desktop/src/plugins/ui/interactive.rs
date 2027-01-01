@@ -8,6 +8,7 @@ mod completions;
 mod controls;
 pub(super) mod lifecycle;
 mod project;
+mod scoped_data;
 mod sessions;
 mod state;
 use state::{StateField, Subscription};
@@ -362,13 +363,23 @@ impl Shell {
         let sha256 = panel.sha256.clone();
         let token_for_calls = token.clone();
         let watched_revision = revision;
+        let watch_plugin = surface.key.plugin.clone();
         let token_for_watch = token.clone();
         let watch_background = background.clone();
         let watch = cx.spawn(async move |this, cx| {
             loop {
                 watch_background.timer(Duration::from_secs(1)).await;
+                let checking = watch_plugin.clone();
                 let observed = watch_background
-                    .spawn(async { work_host::plugins::Store::load() })
+                    .spawn(async move {
+                        let store = work_host::plugins::Store::load()?;
+                        if let Some(record) =
+                            store.records().iter().find(|r| r.manifest.id == checking)
+                        {
+                            work_host::plugins::policy::inspect(record)?;
+                        }
+                        Ok::<_, String>(store.desktop_snapshot())
+                    })
                     .await;
                 let Ok(keep_watching) = this.update(cx, |shell, cx| match observed {
                     Ok(store) if store.revision == watched_revision => true,
@@ -445,6 +456,10 @@ impl Shell {
                     match authorized {
                         Ok(_) if trace_read && !valid_trace_cursor(&request.arguments, trace_cursor.as_ref()) => {
                             Err("The session trace cursor expired. Refresh the trace.".into())
+                        }
+                        Ok(admission) if work_core::components::SCOPED_DATA_OPERATIONS.contains(&action.capability.as_str())=>{
+                            drop(admission);
+                            scoped_data::invoke(&this,cx,&token_for_calls,&action.capability,request.arguments,navigation).await
                         }
                         Ok(admission) if work_plugin_api::PROJECT_WORKER_CONTROLS.contains(&action.capability.as_str()) => {
                             drop(admission);

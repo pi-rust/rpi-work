@@ -115,6 +115,16 @@ pub const LOCATE_SEARCH_RESULT: &str = "desktop.locateSearchResult";
 pub const OFFER_CONTEXT: &str = "desktop.offerContext";
 /// Offer inert suggestions for one explicit, version-bound local editor gesture.
 pub const OFFER_EDITOR_SERVICES: &str = "desktop.offerEditorServices";
+/// Data actions are local and scoped by the authenticated panel, never its arguments.
+pub const SCOPED_DATA_OPERATIONS: &[&str] = &[
+    "desktop.data.list",
+    "desktop.data.get",
+    "desktop.data.commit",
+    "desktop.scopedConfig.get",
+    "desktop.scopedConfig.commit",
+    "desktop.scopedConfig.export",
+    "desktop.scopedConfig.import",
+];
 /// Publish display state and local search candidates for declared plugin entries.
 pub const SET_UI_ITEMS: &str = "desktop.setUiItems";
 /// Apply one revision-checked batch of UI updates.
@@ -203,6 +213,7 @@ fn supports_desktop_action(name: &str) -> bool {
         || BROWSER_OPERATIONS.contains(&name)
         || PROJECT_OPERATIONS.contains(&name)
         || SESSION_OPERATIONS.contains(&name)
+        || SCOPED_DATA_OPERATIONS.contains(&name)
 }
 
 pub mod editor;
@@ -373,6 +384,7 @@ impl Bundle {
                     || matches!(a.capability.as_str(), LIST_UI_GROUPS | OBSERVE_CORRELATED)
                     || a.capability == "desktop.readToolDefinitionUsage"
                     || a.capability.starts_with("desktop.runtime.")
+                    || SCOPED_DATA_OPERATIONS.contains(&a.capability.as_str())
                     || a.capability == OFFER_EDITOR_SERVICES
                     || matches!(
                         a.capability.as_str(),
@@ -533,3 +545,6 @@ pub struct Call {
 }
 #[cfg(not(target_arch = "wasm32"))]
 pub mod host;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use host::mobile_review;

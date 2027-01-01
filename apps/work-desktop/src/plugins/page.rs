@@ -504,7 +504,8 @@ impl Shell {
             let (archives, preferences, legacy) = background
                 .spawn(async move {
                     (
-                        work_host::plugins::Store::load(),
+                        work_host::plugins::Store::load()
+                            .map(work_host::plugins::Store::desktop_snapshot),
                         Preferences::load(),
                         manual.then(work_host::plugins::legacy_catalog),
                     )
@@ -639,7 +640,8 @@ impl Shell {
                             work_host::plugins::Store::reload_development_archive(
                                 &path,
                                 HOST_VERSION,
-                            ),
+                            )
+                            .map(work_host::plugins::Store::desktop_snapshot),
                         ))
                     })
                     .await;
@@ -947,7 +949,7 @@ impl Shell {
                                 Registration::Standard,
                                 || {},
                             )
-                            .map(|(store, _)| Some(store))
+                            .map(|(Store(store), _)| Some(Store(store.desktop_snapshot())))
                         })
                         .await
                 }
@@ -2181,6 +2183,34 @@ impl Shell {
             work_plugin_api::LOCATE_SEARCH_RESULT => (
                 "经确认定位到本次点选的搜索结果",
                 "Ask to locate the selected search result",
+            ),
+            "desktop.data.list" => (
+                "列出当前项目或会话的插件私有记录键",
+                "List this plugin’s local project or session keys",
+            ),
+            "desktop.data.get" => (
+                "读取当前项目或会话的插件私有数据",
+                "Read this plugin’s local project or session data",
+            ),
+            "desktop.data.commit" => (
+                "按版本更新当前项目或会话的插件私有记录",
+                "Update this plugin’s scoped records by version",
+            ),
+            "desktop.scopedConfig.get" => (
+                "读取当前作用域的非敏感配置",
+                "Read non-sensitive settings in the current scope",
+            ),
+            "desktop.scopedConfig.commit" => (
+                "按版本更新当前作用域的选项和开关",
+                "Update scoped choices and toggles by version",
+            ),
+            "desktop.scopedConfig.export" => (
+                "确认后备份所选配置",
+                "Back up selected settings after confirmation",
+            ),
+            "desktop.scopedConfig.import" => (
+                "确认后恢复所选配置",
+                "Restore selected settings after confirmation",
             ),
             work_plugin_api::OFFER_EDITOR_SERVICES => (
                 "为本次本机编辑器操作提交建议。修改须经审核，不自动保存",
@@ -4067,7 +4097,7 @@ impl Shell {
             let write = background.spawn(async move {
                 let _registry = PLUGIN_WRITES.lock().await;
                 let _ = started.send(());
-                action()
+                action().map(|(Store(store), notice)| (Store(store.desktop_snapshot()), notice))
             });
             if start.await.is_ok() && digest.is_some() {
                 let _ = this.update(cx, |shell, cx| {

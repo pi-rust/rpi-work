@@ -18,6 +18,7 @@ mod tests;
 pub(super) struct State {
     pub(super) open: bool,
     snapshot: Option<Snapshot>,
+    discovery: browser::discovery::Discovery,
     picker: Option<Task<()>>,
     candidate: Option<String>,
     invalid_source: bool,
@@ -117,6 +118,7 @@ impl State {
     }
 
     fn reset_results(&mut self) {
+        self.discovery.stop_checks();
         self.snapshot = None;
         self.notes = None;
         self.group = None;
@@ -231,10 +233,12 @@ impl Shell {
             *state = State::default();
         } else {
             state.open = true;
+            state.discovery.observe(cx);
             // Other windows can change the device preferences during a transfer.
             state._observer = Some(cx.observe_global::<DevicePreferences>(|shell, cx| {
                 let prefs = &cx.global::<DevicePreferences>().0;
                 let page = &mut shell.resource_settings.plugins;
+                page.market.discovery.preferences_changed(prefs);
                 if let Some(snapshot) = &page.market.snapshot
                     && !snapshot.current(prefs)
                 {
@@ -305,6 +309,7 @@ impl Shell {
         });
         let revision = self.desktop_plugins.preferences.revision();
         let state = &mut self.resource_settings.plugins.market;
+        state.discovery.stop_checks();
         state.candidate = None;
         state.invalid_source = false;
         state.picker = Some(cx.spawn(async move |this, cx| {

@@ -194,3 +194,226 @@ final class MobileCatalogRead {
     return (revision: revision, items: items);
   }
 }
+
+/// A node-generated audit view, bound to the exact visible installation.
+final class MobileTaskAccess {
+  const MobileTaskAccess._(this.item, this.canStart, this.canCancel);
+  final MobileComponent item;
+  final bool canStart;
+  final bool canCancel;
+  static const _status = 'audit.status';
+  static const _start = 'audit.start';
+  static const _cancel = 'audit.cancel';
+
+  /// A plain v1 details view cannot grant access. The server also verifies
+  /// the original audit declaration and current grants on every task request.
+  static MobileTaskAccess? resolve(
+    MobileComponent selected,
+    MobileView view,
+    List<MobileComponent> visible,
+  ) {
+    if (!visible.contains(selected) ||
+        !const {_status, _start, _cancel}.contains(selected.id) ||
+        selected.slot != MobileSlot.settings ||
+        selected.operation != MobileOperation.show ||
+        view.blocks.length != 1) {
+      return null;
+    }
+    final marker = view.blocks.single;
+    if (marker is! MobileDetails ||
+        marker.label != selected.id ||
+        marker.body != selected.generation) {
+      return null;
+    }
+    MobileComponent? grant(String id) => visible
+        .where(
+          (i) =>
+              i.plugin == selected.plugin &&
+              i.sha256 == selected.sha256 &&
+              i.generation == selected.generation &&
+              i.slot == selected.slot &&
+              i.operation == selected.operation &&
+              i.id == id,
+        )
+        .firstOrNull;
+    final status = grant(_status);
+    return status == null
+        ? null
+        : MobileTaskAccess._(
+            status,
+            grant(_start) != null,
+            grant(_cancel) != null,
+          );
+  }
+}
+
+/// Terminal states never turn back into running in a single subscription.
+enum MobileTaskState { idle, running, completed, cancelled, failed }
+
+/// Small, payload-free installation audit snapshot.
+final class MobileTaskProgress {
+  const MobileTaskProgress._(
+    this._item,
+    this.taskId,
+    this.state,
+    this.completed,
+    this.total,
+  );
+  final MobileComponent _item;
+  final String taskId;
+  final MobileTaskState state;
+  final int completed;
+  final int total;
+  bool get running => state == MobileTaskState.running;
+  static final _id = RegExp(r'^[a-f0-9]{32}$');
+  // Schema 1 allows at most 32 manifest actions per component.
+  static const _maxChecks = 32;
+
+  /// Reject malformed, misbound, regressing and inconsistent replies.
+  static MobileTaskProgress decode(
+    MobileTaskAccess access,
+    Object? raw, {
+    MobileTaskProgress? previous,
+  }) {
+    final data = _object(raw);
+    final item = access.item;
+    final id = _string(data['taskId']);
+    final state = MobileTaskState.values
+        .where((s) => s.name == data['state'])
+        .firstOrNull;
+    final done = data['completed'];
+    final total = data['total'];
+    if (data.length != 6 ||
+        data['plugin'] != item.plugin ||
+        data['generation'] != item.generation ||
+        state == null ||
+        done is! int ||
+        total is! int ||
+        done < 0 ||
+        done > total ||
+        total > _maxChecks ||
+        (state == MobileTaskState.idle
+            ? (id.isNotEmpty || total != 0)
+            : (!_id.hasMatch(id) ||
+                  total == 0 ||
+                  (done == total) != (state == MobileTaskState.completed))) ||
+        (previous != null &&
+            (!previous.running ||
+                previous._item != item ||
+                previous.taskId != id ||
+                previous.total != total ||
+                done < previous.completed))) {
+      throw const FormatException();
+    }
+    return MobileTaskProgress._(item, id, state, done, total);
+  }
+}
+
+/// One abortable status subscription read. Writes are never replayed or aborted.
+final class MobileTaskRead {
+  HttpClientRequest? _pending;
+  bool _cancelled = false;
+  bool _used = false;
+  void cancel() {
+    _cancelled = true;
+    _pending?.abort();
+    _pending = null;
+  }
+}
+
+/// Owner-only, pinned node operations. No session content is sent.
+extension MobileTasks on WorkNode {
+  /// Read immediately or wait for progress of one known running task.
+  Future<MobileTaskProgress> readMobileTask(
+    Object generation,
+    MobileTaskAccess access,
+    MobileTaskRead read, {
+    MobileTaskProgress? previous,
+    required bool Function() isCurrent,
+  }) => _taskRequest(
+    generation,
+    access,
+    'status',
+    isCurrent,
+    previous: previous,
+    read: read,
+  );
+
+  /// Start only in response to the owner's explicit choice.
+  Future<MobileTaskProgress> startMobileTask(
+    Object generation,
+    MobileTaskAccess access, {
+    required bool Function() isCurrent,
+  }) => _taskRequest(generation, access, 'start', isCurrent);
+
+  /// Stop only the exact task reviewed by the owner.
+  Future<MobileTaskProgress> cancelMobileTask(
+    Object generation,
+    MobileTaskAccess access,
+    MobileTaskProgress previous, {
+    required bool Function() isCurrent,
+  }) =>
+      _taskRequest(generation, access, 'cancel', isCurrent, previous: previous);
+
+  Future<MobileTaskProgress> _taskRequest(
+    Object generation,
+    MobileTaskAccess access,
+    String action,
+    bool Function() isCurrent, {
+    MobileTaskProgress? previous,
+    MobileTaskRead? read,
+  }) async {
+    bool current() =>
+        generation == mobileComponentGeneration &&
+        read?._cancelled != true &&
+        isCurrent();
+    const stale = NodeException(_invalidResponse);
+    if (!current() ||
+        read?._used == true ||
+        (action == 'start' && !access.canStart) ||
+        (action == 'cancel' && (!access.canCancel || previous == null)) ||
+        (previous != null &&
+            (!previous.running || previous._item != access.item))) {
+      throw stale;
+    }
+    read?._used = true;
+    try {
+      final result = await _request(
+        'POST',
+        ['components', 'mobile', 'tasks', action],
+        body: action == 'start'
+            ? access.item._body
+            : {
+                'item': access.item._body,
+                'taskId': previous?.taskId ?? '',
+                if (read != null) 'after': previous?.completed ?? 0,
+              },
+        mutation: read == null,
+        markForbiddenAsAuthorizationLost: false,
+        isCurrent: current,
+        onRequest: read == null ? null : (request) => read._pending = request,
+        acceptResponse: (response) =>
+            current() &&
+            (response.statusCode == HttpStatus.ok ||
+                response.statusCode >= HttpStatus.multipleChoices),
+        responseLimit: MobileComponent._textBytes,
+        decode: (raw) {
+          final data = MobileTaskProgress.decode(
+            access,
+            raw,
+            previous: previous,
+          );
+          if ((action == 'start' && (!data.running || data.completed != 0)) ||
+              (action == 'cancel' && data.running)) {
+            throw const FormatException();
+          }
+          return data;
+        },
+      );
+      if (!current()) throw stale;
+      return result;
+    } finally {
+      read?._pending = null;
+    }
+  }
+}

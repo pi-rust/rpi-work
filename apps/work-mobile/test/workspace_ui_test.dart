@@ -24,6 +24,7 @@ import 'package:work_mobile/src/conversation/agent_model_picker.dart';
 import 'package:work_mobile/src/conversation/draft_store.dart';
 import 'package:work_mobile/src/conversation/transcript.dart'
     show ChatMessageTile;
+import 'package:work_mobile/src/mobile_components.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 import 'package:work_mobile/src/work_controls.dart';
 import 'package:work_mobile/src/work_theme.dart';
@@ -134,6 +135,149 @@ void main() {
       expect(node.prompts, isEmpty);
     },
   );
+
+  Future<void> manage(WidgetTester t) async {
+    final scope = find.byType(MobileScope).first;
+    final catalog = t.widget<MobileScope>(scope).notifier!;
+    unawaited(catalog.manage(t.element(scope)));
+    await t.pumpAndSettle();
+  }
+
+  _MobileNode managedNode(List<MobileSlot> slots) => _MobileNode()
+    ..listing = (Completer<List<MobileComponent>>()
+      ..complete(
+        MobileComponent.decodeList({
+          'schemaVersion': 1,
+          'items': slots.map(componentItem).toList(),
+        }),
+      ));
+
+  testWidgets(
+    'mobile management previews and hides one entry locally then restores it',
+    (t) async {
+      _setViewport(t, const Size(320, 680));
+      final node = managedNode([
+        MobileSlot.workspaceCards,
+        MobileSlot.settings,
+      ]);
+      await _show(t, node);
+      await manage(t);
+      expect(find.text('node.mobile.workspaceCards'), findsOneWidget);
+      await tap(t, find.text('查看内容').first);
+      await preview(t, MobileSlot.workspaceCards);
+      await tap(t, find.text('在本机隐藏').first);
+      expect(find.text('已隐藏 · 恢复显示'), findsOneWidget);
+      await tap(t, find.byType(BackButton));
+      expect(find.text('工作区插件'), findsNothing);
+      expect(find.text('插件设置'), findsOneWidget);
+      await manage(t);
+      await tap(t, find.text('已隐藏 · 恢复显示'));
+      await tap(t, find.byType(BackButton));
+      expect(find.text('工作区插件'), findsOneWidget);
+      expect(node.calls, [MobileSlot.workspaceCards]);
+      expect(node.reviews, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'mobile management submits a reduction only after confirmation and refreshes on demand',
+    (t) async {
+      final node = managedNode([MobileSlot.settings, MobileSlot.notifications]);
+      await _show(t, node);
+      await manage(t);
+      await tap(t, find.text('申请撤销此项授权').first);
+      await tap(t, find.text('申请缩小授权'));
+      expect(find.text('撤销 · settings'), findsOneWidget);
+      expect(find.text('保留 · notifications'), findsOneWidget);
+      await tap(t, find.text('取消'));
+      expect(node.reviews, isEmpty);
+      await tap(t, find.text('申请缩小授权'));
+      await tap(t, find.text('提交审核'));
+      expect(node.reviews.single.operation, MobileReviewOperation.grants);
+      expect(node.reviews.single.items, ['notifications']);
+      expect(find.text('等待所有者审核'), findsOneWidget);
+      await tap(t, find.byType(BackButton));
+      expect(find.text('插件设置'), findsOneWidget);
+      await manage(t);
+      expect(node.receiptReads, 0);
+      await tap(t, find.byTooltip('刷新收据'));
+      expect(node.receiptReads, 1);
+      expect(find.text('审核通过，以节点清单为准'), findsOneWidget);
+      expect(find.text('Test settings'), findsOneWidget);
+      await tap(t, find.text('申请卸载'));
+      await tap(t, find.text('提交审核'));
+      expect(node.reviews.last.operation, MobileReviewOperation.remove);
+      expect(node.reviews.last.items, isEmpty);
+      expect(node.calls, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'mobile management empty catalog supports ID-only install and old nodes in English',
+    (t) async {
+      const channel = MethodChannel('rpi_work/language');
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async => 'en');
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final node = managedNode([])..unsupported = true;
+      await _show(t, node);
+      expect(find.text('Manage mobile plugins'), findsNothing);
+      await manage(t);
+      expect(find.text('No granted items'), findsOneWidget);
+      await t.enterText(find.byType(TextField), 'https://example.test');
+      await t.pumpAndSettle();
+      expect(find.textContaining('without a URL'), findsOneWidget);
+      expect(
+        t.widget<OutlinedButton>(find.byType(OutlinedButton)).onPressed,
+        isNull,
+      );
+      await t.enterText(find.byType(TextField), 'example.id');
+      await tap(t, find.text('Request installation'));
+      await tap(t, find.text('Submit for review'));
+      expect(node.reviews.single.operation, MobileReviewOperation.install);
+      expect(node.reviews.single.plugin, 'example.id');
+      expect(find.textContaining('Reviews are unsupported'), findsOneWidget);
+      expect(find.byTooltip('Refresh receipt'), findsNothing);
+      expect(node.calls, isEmpty);
+    },
+  );
+
+  for (final late in [false, true]) {
+    testWidgets(
+      'mobile management retires old removal on reinstall, late=$late',
+      (t) async {
+        final node = _MobileNode();
+        final wait = Completer<MobileSnapshot>();
+        MobileSnapshot snapshot(String revision) => (
+          revision: revision,
+          items: MobileComponent.decodeList({
+            'schemaVersion': 1,
+            'items': [
+              {...componentItem(MobileSlot.settings), 'generation': revision},
+            ],
+          }),
+        );
+        node.watch = (read) async =>
+            read.after == null ? snapshot('1' * 64) : wait.future;
+        await _show(t, node);
+        await manage(t);
+        await tap(t, find.text('申请卸载'));
+        if (late) {
+          node.pendingReview = Completer();
+          await t.tap(find.text('提交审核'));
+          await t.pump();
+          await t.pump(const Duration(seconds: 1));
+        }
+        wait.complete(snapshot('2' * 64));
+        await t.pump();
+        node.pendingReview?.complete();
+        await t.pumpAndSettle();
+        expect(find.text('提交审核'), findsNothing);
+        expect(find.text('等待所有者审核'), findsNothing);
+        expect(node.reviews, hasLength(late ? 1 : 0));
+      },
+    );
+  }
 
   Future<void> openSettings(WidgetTester t) async {
     await tap(t, find.text('插件设置'));
@@ -5318,6 +5462,43 @@ class _MobileNode extends _Node {
       {'role': 'assistant', 'content': 'Example reply'},
     ];
   }
+  final reviews = <MobileReviewRequest>[];
+  int receiptReads = 0;
+  bool unsupported = false;
+  Completer<void>? pendingReview;
+
+  @override
+  Future<MobileReviewReceipt> requestMobileReview(
+    Object generation,
+    MobileReviewRequest request, {
+    required bool Function() isCurrent,
+  }) async {
+    expect(generation, same(this.generation));
+    expect(isCurrent(), isTrue);
+    reviews.add(request);
+    if (unsupported) throw const NodeException('Unsupported', status: 404);
+    await pendingReview?.future;
+    return MobileReviewReceipt.decode({
+      'reviewId': reviews.length.toRadixString(16).padLeft(32, '0'),
+      'state': 'pending',
+    });
+  }
+
+  @override
+  Future<MobileReviewReceipt> readMobileReview(
+    Object generation,
+    MobileReviewReceipt receipt, {
+    required bool Function() isCurrent,
+  }) async {
+    expect(generation, same(this.generation));
+    expect(isCurrent(), isTrue);
+    receiptReads++;
+    return MobileReviewReceipt.decode({
+      'reviewId': receipt.id,
+      'state': 'approved',
+    }, previous: receipt);
+  }
+
   final calls = <MobileSlot>[];
   final views = <String, String>{};
   void useNativeExample() {

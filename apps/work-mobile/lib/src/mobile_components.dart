@@ -1,8 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:crypto/crypto.dart';
 
 // Match the host's Material controls and theme.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
 import 'node/work_node.dart';
@@ -10,6 +15,8 @@ import 'work_controls.dart';
 import 'work_language.dart';
 
 part 'mobile_view.dart';
+part 'mobile_management.dart';
+part 'mobile_links.dart';
 
 /// One in-memory catalog per workspace. Rows never initiate network reads.
 class MobileCatalog extends ChangeNotifier {
@@ -24,11 +31,17 @@ class MobileCatalog extends ChangeNotifier {
   Object _request = Object();
   Object _session = Object();
   List<MobileComponent> _items = const [];
+  _Management? _management;
+  bool _loaded = false;
+  bool _tracked = false;
   // Per session and catalog revision. Never persist or send form values.
   Map<MobileComponent, ({String text, Map<String, Object> values})>? _settings;
   Set<MobileComponent>? _readNotifications;
 
+  _LinkScope? _links;
+
   void _resetLocal() {
+    _links = null;
     _settings = null;
     _readNotifications = null;
   }
@@ -71,7 +84,11 @@ class MobileCatalog extends ChangeNotifier {
       // menus, previews and confirmations must not follow the new revision.
       _request = Object();
       _resetLocal();
-      final visible = _items.isNotEmpty || items.isNotEmpty;
+      _loaded = true;
+      _tracked = revision != null;
+      _management?.update(items);
+      final visible =
+          _management != null || _items.isNotEmpty || items.isNotEmpty;
       _items = items;
       if (visible) notifyListeners();
     } on NodeException catch (error) {
@@ -87,6 +104,29 @@ class MobileCatalog extends ChangeNotifier {
     }
   }
 
+  /// Retire all live grants. Only the open directory can survive a verified
+  /// network-offline event, never a denial, reconnect or protocol failure.
+  void networkOffline(WorkNode node) {
+    final links = _links;
+    final retain =
+        links != null &&
+        links.pinned &&
+        node == _node &&
+        node.recovery.offline &&
+        node.recovery.blocked == null &&
+        !node.needsAuthorization;
+    clear();
+    if (retain) _links = links..offline = true;
+  }
+
+  /// Retire a project-bound link even on the new conversation screen.
+  void updateLinkProject((String?, String?) Function() project) {
+    final links = _links;
+    if (links == null || links.project == project()) return;
+    _links = null;
+    _notifyAfterBuild();
+  }
+
   /// Drop pending results and all authorizations immediately.
   void clear() {
     _next?.cancel();
@@ -99,10 +139,18 @@ class MobileCatalog extends ChangeNotifier {
   }
 
   void _invalidateItems() {
+    final hadLinks = _links != null;
     _resetLocal();
     _request = Object();
-    if (_items.isEmpty) return;
+    _loaded = false;
+    _tracked = false;
+    if (_items.isEmpty && _management == null && !hadLinks) return;
+    _management = null;
     _items = const [];
+    _notifyAfterBuild();
+  }
+
+  void _notifyAfterBuild() {
     // Grant renewal can run in didUpdateWidget while a separate panel route
     // is mounted. Invalidate now and rebuild listeners after that build.
     scheduleMicrotask(() {
@@ -112,9 +160,10 @@ class MobileCatalog extends ChangeNotifier {
 
   /// Keep the node catalog but invalidate open panels across session switches.
   void sessionChanged() {
+    final hadLinks = _links != null;
     _resetLocal();
     _session = Object();
-    if (_items.isNotEmpty) notifyListeners();
+    if (_items.isNotEmpty || _management != null || hadLinks) notifyListeners();
   }
 
   @override
@@ -125,8 +174,53 @@ class MobileCatalog extends ChangeNotifier {
 
   /// Return a live snapshot for the specified surface.
   List<MobileComponent> items(MobileSlot slot) => _live && _items.isNotEmpty
-      ? _items.where((item) => item.slot == slot).toList(growable: false)
+      ? _items
+            .where((item) => item.slot == slot && _visible(item))
+            .toList(growable: false)
       : const [];
+
+  bool _visible(MobileComponent item) =>
+      _management?.hidden.contains(_identity(item)) != true;
+
+  void _managementChanged(_Management source) {
+    if (source == _management) notifyListeners();
+  }
+
+  void _setVisible(MobileComponent item, bool visible) {
+    if (!_live || !_items.contains(item) || _management == null) return;
+    if (visible) {
+      _management!.hidden.remove(_identity(item));
+    } else {
+      _management!.hidden.add(_identity(item));
+      _settings?.remove(item);
+      _readNotifications?.remove(item);
+    }
+    _links = null;
+    _request = Object(); // Retire open menus and outstanding content reads.
+    notifyListeners();
+  }
+
+  /// Opened manually from the node connection settings, even for an empty list.
+  Future<void> manage(BuildContext context) async {
+    final session = _session;
+    final management = _live && _loaded
+        ? (_management ??= _Management())
+        : null;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => _ManagementPage(
+          catalog: this,
+          management: management,
+          current: () =>
+              _live &&
+              _loaded &&
+              management != null &&
+              management == _management &&
+              session == _session,
+        ),
+      ),
+    );
+  }
 
   /// Capture the scope when the menu is built, before a choice is made.
   /// Only single-slot settings and notification lists can use a full page.
@@ -156,7 +250,7 @@ class MobileCatalog extends ChangeNotifier {
               (page != MobileSlot.settings &&
                       page != MobileSlot.notifications ||
                   entries.any((item) => item.slot != page))) ||
-          !entries.every(_items.contains)) {
+          !entries.every((item) => _items.contains(item) && _visible(item))) {
         return;
       }
       Widget panel(BuildContext _) => _MobilePanel(

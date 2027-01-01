@@ -124,6 +124,7 @@ impl Record {
         if !self.enabled || self.manifest.schema_version != 2 {
             return Ok(None);
         }
+        super::policy::check(directory, self)?;
         let path = inspector_path(directory, &self.sha256)?;
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_file() => {}
@@ -314,6 +315,18 @@ impl Store {
         Self::load_at(&settings_directory()?)
     }
 
+    /// Filter executable UI contributions without overwriting user enablement.
+    /// This is only a display snapshot. Every invocation requires fresh admission.
+    #[must_use]
+    pub fn desktop_snapshot(mut self) -> Self {
+        for record in &mut self.records {
+            if record.enabled && super::policy::inspect(record).is_err() {
+                record.enabled = false;
+            }
+        }
+        self
+    }
+
     fn load_at(directory: &Path) -> Result<Self, String> {
         if let Some(store) = Self::read_at(directory, Format::V2)? {
             return Ok(store);
@@ -424,15 +437,16 @@ impl Store {
             return Err("plugin_safe_mode".into());
         }
         let store = Self::load_at(directory)?;
-        if !store.records.iter().any(|record| {
+        let Some(record) = store.records.iter().find(|record| {
             record.enabled
                 && current(store.revision, record)
                 && record.manifest.id == plugin
                 && record.sha256 == sha256
                 && record.inspector_grants.contains(capability)
-        }) {
+        }) else {
             return Err("Inspector capability grant changed".into());
-        }
+        };
+        super::policy::check(directory, record)?;
         Ok(InspectorAdmission {
             _lock: file,
             directory: directory.to_owned(),
@@ -447,6 +461,7 @@ impl Store {
         let directory = settings_directory()?;
         let file = open_lock(&directory.join("gpui-plugin-archives.lock"))?;
         FileExt::try_lock_shared(&file).map_err(|_| "Plugin registry unavailable")?;
+        super::policy::check(&directory, record)?;
         let current = Self::load_at(&directory)?;
         if current.revision != revision
             || !current.records.iter().any(|r| {
@@ -637,12 +652,13 @@ impl Store {
             );
         }
         let current = Self::load_at(directory)?;
-        if current.records().iter().any(|record| {
+        if let Some(record) = current.records().iter().find(|record| {
             record.development
                 && record.source.as_deref() == Some(source)
                 && record.sha256 == archive.sha256()
         }) && archive_path(directory, archive.sha256())?.is_file()
         {
+            super::policy::check(directory, record)?;
             return Ok(current);
         }
         Self::install_archive_with_mode(
@@ -745,6 +761,7 @@ impl Store {
     ) -> Result<Pending, String> {
         let lock = lock(directory)?;
         let mut store = Self::load_at(directory)?;
+        super::policy::check(directory, &incoming)?;
         if incoming.manifest.background.is_some() {
             incoming.worker_revision =
                 Some(store.revision.checked_add(1).ok_or("Registry exhausted")?);
@@ -860,6 +877,7 @@ impl Store {
         let mut removed = None;
         if let Some(enable) = enable {
             if enable {
+                super::policy::check(directory, &store.records[position])?;
                 let manifest = &store.records[position].manifest;
                 manifest.validate(host_version)?;
                 check_commands(&store, manifest, directory)?;
@@ -923,6 +941,13 @@ impl Store {
         let before = &store.records[index];
         let had_history = !before.data_predecessors.is_empty();
         edit(&mut store.records, index);
+        if let Some(record) = store
+            .records
+            .get(index)
+            .filter(|r| r.manifest.id == previous.manifest.id && r.source != previous.source)
+        {
+            super::policy::check(directory, record)?;
+        }
         store.bump_revision()?;
         store.save_at(directory)?;
         if store.records.get(index).is_none_or(|current| {
@@ -967,6 +992,9 @@ impl Store {
 mod extension_history;
 #[path = "extension_snapshot.rs"]
 mod extension_snapshot;
+#[path = "scoped_data.rs"]
+mod scoped_data;
+pub use scoped_data::DataScope;
 #[path = "storage.rs"]
 mod storage;
 pub use storage::PanelStorage;
@@ -1011,6 +1039,13 @@ impl Pending {
             .path
             .parent()
             .ok_or("Missing plugin settings directory")?;
+        let current = self
+            .store
+            .records
+            .iter()
+            .find(|r| r.sha256 == self.sha256)
+            .ok_or("plugin_policy_denied")?;
+        super::policy::check(directory, current)?;
         let result = (|| {
             if let Some((path, bytes)) = &self.inspector {
                 save_artifact(path, bytes)?;

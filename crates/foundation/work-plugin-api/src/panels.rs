@@ -167,6 +167,10 @@ impl InspectorBundle {
                 }
             }
         }
+        if component.actions.values().any(|a| work_component_api::SCOPED_DATA_OPERATIONS.contains(&a.capability.as_str()))
+            && !manifest.contributions.iter().any(|entry|matches!(entry,Contribution::Ui{slot,scope:crate::UiScope::Project|crate::UiScope::Session,id,..} if slot.is_panel() && component.panels.iter().any(|panel|panel.id==*id))) {
+            return Err("scoped_data_panel_required".into());
+        }
         // The bundle shares its actions across tabs. Require at least one tab
         // that can use project grants. Runtime admission checks the actual tab.
         if component

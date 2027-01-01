@@ -89,7 +89,15 @@ async fn main() {
             let result=match command["op"].as_str().unwrap_or(""){
                 "sharing"=>{sharing.set_enabled(command["enabled"].as_bool().unwrap());json!({"enabled":sharing.enabled()})},
                 "revoke"=>devices.as_ref().unwrap().devices(command["deviceId"].as_str()).unwrap(),
+                "mobile-tasks" if mobile_tls => {install_mobile_tasks(&owner);json!(true)},
                 "mobile-native" if mobile_tls => {install_mobile_document(&owner, include_str!("../../../../examples/mobile-actions/native.json")); json!(true)},
+                "mobile-reject" if mobile_tls => {
+                    let host=owner.component_host();
+                    let mut pending=host.pending_reviews().unwrap();
+                    assert_eq!(pending.len(),1);
+                    host.reject_review(&pending.remove(0)).unwrap();
+                    json!(true)
+                },
                 "mobile-remove" if mobile_tls => {owner.component_remove("example.mobile").unwrap(); json!(true)},
                 "mobile-install" if mobile_tls => {install_mobile_fixture(&owner); json!(true)},
                 "catalog"=>json!({"sessions":owner.sessions().await.unwrap()}),
@@ -186,4 +194,13 @@ fn install_mobile_document(owner: &LocalWorkspace, document: &str) {
     )
     .unwrap();
     owner.component_install(package).unwrap();
+}
+
+fn install_mobile_tasks(owner: &LocalWorkspace) {
+    let document = json!({"schemaVersion":1,"items":[
+        {"id":"audit.status","title":"Audit","slot":"mobile.settings.sections","operation":"audit"},
+        {"id":"audit.start","title":"Start","slot":"mobile.settings.sections","operation":"audit"},
+        {"id":"audit.cancel","title":"Cancel","slot":"mobile.settings.sections","operation":"audit"}
+    ]});
+    install_mobile_document(owner, &document.to_string());
 }

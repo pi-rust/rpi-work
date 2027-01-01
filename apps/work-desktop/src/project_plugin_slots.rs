@@ -462,6 +462,7 @@ pub(super) mod tests {
         use work_core::api::{
             ProjectSearchHit, ProjectSearchMode, ProjectSearchQuery, ProjectSearchResults,
         };
+        let executor = cx.executor();
         let root = tempfile::tempdir().unwrap();
         let (view, cx) = fixture(cx, root.path());
         let slots = [
@@ -482,6 +483,10 @@ pub(super) mod tests {
         assert!(cx.debug_bounds("file.search.actions").is_some());
         assert!(cx.debug_bounds("file.search.result.actions").is_none());
         cx.simulate_input("needle");
+        cx.run_until_parked();
+        // Drain the debounced request before replacing its response. Otherwise
+        // the delayed query can restore the route we invalidate below.
+        executor.advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
         cx.update(|_, cx| {
             view.update(cx, |shell, cx| {
@@ -504,6 +509,9 @@ pub(super) mod tests {
             });
         });
         cx.run_until_parked();
+        let button = cx
+            .debug_bounds("plugin-action/file.search.result.actions/project-kit/tool-1")
+            .unwrap();
         assert!(cx.debug_bounds("file.search.result.actions").is_some());
         cx.update(|_, cx| {
             view.update(cx, |shell, cx| {
@@ -514,6 +522,9 @@ pub(super) mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("file.search.result.actions").is_none());
         assert!(cx.debug_bounds("file.search.actions").is_some());
+        cx.simulate_click(button.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(!view.read(cx).plugin_ui.dock_open(UiSlot::BottomPanels)));
     }
 
     #[gpui::test]

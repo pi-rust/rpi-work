@@ -163,3 +163,7 @@ export WORK_MOBILE_RPC_FIXTURE="$PWD/target/debug/rpc-fixture"
 cd apps/work-mobile
 flutter test
 ```
+
+## Plugin management and offline directory
+
+Open Settings → Node connection to manage authorized entries, submit change requests or open a plugin link. Phones submit requests and check receipts. Only the local node owner can approve installation, reduced grants or removal. Visibility sync is manual. The temporary offline directory holds only entry IDs and placements. Actions are unavailable offline. See the [mobile component guide](../../docs/guides/mobile-plugins.md).

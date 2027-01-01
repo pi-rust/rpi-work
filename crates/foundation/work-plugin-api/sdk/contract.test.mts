@@ -171,3 +171,25 @@ export function checkDevice(worker:WorkBackground) {
   // @ts-expect-error No service payload on failure.
   return result.value;
 }
+
+export async function localRecords(panel: ProjectClient<{
+  list:'desktop.data.list', get:'desktop.data.get', commit:'desktop.data.commit',
+  option:'desktop.scopedConfig.get', set:'desktop.scopedConfig.commit',
+  backup:'desktop.scopedConfig.export', restore:'desktop.scopedConfig.import'
+}>) {
+  const {keys, version} = await panel.call('list', {limit:1});
+  if (keys.length) await panel.call('get', {key:keys[0]});
+  await panel.call('commit', {expectedVersion:version, changes:[{key:'item',value:{labels:['alpha']}}]});
+  const mode = await panel.call('option', {key:'mode'});
+  const {backup} = await panel.call('backup', {keys:['mode']});
+  const updated = await panel.call('set', {expectedVersion:mode.version, changes:[{key:'mode',value:'compact'}]});
+  await panel.call('restore', {expectedVersion:updated.version, keys:['mode'], backup});
+  // @ts-expect-error The host chooses the scope.
+  await panel.call('get', {key:'item',session:'other'});
+  // @ts-expect-error Deletion and replacement are mutually exclusive.
+  await panel.call('commit', {expectedVersion:version,changes:[{key:'item',value:null,delete:true}]});
+  // @ts-expect-error Configuration only supports toggles and choices.
+  await panel.call('set', {expectedVersion:updated.version,changes:[{key:'mode',value:123}]});
+  // @ts-expect-error A restore requires a reviewed target version.
+  await panel.call('restore', {keys:['mode'],backup});
+}

@@ -97,14 +97,14 @@ impl Release {
     }
 }
 
-pub fn verify_manifest(
-    bytes: &[u8],
-    signature: &str,
-    public_key: &str,
-) -> Result<Manifest, String> {
-    if bytes.len() > MAX_MANIFEST {
-        return Err("更新清单过大".into());
-    }
+/// Verifies a detached Ed25519 signature over exactly `bytes` using strict verification.
+/// Both inputs use standard Base64 and a raw public key from a trusted source.
+#[must_use]
+pub fn verify_ed25519(bytes: &[u8], signature: &str, public_key: &str) -> bool {
+    verify_detached(bytes, signature, public_key).is_ok()
+}
+
+fn verify_detached(bytes: &[u8], signature: &str, public_key: &str) -> Result<(), &'static str> {
     let key: [u8; 32] = STANDARD
         .decode(public_key.trim())
         .map_err(|_| "更新公钥无效")?
@@ -119,7 +119,18 @@ pub fn verify_manifest(
     VerifyingKey::from_bytes(&key)
         .map_err(|_| "更新公钥无效")?
         .verify_strict(bytes, &signature)
-        .map_err(|_| "更新签名校验失败，已阻止下载")?;
+        .map_err(|_| "更新签名校验失败，已阻止下载")
+}
+
+pub fn verify_manifest(
+    bytes: &[u8],
+    signature: &str,
+    public_key: &str,
+) -> Result<Manifest, String> {
+    if bytes.len() > MAX_MANIFEST {
+        return Err("更新清单过大".into());
+    }
+    verify_detached(bytes, signature, public_key)?;
     let manifest: Manifest = serde_json::from_slice(bytes).map_err(|_| "更新清单格式无效")?;
     let version = Version::parse(&manifest.version).map_err(|_| "更新版本号无效")?;
     if manifest.schema != 1 || !version.pre.is_empty() || !version.build.is_empty() {

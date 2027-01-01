@@ -2,6 +2,8 @@ use super::*;
 
 #[path = "browser/details.rs"]
 mod details;
+#[path = "browser/discovery.rs"]
+pub(super) mod discovery;
 #[path = "browser/history.rs"]
 mod history;
 #[path = "browser/offline.rs"]
@@ -71,13 +73,18 @@ impl Shell {
         } else {
             self.tr("浏览版本与来源", "Browse releases and sources")
         };
-        row().child(self.market_action(
+        let controls = row().child(self.market_action(
             "market-toggle",
             label,
             self.market_ready(),
             cx,
             Self::toggle_market,
-        ))
+        ));
+        if open {
+            self.discovery_controls(controls, cx)
+        } else {
+            controls
+        }
     }
 
     fn market_sources(&self, cx: &Context<Self>) -> Div {
@@ -133,6 +140,7 @@ impl Shell {
                     cx,
                     |shell, cx| {
                         let state = &mut shell.resource_settings.plugins.market;
+                        state.discovery.stop_checks();
                         state.candidate = cx
                             .read_from_clipboard()
                             .and_then(|item| item.text())
@@ -535,6 +543,7 @@ impl Shell {
             );
         let mut body = column()
             .child(self.market_sources(cx))
+            .children(self.discovery_panel(&query, cx))
             .children(self.offline_status());
         if !state.installed && state.source_confirmed() && self.market_ready() {
             body = body
