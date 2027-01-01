@@ -133,3 +133,30 @@ export function releaseNotes(info, api, previous) {
     ...section(tr('Changes','变更'),list), '',diff && !diff.passed ? tr('Migration review required. Run migrate.','需复核迁移，请运行 migrate。') :
       tr('Review behavior and permissions before publishing.', '发布前请复核行为与授权。')].join('\n');
 }
+
+/** Draft human-readable store copy and setup steps from trusted field names only. */
+export function listing(info, api) {
+  const slots=[...new Set(info.slots.map(s=>s.slot))];
+  const actions=complete(api,'',info);
+  const grants=[...new Set(actions.map(a=>a.capability))];
+  const worker=info.workerPermissions??[];
+  const counts=tr(`${slots.length} UI locations · ${info.panels.length} panels · ${grants.length} panel permissions · ${worker.length} worker permissions`,
+    `${slots.length} 个界面位置 · ${info.panels.length} 个面板 · ${grants.length} 项面板权限 · ${worker.length} 项后台权限`);
+  return [...identity(info),'',counts,'',tr('Draft for review. Add the purpose and the data handled before publication.',
+    '这是一份审核草稿。发布前请补充实际用途与数据处理说明。'),
+    ...section(slotsTitle(),info.slots.map(s=>[s.slot,s.scope,s.id].map(code).join(' · '))),
+    ...section(actionsTitle(),actions.map(a=>[a.capability,a.action,...a.restrictions].map(code).join(' · '))),
+    ...section(workerTitle(),worker.map(code)),
+    ...section(dependenciesTitle(),info.dependencies.map(d=>[d.name,d.version,d.external?tr('External','外部'):tr('Bundled','已打包')].map(code).join(' · '))),
+    '',`## ${tr('Try locally','本机试用')}`,'',
+    tr('1. Check the publisher, archive digest and desktop version before importing in plugin management.',
+      '1. 核对发布者、归档摘要和桌面版本后，在插件管理中导入。'),
+    tr('2. Review each requested permission. Decline the installation if the scope is unexpected.',
+      '2. 逐项复核所需授权。若范围超出预期，请拒绝安装。'),
+    slots.length?tr('3. Enable the plugin and open the declared location in its matching scope.',
+      '3. 启用插件后，在对应作用域中打开上方列出的位置。'):
+      tr('3. Confirm the activation instructions with the author. No UI location is declared.',
+        '3. 此包未声明界面位置，请向作者核对启用方法。'),
+    tr('4. Disable the plugin in management when finished. Review retained data separately.',
+      '4. 使用结束后可在插件管理中停用插件，另行检查保留的数据。')].join('\n');
+}

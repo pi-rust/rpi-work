@@ -64,6 +64,12 @@ test('CLI derives types, reference, scans and migration decisions from inspected
   assert.equal(run(0,'complete',previous,'--filter','notify')[0].action,'notify');
   assert.equal(run(0,'migrate',dir,'--previous',previous).passed,true);
   assert.equal(run(0,'scan',previous).passed,true);
+  assert.match(generate('listing'),/inspector\.tabs[\s\S]+desktop.notify/);
+  const pending = run(1,'audit',previous);
+  assert.equal(pending.status,'review');
+  assert.ok(pending.manual.includes('missingScreenshots'));
+  assert.equal(pending.tests.find(t=>t.name==='revoked').failed,0);
+  assert.equal(pending.baseline,null);
   const probe = run(0,'simulate',dir,'--grant','desktop.notify','--fault','revoke').probes[0];
   assert.equal(probe.injected,true);
   assert.equal(probe.allowed,false);
@@ -80,4 +86,9 @@ test('CLI derives types, reference, scans and migration decisions from inspected
   const review = run(1,'scan',dir);
   assert.ok(review.findings.some(row => row.rule === 'dynamicCode'));
   assert.doesNotMatch(JSON.stringify(review),/privateFixture/);
+  const audit = run(1,'audit',dir,'--previous',previous,'--against','0.9.0');
+  assert.equal(audit.status,'blocked');
+  assert.deepEqual(audit.errors,['host','scan','reusedVersion']);
+  assert.deepEqual(audit.baseline.changes.map(row=>row.key),['action/notify','action/toast']);
+  assert.doesNotMatch(JSON.stringify(audit),/privateFixture|index\.html|component\.json/);
 });

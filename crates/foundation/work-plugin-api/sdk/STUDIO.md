@@ -78,3 +78,20 @@ node "$sdk/dev.mjs" release-notes "$scratch/demo" --previous "$scratch/previous.
 ## Offline verification
 
 Run `node --test "$sdk"/*.test.mjs` and, with the repository's Playwright and Chromium, `node --test "$sdk/dev/studio.browser.mjs"`. Run `node --test "$sdk/dev/studio.contract.mjs"` with the offline Rust workspace available. Studio uses a fixed route table, a private URL prefix, exact Host checks and same-origin JSON POSTs bound to the loaded revision. It does not serve raw manifests, panel HTML, worker code or arbitrary file paths.
+
+## Review a marketplace submission offline
+
+```sh
+node "$sdk/dev.mjs" listing "$scratch/demo" > "$scratch/LISTING.md"
+node "$sdk/dev.mjs" audit "$scratch/demo" --previous "$scratch/previous.tar" --against 1.0.0 > "$scratch/audit.json"
+```
+
+`listing` creates a Markdown draft with the package identity, digest, host requirement, UI locations, panel and worker permissions, dependencies and local trial steps. Set `LANG` to `zh_CN.UTF-8` or `en_US.UTF-8` to choose a language if `LC_ALL` is unset. Review the description, data handling and instructions yourself. The generator omits package prose, scripts and nested slot values.
+
+`audit` checks one immutable archive snapshot with the same Rust inspector, host matrix, empty-argument permission simulations, panel scanner and optional screenshot validator as the individual commands. Use `--screenshots DIR` to check image structure. For an update, specify `--previous SOURCE` and optionally `--previous-host VERSION` to include version and declaration changes. Without a baseline, `baseline` is `null` and the tool makes no claim about changes. The JSON includes the archive digest, finding IDs, counts and changed declaration keys. It excludes screenshot names, panel source, previous field values and dependency paths.
+
+- `blocked` covers rejected target versions, failed admission tests, scanner errors, a downgrade or a new digest under a reused version.
+- `review` flags external dependencies, workers, custom limits, scanner warnings, migration concerns or screenshot review. A UI submission needs a human to check the images for private content even when their structure is valid.
+- `checked` means these automated checks found no outstanding issue. Inspect test counts for missing coverage. Neither the scanner nor simulations execute the submitted code. They cannot verify runtime behavior, signing, real grants or historical binaries.
+
+Only `checked` exits with zero. A malformed input or inspector failure returns a nonzero exit code with a short error on stderr. This optional command leaves `release-check` unchanged. It does not approve, sign, install or publish a package.

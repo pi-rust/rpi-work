@@ -5,7 +5,8 @@ import {stripTypeScriptTypes} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {readFileSync} from 'node:fs';
 import {operations} from './dev/catalog.mjs';
-import {complete, types, migration, reference, releaseNotes} from './dev/authoring.mjs';
+import {complete, types, migration, reference, releaseNotes, listing} from './dev/authoring.mjs';
+import {audit} from './dev/audit.mjs';
 import {scan} from './dev/scan.mjs';
 import {metadata} from './dev/checks.mjs';
 import {arrange, MAX_CONTRIBUTIONS} from './dev/designer.mjs';
@@ -32,7 +33,7 @@ test('CLI API lookup uses both actual SDK maps including multiline types and rej
   assert.deepEqual(JSON.parse(run('api','NOTIFY').stdout),complete(api,'notify'));
   assert.match(complete(api,'desktop.scopedConfig.import')[0].signature,/backup: ConfigBackup.*output: DataVersion/);
   assert.match(complete(api,'desktop.queryUsage')[0].signature,/buckets/);
-  for (const args of [['api','bad/private'],['api','x'.repeat(97)],['api','--host',host],['migrate','private'],
+  for (const args of [['api','bad/private'],['api','x'.repeat(97)],['api','--host',host],['migrate','private'],['audit','private','--previous-host',host],['listing','private','--host','invalid'],
     ['release-notes','private','--previous-host',host],['simulate','private','--fault','unknown'],
     ['complete','private','--filter','a','--filter','b']]) {
     const child = run(...args);
@@ -139,4 +140,24 @@ test('drag model preserves unrelated declarations and refuses foreign, oversized
   assert.throws(() => edit({...original,schemaVersion:1},'badge',0));
   assert.throws(() => edit({...original,contributions:Array(MAX_CONTRIBUTIONS).fill(original.contributions[0])},'badge',0));
   assert.throws(() => arrange(original,'badge',0,{...config,manifestBytes:5}));
+});
+
+test('listing uses identifiers and avoids private panel, nested and dependency content',()=>{
+  const text=listing({...info,dependencies:[{kind:'skill',name:'alpha',version:'1',bundle:'private path'}]},api);
+  for(const value of [info.plugin,info.sha256,'desktop.notify','inspector.tabs','alpha'])assert(text.includes(value));
+  assert.doesNotMatch(text,/private|<script>|throw Error/);
+});
+
+test('audit separates automated errors, manual review and a clean declaration',async()=>{
+  const clean={...report,actions:{},panels:[],slots:[]};
+  const run=(r,extra={})=>audit({report:r,api,versions:[host],info:metadata(r),...extra});
+  const checked=await run(clean);
+  assert.equal(checked.passed,true);assert.equal(checked.status,'checked');assert.equal(checked.tests[0].count,0);
+  const review=await run({...report,workerPermissions:[]},{evidence:[{bytes:20,width:2,height:3,name:'private.png'}]});
+  assert.equal(review.status,'review');assert.equal(review.passed,false);
+  assert.ok(review.manual.includes('screenshotPrivacy'));assert.ok(review.manual.includes('worker'));
+  const blocked=await run(report,{previous:{...info,version:'2.0.0'},versions:[host,'0.1.1'],inspect(){throw Error('private');}});
+  assert.deepEqual(blocked.errors,['host','downgrade']);assert.equal(blocked.status,'blocked');
+  assert.doesNotMatch(JSON.stringify([review,blocked]),/private fixture|private nested|private.png|<script>/);
+  await assert.rejects(run(report,{previous:{...info,plugin:'other'}}));
 });

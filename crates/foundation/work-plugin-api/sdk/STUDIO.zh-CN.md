@@ -78,3 +78,20 @@ node "$sdk/dev.mjs" release-notes "$scratch/demo" --previous "$scratch/previous.
 ## 离线验证
 
 执行 `node --test "$sdk"/*.test.mjs`。已安装仓库的 Playwright 和 Chromium 时，可运行 `node --test "$sdk/dev/studio.browser.mjs"`。Rust 工作区具备离线依赖时可运行 `node --test "$sdk/dev/studio.contract.mjs"`。工作室使用固定路由、随机地址前缀、精确 Host 校验，并将同源 JSON POST 绑定到当前快照版本。不提供原始清单、面板 HTML、后台脚本或任意文件路径访问。
+
+## 离线审核市场投稿
+
+```sh
+node "$sdk/dev.mjs" listing "$scratch/demo" > "$scratch/LISTING.md"
+node "$sdk/dev.mjs" audit "$scratch/demo" --previous "$scratch/previous.tar" --against 1.0.0 > "$scratch/audit.json"
+```
+
+`listing` 生成 Markdown 草稿，列出包标识、摘要、宿主要求、界面位置、面板及后台权限、依赖和本机试用步骤。未设 `LC_ALL` 时，可通过 `LANG=zh_CN.UTF-8` 或 `LANG=en_US.UTF-8` 选择语言。请自行核对实际用途、数据处理及操作方法。生成器不复制插件文案、脚本或嵌套槽位的键值。
+
+`audit` 针对同一份归档快照运行 Rust 检查器、宿主版本矩阵、空参数权限模拟、面板扫描及可选的截图校验。传入 `--screenshots DIR` 检查图片结构。更新时可用 `--previous SOURCE` 指定基线，并用 `--previous-host VERSION` 指定旧包的目标宿主。不提供基线时 `baseline` 为 `null`，不会判断版本变更。JSON 包含归档摘要、问题标识、探测计数和变更声明键，排除截图名、面板源码、字段旧值和依赖路径。
+
+- `blocked` 表示宿主版本拒绝、准入测试失败、扫描错误、降级或相同版本更换摘要。
+- `review` 提示人工复核外部依赖、后台脚本、自定义限制、扫描提示、迁移或截图。有界面的投稿即使图片结构有效，仍需人工核对截图隐私。
+- `checked` 表示本次自动检查没有待处理项。请核对测试计数及未覆盖范围。扫描与权限模拟不会执行投稿代码，无法确认实际运行行为、签名、真实授权或旧版程序的表现。
+
+仅 `checked` 返回零。输入无效或检查器失败时以非零状态退出，简短错误写入标准错误。此命令按需调用，原 `release-check` 保持不变。不会代为批准、签名、安装或发布。

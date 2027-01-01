@@ -10,7 +10,8 @@ import {simulate, faults} from './dev/simulator.mjs';
 import {serve} from './dev/server.mjs';
 import {tr} from './dev/strings.mjs';
 import {catalog, operations} from './dev/catalog.mjs';
-import {complete, types, reference, migration, releaseNotes} from './dev/authoring.mjs';
+import {complete, types, reference, migration, releaseNotes, listing} from './dev/authoring.mjs';
+import {audit} from './dev/audit.mjs';
 import {scan} from './dev/scan.mjs';
 import {studioOptions} from './dev/studio-server.mjs';
 import {targets, matrix, metadata, pluginTests, releaseReview} from './dev/checks.mjs';
@@ -19,12 +20,13 @@ const usage = `node dev.mjs init DIR --id example.hello [--host VERSION] [--temp
 node dev.mjs slots [FILTER]
 node dev.mjs api [FILTER]
 node dev.mjs complete SOURCE [--filter TEXT] [--host VERSION]
-node dev.mjs types|docs|scan SOURCE [--host VERSION]
+node dev.mjs types|docs|scan|listing SOURCE [--host VERSION]
 node dev.mjs migrate SOURCE --previous SOURCE [--previous-host VERSION] [--host VERSION]
 node dev.mjs release-notes SOURCE [--previous SOURCE [--previous-host VERSION]] [--host VERSION]
 node dev.mjs studio SOURCE [--port PORT] [--host VERSION] [--against VERSION]...
 node dev.mjs compat SOURCE [--host VERSION] [--against VERSION]...
 node dev.mjs plugin-test SOURCE [--host VERSION]
+node dev.mjs audit SOURCE [--previous SOURCE [--previous-host VERSION]] [--host VERSION] [--against VERSION]... [--screenshots DIR]
 node dev.mjs release-check SOURCE [--host VERSION] [--against VERSION]... [--screenshots DIR]
 node dev.mjs serve SOURCE [--port PORT] [--host VERSION]
 node dev.mjs simulate SOURCE [--grant CAPABILITY]... [--remote] [--fault ${faults.join('|')}] [--host VERSION]
@@ -34,9 +36,9 @@ node dev.mjs pack DIR --out FILE.tar [--host VERSION] [--screenshots DIR]`;
 const string = {type:'string'}, evidence = {screenshots:string};
 const compare = {against:{...string,multiple:true}};
 const baseline = {previous:string,'previous-host':string};
-const authorCommands = new Set(['complete','types','docs','scan','migrate','release-notes']);
+const authorCommands = new Set(['audit','listing','complete','types','docs','scan','migrate','release-notes']);
 const options = new Map(Object.entries({init:{id:string, template:string}, serve:{port:string},
-  slots:{}, api:{}, complete:{filter:string}, types:{}, docs:{}, scan:{}, migrate:baseline, 'release-notes':baseline,
+  slots:{}, api:{}, complete:{filter:string}, types:{}, listing:{}, audit:{...baseline,...compare,...evidence}, docs:{}, scan:{}, migrate:baseline, 'release-notes':baseline,
   studio:{port:string,...compare}, compat:compare, 'plugin-test':{}, 'release-check':{...compare,...evidence},
   simulate:{grant:{...string,multiple:true}, remote:{type:'boolean'},fault:string},
   check:evidence, report:evidence, test:{...evidence,browser:{type:'boolean'}}, pack:{...evidence, out:string}}));
@@ -77,7 +79,7 @@ async function run([command, ...args]) {
     if (values.filter !== undefined) complete([], values.filter);
   }
   const load = source(path);
-  const versions = ['studio','compat','release-check'].includes(command) ? targets(host, values.against) : undefined;
+  const versions = ['studio','compat','release-check','audit'].includes(command) ? targets(host, values.against) : undefined;
   if (command === 'serve' || command === 'studio') {
     const port = Number(values.port ?? 0);
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(usage);
@@ -96,10 +98,17 @@ async function run([command, ...args]) {
   const report = inspect(bytes, host);
   if (authorCommands.has(command)) {
     const api = operations(), info = comparisonInfo(report);
+    if (command === 'listing') return console.log(listing(info,api));
     if (command === 'types') return console.log(types(info,api));
     if (command === 'docs') return console.log(reference(info,api));
     if (command === 'complete') return console.log(JSON.stringify(complete(api,values.filter,info),null,2));
     const previous = values.previous && comparisonInfo(inspect(source(values.previous)(), values['previous-host'] ?? host));
+    if (command === 'audit') {
+      const evidence = values.screenshots === undefined ? undefined : screenshots(values.screenshots);
+      const result = await audit({bytes,report,info,api,versions,inspect,evidence,previous});
+      if (!result.passed) process.exitCode = 1;
+      return console.log(JSON.stringify(result,null,2));
+    }
     if (command === 'release-notes') return console.log(releaseNotes(info,api,previous));
     const result = command === 'scan' ? scan(report,api) : migration(previous,info,api);
     if (!result.passed) process.exitCode = 1;
