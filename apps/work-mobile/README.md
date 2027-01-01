@@ -28,9 +28,29 @@ In RPI sessions, manual changes also update the node default. Existing sessions 
 
 Drafts include text, images and text files in application storage per remembered node, project and session. Each project has a separate new draft. Backgrounding triggers a save. Find draft badges after reopening. Acknowledged sends or queue operations clear submitted content and retain later typing. Check history and queue before retrying an unknown outcome. Reattach any missing files. Drafts never resend automatically.
 
-Use the paperclip to pick files directly on the welcome page or open Attachments and choose files in a session. Tap thumbnails or filenames to preview, copy text or remove with ×. Long-press to paste files, images or text. Images or text files can be sent alone, including on first send.
+Use the paperclip to pick files directly on the welcome page or open Attachments and choose files in a session. Tap thumbnails or filenames to preview, copy text or remove with ×. Long-press the composer to paste files, images or text. Images or text files can be sent alone, including on first send.
 
 Each message accepts up to 4 PNG or JPEG images in sessions with ordered content blocks. Drafts keep originals. Sending may resize proportionally and convert to PNG to fit 1 MiB each, 2 MiB total and a 2000-pixel longest side. Message and UTF-8 text attachments share 32 KiB.
+
+### Camera, dictation and sharing
+
+- On the welcome screen, **long-press the paperclip** for **Take photo** or **Dictate**. In a conversation, tap the paperclip to open **Attachments**. Allow camera, microphone or speech recognition access when prompted. Hold to dictate and release to finish, or tap to start and tap again to stop. Review the transcript in your draft.
+- Open a screenshot or photo and tap **Edit image** to crop, draw arrows, add text or redact an area. **Add copy** attaches the edited image to the draft. **The original stays in place.** Remove any sensitive original from the attachments before sending.
+- In a conversation, open **Attachments → Saved prompts** to add, edit or reorder prompts. Tap one to insert it. Prompts are local to the project on this device. If the panel says they are available only for this connection, they will expire when it ends.
+- In another app, share text, links, PNG or JPEG images or UTF-8 text files to WorkrPi. Return to the online workspace, verify the node and choose a new conversation draft in a project or an existing conversation. Review the draft and send it manually. iOS requires a build with the share extension.
+
+### Find and organize messages
+
+- **Needs attention** in the sidebar lists pending questions and approvals, plus unread failures, interruptions and sessions that need to resume. Opening a session clears its unread marker. Pending requests stay until resolved. Tap the top title to switch sessions. Recently opened sessions come first. Search by session title or project name.
+- When you return and sync, **While you were away** or **Since last sync** summarizes questions, replies, file changes and task status if the app can match your previous position. Tap **Show original** to jump back. The **New messages** divider marks where new messages begin.
+- **Search messages** starts with loaded messages. Once synced, choose **Search all history** to scan the current branch of this conversation. Filter by user or assistant, cancel or continue the search, and tap a result to jump to it. Offline or on older nodes without history search, only loaded messages are searchable.
+- Long-press a completed question or reply and choose **Add to favorites**. Open **Favorite messages** from the grid menu to jump back or include other sessions in this project. Favorites use encrypted local storage and require a valid grant and an available cache. Choose **Select messages** to copy, quote in the composer, share or export Markdown in chronological order. The text excludes attachments and tool output. Check it before sharing.
+
+### Reference files and review code
+
+Type `@` and a file name in the welcome or conversation composer. Choose a match to insert its project-relative path. To search code, open **Project files and changes → Search** from the grid menu. Choose **Text** or **File name**. Tap a result to open it or use its reference button to add the file or line to the draft. Narrow the query for partial results. Search may be unavailable on older nodes or without project read access.
+
+In source or a diff, tap a line or the start and end lines and choose **Add comment**. You can mark staged and working tree diffs as reviewed separately. Before closing the browser or reconnecting, open **Review summary** and choose **Append to draft**. If the source changed, reopen it and remove outdated comments first. Reviewing leaves project files unchanged.
 
 ## Follow-ups and recovery
 
@@ -50,6 +70,8 @@ Tap PNG/JPEG thumbnails to zoom. Missing, hidden or damaged images show a placeh
 Screenshots sent with **Send now** on the desktop appear as thumbnails in the user message. Tap to zoom or download. The app reuses an image already read in that turn or requests the session’s PNG or JPEG copy from a compatible node. Unavailable attachments show their filename without the computer’s directory.
 
 Long-press a loaded image and choose **Download image**, or tap the download button at the top right of the preview. Android 10 and later save to **Downloads/WorkrPi**. On older Android versions and iOS, choose a destination in the system file picker. The app saves the image as received, regardless of preview zoom or cropping.
+
+Project `.html` and `.htm` files, links to those files in replies and HTML attachments open as static pages. Tap **View source** to read the code. Links with line numbers open at the requested source line. Tap **Preview web page** to switch back. Use the globe button on `html` or `htm` code blocks to preview them. Inline styles and embedded images work offline. Scripts, external resources and neighboring project files are blocked.
 
 If a project file is too large to preview or its format is unsupported, tap **Download file** to save the original, up to 40 MiB. Android 10 and later save to **Downloads/WorkrPi**. On older Android versions and iOS, choose a destination in the system file picker. This feature requires a node that supports project file downloads.
 
@@ -80,6 +102,26 @@ Startup reads cached projects and sessions and looks for nearby nodes. Switch fr
 - Paired Android devices try the last successful route and start an alternative after about half a second if needed. Both verify the same certificate. Stable Wi-Fi may restore direct access. Diagnostics show timings, handshakes, recoveries and failures.
 
 Eligible Android ARM64 installations can check, download and install stable releases in App updates. After an interruption, tap **Resume download** to reuse the cached portion. If you restarted the app, tap **Check for updates** first. A different mirror can resume the same APK when its size and SHA-256 match and the mirror supports byte ranges. `com.pirust.rpiwork.mobile` can coexist with the earlier Android client.
+
+## Device handoff
+
+Pair the phone with the same computer over HTTPS, save the pairing and sign in as an unrestricted owner. Older nodes, temporary sign-ins and invitations do not support handoff.
+
+When your computer sends a conversation, tap **Continue from desktop** on the welcome screen to preview your inbox. Choose **Receive and open** to claim it.
+
+On supported nodes, tap **Check conversation connections** in the conversation’s **Device handoff** panel to see whether the local desktop is connected and how many other paired phones are connected. Tap again to refresh. A connection gives no indication of typing activity.
+
+1. In the conversation grid menu, open **Device handoff** to send the conversation with an optional message position or send a draft. In a file preview, **Hand off to computer** sends only the file location. A draft can include up to 32 KiB of text and one PNG or JPEG up to 1 MiB and 2000 pixels per side. Images may retain metadata. Confirm the contents before sending. The phone keeps its draft.
+2. On the computer, right-click the active local node and choose **Device Handoff → Receive from Phone…**. To receive on the phone, open **Settings → Node connection → Current node** or the conversation grid menu, then **Device handoff → Inbox**. For drafts, open the target conversation first, then **Claim and preview → Append draft**. Existing content stays in place. Send to the agent manually.
+3. Each handoff expires after five minutes and can be claimed once. Cancelling after claiming discards the item. If the outcome is unclear, use **Check last handoff** or refresh the inbox. A claim confirms only that the recipient took the item.
+
+## Optional background task notifications
+
+Local alerts in Settings work independently. Push is off by default. It requires a push-enabled build, an online node with a configured relay and an active App HTTPS owner login. Older nodes, invitations and restricted accounts cannot register.
+
+1. Open **Settings → Node connection** and choose **Background task notifications** in **Current node**. Review **Mute projects**, tap **Agree and register** and allow notifications. Enable this only for trusted nodes. The node and relay receive the device token. Apple or Google handles generic completion, failure, approval and question alerts without project names or conversation content.
+2. On supported versions, tapping a notification asks the currently authorized node to locate the conversation using a random event ID. If lookup fails, only the workspace opens. A tap never switches accounts or approves a request. Registration cannot guarantee delivery. Check task status after syncing.
+3. Review muted projects and register again if you change preferences, your token changes, you sign in again or the node restarts. To turn push off or before signing out, tap **Revoke push** and wait for confirmation. This affects only the current login. Notifications already handed to the system may still arrive.
 
 ## Node plugins
 
@@ -137,6 +179,10 @@ flutter run -d DEVICE_ID
 Sync requires Python 3.11+. Network tests compile `vendor/rpi-node` with Rust 1.88+. For roaming, run `bash scripts/ci/build-easytier-android.sh` from the repository root first. The NDK, `aarch64-linux-android`, protoc and libclang build `librpi_node.so` and `libeasytier_ffi.so`. Debug builds without roaming still connect directly. Build with `flutter build apk --debug`. Distribution requires release signing.
 
 Update the upstream connection module and Dart bindings first. From the root run `python3 scripts/ci/sync-rpi-node.py --source ../rpi-extension --update` and inspect `vendor/Cargo.lock` and `pubspec.lock`. Omit `--update` to compare repositories or all arguments for offline snapshot verification.
+
+### Optional system integrations
+
+The default iOS build omits the share extension. In a separate signing checkout, configure Runner and ShareExtension with the same App Group and individual provisioning profiles, then run `python3 ios/enable-share-extension.py` from `apps/work-mobile`. Push separately requires APNs entitlements and signing profiles for the correct environment. Android push requires an FCM build and compatible Google Play services. See [mobile push setup](../../docs/architecture/mobile-push.md). Check camera capture, dictation, share import, push delivery and notification taps on the target devices.
 
 ## Signed iOS IPA
 

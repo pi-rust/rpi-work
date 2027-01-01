@@ -1,3 +1,5 @@
+#[path = "mobile_tls/handoff.rs"]
+mod handoff;
 #[path = "../../../../tests/support/legacy_fixture.rs"]
 mod legacy_fixture;
 
@@ -960,6 +962,19 @@ async fn device_invitations_enforce_expiry_scope_and_revocation_over_tls() {
     let response = redeem(redemption_body(&first, 81), "desktop invitation").await;
     let a = auth_cookie(&response, true).to_owned();
     let body = response.json::<Value>().await.unwrap();
+    // Even an unrestricted invitation is not a paired owner.
+    assert_eq!(
+        client
+            .post(format!("{origin}/api/v1/handoff"))
+            .header("x-rpi-web", "1")
+            .header("cookie", &a)
+            .json(&json!({"op":"inbox"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
     let a_id = body["deviceId"].as_str().unwrap();
     assert_eq!(body["bridge"]["channel"], bridge.channel);
     assert_eq!(

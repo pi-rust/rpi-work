@@ -7,6 +7,7 @@ import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 import '../image_download.dart';
 import '../work_language.dart';
 import '../work_theme.dart';
+import 'image_markup.dart';
 
 class MessageImage extends StatelessWidget {
   const MessageImage({
@@ -57,7 +58,9 @@ class MessageImage extends StatelessWidget {
     BuildContext context,
     Uint8List bytes, {
     bool inline = false,
+    bool allowEdit = true,
   }) {
+    final onAdd = allowEdit ? ImageMarkupScope.capture(context) : null;
     // A wide screenshot already fills most of the conversation width. Fitting
     // it to a portrait display leaves the text almost the same size.
     final preview = inline ? context.size : null;
@@ -77,6 +80,7 @@ class MessageImage extends StatelessWidget {
                   preview.width >= size.width * 0.6 &&
                   size.height > size.width,
               bytes: bytes,
+              onAdd: onAdd,
             );
           },
         ),
@@ -116,7 +120,10 @@ class _ImageViewer extends StatefulWidget {
     required this.size,
     required this.magnify,
     required this.bytes,
+    required this.onAdd,
   });
+
+  final Future<void> Function(Uint8List)? onAdd;
 
   final Size size;
   final bool magnify;
@@ -180,6 +187,13 @@ class _ImageViewerState extends State<_ImageViewer> {
                 mainAxisSize: MainAxisSize.min,
                 spacing: 8,
                 children: [
+                  if (widget.onAdd case final add?)
+                    IconButton.filled(
+                      tooltip: context.tr('编辑图片', 'Edit image'),
+                      onPressed: () =>
+                          showImageMarkup(context, widget.bytes, add),
+                      icon: const Icon(LucideIcons300.pencil),
+                    ),
                   ImageDownloadButton(bytes: widget.bytes),
                   ValueListenableBuilder(
                     valueListenable: _transform,

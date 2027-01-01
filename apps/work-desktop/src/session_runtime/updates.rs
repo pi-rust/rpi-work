@@ -359,6 +359,7 @@ impl Shell {
             || (final_access || frame.event == "agent_settled")
                 && frame.projection.phase == RunPhase::Settled(SettlementOutcome::Compacted);
         self.runtime.frame = Some(frame);
+        self.restore_handoff_position();
         if clear_config {
             self.composer.goal.reset();
         } else if self.runtime.frame.as_ref().is_some_and(|frame| {

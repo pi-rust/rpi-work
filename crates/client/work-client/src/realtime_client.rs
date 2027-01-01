@@ -504,7 +504,12 @@ pub(crate) async fn subscribe(
     after: u64,
 ) -> Result<crate::SessionStream, ClientError> {
     let handle = client.realtime.get(client).await?;
-    let subscription = client.next_realtime_id("subscription");
+    let subscription =
+        client.next_realtime_id(if client.desktop_view && client.is_local_control() {
+            work_core::api::DESKTOP_VIEW_SUBSCRIPTION
+        } else {
+            "subscription"
+        });
     let (tx, rx) = mpsc::channel(STREAM_ITEMS);
     let failed = Arc::new(AtomicBool::new(false));
     let source = Subscription {

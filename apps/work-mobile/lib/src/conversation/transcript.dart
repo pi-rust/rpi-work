@@ -1,5 +1,6 @@
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:io' show Directory, File, FileSystemException;
 import 'dart:math' show min;
 
 // Keep the framework Material theme shared with the Markdown renderer.
@@ -9,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 import 'package:markdown/markdown.dart' as md;
+import 'package:path_provider/path_provider.dart';
 
 import '../mobile_components.dart';
 import '../node/work_node.dart';
@@ -33,6 +35,7 @@ import 'tool_icons.dart';
 part 'desktop_attachments.dart';
 part 'minimal_turn.dart';
 part 'message_goal.dart';
+part 'message_library.dart';
 part 'message_reading.dart';
 part 'message_thinking.dart';
 part 'structured_tools.dart';
@@ -728,6 +731,10 @@ class Transcript {
         role == 'user' &&
         (_hiddenPart(message) || _missingDraftContent(content));
     if (incomplete) images = const [];
+    final placeholder = content == '' || (content is List && content.isEmpty);
+    final reuseBlocks =
+        content == null ||
+        (placeholder && (type != 'message_end' || failure != null));
     if (isDelta) {
       images = previous?._images ?? images;
       incomplete |= previous?._incompleteDraft ?? false;
@@ -744,9 +751,7 @@ class Transcript {
           ? _MessageBlocks(_textBlocks(content))
           : _MessageBlocks.append(previous?._blocks, slot, text);
     } else {
-      final placeholder = content == '' || (content is List && content.isEmpty);
-      if (content == null ||
-          (placeholder && (type != 'message_end' || failure != null))) {
+      if (reuseBlocks) {
         blocks = previous?._blocks ?? _MessageBlocks(const {});
         // A content-less acknowledgement can leave the last burst off screen.
         if (type == 'message_end') blocks.flush();
@@ -786,6 +791,12 @@ class Transcript {
           : null,
       hasImage: images.isNotEmpty || (incomplete && _hasImageContent(content)),
       incompleteDraft: incomplete,
+      libraryBlocked:
+          _librarySuppressed(data, _sessionId) ||
+          _librarySuppressed(message, _sessionId) ||
+          _librarySuppressed(delta, _sessionId) ||
+          _librarySuppressed(data['delta'] ?? delta['delta'], _sessionId) ||
+          ((reuseBlocks || isDelta) && previous?._libraryBlocked == true),
       images: images,
       complete: type == 'message_end',
       timestamp: message['timestamp'] ?? previous?._timestamp,
@@ -1020,6 +1031,7 @@ class ChatMessage {
     this.replyId,
     this.tokensBefore,
     this._incompleteDraft = false,
+    this._libraryBlocked = false,
     this._images = const [],
     this._hasImage = false,
     this._complete = false,
@@ -1057,6 +1069,7 @@ class ChatMessage {
   final int? tokensBefore;
   final bool _hasImage;
   final bool _incompleteDraft;
+  final bool _libraryBlocked;
   final List<_HistoryImage> _images;
 
   late final _DesktopFiles? _desktopFiles = role == 'user' && _sessionId != null
@@ -1400,6 +1413,7 @@ class ChatMessageTile extends StatelessWidget {
     this.compact = false,
     this.onEditInComposer,
     this.onQuoteInComposer,
+    this.library,
     this.onRestoreInComposer,
     this.onBranchFromQuestion,
     this.synthesizeReply,
@@ -1428,6 +1442,9 @@ class ChatMessageTile extends StatelessWidget {
 
   /// Insert this Markdown block quote (including a trailing blank line).
   final ValueChanged<String>? onQuoteInComposer;
+
+  /// Only the active timeline supplies long-press library actions.
+  final MessageLibrary? library;
 
   /// Await [ChatMessage.restoreDraft] and confirm replacement before editing.
   /// This action never sends a message automatically.
@@ -1623,6 +1640,7 @@ class ChatMessageTile extends StatelessWidget {
             icon: LucideIcons300.fileText,
           ),
         ?quote,
+        ...?library?._actions(context, message, onQuoteInComposer),
         if (mobile != null && plugins != null && plugins.isNotEmpty)
           WorkMenuItem(
             label: context.tr('消息插件', 'Message plugins'),

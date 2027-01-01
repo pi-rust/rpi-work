@@ -1810,6 +1810,144 @@ void main() {
     return draft;
   }
 
+  testWidgets('narrow title switches sessions without losing a draft', (
+    t,
+  ) async {
+    _setViewport(t, const Size(310, 720));
+    final node = _Node(
+      _catalog(sessions: [_session('a', 'First'), _session('b', 'Second')]),
+    )..commands = {'prompt'};
+    await _show(t, node);
+    await t.tap(find.text('First').hitTestable().first);
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), 'keep this');
+    await t.tap(find.byTooltip('切换会话'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Second').hitTestable().last);
+    await t.pumpAndSettle();
+    expect(find.text('keep this'), findsNothing);
+    await t.tap(find.byTooltip('切换会话'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('First').hitTestable().last);
+    await t.pumpAndSettle();
+    expect(find.text('keep this'), findsOneWidget);
+    expect(node.prompts, isEmpty);
+  });
+
+  testWidgets('unread failures join pending decisions until viewed', (t) async {
+    _setViewport(t, const Size(400, 840));
+    final node = _Node(
+      _catalog(
+        sessions: [
+          _session('a', 'Build', status: 'running', seq: 1),
+          _session('b', 'Confirm', activity: 'awaitingApproval'),
+        ],
+      ),
+    );
+    await _show(t, node);
+    expect(find.text('需要处理 · 1'), findsOneWidget);
+    node.data = _catalog(
+      sessions: [
+        _session(
+          'a',
+          'Build',
+          seq: 2,
+          latestSettlement: const {'outcome': 'failed', 'seq': 2},
+        ),
+        _session('b', 'Confirm', activity: 'awaitingApproval'),
+      ],
+    );
+    await t.pump(const Duration(seconds: 5));
+    await t.pumpAndSettle();
+    expect(find.text('需要处理 · 2'), findsOneWidget);
+    node.snapshotCursor = 2;
+    await t.tap(find.text('打开会话').hitTestable());
+    await t.pumpAndSettle();
+    await _openDrawer(t);
+    expect(_drawerText('需要处理 · 1'), findsOneWidget);
+    expect(_drawerText('Confirm'), findsOneWidget);
+  });
+
+  for (final welcome in [true, false]) {
+    testWidgets('share sheet appends without sending, welcome $welcome', (
+      t,
+    ) async {
+      const channel = MethodChannel('rpi_work/mobile_input');
+      final messenger = t.binding.defaultBinaryMessenger;
+      var reads = 0;
+      messenger.setMockMethodCallHandler(
+        channel,
+        (call) async => call.method == 'takeShare' && reads++ == 0
+            ? {'text': 'Shared link', 'files': []}
+            : null,
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final node = _Node(_catalog(sessions: [_session('a', 'Work')]))
+        ..commands = {'prompt'};
+      final draft = await showWelcomeSend(t, node);
+      expect(find.text('分享至 WorkrPi'), findsOneWidget);
+      await t.tap(
+        find.text(welcome ? '新对话 · Alpha' : 'Work').hitTestable().last,
+      );
+      await t.pumpAndSettle();
+      expect(
+        find.text(welcome ? 'First message\nShared link' : 'Shared link'),
+        findsOneWidget,
+      );
+      expect(
+        draft.text,
+        welcome ? 'First message\nShared link' : 'First message',
+      );
+      expect(node.prompts, isEmpty);
+      expect(node.sessionProjects, isEmpty);
+    });
+  }
+
+  testWidgets(
+    'read-only share destination cannot open or mutate either draft',
+    (t) async {
+      const channel = MethodChannel('rpi_work/mobile_input');
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        channel,
+        (call) async => call.method == 'takeShare'
+            ? {'text': 'private note', 'files': []}
+            : null,
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final node = _Node(_catalog(sessions: [_session('a', 'Read only')]));
+      final draft = await showWelcomeSend(t, node);
+      await t.tap(find.text('Read only').hitTestable().last);
+      await t.pumpAndSettle();
+      expect(find.textContaining('会话只读'), findsOneWidget);
+      expect(draft.text, 'First message');
+      expect(node.openedSessions, isEmpty);
+      expect(node.prompts, isEmpty);
+    },
+  );
+
+  testWidgets('dictation returns to the welcome draft without dispatch', (
+    t,
+  ) async {
+    const channel = MethodChannel('rpi_work/mobile_input');
+    final messenger = t.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      channel,
+      (call) async => call.method == 'dictate' ? '语音测试' : null,
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final node = _Node(_catalog())..commands = {'prompt'};
+    final draft = await showWelcomeSend(t, node);
+    await t.longPress(find.byTooltip('添加附件'));
+    await t.pumpAndSettle();
+    expect(find.text('拍照'), findsOneWidget);
+    await t.tap(find.text('语音输入'));
+    await t.pumpAndSettle();
+    expect(draft.text, 'First message\n\n语音测试');
+    expect(node.prompts, isEmpty);
+    expect(node.sessionProjects, isEmpty);
+  });
+
   for (final creating in [true, false]) {
     testWidgets(
       'authorization interrupts welcome send during ${creating ? 'creation' : 'first sync'}',
@@ -3479,13 +3617,15 @@ void main() {
 
     final positions = [
       for (final title in [
+        '需要处理 · 1',
+        'Waiting',
+        '最近会话',
         'Newer pin',
         'Older pin',
         'Resume',
         'Interrupted',
         'Offline',
         'Running',
-        'Waiting',
       ])
         tester.getTopLeft(find.text(title)).dy,
     ];

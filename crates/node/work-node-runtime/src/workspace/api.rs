@@ -15,6 +15,12 @@ use work_node_api::api::{
 };
 
 impl NodeApi for LocalWorkspace {
+    fn handoff(
+        &self,
+        request: work_node_api::api::HandoffRequest,
+    ) -> NodeFuture<'_, work_node_api::api::HandoffReply> {
+        Box::pin(self.handoff(request))
+    }
     fn portal_packages(
         &self,
         query: work_node_api::api::PortalQuery,

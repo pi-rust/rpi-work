@@ -51,6 +51,7 @@ pub use work_node_runtime::workspace::session_attachments;
 mod components;
 mod desktop_workspace;
 mod extensions;
+mod handoff;
 mod langfuse;
 pub use components::download_component;
 /// Typed, data-only node component declarations and owner selections.
@@ -379,6 +380,8 @@ pub struct WorkClient {
     bearer_token: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     control_capability: Option<reqwest::header::HeaderValue>,
+    #[cfg(not(target_arch = "wasm32"))]
+    desktop_view: bool,
     #[cfg(any(unix, windows))]
     local_ipc: Option<Arc<std::path::Path>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -454,6 +457,8 @@ impl WorkClient {
             bearer_token,
             #[cfg(not(target_arch = "wasm32"))]
             control_capability: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            desktop_view: false,
             #[cfg(any(unix, windows))]
             local_ipc: None,
             #[cfg(not(target_arch = "wasm32"))]

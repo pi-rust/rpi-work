@@ -8,6 +8,7 @@ import WebKit
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  private let mobileInput = MobileInput()
   private let networkMonitor = WorkNetworkMonitor()
   private let attachmentDrop = AttachmentDrop()
   private let imageDownload = ImageDownload()
@@ -31,10 +32,18 @@ import WebKit
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    // Install before launch completes, including before the Flutter scene exists.
+    taskNotifications.installDelegate()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "WorkMobileInput") {
+      mobileInput.register(with: registrar)
+    }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "WorkRemotePush") {
+      RemotePush.register(with: registrar)
+    }
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "WorkHtmlPreview") {
       registrar.register(HtmlPreviewFactory(), withId: "rpi_work/html_preview")
@@ -474,8 +483,11 @@ private final class TaskNotifications: NSObject, UNUserNotificationCenterDelegat
   private let center = UNUserNotificationCenter.current()
   private let prefix = "work-task-"
 
-  func register(with messenger: FlutterBinaryMessenger) {
+  func installDelegate() {
     if center.delegate == nil { center.delegate = self }
+  }
+
+  func register(with messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(name: "rpi_work/task_notifications", binaryMessenger: messenger)
     channel.setMethodCallHandler { [self] call, result in
       // UserNotifications callbacks can run off the main platform thread.
@@ -513,6 +525,16 @@ private final class TaskNotifications: NSObject, UNUserNotificationCenterDelegat
     center.getNotificationSettings { settings in
       let allowed = [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus)
       completion(allowed && settings.notificationCenterSetting == .enabled)
+    }
+  }
+
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+    withCompletionHandler completionHandler: @escaping () -> Void
+  ) {
+    DispatchQueue.main.async {
+      RemotePush.shared.receive(response)
+      completionHandler()
     }
   }
 

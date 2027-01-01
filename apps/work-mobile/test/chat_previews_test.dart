@@ -4,6 +4,8 @@ import 'dart:convert';
 // The transcript's Markdown renderer uses the framework Material theme.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -43,6 +45,45 @@ Future<void> _show(
 String _fence(String source) => '```mermaid\n$source```';
 
 void main() {
+  testWidgets('HTML fences preview on request and preserve raw markup', (
+    t,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    const views = MethodChannel('flutter/platform_views');
+    final messenger = t.binding.defaultBinaryMessenger;
+    String? page;
+    messenger.setMockMethodCallHandler(views, (call) async {
+      if (call.method == 'create') {
+        final bytes = call.arguments['params'] as Uint8List;
+        page =
+            (const StandardMessageCodec().decodeMessage(
+                  ByteData.sublistView(bytes),
+                ) as Map)['html']
+                as String;
+      }
+      return call.method == 'create' ? call.arguments['id'] : null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(views, null));
+    const html = '<b title="a &amp; b">示例</b>';
+    await _show(t, '```HTML\n$html\n```\n\n```js\nconst x = 1;\n```');
+    await t.pumpAndSettle();
+    expect(page, isNull);
+    expect(find.byTooltip('预览网页'), findsOneWidget);
+    await t.tap(find.byTooltip('预览网页'));
+    await t.pumpAndSettle();
+    expect(page, contains(html));
+    expect(page, contains("default-src 'none'"));
+    await t.tap(find.byTooltip('查看源码'));
+    await t.pumpAndSettle();
+    expect(find.text(html), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await _show(t, '```js\n$html\n```');
+    await t.pumpAndSettle();
+    expect(find.byTooltip('预览网页'), findsNothing);
+  });
+
   testWidgets('inline code opens only conservative project-file patterns', (
     tester,
   ) async {

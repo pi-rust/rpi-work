@@ -206,7 +206,10 @@ impl Shell {
             row,
             ("node-actions", view.entity_id()),
             self.tr("节点操作", "Node Actions"),
-            move |mut menu, _, _| {
+            move |mut menu, window, cx| {
+                if local && active {
+                    menu = super::handoff::menu(menu, &view, window, cx);
+                }
                 let target = view.clone();
                 let source = owner.clone();
                 menu = menu

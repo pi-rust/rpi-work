@@ -1,0 +1,2 @@
+"NSMicrophoneUsageDescription" = "开始听写时使用麦克风录音，生成可编辑的草稿。";
+"NSSpeechRecognitionUsageDescription" = "将语音识别为草稿文字。系统可能将音频发送给 Apple 进行识别。";

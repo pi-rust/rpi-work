@@ -669,6 +669,16 @@ impl Shell {
         {
             return;
         }
+        self.open_node_source(path, window, cx);
+    }
+
+    // Handoffs must always use the project's node read, including on localhost.
+    pub(super) fn open_node_source(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(project) = self
             .project
             .and_then(|index| self.snapshot.projects.get(index))
@@ -903,6 +913,13 @@ impl Shell {
         (self.files.tab == Tab::Files
             && matches!(&self.files.route, Some(Route::Source(active)) if active == path))
         .then_some(self.files.document_instance)
+    }
+
+    pub(super) fn handoff_source(&self) -> Option<&str> {
+        match (&self.files.route, &self.files.result) {
+            (Some(Route::Source(path)), Some(Ok(_))) if self.files.tab == Tab::Files => Some(path),
+            _ => None,
+        }
     }
 
     pub(super) fn file_view_sequence(&self) -> u64 {

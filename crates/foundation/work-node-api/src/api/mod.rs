@@ -8,6 +8,8 @@ mod access;
 mod configuration;
 mod error;
 pub mod events;
+mod handoff;
+pub use handoff::*;
 mod invitation;
 pub use invitation::{InvitationScope, InvitationTarget};
 mod langfuse;

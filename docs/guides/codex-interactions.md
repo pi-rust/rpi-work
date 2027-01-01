@@ -19,9 +19,17 @@ Register an existing folder on the selected node. Adding the same folder reuses 
 
 Model and reasoning previews belong to the node and project's draft. Changing the model requires reselecting reasoning. First send creates a session and verifies those choices in order. If the draft changed or settings were unconfirmed, verify and send manually. Manual session switches update the corresponding node default and leave other sessions alone. Change the global model in desktop settings for future sessions. Mobile can follow the node or override it locally.
 
+## Pick up work on your phone
+
+- Open **Needs attention** in the sidebar for pending questions, approvals and unread issues. Tap the title to switch sessions. On return, check **While you were away** and the **New messages** divider. **Search messages → Search all history** covers the current conversation branch. Older nodes may only support searching loaded messages.
+- Long-press a question or reply to add it to favorites or select messages to copy, quote, share or export as Markdown. On the welcome screen, long-press the paperclip to take a photo or dictate. In a conversation, tap it to access saved prompts as well. Annotating a screenshot adds a copy. Remove sensitive originals before sending. Check the node and target draft when importing a system share.
+- Open **Project files and changes** from the grid menu to search code and reference a file or line. Select lines in source or a diff to comment. Append comments to the draft from **Review summary**.
+- Once paired as the owner, open **Device handoff** in the conversation grid menu or right-click the same local node on desktop and choose **Device Handoff**. Claim the conversation, file location or draft on the other device. Confirm before appending a draft and send it manually.
+- Register for optional push in **Settings → Node connection → Background task notifications**. On supported versions, tapping an alert asks the currently authorized node to locate the conversation by random event ID. If lookup fails, only the workspace opens. Review approvals in the conversation. See [mobile setup](../../apps/work-mobile/README.md) for access and build requirements.
+
 ## Send and recover
 
-Use Enter to send and Shift+Enter for a new line outside IME composition. Ordered content supports PNG, JPEG and UTF-8 attachments. Desktop accepts `@` references. Acceptance starts event tracking. Only settlement confirms completion. Reconnection restores snapshots and subscriptions. Uncertain writes retain drafts without automatic retries.
+Use Enter to send and Shift+Enter for a new line outside IME composition. Ordered content supports PNG, JPEG and UTF-8 attachments. Type `@` on desktop or mobile to reference a project file. Acceptance starts event tracking. Only settlement confirms completion. Reconnection restores snapshots and subscriptions. Uncertain writes retain drafts without automatic retries.
 
 | During a run | Desktop | Mobile |
 | --- | --- | --- |

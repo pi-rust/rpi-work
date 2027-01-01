@@ -3188,6 +3188,46 @@ void main() {
     expect(node.imageRequests, isEmpty);
   });
 
+  testWidgets(
+    'conversation markup attaches a new PNG without changing or sending the source',
+    (t) async {
+      _display(t, const Size(390, 780), scale: 1);
+      final node = _Node()..imagePrompts = true;
+      final source = await t.runAsync(
+        () => DraftAttachment.fromBytes('original.png', base64Decode(_pixel)),
+      );
+      final submission = SessionSubmission()
+        ..importWelcomeDraft(DraftSnapshot('original text', files: [source!]));
+      addTearDown(submission.dispose);
+      await _open(t, node, existing: submission);
+      await t.tap(find.text('original.png'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('编辑图片'));
+      Future<void> waitFor(Finder target) async {
+        for (var i = 0; i < 100 && target.evaluate().isEmpty; i++) {
+          await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await t.pump(const Duration(milliseconds: 20));
+        }
+        expect(target, findsOneWidget);
+        await t.pumpAndSettle();
+      }
+
+      final canvas = find.byKey(const ValueKey('image-markup-canvas'));
+      await waitFor(canvas);
+      await t.drag(canvas, const Offset(50, 20));
+      await t.pump();
+      await t.tap(find.text('添加副本'));
+      await waitFor(find.text('markup.png'));
+      expect(find.text('original.png'), findsOneWidget);
+      expect(submission.draft, 'original text');
+      expect(source.bytes, base64Decode(_pixel));
+      expect(node.imageRequests, isEmpty);
+      expect(node.prompts, isEmpty);
+    },
+  );
+
   testWidgets('invalid selection keeps the panel open for a successful retry', (
     t,
   ) async {

@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:work_mobile/src/conversation/transcript.dart';
@@ -21,6 +23,9 @@ const _pdf = [37, 80, 68, 70, 45, 0, 255];
 
 const _bundle = 'dist/WorkrPi-rpi-agent-flow.app';
 
+const _htmlPath = 'content/产品说明.HTML';
+const _htmlSource =
+    '<!doctype html>\n<h1>设计稿</h1><script>alert(1)</script><img src="icon.png">';
 const _articlePath = 'content/blog/WorkrPi 插件.MD';
 const _article =
     '+++\r\ntitle = "Metadata only"\r\ndraft = true\r\n+++\r\n'
@@ -142,6 +147,7 @@ Future<WorkNode> _browserNode({
         {'path': path, 'content': 'text preview'},
       'health' => {'sharingEnabled': true, 'nodeId': id},
       'auth' || 'redeem' => {'authenticated': true},
+      'file' when path == _htmlPath => {'path': path, 'content': _htmlSource},
       'file' when path == _articlePath => {'path': path, 'content': _article},
       'file' when path == 'content/blog/notes.md' => {
         'path': path,
@@ -540,6 +546,97 @@ void main() {
       expect(find.text('subfolder'), findsNothing);
       expect(t.takeException(), isNull);
     });
+  }
+
+  for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
+    testWidgets(
+      'HTML project links open a static page and preserve targeted source on $platform',
+      (t) async {
+        debugDefaultTargetPlatformOverride = platform;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        const views = MethodChannel('flutter/platform_views');
+        final messenger = t.binding.defaultBinaryMessenger;
+        final documents = <String>[];
+        messenger.setMockMethodCallHandler(views, (call) async {
+          if (call.method == 'create') {
+            final creation = call.arguments as Map;
+            expect(creation['viewType'], 'rpi_work/html_preview');
+            final params = const StandardMessageCodec().decodeMessage(
+              ByteData.sublistView(creation['params'] as Uint8List),
+            ) as Map;
+            documents.add(params['html'] as String);
+            if (platform == TargetPlatform.android) return creation['id'];
+          }
+          return null;
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(views, null));
+        final images = <String>[];
+        final node = (await t.runAsync(() => _browserNode(images: images)))!;
+        final view = find.byType(
+          platform == TargetPlatform.android ? AndroidView : UiKitView,
+        );
+        final code = find.byType(WorkCodeView);
+        var losses = 0;
+        Future<void> open(int? line, {bool readOnly = false}) async {
+          await t.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: ProjectBrowserPane(
+                  node: node,
+                  projectId: 'one',
+                  initialPath: _htmlPath,
+                  line: line,
+                  onReference: readOnly ? null : (_) {},
+                  authorizationLost: () => losses++,
+                ),
+              ),
+            ),
+          );
+          for (
+            var i = 0;
+            i < 100 && view.evaluate().isEmpty && code.evaluate().isEmpty;
+            i++
+          ) {
+            await t.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 10)),
+            );
+            await t.pump(const Duration(milliseconds: 20));
+          }
+          await t.pumpAndSettle();
+        }
+
+        await open(null);
+        expect(view, findsOneWidget);
+        expect(code, findsNothing);
+        expect(documents.single, endsWith(_htmlSource));
+        expect(
+          documents.single.split(_htmlSource).first,
+          contains("default-src 'none'"),
+        );
+        await t.tap(find.text('查看源码'));
+        await t.pumpAndSettle();
+        expect(t.widget<WorkCodeView>(code).code.lines.join('\n'), _htmlSource);
+        expect(t.widget<WorkCodeView>(code).path, _htmlPath);
+        expect(t.widget<WorkCodeView>(code).review, isNotNull);
+        await open(2);
+        expect(t.widget<WorkCodeView>(code).targetLine, 2);
+        expect(view, findsNothing);
+        await t.tap(find.text('预览网页'));
+        await t.pumpAndSettle();
+        expect(view, findsOneWidget);
+        expect(documents, hasLength(2));
+        await open(null, readOnly: true);
+        expect(view, findsOneWidget);
+        expect(losses, 0);
+        node.recovery.revokeAuthorization();
+        await t.pumpAndSettle();
+        expect(losses, 1);
+        expect(view, findsNothing);
+        expect(code, findsNothing);
+        expect(images, isEmpty);
+        expect(t.takeException(), isNull);
+      },
+    );
   }
 
   testWidgets('Markdown opens as a document and preserves line-linked source', (

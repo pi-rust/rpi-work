@@ -64,3 +64,14 @@ String? activeSessionStatusLabel(String? status, {BuildContext? context}) {
   final (chinese, english) = labels;
   return context?.tr(chinese, english) ?? chinese;
 }
+
+/// A pending user decision remains actionable even after opening the session.
+bool needsAttention(
+  String status,
+  SessionSummary session, {
+  required bool unread,
+}) => switch (status) {
+  'awaiting_input' || 'waiting_for_input' => true,
+  'offline' => false,
+  _ => unread && sessionIssue(session, liveStatus: status) != null,
+};

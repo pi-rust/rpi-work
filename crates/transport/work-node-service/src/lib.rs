@@ -7,6 +7,7 @@ mod executor;
 mod local_ipc;
 mod mobile_tls;
 mod node_discovery;
+mod push;
 mod realtime;
 mod routes;
 mod scope;
@@ -426,6 +427,11 @@ impl HttpServer {
         } else {
             None
         };
+        let push = if mobile_identity.is_some() {
+            push::Relay::configured()?
+        } else {
+            None
+        };
         let access = sharing.clone();
         let discovery_name = DiscoveryName::default();
         let listener_discovery_name = discovery_name.clone();
@@ -462,6 +468,9 @@ impl HttpServer {
                 let password_verifier = security.password_verifier();
                 let (requests,mut pending)=mpsc::channel::<executor::ExecutorRequest>(128);
                 let state=Arc::new(ServerState{workspace,access:Arc::new(access::AccessState{security,shutdown:stopped.clone(),node_id:config.node_id,sharing:access,pairing:pairing_state}),assets:config.assets,web_proxy:config.web_proxy,requests,admission:admission_state,realtime:realtime_state,discovery_name:listener_discovery_name,project_file_access,mobile_project_creation});
+                if mobile_identity.is_some() {
+                    routes::handoff::install(&state);
+                }
                 let worker_state=state.clone();
                 let (listener_done,mut listener_closed)=watch::channel(false);
                 tokio::task::spawn_local(async move {
@@ -486,6 +495,7 @@ impl HttpServer {
                     let _=drained_tx.send(true);
                 });
                 let app=routes::router(state.access.clone(),state.project_file_access)
+                    .merge(push::router(push))
                     .layer(CompressionLayer::new().br(true).gzip(true))
                     .layer(axum::middleware::from_fn_with_state(state.access.clone(),security::guard))
                     .layer(axum::middleware::from_fn_with_state((web_entrance,state.access.clone()),web_access))

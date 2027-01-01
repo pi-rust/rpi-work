@@ -29,7 +29,11 @@ class AttachmentTile extends StatelessWidget {
             SelectableText(text, contextMenuBuilder: workEditableMenu),
       );
     } else {
-      MessageImage.showPreview(context, file.bytes);
+      MessageImage.showPreview(
+        context,
+        file.bytes,
+        allowEdit: onRemove != null,
+      );
     }
   }
 

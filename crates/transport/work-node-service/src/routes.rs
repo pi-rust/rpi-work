@@ -31,6 +31,7 @@ mod browser;
 #[path = "desktop_events.rs"]
 mod desktop_events;
 use work_node_api::api::WebWorkspace;
+pub(super) mod handoff;
 mod packages;
 mod portal;
 pub(crate) mod session_operations;
@@ -104,9 +105,9 @@ async fn node_discovery(State(state): State<Arc<ServerState>>, headers: HeaderMa
     let Ok(mut capabilities) = state.workspace.capabilities().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    capabilities
-        .supported_actions
-        .retain(|action| action != PROJECT_FILE_MUTATE_ACTION);
+    capabilities.supported_actions.retain(|action| {
+        action != PROJECT_FILE_MUTATE_ACTION && action != work_node_api::api::HANDOFF_ACTION
+    });
     let epoch = state.workspace.remote_operations().owner_epoch().to_owned();
     match crate::node_discovery::document(&state.node_id, &epoch, &origin, &capabilities) {
         Ok(document) => Json(document).into_response(),
@@ -547,6 +548,12 @@ async fn perform(
     let parts: Vec<_> = path.split('/').collect();
     let w = &state.workspace;
     let policy = crate::scope::Policy::new(&state, auth.as_ref());
+    if method == Method::POST && path == "handoff" {
+        if !query.is_empty() {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "handoff.invalid".into()));
+        }
+        return handoff::exchange(&state, auth.as_ref(), &bytes).await;
+    }
     if let (ProjectFileAccess::Browser(..), ["projects", id, resource]) =
         (state.project_file_access, parts.as_slice())
     {
@@ -1069,6 +1076,11 @@ async fn perform(
             use work_node_api::api::{PROJECT_FILE_SAVE_ACTION, PROJECT_FILE_UPLOAD_ACTION};
             let mut capabilities = w.capabilities().await?;
             let actions = &mut capabilities.supported_actions;
+            if handoff::allowed(&state, auth.as_ref()) {
+                actions.push(work_node_api::api::HANDOFF_PRESENCE_ACTION.into());
+            } else {
+                actions.retain(|action| action != work_node_api::api::HANDOFF_ACTION);
+            }
             actions.retain(|action| {
                 action != PROJECT_FILE_SAVE_ACTION
                     && action != PROJECT_FILE_UPLOAD_ACTION

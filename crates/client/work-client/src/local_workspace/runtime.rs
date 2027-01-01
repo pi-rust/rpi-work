@@ -16,11 +16,21 @@ impl LocalWorkspace {
         session_id: &str,
         after: u64,
     ) -> Result<EventStream, ClientError> {
-        self.owner
-            .subscribe(session_id, after)
-            .await
-            .map(map_workspace_stream)
-            .map_err(Into::into)
+        let stream = self.owner.subscribe(session_id, after).await?;
+        let stream = if self.desktop_view {
+            // The in-process view subscribes at zero before reading its snapshot.
+            // A historical gap is covered by that snapshot, unlike live lag.
+            use futures_util::StreamExt;
+            let stream = Box::pin(stream.filter(|event| {
+                std::future::ready(!matches!(event, Ok(wire)
+                    if wire.event_type == "resync_required" && wire.data.get("dropped").is_none()))
+            }));
+            self.owner
+                .handoff_stream(session_id.to_owned(), None, || true, stream)
+        } else {
+            stream
+        };
+        Ok(map_workspace_stream(stream))
     }
     pub async fn connect_session(
         &self,

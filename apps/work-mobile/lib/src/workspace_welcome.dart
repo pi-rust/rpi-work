@@ -5,6 +5,9 @@ import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
 import 'conversation/attachment_tile.dart';
 import 'conversation/first_prompt.dart';
+import 'conversation/project_mentions.dart';
+import 'dictation.dart';
+import 'prompt_library.dart';
 import 'conversation/transcript.dart' show ChatMessage;
 import 'conversation/draft_attachment.dart';
 import 'conversation/runtime_panel.dart';
@@ -64,6 +67,11 @@ class WorkspaceWelcome extends StatelessWidget {
   const WorkspaceWelcome({
     super.key,
     required this.draft,
+    this.node,
+    this.projectId,
+    this.authorizationLost,
+    this.onCamera,
+    this.onHandoff,
     required this.focus,
     required this.keyboardOpen,
     required this.online,
@@ -80,6 +88,9 @@ class WorkspaceWelcome extends StatelessWidget {
     this.pending,
   });
 
+  final WorkNode? node;
+  final String? projectId;
+  final VoidCallback? authorizationLost, onCamera, onHandoff;
   final DraftDelivery? delivery;
   final ChatMessage? pending;
   final TextEditingController draft;
@@ -153,6 +164,12 @@ class WorkspaceWelcome extends StatelessWidget {
             icon: Icon(icon, size: 17),
             label: Text(label),
           ),
+        if (online && !busy && node != null && projectId != null)
+          PromptShortcuts(
+            node: node!,
+            projectId: projectId!,
+            onInsert: _addSuggestion,
+          ),
       ],
     );
   }
@@ -192,6 +209,47 @@ class WorkspaceWelcome extends StatelessWidget {
               tooltip: context.tr('添加附件', 'Add attachment'),
               icon: const Icon(LucideIcons300.paperclip, size: 19),
               onPressed: busy ? null : onAttach,
+              onLongPress: busy || !online
+                  ? null
+                  : () => showWorkPanel<void>(
+                      context,
+                      title: '添加内容',
+                      englishTitle: 'Add content',
+                      builder: (panel) => Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (onCamera != null)
+                            WorkPanelAction(
+                              icon: Icons.camera_alt_outlined,
+                              label: context.tr('拍照', 'Take photo'),
+                              onPressed: () {
+                                Navigator.pop(panel);
+                                onCamera!();
+                              },
+                            ),
+                          DictationAction(
+                            onText: (value) {
+                              if (context.mounted && panel.mounted) {
+                                Navigator.pop(panel);
+                                _addSuggestion(value);
+                              }
+                            },
+                            current: () {
+                              if (!context.mounted) return false;
+                              final active = context
+                                  .findAncestorWidgetOfExactType<
+                                    WorkspaceWelcome
+                                  >();
+                              return active != null &&
+                                  active.draft == draft &&
+                                  active.projectId == projectId &&
+                                  active.online &&
+                                  !active.busy;
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
             ),
           ),
           attachments: [
@@ -205,25 +263,32 @@ class WorkspaceWelcome extends StatelessWidget {
           editor: WorkComposerKeyboard(
             controller: draft,
             onSend: ready ? onSend : null,
-            child: TextField(
-              key: pending == null
-                  ? const ValueKey('welcome-composer')
-                  : const ValueKey('welcome-waiting'),
-              controller: pending == null ? draft : null,
-              focusNode: focus,
-              canRequestFocus: online && pending == null,
-              readOnly: !online || delivery == DraftDelivery.waiting,
-              minLines: 1,
-              maxLines: availableHeight < 180 ? 1 : (compact ? 2 : 4),
-              textInputAction: TextInputAction.newline,
-              keyboardType: TextInputType.multiline,
-              style: theme.textTheme.bodyLarge,
-              contextMenuBuilder: workEditableMenu,
-              onTap: online || busy ? null : onInput,
-              onTapOutside: (_) => focus.unfocus(),
-              decoration: workComposerDecoration(
-                context,
-                context.tr('输入消息', 'Enter a message'),
+            child: ProjectMentions(
+              node: online && !busy ? node : null,
+              projectId: projectId,
+              controller: draft,
+              focus: focus,
+              authorizationLost: authorizationLost ?? () {},
+              child: TextField(
+                key: pending == null
+                    ? const ValueKey('welcome-composer')
+                    : const ValueKey('welcome-waiting'),
+                controller: pending == null ? draft : null,
+                focusNode: focus,
+                canRequestFocus: online && pending == null,
+                readOnly: !online || delivery == DraftDelivery.waiting,
+                minLines: 1,
+                maxLines: availableHeight < 180 ? 1 : (compact ? 2 : 4),
+                textInputAction: TextInputAction.newline,
+                keyboardType: TextInputType.multiline,
+                style: theme.textTheme.bodyLarge,
+                contextMenuBuilder: workEditableMenu,
+                onTap: online || busy ? null : onInput,
+                onTapOutside: (_) => focus.unfocus(),
+                decoration: workComposerDecoration(
+                  context,
+                  context.tr('输入消息', 'Enter a message'),
+                ),
               ),
             ),
           ),
@@ -347,6 +412,17 @@ class WorkspaceWelcome extends StatelessWidget {
                               ),
                               const SizedBox(height: 16),
                               _shortcuts(context),
+                              if (onHandoff != null)
+                                TextButton.icon(
+                                  onPressed: onHandoff,
+                                  icon: const Icon(Icons.devices),
+                                  label: Text(
+                                    context.tr(
+                                      '继续电脑上的会话',
+                                      'Continue from desktop',
+                                    ),
+                                  ),
+                                ),
                             ],
                           ),
                         ),

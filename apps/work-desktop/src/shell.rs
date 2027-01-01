@@ -58,6 +58,8 @@ mod file_reference;
 pub(crate) mod git_plugin;
 #[path = "composer/goal.rs"]
 mod goal;
+#[path = "handoff.rs"]
+mod handoff;
 #[path = "help.rs"]
 mod help;
 #[path = "layout/mod.rs"]
@@ -259,6 +261,7 @@ pub struct Shell {
     changelog: Option<changelog::Dialog>,
     collaboration: collaboration::Panel,
     node_connection: node_connection::Form,
+    handoff: handoff::State,
     node_actions: node_actions::Panel,
     node_share: node_share::Share,
     resource_tab: Option<resource_settings::ResourceTab>,
@@ -366,6 +369,7 @@ impl Shell {
             changelog: None,
             collaboration: collaboration::Panel::default(),
             node_connection: node_connection::Form::new(cx),
+            handoff: handoff::State::default(),
             node_actions: node_actions::Panel::default(),
             node_share: node_share::Share::new(cx),
             resource_tab: None,

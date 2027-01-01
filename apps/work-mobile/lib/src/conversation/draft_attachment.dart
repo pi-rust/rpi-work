@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../raster_image.dart';
 import '../work_language.dart';
@@ -66,6 +67,15 @@ class DraftAttachment {
           item['bytes'] as Uint8List,
         ),
     ];
+  }
+
+  /// Keep the picked photo in the same validation path as other attachments.
+  static Future<List<DraftAttachment>> takePhoto() async {
+    final photo = await ImagePicker().pickImage(
+      source: ImageSource.camera,
+      requestFullMetadata: false,
+    );
+    return [if (photo != null) await _readFile(photo)];
   }
 
   static Future<List<DraftAttachment>> pickFiles() async {

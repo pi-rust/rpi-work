@@ -10,7 +10,16 @@ plugins {
 val downloadConfig = rootProject.layout.projectDirectory.file("../../../config/downloads.json")
 val downloadDefaults = JsonSlurper().parseText(providers.fileContents(downloadConfig).asText.get()) as Map<*, *>
 
+// Opt in explicitly. Only the Firebase Android client configuration is public.
+val fcm = providers.environmentVariable("RPI_WORK_FCM").orNull == "1"
+
 android {
+    val pushSource = if (fcm) "src/fcm" else "src/noFcm"
+    sourceSets.getByName("main").kotlin.srcDir("$pushSource/kotlin")
+    if (fcm) {
+        sourceSets.getByName("main").res.srcDir("$pushSource/res")
+        buildFeatures.resValues = true
+    }
     buildFeatures.buildConfig = true
     namespace = "com.pirust.rpiwork"
     compileSdk = flutter.compileSdkVersion
@@ -31,6 +40,20 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+        manifestPlaceholders["remotePushEnabled"] = fcm.toString()
+        if (fcm) {
+            fun clientValue(key: String, pattern: String): String {
+                val value = providers.environmentVariable(key).orNull
+                require(value != null && value.matches(Regex(pattern))) { "Missing or invalid $key" }
+                return value
+            }
+            val sender = clientValue("RPI_WORK_FCM_SENDER_ID", "[0-9]{1,20}")
+            resValue("string", "gcm_defaultSenderId", sender)
+            resValue("string", "google_app_id", clientValue("RPI_WORK_FCM_APP_ID", "1:$sender:android:[a-f0-9]+"))
+            resValue("string", "google_api_key", clientValue("RPI_WORK_FCM_API_KEY", "A[A-Za-z0-9_-]{38}"))
+            resValue("string", "project_id", clientValue("RPI_WORK_FCM_PROJECT_ID", "[a-z][a-z0-9-]{4,28}[a-z0-9]"))
+        }
 
         for (key in listOf(
             "RPI_WORK_UPDATE_METADATA_URL",
@@ -58,6 +81,11 @@ kotlin {
 }
 
 dependencies {
+    if (fcm) {
+        implementation("com.google.firebase:firebase-messaging:26.0.3")
+        // Messaging exposes Task in getToken but declares it as runtime scope.
+        implementation("com.google.android.gms:play-services-tasks:18.4.1")
+    }
     implementation("com.google.mlkit:common:18.11.0")
     testImplementation("junit:junit:4.13.2")
 }

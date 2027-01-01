@@ -14,6 +14,12 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart'
     show MarkdownBody;
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
+import '../dictation.dart';
+import '../handoff.dart';
+import '../mobile_input.dart' as system;
+import '../prompt_library.dart';
+import 'image_markup.dart';
+import 'project_mentions.dart';
 import '../mobile_components.dart';
 import '../node/work_node.dart';
 import '../runtime_defaults.dart';
@@ -49,8 +55,11 @@ import 'skill_prompt.dart';
 import 'tool_icons.dart';
 import 'transcript.dart';
 
+part 'away_updates.dart';
 part 'btw.dart';
+part 'conversation_transfer.dart';
 part 'goal_strip.dart';
+part 'history_search.dart';
 part 'timeline_navigation.dart';
 
 typedef _ConversationText = (String, String);
@@ -67,6 +76,9 @@ enum _AttachmentRead { empty, added, failed }
 class SessionSubmission extends ChangeNotifier {
   SessionSubmission({this._writer});
   final DraftWriter? _writer;
+
+  /// Workspace imports wait for any initial on-disk draft before appending.
+  Future<void>? initialRestore;
   final _turnTiming = SessionTurnTiming();
   bool _restoring = false;
   bool _checkDelivery = false;
@@ -108,6 +120,8 @@ class SessionSubmission extends ChangeNotifier {
     _firstPromptRevision = null;
     _runtimeChoices.clear();
     _runtimeNotice = null;
+    _awayAnchor = null;
+    _allowCachedAnchor = false;
     _readingPosition = null;
     _readingLimit = _initialHistoryLimit;
     _pauseWaitingMessages();
@@ -207,6 +221,8 @@ class SessionSubmission extends ChangeNotifier {
   final _openTurns = <Object>{};
   final _openGroups = <Key>{};
   // Only stable row identities and their offsets survive a session switch.
+  _AwayAnchor? _awayAnchor;
+  bool _allowCachedAnchor = true;
   ActivityAnchor? _readingPosition;
   int _readingLimit = _initialHistoryLimit;
   Object _activityRevision = Object();
@@ -399,6 +415,28 @@ class SessionSubmission extends ChangeNotifier {
     refresh();
   }
 
+  /// Merge user-confirmed external content without submitting or replacing a draft.
+  bool appendShared(String text, List<DraftAttachment> files, int revision) {
+    if (_restoring ||
+        _readingAttachments ||
+        _draftInTimeline ||
+        _savingFollowUp ||
+        sending ||
+        _needsConfirmation ||
+        unknown ||
+        queueOutcomeUnknown ||
+        _firstPromptRevision != null ||
+        revision != draftRevision) {
+      return false;
+    }
+    final next = appendToDraft(draft, _attachments, text, files);
+    draft = next.text;
+    _attachments.addAll(files);
+    draftRevision++;
+    refresh();
+    return true;
+  }
+
   void importWelcomeDraft(DraftSnapshot snapshot) {
     draft = snapshot.text;
     _attachments.addAll(snapshot.files);
@@ -546,6 +584,9 @@ class ConversationScreen extends StatefulWidget {
     required this.submission,
     required this.close,
     this.switchSession,
+    this.openTarget,
+    this.target,
+    this.openHandoffFile,
     this.startAgent,
     this.showSettings,
     this.drawer,
@@ -573,6 +614,16 @@ class ConversationScreen extends StatefulWidget {
   final SessionSubmission submission;
   final VoidCallback close;
   final VoidCallback? switchSession;
+  final ConversationTarget? target;
+  final void Function(
+    String? project,
+    String session,
+    String? message, {
+    String? role,
+  })?
+  openTarget;
+  final Future<void> Function(String project, String path, int? line)?
+  openHandoffFile;
   final ValueChanged<String>? startAgent;
   final VoidCallback? showSettings;
   final Widget? drawer;
@@ -607,6 +658,7 @@ class _TimelineItems {
   final indices = <Key, int>{};
   final questions = <HistoryMark>[];
   final loadedIds = <String>{};
+  Key? fileTarget;
 
   void add(Key key, WidgetBuilder builder) {
     indices[key] = items.length;
@@ -687,6 +739,9 @@ class _ConversationScreenState extends State<ConversationScreen>
   int? _readbackGeneration;
   Transcript? _transcript;
   bool _showingCache = false;
+  _AwayUpdates? _awayUpdates;
+  int? _lastSettlementSeq;
+  String? _settledRun;
   SessionAccess? _access;
   String? _runtimeStatus;
   bool _pendingResume = false;
@@ -721,6 +776,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   bool _restoreReading = true;
   bool _rememberScheduled = false;
   int _targetSeq = 0;
+  ConversationTarget? _handledTarget;
 
   String get _id => widget.session.id;
   SessionSubmission get _submission => widget.submission;
@@ -732,6 +788,10 @@ class _ConversationScreenState extends State<ConversationScreen>
     _link.listen(_linkChanged);
     _submission._bindAuthorization(widget.authorizationRevision);
     _firstPromptRevision = _submission._firstPromptRevision;
+    if (_firstPromptRevision != null) {
+      _submission._awayAnchor = null;
+      _submission._allowCachedAnchor = false;
+    }
     _submission._firstPromptRevision = null;
     if (_firstPromptRevision == _submission.draftRevision &&
         !_submission._needsConfirmation) {
@@ -758,6 +818,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   @override
   void didUpdateWidget(covariant ConversationScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.target != widget.target) _scheduleTarget();
     if (widget.node == oldWidget.node &&
         widget.session.id == oldWidget.session.id &&
         widget.session.projectId == oldWidget.session.projectId &&
@@ -775,6 +836,8 @@ class _ConversationScreenState extends State<ConversationScreen>
     _receiptTimer?.cancel();
     _dismissBtw();
     _resetPages(null);
+    _submission._awayAnchor = null;
+    _submission._allowCachedAnchor = false;
     _clearLocation();
     _submission._bindAuthorization(widget.authorizationRevision);
     _syncDraftEditor();
@@ -868,6 +931,14 @@ class _ConversationScreenState extends State<ConversationScreen>
       return;
     }
     final projection = Transcript.fromSnapshot(snapshot);
+    if (_submission._allowCachedAnchor && snapshot.sessionId == _id) {
+      _submission._awayAnchor ??= _awayBaseline(
+        projection,
+        cached: true,
+        outcome: snapshot.latestSettlement?['outcome'],
+        run: _awayRun(snapshot.latestSettlement),
+      );
+    }
     setState(() {
       _transcript = projection;
       _showingCache = true;
@@ -931,6 +1002,7 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   @override
   void dispose() {
+    _rememberAway();
     _highlightTimer?.cancel();
     _dismissBtw();
     final readingEntry = _readingEntry;
@@ -1057,6 +1129,11 @@ class _ConversationScreenState extends State<ConversationScreen>
         widget.node.setAppToolPresence(_id, true);
       }
       final wasHidden = _hidden;
+      if (wasHidden && !_inWindow && _historyAnchor == null) {
+        // A resumed snapshot can grow before the first live event pins a
+        // reversed list. Preserve the visible row, never an offset from its end.
+        _scroll.anchor ??= _submission._readingPosition;
+      }
       _hidden = false;
       _deliveryCheck?.cancel();
       _deliveryCheck = null;
@@ -1073,6 +1150,8 @@ class _ConversationScreenState extends State<ConversationScreen>
               !_checkingPriorQueue &&
               !_submission._writingRuntimeChoice) {
             unawaited(_sync(resume: true));
+          } else {
+            setState(_finishAway);
           }
         }
         return;
@@ -1093,6 +1172,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     if (!_hidden && _submission.needsDelivery) _delivery.start();
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused) {
+      _rememberAway();
       _hidden = true;
       if (_access?.clientProfiles == true) {
         widget.node.setAppToolPresence(_id, false);
@@ -1518,6 +1598,7 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   void _caughtUpNow() {
     if (!_caughtUp) return;
+    if (!_hidden) _finishAway();
     _cancelSyncTimers();
     _incremental = false;
     final recoveries = _link.recoveries;
@@ -1534,6 +1615,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     });
     unawaited(_sampleLatency());
     _finishEntry();
+    _scheduleTarget();
   }
 
   Future<void> _sampleLatency() async {
@@ -1657,6 +1739,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   }
 
   void _setSettlement(Json? settlement) {
+    _settledRun = _awayRun(settlement);
     final outcome = settlement?['outcome'];
     _settlementOutcome = outcome is String ? outcome : null;
     _completedTurn =
@@ -1776,6 +1859,7 @@ class _ConversationScreenState extends State<ConversationScreen>
           _canReadState = true;
           _runtimeStatus = 'idle';
           _pendingResume = event.data['pendingResume'] == true;
+          _lastSettlementSeq = event.seq;
           _setSettlement(event.data);
           if (_submission.cursor case final start?) {
             if ((event.seq ?? projection.cursor) > start &&
@@ -2014,9 +2098,14 @@ class _ConversationScreenState extends State<ConversationScreen>
       !_submission.sending &&
       !_submission._readingAttachments;
 
-  Future<void> _pickAttachments(BuildContext panel) async {
+  Future<void> _pickAttachments(
+    BuildContext panel, {
+    bool camera = false,
+  }) async {
     if (!_canAddAttachments) return;
-    final result = await _loadAttachments(DraftAttachment.pickFiles);
+    final result = await _loadAttachments(
+      camera ? DraftAttachment.takePhoto : DraftAttachment.pickFiles,
+    );
     if (result == _AttachmentRead.added &&
         panel.mounted &&
         ModalRoute.of(panel)?.isCurrent == true) {
@@ -2037,11 +2126,19 @@ class _ConversationScreenState extends State<ConversationScreen>
     Future<List<DraftAttachment>> Function() read,
   ) async {
     final submission = _submission;
+    final auth = widget.authorizationRevision;
+    final node = widget.node;
     submission._readingAttachments = true;
     submission.refresh();
     try {
       final files = await read();
-      if (files.isEmpty) return _AttachmentRead.empty;
+      if (!mounted ||
+          auth != widget.authorizationRevision ||
+          node != widget.node ||
+          submission != _submission ||
+          files.isEmpty) {
+        return _AttachmentRead.empty;
+      }
       DraftAttachment.validateCount([...submission._attachments, ...files]);
       submission._attachments.addAll(files);
       submission.draftRevision++;
@@ -3262,147 +3359,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     }
   }
 
-  Future<void> _searchMessages() async {
-    final transcript = _windowTranscript ?? _transcript;
-    if (transcript == null) return;
-    final generation = _generation;
-    final liveGoal = _visibleGoal(transcript);
-    final displayRows = _displayRows(transcript);
-    final messages = displayRows.reversed
-        .map((row) => row.message)
-        .where(
-          (message) =>
-              !message.isTool &&
-              (!message.isAutoGoal || identical(message, liveGoal)),
-        )
-        .toList();
-    final desktopImages = desktopAttachmentImages(
-      displayRows.map((row) => row.message),
-    );
-    String query = '';
-    String matchedQuery = '';
-    final matches = <(ChatMessage, String)>[];
-    ChatMessage? selected;
-    final result = await showWorkPanel<ChatMessage>(
-      context,
-      title: '搜索消息',
-      englishTitle: 'Search messages',
-      avoidKeyboard: true,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setPanelState) {
-          // The search uses a fixed snapshot. Opening a result and returning
-          // or resizing the keyboard should not search the messages again.
-          if (matchedQuery != query) {
-            // A longer literal can only narrow a complete result set. A capped
-            // search may have skipped older matches. Completing a surrogate
-            // pair also changes the previous pattern's last Unicode character.
-            final narrow =
-                matchedQuery.isNotEmpty &&
-                matches.length <= 30 &&
-                query.startsWith(matchedQuery) &&
-                matchedQuery.codeUnitAt(matchedQuery.length - 1) & 0xfc00 !=
-                    0xd800;
-            final candidates = narrow
-                ? [for (final (message, _) in matches) message]
-                : messages;
-            matchedQuery = query;
-            matches.clear();
-            if (query.isNotEmpty) {
-              final pattern = RegExp(
-                RegExp.escape(query),
-                caseSensitive: false,
-                unicode: true,
-              );
-              for (final message in candidates) {
-                final text = message.text;
-                final match = pattern.firstMatch(text);
-                if (match == null) continue;
-                matches.add((message, _messageExcerpt(text, match.start)));
-                if (matches.length == 31) break;
-              }
-            }
-          }
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              TextField(
-                autofocus: true,
-                contextMenuBuilder: workEditableMenu,
-                decoration: InputDecoration(
-                  labelText: context.tr('关键词', 'Keyword'),
-                ),
-                onChanged: (value) => setPanelState(() {
-                  query = value.trim();
-                  selected = null;
-                }),
-              ),
-              const SizedBox(height: 8),
-              if (selected case final message?) ...[
-                Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: TextButton.icon(
-                    onPressed: () => setPanelState(() => selected = null),
-                    icon: const Icon(LucideIcons300.arrowLeftDir, size: 16),
-                    label: Text(context.tr('返回搜索结果', 'Back to search results')),
-                  ),
-                ),
-                ChatMessageTile(
-                  message: message,
-                  desktopImages: desktopImages[message],
-                  loadDesktopImage: _desktopImageLoader,
-                  attachmentScope: (widget.node, widget.authorizationRevision),
-                  synthesizeReply: widget.node.synthesizeReply,
-                  openProjectLink: widget.openProjectLink,
-                ),
-              ] else ...[
-                Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    query.isNotEmpty && matches.isEmpty
-                        ? context.tr(
-                            '已加载的消息中没有匹配结果。',
-                            'No matches in the loaded messages.',
-                          )
-                        : context.tr('搜索已加载的消息', 'Search loaded messages'),
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ),
-                for (final (message, excerpt) in matches.take(30))
-                  WorkPanelAction(
-                    icon: LucideIcons300.messageSquare,
-                    label: excerpt,
-                    description: switch (message.role) {
-                      'goal' => 'Goal',
-                      'user' => context.tr('你', 'You'),
-                      _ => context.tr('回复', 'Reply'),
-                    },
-                    onPressed: () {
-                      FocusScope.of(context).unfocus();
-                      if (_minimal) {
-                        Navigator.pop(context, message);
-                        return;
-                      }
-                      setPanelState(() => selected = message);
-                      Scrollable.maybeOf(context)?.position.jumpTo(0);
-                    },
-                  ),
-                if (matches.length > 30)
-                  Text(
-                    context.tr(
-                      '仅显示最近 30 条结果，请缩小搜索范围。',
-                      'Only the 30 most recent results are shown. Narrow your search for more specific results.',
-                    ),
-                  ),
-              ],
-            ],
-          );
-        },
-      ),
-    );
-    if (result != null && _current(generation)) {
-      _locateMessage(result);
-    }
-  }
+  Future<void> _searchMessages() => _openMessageSearch();
 
   static final _whitespace = RegExp(r'\s+');
 
@@ -3444,6 +3401,8 @@ class _ConversationScreenState extends State<ConversationScreen>
       true;
 
   void _resetPages(SessionSnapshot? snapshot) {
+    _awayUpdates = null;
+    _lastSettlementSeq = _awaySettlementSeq(snapshot);
     _historyCursor = snapshot?.hasMore == true ? snapshot?.historyCursor : null;
     _snapshotIds = _historyCursor == null
         ? const {}
@@ -4737,6 +4696,19 @@ class _ConversationScreenState extends State<ConversationScreen>
           context.tr('项目文件和变更', 'Project files and changes'),
           openProject,
         ),
+      if (widget.node.handoffAvailable && _caughtUp)
+        shortcut(
+          Icons.devices,
+          context.tr('跨设备接力', 'Device handoff'),
+          _handoff,
+        ),
+      if (transcript != null &&
+          widget.node.messageFavorites(_id, widget.session.projectId) != null)
+        shortcut(
+          Icons.star_outline,
+          context.tr('消息收藏', 'Favorite messages'),
+          _favorites,
+        ),
       if (hasQuestions)
         shortcut(
           LucideIcons300.history,
@@ -5031,7 +5003,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                 ],
               ),
         titleSpacing: _reading ? 16 : 0,
-        title: _reading || narrow || widget.switchSession == null
+        title: _reading || widget.switchSession == null
             ? title
             : Tooltip(
                 message: context.tr('切换会话', 'Switch sessions'),
@@ -5049,12 +5021,14 @@ class _ConversationScreenState extends State<ConversationScreen>
                       child: Row(
                         children: [
                           Flexible(child: title),
-                          const SizedBox(width: 4),
-                          Icon(
-                            LucideIcons300.chevronsUpDown,
-                            size: 15,
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
+                          if (!narrow) ...[
+                            const SizedBox(width: 4),
+                            Icon(
+                              LucideIcons300.chevronsUpDown,
+                              size: 15,
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -5174,6 +5148,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                         _waitingFirstPrompt == null)
                       const LinearProgressIndicator(),
                     ..._timelineWithQueue(
+                      layout: layout,
                       timeline: Stack(
                         fit: StackFit.expand,
                         children: [
@@ -5293,12 +5268,13 @@ class _ConversationScreenState extends State<ConversationScreen>
   // Give the editor and Goal their space first. With the keyboard open,
   // a tall queue can scroll without pushing either control off screen.
   List<Widget> _timelineWithQueue({
+    required _TimelineItems? layout,
     required Widget timeline,
     required List<Widget> below,
     required bool showQueue,
     required double queueHeight,
   }) {
-    final history = Expanded(child: timeline);
+    final history = Expanded(child: _withAwayUpdates(timeline, layout));
     if (!_goalAvailable || !showQueue) {
       return [history, ...below, if (showQueue) _queuePanel(queueHeight)];
     }
@@ -5344,7 +5320,11 @@ class _ConversationScreenState extends State<ConversationScreen>
                 onDrop: (read) async {
                   await _loadAttachments(read);
                 },
-                child: child,
+                child: ImageMarkupScope(
+                  onAdd: _addMarkup,
+                  enabled: _canAddAttachments && _caughtUp,
+                  child: child,
+                ),
               ),
             ),
           ),
@@ -5437,6 +5417,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       rows.map((row) => row.message),
     );
     final layout = _TimelineItems();
+    final file = _awayUpdates?.firstFile;
     void addRow(
       TranscriptRow row, {
       bool nested = false,
@@ -5459,6 +5440,7 @@ class _ConversationScreenState extends State<ConversationScreen>
         final generation = _generation;
         final tile = ChatMessageTile(
           message: message,
+          library: _messageLibrary(),
           mobileCurrent: () =>
               _current(generation) &&
               _caughtUp &&
@@ -5579,6 +5561,14 @@ class _ConversationScreenState extends State<ConversationScreen>
         final open = turn.live
             ? _openLiveTurn == turn.key
             : _submission._openTurns.contains(turn.key);
+        if (file != null &&
+            turn.rows.any((row) => _rowKey(row.message) == file)) {
+          layout.fileTarget = turn.showChanges
+              ? (turn.answer == null
+                    ? ValueKey(('turn-files', turn.key))
+                    : _rowKey(turn.answer!))
+              : ValueKey(('process', turn.key));
+        }
         final entry = turn.answer?.entryId ?? turn.answer?.id;
         addMinimalTurn(
           turn,
@@ -5651,6 +5641,9 @@ class _ConversationScreenState extends State<ConversationScreen>
                 'activity',
                 (first.previousTodoUpdates.firstOrNull ?? first.message).id!,
               ));
+        if (file != null && group.any((row) => _rowKey(row.message) == file)) {
+          layout.fileTarget = key;
+        }
         final calls = <ChatMessage>[
           for (final row in group)
             if (row.message.isTool) ...[
@@ -5840,6 +5833,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       tight: tight,
       railWidth: showRail ? ConversationHistoryRail.width : null,
     );
+    final unread = _visibleAway?.firstMessage(layout);
     Widget row(BuildContext context, int index) {
       final item = items[index];
       return _TimelineRow(
@@ -5847,7 +5841,10 @@ class _ConversationScreenState extends State<ConversationScreen>
         child: Stack(
           fit: StackFit.passthrough,
           children: [
-            Builder(builder: item.builder),
+            if (unread == item.key)
+              _newMessages(context, Builder(builder: item.builder))
+            else
+              Builder(builder: item.builder),
             if (_highlight == item.key)
               Positioned.fill(
                 child: IgnorePointer(
@@ -6316,24 +6313,36 @@ class _ConversationScreenState extends State<ConversationScreen>
         onFocusChange: (focused) => setState(() => _composerFocused = focused),
         child: Actions(
           actions: {PasteTextIntent: _AttachmentPasteAction(_paste)},
-          child: TextField(
-            key: ValueKey(preview),
-            controller: preview ? null : _draft,
-            readOnly: preview || _submission._restoring,
-            canRequestFocus: !preview,
-            onTap: preview ? _editFirstPrompt : null,
-            focusNode: _draftFocus,
-            contextMenuBuilder: _pasteMenu,
-            minLines: 1,
-            maxLines: availableHeight < 180 ? 1 : (compact ? 2 : 4),
-            textInputAction: TextInputAction.newline,
-            style: theme.textTheme.bodyLarge,
-            keyboardType: TextInputType.multiline,
-            decoration: workComposerDecoration(
-              context,
-              _access != null && !_access!.commands.contains('prompt')
-                  ? context.tr('当前会话仅供查看', 'This session is read-only')
-                  : context.tr('输入消息', 'Enter a message'),
+          child: ProjectMentions(
+            node:
+                !preview &&
+                    _caughtUp &&
+                    _access?.commands.contains('prompt') == true
+                ? widget.node
+                : null,
+            projectId: widget.session.projectId,
+            controller: _draft,
+            focus: _draftFocus,
+            authorizationLost: widget.authorizationLost,
+            child: TextField(
+              key: ValueKey(preview),
+              controller: preview ? null : _draft,
+              readOnly: preview || _submission._restoring,
+              canRequestFocus: !preview,
+              onTap: preview ? _editFirstPrompt : null,
+              focusNode: _draftFocus,
+              contextMenuBuilder: _pasteMenu,
+              minLines: 1,
+              maxLines: availableHeight < 180 ? 1 : (compact ? 2 : 4),
+              textInputAction: TextInputAction.newline,
+              style: theme.textTheme.bodyLarge,
+              keyboardType: TextInputType.multiline,
+              decoration: workComposerDecoration(
+                context,
+                _access != null && !_access!.commands.contains('prompt')
+                    ? context.tr('当前会话仅供查看', 'This session is read-only')
+                    : context.tr('输入消息', 'Enter a message'),
+              ),
             ),
           ),
         ),
@@ -6423,16 +6432,20 @@ class _ConversationScreenState extends State<ConversationScreen>
     );
   }
 
-  Widget _attachmentTile(DraftAttachment file) => AttachmentTile(
-    file: file,
-    onRemove: _submission.sending
-        ? null
-        : () {
-            _submission._attachments.remove(file);
-            _submission.draftRevision++;
-            _actionError = null;
-            _submission.refresh();
-          },
+  Widget _attachmentTile(DraftAttachment file) => ImageMarkupScope(
+    onAdd: _addMarkup,
+    enabled: _canAddAttachments && _caughtUp,
+    child: AttachmentTile(
+      file: file,
+      onRemove: _submission.sending
+          ? null
+          : () {
+              _submission._attachments.remove(file);
+              _submission.draftRevision++;
+              _actionError = null;
+              _submission.refresh();
+            },
+    ),
   );
 
   Future<void> _showAttachments() => showWorkPanel<void>(
@@ -6493,6 +6506,32 @@ class _ConversationScreenState extends State<ConversationScreen>
                 Padding(
                   padding: const EdgeInsets.only(bottom: 6),
                   child: _attachmentTile(file),
+                ),
+            ],
+            WorkPanelAction(
+              icon: Icons.camera_alt_outlined,
+              label: context.tr('拍照', 'Take photo'),
+              onPressed: _canAddAttachments
+                  ? () => _pickAttachments(context, camera: true)
+                  : null,
+            ),
+            if (_canAddAttachments && _caughtUp) ...[
+              DictationAction(
+                current: () =>
+                    mounted && _canAddAttachments && _caughtUp && !_hidden,
+                onText: (value) {
+                  Navigator.pop(context);
+                  _appendInput(value);
+                },
+              ),
+              if (widget.session.projectId != null)
+                WorkPanelAction(
+                  icon: Icons.book_outlined,
+                  label: context.tr('常用提示词', 'Saved prompts'),
+                  onPressed: () {
+                    Navigator.pop(context);
+                    _prompts();
+                  },
                 ),
             ],
           ],

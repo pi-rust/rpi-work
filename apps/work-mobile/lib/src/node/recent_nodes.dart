@@ -114,12 +114,20 @@ class _NodeHistory {
 }
 
 class OfflineStorageInfo {
-  const OfflineStorageInfo(this.node, this.catalogBytes, this.snapshots);
+  const OfflineStorageInfo(
+    this.node,
+    this.catalogBytes,
+    this.snapshots, {
+    this.favoriteBytes = 0,
+  });
+  final int favoriteBytes;
   final RecentNode node;
   final int? catalogBytes;
   final List<({String? title, int bytes})> snapshots;
-  int get bytes =>
-      snapshots.fold(catalogBytes ?? 0, (sum, item) => sum + item.bytes);
+  int get bytes => snapshots.fold(
+    (catalogBytes ?? 0) + favoriteBytes,
+    (sum, item) => sum + item.bytes,
+  );
 }
 
 class RecentNodes {
@@ -145,6 +153,7 @@ class RecentNodes {
       _NodeHistory.new,
     );
     node._history!.handles.add(node);
+    _favoriteHistory[node] = node._history;
   }
 
   void _replaceGrant(WorkNode node) {
@@ -214,6 +223,7 @@ class RecentNodes {
         final folder = await cache.folder;
         final snapshots = <({String? title, int bytes})>[];
         int? catalogBytes;
+        var favoriteBytes = 0;
         if (await folder.exists()) {
           final catalog = await cache.read(_HistoryCache.catalog);
           final sessions = catalog?['sessions'];
@@ -231,6 +241,8 @@ class RecentNodes {
             final name = file.uri.pathSegments.last;
             if (name == 'catalog.json') {
               catalogBytes = await file.length();
+            } else if (name.endsWith(_favoriteSuffix)) {
+              favoriteBytes += await file.length();
             } else if (name.endsWith('.snapshot.json')) {
               snapshots.add((title: titles[name], bytes: await file.length()));
             }
@@ -240,7 +252,12 @@ class RecentNodes {
         if (!await cache.current()) {
           return OfflineStorageInfo(entry, null, const []);
         }
-        return OfflineStorageInfo(entry, catalogBytes, snapshots);
+        return OfflineStorageInfo(
+          entry,
+          catalogBytes,
+          snapshots,
+          favoriteBytes: favoriteBytes,
+        );
       });
 
   Future<List<RecentNode>> load() async {
@@ -749,7 +766,8 @@ class RecentNodes {
         if (file is File &&
             keep != null &&
             (file.path.endsWith('.snapshot.json') ||
-                file.path.endsWith('.snapshot.json.reading')) &&
+                file.path.endsWith('.snapshot.json.reading') ||
+                file.path.endsWith(_favoriteSuffix)) &&
             !keep.contains(file.uri.pathSegments.last)) {
           await file.delete();
           continue;
@@ -831,7 +849,7 @@ extension WorkNodeHistoryCache on WorkNode {
         final keep = <String>{};
         for (final entry in projects.entries) {
           final name = _snapshotName(entry.key, entry.value);
-          keep.addAll([name, '$name.reading']);
+          keep.addAll([name, '$name.reading', '$name$_favoriteSuffix']);
         }
         await store._trimSnapshots(await cache.folder, keep: keep);
       }
@@ -931,7 +949,11 @@ extension WorkNodeHistoryCache on WorkNode {
     await store._save(() async {
       if (generation != _generation) return;
       final path = '${(await cache.folder).path}/${history.snapshot(id)}';
-      for (final file in [File(path), File('$path.reading')]) {
+      for (final file in [
+        File(path),
+        File('$path.reading'),
+        File('$path$_favoriteSuffix'),
+      ]) {
         if (await file.exists()) await file.delete();
       }
       final data = await cache.read(_HistoryCache.catalog, strict: true);
@@ -1124,4 +1146,207 @@ extension WorkNodeHistoryCache on WorkNode {
       await store._trimSnapshots(await cache.folder);
     });
   }
+}
+
+// One authenticated sidecar per session. Its name binds the project and
+// session through the same hash and authenticated directory as the snapshot.
+const _favoriteSuffix = '.favorites';
+// Only a node attached by RecentNodes can offer encrypted favorites.
+final _favoriteHistory = Expando<_NodeHistory>();
+const _maxFavoritesPerSession = 256;
+const _previewRunes = 320;
+
+/// A short public excerpt and an opaque timeline anchor. Never a wire message.
+typedef MessageFavorite = ({
+  String sessionId,
+  String role,
+  String entryId,
+  String preview,
+  int savedAt,
+});
+
+extension WorkNodeFavorites on WorkNode {
+  /// Bind a library to the saved grant and current catalog. A cleared cache,
+  /// changed project or replaced login requires a fresh handle.
+  MessageFavorites? messageFavorites(String sessionId, String? projectId) {
+    final history = _favoriteHistory[this];
+    final generation = history?.generation;
+    if (history == null || generation == null || _cache == null) return null;
+    final handle = MessageFavorites._(
+      this,
+      sessionId,
+      projectId,
+      generation,
+      history.deleted.length,
+      _grant,
+    );
+    return handle.current ? handle : null;
+  }
+}
+
+/// Serialized access to encrypted favorites belonging to one project.
+class MessageFavorites {
+  MessageFavorites._(
+    this._node,
+    this.sessionId,
+    this._project,
+    this._generation,
+    this._deletions,
+    this._grant,
+  );
+  final WorkNode _node;
+  final String sessionId;
+  final String? _project;
+  final Object _generation;
+  final int _deletions;
+  final Object _grant;
+
+  bool _listed(String id) {
+    final history = _node._history!;
+    return !history.deleted.contains(id) &&
+        history.projects?.containsKey(id) == true &&
+        history.projects![id] == _project;
+  }
+
+  /// False once this scope can no longer read or mutate saved messages.
+  bool get current =>
+      !_node._closed &&
+      !_node.needsAuthorization &&
+      _node._grant == _grant &&
+      _node._generation == _generation &&
+      _node._history!.deleted.length == _deletions &&
+      _listed(sessionId);
+
+  Future<T> _access<T>(
+    Future<T> Function(_HistoryCache, _NodeHistory) run,
+  ) async {
+    if (!current) throw const FormatException();
+    final cache = _node._cache!;
+    return cache.store._save(() async {
+      if (!await cache.current() || !current) throw const FormatException();
+      final result = await run(cache, _node._history!);
+      if (!await cache.current() || !current) throw const FormatException();
+      return result;
+    });
+  }
+
+  bool _valid(String role, String entry) =>
+      (role == 'user' || role == 'assistant') && _validHistoryId(entry);
+
+  Future<List<MessageFavorite>> _read(
+    _HistoryCache cache,
+    String name,
+    String id,
+  ) async {
+    final record = await cache.read(name, strict: true);
+    if (record == null) return [];
+    final items = record['items'];
+    if (items is! List || items.length > _maxFavoritesPerSession) {
+      throw const FormatException();
+    }
+    return items.map((item) {
+      if (item
+          case {
+            'role': String role,
+            'entry': String entry,
+            'preview': String preview,
+            'time': int time,
+          }
+          when _valid(role, entry) &&
+              preview.isNotEmpty &&
+              preview.runes.length <= _previewRunes) {
+        return (
+          sessionId: id,
+          role: role,
+          entryId: entry,
+          preview: preview,
+          savedAt: time,
+        );
+      }
+      throw const FormatException();
+    }).toList();
+  }
+
+  /// Newest first. Only explicitly listed sessions in this project qualify.
+  Future<List<MessageFavorite>> load() => _access((cache, history) async {
+    final names = <String, String>{
+      for (final id in history.projects!.keys)
+        if (_listed(id)) '${history.snapshot(id)}$_favoriteSuffix': id,
+    };
+    final result = <MessageFavorite>[];
+    await for (final file in (await cache.folder).list(followLinks: false)) {
+      if (!current) throw const FormatException();
+      final name = file.uri.pathSegments.last;
+      if (file is! File) continue;
+      if (names[name] case final id?) {
+        result.addAll(await _read(cache, name, id));
+      }
+    }
+    result.removeWhere((item) => !_listed(item.sessionId));
+    return result..sort((a, b) => b.savedAt.compareTo(a.savedAt));
+  });
+
+  /// Add or refresh one excerpt without silently evicting older favorites.
+  Future<void> save(String role, String entryId, String text) => _update(
+    sessionId,
+    role,
+    entryId,
+    String.fromCharCodes(text.trim().runes.take(_previewRunes)),
+  );
+
+  /// Remove only the exact saved version selected in the panel.
+  Future<void> remove(MessageFavorite item) =>
+      _update(item.sessionId, item.role, item.entryId, null, previous: item);
+
+  Future<void> _update(
+    String id,
+    String role,
+    String entry,
+    String? preview, {
+    MessageFavorite? previous,
+  }) => _access((cache, history) async {
+    if (!_listed(id) || !_valid(role, entry) || preview == '') {
+      throw const FormatException();
+    }
+    final name = '${history.snapshot(id)}$_favoriteSuffix';
+    final items = await _read(cache, name, id);
+    if (!current ||
+        !_listed(id) ||
+        (previous != null && !items.contains(previous))) {
+      throw const FormatException();
+    }
+    items.removeWhere((item) => item.role == role && item.entryId == entry);
+    if (preview != null) {
+      if (items.length >= _maxFavoritesPerSession) {
+        throw const FormatException();
+      }
+      items.add((
+        sessionId: id,
+        role: role,
+        entryId: entry,
+        preview: preview,
+        savedAt: DateTime.now().microsecondsSinceEpoch,
+      ));
+    }
+    await cache.write(
+      name,
+      {
+        'items': [
+          for (final item in items)
+            {
+              'role': item.role,
+              'entry': item.entryId,
+              'preview': item.preview,
+              'time': item.savedAt,
+            },
+        ],
+      },
+      history,
+      _generation,
+      strict: true,
+    );
+    if (!_listed(id) || !listEquals(await _read(cache, name, id), items)) {
+      throw const FormatException();
+    }
+  });
 }

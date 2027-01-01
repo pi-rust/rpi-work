@@ -111,11 +111,17 @@ extension _TimelineNavigation on _ConversationScreenState {
   Future<void> _readWindow(
     String leaf, {
     String? anchor,
+    String? anchorRole,
     String? before,
     String? after,
     ActivityAnchor? restore,
   }) async {
     final generation = _generation;
+    final currentSearch = anchorRole == null ? null : _searchScope();
+    bool current() =>
+        _current(generation) &&
+        (currentSearch == null || (currentSearch() && _canSearchLeaf(leaf)));
+    if (!current()) return;
     final request = Object();
     if (anchor != null) {
       _followRevision++;
@@ -133,7 +139,10 @@ extension _TimelineNavigation on _ConversationScreenState {
         beforeId: before,
         afterId: after,
       );
-      if (!_current(generation) || request != _locationRequest) return;
+      if (!current() || request != _locationRequest) return;
+      if (anchorRole != null) {
+        _validateSearchWindow(page, _id, opening: true);
+      }
       final window = anchor == null
           ? _readingWindow!.extend(page, earlier: before != null)
           : page;
@@ -154,17 +163,20 @@ extension _TimelineNavigation on _ConversationScreenState {
                   (message) =>
                       message.entryId == anchor &&
                       (restore == null
-                          ? message.role == 'user'
+                          ? message.role == (anchorRole ?? 'user')
                           : _rowKey(message) == restore.key),
                 )
                 .firstOrNull;
-      if (anchor != null && target == null) {
+      if (anchor != null &&
+          (target == null ||
+              (anchorRole != null && target.text.trim().isEmpty))) {
         throw const NodeException('Missing history anchor.', status: 409);
       }
       final boundary = _historyCursor;
       final joined = boundary != null && boundary.leaf == leaf
           ? window.beforeSnapshot(boundary.before)
           : null;
+      if (anchorRole != null) (joined ?? window).checkDisjoint(_snapshotIds);
       final prefix = joined == null
           ? null
           : Transcript.fromSnapshot(
@@ -193,7 +205,7 @@ extension _TimelineNavigation on _ConversationScreenState {
       });
       if (target != null) _locateMessage(target, restore: restore);
     } on NodeException catch (error) {
-      if (!_current(generation) || request != _locationRequest) return;
+      if (!current() || request != _locationRequest) return;
       if (restore != null && (error.status == 404 || error.status == 409)) {
         _storeReading(null);
       }

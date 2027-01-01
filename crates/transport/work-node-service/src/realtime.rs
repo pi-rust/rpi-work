@@ -269,6 +269,12 @@ enum ReplyContext {
         subscription_id: String,
     },
 }
+// Removing the slot invalidates presence synchronously, before abort is polled.
+#[derive(Default)]
+struct SubscriptionSlot {
+    task: Option<AbortHandle>,
+    lifetime: Arc<()>,
+}
 struct Completed {
     request_id: String,
     context: ReplyContext,
@@ -314,7 +320,7 @@ async fn connection(
     let mut writer_finished = false;
     let mut jobs = JoinSet::<Completed>::new();
     let mut sources = JoinSet::<String>::new();
-    let mut subscriptions = HashMap::<String, Option<AbortHandle>>::new();
+    let mut subscriptions = HashMap::<String, SubscriptionSlot>::new();
     let mut requests_seen = HashSet::new();
     let mut subscriptions_seen = HashSet::new();
     let mut heartbeat = tokio::time::interval(HEARTBEAT);
@@ -372,7 +378,7 @@ async fn connection(
                 match frame {
                     ClientFrame::Ping {request_id, ..} => { out.frame(&ServerFrame::Pong {version: VERSION, request_id}); },
                     ClientFrame::Unsubscribe {request_id, subscription_id, ..} => {
-                        if let Some(Some(handle)) = subscriptions.remove(&subscription_id) { handle.abort(); }
+                        if let Some(handle) = subscriptions.remove(&subscription_id).and_then(|slot| slot.task) { handle.abort(); }
                         out.frame(&ServerFrame::Unsubscribed {version: VERSION, request_id, subscription_id});
                     },
                     frame => {
@@ -387,15 +393,25 @@ async fn connection(
                                 if subscriptions_seen.contains(&subscription_id) { out.error(id, executor::error(Code::Conflict)); continue; }
                                 if subscriptions.len() >= MAX_SUBSCRIPTIONS { out.error(id, executor::error(Code::LimitExceeded)); continue; }
                                 subscriptions_seen.insert(subscription_id.clone());
-                                subscriptions.insert(subscription_id.clone(), None);
+                                subscriptions.insert(subscription_id.clone(), SubscriptionSlot::default());
                                 (RealtimeAction::Subscribe {session_id: session_id.clone(), after: after_seq.unwrap_or(0)}, ReplyContext::Subscribe {session_id, subscription_id})
                             },
                             _ => unreachable!("control frames handled above"),
                         };
+                        let slot = match &context {
+                            ReplyContext::Subscribe {subscription_id, ..} => subscriptions.get(subscription_id).map(|s| Arc::downgrade(&s.lifetime)),
+                            _ => None,
+                        };
                         let state = state.clone();
                         let auth = auth.clone();
                         jobs.spawn(async move {
-                            let result = executor::request(state, auth, action).await;
+                            let result = executor::request(state.clone(), auth.clone(), action).await.map(|reply| {
+                                match (&context, slot, reply) {
+                                    (ReplyContext::Subscribe { session_id, subscription_id }, Some(slot), RealtimeReply::Subscribed(source)) =>
+                                        RealtimeReply::Subscribed(crate::routes::handoff::subscription(&state, &auth, session_id, subscription_id, slot, source)),
+                                    (_, _, reply) => reply,
+                                }
+                            });
                             Completed { request_id: id, context, result }
                         });
                     }
@@ -403,6 +419,7 @@ async fn connection(
             }
         }
     };
+    subscriptions.clear();
     out.close(reason);
     jobs.abort_all();
     sources.abort_all();
@@ -423,7 +440,7 @@ async fn connection(
 fn complete(
     done: Completed,
     out: &Outbox,
-    subscriptions: &mut HashMap<String, Option<AbortHandle>>,
+    subscriptions: &mut HashMap<String, SubscriptionSlot>,
     sources: &mut JoinSet<String>,
 ) {
     let Completed {
@@ -477,10 +494,10 @@ fn complete(
             RealtimeReply::Subscribed(mut stream),
         ) => {
             // Unsubscribe may have overtaken the asynchronous subscribe result.
-            if !subscriptions.contains_key(&subscription_id) {
+            let Some(slot) = subscriptions.get_mut(&subscription_id) else {
                 out.error(request_id, executor::error(Code::Conflict));
                 return;
-            }
+            };
             if !out.frame(&ServerFrame::Subscribed {
                 version: VERSION,
                 request_id,
@@ -491,7 +508,6 @@ fn complete(
             }
             let out = out.clone();
             let key = subscription_id.clone();
-            let map_key = subscription_id.clone();
             let handle = sources.spawn(async move {
                 while let Some(item) = stream.next().await {
                     let Ok(event) = item else {
@@ -510,7 +526,7 @@ fn complete(
                 resync(&out, &session_id, &subscription_id);
                 key
             });
-            subscriptions.insert(map_key, Some(handle));
+            slot.task = Some(handle);
         }
         _ => out.error(request_id, executor::error(Code::Internal)),
     }

@@ -48,7 +48,124 @@ typedef ProjectGitStatus = ({
   List<ProjectChange> files,
 });
 
+/// Wire modes for GET projects/{id}/search.
+enum ProjectSearchMode { fileName, text }
+
+/// Text hits carry a one-based line number. File hits carry only a path.
+typedef ProjectSearchHit = ({String path, int? line, String preview});
+typedef ProjectSearchResults = ({List<ProjectSearchHit> hits, bool truncated});
+
+// Mirror workspace/project_search.rs. Bound the JSON body even without a
+// Content-Length header, allowing for escaping and UTF-8 previews.
+const _searchHitLimit = 100;
+
+const _searchPathBytes = 4096;
+const _searchPreviewChars = 240;
+const _searchFileBytes = 1024 * 1024;
+const _searchBodyLimit = 2 * 1024 * 1024;
+
+final _invalidSearchText = RegExp(
+  r'[\u2028\u2029\uD800-\uDFFF]',
+  unicode: true,
+);
+
+/// Maximum UTF-8 query length accepted by workspace/project_search.rs.
+const projectSearchQueryBytes = 256;
+
+/// Validate committed search text before sending it to the node.
+bool validProjectQuery(String query) =>
+    query.isNotEmpty &&
+    query.length <= projectSearchQueryBytes &&
+    !_controlPattern.hasMatch(query) &&
+    !_invalidSearchText.hasMatch(query) &&
+    utf8.encode(query).length <= projectSearchQueryBytes;
+
+/// Safe for insertion as a single project-relative reference in a draft.
+bool validProjectReference(String path) =>
+    path.length <= _searchPathBytes &&
+    isProjectRelativePath(path) &&
+    !_invalidSearchText.hasMatch(path) &&
+    utf8.encode(path).length <= _searchPathBytes;
+
+ProjectSearchResults _decodeSearch(Json data, ProjectSearchMode mode) {
+  final values = data['hits'];
+  if (values is! List || values.length > _searchHitLimit) {
+    throw const FormatException();
+  }
+  final hits = _array(values, (value) {
+    final item = _object(value);
+    final path = _string(item['path']);
+    final preview = _string(item['preview']);
+    final line = item['line'] == null ? null : _integer(item['line']);
+    if (!validProjectReference(path) ||
+        (mode == ProjectSearchMode.fileName
+            ? line != null || preview.isNotEmpty
+            : line == null ||
+                  line < 1 ||
+                  line > _searchFileBytes ||
+                  preview.runes.length > _searchPreviewChars ||
+                  preview.contains('\n') ||
+                  preview.contains('\x00'))) {
+      throw const FormatException();
+    }
+    return (path: path, line: line, preview: preview);
+  });
+  return (hits: hits, truncated: _boolean(data['truncated']));
+}
+
 extension ProjectReads on WorkNode {
+  /// Scope temporary search results to the current verified login and link.
+  Object? get projectSearchGeneration {
+    if (recovery._reset == null ||
+        _closed ||
+        !_confirmed ||
+        needsAuthorization ||
+        _cookie == null ||
+        _cookieExpiresAt?.isAfter(DateTime.now()) == false ||
+        _history?.revoked == true ||
+        !recovery.available ||
+        recovery.blocked != null ||
+        recovery.recovering) {
+      return null;
+    }
+    return (_grant, _generation, _transport, recovery.revision);
+  }
+
+  /// Search the entire selected project. Never emulate search with file reads
+  /// on older nodes. Callers may invalidate an outstanding query or session.
+  Future<ProjectSearchResults> projectSearch(
+    String projectId,
+    String query, {
+    required ProjectSearchMode mode,
+    bool Function()? isCurrent,
+  }) async {
+    if (mode == ProjectSearchMode.fileName) query = query.trim();
+    if (!validProjectQuery(query)) throw const NodeException(_invalidResponse);
+    final generation = projectSearchGeneration;
+    bool current() =>
+        generation != null &&
+        generation == projectSearchGeneration &&
+        (isCurrent?.call() ?? true);
+    final result = await _projectResponse(
+      projectId,
+      ['search'],
+      query: {'mode': mode.name, 'query': query},
+      accept: 'application/json',
+      isCurrent: current,
+      read: (response, mime) async {
+        if (mime != 'application/json' ||
+            response.statusCode != HttpStatus.ok) {
+          await response.listen(null).cancel();
+          throw const NodeException(_invalidResponse);
+        }
+        final bytes = await _readProjectBody(response, _searchBodyLimit);
+        return _decodeSearch(_object(_strictJson(utf8.decode(bytes))), mode);
+      },
+    );
+    if (!current()) throw const NodeException(_invalidResponse);
+    return result;
+  }
+
   Future<ProjectDirectoryPage> projectDirectory(
     String projectId,
     String path, {
@@ -223,9 +340,15 @@ extension ProjectReads on WorkNode {
     },
   );
 
-  Future<ProjectGitStatus> projectGitStatus(String projectId) => _projectJson(
+  /// Read Git changes. Optional suggestions can be invalidated before a
+  /// delayed response affects the active session.
+  Future<ProjectGitStatus> projectGitStatus(
+    String projectId, {
+    bool Function()? isCurrent,
+  }) => _projectJson(
     projectId,
     ['git', 'status'],
+    isCurrent: isCurrent,
     decode: (data) {
       final files = _array(data['files'], (value) {
         final file = _object(value);
@@ -274,12 +397,14 @@ extension ProjectReads on WorkNode {
     String? path,
     bool allowRoot = false,
     Map<String, String> query = const {},
+    bool Function()? isCurrent,
     required T Function(Json) decode,
   }) => _projectGet(
     projectId,
     endpoint,
     path: path,
     allowRoot: allowRoot,
+    isCurrent: isCurrent,
     query: query,
     accept: 'application/json',
     limit: _projectJsonLimit,
@@ -294,6 +419,7 @@ extension ProjectReads on WorkNode {
     String? path,
     bool allowRoot = false,
     Map<String, String> query = const {},
+    bool Function()? isCurrent,
     required String accept,
     required int limit,
     Set<String>? mediaTypes,
@@ -303,6 +429,7 @@ extension ProjectReads on WorkNode {
     endpoint,
     path: path,
     allowRoot: allowRoot,
+    isCurrent: isCurrent,
     query: query,
     accept: accept,
     mediaTypes: mediaTypes,
@@ -316,6 +443,7 @@ extension ProjectReads on WorkNode {
     String? path,
     bool allowRoot = false,
     Map<String, String> query = const {},
+    bool Function()? isCurrent,
     required String accept,
     Set<String>? mediaTypes,
     bool recoverCookie = true,
@@ -332,6 +460,7 @@ extension ProjectReads on WorkNode {
         !isProjectRelativePath(path)) {
       throw const NodeException('无效的项目路径。');
     }
+    if (isCurrent?.call() == false) throw const NodeException(_invalidResponse);
     if (keepsHistory || _device != null) await _ensureConnection();
     final transport = _transport;
     final cookie = _sessionCookie();
@@ -343,12 +472,20 @@ extension ProjectReads on WorkNode {
     try {
       final request = await _openRequest('GET', url);
       pending = request;
+      if (isCurrent?.call() == false) {
+        request.abort();
+        throw const NodeException(_invalidResponse);
+      }
       request
         ..followRedirects = false
         ..headers.set('x-rpi-web', '1')
         ..headers.set(HttpHeaders.acceptHeader, accept)
         ..headers.set(HttpHeaders.cookieHeader, cookie);
       final response = await request.close().timeout(_timeout);
+      if (isCurrent?.call() == false) {
+        await response.listen(null).cancel();
+        throw const NodeException(_invalidResponse);
+      }
       _requireTransport(transport);
       final status = response.statusCode;
       if (status == 401 && _device != null && recoverCookie) {
@@ -364,6 +501,7 @@ extension ProjectReads on WorkNode {
           mediaTypes: mediaTypes,
           read: read,
           recoverCookie: false,
+          isCurrent: isCurrent,
         );
       }
       if (status == 401) await _rejectLogin();

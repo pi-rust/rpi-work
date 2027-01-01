@@ -4,6 +4,7 @@ import 'dart:math' as math;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'code_review.dart';
 import 'node/work_node.dart' show isProjectRelativePath;
 import 'work_content_actions.dart';
 import 'work_language.dart';
@@ -19,6 +20,7 @@ typedef _DiffLine = ({
   String? oldPath,
   String? path,
   _LineKind kind,
+  int hunk,
 });
 
 class WorkCodeContent {
@@ -26,7 +28,8 @@ class WorkCodeContent {
     String text, {
     this.isDiff = false,
     bool completePatchSource = false,
-  }) : _originalPatch = completePatchSource && isDiff ? text : null,
+  }) : _source = text,
+       _originalPatch = completePatchSource && isDiff ? text : null,
        lines = const LineSplitter().convert(text),
        _replacement = false {
     if (isDiff) _numberDiff();
@@ -51,6 +54,7 @@ class WorkCodeContent {
   WorkCodeContent.replacement(this.lines)
     : isDiff = true,
       _replacement = true,
+      _source = null,
       _originalPatch = null {
     for (final (index, line) in lines.indexed) {
       final kind = switch (line[0]) {
@@ -64,6 +68,7 @@ class WorkCodeContent {
         oldPath: null,
         path: null,
         kind: kind,
+        hunk: 0,
       ));
     }
   }
@@ -72,6 +77,8 @@ class WorkCodeContent {
   final bool isDiff;
   final bool _replacement;
   final String? _originalPatch;
+  final String? _source;
+  late final _digest = reviewDigest(_source!);
   String? get completePatch => hasCompleteDiff ? _originalPatch : null;
   bool hasCompleteDiff = false;
 
@@ -150,7 +157,7 @@ class WorkCodeContent {
     var oldRemaining = 0;
     var newRemaining = 0;
     var valid = true;
-    var hasHunk = false;
+    var hunk = 0;
     for (var index = 0; index < lines.length; index++) {
       final line = lines[index];
       if (line.startsWith('diff --git ')) {
@@ -172,13 +179,14 @@ class WorkCodeContent {
         newLine = int.tryParse(match?.group(3) ?? '') ?? 0;
         newRemaining = int.tryParse(match?.group(4) ?? '1') ?? 0;
         if (match != null) {
-          hasHunk = true;
+          hunk++;
           _diff[index] = (
             oldLine: null,
             newLine: null,
             oldPath: null,
             path: null,
             kind: _LineKind.hunk,
+            hunk: hunk,
           );
         } else {
           oldRemaining = newRemaining = 0;
@@ -194,6 +202,7 @@ class WorkCodeContent {
           oldPath: oldPath,
           path: newPath,
           kind: _LineKind.added,
+          hunk: hunk,
         ),
         '-' when oldRemaining > 0 => (
           oldLine: oldLine++,
@@ -201,6 +210,7 @@ class WorkCodeContent {
           oldPath: oldPath,
           path: newPath,
           kind: _LineKind.removed,
+          hunk: hunk,
         ),
         ' ' when oldRemaining > 0 && newRemaining > 0 => (
           oldLine: oldLine++,
@@ -208,6 +218,7 @@ class WorkCodeContent {
           oldPath: oldPath,
           path: newPath,
           kind: _LineKind.plain,
+          hunk: hunk,
         ),
         _ => null,
       };
@@ -225,7 +236,7 @@ class WorkCodeContent {
       }
     }
     hasCompleteDiff =
-        valid && hasHunk && oldRemaining == 0 && newRemaining == 0;
+        valid && hunk > 0 && oldRemaining == 0 && newRemaining == 0;
   }
 }
 
@@ -269,6 +280,9 @@ class WorkCodeView extends StatefulWidget {
     this.lineHeight,
     this.onReference,
     this.previewTitle,
+    this.review,
+    this.staged = false,
+    this.onReload,
   });
   final WorkCodeContent code;
   final int? targetLine;
@@ -279,11 +293,60 @@ class WorkCodeView extends StatefulWidget {
   // Tool diffs use a bounded, wrapped preview with an integrated toolbar.
   final Widget? previewTitle;
 
+  /// Pass the browser-owned controller only for a session-bound project view.
+  final CodeReviewController? review;
+
+  /// Git index vs working tree. Ignored for source files.
+  final bool staged;
+
+  /// Reload this exact source or patch through the browser's existing reader.
+  final VoidCallback? onReload;
+
   @override
   State<WorkCodeView> createState() => _WorkCodeViewState();
 }
 
+typedef _Anchor = ({int index, int hunk, ReviewPoint point});
+
 class _WorkCodeViewState extends State<WorkCodeView> {
+  ReviewSnapshot? _snapshot;
+  _Anchor? _first, _last;
+
+  @override
+  void initState() {
+    super.initState();
+    _observe();
+  }
+
+  void _observe() {
+    _snapshot = null;
+    _first = _last = null;
+    final review = widget.review;
+    final path = widget.path;
+    final code = widget.code;
+    if (review == null ||
+        path == null ||
+        !isProjectRelativePath(path) ||
+        widget.previewTitle != null ||
+        code._replacement) {
+      return;
+    }
+    final snapshot = (
+      file: (path: path, staged: code.isDiff ? widget.staged : null),
+      digest: code._digest,
+    );
+    _snapshot = snapshot;
+    // A new response may also invalidate a list indicator or open summary.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _snapshot == snapshot && widget.review == review) {
+        review.observe(snapshot);
+      }
+    });
+  }
+
+  static const _buttonSize = 44.0;
+  // Reserve a full Material icon target for the overflow menu.
+  static const _compactWidth = _buttonSize * 2 + kMinInteractiveDimension;
   bool? _wrap;
   bool _split = false;
   List<_Pair>? _pairs;
@@ -303,7 +366,11 @@ class _WorkCodeViewState extends State<WorkCodeView> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.code != widget.code ||
         oldWidget.path != widget.path ||
-        oldWidget.originalPath != widget.originalPath) {
+        oldWidget.originalPath != widget.originalPath ||
+        oldWidget.review != widget.review ||
+        oldWidget.staged != widget.staged ||
+        (oldWidget.previewTitle == null) != (widget.previewTitle == null)) {
+      _observe();
       _pairs = null;
       _split = false;
       _wrap = null;
@@ -347,10 +414,14 @@ class _WorkCodeViewState extends State<WorkCodeView> {
     });
   }
 
-  void _reference(String value) {
-    if (!mounted) return;
+  void _closeViewer() {
     final route = _route;
     if (route != null && route.isCurrent) route.navigator?.pop();
+  }
+
+  void _reference(String value) {
+    if (!mounted) return;
+    _closeViewer();
     widget.onReference?.call(value);
   }
 
@@ -358,12 +429,47 @@ class _WorkCodeViewState extends State<WorkCodeView> {
   Widget build(BuildContext context) => _viewer(context, null);
 
   Widget _viewer(BuildContext context, StateSetter? refresh) {
+    final review = widget.review;
+    if (_snapshot == null || review == null) return _body(context, refresh);
+    return ListenableBuilder(
+      listenable: review,
+      builder: (context, _) => _body(context, refresh),
+    );
+  }
+
+  Widget _body(BuildContext context, StateSetter? refresh) {
     final prefs = WorkPreferences.of(context);
     final previewTitle = refresh == null ? widget.previewTitle : null;
     final wrap = _wrap ?? (widget.previewTitle != null || prefs.wrapCode);
     final code = widget.code;
     final path = widget.path;
     final update = refresh ?? setState;
+    final snapshot = _snapshot;
+    final review = snapshot == null ? null : widget.review;
+    final first = _first;
+    final last = _last;
+    final active =
+        review != null &&
+        snapshot != null &&
+        review.current(snapshot) &&
+        (!code.isDiff || code.hasCompleteDiff);
+    final marked =
+        active &&
+        review.isReviewed(snapshot.file.path, staged: snapshot.file.staged);
+    final selection = active && first != null && last != null
+        ? first.index <= last.index
+              ? (start: first.point, end: last.point)
+              : (start: last.point, end: first.point)
+        : null;
+    void clear() => _first = _last = null;
+    void select(_Anchor anchor) => update(() {
+      if (first == null ||
+          first.hunk != anchor.hunk ||
+          (_split && first.point.old != anchor.point.old)) {
+        _first = anchor;
+      }
+      _last = anchor;
+    });
     final tools = <WorkMenuItem<VoidCallback>>[
       if (refresh == null)
         WorkMenuItem(
@@ -373,7 +479,10 @@ class _WorkCodeViewState extends State<WorkCodeView> {
         ),
       if (code.isDiff)
         WorkMenuItem(
-          value: () => update(() => _split = !_split),
+          value: () => update(() {
+            clear();
+            _split = !_split;
+          }),
           label: _split
               ? context.tr('统一差异', 'Unified diff')
               : context.tr('并排差异', 'Side-by-side diff'),
@@ -395,6 +504,31 @@ class _WorkCodeViewState extends State<WorkCodeView> {
           value: () => _reference(path),
           label: context.tr('引用文件', 'Reference file'),
           icon: Icons.alternate_email,
+        ),
+      if (active)
+        WorkMenuItem(
+          value: () => review.toggle(snapshot),
+          label: marked
+              ? context.tr('取消已审阅', 'Unmark reviewed')
+              : context.tr('标为已审阅', 'Mark reviewed'),
+          icon: marked ? Icons.check_circle : Icons.check_circle_outline,
+        ),
+      if (review != null)
+        WorkMenuItem(
+          value: () => review.showSummary(context, beforeLeave: _closeViewer),
+          label: context.tr('审阅汇总', 'Review summary'),
+          icon: Icons.rate_review_outlined,
+        ),
+      if (review != null && widget.onReload != null)
+        WorkMenuItem(
+          value: () {
+            _closeViewer();
+            widget.onReload!();
+          },
+          label: code.isDiff
+              ? context.tr('重新查看差异', 'Reopen diff')
+              : context.tr('重新查看文件', 'Reopen file'),
+          icon: Icons.refresh,
         ),
       if (code.completePatch case final patch? when widget.previewTitle != null)
         workCopyItem(context, context.tr('复制补丁', 'Copy patch'), patch),
@@ -421,6 +555,9 @@ class _WorkCodeViewState extends State<WorkCodeView> {
     final pairs = _split ? (_pairs ??= _splitRows(code)) : null;
     final rows = _CodeRows(
       view: widget,
+      onSelect: active ? select : null,
+      first: selection == null ? null : first,
+      last: selection == null ? null : last,
       wrap: wrap,
       pairs: pairs,
       style: style,
@@ -431,12 +568,40 @@ class _WorkCodeViewState extends State<WorkCodeView> {
       shrinkWrap: previewTitle != null,
       onReference: widget.onReference == null ? null : _reference,
     );
+    if (selection != null && snapshot != null && review != null) {
+      tools.clear();
+      tools.addAll([
+        WorkMenuItem(
+          value: () async {
+            await review.add(context, snapshot, selection);
+            if (mounted && context.mounted && _snapshot == snapshot) {
+              update(clear);
+            }
+          },
+          label: context.tr('添加意见', 'Add comment'),
+          icon: Icons.add_comment_outlined,
+        ),
+        WorkMenuItem(
+          value: () => update(clear),
+          label: context.tr('取消选择', 'Clear selection'),
+          icon: Icons.close,
+        ),
+      ]);
+    }
     Widget button(WorkMenuItem<VoidCallback> tool) => SizedBox.square(
-      dimension: 44,
+      dimension: _buttonSize,
       child: IconButton(
         onPressed: tool.value,
         tooltip: tool.label,
-        icon: Icon(tool.icon, size: 20),
+        icon:
+            tool.icon == Icons.rate_review_outlined &&
+                review != null &&
+                review.commentCount > 0
+            ? Badge.count(
+                count: review.commentCount,
+                child: Icon(tool.icon, size: 20),
+              )
+            : Icon(tool.icon, size: 20),
       ),
     );
     return LayoutBuilder(
@@ -464,12 +629,14 @@ class _WorkCodeViewState extends State<WorkCodeView> {
             ],
           );
         }
-        if (size.maxHeight < 80 || size.maxWidth < tools.length * 44) {
+        final overflow = size.maxWidth < tools.length * _buttonSize;
+        if (size.maxHeight < 80 ||
+            (overflow && (review == null || size.maxWidth < _compactWidth))) {
           return Row(
             children: [
               Expanded(child: rows),
               SizedBox(
-                width: math.min(44, size.maxWidth),
+                width: math.min(_buttonSize, size.maxWidth),
                 child: WorkContentActions(
                   context.tr('代码操作', 'Code actions'),
                   tools,
@@ -482,7 +649,24 @@ class _WorkCodeViewState extends State<WorkCodeView> {
           children: [
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
-              children: [for (final tool in tools) button(tool)],
+              children: [
+                if (selection != null && snapshot != null)
+                  Expanded(
+                    child: Text(
+                      reviewLocation(context, snapshot.file, selection),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                if (overflow) ...[
+                  for (final tool in tools.take(2)) button(tool),
+                  WorkContentActions(
+                    context.tr('代码操作', 'Code actions'),
+                    tools.sublist(2),
+                  ).button(),
+                ] else
+                  for (final tool in tools) button(tool),
+              ],
             ),
             Expanded(child: rows),
           ],
@@ -497,6 +681,9 @@ enum _Side { unified, old, current }
 class _CodeRows extends StatelessWidget {
   const _CodeRows({
     required this.view,
+    required this.first,
+    required this.last,
+    required this.onSelect,
     required this.wrap,
     required this.pairs,
     required this.style,
@@ -508,6 +695,8 @@ class _CodeRows extends StatelessWidget {
     required this.onReference,
   });
   final WorkCodeView view;
+  final _Anchor? first, last;
+  final ValueChanged<_Anchor>? onSelect;
   final bool wrap;
   final List<_Pair>? pairs;
   final TextStyle style;
@@ -676,14 +865,33 @@ class _CodeRows extends StatelessWidget {
     final path = old
         ? row?.oldPath ?? view.originalPath ?? view.path
         : row?.path ?? view.path;
-    final address =
+    final point =
         path != null &&
             isProjectRelativePath(path) &&
             sourceLine != null &&
             sourceLine > 0
-        ? '$path:$sourceLine'
+        ? (path: path, line: sourceLine, old: old)
         : null;
+    final address = point == null ? null : '${point.path}:${point.line}';
+    final anchor = onSelect != null && point != null
+        ? (index: index, hunk: row?.hunk ?? 0, point: point)
+        : null;
+    final start = first;
+    final end = last;
+    final highlighted =
+        anchor != null &&
+        start != null &&
+        end != null &&
+        (pairs == null || start.point.old == old) &&
+        index >= math.min(start.index, end.index) &&
+        index <= math.max(start.index, end.index);
     final actions = WorkContentActions(context.tr('代码行操作', 'Line actions'), [
+      if (anchor != null)
+        WorkMenuItem(
+          value: () => onSelect!(anchor),
+          label: context.tr('选择审阅行', 'Select review line'),
+          icon: Icons.add_comment_outlined,
+        ),
       if (address != null && onReference != null)
         WorkMenuItem(
           value: () => onReference!(address),
@@ -747,28 +955,43 @@ class _CodeRows extends StatelessWidget {
         Expanded(child: body),
       ],
     );
-    return actions.region(
-      context,
-      Semantics(
-        selected: selected ? true : null,
-        child: ColoredBox(
-          color: background,
-          child: showNumbers && gutter != null
-              ? Stack(
-                  children: [
-                    Positioned(
-                      left: 0,
-                      top: 0,
-                      bottom: 0,
-                      width: this.gutter * (twoNumbers ? 2 : 1),
-                      child: ColoredBox(color: gutter),
-                    ),
-                    content,
-                  ],
-                )
-              : content,
-        ),
+    Widget cell = Semantics(
+      selected: selected || highlighted ? true : null,
+      child: ColoredBox(
+        color: background,
+        child: showNumbers && gutter != null
+            ? Stack(
+                children: [
+                  Positioned(
+                    left: 0,
+                    top: 0,
+                    bottom: 0,
+                    width: this.gutter * (twoNumbers ? 2 : 1),
+                    child: ColoredBox(color: gutter),
+                  ),
+                  content,
+                ],
+              )
+            : content,
       ),
     );
+    if (highlighted) {
+      cell = DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          color: colors.primary.withValues(alpha: 0.12),
+          border: Border(left: BorderSide(width: 3, color: colors.primary)),
+        ),
+        child: cell,
+      );
+    }
+    if (anchor != null) {
+      cell = GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => onSelect!(anchor),
+        child: cell,
+      );
+    }
+    return actions.region(context, cell);
   }
 }

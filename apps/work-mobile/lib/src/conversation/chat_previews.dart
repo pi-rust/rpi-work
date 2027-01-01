@@ -15,6 +15,7 @@ import '../work_content_actions.dart';
 import '../work_controls.dart' show workReadOnlyMenu;
 import '../work_selection.dart';
 import '../work_preferences.dart';
+import 'html_preview.dart';
 import 'lan_image.dart';
 import 'message_images.dart';
 
@@ -140,7 +141,14 @@ class _ChatCodeBuilder extends MarkdownElementBuilder {
       );
     }
     if (codeClass != null || source.endsWith('\n')) {
-      return _FencedCode(source: source, showLineNumbers: showLineNumbers);
+      return _FencedCode(
+        source: source,
+        showLineNumbers: showLineNumbers,
+        html: switch (codeClass?.toLowerCase()) {
+          'language-html' || 'language-htm' => true,
+          _ => false,
+        },
+      );
     }
     final openLink = open;
     if (openLink == null ||
@@ -168,7 +176,12 @@ class _ChatCodeBuilder extends MarkdownElementBuilder {
 }
 
 class _FencedCode extends StatefulWidget {
-  const _FencedCode({required this.source, required this.showLineNumbers});
+  const _FencedCode({
+    required this.source,
+    required this.showLineNumbers,
+    required this.html,
+  });
+  final bool html;
   final String source;
   final bool showLineNumbers;
 
@@ -184,6 +197,7 @@ class _FencedCodeState extends State<_FencedCode> {
   void didUpdateWidget(_FencedCode oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.source != oldWidget.source ||
+        widget.html != oldWidget.html ||
         widget.showLineNumbers != oldWidget.showLineNumbers) {
       _view = null;
     }
@@ -313,6 +327,18 @@ class _FencedCodeState extends State<_FencedCode> {
           Wrap(
             alignment: WrapAlignment.end,
             children: [
+              if (widget.html &&
+                  OfflineHtmlView.supported(context) &&
+                  code.trim().isNotEmpty)
+                action(
+                  tooltip: context.tr('预览网页', 'Preview web page'),
+                  icon: Icons.language,
+                  onPressed: () => showHtmlAttachment(
+                    context,
+                    context.tr('网页预览', 'HTML preview'),
+                    code,
+                  ),
+                ),
               action(
                 tooltip: copyLabel,
                 icon: Icons.copy_outlined,

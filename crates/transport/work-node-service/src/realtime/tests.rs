@@ -118,7 +118,7 @@ fn oversized_history_reply_and_event_leave_the_connection_available() {
 #[tokio::test]
 async fn natural_source_end_sends_resync_after_ack_not_fake_settlement() {
     let (out, mut rx) = outbox(Arc::new(Semaphore::new(NODE_OUTBOX_BYTES)));
-    let mut subscriptions = HashMap::from([("sub".into(), None)]);
+    let mut subscriptions = HashMap::from([("sub".into(), SubscriptionSlot::default())]);
     let mut sources = JoinSet::new();
     let stream: WorkspaceEventStream = Box::pin(futures_util::stream::empty());
     complete(
@@ -171,7 +171,7 @@ impl Drop for PendingSource {
 async fn unsubscribe_abort_drops_source_and_late_subscribe_cannot_install_it() {
     let (out, mut rx) = outbox(Arc::new(Semaphore::new(NODE_OUTBOX_BYTES)));
     let dropped = Arc::new(AtomicUsize::new(0));
-    let mut subscriptions = HashMap::from([("sub".into(), None)]);
+    let mut subscriptions = HashMap::from([("sub".into(), SubscriptionSlot::default())]);
     let mut sources = JoinSet::new();
     let make = || Completed {
         request_id: "subscribe".into(),
@@ -184,7 +184,7 @@ async fn unsubscribe_abort_drops_source_and_late_subscribe_cannot_install_it() {
         )))),
     };
     complete(make(), &out, &mut subscriptions, &mut sources);
-    let handle = subscriptions.remove("sub").unwrap().unwrap();
+    let handle = subscriptions.remove("sub").unwrap().task.unwrap();
     handle.abort();
     assert!(
         sources

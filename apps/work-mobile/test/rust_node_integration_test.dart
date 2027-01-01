@@ -72,6 +72,22 @@ void main() {
       addTearDown(restored.close);
       await restored.checkConnection();
       expect((await restored.catalog()).projects.single.id, ready['projectId']);
+      // Exercise the real device lease and receipt protocol across the bridge.
+      expect(await restored.refreshHandoff(), isTrue);
+      final transfer = restored.handoff!;
+      final session = HandoffItem.session(
+        ready['projectId'] as String,
+        ready['sessionId'] as String,
+      );
+      expect(
+        await transfer.send(session, isCurrent: () => true),
+        HandoffState.pending,
+      );
+      expect(
+        await transfer.status(isCurrent: () => true),
+        HandoffState.pending,
+      );
+      expect(await transfer.inbox(isCurrent: () => true), isEmpty);
       await checkMobileActions(restored);
       final catalog = MobileCatalog(() => true);
       addTearDown(catalog.dispose);
@@ -327,6 +343,29 @@ void main() {
         expect(duplicate.id, added.id);
         expect(duplicate.name, added.name);
         expect((await node.catalog()).projects, hasLength(2));
+        const file = 'suggestion.md';
+        await File('${folder.path}/$file')
+            .writeAsString('Project mention fixture');
+        final hits = await node.projectSearch(
+          added.id,
+          'mention',
+          mode: ProjectSearchMode.text,
+        );
+        expect(hits.hits.single.path, file);
+        expect(hits.hits.single.line, 1);
+        expect(
+          (await node.projectSearch(
+            added.id,
+            'suggest',
+            mode: ProjectSearchMode.fileName,
+          )).hits.single.path,
+          file,
+        );
+        expect(
+          await node.refreshHandoff(),
+          isFalse,
+          reason: 'Temporary QR login',
+        );
         await node.removeProject(added.id);
         expect(await folder.exists(), isTrue);
         final initial = await node.projectFolders('');

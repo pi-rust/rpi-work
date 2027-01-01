@@ -2,6 +2,12 @@ use super::LocalWorkspace;
 use serde_json::Value;
 
 impl work_core::api::NodeApi for LocalWorkspace {
+    fn handoff(
+        &self,
+        request: work_core::api::HandoffRequest,
+    ) -> work_core::api::NodeFuture<'_, work_core::api::HandoffReply> {
+        work_core::api::NodeApi::handoff(self.owner.as_ref(), request)
+    }
     fn portal_packages(
         &self,
         query: work_core::api::PortalQuery,

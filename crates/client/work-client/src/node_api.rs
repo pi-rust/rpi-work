@@ -12,6 +12,12 @@ use work_core::api::{
 };
 
 impl NodeApi for WorkspaceClient {
+    fn handoff(
+        &self,
+        request: work_core::api::HandoffRequest,
+    ) -> work_core::api::NodeFuture<'_, work_core::api::HandoffReply> {
+        Box::pin(self.handoff(request))
+    }
     fn portal_packages(
         &self,
         query: work_core::api::PortalQuery,
@@ -1054,6 +1060,12 @@ impl NodeApi for WorkspaceClient {
 }
 
 impl NodeApi for WorkClient {
+    fn handoff(
+        &self,
+        request: work_core::api::HandoffRequest,
+    ) -> work_core::api::NodeFuture<'_, work_core::api::HandoffReply> {
+        Box::pin(self.handoff(request))
+    }
     fn portal_packages(
         &self,
         query: work_core::api::PortalQuery,
@@ -1843,7 +1855,7 @@ impl NodeApi for WorkClient {
 }
 
 // Error bodies, URLs, paths and process diagnostics must not cross this port.
-fn node_error(error: ClientError) -> NodeError {
+pub(super) fn node_error(error: ClientError) -> NodeError {
     use NodeErrorKind as Kind;
     let kind = match error {
         ClientError::Api { status, .. } => match status.as_u16() {

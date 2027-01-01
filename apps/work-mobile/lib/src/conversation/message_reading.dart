@@ -172,7 +172,7 @@ _TextAttachments? _splitTextAttachments(String body, int imageCount) {
   );
 }
 
-String _plainReply(String source) {
+String _plainReply(String source, {bool omitImages = false}) {
   final nodes = md.Document(
     extensionSet: md.ExtensionSet.gitHubFlavored,
     encodeHtml: false,
@@ -182,7 +182,7 @@ String _plainReply(String source) {
     final children = node.children ?? const <md.Node>[];
     return switch (node.tag) {
       'br' => '\n',
-      'img' => node.attributes['alt'] ?? '',
+      'img' => omitImages ? '' : node.attributes['alt'] ?? '',
       'pre' => node.textContent.replaceFirst(RegExp(r'\n$'), ''),
       'tr' => children.map(render).join('\t'),
       'ul' || 'ol' =>

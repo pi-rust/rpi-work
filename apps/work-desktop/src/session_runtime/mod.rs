@@ -19,7 +19,7 @@ pub(super) struct State {
     watcher: Option<(gpui::Task<()>, crate::data::AbortRead)>,
     pub(super) frame: Option<SessionFrame>,
     sync_step: SessionSync,
-    binding: u64,
+    pub(super) binding: u64,
     latency_watch: Option<gpui::Task<()>>,
     pub(super) latency: Option<Duration>,
     last_settlement_check: Option<Instant>,

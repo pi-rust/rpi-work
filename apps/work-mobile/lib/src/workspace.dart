@@ -18,6 +18,10 @@ import 'conversation/question_history.dart' show QuestionHistoryForkCancelled;
 import 'conversation/runtime_panel.dart' show RuntimePicker, RuntimeUsage;
 import 'conversation/transcript.dart' show ChatMessage, Transcript;
 import 'conversation/first_prompt.dart';
+import 'conversation/image_markup.dart';
+import 'handoff.dart';
+import 'mobile_input.dart' as system;
+import 'remote_push.dart';
 import 'mobile_components.dart';
 import 'node/work_node.dart';
 import 'node_invitations.dart';
@@ -37,6 +41,7 @@ import 'work_content_actions.dart' show copyWorkContent;
 import 'node_resource_configuration.dart';
 import 'workspace_welcome.dart';
 
+part 'workspace_transfer.dart';
 part 'project_picker.dart';
 part 'sidebar_actions.dart';
 part 'workspace_tablet.dart';
@@ -104,7 +109,34 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     _welcomeChanged();
   }
 
-  Future<void> _pickWelcomeFiles() async {
+  Future<void> _addWelcomeImage(Uint8List bytes) async {
+    final project = _welcomeProject?.id;
+    final auth = widget.authorizationRevision;
+    final node = widget.node;
+    final initial = _welcomeSnapshot;
+    final copy = await DraftAttachment.fromBytes('markup.png', bytes);
+    if (!mounted ||
+        !_online ||
+        node != widget.node ||
+        auth != widget.authorizationRevision ||
+        _selected != null ||
+        project != _welcomeProject?.id ||
+        !initial.matches(_welcomeSnapshot) ||
+        _busy ||
+        _pickingWelcome ||
+        _restoringWelcome ||
+        _welcomeDelivery == DraftDelivery.waiting) {
+      throw const DraftAttachmentException(
+        '草稿已变更，请重新打开图片。',
+        'Draft changed. Reopen the image.',
+      );
+    }
+    final next = [..._welcomeFiles, copy];
+    DraftAttachment.validateCount(next);
+    _setWelcomeFiles(next);
+  }
+
+  Future<void> _pickWelcomeFiles({bool camera = false}) async {
     if (_pickingWelcome ||
         _restoringWelcome ||
         !await _ensureWelcomeConnection() ||
@@ -113,11 +145,15 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     }
     final project = _welcomeProject?.id;
     final node = widget.node;
+    final auth = widget.authorizationRevision;
     setState(() => _pickingWelcome = true);
     try {
-      final files = await DraftAttachment.pickFiles();
+      final files = await (camera
+          ? DraftAttachment.takePhoto()
+          : DraftAttachment.pickFiles());
       if (!mounted ||
           files.isEmpty ||
+          auth != widget.authorizationRevision ||
           node != widget.node ||
           project != _welcomeProject?.id ||
           _selected != null) {
@@ -178,7 +214,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     );
     final submission = SessionSubmission(writer: writer);
     if (!created && writer != null) {
-      unawaited(submission.restoreDraft(onError: _storageError));
+      submission.initialRestore = submission.restoreDraft(
+        onError: _storageError,
+      );
     }
     return submission;
   });
@@ -236,7 +274,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       null,
       onError: _storageError,
     );
-    unawaited(_restoreWelcome(writer, controller, initial));
+    _restoration = _restoreWelcome(writer, controller, initial);
   }
 
   Future<void> _restoreWelcome(
@@ -281,6 +319,23 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   }
 
   final _uncertainBranches = <String>{};
+  late final StreamSubscription<void> _shareSubscription;
+  late final StreamSubscription<void> _tapSubscription;
+  bool _pendingTap = true;
+  bool _resolvingTap = false;
+  int _navigationRevision = 0;
+  bool _readingShare = false;
+  bool _shareAgain = false;
+  bool _checkIncoming = true;
+  Object? _handoffProbe;
+  HandoffClient? _inboxClient;
+  Object? _inboxRead;
+  void _updateTransfers(HandoffClient? pending) =>
+      setState(() => _inboxClient = pending);
+
+  final _recentlyOpened = <String>[];
+  ConversationTarget? _target;
+  Future<void>? _restoration;
   final _search = TextEditingController();
   final _welcomeFocus = FocusNode();
   final _welcomeSelections = <String?, RuntimeDefaults>{};
@@ -364,8 +419,15 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   SessionSummary? _selection;
   SessionSummary? get _selected => _selection;
   set _selected(SessionSummary? next) {
-    if (next != _selection) _mobile.sessionChanged();
+    if (next != _selection) {
+      _navigationRevision++;
+      _mobile.sessionChanged();
+    }
     _selection = next;
+    if (next != null) {
+      _inboxRead = null;
+      _inboxClient = null;
+    }
   }
 
   (String?, String)? _pendingSelection;
@@ -397,6 +459,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   @override
   void initState() {
     super.initState();
+    _tapSubscription = RemotePushTaps.incoming.listen((_) {
+      _pendingTap = true;
+      if (mounted && _foreground && _online) unawaited(_resolveTap());
+    });
+    _shareSubscription = system.MobileInput.incoming.listen((_) {
+      _checkIncoming = true;
+      _checkShare();
+    });
     _loadSidebarPreferences();
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
@@ -457,6 +527,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     _error = null;
     _catalogSyncedAt = null;
     _taskAlerts.reset();
+    _inboxRead = null;
+    _inboxClient = null;
+    _handoffProbe = null;
+    _pendingTap = true;
+    _checkIncoming = true;
+    _target = null;
+    _recentlyOpened.clear();
     _welcomeOptions = null;
     _welcomeSelections.clear();
     _welcomeDelivery = null;
@@ -598,6 +675,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     _foreground = state == AppLifecycleState.resumed;
     final link = widget.node?.recovery;
     if (_foreground) {
+      _checkIncoming = true;
+      _pendingTap = true;
       final resuming = link != null && !link.available;
       link?.resume();
       if (link?.offline == true) {
@@ -627,6 +706,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
   @override
   void dispose() {
+    unawaited(_tapSubscription.cancel());
+    unawaited(_shareSubscription.cancel());
     widget.welcomeDraft?.removeListener(_welcomeChanged);
     _flushDrafts();
     _sidebar.dispose();
@@ -762,12 +843,16 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       }
       if (_foreground && foregroundRevision == _foregroundRevision) {
         _restoreSelection();
+        _discoverHandoff(node);
+        if (_pendingTap) unawaited(_resolveTap());
+        if (_checkIncoming) _checkShare();
         _taskAlerts.present(
           context,
           catalog.sessions,
           selectedId: _selected?.id,
           onResult: (session, kind) {
-            if (kind == TaskAlertKind.completed &&
+            if ((kind == TaskAlertKind.completed ||
+                    kind == TaskAlertKind.failed) &&
                 !_sidebar.has('archive:${session.projectId}')) {
               unawaited(_setSidebarPreference('unread:${session.id}', '1'));
             }
@@ -1738,7 +1823,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     return opened;
   }
 
-  void _openConversation(SessionSummary session) {
+  void _openConversation(SessionSummary session, {ConversationTarget? target}) {
+    _recentlyOpened
+      ..remove(session.id)
+      ..insert(0, session.id);
+    final limit = WorkPreferences.of(context).recentLimit;
+    if (_recentlyOpened.length > limit) _recentlyOpened.length = limit;
+    _target = target;
     _restoreChecked = true;
     unawaited(_setSidebarPreference('unread:${session.id}', null));
     unawaited(_setSidebarPreference('lastSession', session.id));
@@ -1748,7 +1839,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       final tab = _activeTabKey.currentContext;
       if (tab != null) Scrollable.ensureVisible(tab, alignment: 0.5);
     });
-    if (session.id == _selected?.id) return;
+    if (session.id == _selected?.id) {
+      if (target != null) setState(() {});
+      return;
+    }
     setState(() {
       _narrowDrawer = GlobalKey<ScaffoldState>();
       _selected = session;
@@ -1764,6 +1858,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         _liveSessionStatus = null;
       }
       if (_lastSessionId == id) _lastSessionId = null;
+      _recentlyOpened.remove(id);
       _tabs.remove(id);
       _submissions.remove((project, id));
       _previews.remove(id);
@@ -1920,11 +2015,17 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   Future<void> _showSessionSwitcher() async {
     final authorization = widget.authorizationRevision;
     FocusScope.of(context).unfocus();
-    final sessions = _switcherSessions()
-        .where(
-          (s) => _includeArchived || !_sidebar.has('archive:${s.projectId}'),
-        )
-        .toList();
+    final node = widget.node;
+    final visible = {
+      for (final s in _switcherSessions())
+        if (_includeArchived ||
+            (!s.archived && !_sidebar.has('archive:${s.projectId}')))
+          s.id: s,
+    };
+    final sessions = [
+      for (final id in _recentlyOpened) ?visible.remove(id),
+      ...visible.values,
+    ];
     final projectNames = _projectNames;
     var query = '';
     var matches = sessions;
@@ -1998,8 +2099,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     );
     if (mounted &&
         authorization == widget.authorizationRevision &&
+        node == widget.node &&
         picked != null) {
-      _openConversation(picked);
+      final current = _catalogSession(picked.id);
+      if (current != null && current.projectId == picked.projectId) {
+        _openConversation(current);
+      }
     }
   }
 
@@ -2026,6 +2131,21 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             showNodeDiagnostics(this.context, widget.node!);
           },
         ),
+        if (_online && widget.node!.remotePush != null)
+          RemotePushAction(
+            node: widget.node!,
+            projects: _catalog!.projects,
+            authorizationLost: widget.authorizationLost,
+          ),
+        if (_online && widget.node!.handoffAvailable)
+          WorkPanelAction(
+            icon: Icons.devices,
+            label: context.tr('跨设备接力', 'Device handoff'),
+            onPressed: () {
+              Navigator.pop(context);
+              _workspaceHandoff();
+            },
+          ),
         if (_online && widget.node!.mobileComponentGeneration != null)
           WorkPanelAction(
             icon: LucideIcons300.layers,
@@ -2185,30 +2305,46 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       body: SafeArea(
         child: WorkSplitView(
           sidebar: _showSidebar ? _sessionSidebar() : null,
-          child: WorkspaceWelcome(
-            draft: draft,
-            pending:
-                _welcomeDelivery == DraftDelivery.waiting &&
-                    _attemptedProject == project?.id
-                ? _welcomePreview
-                : null,
-            focus: _welcomeFocus,
-            keyboardOpen: keyboardOpen,
-            online: _online && !_restoringWelcome,
-            busy: busy,
-            onInput: _focusWelcome,
-            files: _welcomeFiles,
-            onAttach: _pickWelcomeFiles,
-            onRemove: (file) =>
-                _setWelcomeFiles([..._welcomeFiles]..remove(file)),
-            options: _welcomeOptions,
-            selection:
-                _welcomeSelections[project?.id] ?? const RuntimeDefaults(),
-            onConfigure: _configureWelcome,
-            delivery: _attemptedProject == project?.id
-                ? _welcomeDelivery
-                : null,
-            onSend: _startWelcomeConversation,
+          child: ImageMarkupScope(
+            key: ValueKey((
+              widget.node,
+              widget.authorizationRevision,
+              project?.id,
+            )),
+            onAdd: _addWelcomeImage,
+            enabled: _online && !busy,
+            child: WorkspaceWelcome(
+              node: widget.node,
+              projectId: project?.id,
+              authorizationLost: widget.authorizationLost,
+              onCamera: () => _pickWelcomeFiles(camera: true),
+              onHandoff: _online && !busy && _inboxClient?.active == true
+                  ? _workspaceHandoff
+                  : null,
+              draft: draft,
+              pending:
+                  _welcomeDelivery == DraftDelivery.waiting &&
+                      _attemptedProject == project?.id
+                  ? _welcomePreview
+                  : null,
+              focus: _welcomeFocus,
+              keyboardOpen: keyboardOpen,
+              online: _online && !_restoringWelcome,
+              busy: busy,
+              onInput: _focusWelcome,
+              files: _welcomeFiles,
+              onAttach: _pickWelcomeFiles,
+              onRemove: (file) =>
+                  _setWelcomeFiles([..._welcomeFiles]..remove(file)),
+              options: _welcomeOptions,
+              selection:
+                  _welcomeSelections[project?.id] ?? const RuntimeDefaults(),
+              onConfigure: _configureWelcome,
+              delivery: _attemptedProject == project?.id
+                  ? _welcomeDelivery
+                  : null,
+              onSend: _startWelcomeConversation,
+            ),
           ),
         ),
       ),
@@ -2306,6 +2442,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             }
           },
           switchSession: _showSessionSwitcher,
+          target: _target,
+          openTarget: _openTarget,
+          openHandoffFile: _openHandoffFile,
           startAgent: current.projectId == null
               ? null
               : (backend) {
@@ -2474,8 +2613,20 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final now = DateTime.now();
-    final pinned = sessions.where((session) => session.pinned);
-    final recent = sessions
+    final attention = sessions
+        .where(
+          (session) =>
+              !session.archived &&
+              needsAttention(
+                _navigationSessionStatus(session),
+                session,
+                unread: _sidebar.has('unread:${session.id}'),
+              ),
+        )
+        .toSet();
+    final ordinary = sessions.where((session) => !attention.contains(session));
+    final pinned = ordinary.where((session) => session.pinned);
+    final recent = ordinary
         .where((session) => !session.pinned)
         .take(WorkPreferences.of(context).recentLimit);
     final byProject = <String?, List<SessionSummary>>{};
@@ -2679,6 +2830,16 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
               _sectionHeading(context.tr('搜索结果', 'Search results'), theme),
               for (final session in sessions) sessionRow(session),
             ] else ...[
+              if (attention.isNotEmpty) ...[
+                _sectionHeading(
+                  context.tr(
+                    '需要处理 · ${attention.length}',
+                    'Needs attention · ${attention.length}',
+                  ),
+                  theme,
+                ),
+                for (final session in attention) sessionRow(session),
+              ],
               _NavigationBranch(
                 title: context.tr('最近会话', 'Recent sessions'),
                 icon: LucideIcons300.history,

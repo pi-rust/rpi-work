@@ -98,6 +98,14 @@ pub struct AuthLease {
     entry: Arc<SessionEntry>,
 }
 impl AuthLease {
+    /// Only a registered, unscoped owner device can exchange private handoffs.
+    #[must_use]
+    pub fn paired_owner(&self) -> bool {
+        self.entry.device.get().is_some_and(|device| {
+            !device.invited && device.scope.is_none() && device.expires_at.is_none()
+        })
+    }
+
     /// Bound at redemption/renewal. A scope change retires this entire lease.
     pub fn invitation_scope(&self) -> Option<&work_node_api::api::InvitationScope> {
         self.entry.device.get()?.scope.as_ref()
@@ -115,6 +123,24 @@ impl AuthLease {
     }
     pub fn is_valid(&self, sharing: &SharingControl) -> bool {
         self.entry.is_live() && sharing.permits(self.entry.access)
+    }
+    /// Capture a non-blocking validity check for a stream on this sharing epoch.
+    /// Safe inside another authorized commit, even for the same login. Never
+    /// reacquire the sharing or revocation read guards while a writer is queued.
+    pub fn subscription_validity(
+        &self,
+        sharing: &SharingControl,
+    ) -> impl Fn() -> bool + Send + Sync + 'static {
+        let changes = sharing.subscribe();
+        let revoked = self.entry.revoked.subscribe();
+        let valid = self.is_valid(sharing);
+        let deadline = self.entry.deadline();
+        move || {
+            valid
+                && matches!(changes.has_changed(), Ok(false))
+                && matches!(revoked.has_changed(), Ok(false))
+                && deadline.is_none_or(|at| at > Instant::now())
+        }
     }
     /// Wait until this lease is revoked, expires, sharing changes, or the
     /// server shutdown receiver is closed/signalled.
@@ -257,6 +283,22 @@ impl Security {
                 .and_then(|v| v.to_str().ok())
                 .is_some_and(|h| h.eq_ignore_ascii_case(host))
     }
+    /// Snapshot live owner leases without blocking the desktop on another login.
+    /// A contended or unavailable registry grants no recipients.
+    #[must_use]
+    pub fn paired_owners(&self, sharing: &SharingControl) -> Vec<AuthLease> {
+        let Ok(sessions) = self.sessions.try_lock() else {
+            return Vec::new();
+        };
+        sessions
+            .values()
+            .map(|entry| AuthLease {
+                entry: entry.clone(),
+            })
+            .filter(|lease| lease.paired_owner() && lease.is_valid(sharing))
+            .collect()
+    }
+
     pub async fn authenticate(&self, headers: &HeaderMap, generation: u64) -> Option<AuthLease> {
         let token = if let Some(expected) = &self.control {
             let supplied = headers.get("x-rpi-node-control")?.to_str().ok()?;

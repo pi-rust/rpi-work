@@ -16,12 +16,16 @@ mod sessions;
 #[derive(Clone)]
 pub struct LocalWorkspace {
     owner: Arc<NodeWorkspace>,
+    pub(crate) desktop_view: bool,
 }
 impl LocalWorkspace {
     /// Wrap an existing owner without initializing another workspace or host.
     #[must_use]
     pub fn from_node_owner(owner: Arc<NodeWorkspace>) -> Self {
-        Self { owner }
+        Self {
+            owner,
+            desktop_view: false,
+        }
     }
     /// Share the exact owner with other node access adapters.
     #[must_use]
@@ -59,6 +63,10 @@ impl LocalWorkspace {
         self.owner.logout().await.map_err(Into::into)
     }
     pub async fn capabilities(&self) -> Result<Capabilities, ClientError> {
-        self.owner.capabilities().await.map_err(Into::into)
+        let mut capabilities = self.owner.capabilities().await?;
+        capabilities
+            .supported_actions
+            .push(work_core::api::HANDOFF_PRESENCE_ACTION.into());
+        Ok(capabilities)
     }
 }

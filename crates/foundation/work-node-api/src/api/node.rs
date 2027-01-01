@@ -24,6 +24,15 @@ pub type NodeEventStream = Pin<Box<dyn futures_core::Stream<Item = Result<WireEv
 /// deliberately excluded. Futures and implementations need not be Send or Sync.
 /// New operations default to Unsupported to preserve existing five-method mocks.
 pub trait NodeApi {
+    /// Exchange a short-lived owner handoff without executing its contents.
+    fn handoff(&self, _request: super::HandoffRequest) -> NodeFuture<'_, super::HandoffReply> {
+        Box::pin(async {
+            Err(NodeError::new(
+                NodeErrorKind::Unsupported,
+                "handoff.unsupported",
+            ))
+        })
+    }
     fn portal_packages(&self, _query: super::PortalQuery) -> NodeFuture<'_, super::PortalCatalog> {
         Box::pin(async {
             Err(NodeError::new(

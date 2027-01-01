@@ -1,0 +1,2 @@
+"NSMicrophoneUsageDescription" = "Record speech for editable draft text when you start dictation.";
+"NSSpeechRecognitionUsageDescription" = "Convert your speech to draft text. The system may send audio to Apple for recognition.";

@@ -39,6 +39,7 @@ mod components;
 mod configuration;
 mod directory;
 mod file_location;
+pub mod handoff;
 mod jobs;
 mod langfuse;
 mod migration;
@@ -239,6 +240,7 @@ struct Inner {
     user_activity: user_activity::UserActivity,
     thinking_preference: tokio::sync::Mutex<()>,
     controls: plugin_control::Controls,
+    handoffs: handoff::Mailbox,
     remote_operations: operations::RemoteOperations,
     model_streams: providers::probe::generation::Streams,
     components: work_component_api::host::Host,
@@ -475,6 +477,7 @@ impl LocalWorkspace {
                     thinking_preference: tokio::sync::Mutex::new(()),
                     model_streams: providers::probe::generation::Streams::default(),
                     controls: plugin_control::Controls::default(),
+                    handoffs: handoff::Mailbox::default(),
                     remote_operations: operations::RemoteOperations::new().map_err(|_| {
                         LocalError::Initialization("remote operation entropy unavailable".into())
                     })?,
@@ -720,6 +723,9 @@ impl LocalWorkspace {
         capabilities
             .supported_actions
             .push(work_node_api::api::PROJECT_FILE_MUTATE_ACTION.into());
+        capabilities
+            .supported_actions
+            .push(work_node_api::api::HANDOFF_ACTION.into());
         Ok(capabilities)
     }
     pub async fn projects(&self) -> Result<Vec<Project>, WorkspaceError> {

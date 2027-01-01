@@ -1900,6 +1900,80 @@ impl Node {
         })
     }
 
+    pub(super) fn handoff(
+        &self,
+        request: work_core::api::HandoffRequest,
+    ) -> JoinHandle<Result<work_core::api::HandoffReply, work_core::api::NodeError>> {
+        use work_core::api::{HANDOFF_ACTION, NodeError, NodeErrorKind};
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            if !client.is_local() {
+                return Err(NodeError::new(
+                    NodeErrorKind::AccessDenied,
+                    "handoff.denied",
+                ));
+            }
+            let capabilities = client
+                .capabilities()
+                .await
+                .map_err(|_| NodeError::new(NodeErrorKind::Unavailable, "handoff.unavailable"))?;
+            let required = if matches!(request, work_core::api::HandoffRequest::Presence { .. }) {
+                work_core::api::HANDOFF_PRESENCE_ACTION
+            } else {
+                HANDOFF_ACTION
+            };
+            if !capabilities
+                .supported_actions
+                .iter()
+                .any(|action| action == required)
+            {
+                return Err(NodeError::new(
+                    NodeErrorKind::Unsupported,
+                    "handoff.unsupported",
+                ));
+            }
+            if let work_core::api::HandoffRequest::Send { item, .. } = &request {
+                Self::validate_handoff_image(item).await?;
+            }
+            let reply = client.handoff(request).await?;
+            if let work_core::api::HandoffReply::Accept { item, .. } = &reply {
+                Self::validate_handoff_image(item).await?;
+            }
+            Ok(reply)
+        })
+    }
+
+    // Apply the same bounded PNG/JPEG raster decoder as prompt submission, off GPUI.
+    async fn validate_handoff_image(
+        item: &work_core::api::HandoffItem,
+    ) -> Result<(), work_core::api::NodeError> {
+        use rpi_extcore::prompt::{PromptBlock, PromptContent};
+        use work_core::api::{HandoffItem, NodeError, NodeErrorKind};
+        let HandoffItem::Draft {
+            image: Some(image), ..
+        } = item
+        else {
+            return Ok(());
+        };
+        let image = image.clone();
+        tokio::task::spawn_blocking(move || {
+            let invalid = || NodeError::new(NodeErrorKind::InvalidInput, "handoff.image");
+            if !image.valid() {
+                return Err(invalid());
+            }
+            let block = PromptBlock::Image {
+                mime_type: image.mime_type().ok_or_else(invalid)?.into(),
+                data: image.data,
+            };
+            let content = PromptContent::new(vec![block]).map_err(|_| invalid())?;
+            crate::shell::attachments::prepare_content(content)
+                .map(|_| ())
+                .map_err(|_| invalid())
+        })
+        .await
+        .map_err(|_| NodeError::new(NodeErrorKind::Unavailable, "handoff.unavailable"))?
+    }
+
     pub(crate) fn read_capabilities(
         &self,
     ) -> JoinHandle<Result<work_core::api::Capabilities, ClientError>> {
@@ -2780,7 +2854,7 @@ async fn watch_session(
 ) -> Result<(), ClientError> {
     use work_viewmodel::config_requests::bounded;
     let mut connection = if client.is_local() {
-        client.connect_session(id).await?
+        client.connect_desktop_session(id).await?
     } else {
         session_open::connect(client, id, load.as_ref()).await?
     };
@@ -3009,6 +3083,31 @@ impl Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handoff_decodes_pixels_before_transferring_an_inline_snapshot() {
+        use work_core::api::{HandoffImage, HandoffItem, NodeErrorKind};
+        let draft = |data: &str| HandoffItem::Draft {
+            project_id: "p".into(),
+            session_id: "s".into(),
+            text: String::new(),
+            image: Some(HandoffImage {
+                name: "pixel.png".into(),
+                data: data.into(),
+            }),
+        };
+        let good = draft(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC",
+        );
+        // The second PNG has valid chunk checksums but corrupt compressed data.
+        let corrupt = draft(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACElEQVRub3QgemxpYlVpEfcAAAAASUVORK5CYII=",
+        );
+        Node::runtime().unwrap().block_on(async {
+            Node::validate_handoff_image(&good).await.unwrap();
+            assert!(matches!(Node::validate_handoff_image(&corrupt).await, Err(e) if e.kind == NodeErrorKind::InvalidInput));
+        });
+    }
 
     #[test]
     fn access_retry_grows_and_stays_bounded() {

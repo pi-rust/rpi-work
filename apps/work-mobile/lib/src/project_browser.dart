@@ -9,7 +9,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
+import 'code_review.dart';
+import 'handoff.dart';
+import 'conversation/html_preview.dart';
 import 'conversation/chat_previews.dart' show chatPreviewBuilders;
+import 'conversation/project_mentions.dart' show ProjectSearchMatches;
 import 'image_download.dart';
 import 'project_file_download.dart';
 import 'work_preferences.dart';
@@ -199,7 +203,7 @@ class ProjectBrowserPane extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => _ProjectBrowser(
-    key: ValueKey((node, projectId, initialPath, line)),
+    key: ValueKey((node, projectId, initialPath, line, onReference != null)),
     embedded: true,
     node: node,
     projectId: projectId,
@@ -263,7 +267,8 @@ class _FolderListing {
   }
 }
 
-class _ProjectBrowserState extends State<_ProjectBrowser> {
+class _ProjectBrowserState extends State<_ProjectBrowser>
+    with SingleTickerProviderStateMixin {
   late String? _file = widget.initialPath;
   late int? _line = widget.line;
   late _FolderListing _folder = _FolderListing(
@@ -272,14 +277,126 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
   late bool _visitedDirectory = _file == null;
   bool _visitedChanges = false;
   bool _reportedAuthorizationLoss = false;
-  int _tab = 0;
+  static const _searchTabIndex = 2;
+  final _query = TextEditingController();
+  ProjectSearchMode _mode = ProjectSearchMode.text;
+  late final _tabs = TabController(length: _searchTabIndex + 1, vsync: this);
+  int get _tab => _tabs.index;
+  CodeReviewController? _review;
+  Object? _reviewGeneration;
+  final _openedChanges = <String, ProjectChange>{};
+  int _fileReload = 0;
+  int _diffReload = 0;
   ProjectChange? _change;
   bool _staged = false;
 
   @override
   void initState() {
     super.initState();
+    // Read-only previews also belong to the current authorization.
+    widget.node.recovery.listen(_linkChanged);
+    _syncReview();
     unawaited(_loadFolder(until: _file));
+  }
+
+  @override
+  void dispose() {
+    widget.node.recovery.remove(_linkChanged);
+    _review?.dispose();
+    _tabs.dispose();
+    _query.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(_ProjectBrowser oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncReview();
+  }
+
+  void _linkChanged(LinkEvent event) {
+    if (event == LinkEvent.revoked) {
+      _authorizationLost();
+    } else if (mounted && !_reportedAuthorizationLoss) {
+      setState(_syncReview);
+    }
+  }
+
+  void _syncReview() {
+    final generation = widget.onReference == null || _reportedAuthorizationLoss
+        ? null
+        : widget.node.projectSearchGeneration;
+    if (generation == _reviewGeneration) return;
+    _review?.dispose();
+    _review = null;
+    _reviewGeneration = generation;
+    _openedChanges.clear();
+    if (generation == null) return;
+    if (_change case final change?) _openedChanges[change.path] = change;
+    bool current() =>
+        mounted &&
+        _reviewGeneration == generation &&
+        widget.node.projectSearchGeneration == generation;
+    _review = CodeReviewController(
+      read: (path, staged) {
+        if (!current()) throw StateError('Inactive review');
+        return _readSource(path, staged);
+      },
+      onAppend: (text) {
+        if (current()) widget.onReference?.call(text);
+      },
+      onReopen: (path, staged) {
+        if (!current()) return;
+        if (staged == null) {
+          _fileReload++;
+          _openFile(
+            path,
+            _markdownExtension.hasMatch(path) || isHtmlAttachment(path)
+                ? 1
+                : null,
+          );
+        } else {
+          setState(() {
+            _tabs.animateTo(1);
+            _diffReload++;
+            _change = _openedChanges[path];
+            _staged = staged;
+          });
+        }
+      },
+    )..addListener(_reviewChanged);
+  }
+
+  // Code viewers listen independently. Refresh the list indicators and badge
+  // when a summary opened outside a viewer changes the review.
+  bool get _showSummaryButton => switch (_tab) {
+    0 => _file == null || _isRaster(_file!),
+    1 => _change == null,
+    _ => true,
+  };
+
+  void _reviewChanged() {
+    if (mounted && _showSummaryButton) setState(() {});
+  }
+
+  Future<String> _readSource(
+    String path,
+    bool? staged, {
+    bool preview = false,
+  }) => _read(
+    () => staged == null
+        ? widget.node.projectFile(widget.projectId, path)
+        : widget.node.projectDiff(widget.projectId, path, staged: staged),
+    previewPath: preview ? path : null,
+  );
+
+  // Empty results and document previews have no mounted code viewer to
+  // invalidate marks from the previous response.
+  void _observeSource(String path, bool? staged, String source) {
+    _review?.observe((
+      file: (path: path, staged: staged),
+      digest: reviewDigest(source),
+    ));
   }
 
   Future<void> _loadFolder({String? until, int? nextIndex}) async {
@@ -355,19 +472,34 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
           _file == previewPath) {
         _openFolder(previewPath);
       }
-      final notify = widget.authorizationLost;
-      if (error.authorizationLost &&
-          notify != null &&
-          !_reportedAuthorizationLoss) {
-        _reportedAuthorizationLoss = true;
-        final route = ModalRoute.of(context);
-        if (!widget.embedded && route != null && route.isActive) {
-          Navigator.of(context).removeRoute(route);
-        }
-        notify();
-      }
+      if (error.authorizationLost) _authorizationLost();
       rethrow;
     }
+  }
+
+  void _authorizationLost() {
+    if (!mounted || _reportedAuthorizationLoss) return;
+    setState(() {
+      _reportedAuthorizationLoss = true;
+      _syncReview();
+    });
+    final route = ModalRoute.of(context);
+    if (!widget.embedded && route != null && route.isActive) {
+      Navigator.of(context).removeRoute(route);
+    }
+    widget.authorizationLost?.call();
+  }
+
+  void _openFile(String path, int? line) {
+    final parent = _parentPath(path);
+    final moved = parent != _folder.path;
+    setState(() {
+      if (moved) _folder = _FolderListing(parent);
+      _file = path;
+      _line = line;
+      _tabs.animateTo(0);
+    });
+    if (moved) unawaited(_loadFolder(until: path));
   }
 
   void _goUp() {
@@ -386,9 +518,53 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
 
   @override
   Widget build(BuildContext context) {
+    if (_reportedAuthorizationLoss) return const SizedBox.shrink();
+    final review = _review;
+    final path = _tab == 0
+        ? _file
+        : _tab == 1
+        ? _change?.path
+        : null;
+    final handoff =
+        path != null &&
+            isProjectRelativePath(path) &&
+            widget.node.handoffAvailable
+        ? IconButton(
+            tooltip: context.tr('接力到电脑', 'Hand off to computer'),
+            icon: const Icon(Icons.devices),
+            onPressed: () => showHandoffPanel(
+              context,
+              node: widget.node,
+              projectId: widget.projectId,
+              path: path,
+              line: _tab == 0 ? _line : null,
+              isCurrent: () =>
+                  mounted &&
+                  !_reportedAuthorizationLoss &&
+                  (_tab == 0
+                          ? _file
+                          : _tab == 1
+                          ? _change?.path
+                          : null) ==
+                      path,
+            ),
+          )
+        : null;
+    final summary = review != null && _showSummaryButton
+        ? IconButton(
+            tooltip: context.tr('审阅汇总', 'Review summary'),
+            onPressed: () => review.showSummary(context),
+            icon: Badge.count(
+              count: review.commentCount,
+              isLabelVisible: review.commentCount > 0,
+              child: const Icon(Icons.rate_review_outlined),
+            ),
+          )
+        : null;
     final tabs = TabBar(
+      controller: _tabs,
       onTap: (index) => setState(() {
-        _tab = index;
+        if (index != _searchTabIndex) FocusScope.of(context).unfocus();
         if (index == 1) _visitedChanges = true;
       }),
       labelPadding: const EdgeInsets.symmetric(horizontal: 4),
@@ -396,6 +572,7 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
         for (final label in [
           context.tr('文件', 'Files'),
           context.tr('变更', 'Changes'),
+          context.tr('搜索', 'Search'),
         ])
           Tab(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis)),
       ],
@@ -423,6 +600,7 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
                       _changesTab()
                     else
                       const SizedBox.expand(),
+                    if (_tab == _searchTabIndex) _searchTab(context),
                   ],
                 ),
               ),
@@ -439,6 +617,8 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
                 Row(
                   children: [
                     Expanded(child: tabs),
+                    ?handoff,
+                    ?summary,
                     if (widget.onClose != null)
                       CloseButton(onPressed: widget.onClose),
                   ],
@@ -451,23 +631,97 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
             appBar: AppBar(
               title: Text(context.tr('项目浏览', 'Project browser')),
               bottom: tabs,
+              actions: [?handoff, ?summary],
             ),
             body: SafeArea(top: false, child: content),
           );
-    return DefaultTabController(
-      length: 2,
-      child: CallbackShortcuts(
-        bindings: {
-          const SingleActivator(LogicalKeyboardKey.escape): () {
-            if (widget.embedded) {
-              widget.onClose?.call();
-            } else {
-              Navigator.of(context).maybePop();
-            }
-          },
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (widget.embedded) {
+            widget.onClose?.call();
+          } else {
+            Navigator.of(context).maybePop();
+          }
         },
-        child: Focus(autofocus: !widget.embedded, child: browser),
-      ),
+      },
+      child: Focus(autofocus: !widget.embedded, child: browser),
+    );
+  }
+
+  Widget _searchTab(BuildContext context) {
+    final text = _mode == ProjectSearchMode.text;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(8),
+          child: TextField(
+            controller: _query,
+            autofocus: _query.text.isEmpty,
+            textInputAction: TextInputAction.search,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: InputDecoration(
+              hintText: text
+                  ? context.tr('搜索项目文本', 'Search project text')
+                  : context.tr('搜索文件名', 'Search file names'),
+              prefixIcon: const Icon(Icons.search),
+              suffixIcon: IconButton(
+                tooltip: context.tr('清空搜索', 'Clear search'),
+                onPressed: _query.clear,
+                icon: const Icon(Icons.clear),
+              ),
+            ),
+          ),
+        ),
+        SegmentedButton<ProjectSearchMode>(
+          showSelectedIcon: false,
+          segments: [
+            ButtonSegment(
+              value: ProjectSearchMode.text,
+              label: Text(context.tr('文本', 'Text')),
+            ),
+            ButtonSegment(
+              value: ProjectSearchMode.fileName,
+              label: Text(context.tr('文件名', 'File name')),
+            ),
+          ],
+          selected: {_mode},
+          onSelectionChanged: (selection) =>
+              setState(() => _mode = selection.single),
+        ),
+        Expanded(
+          child: ValueListenableBuilder(
+            valueListenable: _query,
+            builder: (context, value, _) {
+              final query = text ? value.text : value.text.trim();
+              if (!value.composing.isCollapsed || query.isEmpty) {
+                return const SizedBox.shrink();
+              }
+              final mode = _mode;
+              return ProjectSearchMatches(
+                node: widget.node,
+                projectId: widget.projectId,
+                query: query,
+                mode: mode,
+                isCurrent: () =>
+                    mounted &&
+                    _tab == _searchTabIndex &&
+                    !_reportedAuthorizationLoss &&
+                    _mode == mode &&
+                    _query.text == value.text &&
+                    _query.value.composing.isCollapsed,
+                authorizationLost: _authorizationLost,
+                onReference: widget.onReference,
+                onOpen: (hit) {
+                  FocusScope.of(context).unfocus();
+                  _openFile(hit.path, hit.line);
+                },
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 
@@ -480,6 +734,7 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
           _DirectoryView(
             key: ValueKey(_folder.path),
             folder: _folder,
+            review: _review,
             onReference: widget.onReference,
             loadMore: _loadFolder,
             refresh: () => _openFolder(_folder.path),
@@ -519,7 +774,7 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
     final raster = _isRaster(file);
     final preview = _filePreview(file, raster, swipe);
     return Column(
-      key: ValueKey((file, _line)),
+      key: ValueKey((file, _line, _fileReload, _review)),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _FileSwipe(
@@ -581,14 +836,15 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
             _ImagePreview(bytes: bytes, path: path, retry: retry, swipe: swipe),
       );
     }
-    if (_markdownExtension.hasMatch(path)) {
+    if (_markdownExtension.hasMatch(path) ||
+        (isHtmlAttachment(path) && OfflineHtmlView.supported(context))) {
       return _ReadView<String>(
         download: download,
-        load: () => _read(
-          () => widget.node.projectFile(widget.projectId, path),
-          previewPath: path,
-        ),
-        content: (source, _) => _MarkdownFilePreview(
+        load: () => _readSource(path, null, preview: true),
+        onLoaded: (source) => _observeSource(path, null, source),
+        content: (source, _) => _DocumentFilePreview(
+          review: _review,
+          onReload: () => _review?.onReopen?.call(path, null),
           source: source,
           path: path,
           line: _line,
@@ -601,32 +857,26 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
               unawaited(openWorkWebLink(context, href));
               return;
             }
-            final parent = _parentPath(link.path);
-            final moved = parent != _folder.path;
-            setState(() {
-              if (moved) _folder = _FolderListing(parent);
-              _file = link.path;
-              _line = link.line;
-            });
-            if (moved) unawaited(_loadFolder(until: link.path));
+            _openFile(link.path, link.line);
           },
         ),
       );
     }
     return _ReadView<WorkCodeContent>(
       download: download,
-      load: () async => WorkCodeContent(
-        await _read(
-          () => widget.node.projectFile(widget.projectId, path),
-          previewPath: path,
-        ),
-      ),
-      content: (code, _) => code.lines.isEmpty
+      load: () async =>
+          WorkCodeContent(await _readSource(path, null, preview: true)),
+      onLoaded: (code) {
+        if (code.lines.isEmpty) _observeSource(path, null, '');
+      },
+      content: (code, retry) => code.lines.isEmpty
           ? _BrowserNotice(context.tr('空文件。', 'This file is empty.'))
           : WorkCodeView(
               code: code,
               path: path,
               targetLine: _line,
+              review: _review,
+              onReload: retry,
               onReference: widget.onReference,
             ),
     );
@@ -634,6 +884,7 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
 
   Widget _changesTab() {
     final change = _change;
+    final staged = _staged;
     return IndexedStack(
       index: change == null ? 0 : 1,
       children: [
@@ -642,9 +893,11 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
               _read(() => widget.node.projectGitStatus(widget.projectId)),
           content: (status, retry) => _ChangesList(
             status: status,
+            review: _review,
             onReference: widget.onReference,
             refresh: retry,
             open: (change) => setState(() {
+              if (_review != null) _openedChanges[change.path] = change;
               _change = change;
               _staged = change.staged && !change.unstaged;
             }),
@@ -688,19 +941,18 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
                 ),
               Expanded(
                 child: _ReadView<WorkCodeContent>(
-                  key: ValueKey(_staged),
+                  key: ValueKey((staged, _diffReload, _review)),
                   load: () async => WorkCodeContent(
-                    await _read(
-                      () => widget.node.projectDiff(
-                        widget.projectId,
-                        change.path,
-                        staged: _staged,
-                      ),
-                    ),
+                    await _readSource(change.path, staged),
                     isDiff: true,
                     completePatchSource: true,
                   ),
-                  content: (code, _) => code.lines.isEmpty
+                  onLoaded: (code) {
+                    if (code.lines.isEmpty) {
+                      _observeSource(change.path, staged, '');
+                    }
+                  },
+                  content: (code, retry) => code.lines.isEmpty
                       ? _BrowserNotice(
                           context.tr(
                             '当前范围没有 Diff。',
@@ -729,6 +981,9 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
                                 code: code,
                                 path: change.path,
                                 originalPath: change.originalPath,
+                                staged: staged,
+                                review: _review,
+                                onReload: retry,
                                 onReference: widget.onReference,
                               ),
                             ),
@@ -873,6 +1128,7 @@ class _DirectoryView extends StatelessWidget {
   const _DirectoryView({
     super.key,
     required this.folder,
+    required this.review,
     required this.loadMore,
     required this.refresh,
     required this.open,
@@ -881,6 +1137,7 @@ class _DirectoryView extends StatelessWidget {
   });
 
   final _FolderListing folder;
+  final CodeReviewController? review;
   final VoidCallback loadMore;
   final VoidCallback refresh;
   final ValueChanged<ProjectEntry> open;
@@ -955,6 +1212,9 @@ class _DirectoryView extends StatelessWidget {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
+                  subtitle: review?.isReviewed(entry.path) == true
+                      ? Text(context.tr('已审阅', 'Reviewed'))
+                      : null,
                   trailing: actions.button(),
                   onTap: () => open(entry),
                 ),
@@ -970,12 +1230,14 @@ class _DirectoryView extends StatelessWidget {
 class _ChangesList extends StatelessWidget {
   const _ChangesList({
     required this.status,
+    required this.review,
     required this.refresh,
     required this.open,
     this.onReference,
   });
 
   final ProjectGitStatus status;
+  final CodeReviewController? review;
   final VoidCallback refresh;
   final ValueChanged<ProjectChange> open;
   final ValueChanged<String>? onReference;
@@ -1004,18 +1266,18 @@ class _ChangesList extends StatelessWidget {
                 itemCount: status.files.length,
                 itemBuilder: (context, index) {
                   final change = status.files[index];
-                  final scope = switch ((change.staged, change.unstaged)) {
-                    (true, true) => context.tr(
-                      '已暂存、工作区',
-                      'Staged and working tree',
-                    ),
-                    (true, false) => context.tr('已暂存', 'Staged'),
-                    (false, true) when change.status == '??' => context.tr(
-                      '未跟踪',
-                      'Untracked',
-                    ),
-                    _ => context.tr('工作区', 'Working tree'),
-                  };
+                  String scope(String label, bool staged) =>
+                      review?.isReviewed(change.path, staged: staged) == true
+                      ? '$label · ${context.tr('已审阅', 'Reviewed')}'
+                      : label;
+                  final staged = context.tr('已暂存', 'Staged');
+                  final working = change.status == '??'
+                      ? context.tr('未跟踪', 'Untracked')
+                      : context.tr('工作区', 'Working tree');
+                  final both = change.staged && change.unstaged;
+                  final unmarked =
+                      review?.isReviewed(change.path, staged: true) != true &&
+                      review?.isReviewed(change.path, staged: false) != true;
                   final actions = _pathActions(
                     context,
                     change.path,
@@ -1036,7 +1298,13 @@ class _ChangesList extends StatelessWidget {
                         ),
                         subtitle: Text(
                           [
-                            scope,
+                            if (both && unmarked)
+                              context.tr('已暂存、工作区', 'Staged and working tree')
+                            else ...[
+                              if (change.staged) scope(staged, true),
+                              if (!change.staged || change.unstaged)
+                                scope(working, false),
+                            ],
                             if (change.originalPath != null)
                               change.originalPath!,
                           ].join(' · '),
@@ -1064,9 +1332,11 @@ class _ChangesList extends StatelessWidget {
   );
 }
 
-class _MarkdownFilePreview extends StatefulWidget {
-  const _MarkdownFilePreview({
+class _DocumentFilePreview extends StatefulWidget {
+  const _DocumentFilePreview({
     required this.source,
+    required this.review,
+    required this.onReload,
     required this.path,
     required this.line,
     required this.loadImage,
@@ -1075,6 +1345,8 @@ class _MarkdownFilePreview extends StatefulWidget {
   });
 
   final String source;
+  final CodeReviewController? review;
+  final VoidCallback onReload;
   final String path;
   final int? line;
   final ValueChanged<String?> openLink;
@@ -1082,15 +1354,31 @@ class _MarkdownFilePreview extends StatefulWidget {
   final ValueChanged<String>? onReference;
 
   @override
-  State<_MarkdownFilePreview> createState() => _MarkdownFilePreviewState();
+  State<_DocumentFilePreview> createState() => _DocumentFilePreviewState();
 }
 
-class _MarkdownFilePreviewState extends State<_MarkdownFilePreview> {
+class _DocumentFilePreviewState extends State<_DocumentFilePreview> {
   late bool _showSource = widget.line != null;
   late final _code = WorkCodeContent(widget.source);
-  late final _body = _documentBody(widget.source);
+  late final _html = isHtmlAttachment(widget.path);
+  late final _body = _html ? widget.source : _documentBody(widget.source);
 
   Future<Uint8List> _loadImage(String path) => widget.loadImage(path);
+
+  void _toggleSource() {
+    final review = widget.review;
+    // A summary verification can supersede this document while it is open.
+    if (!_showSource &&
+        review != null &&
+        !review.current((
+          file: (path: widget.path, staged: null),
+          digest: reviewDigest(widget.source),
+        ))) {
+      widget.onReload();
+      return;
+    }
+    setState(() => _showSource = !_showSource);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1102,14 +1390,16 @@ class _MarkdownFilePreviewState extends State<_MarkdownFilePreview> {
         Align(
           alignment: AlignmentDirectional.centerEnd,
           child: TextButton.icon(
-            onPressed: () => setState(() => _showSource = !_showSource),
+            onPressed: _toggleSource,
             icon: Icon(
               _showSource ? Icons.article_outlined : Icons.code,
               size: 18,
             ),
             label: Text(
               _showSource
-                  ? context.tr('预览正文', 'Preview document')
+                  ? _html
+                        ? context.tr('预览网页', 'Preview web page')
+                        : context.tr('预览正文', 'Preview document')
                   : context.tr('查看源码', 'View source'),
             ),
           ),
@@ -1118,6 +1408,8 @@ class _MarkdownFilePreviewState extends State<_MarkdownFilePreview> {
           child: _showSource
               ? WorkCodeView(
                   code: _code,
+                  review: widget.review,
+                  onReload: widget.onReload,
                   path: widget.path,
                   targetLine: widget.line,
                   onReference: widget.onReference,
@@ -1126,6 +1418,8 @@ class _MarkdownFilePreviewState extends State<_MarkdownFilePreview> {
               ? _BrowserNotice(
                   context.tr('没有可预览的正文。', 'There is no document body.'),
                 )
+              : _html
+              ? OfflineHtmlView(source: _body)
               : SingleChildScrollView(
                   primary: false,
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
@@ -1158,12 +1452,14 @@ class _ReadView<T> extends StatefulWidget {
     super.key,
     required this.load,
     required this.content,
+    this.onLoaded,
     this.download,
   });
 
   final WidgetBuilder? download;
 
   final Future<T> Function() load;
+  final ValueChanged<T>? onLoaded;
   final Widget Function(T value, VoidCallback retry) content;
 
   @override
@@ -1171,9 +1467,21 @@ class _ReadView<T> extends StatefulWidget {
 }
 
 class _ReadViewState<T> extends State<_ReadView<T>> {
-  late Future<T> _result = widget.load();
+  int _revision = 0;
+  late Future<T> _result = _load();
 
-  void _retry() => setState(() => _result = widget.load());
+  Future<T> _load() async {
+    final revision = ++_revision;
+    final value = await widget.load();
+    if (mounted && revision == _revision) widget.onLoaded?.call(value);
+    return value;
+  }
+
+  void _retry() {
+    setState(() {
+      _result = _load();
+    });
+  }
 
   @override
   Widget build(BuildContext context) => FutureBuilder<T>(

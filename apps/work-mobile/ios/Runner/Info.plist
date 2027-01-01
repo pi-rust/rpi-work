@@ -37,6 +37,28 @@
 	<false/>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
+	<key>WorkShareGroup</key>
+	<string>$(WORKRPI_SHARE_GROUP)</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key><string>WorkrPi</string>
+			<key>CFBundleTypeRole</key><string>Viewer</string>
+			<key>LSHandlerRank</key><string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.plain-text</string>
+				<string>public.json</string>
+				<string>public.png</string>
+				<string>public.jpeg</string>
+			</array>
+		</dict>
+	</array>
+	<key>LSSupportsOpeningDocumentsInPlace</key><false/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Record speech for editable draft text when you start dictation.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Convert your speech to draft text. The system may send audio to Apple for recognition.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>扫描电脑生成的 WorkrPi 授权二维码。</string>
 	<key>NSPhotoLibraryUsageDescription</key>

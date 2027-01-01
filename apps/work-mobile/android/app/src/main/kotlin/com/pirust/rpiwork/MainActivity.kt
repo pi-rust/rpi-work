@@ -3,6 +3,7 @@ package com.pirust.rpiwork
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.DragEvent
 import android.view.View
@@ -17,8 +18,10 @@ import java.io.IOException
 import kotlin.concurrent.thread
 
 class MainActivity : FlutterActivity() {
+    private var mobileInput: MobileInput? = null
     private var networkMonitor: NetworkMonitor? = null
     private var deliveryChannel: MethodChannel? = null
+    private var remotePush: RemotePush? = null
     private var taskNotifications: TaskNotifications? = null
     private var imageDownload: ImageDownload? = null
     private var replySpeech: ReplySpeech? = null
@@ -28,11 +31,28 @@ class MainActivity : FlutterActivity() {
     private var dropPending = false
     private var readingFullscreen = false
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        val tap = RemotePush.extractTap(intent, packageName)
+        super.onCreate(savedInstanceState)
+        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
+            remotePush?.receive(tap)
+            mobileInput?.receive(intent)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        val tap = RemotePush.extractTap(intent, packageName)
+        super.onNewIntent(intent)
+        remotePush?.receive(tap)
+        mobileInput?.receive(intent)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         flutterEngine.platformViewsController.registry.registerViewFactory(
             "rpi_work/html_preview", HtmlPreviewFactory(),
         )
+        mobileInput = MobileInput(this, MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "rpi_work/mobile_input"))
         networkMonitor = NetworkMonitor(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "rpi_work/app_info")
             .setMethodCallHandler { call, result ->
@@ -51,6 +71,9 @@ class MainActivity : FlutterActivity() {
         deliveryChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "rpi_work/follow_up_delivery").also {
             FollowUpService.register(applicationContext, it)
         }
+        remotePush = RemotePush(this,
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "rpi_work/remote_push"),
+        )
         taskNotifications = TaskNotifications(this,
             MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "rpi_work/task_notifications"),
         )
@@ -170,6 +193,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onStop() {
+        mobileInput?.background()
         networkMonitor?.setForeground(false)
         replySpeech?.setForeground(false)
         super.onStop()
@@ -183,10 +207,14 @@ class MainActivity : FlutterActivity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        mobileInput?.permissionResult(requestCode, permissions, grantResults)
+        remotePush?.permissionResult(requestCode, permissions, grantResults)
         taskNotifications?.onPermissionResult(requestCode)
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        mobileInput?.close()
+        mobileInput = null
         networkMonitor?.close()
         networkMonitor = null
         dropChannel?.setMethodCallHandler(null)
@@ -196,6 +224,8 @@ class MainActivity : FlutterActivity() {
         FollowUpService.stop(applicationContext)
         deliveryChannel?.setMethodCallHandler(null)
         deliveryChannel = null
+        remotePush?.close()
+        remotePush = null
         taskNotifications?.close()
         taskNotifications = null
         imageDownload?.close()
