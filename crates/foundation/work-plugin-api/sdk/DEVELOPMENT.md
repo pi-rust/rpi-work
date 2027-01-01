@@ -66,3 +66,24 @@ node --test "$sdk/dev.contract.mjs"
 ```
 
 The first two commands run offline without compiling Rust. The browser fixture uses the real SDK port handshake and the scaffold. The third exercises the CLI against Rust, including rejected archives. `test SOURCE` combines SDK and Rust checks with default-denial probes for the supplied package. Add `--browser` for the Chromium scenario with Rust-compiled HTML. Test output goes to stderr. No package-supplied Node tests or background scripts run.
+
+## Python packaging and signing handoff
+
+[work_plugin.py](work_plugin.py) is an optional Python 3.10+ build helper in this trusted checkout. It uses the standard library and the same Node CLI and Rust inspector as above. It never loads Python from a plugin. Use the `sdk` and `scratch` paths created earlier. Choose a new output file.
+
+```sh
+PYTHONPATH="$sdk" python3 -B - "$scratch" <<'PY'
+from pathlib import Path
+from sys import argv
+from work_plugin import pack, audit
+folder = Path(argv[1])
+archive = folder / 'review.tar'
+package = pack(folder / 'panel', archive, host='0.1.94')
+report = audit(archive, host='0.1.94', against=('0.1.95',))
+print(package, report['status'], report['errors'], report['manual'])
+PY
+```
+
+1. `pack` uses the native validator before writing a new file outside the source. `audit` returns the [offline audit](STUDIO.md) with optional `previous`, `previous_host`, `screenshots` and `against`. Invalid input raises `ReviewError`. A blocked report is a rejection. Review every manual item and verify the identity, digest, source, actual target versions and permissions independently.
+2. After approval, call `signing_args(archive, host='0.1.94', approved_sha256=reviewed_digest)` with the independently approved digest. The helper checks this file on the primary host again and returns a tuple of arguments for the existing offline signer. It cannot establish approval from a digest alone or repeat your previous compatibility matrix. Never feed an unreviewed digest back automatically.
+3. Follow the [publisher procedure](../../../../docs/guides/plugin-policy.md) separately. Use a protected key via standard input only. Do not pass a key to Python or the command line. Verify the ID, version and SHA-256 on the returned signature against the reviewed package because paths may change. The helper never signs, installs or publishes. To test locally run `python3 -I -B tests/e2e/plugin-python-sdk.py` from the repository root.

@@ -66,3 +66,24 @@ node --test "$sdk/dev.contract.mjs"
 ```
 
 前两条可离线运行，无需编译 Rust。浏览器夹具使用真实 SDK 端口握手和脚手架。第三条通过 CLI 调用 Rust，覆盖打包成功和拒绝场景。`test SOURCE` 统一运行 SDK 和 Rust 检查，并对传入插件验证默认拒绝。添加 `--browser` 会用 Rust 编译的 HTML 在 Chromium 中运行同一交互场景。测试日志写入标准错误。工具不会加载插件提供的 Node 测试或后台脚本。
+
+## 用 Python 打包并准备签名参数
+
+[work_plugin.py](work_plugin.py) 是可信仓库内可选的 Python 3.10+ 构建助手，只使用标准库和前述 Node 命令行、Rust 检查器，不加载插件中的 Python。沿用前面创建的 `sdk` 和 `scratch`，请为输出选择新文件。
+
+```sh
+PYTHONPATH="$sdk" python3 -B - "$scratch" <<'PY'
+from pathlib import Path
+from sys import argv
+from work_plugin import pack, audit
+folder = Path(argv[1])
+archive = folder / 'review.tar'
+package = pack(folder / 'panel', archive, host='0.1.94')
+report = audit(archive, host='0.1.94', against=('0.1.95',))
+print(package, report['status'], report['errors'], report['manual'])
+PY
+```
+
+1. `pack` 经原生检查器校验后在源目录外写入新文件。`audit` 返回[离线审核报告](STUDIO.zh-CN.md)，可指定 `previous`、`previous_host`、`screenshots` 和 `against`。输入无效会抛出 `ReviewError`。遇到 `blocked` 必须停止。逐项处理人工复核提示，独立核实身份、摘要、来源、实际目标版本及权限。
+2. 审核通过后，用独立确认的摘要调用 `signing_args(archive, host='0.1.94', approved_sha256=reviewed_digest)`。助手针对主宿主重新核验文件，返回现有离线签名工具的参数元组。摘要本身不能证明审批，该步骤也不会重跑先前的多版本检查。请勿自动回填未经复核的摘要。
+3. 单独遵循[发布者签名流程](../../../../docs/guides/plugin-policy.zh-CN.md)，仅经标准输入提供受保护的密钥，不把密钥交给 Python 或放进命令行。文件路径可能变化，请再次对照已审核的归档核实签名结果的 ID、版本与 SHA-256。助手不会签名、安装或发布。可在仓库根目录运行 `python3 -I -B tests/e2e/plugin-python-sdk.py` 验证。
